@@ -29,6 +29,10 @@ const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) struct NotifyUi {
     pub core: Notifier<FileStorage>,
     pub fx: RoomFx,
+    /// The message sound's file of our own, decoded once it's first played.
+    pub custom: Option<Vec<f32>>,
+    /// Why the last picked file was refused.
+    pub sound_error: Option<String>,
     clicks: mpsc::UnboundedSender<Target>,
     window: Option<AnyWindowHandle>,
     activation: Option<Subscription>,
@@ -60,6 +64,8 @@ impl NotifyUi {
         Self {
             core: Notifier::new(FileStorage::open(settings.join("notify.json"))),
             fx: RoomFx::default(),
+            custom: None,
+            sound_error: None,
             clicks,
             window: None,
             activation: None,
@@ -144,8 +150,7 @@ impl Shell {
         let url = self.here_url().unwrap_or_default();
         let a = self.notify_ui.core.feed(&url, &self.chat, now_ms());
         if a.sound {
-            // shortcut: the message sound waits for the engine's one-shot output (#994), as the voice cues do
-            tracing::debug!("message sound");
+            self.message_sound();
         }
         for t in a.toasts {
             os::show(&t.title, &t.body, &self.notify_ui.clicks, t.target);
@@ -660,8 +665,8 @@ impl Shell {
                     .text_color(rgb(pal().muted))
                     .child("No notifications, sounds or flashes; the badge stays."),
             );
-        // shortcut: the sound switches and the jam ones are stored (today's keys, synced) but nothing reads them until the
-        // engine's one-shot output (#994) and the jam notifications land; wire them there
+        // shortcut: the join and soundboard switches and the jam ones are stored (today's keys, synced) but nothing reads
+        // them until the voice cues' rules, the desktop soundboard and the jam notifications take them
         for (i, &sw) in Switch::ALL.iter().enumerate() {
             let head = match sw {
                 Switch::MessageSound => Some("Sounds"),
@@ -679,6 +684,9 @@ impl Shell {
                     cx.notify();
                 })),
             );
+            if sw == Switch::MessageSound {
+                col = col.child(self.msg_sound_row(cx));
+            }
             if sw == Switch::Toast {
                 col = col.child(
                     super::button("notify-test", "Send a test notification").on_click(cx.listener(|s, _, _, _| {
@@ -694,6 +702,59 @@ impl Shell {
             }
         }
         col.into_any_element()
+    }
+
+    /// The message sound's choice as segments (Uh-oh, Classic, Custom file), Choose file… and ▶, and why a file was
+    /// refused.
+    fn msg_sound_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        use super::sounds::Kind;
+        let kind = self.msg_kind();
+        let file = self.msg_file_name();
+        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        for (i, k) in Kind::ALL.into_iter().enumerate() {
+            let has = file.is_some();
+            row = row.child(segment(("msg-sound", i), k.label(), k == kind).on_click(cx.listener(
+                move |s, _, _, cx| {
+                    s.notify_ui.sound_error = None;
+                    if k == Kind::Custom && !has {
+                        return Shell::pick_msg_file(cx);
+                    }
+                    s.set_msg_kind(k);
+                    cx.notify();
+                },
+            )));
+        }
+        if kind == Kind::Custom {
+            row = row.child(
+                super::button("msg-sound-pick", "Choose file…")
+                    .on_click(cx.listener(|_, _, _, cx| Shell::pick_msg_file(cx))),
+            );
+        }
+        row = row.child(
+            super::button("msg-sound-play", "▶")
+                .aria_label("Play the message sound")
+                .on_click(cx.listener(|s, _, _, _| s.message_sound())),
+        );
+        let note = match (&file, kind) {
+            (Some(n), Kind::Custom) => format!("Using {n}. It stays on this device only."),
+            _ => "Your own file stays on this device only (up to 200 KB, 3 seconds).".into(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(row)
+            .child(div().text_color(rgb(pal().muted)).child(note))
+            .when_some(self.notify_ui.sound_error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .id("msg-sound-error")
+                        .role(Role::Alert)
+                        .text_color(rgb(pal().error))
+                        .child(e),
+                )
+            })
+            .into_any_element()
     }
 
     /// The mentions inbox: a search for @you, every message that mentioned you, the new ones lit; a click opens its
