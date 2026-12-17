@@ -505,24 +505,21 @@ fn load_vst3(
     let processor = plugin
         .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
         .map_err(|e| e.to_string())?;
-    hosted(Instance::Vst3(plugin), processor)
+    Ok(hosted(Instance::Vst3(plugin), processor))
 }
 
 /// The insert for `processor` and the instance that stays on the main thread.
-fn hosted<P: crate::insert::Run + 'static>(
-    instance: Instance,
-    processor: P,
-) -> Result<(Box<dyn Insert>, Hosted), String> {
+fn hosted<P: crate::insert::Run + 'static>(instance: Instance, processor: P) -> (Box<dyn Insert>, Hosted) {
     let (token, latency) = (Arc::new(()), Arc::new(AtomicUsize::new(instance.latency_frames())));
     let insert = PluginInsert::new(processor, Arc::clone(&latency), Arc::clone(&token));
-    Ok((
+    (
         Box::new(insert),
         Hosted {
             instance,
             token,
             latency,
         },
-    ))
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -539,7 +536,7 @@ fn load_au(kind: u32, sub: u32, maker: u32, state: &[u8]) -> Result<(Box<dyn Ins
     let processor = plugin
         .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
         .map_err(|e| e.to_string())?;
-    hosted(Instance::Au(plugin), processor)
+    Ok(hosted(Instance::Au(plugin), processor))
 }
 
 #[cfg(not(target_os = "macos"))]

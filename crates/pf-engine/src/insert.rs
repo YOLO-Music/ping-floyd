@@ -159,7 +159,9 @@ mod tests {
     struct Minus;
     impl Run for Minus {
         fn run(&mut self, _: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error> {
-            output.iter_mut().for_each(|c| c.fill(-1.0));
+            for c in output.iter_mut() {
+                c.fill(-1.0);
+            }
             Ok(())
         }
     }

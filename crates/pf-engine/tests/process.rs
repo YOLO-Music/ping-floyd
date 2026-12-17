@@ -181,3 +181,163 @@ fn a_plugin_running_at_two_crashes_in_a_minute_is_bypassed_and_the_engine_runs_o
     let peak = call_peak(&mut reader, Duration::from_millis(400));
     assert!((peak - TONE).abs() < 0.01, "the strip runs on without it: {peak}");
 }
+
+/// A VST3 (`NeuralAmpModeler`, MIT) and an Audio Unit (Apple's `AUDelay`) in the engine on the null device, each
+/// editor opened by the engine as its own window on its main thread. Nothing plays: the null device discards its
+/// output. Run alone: `cargo test -p pf-engine --test process -- --ignored editors_open`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opens windows; needs NeuralAmpModeler.vst3 installed"]
+fn editors_open_in_the_engine_process_for_a_vst3_and_an_audio_unit() {
+    let bundle = std::path::Path::new("/Library/Audio/Plug-Ins/VST3/NeuralAmpModeler.vst3");
+    let class = pf_plugins::Module::load(bundle).unwrap().plugins()[0].class.to_string();
+    let vst3 = SlotSpec {
+        uid: "vst3:nam".into(),
+        name: "NeuralAmpModeler".into(),
+        insert: InsertSpec::Vst3 {
+            bundle: bundle.into(),
+            class,
+            component: Vec::new(),
+            controller: Vec::new(),
+        },
+        bypass: false,
+    };
+    let code = |s: &[u8; 4]| u32::from_be_bytes(*s);
+    let au = SlotSpec {
+        uid: "au:dely".into(),
+        name: "AUDelay".into(),
+        insert: InsertSpec::Au {
+            component_type: code(b"aufx"),
+            sub_type: code(b"dely"),
+            manufacturer: code(b"appl"),
+            state: Vec::new(),
+        },
+        bypass: false,
+    };
+    let (client, notices, _reader) = start("editors", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(vst3), Some(au), None])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(20), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    for slot in 0..3 {
+        client.send(&Request::OpenEditor { strip: 0, slot });
+    }
+    // The empty slot's refusal comes after both editors were opened (one thread, in order): any failure is seen.
+    let seen = wait_for(&notices, Duration::from_secs(20), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Failed { at: Some((0, 2)), .. }))
+    });
+    let failed: Vec<_> = seen
+        .iter()
+        .filter(|n| matches!(n, Notice::Engine(EngineEvent::Failed { .. })))
+        .collect();
+    assert_eq!(failed.len(), 1, "only the empty slot fails: {failed:?}");
+    // No sound check here: NeuralAmpModeler with no model loaded is silent.
+    if let Ok(shot) = std::env::var("PF_EDITOR_SHOT") {
+        let _ = std::process::Command::new("screencapture").args(["-x", &shot]).status();
+    }
+}
+
+/// macOS asks for the mic on behalf of the *responsible* process: the engine must inherit the app's (no disclaim),
+/// so the prompt and the grant are the app's own, through its `NSMicrophoneUsageDescription`, as for pf-host.
+/// Here the test binary stands in for the app. Nothing is opened: TCC is never asked.
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(unsafe_code)] // dlsym and a call through it
+fn the_engine_answers_to_the_app_for_the_mic_permission() {
+    // SAFETY: a NUL-terminated name looked up in the loaded images; libsystem has exported it since macOS 10.14.
+    let found = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"responsibility_get_pid_responsible_for_pid".as_ptr(),
+        )
+    };
+    assert!(!found.is_null(), "macOS's responsibility lookup is missing");
+    // SAFETY: its signature, `pid_t (pid_t)`.
+    let responsible: extern "C" fn(libc::pid_t) -> libc::pid_t = unsafe { std::mem::transmute(found) };
+    let (client, notices, _reader) = start("tcc", &[]);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        *n == Notice::Engine(EngineEvent::Ready)
+    });
+    let engine = libc::pid_t::try_from(client.engine_pid().unwrap()).unwrap();
+    let app = responsible(libc::pid_t::try_from(std::process::id()).unwrap());
+    assert!(app > 0);
+    assert_eq!(
+        responsible(engine),
+        app,
+        "the engine disclaimed the app's responsibility"
+    );
+}
+
+/// The engine on real Core Audio through #967's shared memory, VB-Cable only: a friend's 0.25 tone goes out on
+/// VB-Cable's pair, back in on its input 1, through a strip onto the call ring. Then the engine is killed: the
+/// restart reopens VB-Cable and the call ring resumes. Nothing reaches speakers. Refuses while another app runs
+/// VB-Cable. Run alone: `cargo test -p pf-engine --test process -- --ignored core_audio`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs VB-Cable, idle, at 48 kHz"]
+fn core_audio_through_shared_memory_on_vb_cable_survives_an_engine_restart() {
+    use pf_audio_io::Backend;
+    let vb = pf_audio_io::mac::CoreAudio
+        .devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name.contains("VB-Cable"))
+        .expect("VB-Cable installed"); // never any other device: speakers and headphones stay closed
+    assert!(
+        !pf_audio_io::mac::running_somewhere(&vb.id).unwrap(),
+        "another app is running VB-Cable; close it first"
+    );
+    assert_eq!(
+        vb.sample_rates,
+        [pf_audio::SampleRate::ENGINE],
+        "VB-Cable must already run at 48 kHz"
+    );
+
+    let (mut client, notices, mut reader) = start("coreaudio", &[]);
+    let mut friends = client.friends_writer().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let feeding = {
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let chunk = vec![TONE; 2 * 240]; // 5 ms of stereo, a DC "tone": exact through VB-Cable
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                while friends.queued() < 2 * 2_400 && friends.write(&chunk) {}
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    client.send(&Request::Open {
+        device: DeviceSpec {
+            backend: BackendKind::CoreAudio,
+            id: vb.id.0.clone(),
+            sample_rate: 48_000,
+            buffer: 128,
+            inputs: 2,
+            outputs: 2,
+        },
+    });
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    let before = call_peak(&mut reader, Duration::from_millis(600));
+    assert!(
+        before > 0.15,
+        "the friend's tone back through VB-Cable reaches the call ring: {before}"
+    );
+
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    let after = call_peak(&mut reader, Duration::from_millis(600));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    feeding.join().unwrap();
+    assert!(after > 0.15, "the call ring resumes after the restart: {after}");
+}

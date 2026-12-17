@@ -8,12 +8,11 @@ use pf_audio::{AudioCallback, BufferSize, Planar, SampleRate, StreamConfig};
 
 use objc2_core_audio::{
     AudioObjectPropertyAddress, AudioObjectSetPropertyData, kAudioDeviceProcessorOverload,
-    kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioDevicePropertyNominalSampleRate,
-    kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeGlobal,
+    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeGlobal,
 };
 
 use super::stream::{Counters, MacStream, Rt, ended, on_property};
-use super::{CoreAudio, Workgroup, address, find, get};
+use super::{CoreAudio, Workgroup, address, find};
 use crate::{Backend, DeviceInfo, Error, Stream, StreamStats};
 
 /// Copies input channel `c` to output channel `c`, or panics when told to.
@@ -178,14 +177,11 @@ fn vb_cable() -> DeviceInfo {
         [SampleRate::ENGINE],
         "VB-Cable must already run at 48 kHz"
     );
-    let busy = get(
-        find(&vb.id).unwrap(),
-        kAudioDevicePropertyDeviceIsRunningSomewhere,
-        kAudioObjectPropertyScopeGlobal,
-        0_u32,
-    );
     // Another client (e.g. an aggregate device a DAW or call app has open) shifts and drifts the loop.
-    assert_eq!(busy.unwrap(), 0, "another app is running VB-Cable; close it first");
+    assert!(
+        !super::running_somewhere(&vb.id).unwrap(),
+        "another app is running VB-Cable; close it first"
+    );
     vb
 }
 
