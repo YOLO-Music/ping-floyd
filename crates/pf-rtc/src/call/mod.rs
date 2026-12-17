@@ -297,7 +297,7 @@ fn source() -> NativeAudioSource {
     NativeAudioSource::new(off, 48_000, CHANNELS as u32, 0)
 }
 
-fn rtc_config(servers: &[pf_proto::IceServer]) -> RtcConfiguration {
+pub(crate) fn rtc_config(servers: &[pf_proto::IceServer]) -> RtcConfiguration {
     let mut config = RtcConfiguration::default();
     config.ice_servers = servers
         .iter()
