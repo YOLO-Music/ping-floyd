@@ -234,35 +234,34 @@ impl MixerWindow {
         // pan, then the fader with its meter on the same scale
         let t = this.clone();
         col = col.child(
-            slider(
-                ("pan", id.0),
-                &format!("Input {n} pan"),
-                f64::from(s.pan),
-                Slider {
-                    min: -1.0,
-                    max: 1.0,
-                    step: 0.05,
-                },
-                move |v, _, cx| {
-                    t.update(cx, |m, _| {
-                        m.send(C::Pan {
-                            strip: id,
-                            pan: v as f32,
-                        });
-                    })
-                    .ok();
-                },
-                window,
-                cx,
-            )
-            .w(px(WIDTH - 8.))
-            .h(gpui::rems(12. / 16.)),
-        );
-        col = col.child(
             div()
-                .text_size(gpui::rems(10. / 16.))
-                .text_color(rgb(pal().muted))
-                .child(s.pan_text.clone()),
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(super::knob::knob(
+                    ("pan", id.0),
+                    &format!("Input {n} pan"),
+                    f64::from(s.pan),
+                    move |v, _, cx| {
+                        t.update(cx, |m, _| {
+                            m.send(C::Pan {
+                                strip: id,
+                                pan: v as f32,
+                            });
+                        })
+                        .ok();
+                    },
+                    window,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .w(px(46.))
+                        .text_size(gpui::rems(11. / 16.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().muted))
+                        .child(s.pan_text.clone()),
+                ),
         );
         let meter = &self.meters[i];
         let (peak, tone) = meter.readout();
@@ -394,6 +393,28 @@ impl MixerWindow {
         if let Some(d) = &s.device {
             col = col.child(device_line(d, n, this));
         }
+        // the name plate on the foot: the strip's colour over the surface
+        let c = hex(&s.color);
+        col = col.child(
+            div()
+                .h(px(26.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_2()
+                .rounded(px(6.))
+                .bg(rgb(look::mix(pal().panel, c, 0.22)))
+                .border_1()
+                .border_color(look::tint(c, 0.4))
+                .text_size(gpui::rems(11. / 16.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(pal().text))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(s.name.clone()),
+        );
         col.into_any_element()
     }
 
