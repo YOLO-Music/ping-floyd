@@ -18,7 +18,7 @@ use crate::widgets::fader::{fader, scale};
 use crate::widgets::{Slider, TextInput, slider};
 
 /// A strip's width: every strip is this wide, so they line up.
-const WIDTH: f32 = 116.0;
+pub(super) const WIDTH: f32 = 116.0;
 
 impl MixerWindow {
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one strip's element tree, top to bottom
@@ -45,8 +45,8 @@ impl MixerWindow {
             .px_1()
             .text_color(rgb(pal().muted))
             .child("⠿")
-            .on_drag(DragStrip(id, s.name.clone().into()), |d, _, _, cx| {
-                cx.new(|_| Ghost(d.1.clone()))
+            .on_drag(DragStrip(id, s.name.clone().into(), i, hex(&s.color)), |d, _, _, cx| {
+                cx.new(|_| Ghost(d.1.clone(), d.3))
             })
             .on_key_down(move |e, _, cx| {
                 let to = match e.keystroke.key.as_str() {
@@ -54,7 +54,7 @@ impl MixerWindow {
                     "right" if i + 1 < count => i + 1,
                     _ => return,
                 };
-                t.update(cx, |m, _| m.send(C::Move { strip: id, to })).ok();
+                t.update(cx, |m, cx| m.move_strip(id, to, cx)).ok();
                 cx.stop_propagation();
             });
         let mut head = div().flex().items_center().gap_1();
@@ -131,10 +131,17 @@ impl MixerWindow {
                     .bg(rgb(hex(&s.color)))
                     .shadow(vec![look::glow(hex(&s.color), 12., 0.55)]),
             )
-            .drag_over::<DragStrip>(|st, _, _, _| st.bg(rgb(pal().row)))
-            .on_drop(cx.listener(move |m, d: &DragStrip, _, _| {
-                m.send(C::Move { strip: d.0, to: i });
-            }))
+            // the others make room: a gap opens on the side the dragged strip will land
+            .drag_over::<DragStrip>(move |st, d, _, _| {
+                if d.0 == id {
+                    st.opacity(0.4) // the lifted strip's place
+                } else if d.2 < i {
+                    st.mr(px(32.))
+                } else {
+                    st.ml(px(32.))
+                }
+            })
+            .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
             .child(head)
             .child(
                 look::well()
@@ -412,7 +419,7 @@ impl MixerWindow {
                 // the name plate at the very bottom: the strip's colour over the surface
                 .child(
                     div()
-                        .h(px(26.))
+                        .h(px(look::LAMP_H))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -478,6 +485,42 @@ impl MixerWindow {
         if let Some((_, field)) = self.name.as_ref().filter(|(s, _)| *s == id) {
             p = p.child(field.clone());
         }
+        let t = this.clone();
+        let count = self.vm.strips.len();
+        p = p.child(
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    chip(
+                        ("move-left", id.0),
+                        format!("Move input {n} left"),
+                        "◀ Move left".into(),
+                    )
+                    .aria_disabled(i == 0)
+                    .on_click({
+                        let t = t.clone();
+                        move |_, _, cx| {
+                            if i > 0 {
+                                t.update(cx, |m, cx| m.move_strip(id, i - 1, cx)).ok();
+                            }
+                        }
+                    }),
+                )
+                .child(
+                    chip(
+                        ("move-right", id.0),
+                        format!("Move input {n} right"),
+                        "Move right ▶".into(),
+                    )
+                    .aria_disabled(i + 1 >= count)
+                    .on_click(move |_, _, cx| {
+                        if i + 1 < count {
+                            t.update(cx, |m, cx| m.move_strip(id, i + 1, cx)).ok();
+                        }
+                    }),
+                ),
+        );
         let mut colors = div().flex().flex_wrap().gap(gpui::rems(2. / 16.));
         for (name, c) in COLORS {
             let picked = s.color_name.as_deref() == Some(*name);
@@ -778,7 +821,7 @@ impl MixerWindow {
                 .bg(rgb(if slot.problem.is_some() { 0x0045_2a2f } else { pal().row }))
                 .text_color(rgb(if slot.bypass { pal().muted } else { pal().text }))
                 .child(name.clone())
-                .on_drag(DragSlot(at, ghost), |d, _, _, cx| cx.new(|_| Ghost(d.1.clone())))
+                .on_drag(DragSlot(at, ghost), |d, _, _, cx| cx.new(|_| Ghost(d.1.clone(), BLUE)))
                 // a click opens its editor; the keyboard opens its menu (the same actions)
                 .on_click(sends(this, C::OpenEditor(at)))
                 .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, _, cx| {

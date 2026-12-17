@@ -69,21 +69,31 @@ pub(crate) enum Open {
 
 /// A strip being dragged by its grip.
 #[derive(Clone)]
-pub(crate) struct DragStrip(pub StripId, pub SharedString);
+pub(crate) struct DragStrip(pub StripId, pub SharedString, pub usize, pub u32);
 /// A slot being dragged (Alt/Option at the drop copies it).
 #[derive(Clone)]
 pub(crate) struct DragSlot(pub SlotAt, pub SharedString);
 
 /// What follows the pointer while dragging.
-pub(crate) struct Ghost(SharedString);
+pub(crate) struct Ghost(SharedString, u32);
 
 impl Render for Ghost {
+    /// A strip lifted off the lane: its name plate in its colour, a deep shadow.
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .w(px(strip::WIDTH))
+            .h(px(look::LAMP_H + 8.))
             .px_2()
-            .py_1()
-            .bg(rgb(BLUE))
-            .text_color(rgb(pal().bg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(10.))
+            .bg(rgb(look::mix(pal().panel, self.1, 0.35)))
+            .border_1()
+            .border_color(look::tint(self.1, 0.8))
+            .shadow(vec![look::shadow(10., 24., 0.5, false)])
+            .text_color(rgb(pal().text))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(self.0.clone())
     }
 }
@@ -118,6 +128,10 @@ pub struct MixerWindow {
     scenes: Option<scenes::Scenes>,
     /// Save a strip preset with its fader, pan, name and colour.
     pub(crate) looks: bool,
+    /// What the last strip move said, for screen readers.
+    moved: Option<String>,
+    /// The lane's scroll, so a drag at its edge can move it.
+    lane: gpui::ScrollHandle,
     mute_audio: bool,
 }
 
@@ -270,6 +284,8 @@ impl MixerWindow {
             saved: w.saved.clone(),
             scenes: None,
             looks: false,
+            moved: None,
+            lane: gpui::ScrollHandle::new(),
             mute_audio: w.mute_audio,
         }
     }
@@ -412,6 +428,22 @@ impl MixerWindow {
         let _ = self.commands.send(c); // the mixer task ends only at quit
     }
 
+    /// Move a strip to place `to` (a drag, ← →, or its menu), and say so.
+    pub(crate) fn move_strip(&mut self, id: StripId, to: usize, cx: &mut Context<Self>) {
+        let Some(s) = self.vm.strips.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let to = to.min(self.vm.strips.len().saturating_sub(1));
+        self.moved = Some(format!(
+            "{} moved to place {} of {}.",
+            s.name,
+            to + 1,
+            self.vm.strips.len()
+        ));
+        self.send(MixerCommand::Move { strip: id, to });
+        cx.notify();
+    }
+
     pub(crate) fn toggle(&mut self, open: Open, cx: &mut Context<Self>) {
         self.open = (self.open != Some(open)).then_some(open);
         self.name = None;
@@ -450,7 +482,7 @@ pub(crate) fn lamp(
         .focusable()
         .tab_stop(true)
         .flex_1()
-        .h(px(26.))
+        .h(px(look::LAMP_H))
         .rounded(px(6.))
         .flex()
         .items_center()
@@ -524,6 +556,7 @@ pub(crate) fn hex(c: &str) -> u32 {
 }
 
 impl Render for MixerWindow {
+    #[allow(clippy::too_many_lines)] // the window's element tree
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let strips: Vec<_> = (0..self.vm.strips.len())
@@ -582,7 +615,10 @@ impl Render for MixerWindow {
             .bg(rgb(pal().bg))
             .text_color(rgb(pal().text))
             .text_size(gpui::rems(12. / 16.))
-            .on_key_down(cx.listener(|m, e: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|m, e: &gpui::KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                    return; // the strip goes back where it was
+                }
                 if e.keystroke.key == "escape" && (m.open.is_some() || m.adding || m.scenes.is_some()) {
                     m.open = None;
                     m.scenes = None;
@@ -606,6 +642,22 @@ impl Render for MixerWindow {
                         .child(
                             div()
                                 .id("lane")
+                                .track_scroll(&self.lane)
+                                .on_drag_move(cx.listener(|m, e: &gpui::DragMoveEvent<DragStrip>, _, cx| {
+                                    // shortcut: scrolls on pointer moves only, not while it rests at the edge
+                                    let (x, b) = (e.event.position.x, e.bounds);
+                                    let step = if x < b.left() + px(48.) {
+                                        12.
+                                    } else if x > b.right() - px(48.) {
+                                        -12.
+                                    } else {
+                                        return;
+                                    };
+                                    let (at, max) = (m.lane.offset(), m.lane.max_offset());
+                                    m.lane
+                                        .set_offset(gpui::point((at.x + px(step)).clamp(-max.x, px(0.)), at.y));
+                                    cx.notify();
+                                }))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .overflow_x_scroll()
@@ -677,6 +729,13 @@ impl MixerWindow {
             .px_2()
             .pt_2()
             .child(self.render_tabs(cx))
+            .children(self.moved.clone().map(|t| {
+                div()
+                    .id("moved")
+                    .role(Role::Status)
+                    .text_color(rgb(pal().muted))
+                    .child(t)
+            }))
             .child(div().text_color(rgb(pal().muted)).child("Device"))
             .child(devices)
             .child(
@@ -837,17 +896,21 @@ impl MixerWindow {
                     ),
             )
             .child(
-                div().h(px(look::FOOT_H)).flex_none().pt_1().child(
-                    lamp(
-                        "protect",
-                        "Protect from clipping".into(),
-                        "Protect",
-                        m.protect,
-                        look::LED_GREEN,
-                    )
+                div()
+                    .h(px(look::FOOT_H))
                     .flex_none()
-                    .on_click(sends(this, MixerCommand::Protect(!m.protect))),
-                ),
+                    .pt(px(look::READOUT_H + 8.))
+                    .child(
+                        lamp(
+                            "protect",
+                            "Protect from clipping".into(),
+                            "Protect",
+                            m.protect,
+                            look::LED_GREEN,
+                        )
+                        .flex_none()
+                        .on_click(sends(this, MixerCommand::Protect(!m.protect))),
+                    ),
             )
     }
 }
