@@ -100,8 +100,8 @@ impl Shell {
     }
 
     /// `--smoke file.json`: `[{"at": ms, "do": "chat"|"file"|"react"|"voice"|"mixer"|"settings"|"join"|"click"|"stopclick"|
-    /// "playall"|"stopplay"|"deafen"|"chatpane"|"probe", ...}]`, each step `at` ms after the room accepted us (the steps in order).
-    /// Test copies only.
+    /// "playall"|"stopplay"|"deafen"|"chatpane"|"select"|"probe"|"jam-open"|"plays-for"|"play"|"notes"|"note"|"quality"|"max-all"|
+    /// "buffer", ...}]`, each step `at` ms after the room accepted us (the steps in order). Test copies only.
     fn start_script(file: &std::path::Path, cx: &mut Context<Self>) {
         let steps: Vec<serde_json::Value> = std::fs::read_to_string(file)
             .map_err(|e| e.to_string())
@@ -158,6 +158,16 @@ impl Shell {
                             s.send_command(Command::SetVoice(v));
                         }
                         "mixer" => s.toggle_mixer(cx),
+                        // the jam room by script: open the first song, Plays for, Play, the Notes panel and a note
+                        "jam-open" => {
+                            if let Some(song) = s.jam_vm.borrow().songs.first() {
+                                s.pane = Pane::Jam;
+                                s.send_command(Command::Jam(JamCmd::Open(song.id.clone())));
+                            }
+                        }
+                        "plays-for" | "play" | "notes" | "note" => s.jam.update(cx, |j, cx| j.smoke_step(st, cx)),
+                        // Voice and audio in User settings: what its chips and switch send (a script has no mouse)
+                        "quality" | "max-all" | "buffer" => s.smoke_setting(st, cx),
                         "settings" => {
                             let name = st["section"].as_str().unwrap_or("account");
                             let found = Section::ALL.into_iter().find(|x| x.label().to_lowercase() == name);
@@ -182,6 +192,7 @@ impl Shell {
                         "stopplay" => s.send_command(Command::Jam(JamCmd::StopPlay)),
                         "deafen" => s.toggle_deafen(),
                         "chatpane" => s.pane = Pane::Chat,
+                        "select" => s.jam.update(cx, super::jam::JamView::demo_select),
                         "probe" => s.jam.read(cx).probe(),
                         other => tracing::warn!("smoke: unknown step {other}"),
                     }
@@ -193,5 +204,34 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// Voice and audio in User settings, by script: what its chips and switch send (a script has no mouse).
+    fn smoke_setting(&mut self, st: &serde_json::Value, cx: &mut Context<Self>) {
+        match st["do"].as_str().unwrap_or_default() {
+            "quality" => {
+                let q = match st["to"].as_str() {
+                    Some("high") => pf_core::AudioQuality::High,
+                    Some("data") => pf_core::AudioQuality::DataSaver,
+                    _ => pf_core::AudioQuality::Max,
+                };
+                self.send_command(Command::SetAudioQuality(q));
+                self.set_prefs(|p| p.audio_quality = q, cx);
+            }
+            "max-all" => {
+                let on = st["on"].as_bool().unwrap_or(true);
+                self.send_command(Command::SetMaxEverything(on));
+                self.set_prefs(|p| p.max_all = on, cx);
+            }
+            _ => {
+                let b = if st["to"].as_str() == Some("smoothest") {
+                    pf_core::VoiceBuffer::Smoothest
+                } else {
+                    pf_core::VoiceBuffer::Lowest
+                };
+                self.send_command(Command::SetVoiceBuffer(b));
+                self.set_prefs(|p| p.voice_buffer = b, cx);
+            }
+        }
     }
 }

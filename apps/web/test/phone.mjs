@@ -418,6 +418,11 @@ try {
   check('Screen share: Stop share ends it for the friend too', (await b.until(`return !!$('.share .primary') && $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'false'`)) && (await a.until(`return !$('.voice-bar .share-btn').classList.contains('dot')`, 10000)));
   await b.key('Escape');
   // the mixer card (phone): A's own mic meter moves with the fake beep; Friends has B's dB fader and Mute for me
+  const mxMore = async (name) => {
+    await a.evaluate(`$('.mixer .more').click()`);
+    await a.until(`return !!$('.mixer [role=menuitem]')`);
+    await a.evaluate(`$$('.mixer [role=menuitem]').find((x) => x.textContent.trim() === '${name}').click()`);
+  };
   const live = `return __ctx.filter((c) => c.state !== 'closed').length`;
   const idle = await a.evaluate(live);
   await a.tap('.voice-bar .mixer-btn');
@@ -425,9 +430,11 @@ try {
   await a.key('Escape');
   check('Mixer: closed, the meter sleeps (its audio context is closed)', await a.until(`${live.replace('return ', 'return (')}) === ${idle}`), `${idle} -> ${await a.evaluate(live)}`);
   await a.tap('.voice-bar .mixer-btn');
-  check('Mixer: a sheet with Inputs and Friends segments and a To call card', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .card[aria-label="To call"]')`));
+  check('Mixer: a sheet with Inputs and Friends segments, the ⋯, and the input card (To call is under the ⋯)', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .more') && !!$('.mixer .card[aria-label=Voice]') && !$('.mixer .card[aria-label="To call"]')`));
   await a.evaluate(`window.__ramps = 0; const o = AudioParam.prototype.setTargetAtTime; AudioParam.prototype.setTargetAtTime = function (...x) { __ramps++; return o.apply(this, x); }`);
+  await mxMore('To call');
   check("Mixer: To call's peak readout shows the fake mic's level", await a.until(`const t = $('.mixer .peak')?.textContent ?? ''; return t.startsWith('Peak') && !t.includes('inf')`, 8000));
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check('Mixer: Trim is a dB fader on To call (+12.0 dB), kept per device', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && localStorage.trim === '12'`));
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 9; r.dispatchEvent(new Event('input', { bubbles: true }))`);
@@ -437,12 +444,14 @@ try {
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 24; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check("Mixer: a clip warning when the mic's peak hits full scale (the fake beep at +24 dB), and the meter turns red", await a.until(`return /^Clipping/.test($('.mixer .clip-warning')?.textContent.trim() ?? '') && !!$('.mixer .meter.clip')`, 10000));
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await a.evaluate(`$$('.mixer .chip').find((x) => x.textContent.trim() === 'Adjust').click()`);
+  await a.until(`return !!$('.mixer .toggle')`);
   await a.evaluate(`$('.mixer .toggle').click()`);
   check('Mixer: Auto level is a toggle; the Trim fader follows the rider (-12 to +24 dB) and is off, the manual Trim is kept', await a.until(`const o = $('.mixer .card output'); const v = parseFloat(o.textContent); return $('.mixer .toggle').getAttribute('aria-pressed') === 'true' && $('.mixer #trim').disabled && v !== 12 && v >= -12 && v <= 24 && localStorage.trim === '12' && localStorage.autoLevel === 'on'`, 15000), await a.evaluate(`return $('.mixer .card output').textContent`));
   check('Mixer: with Auto level on, the voice still flows to the friend', (await flow(b)).recv > 50);
   await a.evaluate(`$('.mixer .toggle').click()`);
   check('Mixer: Auto level off brings the manual Trim back (+12.0 dB)', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && !$('.mixer #trim').disabled && localStorage.autoLevel === 'off'`));
-  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
+  await mxMore('Scenes');
   check('Mixer: Scenes starts empty, with a name box and Save current', await a.until(`return $('.mixer .chips .empty')?.textContent.includes('No scenes') && !!$('.mixer input[aria-label="Scene name"]')`));
   await a.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'Loud'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
   check("Mixer: a saved scene is a chip, kept in pf-core's shape (a uuid, its name, the To call input with its trim)", await a.until(`const s = JSON.parse(localStorage.scenes ?? '[]')[0]; return $$('.mixer .chip.play').some((x) => x.textContent === 'Loud') && s?.name === 'Loud' && s.inputs[0].trim === 12 && /^[0-9a-f-]{36}$/.test(s.id)`));
@@ -456,10 +465,28 @@ try {
   await a.evaluate(`window.__t = []; const st = AudioParam.prototype.setTargetAtTime; AudioParam.prototype.setTargetAtTime = function (v, ...x) { __t.push(+v.toFixed(4)); return st.call(this, v, ...x); }; window.__swaps = 0; const rt = RTCRtpSender.prototype.replaceTrack; RTCRtpSender.prototype.replaceTrack = function (...x) { __swaps++; return rt.apply(this, x); }`);
   const ramps = () => a.evaluate(`return __t.slice(-5)`); // the graph's ramps in order: trim, left, right, Hear, Solo
   const mxSlide = (id, v) => a.evaluate(`const r = $('.mixer #${id}'); r.value = ${v}; r.dispatchEvent(new Event('input', { bubbles: true }))`);
-  const mxPress = (label) => a.evaluate(`$$('.mixer .toggle').find((x) => x.textContent.trim() === '${label}').click()`);
-  const mxPressed = (label) => a.evaluate(`return $$('.mixer .toggle').find((x) => x.textContent.trim() === '${label}').getAttribute('aria-pressed')`);
+  const mxPress = (label) => a.evaluate(`$$('.mixer .toggle, .mixer .actions .chip').find((x) => x.textContent.trim() === '${label}').click()`);
+  const mxPressed = (label) => a.evaluate(`return $$('.mixer .toggle, .mixer .actions .chip').find((x) => x.textContent.trim() === '${label}').getAttribute('aria-pressed')`);
   const mxOut = (id) => `$('.mixer #${id}').closest('.row').querySelector('output').textContent`;
-  check('Mixer (phone): an input card for the mic holds Trim, Auto level, Pan, Gate, Hear and Solo, all inside the 390 px screen', await a.until(`const c = $('.mixer .card[aria-label=Voice]'); const m = $('.mixer'); return !!c && ['#trim', '#pan'].every((s) => c.querySelector(s)) && ['Auto level', 'Gate', 'Hear', 'Solo'].every((l) => [...c.querySelectorAll('.toggle')].some((x) => x.textContent.trim() === l)) && m.scrollWidth <= m.clientWidth + 1`));
+  check('Mixer (phone): an input card for the mic holds Trim, Pan, Gate and Solo under Adjust, with Adjust, Send, Hear and Mute on it (44 px tall), all inside the 390 px screen', await a.until(`const c = $('.mixer .card[aria-label=Voice]'); const m = $('.mixer'); return !!c && ['#trim', '#pan'].every((s) => c.querySelector(s)) && ['Auto level', 'Gate', 'Solo'].every((l) => [...c.querySelectorAll('.toggle')].some((x) => x.textContent.trim() === l)) && ['Adjust', 'Send', 'Hear', 'Mute'].every((l) => [...c.querySelectorAll('.actions .chip')].some((x) => x.textContent.trim() === l && x.getBoundingClientRect().height >= 44 && !!x.querySelector('svg'))) && m.scrollWidth <= m.clientWidth + 1`));
+  const mxChip = (l) => `$$('.mixer .actions .chip').find((x) => x.textContent.trim() === '${l}')`;
+  await a.evaluate(`${mxChip('Adjust')}.click()`);
+  check('Adjust: a chip that closes and opens the settings (Auto level, Pan, Gate, Solo) under Trim', await a.until(`return $('.mixer .chip[aria-controls=adjust]').getAttribute('aria-expanded') === 'false' && !$('.mixer #pan')`));
+  await a.evaluate(`${mxChip('Adjust')}.click()`);
+  check('Adjust: opens them again', await a.until(`return !!$('.mixer #pan') && !!$('.mixer #adjust')`));
+  const swapsSend = await a.evaluate(`return __swaps`);
+  await mxPress('Send');
+  check('Send: off keeps the mic from friends (the sent track swaps to the silent graph), kept, and says Hear still plays it', (await a.until(`return localStorage.send === 'off' && __swaps > ${swapsSend} && $('.mixer .card[aria-label=Voice] .hint:last-child')?.textContent.startsWith('Send is off')`)) && (await mxPressed('Send')) === 'false');
+  await mxPress('Send');
+  check('Send: on again sends the mic direct (one more swap), kept', (await a.until(`return localStorage.send === 'on' && __swaps > ${swapsSend + 1}`)) && (await mxPressed('Send')) === 'true' && (await flow(b)).recv > 50);
+  await mxPress('Mute');
+  const muteOn = await a.until(`return $$('.mixer .actions .chip').find((x) => x.textContent.trim() === 'Mute').getAttribute('aria-pressed') === 'true' && !!$('.voice-bar [aria-label^=Unmute]')`);
+  await mxPress('Mute');
+  check('Mute: a chip on the card that mutes the call (the voice bar agrees), and unmutes', muteOn && (await a.until(`return !$('.voice-bar [aria-label^=Unmute]')`)));
+  await a.evaluate(`$('.mixer .more').click()`);
+  check('The ⋯ holds To call and Scenes, each 44 px tall', await a.until(`const m = $$('.mixer [role=menuitem]'); return m.map((x) => x.textContent.trim()).join() === 'To call,Scenes' && m.every((x) => x.getBoundingClientRect().height >= 44) && $('.mixer .more').getAttribute('aria-expanded') === 'true'`));
+  await a.evaluate(`$('.mixer .more').click()`);
+  await mxMore('To call');
   check('Protect: a lamp on To call, on by default, enabled (it loaded)', await a.evaluate(`const p = $('.mixer .card[aria-label="To call"] .toggle'); return p.textContent.trim() === 'Protect' && p.getAttribute('aria-pressed') === 'true' && !p.disabled && !!p.querySelector('svg')`));
   await mxPress('Protect');
   check('Protect: the lamp turns it off, saved', await a.until(`return localStorage.protect === 'off' && $('.mixer .card[aria-label="To call"] .toggle').getAttribute('aria-pressed') === 'false'`));
@@ -484,6 +511,7 @@ try {
     return { hot: peak(hot), quiet: quiet.every((v, i) => v === Math.fround(0.5 * Math.sin(i / 20))), shut: peak(shut.slice(24000)), open: peak(open.slice(24000)) }`);
   check('Protect: an offline render of +12 dBFS holds at -1 dBFS, the quiet part bit-exact', wk.hot <= 0.8914 && wk.hot > 0.88 && wk.quiet, JSON.stringify(wk));
   check("the gate's worklet keeps today's -50 dB threshold: -63 dB is closed (silence), -23 dB passes", wk.shut < 1e-4 && wk.open > 0.09, JSON.stringify(wk));
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   const swapsBefore = await a.evaluate(`return __swaps`);
   await mxPress('Gate');
   check('Gate: a toggle (off by default, kept) that opens its threshold slider (-50 dB) with a line on the live meter', await a.until(`return localStorage.gate === 'on' && $('.mixer #gate')?.value === '-50' && !!$('.mixer .meter .tick')`));
@@ -517,10 +545,11 @@ try {
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
   check("Output: a browser that can't move its output (no setSinkId) shows no picker", await a.until(`return !!$('.mixer .card') && !$('.mixer [role=group][aria-label^=Output]')`));
   await a.evaluate(`HTMLMediaElement.prototype.setSinkId = __sink; $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
-  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
+  await mxMore('Scenes');
   await a.evaluate(`$$('.mixer .chip.play').find((x) => x.textContent === 'Louder').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   check('Mixer: loading the scene brings the trim back', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB'`));
-  await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
+  await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click()`);
+  await mxMore('Scenes');
   await a.evaluate(`$('.mixer [aria-label="Delete Louder"]').click()`);
   check('Mixer: a deleted scene is gone', await a.until(`return !!$('.mixer .chips .empty') && JSON.parse(localStorage.scenes).length === 0`));
   // a blocked or full storage: the write throws, the page says so once and keeps working
