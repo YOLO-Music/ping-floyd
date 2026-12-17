@@ -3,6 +3,7 @@
 pub mod call_model;
 pub mod call_view;
 mod chat;
+pub mod ears;
 pub mod jam;
 mod join;
 mod overlay;
@@ -178,6 +179,13 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     .child(label)
 }
 
+/// What fills the room view beside the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Chat,
+    Jam,
+}
+
 /// The window's one view.
 pub struct Shell {
     commands: mpsc::UnboundedSender<Command>,
@@ -227,9 +235,9 @@ pub struct Shell {
     password: Entity<TextInput>,
     message: Entity<TextInput>,
     focus: Option<Focus>,
-    /// The jam room, and whether it fills the room view instead of the chat.
+    /// The jam room, and what fills the room view: the chat or it.
     jam: Entity<jam::JamView>,
-    show_jam: bool,
+    pane: Pane,
     started: Instant,
     bench_log: Option<PathBuf>,
     keys: crate::keys::Keys,
@@ -242,6 +250,8 @@ pub struct Shell {
     mixer: MixerWiring,
     /// The mixer's own window while it's open.
     mixer_window: Option<gpui::WindowHandle<MixerWindow>>,
+    /// Its window is on its way: a second click waits for it instead of opening two.
+    mixer_opening: bool,
 }
 
 impl Shell {
@@ -378,7 +388,7 @@ impl Shell {
             message,
             focus: Some(Focus::Join),
             jam,
-            show_jam: false,
+            pane: Pane::Chat,
             started: w.started,
             bench_log: w.bench_log,
             keys: crate::keys::Keys::load(&w.settings),
@@ -390,6 +400,7 @@ impl Shell {
             exit_after_first_frame: w.exit_after_first_frame,
             mixer: w.mixer,
             mixer_window: None,
+            mixer_opening: false,
         };
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
@@ -611,12 +622,21 @@ impl Shell {
         {
             return;
         }
+        if self.mixer_opening {
+            return;
+        }
+        self.mixer_opening = true;
         let opening = crate::mixer::open(self.mixer.clone(), cx);
-        cx.spawn(async move |this, cx| match opening.await {
-            Ok(h) => {
-                this.update(cx, |s, _| s.mixer_window = Some(h)).ok();
-            }
-            Err(e) => tracing::warn!("opening the mixer: {e:#}"),
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |s, _| {
+                s.mixer_opening = false;
+                match opened {
+                    Ok(h) => s.mixer_window = Some(h),
+                    Err(e) => tracing::warn!("opening the mixer: {e:#}"),
+                }
+            })
+            .ok();
         })
         .detach();
     }

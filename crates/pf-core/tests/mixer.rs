@@ -63,7 +63,8 @@ fn todays_saved_inputs_load_and_save_back_with_the_fields_next_does_not_use() {
     st.set(
         "inputs",
         r#"[{"id":"mic1","label":"MacBook Mic","gain":0.5,"muted":false,"send":true,"ns":"strong","agc":false,"gate":true,"threshold":-40},
-            {"id":"scarlett","type":"guitar","key":"g1","gain":1,"muted":true,"send":false,"name":"Bass","color":"teal","channel":1}]"#,
+            {"id":"scarlett","type":"guitar","key":"g1","gain":1,"muted":true,"send":false,"name":"Bass","color":"teal","channel":1},
+            {"id":"scarlett","type":"guitar","key":"k2","music":true,"channel":0}]"#,
     );
     st.set("protect", "off");
     let mut m = Mixer::load(&st);
@@ -82,6 +83,11 @@ fn todays_saved_inputs_load_and_save_back_with_the_fields_next_does_not_use() {
     assert_eq!((bass.mute, bass.send), (true, false));
     assert!(!vm.master.protect);
     assert_eq!(strips(&m.start())[1].input, EngineInput::Mono(1));
+    assert_eq!(
+        strips(&m.start())[2].input,
+        EngineInput::Stereo(0),
+        "a music strip holds In 1 and In 2"
+    );
 
     m.apply(
         C::Name {
@@ -155,6 +161,17 @@ fn listen_and_solo_drive_the_monitor_and_are_never_saved() {
     m.apply(C::Trim { strip: s, db: 30.0 }, &st);
     let v = &m.vm().strips[0];
     assert_eq!((v.pan_text.as_str(), v.trim_text.as_str()), ("L 30", "+24.0 dB"));
+    // closing the window turns them off: nothing would show them
+    m.apply(
+        C::Listen {
+            strip: StripId(0),
+            on: true,
+        },
+        &st,
+    );
+    let out = m.apply(C::Closed, &st);
+    assert_eq!(out.last(), Some(&EngineChange::Monitor { on: false }));
+    assert!(!m.vm().strips[0].listen);
 }
 
 #[test]
@@ -459,4 +476,69 @@ async fn the_task_starts_the_engine_then_follows_commands() {
     assert!(matches!(core.engine.recv().await, Some(EngineChange::Mix { mix, .. }) if !mix.send));
     drop(core.commands);
     task.await.unwrap();
+}
+
+/// A strip's rack is its own across launches: a new strip never loads, overwrites or removes another's.
+#[test]
+fn a_new_strip_never_takes_another_strips_saved_rack() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let add = |m: &mut Mixer| {
+        let input = C::AddInput {
+            id: String::new(),
+            label: "USB mic".into(),
+            low_latency: false,
+        };
+        m.apply(input, &st);
+    };
+    add(&mut m);
+    m.apply(
+        C::Place {
+            at: at(1, 0),
+            uid: Some("VST3-amp".into()),
+        },
+        &st,
+    );
+    m.apply(C::Remove(StripId(0)), &st);
+    // the next launch numbers strips from 0 again
+    let mut m = Mixer::load(&st);
+    add(&mut m);
+    let vm = m.vm();
+    assert_eq!(vm.strips[0].slots[0].uid.as_deref(), Some("VST3-amp"));
+    assert!(
+        vm.strips[1].slots.iter().all(|s| s.uid.is_none()),
+        "the new strip's rack is empty"
+    );
+    let new = vm.strips[1].id;
+    m.apply(C::Remove(new), &st);
+    assert_eq!(
+        Mixer::load(&st).vm().strips[0].slots[0].uid.as_deref(),
+        Some("VST3-amp"),
+        "still saved"
+    );
+}
+
+/// Saved slots load once a scan names their plug-ins: the layout goes again, only when the list changed.
+#[test]
+fn a_scan_sends_the_layout_again_so_saved_plug_ins_load() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Place {
+            at: at(0, 0),
+            uid: Some("VST3-amp".into()),
+        },
+        &st,
+    );
+    let list = vec![fx("VST3-amp", "Amp", "Acme")];
+    assert!(matches!(
+        m.apply(C::Plugins(list.clone()), &st)[..],
+        [EngineChange::Strips(_)]
+    ));
+    assert!(
+        m.apply(C::Plugins(list), &st).is_empty(),
+        "the same list: nothing to send"
+    );
+    m.apply(C::Plugins(vec![fx("VST3-other", "Other", "Acme")]), &st);
+    assert_eq!(m.vm().strips[0].slots[0].problem.as_deref(), Some("Not installed"));
 }

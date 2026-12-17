@@ -126,17 +126,27 @@ impl Shell {
             .child(self.render_share_buttons(cx))
             .child(self.render_voice_list(cx))
             .child(
-                button("jam-room", if self.show_jam { "Back to chat" } else { "Jam room" }).on_click(cx.listener(
-                    |s, _, window, cx| {
-                        s.show_jam = !s.show_jam;
-                        if s.show_jam {
-                            window.focus(&s.jam.focus_handle(cx), cx);
-                        } else {
-                            s.focus = Some(super::Focus::Message);
-                        }
-                        cx.notify();
+                button(
+                    "jam-room",
+                    if self.pane == super::Pane::Jam {
+                        "Back to chat"
+                    } else {
+                        "Jam room"
                     },
-                )),
+                )
+                .on_click(cx.listener(|s, _, window, cx| {
+                    s.pane = if s.pane == super::Pane::Jam {
+                        super::Pane::Chat
+                    } else {
+                        super::Pane::Jam
+                    };
+                    if s.pane == super::Pane::Jam {
+                        window.focus(&s.jam.focus_handle(cx), cx);
+                    } else {
+                        s.focus = Some(super::Focus::Message);
+                    }
+                    cx.notify();
+                })),
             )
             .child(leave);
         let t = this.clone();
@@ -146,7 +156,7 @@ impl Shell {
         if reconnecting {
             side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
         }
-        let main = if self.show_jam {
+        let main = if self.pane == super::Pane::Jam {
             div().flex_1().min_w(px(0.)).child(self.jam.clone())
         } else {
             main

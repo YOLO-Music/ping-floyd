@@ -4,27 +4,32 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb, rgba, transparent_black,
+    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb, rgba, transparent_black,
 };
+
+use pf_proto::MemberId;
 
 use super::Shell;
 use super::call_model::{
     CallAction, CallFeed, CallScreen, DockButton, Mic, Status, TileVm, VoiceChannelVm, call_screen, fit_grid,
+    my_channel,
 };
+use super::ears::{EarsPop, Track, ears_vm};
+use crate::theme::{ERROR, MUTED, PANEL, SURFACE, TEXT, contrast};
+use crate::widgets::a11y::focus_ring;
 
 /// Runs a voice UI action; the shell turns it into a `Command`.
 pub type OnAction = Rc<dyn Fn(CallAction, &mut Window, &mut App)>;
 
 const WELL: u32 = 0x0011_111b;
 const TILE: u32 = 0x0018_1825;
-const PANEL: u32 = 0x0031_3244;
-const RAISED: u32 = 0x0045_475a;
-const TEXT: u32 = 0x00cd_d6f4;
-const MUTED_TEXT: u32 = 0x00a6_adc8;
+// the call's own colours; the rest are the theme's (its contrast test covers those, ours is below)
 const GREEN: u32 = 0x00a6_e3a1;
 const AMBER: u32 = 0x00f9_e2af;
-const RED: u32 = 0x00f3_8ba8;
+const RED: u32 = ERROR;
+/// The letter avatar's dark ink, for the light colours white is unreadable on (today's `inkOn`).
+const DARK_INK: u32 = 0x0011_1214;
 const ASPECT: f32 = 16.0 / 9.0;
 const GAP: f32 = 8.0;
 
@@ -61,6 +66,15 @@ fn tint(color: u32) -> u32 {
     mix(16) | mix(8) | mix(0)
 }
 
+/// White or dark letters, whichever reads better on `color`.
+pub(super) fn ink_on(color: u32) -> u32 {
+    if contrast(0x00ff_ffff, color) >= contrast(DARK_INK, color) {
+        0x00ff_ffff
+    } else {
+        DARK_INK
+    }
+}
+
 fn avatar(t: &TileVm, size: f32) -> gpui::Div {
     div()
         .flex_none()
@@ -70,7 +84,7 @@ fn avatar(t: &TileVm, size: f32) -> gpui::Div {
         .items_center()
         .justify_center()
         .bg(rgb(t.color))
-        .text_color(rgb(0x00ff_ffff))
+        .text_color(rgb(ink_on(t.color)))
         .text_size(px(size * 0.45))
         .font_weight(gpui::FontWeight::BOLD)
         .child(t.initial.clone())
@@ -90,7 +104,7 @@ fn bars(id: SharedString, level: u8, text: &str) -> gpui::Stateful<gpui::Div> {
         .h(px(10.));
     for (i, h) in [4.0, 7.0, 10.0].into_iter().enumerate() {
         let on = i < usize::from(level);
-        b = b.child(div().w(px(3.)).h(px(h)).bg(rgb(if on { color } else { RAISED })));
+        b = b.child(div().w(px(3.)).h(px(h)).bg(rgb(if on { color } else { SURFACE })));
     }
     b
 }
@@ -110,7 +124,7 @@ fn chip(text: &'static str) -> gpui::Div {
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
     let mut out = Vec::new();
     if t.you {
-        out.push(div().text_color(rgb(MUTED_TEXT)).child("you").into_any_element());
+        out.push(div().text_color(rgb(MUTED)).child("you").into_any_element());
     }
     if let Some(m) = t.mic.label() {
         out.push(
@@ -138,7 +152,7 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
             div()
                 .id(SharedString::from(format!("{key}-ms-{}", t.id.0)))
                 .tooltip(tip(text.clone()))
-                .text_color(rgb(MUTED_TEXT))
+                .text_color(rgb(MUTED))
                 .child(d.clone())
                 .into_any_element(),
         );
@@ -152,20 +166,15 @@ fn opens_ears(el: gpui::Stateful<gpui::Div>, t: &TileVm, on: &OnAction) -> gpui:
     if t.you {
         return el;
     }
-    let (id, a, b) = (t.id.clone(), on.clone(), on.clone());
-    let key_id = id.clone();
-    el.role(Role::Button)
+    let (id, a) = (t.id.clone(), on.clone());
+    // GPUI clicks a focused element on Enter and Space itself
+    focus_ring(el)
+        .role(Role::Button)
         .aria_label(format!("{}: volume, mute", t.name))
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
         .on_click(move |_, w, cx| a(CallAction::OpenEars(id.clone()), w, cx))
-        .on_key_down(move |e, w, cx| {
-            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                b(CallAction::OpenEars(key_id.clone()), w, cx);
-                cx.stop_propagation();
-            }
-        })
 }
 
 fn tile(t: &TileVm, w: f32, on: &OnAction) -> gpui::Stateful<gpui::Div> {
@@ -228,12 +237,10 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
     let fill = if b.apart || b.pressed == Some(true) {
         RED
     } else {
-        RAISED
+        SURFACE
     };
-    let (action, a, k) = (b.action.clone(), on.clone(), on.clone());
-    let key_action = action.clone();
-    let mut el = div()
-        .id(b.id)
+    let (action, a) = (b.action.clone(), on.clone());
+    let mut el = focus_ring(div().id(b.id))
         .role(Role::Button)
         .aria_label(b.label)
         .tooltip(tip(b.label))
@@ -247,12 +254,6 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         .justify_center()
         .bg(rgb(fill))
         .on_click(move |_, w, cx| a(action.clone(), w, cx))
-        .on_key_down(move |e, w, cx| {
-            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                k(key_action.clone(), w, cx);
-                cx.stop_propagation();
-            }
-        })
         .child(glyph);
     if let Some(p) = b.pressed {
         el = el.aria_toggled(p.into());
@@ -264,7 +265,8 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
 }
 
 /// The call view: the channel and status, the tiles fitted into what `measured` says is left, the dock under them.
-pub fn call_area(s: &CallScreen, measured: &Measured, on: &OnAction) -> gpui::Div {
+/// `stage`: a share or camera above the tiles (#1002's), while there is one.
+pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Measured, on: &OnAction) -> gpui::Div {
     let (width, height) = measured.get();
     let (cols, w) = fit_grid(s.tiles.len(), width, height, ASPECT, GAP);
     // the grid's own width, so the tiles wrap after `cols` of them
@@ -300,7 +302,7 @@ pub fn call_area(s: &CallScreen, measured: &Measured, on: &OnAction) -> gpui::Di
         .gap_2()
         .child(grid);
     if s.alone {
-        middle = middle.child(div().text_color(rgb(MUTED_TEXT)).child("Waiting for friends to join…"));
+        middle = middle.child(div().text_color(rgb(MUTED)).child("Waiting for friends to join…"));
     }
     let dock = div()
         .id("call-dock")
@@ -331,6 +333,7 @@ pub fn call_area(s: &CallScreen, measured: &Measured, on: &OnAction) -> gpui::Di
                     .child(s.status.text()),
             ),
         )
+        .children(stage)
         .child(middle)
         .child(dock)
 }
@@ -346,8 +349,7 @@ pub fn voice_list(list: &[VoiceChannelVm], on: &OnAction) -> gpui::Div {
             format!("Join voice: {}", c.name)
         };
         out = out.child(
-            div()
-                .id(SharedString::from(format!("voice-channel-{}", c.name)))
+            focus_ring(div().id(SharedString::from(format!("voice-channel-{}", c.name))))
                 .role(Role::Button)
                 .aria_label(label)
                 .focusable()
@@ -355,8 +357,8 @@ pub fn voice_list(list: &[VoiceChannelVm], on: &OnAction) -> gpui::Div {
                 .cursor_pointer()
                 .px_2()
                 .rounded_sm()
-                .bg(rgb(if c.here { RAISED } else { PANEL }))
-                .text_color(rgb(if c.here { TEXT } else { MUTED_TEXT }))
+                .bg(rgb(if c.here { SURFACE } else { PANEL }))
+                .text_color(rgb(if c.here { TEXT } else { MUTED }))
                 .on_click(move |_, w, cx| a(CallAction::JoinVoice(name.clone()), w, cx))
                 .child(format!("🔊 {}", c.name)),
         );
@@ -395,16 +397,31 @@ pub(super) struct VoiceUi {
     /// In voice, a text channel picked: the chat instead of the call (like Discord).
     pub(super) show_chat: bool,
     measured: Measured,
+    /// The friend whose quick popover is open, and where it was clicked.
+    ears_open: Option<(MemberId, Point<Pixels>)>,
+    pop: Option<Entity<EarsPop>>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 impl Shell {
-    fn voice_action(&mut self, a: &CallAction, cx: &mut Context<Self>) {
-        let mine = call_screen(&self.people, &self.voice_ui.feed).map(|s| s.channel);
+    fn voice_action(&mut self, a: &CallAction, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let mine = my_channel(&self.people).map(str::to_string);
         match a {
             // our own channel again: only show the call
             CallAction::JoinVoice(c) if mine.as_ref() == Some(c) => {}
-            // shortcut: the quick popover is slice 2 (#1011); until then a tile's click does nothing
-            CallAction::OpenEars(_) => {}
+            // shortcut: opened by keyboard it sits at the pointer, not by the focused tile; anchor it to the element then
+            CallAction::OpenEars(id) => self.voice_ui.ears_open = Some((id.clone(), at)),
+            // shortcut: Profile opens #998's person card once it lands; until then it only closes the popover
+            CallAction::CloseEars | CallAction::OpenProfile(_) => self.voice_ui.ears_open = None,
+            // shortcut: kept in the UI's feed until #994 adds `Command::SetEars` (then sent, and the Store keeps it)
+            CallAction::SetEars { name, ears } => {
+                self.voice_ui.feed.ears.insert(name.clone(), *ears);
+            }
             _ => {
                 if let Some(c) = a.command() {
                     self.send_command(c);
@@ -419,15 +436,48 @@ impl Shell {
 
     fn on_action(cx: &mut Context<Self>) -> OnAction {
         let this = cx.weak_entity();
-        Rc::new(move |a, _, cx| {
-            this.update(cx, |s, cx| s.voice_action(&a, cx)).ok();
+        Rc::new(move |a, w, cx| {
+            let at = w.mouse_position();
+            this.update(cx, |s, cx| s.voice_action(&a, at, cx)).ok();
         })
     }
 
-    /// The sidebar's voice channels and who is in each.
-    pub(super) fn render_voice_list(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// The sidebar's voice channels and who is in each, and the quick popover when one is open.
+    pub(super) fn render_voice_list(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let on = Self::on_action(cx);
         let list = super::call_model::voice_list(&self.room.voice_channels, &self.people, &self.voice_ui.feed);
-        voice_list(&list, &Self::on_action(cx))
+        let feed = &self.voice_ui.feed;
+        let open = self.voice_ui.ears_open.clone();
+        // a friend who left voice takes their popover with them
+        let vm = open
+            .as_ref()
+            .and_then(|(id, _)| ears_vm(&self.people, feed, id, now_ms()));
+        if vm.is_none() {
+            self.voice_ui.ears_open = None;
+        }
+        let ears = vm
+            .as_ref()
+            .and_then(|v| feed.ears.get(&v.name).copied())
+            .unwrap_or_default();
+        let levels = vm.as_ref().map_or([None; 2], |v| {
+            [Track::Voice, Track::Instrument].map(|t| feed.levels.get(&(v.id.clone(), t)).copied())
+        });
+        let pop = self
+            .voice_ui
+            .pop
+            .get_or_insert_with(|| cx.new(|_| EarsPop::default()))
+            .clone();
+        pop.update(cx, |p, cx| {
+            *p = EarsPop {
+                vm,
+                ears,
+                levels,
+                at: open.map_or_else(Point::default, |(_, at)| at),
+                on: Some(on.clone()),
+            };
+            cx.notify();
+        });
+        voice_list(&list, &on).child(pop)
     }
 
     /// The call view, while we are in voice and haven't picked a text channel.
@@ -436,13 +486,35 @@ impl Shell {
             return None;
         }
         let s = call_screen(&self.people, &self.voice_ui.feed)?;
-        Some(call_area(&s, &self.voice_ui.measured, &Self::on_action(cx)))
+        // shortcut: the share sits above the tiles; today's strip of tiles under a full-size share comes with #1002's layout
+        let stage = self.render_stage(cx).map(IntoElement::into_any_element);
+        Some(call_area(&s, stage, &self.voice_ui.measured, &Self::on_action(cx)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letters_and_status_read_on_their_colours() {
+        for c in [
+            0x0058_65f2,
+            0x003b_a55c,
+            0x00e6_7e22,
+            0x00ed_4245,
+            0x00eb_459e,
+            0x009b_59b6,
+            0x001a_bc9c,
+            0x00f0_b232,
+        ] {
+            assert!(contrast(ink_on(c), c) >= 3.0, "{c:06x}: {}", contrast(ink_on(c), c));
+        }
+        assert_eq!(ink_on(0x00f0_b232), DARK_INK, "yellow gets dark letters");
+        for fg in [AMBER, GREEN, TEXT, MUTED] {
+            assert!(contrast(fg, WELL) >= 4.5, "{fg:06x} on the well");
+        }
+    }
 
     #[test]
     fn a_tint_is_twelve_percent_of_the_colour() {
