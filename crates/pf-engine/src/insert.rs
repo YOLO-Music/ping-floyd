@@ -30,6 +30,10 @@ impl Insert for Marked {
         self.inner.latency_frames()
     }
 
+    fn set_bypass(&mut self, on: bool) {
+        self.inner.set_bypass(on);
+    }
+
     fn reset(&mut self) {
         self.inner.reset();
     }
@@ -42,6 +46,10 @@ pub(crate) struct PluginInsert {
     latency: usize,
     /// The block's input, copied out so the plug-in writes the block in place.
     scratch: Vec<f32>,
+    /// The dry input delayed by `latency` (left then right), fed every block so a soft bypass is seamless.
+    ring: Vec<f32>,
+    pos: usize,
+    bypassed: bool,
     _token: Arc<()>,
 }
 
@@ -51,6 +59,9 @@ impl PluginInsert {
             processor,
             latency,
             scratch: vec![0.0; 2 * BLOCK],
+            ring: vec![0.0; 2 * latency],
+            pos: 0,
+            bypassed: false,
             _token: token,
         }
     }
@@ -70,11 +81,40 @@ impl Insert for PluginInsert {
         l_in[..n].copy_from_slice(l);
         r_in[..n].copy_from_slice(r);
         // An error leaves what the plug-in wrote; nothing to log from here (ADR-032).
-        let _ = self.processor.process(&[&l_in[..n], &r_in[..n]], &mut [l, r]);
+        let mut outs = [l, r];
+        let _ = self.processor.process(&[&l_in[..n], &r_in[..n]], &mut outs);
+        // Soft bypass (pf_audio::Insert): the plug-in still ran, so its tails die out, but the block is the dry
+        // input delayed by the plug-in's latency, so bypassing never moves the strip's timing.
+        let [l, r] = outs;
+        let lat = self.latency;
+        for i in 0..n {
+            let (dl, dr) = if lat == 0 {
+                (l_in[i], r_in[i])
+            } else {
+                let out = (self.ring[self.pos], self.ring[lat + self.pos]);
+                self.ring[self.pos] = l_in[i];
+                self.ring[lat + self.pos] = r_in[i];
+                self.pos = (self.pos + 1) % lat;
+                out
+            };
+            if self.bypassed {
+                l[i] = dl;
+                r[i] = dr;
+            }
+        }
     }
 
     fn latency_frames(&self) -> usize {
         self.latency
+    }
+
+    fn set_bypass(&mut self, on: bool) {
+        self.bypassed = on;
+    }
+
+    fn reset(&mut self) {
+        self.ring.fill(0.0);
+        self.pos = 0;
     }
 }
 
@@ -85,4 +125,6 @@ impl Insert for TestAbort {
     fn process(&mut self, _audio: &mut Planar<'_>) {
         std::process::abort();
     }
+
+    fn set_bypass(&mut self, _: bool) {}
 }
