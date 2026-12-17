@@ -172,7 +172,7 @@ pub fn how_to_allow(what: Permission) -> String {
 /// Opens the System Settings pane where `what` is allowed. Does nothing off Mac.
 pub fn open_settings(what: Permission, cx: &App) {
     if cfg!(target_os = "macos") {
-        cx.open_url(settings_url(what));
+        open_url(settings_url(what), cx);
     }
 }
 
@@ -282,6 +282,16 @@ pub fn launched_at_login() -> bool {
 
 /// Set once at start by a test copy (`--mute-audio`): the OS settings and global hotkeys stay untouched.
 pub static TEST_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opens `url` in the browser, except from a test copy (`--mute-audio`), which logs it: tests never open the owner's
+/// browser. Every external open goes through here.
+pub fn open_url(url: &str, cx: &App) {
+    if TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+        tracing::info!("test copy: not opened: {url}");
+    } else {
+        cx.open_url(url);
+    }
+}
 
 /// A test copy (`--mute-audio`) never changes the OS's Start with the computer. Call once at start.
 pub fn mark_test_copy(on: bool) {

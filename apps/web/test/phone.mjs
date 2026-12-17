@@ -10,6 +10,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { BUILTIN } from '../src/room-effects.js';
+import { rules } from './rules.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
@@ -123,6 +125,10 @@ async function page(phone) {
   });
   // the message cue is two oscillators: the test counts what was scheduled, never hears it
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__osc = 0; const co = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { __osc++; return co.call(this); };` });
+  // the call's cues are built with `new OscillatorNode`: counted the same way, never heard. A refused camera, on request.
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__oscn = 0; const O = OscillatorNode; window.OscillatorNode = class extends O { constructor(...a) { super(...a); __oscn++; } }; window.__refuse = 0; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (c) => (c?.video && __refuse > 0 && __refuse-- ? Promise.reject(new DOMException('Permission denied', 'NotAllowedError')) : gum(c)); window.__ctx = []; const AC = AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); __ctx.push(this); } }; window.__amber = false; new MutationObserver(() => { if (document.querySelector('.voice-bar.connecting')) __amber = true; }).observe(document, { subtree: true, attributes: true, childList: true });`
+  });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
   if (phone) {
     // an iPhone: friends play through Web Audio (the loudspeaker), the Speaker button switches to the earpiece
@@ -161,6 +167,7 @@ const join = (p, room, name) =>
     $('.join-card button.primary').click()`);
 
 try {
+  rules(check);
   const room = `web${Date.now().toString(36)}`;
   const a = await page(true);
   const b = await page(false);
@@ -195,13 +202,13 @@ try {
   check('phone: joining leaves the message box unfocused', await a.evaluate(`return document.activeElement?.tagName !== 'INPUT'`));
 
   // untrusted text is text
-  await b.until(`return !!$('.composer input')`);
-  await b.evaluate(`const i = $('.composer input'); i.value = '<b id=x>hi</b>'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  await b.until(`return !!$('.composer textarea')`);
+  await b.evaluate(`const i = $('.composer textarea'); i.value = '<b id=x>hi</b>'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   check('a message from a friend shows as text, never markup', await a.until(`return $$('.msg .text').some((t) => t.textContent.includes('<b id=x>hi</b>')) && !document.getElementById('x')`));
 
   // the dot on ☰ and the Chat tab while away
   await a.tap('.tab:nth-child(4)');
-  await b.evaluate(`const i = $('.composer input'); i.value = 'news'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  await b.evaluate(`const i = $('.composer textarea'); i.value = 'news'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   check('phone: a dot on the Chat tab and on ☰ while away', await a.until(`return $('.tab.dot') && $('.menu-btn.dot')`));
   check('People tab: ☰ and People on top', await a.evaluate(`return $('.top .title').textContent === 'People' && !!$('.menu-btn')`));
   await a.tap('.tab:nth-child(1)');
@@ -272,15 +279,81 @@ try {
   check('web call: five lossy polls show the chip "losing packets: try High." (round trip in its tooltip)', await b.until(`return $('.loss-hint')?.textContent.trim() === 'Audio to friends is losing packets: try High.' && $('.loss-hint').title === 'Round trip to friends: 50 ms'`, 25000), await b.evaluate(`return $('.loss-hint')?.outerHTML ?? 'none'`));
   await b.evaluate(`RTCPeerConnection.prototype.getStats = window.__realStats`);
   check('web call: a good poll clears the chip', await b.until(`return !$('.loss-hint')`, 15000));
-  // the camera (a fake device only): A turns it on, B sees A's tile show a video with frames; off, it goes
-  await a.tap('.voice-bar .cam');
+  // --- Calls (#1125): the cues, Audio quality, delays, call states ---
+  check('cues: B joining plays the knock on A (three thumps scheduled on Web Audio), never a sound', await a.until(`return __oscn === 3`), await a.evaluate(`return __oscn`));
+  check('call states: the voice bar went amber while B was connecting, and clears once it is up', (await a.evaluate(`return __amber`)) && (await a.until(`return !$('.voice-bar.connecting')`)));
+  check('call grid: a tile per person tinted in their colour, "(you)" on yours', await a.evaluate(`return $$('.tile').length === 2 && $$('.tile').every((t) => /^#/.test(t.style.getPropertyValue('--tc'))) && $('.tile .you')?.textContent.trim() === '(you)'`), await a.evaluate(`return $$('.tile').map((t) => t.style.cssText + '|' + (t.querySelector('.you')?.textContent ?? '')).join(' ; ')`));
+  check('call states: with a friend here there is no "Waiting for friends"', await a.evaluate(`return !$('.waiting')`));
+  const oscMute = await a.evaluate(`return __oscn`);
+  await a.tap('.voice-bar button:nth-child(1)'); // Mute
+  check('cues: Mute blips (two notes)', await a.until(`return __oscn === ${oscMute} + 2`), await a.evaluate(`return __oscn`));
+  await a.tap('.voice-bar button:nth-child(1)'); // Unmute
+  check('cues: Unmute blips (two notes)', await a.until(`return __oscn === ${oscMute} + 4`), await a.evaluate(`return __oscn`));
+  await a.tap('.voice-bar button:nth-child(2)'); // Deafen
+  check('cues: Deafen blips (three notes)', await a.until(`return __oscn === ${oscMute} + 7`), await a.evaluate(`return __oscn`));
+  await a.tap('.voice-bar button:nth-child(1)'); // Mute while deafened
+  await sleep(600);
+  check('cues: none while deafened (Mute makes no blip)', (await a.evaluate(`return __oscn`)) === oscMute + 7);
+  await a.tap('.voice-bar button:nth-child(1)'); // Unmute while deafened
+  await a.tap('.voice-bar button:nth-child(2)'); // Undeafen
+  check('cues: Undeafen blips again (three notes)', await a.until(`return __oscn === ${oscMute} + 10`), await a.evaluate(`return __oscn`));
+  // Audio quality on B (a computer): Max is the default; High and Data saver set each sender's bitrate
+  const bitrate = `const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.getSenders().find((x) => x.track?.kind === 'audio').getParameters().encodings[0].maxBitrate`;
+  await b.evaluate(`$('.top [aria-label="More"]').click()`);
+  await b.until(`return !!$('.sheet')`);
+  await b.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
+  check('Audio quality: Max, High and Data saver are a segment (no dropdown), Max pressed', await b.until(`const g = $('[aria-label="Audio quality"]'); return !!g && [...g.querySelectorAll('button')].map((x) => x.textContent).join() === 'Max,High,Data saver' && g.querySelector('[aria-pressed=true]').textContent === 'Max'`));
+  check('Audio quality Max: speech goes out at 128 kbps', await b.until(`${bitrate} === 128000`), String(await b.evaluate(bitrate)));
+  await b.evaluate(`$$('[aria-label="Audio quality"] button').find((x) => x.textContent === 'High').click()`);
+  check('Audio quality High: 96 kbps, kept per device', (await b.until(`${bitrate} === 96000`)) && (await b.evaluate(`return localStorage.audioQuality === 'High'`)));
+  await b.evaluate(`$$('[aria-label="Audio quality"] button').find((x) => x.textContent === 'Data saver').click()`);
+  check('Audio quality Data saver: 64 kbps', await b.until(`${bitrate} === 64000`));
+  await b.evaluate(`$$('[aria-label="Audio quality"] button').find((x) => x.textContent === 'Max').click()`);
+  check('Audio quality Max again: 128 kbps', await b.until(`${bitrate} === 128000`));
+  await b.key('Escape');
+  await b.until(`return !$('.sheet')`);
+  // delays: pf-wasm reads the selected pair every 2 s
+  check("the voice list and the call tile show a friend's delay with bars", await b.until(`return /^\\d+ ms$/.test($('.in-voice-list .delay')?.textContent.trim() ?? '') && !!$('.tile .delay .bars')`, 15000), await b.evaluate(`return $('.in-voice-list')?.textContent ?? ''`));
+  check("the delay's tooltip splits it into RTT/2, buffer and packet", await b.evaluate(`return /^\\d+ ms \\(RTT\\/2 \\d+ \\+ buffer 0 \\+ packet 10\\)$/.test($('.tile .delay').title)`), await b.evaluate(`return $('.tile .delay')?.title`));
+  await sleep(5000);
+  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  check("the person card graphs a friend's delay over the last 2 minutes (low, avg, high); a local line has no jam tip", await b.until(`return !!$('.sheet .delay-graph svg polyline') && /^Last 2 min: low \\d+, avg \\d+, high \\d+ ms$/.test($('.delay-graph .hint').textContent) && !$('.jam-tip')`, 15000), await b.evaluate(`return $('.sheet')?.textContent ?? ''`));
+  check('the card has no Ring for someone already in your channel', await b.evaluate(`return !$('.sheet .ring-btn')`));
+  await b.key('Escape');
+  await b.until(`return !$('.sheet')`);
+  // the camera (a fake device only): the dialog previews it, Turn on sends it; off, it goes
+  const camDialog = async () => {
+    await a.tap('.voice-bar .cam');
+    return a.until(`return !!$('dialog.sheet[aria-label=Camera]')`);
+  };
+  await camDialog();
+  check('Camera: a dialog with a live preview, Front / Back as a segment, resolution as chips (720p pressed)', await a.until(`const d = $('dialog.sheet[aria-label=Camera]'); const v = d.querySelector('video'); const g = (sel) => [...d.querySelectorAll(sel + ' button')].map((x) => x.textContent + (x.ariaPressed === 'true' ? '*' : '')).join(); return !!v && v.videoWidth > 0 && g('[role=group][aria-label=Camera]') === 'Front*,Back' && g('[role=group][aria-label=Resolution]') === '360p,720p*,1080p'`, 15000), await a.evaluate(`return $('dialog.sheet[aria-label=Camera]')?.textContent ?? ''`));
+  await a.evaluate(`$$('dialog.sheet[aria-label=Camera] [aria-label=Resolution] button').find((x) => x.textContent === '360p').click()`);
+  check('Camera: a resolution chip opens the preview again at that size (kept per device)', await a.until(`const v = $('dialog.sheet[aria-label=Camera] video'); return localStorage.camRes === '360' && !!v && v.videoWidth === 640 && v.videoHeight === 360`, 15000), await a.evaluate(`const v = $('dialog.sheet[aria-label=Camera] video'); return v ? v.videoWidth + 'x' + v.videoHeight : 'none'`));
+  await a.tap('dialog.sheet[aria-label=Camera] .primary');
   check('Camera on: A shows its own preview, B receives the camera', (await a.until(`return !!$('.tile video.mine')`)) && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000)));
   check('the camera button is a Lucide icon, pressed while on', await a.evaluate(`const c = $('.voice-bar .cam'); return c.getAttribute('aria-pressed') === 'true' && !!c.querySelector('svg')`));
-  await a.tap('.voice-bar .cam');
+  // a live switch (Flip): the same tile and the same call, no renegotiation; a refusal puts the camera back
+  await b.evaluate(`window.__tile = $('.tile video:not(.mine)'); window.__tile.dataset.kept = '1'; window.__t0 = window.__tile.currentTime`);
+  const sdp0 = await a.evaluate(`return __pcs.find((p) => p.connectionState === 'connected').localDescription.sdp`);
+  check('Flip: a button on your own tile on a phone', await a.evaluate(`return !!$('.tile .flip')`));
+  await a.tap('.tile .flip');
+  check('Flip: the camera swaps (Back), friends keep the tile and keep getting frames, the call is not renegotiated', (await a.until(`return localStorage.camFacing === 'environment' && !!$('.tile video.mine')?.srcObject?.active`, 10000)) && (await b.until(`return window.__tile.isConnected && window.__tile.dataset.kept === '1' && window.__tile.currentTime > window.__t0`, 10000)) && (await a.evaluate(`return __pcs.find((p) => p.connectionState === 'connected').localDescription.sdp`)) === sdp0);
+  await a.evaluate(`window.__refuse = 1`);
+  await a.tap('.tile .flip');
+  check('Flip refused: a notice says so, the previous camera comes back and keeps going, the choice is not changed', (await a.until(`return /Camera: .*denied/i.test($('.toast')?.textContent ?? '') && localStorage.camFacing === 'environment'`, 10000)) && (await a.until(`const v = $('.tile video.mine'); return !!v?.srcObject?.getVideoTracks().some((t) => t.readyState === 'live')`, 10000)) && (await b.until(`return window.__tile.isConnected && window.__tile.videoWidth > 0`)), await a.evaluate(`return $('.toast')?.textContent ?? ''`));
+  await a.tap('.tile .flip'); // back to Front
+  await a.until(`return localStorage.camFacing === 'user'`);
+  await camDialog();
+  check('Camera dialog while live: the choices switch in place and Turn off is there', await a.until(`const d = $('dialog.sheet[aria-label=Camera]'); return !!d.querySelector('.stop') && !!d.querySelector('video')?.srcObject`));
+  await a.tap('dialog.sheet[aria-label=Camera] .stop');
   check('Camera off: the friend goes back to the avatar, the light goes out', (await b.until(`return !$('.tile video')`, 10000)) && (await a.evaluate(`return !$('.tile video')`)));
-  await a.tap('.voice-bar .cam');
+  await camDialog();
+  await a.until(`return $('dialog.sheet[aria-label=Camera] video')?.videoWidth > 0`, 15000);
+  await a.tap('dialog.sheet[aria-label=Camera] .primary');
   check('Camera on a second time: B receives it again', await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000));
-  await a.tap('.voice-bar .cam');
+  await camDialog();
+  await a.tap('dialog.sheet[aria-label=Camera] .stop');
   await b.until(`return !$('.tile video')`, 10000);
   // the screen share (#978; a fake screen only, never kept): the iPhone has none to send, B shares, A watches it
   await a.tap('.voice-bar .share-btn');
@@ -293,6 +366,19 @@ try {
   await b.tap('.share .primary');
   check('Screen share: B shares (its preview plays, the bar button is pressed, Stop share shows)', (await b.until(`const v = $('.share video.mine'); return !!v && v.videoWidth > 0 && !!$('.share .stop')`, 15000)) && (await b.evaluate(`return $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'true'`)));
   check('Screen share: A is told who shares (a dot on its bar button)', await a.until(`return $('.voice-bar .share-btn').classList.contains('dot')`, 10000));
+  check('LIVE: a red tag on the sharer (voice list), and a card on the call with Watch', (await b.until(`return !!$('.in-voice-list .live-tag')`)) && (await a.until(`return !!$('.tile .live-tag') && !!$('.stage-card .live-tag') && !!$('.stage-card .primary')`)));
+  await a.tap('.stage-card .primary');
+  check('Share fills the call area: the share (frames, contained, never cropped) above, the tiles a strip under it', await a.until(`const v = $('.stage-share video'); const g = $('.call .grid'); return !!v && v.videoWidth > 0 && getComputedStyle(v).objectFit === 'contain' && $('.call').classList.contains('sharing') && getComputedStyle(g).display === 'flex' && v.getBoundingClientRect().bottom <= g.getBoundingClientRect().top + 1`, 15000), await a.evaluate(`return $('.call')?.className`));
+  check('Picture-in-picture: its button is there where the browser has it', await a.evaluate(`return !!$('.stage-share .pip') === (document.pictureInPictureEnabled === true) && !!$('.stage-share [aria-label="Full screen"]')`));
+  await a.tap('.stage-share figcaption > .stage-tools button:last-child');
+  check('Stop watching on the stage: the card is back', await a.until(`return !$('.stage-share') && !!$('.stage-card .primary')`));
+  await a.tap('.tab:nth-child(1)');
+  check('phone: on the Chat tab the share is one line over the chat until Watch', await a.until(`const c = $('.stage.compact .stage-card'); return !!c && !!$('.messages') && c.getBoundingClientRect().bottom <= $('.messages').getBoundingClientRect().top + 1`));
+  await a.tap('.stage.compact .stage-card .primary');
+  check('phone: after Watch the share plays above the chat, under 34% of the screen', await a.until(`const v = $('.stage.compact video'); return !!v && v.videoWidth > 0 && v.getBoundingClientRect().height <= innerHeight * 0.34 + 1 && v.getBoundingClientRect().bottom <= $('.messages').getBoundingClientRect().top + 1`, 15000));
+  await a.tap('.stage.compact figcaption > .stage-tools button:last-child');
+  await a.until(`return !$('.stage.compact video')`);
+  await a.tap('.tab:nth-child(2)');
   await a.tap('.voice-bar .share-btn');
   check("Screen share: A's sheet has a chip for B, not watched yet", await a.until(`const c = $('.share ul[aria-label=Sharing] .chip'); return !!c && c.getAttribute('aria-pressed') === 'false' && !$('.share video')`));
   await a.tap('.share ul[aria-label=Sharing] .chip');
@@ -309,6 +395,12 @@ try {
   check('Screen share: Stop share ends it for the friend too', (await b.until(`return !!$('.share .primary') && $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'false'`)) && (await a.until(`return !$('.voice-bar .share-btn').classList.contains('dot')`, 10000)));
   await b.key('Escape');
   // the mixer card (phone): A's own mic meter moves with the fake beep; Friends has B's dB fader and Mute for me
+  const live = `return __ctx.filter((c) => c.state !== 'closed').length`;
+  const idle = await a.evaluate(live);
+  await a.tap('.voice-bar .mixer-btn');
+  check("Mixer: opening it wakes the mic's meter (one more audio context)", await a.until(`${live.replace('return ', 'return (')}) === ${idle + 1}`), `${idle} -> ${await a.evaluate(live)}`);
+  await a.key('Escape');
+  check('Mixer: closed, the meter sleeps (its audio context is closed)', await a.until(`${live.replace('return ', 'return (')}) === ${idle}`), `${idle} -> ${await a.evaluate(live)}`);
   await a.tap('.voice-bar .mixer-btn');
   check('Mixer: a sheet with Inputs and Friends segments and a To call card', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .card[aria-label="To call"]')`));
   await a.evaluate(`window.__ramps = 0; const o = AudioParam.prototype.setTargetAtTime; AudioParam.prototype.setTargetAtTime = function (...x) { __ramps++; return o.apply(this, x); }`);
@@ -319,6 +411,14 @@ try {
   check('Mixer: moving Trim while it is on ramps the gain (no click)', await a.until(`return __ramps > 0 && $('.mixer .card output').textContent === '+9.0 dB'`));
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check('Mixer: with Trim on, the voice still flows to the friend', (await flow(b)).recv > 50);
+  await a.evaluate(`const r = $('.mixer #trim'); r.value = 24; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check("Mixer: a clip warning when the mic's peak hits full scale (the fake beep at +24 dB), and the meter turns red", await a.until(`return /^Clipping/.test($('.mixer .clip-warning')?.textContent.trim() ?? '') && !!$('.mixer .meter.clip')`, 10000));
+  await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await a.evaluate(`$('.mixer .toggle').click()`);
+  check('Mixer: Auto level is a toggle; the Trim fader follows the rider (-12 to +24 dB) and is off, the manual Trim is kept', await a.until(`const o = $('.mixer .card output'); const v = parseFloat(o.textContent); return $('.mixer .toggle').getAttribute('aria-pressed') === 'true' && $('.mixer #trim').disabled && v !== 12 && v >= -12 && v <= 24 && localStorage.trim === '12' && localStorage.autoLevel === 'on'`, 15000), await a.evaluate(`return $('.mixer .card output').textContent`));
+  check('Mixer: with Auto level on, the voice still flows to the friend', (await flow(b)).recv > 50);
+  await a.evaluate(`$('.mixer .toggle').click()`);
+  check('Mixer: Auto level off brings the manual Trim back (+12.0 dB)', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && !$('.mixer #trim').disabled && localStorage.autoLevel === 'off'`));
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
   check('Mixer: Scenes starts empty, with a name box and Save current', await a.until(`return $('.mixer .chips .empty')?.textContent.includes('No scenes') && !!$('.mixer input[aria-label="Scene name"]')`));
   await a.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'Loud'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
@@ -438,7 +538,7 @@ try {
   check('the action sheet closes on a swipe down', await a.until(`return !$('.sheet')`));
   await longPress();
   await a.tap('.sheet .rows button'); // Reply
-  check('Reply leaves the focus in the message box', await a.until(`return !$('.sheet') && !!$('.replying') && document.activeElement === $('.composer input')`));
+  check('Reply leaves the focus in the message box', await a.until(`return !$('.sheet') && !!$('.replying') && document.activeElement === $('.composer textarea')`));
   await a.evaluate(`$('.replying button').click(); document.activeElement.blur()`);
   await a.tap('.top [aria-label="More"]');
   await a.until(`return !!$('.sheet')`);
@@ -456,7 +556,7 @@ try {
     await a.until(`return !!$('.sheet')`);
     await row(a, text);
   };
-  const say = (text) => b.evaluate(`const i = $('.composer input'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  const say = (text) => b.evaluate(`const i = $('.composer textarea'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   check('the browser never asked for notification permission on load', (await a.evaluate(`return __asked`)) === 0);
   await a.evaluate(`$$('[aria-label="Message actions"]')[0].click()`);
   await a.until(`return !!$('.sheet')`);
@@ -525,6 +625,34 @@ try {
   await a.until(`return !!$('.sheet .sheet-title')`);
   await a.evaluate(`$$('.chip').find((c) => c.textContent.includes('Unmute')).click()`);
   check('Unmute lifts the mute', await a.until(`return !Object.keys(localStorage).some((k) => k.startsWith('mute:'))`));
+
+  // --- Ring a friend (#1125): A is alone in voice and waits; A leaves, B joins and rings A (away, with permission) ---
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await a.evaluate(`document.hasFocus = () => false; dispatchEvent(new Event('blur'))`); // away again
+  await a.tap('.tab:nth-child(2)');
+  check('call states: alone, the call says "Waiting for friends to join…"', await a.until(`return $('.waiting')?.textContent === 'Waiting for friends to join…'`));
+  const oscA = await a.evaluate(`return __oscn`);
+  await a.evaluate(`$('.voice-bar .leave').click()`);
+  check('cues: leaving voice blips (three notes), and nobody else is announced', await a.until(`return __oscn === ${oscA} + 3 && !$('.voice-bar')`), await a.evaluate(`return __oscn`));
+  await b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  await b.until(`return !!$('.voice-card.picked .join-voice')`);
+  await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
+  await b.until(`return !!$('.voice-bar')`);
+  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  check('Ring: the card offers Ring while you are in voice and they are not in your channel', await b.until(`return !!$('.sheet .ring-btn') && !$('.sheet .ring-btn').disabled`));
+  const oscRing = await a.evaluate(`return __oscn`);
+  await b.evaluate(`$('.sheet .ring-btn').click()`);
+  check('Ring: the friend gets a dialog (Join, Decline) and the ringtone is scheduled (a trill every 3 s for 20 s)', (await a.until(`const d = $('dialog.sheet[aria-label=Ring]'); return !!d && /bob is ringing you/.test(d.textContent) && [...d.querySelectorAll('button')].map((x) => x.textContent).join() === 'Join,Decline'`)) && (await a.until(`return __oscn === ${oscRing} + 70`)), await a.evaluate(`return __oscn - ${oscRing}`));
+  check('Ring while away: a silent system notification through the service worker', await a.until(`return __notes.some((n) => /bob is ringing you/.test(n.title) && n.silent === true && n.viaSW === true && /Join them in/.test(n.body))`), await a.evaluate(`return JSON.stringify(__notes.slice(-2))`));
+  check('Ring limits: the Ring button waits (Ringing…) so one friend is not rung twice in 30 s', await b.until(`return $('.sheet .ring-btn').disabled && /Ringing/.test($('.sheet .ring-btn').textContent)`));
+  await a.tap('dialog.sheet[aria-label=Ring] .primary');
+  check("Ring: Join puts her in the caller's voice channel and stops the ring", (await a.until(`return !$('dialog.sheet[aria-label=Ring]') && !!$('.voice-bar')`, 15000)) && (await b.until(`return $$('.tile').length === 2`, 15000)));
+  await b.key('Escape');
+  await b.evaluate(`$('.voice-bar .leave').click()`);
+  await a.until(`return !!$('.waiting')`, 15000);
+  await a.evaluate(`document.hasFocus = () => true; dispatchEvent(new Event('focus'))`);
+
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
 
@@ -561,10 +689,15 @@ try {
   const uploaded = await fetch(`${SITE}/room/${room}/jam/${ticket}`, { method: 'POST', body: wav });
   check('(fixture) a take uploaded to the room', uploaded.ok, String(uploaded.status));
   check('a song someone else made shows in the list with its track', await a.until(`return /Fixture/.test($('.songs').textContent) && /1 track ·/.test($('.songs').textContent)`, 10000), await a.evaluate(`return $('.songs')?.textContent`));
-  await clickText(a, '.song-row', 'Fixture');
+  check('phone: a song row has a more button and a finger-sized row (tablet touch targets)', await a.evaluate(`const r = $$('.song-li').find((l) => l.textContent.includes('Fixture')); const b = r.querySelector('.more'); return !!b && b.getBoundingClientRect().width >= 44 && r.querySelector('.song-row').getBoundingClientRect().height >= 56`));
+  await a.evaluate(`$$('.song-li').find((l) => l.textContent.includes('Fixture')).querySelector('.more').click()`);
+  check('phone: the more button opens the song in a bottom sheet (its facts and Open)', await a.until(`const d = $('dialog.sheet'); return !!d && /Fixture/.test(d.textContent) && /1 track/.test(d.textContent) && !!$$('.sheet .rows button').find((x) => x.textContent.trim() === 'Open') && d.getBoundingClientRect().bottom >= innerHeight - 1`), await a.evaluate(`return $('.sheet')?.textContent ?? ''`));
+  await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim() === 'Open').click()`);
   check('the song view lists the track; its takes open under it', await a.until(`return $('.song h2')?.textContent === 'Fixture' && /Bass/.test($('.tracks').textContent)`, 10000));
   await click(a, '.track-row');
-  check('a track lists its takes (who, when, how long)', await a.until(`return /kim/.test($('.takes').textContent) && /0:03/.test($('.takes').textContent)`));
+  check('a track lists its takes (who, when, how long), on a phone in a bottom sheet', await a.until(`return !!$('dialog.sheet .takes') && /kim/.test($('.takes').textContent) && /0:03/.test($('.takes').textContent) && $('dialog.sheet').getBoundingClientRect().bottom >= innerHeight - 1`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
   await a.tap('.transport button.primary');
   check('Play: the mix plays and the playhead moves', await a.until(`return $('.transport button.primary').getAttribute('aria-label') === 'Pause' && parseFloat($('.playhead').value) > 0.3`, 12000), await a.evaluate(`return [$('.transport button.primary').getAttribute('aria-label'), $('.playhead').value, $('.lcd').textContent, $('.song .warn')?.textContent].join(' | ')`));
   await a.tap('.transport button.primary');
@@ -616,8 +749,8 @@ try {
   check('Back again: Close, the list is back', await a.until(`return !!$('.songs') && !$('.song')`));
   // a `jam:<song>@<bar>` link in a text channel opens that song with the playhead at the bar
   await a.evaluate(`$$('.tabs .tab')[0].click()`);
-  await a.until(`return !!$('.composer input')`);
-  await a.evaluate(`const i = $('.composer input'); i.value = 'listen jam:${fixture.id}@2 please'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  await a.until(`return !!$('.composer textarea')`);
+  await a.evaluate(`const i = $('.composer textarea'); i.value = 'listen jam:${fixture.id}@2 please'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   check('jam link: the message shows an "Open at bar 2" chip', await a.until(`return $$('.msg .chip').some((c) => c.textContent.trim() === 'Open at bar 2')`, 10000));
   await a.evaluate(`$$('.msg .chip').find((c) => c.textContent.trim() === 'Open at bar 2').click()`);
   check('jam link: tapping it opens the song on the Jams tab with the playhead at bar 2 (100 bpm: 2.4 s)', await a.until(`return !!$('.song') && Math.abs(parseFloat($('.playhead').value) - 2.4) < 0.1`, 15000), await a.evaluate(`return $('.playhead')?.value ?? 'no song'`));
@@ -788,7 +921,7 @@ try {
   await b.until(`return !!$('.person-card')`);
   await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Message').click()`);
   await sleep(800);
-  check('Message on a person card opens a DM with them', await b.until(`return $('.top .title').textContent === 'ann' && /ann/.test($('.composer input').placeholder)`));
+  check('Message on a person card opens a DM with them', await b.until(`return $('.top .title').textContent === 'ann' && /ann/.test($('.composer textarea').placeholder)`));
   await b.evaluate(`$$('.sidebar .chan')[0].click()`);
 
   // GIFs: a bottom sheet; a pick is sent and drawn as the GIF
@@ -799,7 +932,7 @@ try {
   await a.tap('.gif-pick');
   check('a picked GIF is sent and shows as the GIF', (await a.until(`return !$('.sheet')`)) && (await b.until(`return $$('img.gif').some((g) => g.alt === 'GIF: cats' && g.getAttribute('width') === '200')`)));
   const evil = 'https://static.klipy.com.evil.example/ii/x.gif';
-  await b.evaluate(`const i = $('.composer input'); i.value = ${JSON.stringify(evil)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  await b.evaluate(`const i = $('.composer textarea'); i.value = ${JSON.stringify(evil)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   check("a look-alike of KLIPY's host stays text", await b.until(`return $$('.msg .text').some((p) => p.textContent === ${JSON.stringify(evil)}) && !$$('img.gif').some((g) => g.src.includes('evil'))`));
 
   // files in chat (#998): the paperclip sends a card, a friend downloads it straight from the sender, byte for byte
@@ -823,11 +956,115 @@ try {
   await b.evaluate(`const c = Object.assign(document.createElement('canvas'), { width: 2000, height: 1000 }); const g = c.getContext('2d');
     g.fillStyle = '#c83'; g.fillRect(0, 0, 2000, 1000); g.fillStyle = '#38c'; g.fillRect(500, 200, 900, 500);
     const blob = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([blob], 'shot.png', { type: 'image/png' }));
-    $('.composer input:not([type=file])').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))`);
+    $('.composer textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))`);
   check(
     'web files: a pasted picture goes with its preview (a JPEG of 800 px under 100 KB), the card its caption',
     await a.until(`return $$('.msg').some((m) => m.querySelector('.file-name')?.textContent === 'shot.png' && /^data:image\\/jpeg;/.test(m.querySelector('img.pic')?.src) && m.querySelector('img.pic').getAttribute('width') === '800' && m.querySelector('img.pic').src.length <= 100000)`, 15000)
   );
+
+  check(
+    'web files: the room stores a file up to its limit (the card says In the room; the friend downloads it from the room)',
+    await a.until(`return $$('.file-card').some((c) => c.textContent.includes('take one.bin') && c.querySelector('.chip-note')?.textContent === 'In the room')`)
+  );
+  await b.evaluate(`const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(27e6)], 'big one.bin', { type: 'application/octet-stream' }));
+    const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
+  check(
+    'web files: a file over the 25 MB limit says so and goes peer to peer (Direct)',
+    (await b.until(`return /over 25 MB/.test($('.toast')?.textContent ?? '')`)) && (await b.until(`return $$('.file-card').some((c) => c.textContent.includes('big one.bin') && c.querySelector('.chip-note')?.textContent === 'Direct')`))
+  );
+  // audio and video files play in their card (a Blob URL, after a tap); sound starts only from a tap
+  await b.evaluate(`const wav = new Uint8Array(44 + 8000); const v = new DataView(wav.buffer);
+    [...'RIFF'].forEach((c, i) => (wav[i] = c.charCodeAt(0))); v.setUint32(4, 36 + 8000, true); [...'WAVEfmt '].forEach((c, i) => (wav[8 + i] = c.charCodeAt(0)));
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+    [...'data'].forEach((c, i) => (wav[36 + i] = c.charCodeAt(0))); v.setUint32(40, 8000, true); wav.fill(128, 44);
+    const dt = new DataTransfer(); dt.items.add(new File([wav], 'idea.wav', { type: 'audio/wav' }));
+    const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
+  check(
+    'web player: an audio file shows a player in its card, Play makes an <audio> from the file (yours at once)',
+    (await b.until(`return !!$$('.file-card').find((c) => c.textContent.includes('idea.wav'))?.querySelector('.player button[aria-label^="Play"]')`)) &&
+      (await b.evaluate(`$$('.file-card').find((c) => c.textContent.includes('idea.wav')).querySelector('.player button').click()`), await b.until(`const au = $$('.file-card').find((c) => c.textContent.includes('idea.wav')).querySelector('audio'); return au && au.src.startsWith('blob:')`))
+  );
+  check('web player: a friend (the phone) sees it, and its Play downloads then plays', await a.until(`const c = $$('.file-card').find((c) => c.textContent.includes('idea.wav')); if (!c) return false; if (!c.querySelector('audio')) c.querySelector('.player button').click(); return !!c.querySelector('audio')`, 20000));
+  await b.evaluate(`const bytes = new Uint8Array(2000); const dt = new DataTransfer(); dt.items.add(new File([bytes], 'clip.mp4', { type: 'video/mp4' }));
+    const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
+  check(
+    'web video: an mp4 card has Play beside it; Play puts a <video controls> with the first frame in the message',
+    (await b.until(`return !!$$('.file-card').find((c) => c.textContent.includes('clip.mp4'))?.querySelector('.file-play')`)) &&
+      (await b.evaluate(`$$('.file-card').find((c) => c.textContent.includes('clip.mp4')).querySelector('.file-play').click()`), await b.until(`const v = $('video.pic'); return v && v.controls && /^blob:.*#t=0.001$/.test(v.src)`))
+  );
+  // a riff (the room posts it after the upload; a friend's page plays it from the room)
+  const rif = client(room, { port: WR });
+  await rif.join('rif', 'pf-web-test-pw');
+  await rif.next('welcome');
+  rif.send({ t: 'jam', do: 'riff', req: 7, channel: 'general', size: 3000, length: 5, peaks: Array.from({ length: 100 }, (_, i) => (i % 10) / 10) });
+  const riffTicket = (await rif.next('jamTicket', 10000))?.ticket;
+  const mp3 = new Uint8Array(3000); mp3.set([0xff, 0xfb, 0x90, 0x64]);
+  await fetch(`${SITE}/room/${room}/jam/${riffTicket}`, { method: 'POST', body: mp3 });
+  check(
+    'web riff: a 🎸 Riff message is a player with its waveform and length (the text hidden), Play loads the room\'s audio',
+    (await a.until(`return $$('.msg .player').some((p) => p.querySelectorAll('.wave i').length === 100 && p.querySelector('.time').textContent === '0:05')`, 15000)) &&
+      !(await a.evaluate(`return $$('.msg .text').some((t) => t.textContent.includes('Riff'))`)) &&
+      (await a.evaluate(`const p = $$('.msg .player').find((p) => p.querySelectorAll('.wave i').length === 100); p.querySelector('button').click()`), await a.until(`const au = $$('.msg .player').find((p) => p.querySelectorAll('.wave i').length === 100).querySelector('audio'); return au && /\\/jam\\/blob\\//.test(au.src)`))
+  );
+  check('web riff: its player is a slider with a time (keyboard seekable)', await a.evaluate(`const w = $('.msg .player .wave'); return w.getAttribute('role') === 'slider' && w.tabIndex === 0 && !!w.getAttribute('aria-valuetext')`));
+  rif.ws.close();
+
+  // the rich message box: formatting from pf-core's compose and format, mentions, emoji, paste as text
+  const typeIn = (p, value, from = value.length, to = from) =>
+    p.evaluate(`const i = $('.composer textarea'); i.focus(); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); i.setSelectionRange(${from}, ${to}); i.dispatchEvent(new Event('click', { bubbles: true }))`);
+  await b.evaluate(`$('.composer [aria-label="Formatting"]').click()`);
+  await typeIn(b, 'hello', 0, 5);
+  await b.evaluate(`$('.aa [aria-label="Bold"]').click()`);
+  check(
+    'rich box: Aa opens the formatting bar; Bold wraps the selection in pf-core\'s marks and shows pressed',
+    (await b.until(`return $('.composer textarea').value === '**hello**'`)) && (await b.until(`return $('.aa [aria-label="Bold"]').getAttribute('aria-pressed') === 'true' && $('.aa [aria-label="Italic"]').getAttribute('aria-pressed') === 'false'`))
+  );
+  await typeIn(b, 'a😀 hi', 4, 6); // an emoji is two UTF-16 units: pf-core's byte offsets must be mapped back
+  await b.evaluate(`$('.aa [aria-label="Italic"]').click()`);
+  check('rich box: marks land right after an emoji (UTF-16 offsets mapped to pf-core\'s bytes)', await b.until(`const i = $('.composer textarea'); return i.value === 'a😀 *hi*' && i.selectionStart === 5 && i.selectionEnd === 7`));
+  await typeIn(b, '- one');
+  await b.evaluate(`$('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  check('rich box: Enter in a list item starts the next item (not a send)', await b.until(`return $('.composer textarea').value === '- one\\n- '`));
+  await typeIn(b, '**bold** *it* `code` [site](https://example.com/a) <b id=x>t</b>\n- a\n- b\n> quoted\n||secret||');
+  await b.evaluate(`$('.composer button[type=submit]').click()`);
+  check(
+    'rich message: bold, italic, code, a safe link, a list, a quote and a spoiler are drawn as elements; HTML in text stays text',
+    await b.until(`const m = $$('.msg').find((x) => x.querySelector('strong')?.textContent === 'bold'); if (!m) return false; const a = m.querySelector('a');
+      return m.querySelector('em')?.textContent === 'it' && m.querySelector('code')?.textContent === 'code' && a?.href === 'https://example.com/a' && a.rel.includes('noopener') && a.target === '_blank'
+        && m.querySelectorAll('ul li').length === 2 && !!m.querySelector('blockquote') && m.textContent.includes('<b id=x>t</b>') && !m.querySelector('#x') && !!m.querySelector('.spoiler')`)
+  );
+  check(
+    'rich message: a spoiler stays hidden until tapped',
+    await b.evaluate(`const s = $('.msg .spoiler'); const hidden = getComputedStyle(s).color === 'rgba(0, 0, 0, 0)'; s.click(); return hidden && s.classList.contains('open')`)
+  );
+  await typeIn(b, 'hi @');
+  check('mentions: @ lists everyone and the room\'s people; a pick writes @name', (await b.until(`return $$('#suggest li').length >= 2`)) && (await b.evaluate(`$$('#suggest button').find((x) => /everyone/.test(x.textContent)).click(); return true`)) && (await b.until(`return $('.composer textarea').value === 'hi @everyone '`)));
+  await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer [aria-label="Emoji"]').click()`);
+  await b.until(`return !!$('.emoji-grid button')`);
+  check('emoji picker: group chips and a search; a pick inserts the emoji', (await b.evaluate(`return $$('.sheet .chip').length > 3`)) && (await b.evaluate(`$('.emoji-grid button').click(); return true`)) && (await b.until(`return !$('.sheet') && $('.composer textarea').value.length > 0 && !/^[\\x00-\\x7f]/.test($('.composer textarea').value)`)));
+  await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); const dt = new DataTransfer(); dt.setData('text/html', '<p>one <b>two</b></p><script>evil()</script><p>three</p>');
+    i.focus(); i.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))`);
+  check('paste: HTML alone becomes its text (no markup, no script text, paragraphs kept)', await b.until(`return $('.composer textarea').value === 'one two\\nthree'`));
+  await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+
+  // room effects: a live message that matches one draws an overlay on the page; reduced motion draws a still one
+  const [fxWord] = BUILTIN[0];
+  await a.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await typeIn(b, `look ${fxWord} here`);
+  await b.evaluate(`$('.composer button[type=submit]').click()`);
+  check('room effects: a live matching message draws the overlay (decorative, never takes a tap)', await b.until(`const f = $('.fx'); return f && f.getAttribute('aria-hidden') === 'true' && getComputedStyle(f).pointerEvents === 'none' && !!f.querySelector('.layer span')`));
+  check('room effects: under reduced motion the overlay is one still emoji', await a.until(`const l = $('.fx .layer'); return l && l.classList.contains('still') && l.querySelectorAll('span').length === 1`));
+  await a.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  check('room effects: and it is gone again after a few seconds', await b.until(`return !$('.fx .layer')`, 8000));
+
+  // the release status page (status.html + status.js, today's renderer/status.ts): served by the Worker's assets
+  const st = await page(false);
+  await st.go(`${SITE}/status.html`);
+  check(
+    'release page: /status.html loads its script and styles; Live now says this is a dev build; the sections are there',
+    await st.until(`return $('h1')?.textContent === 'Ping Floyd releases' && $('#live .pill')?.textContent === 'Dev build' && ['live', 'runs', 'next', 'open'].every((i) => !!$('#' + i)) && getComputedStyle($('.set-section')).borderRadius !== '0px'`, 15000)
+  );
+  check('release page: its CSP lets only GitHub\'s API and raw text out', await st.evaluate(`return /connect-src 'self' https:\\/\\/api.github.com https:\\/\\/raw.githubusercontent.com/.test($('meta[http-equiv]').content) && !/unsafe-inline/.test($('meta[http-equiv]').content)`));
 
   // a room's menu in the rail and a voice channel's in the drawer: a long press, a bottom sheet
   await a.tap('.menu-btn');
@@ -871,7 +1108,7 @@ try {
   check('the smallest text is 12 px', tiny.length === 0, tiny.join('; '));
 
   // the keyboard: the tabs and voice bar hide
-  await a.evaluate(`$('.composer input').focus()`);
+  await a.evaluate(`$('.composer textarea').focus()`);
   check('phone: typing hides the tabs and the voice bar', await a.until(`return document.body.classList.contains('typing-open') && getComputedStyle($('.tabs')).display === 'none' && getComputedStyle($('.voice-bar')).display === 'none'`));
   check(
     'phone: typing keeps the top bar on top and the message box at the bottom of what shows (headless has no keyboard: on an iPhone it is a hands-on check)',
@@ -880,7 +1117,7 @@ try {
   await a.evaluate(`document.activeElement.blur()`);
 
   // a channel with history opens at its newest message (a third phone joins after 30 more)
-  await b.evaluate(`const i = $('.composer input'), f = $('.composer');
+  await b.evaluate(`const i = $('.composer textarea'), f = $('.composer');
     for (let n = 1; n <= 6; n++) { i.value = 'line ' + n + ' ' + 'long words '.repeat(30); i.dispatchEvent(new Event('input', { bubbles: true })); f.requestSubmit(); await new Promise((r) => setTimeout(r, 700)); }`);
   await b.until(`return $$('.msg .text').some((t) => t.textContent.startsWith('line 6 '))`, 15000);
   const c = await page(true);
@@ -899,19 +1136,42 @@ try {
   check('Rename: friends see the new name', await b.until(`return $$('.members .person').some((p) => p.textContent.includes('cy2'))`));
   await c.key('Escape');
 
+  // other rooms stay live (#1125): C leaves for a second room; B's message in the first lights its pill, an @mention counts
+  const room2 = `${room}b`;
+  await c.evaluate(`$('.room-icon.add').click()`);
+  await c.until(`return !!$('.join-card input')`);
+  await join(c, room2, 'cy');
+  const pill = (sel) => `const r = $$('.room-icon').find((x) => (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)}) && !x.classList.contains('here')); return !!r && ${sel}`;
+  check('other rooms: C is in the second room, the first stays on the rail with no pill yet', (await c.until(`return !!$('.tabs') && $$('.room-icon.here').length === 1`, 15000)) && (await c.evaluate(pill(`!r.querySelector('.room-unread')`))));
+  await say('lite ping');
+  check('other rooms: a message in the first room lights its unread pill on the rail (the room stays live)', await c.until(pill(`!!r.querySelector('.room-unread') && /unread/.test(r.getAttribute('aria-label'))`), 20000));
+  await say('@cy hello');
+  check('other rooms: an @mention shows its count', await c.until(pill(`r.querySelector('.room-mentions')?.textContent === '1'`), 20000), await c.evaluate(pill(`r.textContent`)));
+  await c.evaluate(`$$('.room-icon').find((x) => !x.classList.contains('here') && (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)})).click()`);
+  check('other rooms: opening it joins it (the pill is gone, the second room is now the live one)', await c.until(`return $('.room-icon.here')?.getAttribute('aria-label') === ${JSON.stringify(room)} && !$('.room-unread')`, 20000), await c.evaluate(`return $$('.room-icon').map((x) => x.getAttribute('aria-label') + (x.classList.contains('here') ? '*' : '') + '|' + x.textContent).join(' ; ') + ' || ' + ($('.toast')?.textContent ?? '') + ' || ' + ($('.pill')?.textContent ?? '')`));
+  await c.key('Escape');
+
   // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
   fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));
   await a.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
   check('web app: a new deploy during a call shows "New version. Tap to reload"', await a.until(`return $('.web-update')?.textContent === 'New version. Tap to reload'`));
   await b.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
   check('web app: a new deploy out of a call reloads and rejoins', await b.until(`return $('meta[name=build]').content === 'two' && !!$('.top')`, 20000));
+  check("What's new: the update shows a quiet pill by the room's name (a first visit showed none); it opens the release notes and goes once seen", (await b.until(`return !!$('.whats-new .chip')`, 15000)) && (await a.evaluate(`return !$('.whats-new')`)));
+  await b.evaluate(`$('.whats-new .chip').click()`);
+  check("What's new: the notes are the newest release as a list", await b.until(`return $$('dialog.sheet .notes li').length > 0 && /^\\d+\\.\\d+\\.\\d+/.test($('.whats-new-rel h3').textContent) && !$('.whats-new')`, 10000), await b.evaluate(`return $('.sheet')?.textContent.slice(0, 120) ?? ''`));
+  await b.key('Escape');
 
-  // reconnect: the room server restarts mid-session
+  // reconnect: the room server restarts mid-session; an open mixer stays open
+  await a.tap('.voice-bar .mixer-btn');
+  await a.until(`return !!$('dialog.sheet[aria-label=Mixer]')`);
   stop(wr);
   check('a dropped room server shows Reconnecting…', await a.until(`return !!$('.pill')`, 20000));
   wr = wrangler();
   await up(SITE);
   check('…and the page rejoins by itself, still in voice', await a.until(`return !$('.pill') && !!$('.voice-bar')`, 70000));
+  await sleep(4000);
+  check('…and the mixer is still open (a reconnect is not a leave)', await a.evaluate(`return !!$('dialog.sheet[aria-label=Mixer]') && !!$('.voice-bar')`));
 
   // --- The account on the web (accounts.md): username and password, the recovery code, Manage, sign out, sign in again.
   // The main test server is open (no private list), so a password account can be made. Secrets stay encrypted on the device. ---

@@ -178,20 +178,15 @@ impl Handle {
         Ok(())
     }
 
-    /// Opens the camera (a refusal rejects, in the browser's words) and sends it on every call.
-    pub(crate) async fn open_camera(self) -> Result<(), JsValue> {
-        let constraints = js_sys::JSON::parse(
-            r#"{"video":{"facingMode":"user","width":{"ideal":640},"height":{"ideal":480},"frameRate":{"ideal":30}}}"#,
-        )?;
-        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
-        let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
-            .await?
-            .unchecked_into();
-        if let Some(old) = self.media.borrow_mut().cam.replace(stream) {
+    /// Sends this camera stream (the page opened it: the dialog's preview is the one sent, so the camera opens once).
+    /// One already on is swapped on every call (`replaceTrack`: no renegotiation, friends keep the tile).
+    pub(crate) fn set_camera(&self, stream: MediaStream) {
+        let old = self.media.borrow_mut().cam.replace(stream);
+        let swap = old.is_some();
+        if let Some(old) = old {
             stop(&old);
         }
-        let _ = self.tx.send(In::Camera);
-        Ok(())
+        let _ = self.tx.send(if swap { In::CameraSwap } else { In::Camera });
     }
 
     /// Turns the camera off: the browser's light goes out, friends see it stop.
@@ -213,11 +208,12 @@ impl Handle {
         self.media.borrow().links.clone()
     }
 
-    /// The mic's peak right now, 0 to 1 (0 with no mic): the mixer's meter. Made on the first ask, so it needs a tap.
-    pub(crate) fn mic_level(&self) -> f64 {
+    /// The mic's peak and RMS right now, 0 to 1 each (0 with no mic), after the Trim: the mixer's meter and the auto
+    /// level. Made on the first ask, so it needs a tap.
+    pub(crate) fn mic_levels(&self) -> (f64, f64) {
         let mut m = self.media.borrow_mut();
         let Some(mic) = m.mic.clone().filter(live) else {
-            return 0.0;
+            return (0.0, 0.0);
         };
         if m.meter.is_none() {
             m.meter = (|| {
@@ -236,13 +232,15 @@ impl Handle {
         } else {
             1.0
         };
-        let Some((ctx, an)) = &m.meter else { return 0.0 };
+        let Some((ctx, an)) = &m.meter else { return (0.0, 0.0) };
         if ctx.state() != web_sys::AudioContextState::Running {
             let _ = ctx.resume();
         }
         let mut buf = vec![0.0f32; an.fft_size() as usize];
         an.get_float_time_domain_data(&mut buf);
-        (f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs()))) * trim).min(1.0) // post-trim, as the strip's meter
+        let peak = f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs())));
+        let rms = (buf.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / buf.len().max(1) as f64).sqrt();
+        ((peak * trim).min(1.0), (rms * trim).min(1.0)) // post-trim, as the strip's meter
     }
 
     /// Asks the browser for a screen (`getDisplayMedia`; its picker and permission are the browser's), capped at `size`
@@ -376,6 +374,13 @@ impl Handle {
     /// A friend's camera, while it's on.
     pub(crate) fn camera(&self, id: u32) -> Option<MediaStream> {
         self.media.borrow().cams.get(&id).cloned()
+    }
+
+    /// The mixer is closed: the level meter's audio context sleeps until the mixer asks again.
+    pub(crate) fn sleep_meter(&self) {
+        if let Some((c, _)) = self.media.borrow_mut().meter.take() {
+            let _ = c.close();
+        }
     }
 
     /// Closes the mic (left voice): the browser's recording light goes out.
@@ -517,6 +522,8 @@ enum In {
     Link(MemberId, u64, u32, f64),
     /// Our camera came on or went off.
     Camera,
+    /// Our camera was swapped for another one.
+    CameraSwap,
     /// Our share started or ended.
     Share,
     /// The Trim changed: each call sends the mic direct or through the gain.
@@ -663,6 +670,7 @@ impl Calls {
                 self.refresh_links();
             }
             In::Camera => self.send_camera().await,
+            In::CameraSwap => self.swap_camera(),
             In::Share => self.send_share().await,
             In::Trim => {
                 let track = self.sent_track();
@@ -1007,6 +1015,27 @@ impl Calls {
         for id in ids {
             self.attach_camera(&id, cam.as_ref());
             self.offer(&id, false).await;
+        }
+    }
+
+    /// A new camera replaces the track on every sender, in place.
+    fn swap_camera(&self) {
+        let Some(track) = self
+            .media
+            .borrow()
+            .cam
+            .as_ref()
+            .and_then(|s| s.get_video_tracks().get(0).dyn_into::<MediaStreamTrack>().ok())
+        else {
+            return;
+        };
+        for peer in self.peers.values() {
+            if let Some(sender) = &peer.cam_out {
+                let swap = JsFuture::from(sender.replace_track(Some(&track)));
+                spawn_local(async move {
+                    let _ = swap.await;
+                });
+            }
         }
     }
 

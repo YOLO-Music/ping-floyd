@@ -192,6 +192,10 @@ pub struct MixerVm {
     pub scene_status: Option<String>,
     /// The audio engine can't run: why, over the console, with Retry.
     pub engine_problem: Option<String>,
+    /// The Song strip's Track send lamp: the backing track and the jam song go to friends.
+    pub track_send: bool,
+    /// The instrument track carries something (a Low latency strip or the track bus sends): the call sends it.
+    pub instrument_sends: bool,
 }
 
 impl Revised for MixerVm {
@@ -328,6 +332,8 @@ impl Mixer {
             ask_before_load: self.ask_before_load(),
             scene_status: self.scene_status.clone(),
             engine_problem: self.engine_problem.clone(),
+            track_send: self.track_sends(),
+            instrument_sends: self.instrument_sends(),
         }
     }
 
