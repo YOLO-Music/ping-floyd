@@ -30,7 +30,7 @@ fn agent(redirects: u32, idle: Duration) -> Agent {
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .timeout_per_read(Some(idle))
         .timeout_per_write(Some(idle))
-        .timeout_global(Some(Duration::from_secs(3600)))
+        .timeout_global(None) // a slow transfer that still moves goes on: the idle limits end a stalled one
         .http_status_as_error(false) // a refusal carries the room's {error}
         .max_redirects(redirects)
         .build()
@@ -184,6 +184,9 @@ pub fn keep_reader(url: &str, body: impl Read + Send + 'static, len: u64) -> Res
     }
 }
 
+/// A retry's Google Drive session expired (`JamState` then asks a new ticket).
+pub const SESSION_GONE: &str = "The Google Drive upload expired: it starts again.";
+
 /// What a post says when the room never answered.
 pub const NO_ROOM: &str = "Couldn't reach the room.";
 
@@ -271,6 +274,9 @@ fn drive_put(session: &str, path: &Path) -> Result<String, String> {
             continue;
         }
         let status = res.status();
+        if matches!(status.as_u16(), 404 | 410) {
+            return Err(SESSION_GONE.into()); // the kept session is dead: the next try asks the room for a new one
+        }
         return match text_of(&mut res, "id") {
             Some(id) if status.is_success() => Ok(id),
             _ => Err(format!("Google Drive refused the upload ({}).", status.as_u16())),
@@ -622,6 +628,17 @@ mod tests {
             got[1]
         );
         assert!(!dir.join("peaks/drive_1.pk").exists(), "not audio: no peaks");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dead_drive_session_says_so() {
+        let dir = folder("gone");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.flac");
+        fs::write(&path, b"audio").unwrap();
+        let (session, _t) = serve("404 Not Found", "", vec![]);
+        assert_eq!(drive_put(&session, &path), Err(SESSION_GONE.into()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

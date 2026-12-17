@@ -1188,7 +1188,7 @@ export class Room extends DurableObject {
       return no(413, 'Bigger than announced.');
     }
     const me = this.ticketOwner(up);
-    await this.ctx.storage.put(`jamDone:${ticket}`, { until: Date.now() + DONE_MS }); // a retry meanwhile waits
+    await this.ctx.storage.put(`jamDone:${ticket}`, { until: Date.now() + JAM.TICKET_MS }); // a retry meanwhile waits; a lost one frees it soon
     this.jamUploading = (this.jamUploading ?? 0) + 1; // join's cleanup waits
     const id = crypto.randomUUID(); // never reused
     const buf = new Uint8Array(JAM.CHUNK);

@@ -660,7 +660,7 @@ impl JamState {
     /// kept here with the room's words.
     fn failed(&mut self, text: &str, now: u64) {
         let Some(up) = self.up.take() else { return };
-        if text.starts_with("That upload ticket") {
+        if text.starts_with("That upload ticket") || text.starts_with("The Google Drive upload expired") {
             self.resume.remove(&up.out); // used up, expired or unknown: the next try asks a new one
         }
         let row = self.db.0.as_ref().map(JamDb::outbox);
@@ -883,6 +883,7 @@ impl JamState {
         if self.up.as_ref().is_some_and(|u| u.out == out) {
             return; // under way: the room's answer decides
         }
+        self.resume.remove(&out);
         let Some(r) = self.row(out).filter(|r| r.room == self.room && r.kind != "move") else {
             return;
         };

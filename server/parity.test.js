@@ -1097,8 +1097,11 @@ const cases = {
     const bytes = Buffer.alloc(2000, 7);
     bytes.write('\xff\xfb\x90\x64', 0, 'latin1'); // an MPEG frame header: riffs are mp3
     const t1 = await ticket(1);
-    const bad = await fetch(`${base}/${await ticket(2)}`, { method: 'POST', body: Buffer.alloc(2000, 7) });
+    const t2 = await ticket(2);
+    const bad = await fetch(`${base}/${t2}`, { method: 'POST', body: Buffer.alloc(2000, 7) });
     assert.deepEqual([bad.status, await bad.json()], [415, { error: "That file isn't mp3 audio." }]);
+    const retry = await fetch(`${base}/${t2}`, { method: 'POST', body: Buffer.alloc(2000, 7) }); // nothing landed: a new ticket's needed
+    assert.deepEqual([retry.status, await retry.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
     const up = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes });
     assert.equal(up.status, 200);
     const { blob } = await up.json();

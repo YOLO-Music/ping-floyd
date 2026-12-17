@@ -194,6 +194,18 @@ impl Shell {
 
     /// The title count, the Dock badge and a bounce, on the window outside this update.
     pub(super) fn paint_unread(&mut self, attention: bool, cx: &mut Context<Self>) {
+        // a muted song chat never looks unread in the Songs list (#998)
+        let url = self.here_url().unwrap_or_default();
+        let n = &self.notify_ui.core;
+        let muted: std::collections::BTreeSet<String> = (self.jam.read(cx).song_chats().into_iter())
+            .filter(|c| n.muted(&url, Some(c), now_ms()).is_some())
+            .collect();
+        self.jam.update(cx, |j, cx| {
+            if j.muted_songs != muted {
+                j.muted_songs = muted;
+                cx.notify();
+            }
+        });
         let vm = self.notify_ui.core.vm(now_ms());
         let badge = platform::Badge::from_unread(vm.badge.count, vm.badge.dot);
         if self.notify_ui.badge != Some(badge) {
