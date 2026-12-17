@@ -127,7 +127,6 @@ mod tests {
         assert!(controller.send(Command::Graph(Box::new(graph))).is_ok());
         let friends: Vec<f32> = (0..2 * N).map(|i| if i % 2 == 0 { 0.25 } else { -0.5 }).collect();
 
-        // under 0.5, where the bus's soft clip passes samples bit-exact
         let mut input = [vec![0.5_f32; N], vec![0.4_f32; N]].concat();
         let mut output = vec![0.0_f32; 2 * N];
         for _ in 0..4 {

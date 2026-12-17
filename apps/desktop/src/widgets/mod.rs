@@ -6,6 +6,7 @@ pub mod text_field;
 
 pub mod fader;
 
+pub mod a11y;
 mod list;
 mod slider;
 

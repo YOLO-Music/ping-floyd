@@ -1,0 +1,260 @@
+//! The take journal and outbox (jam-next.md §2.1): a take survives the core dying mid-upload and goes up on the next
+//! launch without a click; a crashed take is placed from its own file; a refusal waits its backoff.
+#![cfg(not(target_arch = "wasm32"))]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty, missing_docs)]
+
+use std::path::{Path, PathBuf};
+
+use pf_core::jam::files::{cache_file, sidecar_file, take_file};
+use pf_core::jam::pass::Pass;
+use pf_core::jam::state::{Effects, JamCmd, JamEvent, JamState};
+use pf_core::jam::take::{Sidecar, write_sidecar};
+use pf_core::jam::vm::Layout;
+use pf_proto::MemberId;
+use serde_json::{Value, json};
+
+const ROOM: &str = "ws://127.0.0.1:8787/room/t";
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("pf-jam-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+fn song() -> Value {
+    json!({ "id": "s1", "name": "Tune", "bpm": 120, "beats": 4, "by": "ann", "ts": 1, "changed": 1, "next": 5,
+        "tracks": [{ "id": 1, "name": "Gtr", "by": "ann", "clips": [] }], "mine": ["s1", 1] })
+}
+
+/// A launch: the folder, the room, the song open.
+fn launch(d: &Path, now: u64) -> (JamState, Effects) {
+    let mut jam = JamState::default();
+    jam.command(
+        JamCmd::Init {
+            dir: Some(d.to_owned()),
+            layout: Layout::default(),
+        },
+        now,
+    );
+    let fx = jam.welcome(MemberId(1), "ann", ROOM, Vec::new(), now);
+    (jam, fx)
+}
+
+fn sidecar(id: &str, done: bool) -> Sidecar {
+    Sidecar {
+        id: id.into(),
+        room: ROOM.into(),
+        song: "s1".into(),
+        track: json!(1),
+        start: 48_000,
+        punch: None,
+        strip: "g1".into(),
+        ext: "wav".into(),
+        dry: None,
+        passes: Vec::new(),
+        done,
+        offline: false,
+    }
+}
+
+/// A 16-bit stereo WAV of `frames` frames, its sizes left 0 as a take cut off mid-write leaves them.
+fn wav(p: &Path, frames: usize) {
+    let mut b = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&[1, 0, 2, 0]);
+    b.extend_from_slice(&48_000u32.to_le_bytes());
+    b.extend_from_slice(&192_000u32.to_le_bytes());
+    b.extend_from_slice(&[4, 0, 16, 0]);
+    b.extend_from_slice(b"data\0\0\0\0");
+    b.extend(std::iter::repeat_n(0u8, frames * 4));
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, b).unwrap();
+}
+
+fn uploads(fx: &Effects) -> Vec<&Value> {
+    fx.send.iter().filter(|f| f["do"] == "upload").collect()
+}
+
+fn ticket(jam: &mut JamState, req: &Value, now: u64) -> (i64, PathBuf) {
+    let fx = jam.frame(
+        &json!({ "t": "jamTicket", "req": req, "ticket": "tk" }).to_string(),
+        now,
+    );
+    match &fx.events[..] {
+        [
+            JamEvent::Upload {
+                out,
+                ticket,
+                path,
+                size,
+                drive: None,
+            },
+        ] => {
+            assert_eq!(ticket, "tk");
+            assert_eq!(*size, std::fs::metadata(path).unwrap().len());
+            (*out, path.clone())
+        }
+        e => panic!("no upload: {e:?}"),
+    }
+}
+
+#[test]
+fn a_take_killed_mid_upload_goes_up_on_the_next_launch_without_a_click() {
+    let d = dir("kill");
+    let (mut a, _) = launch(&d, 1_000);
+    a.command(JamCmd::Open("s1".into()), 1_000);
+    a.frame(&json!({ "t": "jamSong", "song": song() }).to_string(), 1_000);
+    a.command(JamCmd::TakeArmed(sidecar("t1", false)), 1_000);
+    wav(&take_file(&d, "t1", "wav").unwrap(), 96_000);
+    let fx = a.command(
+        JamCmd::TakeDone {
+            id: "t1".into(),
+            passes: vec![Pass {
+                start: 48_000.0,
+                at: 0.0,
+                length: 96_000.0,
+            }],
+        },
+        2_000,
+    );
+    let up = uploads(&fx);
+    assert_eq!(up.len(), 1, "{fx:?}");
+    assert_eq!(
+        (&up[0]["song"], &up[0]["track"], &up[0]["start"], &up[0]["length"]),
+        (&json!("s1"), &json!(1), &json!(48_000.0), &json!(96_000.0))
+    );
+    let req = up[0]["req"].clone();
+    ticket(&mut a, &req, 2_100);
+    // the core dies with the bytes on their way
+    drop(a);
+
+    let (mut b, fx) = launch(&d, 9_000);
+    let up = uploads(&fx);
+    assert_eq!(up.len(), 1, "asked again at launch: {fx:?}");
+    let (out, path) = ticket(&mut b, &up[0]["req"].clone(), 9_100);
+    assert_eq!(b.vm().transfers.len(), 1);
+    b.command(
+        JamCmd::Uploaded {
+            out,
+            result: Ok("blob1".into()),
+        },
+        9_500,
+    );
+    assert!(!path.exists());
+    assert!(
+        cache_file(&d, "blob1", "wav").unwrap().exists(),
+        "kept in the cache under its blob"
+    );
+    assert!(!sidecar_file(&d, "t1").unwrap().exists());
+    assert!(b.vm().transfers.is_empty());
+    drop(b);
+
+    // and never twice
+    let (_c, fx) = launch(&d, 20_000);
+    assert!(uploads(&fx).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_crashed_take_is_placed_from_its_file_and_a_refusal_waits_its_backoff() {
+    let d = dir("crash");
+    std::fs::create_dir_all(&d).unwrap();
+    // pf-host died mid-take: a sidecar never marked done, a WAV whose sizes were never written
+    write_sidecar(&d, &sidecar("t2", false)).unwrap();
+    wav(&take_file(&d, "t2", "wav").unwrap(), 24_000);
+    let (mut a, fx) = launch(&d, 1_000);
+    let up = uploads(&fx);
+    assert_eq!(up.len(), 1);
+    assert_eq!(
+        (&up[0]["start"], &up[0]["length"]),
+        (&json!(48_000.0), &json!(24_000.0))
+    );
+    // the room's upload ration: later, by itself
+    let refusal = json!({ "t": "jamTicket", "req": up[0]["req"], "error": "Slow down." });
+    assert!(uploads(&a.frame(&refusal.to_string(), 1_100)).is_empty());
+    assert_eq!(a.wake_at(), Some(11_100));
+    assert!(uploads(&a.tick(5_000)).is_empty());
+    assert_eq!(uploads(&a.tick(11_100)).len(), 1);
+    // a take stopped in the count-in never goes
+    write_sidecar(&d, &sidecar("t3", false)).unwrap();
+    wav(&take_file(&d, "t3", "wav").unwrap(), 100);
+    drop(a);
+    let (b, _) = launch(&d, 30_000);
+    assert!(!take_file(&d, "t3", "wav").unwrap().exists());
+    assert_eq!(b.vm().status.as_deref(), Some("Stopped before the take began."));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_kept_song_opens_offline_read_only_and_says_whats_new_since_you_closed_it() {
+    let d = dir("offline");
+    let (mut a, _) = launch(&d, 1_000);
+    a.command(JamCmd::Open("s1".into()), 1_000);
+    a.frame(&json!({ "t": "jamSong", "song": song() }).to_string(), 1_000);
+    a.command(JamCmd::Close, 2_000);
+    drop(a);
+
+    // no room: this device's copy, read-only
+    let mut b = JamState::default();
+    b.command(
+        JamCmd::Init {
+            dir: Some(d.clone()),
+            layout: Layout::default(),
+        },
+        3_000,
+    );
+    b.welcome(MemberId(1), "ann", ROOM, Vec::new(), 3_000);
+    b.offline();
+    b.command(JamCmd::Open("s1".into()), 3_000);
+    let open = b.vm().open.clone().unwrap();
+    assert!(open.offline);
+    assert_eq!(open.song.unwrap()["name"], "Tune");
+    b.command(JamCmd::Op(json!({ "do": "track", "track": 1, "gain": 0.5 })), 3_100);
+    assert_eq!(b.vm().status.as_deref(), Some("Offline: edits wait for the room."));
+
+    // back online, bob had added a take: it's news
+    let fx = b.welcome(MemberId(1), "ann", ROOM, Vec::new(), 4_000);
+    assert_eq!(fx.send, vec![json!({ "t": "jam", "do": "open", "song": "s1" })]);
+    let mut s = song();
+    s["changed"] = json!(3);
+    s["tracks"][0]["clips"] = json!([{ "id": 6, "blob": "b9", "ext": "flac", "by": "bob", "size": 9, "ts": 3, "start": 0, "in": 0, "length": 4800 }]);
+    let fx = b.frame(&json!({ "t": "jamSong", "song": s }).to_string(), 4_100);
+    let news = &b.vm().open.as_ref().unwrap().news;
+    assert_eq!(news.len(), 1);
+    assert_eq!(news[0].by.as_deref(), Some("bob"));
+    // and its file is fetched into the cache
+    assert!(
+        fx.events
+            .iter()
+            .any(|e| matches!(e, JamEvent::Fetch { file, .. } if file.blob == "b9")),
+        "{fx:?}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The cache keeps its cap on every write, not only on a room switch: a download past it evicts what no song open needs.
+#[test]
+fn a_download_past_the_cap_evicts_at_once() {
+    let d = dir("cap");
+    for b in ["old1", "old2"] {
+        let p = cache_file(&d, b, "wav").unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![0u8; 600]).unwrap();
+    }
+    let (mut jam, _) = launch(&d, 0);
+    jam.set_cache_cap(1_000);
+    std::fs::write(cache_file(&d, "new", "wav").unwrap(), vec![0u8; 600]).unwrap();
+    jam.command(
+        JamCmd::Fetched {
+            blob: "new".into(),
+            ok: true,
+        },
+        10,
+    );
+    let left = ["old1", "old2", "new"]
+        .iter()
+        .filter(|b| cache_file(&d, b, "wav").unwrap().exists())
+        .count();
+    assert_eq!(left, 1, "back under 1,000 bytes");
+    let _ = std::fs::remove_dir_all(&d);
+}
