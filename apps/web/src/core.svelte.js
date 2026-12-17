@@ -1,5 +1,6 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
 import init, { App, roomUrl, fileLine } from './pkg/pf_wasm.js';
+import { showAlerts, applyVm } from './notify.svelte.js';
 export { fileLine };
 
 export const core = $state({
@@ -9,6 +10,8 @@ export const core = $state({
   people: { members: [], offline: [] },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
   account: { ready: false, signedIn: null, discordOn: false, private: false, discordWaiting: false, busy: false },
+  // pf-core's NotifyVm and the switches, as pf-wasm's notify host sends it (title, switches, mutes, levels too)
+  notifyVm: { level: 'mentions', muted: null, channels: {}, badge: { count: 0, dot: false }, titleCount: 0, title: '', switches: [], mutes: [], levels: [] },
   notice: ''
 });
 
@@ -107,9 +110,11 @@ export async function start() {
     (kind, json) => {
       const v = JSON.parse(json);
       if (kind === 'event') onEvent(v);
+      else if (kind === 'notifyAlerts') showAlerts(v);
       else if (kind === 'accountEvent') onAccount(v);
       else core[kind] = v;
       if (kind === 'account') onAccountVm(v);
+      else if (kind === 'notifyVm') applyVm(v);
     },
     location.origin,
     deviceLabel()
@@ -131,6 +136,9 @@ export async function start() {
     delete sessionStorage.discordRejoin;
   });
   app.setSpeaker(iphone && speaker.on);
+  refreshLater();
+  app.setInputDevice(localStorage.micId ?? '');
+  app.setOutputDevice(localStorage.outId ?? '');
   // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
   addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
   core.ready = true;
@@ -168,6 +176,9 @@ export function setSpeaker(on) {
   localStorage.speaker = on ? 'on' : 'off';
   app.setSpeaker(iphone && on);
 }
+/** Settings: the microphone the next join opens, and where friends are heard (a device id; '' is the default). */
+export const setInputDevice = (id) => app.setInputDevice(id);
+export const setOutputDevice = (id) => app.setOutputDevice(id);
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
 export const openMic = () => app.openMic();
 export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false)); // the camera closes with the mic
@@ -226,3 +237,35 @@ export const myVoice = () => {
   const v = me()?.voice;
   return v === undefined || v === false ? null : v;
 };
+
+// --- Notifications and Saved (pf-wasm's notify host over pf-core's Notifier and Saved) ---
+/** Where the user looks: `{url, away, channel, dm, dnd, deafened}`; the core decides what's worth a notification. */
+export const notifyView = (v) => app?.notifyView(JSON.stringify(v));
+/** A Notifications change: notifyChange('switch', {key, on}), 'level' {url, channel, level}, 'roomLevel', 'mute' {url, channel, ms}. */
+export const notifyChange = (t, c) => app.notifyChange(JSON.stringify({ t, c }));
+/** Saved for later: pf-core's list in `later.list`, one row per saved message. */
+export const later = $state({ list: [] });
+export function refreshLater() {
+  later.list = JSON.parse(app.savedList());
+}
+export const isSaved = (channel, id) => later.list.some((s) => s.room === session.url && s.channel === channel && s.id === id);
+/** Saves or unsaves a message; says why when Saved is full. */
+export function toggleSaved(channel, m) {
+  try {
+    const snippet = m.text.replace(/\[file:[^\]]*\]\s*$/, '').trim().slice(0, 80);
+    const on = app.savedToggle(JSON.stringify({ room: session.url, channel, id: m.id, ts: m.ts, name: m.name, snippet }));
+    notice(on ? 'Saved for later. Find it under ⋯.' : 'Removed from Saved.');
+  } catch (e) {
+    notice(e?.message || String(e));
+  }
+  refreshLater();
+}
+export const removeSaved = (s) => (app.savedRemove(s.room, s.channel, s.id), refreshLater());
+/** `when`: none, inAnHour, inThreeHours or tomorrow. */
+export const remindSaved = (s, when) => (app.savedRemind(s.room, s.channel, s.id, when), refreshLater());
+/** Reminders that came due (each once). */
+export function dueSaved() {
+  const due = JSON.parse(app.savedDue());
+  if (due.length) refreshLater();
+  return due;
+}

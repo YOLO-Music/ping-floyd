@@ -2,7 +2,7 @@
   // A text channel or a DM: the messages, who's typing, and the message box. Names and text come from other people:
   // they're only ever set as text ({…} in Svelte), never as markup.
   import { tick } from 'svelte';
-  import { core, send, me, notice, shareFile, downloadFile, fileLine } from './core.svelte.js';
+  import { core, send, me, notice, isSaved, toggleSaved, shareFile, downloadFile, fileLine } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
@@ -334,6 +334,7 @@
       {#if !dm && actions.id != null}
         <button onclick={() => act((m) => send('pin', { channel: channel.name, id: m.id, pinned: !m.pinned }))}>{actions.pinned ? 'Unpin' : 'Pin'}</button>
         <button onclick={() => act((m) => send('markUnread', { channel: channel.name, id: m.id }))}>Mark unread</button>
+        <button onclick={() => act((m) => toggleSaved(channel.name, m))}>{isSaved(channel.name, actions.id) ? 'Remove from Saved' : 'Save for later'}</button>
         {#if actions.mine && !actions.file}<button onclick={() => act(startEdit)}>Edit</button>{/if}
         {#if actions.mine || admin}
           <button class="danger" onclick={() => act((m) => send('delete', { channel: channel.name, id: m.id }))}>Delete</button>

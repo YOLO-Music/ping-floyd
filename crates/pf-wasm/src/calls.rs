@@ -50,6 +50,18 @@ pub(crate) struct Media {
     cams: HashMap<u32, MediaStream>,
     /// The mic's level meter (its own context, resumed in taps), made the first time the mixer asks.
     meter: Option<(AudioContext, AnalyserNode)>,
+    /// Settings: the input and output device ids (empty: the browser's default).
+    mic_id: String,
+    sink: String,
+}
+
+/// `setSinkId` on an `<audio>` or an `AudioContext` where the browser has it (Chrome, Edge; not Safari or Firefox's
+/// context): those keep playing from the default device.
+fn set_sink(target: &JsValue, id: &str) {
+    let f = js_sys::Reflect::get(target, &"setSinkId".into()).ok();
+    if let Some(f) = f.as_ref().and_then(|f| f.dyn_ref::<js_sys::Function>()) {
+        let _ = f.call1(target, &id.into());
+    }
 }
 
 /// The page's end: the mic, the speaker path and the audio's resume (`App`'s methods).
@@ -69,6 +81,14 @@ impl Handle {
         let constraints = js_sys::JSON::parse(
             r#"{"audio":{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":true,"autoGainControl":true}}"#,
         )?;
+        let mic_id = self.media.borrow().mic_id.clone();
+        if !mic_id.is_empty() {
+            // ideal, not exact: a device that was unplugged falls back to the default instead of failing the join
+            let audio = js_sys::Reflect::get(&constraints, &"audio".into())?;
+            let ideal = js_sys::Object::new();
+            js_sys::Reflect::set(&ideal, &"ideal".into(), &mic_id.into())?;
+            js_sys::Reflect::set(&audio, &"deviceId".into(), &ideal)?;
+        }
         let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
         let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
             .await?
@@ -169,6 +189,23 @@ impl Handle {
         }
         drop(m);
         let _ = self.tx.send(In::Speaker);
+    }
+
+    /// The microphone the next join opens (settings; empty: the default). shortcut: a mic already open stays until the
+    /// next join, switch it live if people ask.
+    pub(crate) fn set_input(&self, id: &str) {
+        id.clone_into(&mut self.media.borrow_mut().mic_id);
+    }
+
+    /// Where friends are heard (settings; empty: the default): what plays now moves, and what comes later starts there.
+    pub(crate) fn set_output(&self, id: &str) {
+        let mut m = self.media.borrow_mut();
+        id.clone_into(&mut m.sink);
+        if let Some(actx) = &m.actx {
+            set_sink(actx, id);
+        }
+        drop(m);
+        let _ = self.tx.send(In::Speaker); // the streams start again on the new sink
     }
 
     /// Called in every tap: starts the speaker path's sound.
@@ -782,6 +819,10 @@ impl Calls {
             let audio = HtmlAudioElement::new().ok()?;
             audio.set_autoplay(true);
             audio.set_src_object(Some(&stream));
+            let sink = self.media.borrow().sink.clone();
+            if !sink.is_empty() {
+                set_sink(&audio, &sink);
+            }
             web_sys::window()?.document()?.body()?.append_child(&audio).ok()?;
             Some(Out::Element(audio))
         });
