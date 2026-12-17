@@ -23,13 +23,20 @@ use tracing_subscriber::fmt::writer::MakeWriterExt as _;
 /// Logs to stderr and to `<settings>/logs/` (ADR-053).
 // shortcut: one plain file, no rotation (5 x 5 MB); add it with the first real logging.
 fn init_logging(settings: &Path) -> anyhow::Result<()> {
+    use tracing_subscriber::{
+        filter::LevelFilter, filter::Targets, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+    };
     let logs = settings.join("logs");
     std::fs::create_dir_all(&logs)?;
     let file = std::fs::File::create(logs.join("pf-next.log"))?;
-    tracing_subscriber::fmt()
+    // libwebrtc's ICE noise (failed sends on VPN candidates…) drowned our own lines: only its errors (#1069)
+    let only = Targets::new()
+        .with_default(LevelFilter::INFO)
+        .with_target("libwebrtc", LevelFilter::ERROR);
+    let out = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr.and(Arc::new(file)))
-        .with_ansi(false)
-        .init();
+        .with_ansi(false);
+    tracing_subscriber::registry().with(out).with(only).init();
     Ok(())
 }
 
@@ -120,7 +127,8 @@ fn main() -> anyhow::Result<()> {
     runtime.spawn(share_task);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
-    application().run(move |cx| {
+    let app = application().with_assets(pf_desktop::widgets::icons::Assets);
+    app.run(move |cx| {
         bind_text_field_keys(cx);
         bind_editor_keys(cx);
         pf_desktop::views::bind_keys(cx);
@@ -135,13 +143,10 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
+        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx); // today's first size
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(APP_NAME.into()),
-                ..Default::default()
-            }),
+            titlebar: Some(pf_desktop::widgets::title_bar::options(APP_NAME)),
             ..Default::default()
         };
         let updater: Box<dyn Updater> = if let Some(state) = args.fake_update.as_deref().and_then(FakeUpdater::parse) {

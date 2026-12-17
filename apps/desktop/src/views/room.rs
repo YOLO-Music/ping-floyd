@@ -11,7 +11,7 @@ impl Shell {
     pub(super) fn render_room(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         let open = self.chat.channels.get(self.channel);
-        let title = open.map_or(String::new(), |c| format!("# {}", c.name));
+        let title = open.map_or(String::new(), |c| c.name.clone());
         let topic = open.map_or(String::new(), |c| c.topic.clone());
         let header = div()
             .flex()
@@ -21,6 +21,7 @@ impl Shell {
             .h(px(48.))
             .border_b_1()
             .border_color(rgb(p.deep))
+            .child(crate::widgets::icon("hash", 22., rgb(p.muted)))
             .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
             .child(
                 div()
@@ -34,14 +35,7 @@ impl Shell {
                     .child(topic),
             )
             .child(
-                div()
-                    .id("pins-btn")
-                    .role(Role::Button)
-                    .aria_label("Pinned messages")
-                    .focusable()
-                    .tab_stop(true)
-                    .px_2()
-                    .child("📌")
+                super::frame::icon_btn("pins-btn", "pin", "Pinned messages", None)
                     .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
             )
             .child(self.render_header_tools(cx));
@@ -52,7 +46,7 @@ impl Shell {
             .flex_col()
             .child(header)
             .children(self.render_stage(cx))
-            .child(div().flex_1().min_h(px(0.)).flex().flex_col().px_2().child(messages));
+            .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(messages));
         if let Some(n) = &self.notice {
             chat = chat.child(
                 div()
@@ -63,7 +57,7 @@ impl Shell {
                     .child(n.clone()),
             );
         }
-        chat = chat.child(div().p_4().child(self.render_composer(cx)));
+        chat = chat.child(div().px_4().pb(px(20.)).child(self.render_composer(cx)));
         let dm = self
             .people_ui
             .dm

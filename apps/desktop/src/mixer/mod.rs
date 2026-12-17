@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
+    App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
     WindowOptions, div, point, px, rgb, size,
 };
 use pf_core::{MixerCommand, MixerVm, SlotAt, StripId};
@@ -100,23 +100,52 @@ pub struct MixerWindow {
 /// The key the window's last size and place are saved under.
 const PLACE: &str = "mixerWindow";
 
-/// Where the window opens: its last size and place, centred at that size if no screen shows its top-left corner now
-/// (a screen unplugged), else centred at 940 × 670.
-fn place(saved: &FileStorage, cx: &App) -> Bounds<Pixels> {
+/// The window's last place: on which screen (its uuid), where on it, its size when not maximized, and maximized.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Place {
+    display: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    maximized: bool,
+}
+
+/// Where the window opens: its last size and place on the same screen, kept on that screen (smaller if it has to
+/// be); centred on the main screen at that size when that screen is gone; else centred at 940 × 670.
+fn place(saved: &FileStorage, cx: &App) -> (WindowBounds, Option<gpui::DisplayId>) {
     use pf_core::Storage as _;
+    let first = size(px(940.), px(670.));
     let last = saved
         .get(PLACE)
-        .and_then(|t| serde_json::from_str::<[f32; 4]>(&t).ok())
-        .filter(|b| b.iter().all(|v| v.is_finite()) && b[2] >= 300.0 && b[3] >= 200.0);
-    let Some([left, top, width, height]) = last else {
-        return Bounds::centered(None, size(px(940.), px(670.)), cx);
+        .and_then(|t| serde_json::from_str::<Place>(&t).ok())
+        .filter(|p| [p.x, p.y, p.w, p.h].iter().all(|v| v.is_finite()) && p.w >= 300.0 && p.h >= 200.0);
+    let Some(last) = last else {
+        return (WindowBounds::Windowed(Bounds::centered(None, first, cx)), None);
     };
-    let last = Bounds::new(point(px(left), px(top)), size(px(width), px(height)));
-    if cx.displays().iter().any(|d| d.bounds().contains(&last.origin)) {
-        last
+    let screen = cx
+        .displays()
+        .into_iter()
+        .find(|d| d.uuid().is_ok_and(|u| u.to_string() == last.display));
+    let (bounds, display) = match screen {
+        Some(screen) => {
+            // a screen's bounds start at 0, 0: the window's place is on its own screen
+            let room = screen.bounds().size;
+            let fit = size(px(last.w).min(room.width), px(last.h).min(room.height));
+            let at = point(
+                px(last.x).clamp(px(0.), room.width - fit.width),
+                px(last.y).clamp(px(0.), room.height - fit.height),
+            );
+            (Bounds::new(at, fit), Some(screen.id()))
+        }
+        None => (Bounds::centered(None, size(px(last.w), px(last.h)), cx), None),
+    };
+    let bounds = if last.maximized {
+        WindowBounds::Maximized(bounds)
     } else {
-        Bounds::centered(None, last.size, cx)
-    }
+        WindowBounds::Windowed(bounds)
+    };
+    (bounds, display)
 }
 
 /// Opens the mixer's window: its own, drag it anywhere, resize it, back at its last size and place (parity "The
@@ -124,20 +153,20 @@ fn place(saved: &FileStorage, cx: &App) -> Bounds<Pixels> {
 pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<MixerWindow>>> {
     // the window holds the device open: choosing an input or Low latency opens it, closing the window closes it
     let _ = w.commands.send(MixerCommand::Shown);
-    w.engine.list_devices();
+    if !w.engine.list_devices() {
+        let _ = w.commands.send(MixerCommand::Devices(Vec::new())); // no engine: nothing to run on
+    }
     if !w.mute_audio {
         let (engine, commands) = (w.engine.clone(), w.commands.clone());
         std::thread::spawn(move || {
             let _ = commands.send(MixerCommand::Plugins(engine.scan(false)));
         });
     }
-    let bounds = place(&w.saved, cx);
+    let (bounds, display_id) = place(&w.saved, cx);
     let opts = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(gpui::TitlebarOptions {
-            title: Some("Mixer".into()),
-            ..Default::default()
-        }),
+        window_bounds: Some(bounds),
+        display_id,
+        titlebar: Some(crate::widgets::title_bar::options("Mixer")),
         ..Default::default()
     };
     cx.open_window(opts, move |window, cx| cx.new(|cx| MixerWindow::new(w, window, cx)))
@@ -167,11 +196,22 @@ impl MixerWindow {
         .detach();
         // its size and place, for the next open (FileStorage writes once a drag settles)
         let saved = w.saved.clone();
-        cx.observe_window_bounds(window, move |_, window, _| {
+        cx.observe_window_bounds(window, move |_, window, cx| {
             use pf_core::Storage as _;
-            let b = window.bounds();
-            let v = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
-            if let Ok(text) = serde_json::to_string(&v) {
+            let wb = window.window_bounds();
+            let b = wb.get_bounds(); // maximized or full screen: the size it goes back to
+            let Some(display) = window.display(cx).and_then(|d| d.uuid().ok()) else {
+                return;
+            };
+            let p = Place {
+                display: display.to_string(),
+                x: b.origin.x.into(),
+                y: b.origin.y.into(),
+                w: b.size.width.into(),
+                h: b.size.height.into(),
+                maximized: matches!(wb, WindowBounds::Maximized(_)),
+            };
+            if let Ok(text) = serde_json::to_string(&p) {
                 saved.set(PLACE, &text);
             }
         })
@@ -204,16 +244,22 @@ impl MixerWindow {
         if self.scanning {
             return;
         }
-        self.engine.list_devices();
+        if !self.engine.list_devices() {
+            self.send(MixerCommand::Devices(Vec::new()));
+        }
         if self.mute_audio {
             return; // a test copy scans nothing
         }
         self.scanning = true;
         cx.notify();
         let engine = self.engine.clone();
-        let found = cx.background_executor().spawn(async move { engine.scan(true) });
+        // a plain thread, as the first scan: it waits on child processes for up to 20 s a bundle
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(engine.scan(true));
+        });
         cx.spawn(async move |this, cx| {
-            let list = found.await;
+            let list = rx.await.unwrap_or_default();
             this.update(cx, |m, cx| {
                 m.send(MixerCommand::Plugins(list));
                 m.scanning = false;
@@ -383,9 +429,10 @@ impl Render for MixerWindow {
                     }),
             )
         };
-        div()
+        let mixer = div()
             .id("mixer")
-            .size_full()
+            .flex_1()
+            .min_h(px(0.))
             .flex()
             .flex_col()
             .bg(rgb(BG))
@@ -418,7 +465,14 @@ impl Render for MixerWindow {
                             .child(add),
                     )
                     .child(self.render_master(&this)),
-            )
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .child(crate::widgets::title_bar::title_bar("Mixer", window))
+            .child(mixer)
     }
 }
 
@@ -434,8 +488,8 @@ impl MixerWindow {
             .flex_wrap()
             .gap_1()
             .flex_1();
-        if self.vm.devices.is_empty() {
-            devices = devices.child(div().text_color(rgb(DIM)).child("Looking for audio devices…"));
+        if let Some(text) = &self.vm.devices_text {
+            devices = devices.child(div().text_color(rgb(DIM)).child(text.clone()));
         }
         for (k, d) in self.vm.devices.iter().enumerate() {
             devices = devices.child(
@@ -459,7 +513,7 @@ impl MixerWindow {
                     .text_color(rgb(if d.picked { BG } else { TEXT }))
                     .child(d.name.clone())
                     .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone()))
-                    .on_click(sends(&this, MixerCommand::Device(d.name.clone()))),
+                    .on_click(sends(&this, MixerCommand::Device(d.id.clone()))),
             );
         }
         div()
