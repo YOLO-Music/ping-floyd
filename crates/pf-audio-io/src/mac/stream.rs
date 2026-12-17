@@ -17,7 +17,10 @@ use objc2_audio_toolbox::{
 };
 use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectID, AudioObjectPropertyAddress, AudioObjectRemovePropertyListener,
-    kAudioDeviceProcessorOverload, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal,
+    kAudioDeviceProcessorOverload, kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyLatency,
+    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertySafetyOffset, kAudioDevicePropertyStreams,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput,
+    kAudioStreamPropertyLatency,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, kAudioFormatFlagIsFloat,
@@ -25,25 +28,29 @@ use objc2_core_audio_types::{
 };
 use pf_audio::{AudioCallback, Planar, StreamConfig};
 
-use super::{address, check, get};
+use super::{address, check, get, get_vec};
 use crate::{Error, Stream, StreamStats};
 
 /// The most frames one callback can carry; the HAL asks for one device buffer (at most 256 here).
 const MAX_FRAMES: usize = 4096;
 
-/// What the stream counts, shared with the IO thread and the overload listener.
+/// What the stream counts, shared with the IO thread and the property listener.
 #[derive(Debug, Default)]
 pub(super) struct Counters {
     dropouts: AtomicU64,
     faults: AtomicU64,
+    rate_changes: AtomicU64,
 }
+
+/// The device properties the stream listens to: overloads count as dropouts, rate changes as such.
+const LISTENED: [u32; 2] = [kAudioDeviceProcessorOverload, kAudioDevicePropertyNominalSampleRate];
 
 impl Counters {
     pub(super) fn stats(&self) -> StreamStats {
         StreamStats {
             dropouts: self.dropouts.load(Relaxed),
             faults: self.faults.load(Relaxed),
-            ..StreamStats::default()
+            rate_changes: self.rate_changes.load(Relaxed),
         }
     }
 }
@@ -102,7 +109,9 @@ impl Rt {
             && let (Some(input), Some(mut output)) = (Planar::try_new(input, frames), Planar::try_new(output, frames))
         {
             let callback = &mut self.callback;
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback.process(&input, &mut output))) {
+            if let Err(payload) =
+                crate::denormals::flushed(|| catch_unwind(AssertUnwindSafe(|| callback.process(&input, &mut output))))
+            {
                 std::mem::forget(payload); // freeing on the audio thread is forbidden; one fault leaks one box
                 self.faulted = true;
                 self.counters.faults.fetch_add(1, Relaxed);
@@ -167,18 +176,51 @@ unsafe extern "C-unwind" fn io_proc(
     0
 }
 
-/// The HAL calls this on its notification thread when an IO cycle overran.
-unsafe extern "C-unwind" fn on_overload(
+/// The HAL calls this on its notification thread when an IO cycle overran or another app changed
+/// the device's rate. Atomics only, so it never blocks the HAL.
+#[allow(non_upper_case_globals)] // Apple's constant names
+pub(super) unsafe extern "C-unwind" fn on_property(
     _device: AudioObjectID,
-    _count: u32,
-    _addresses: NonNull<AudioObjectPropertyAddress>,
+    count: u32,
+    addresses: NonNull<AudioObjectPropertyAddress>,
     refcon: *mut c_void,
 ) -> i32 {
-    // SAFETY: refcon is the stream's Counters, which the listener's leaked reference keeps alive.
-    if let Some(counters) = unsafe { refcon.cast::<Counters>().as_ref() } {
-        counters.dropouts.fetch_add(1, Relaxed);
+    // SAFETY: refcon is the stream's Counters, which the listener's leaked reference keeps alive,
+    // and the HAL passes `count` addresses.
+    let (counters, addresses) = unsafe {
+        (
+            refcon.cast::<Counters>().as_ref(),
+            std::slice::from_raw_parts(addresses.as_ptr(), count as usize),
+        )
+    };
+    let Some(counters) = counters else { return 0 };
+    for changed in addresses {
+        match changed.mSelector {
+            kAudioDeviceProcessorOverload => counters.dropouts.fetch_add(1, Relaxed),
+            kAudioDevicePropertyNominalSampleRate => counters.rate_changes.fetch_add(1, Relaxed),
+            _ => 0,
+        };
     }
     0
+}
+
+/// Latency the device reports on one side in frames: device + safety offset + first stream +
+/// buffer, as pf-host's `pfMacLatency` reads it. `None` if the HAL won't say.
+fn reported_latency(device: AudioObjectID, scope: u32, frames: u32) -> Option<u32> {
+    let global = kAudioObjectPropertyScopeGlobal;
+    let stream = match get_vec::<AudioObjectID>(device, kAudioDevicePropertyStreams, scope)
+        .ok()?
+        .first()
+    {
+        Some(&stream) => get(stream, kAudioStreamPropertyLatency, global, 0_u32).ok()?,
+        None => 0,
+    };
+    let device_terms = [kAudioDevicePropertyLatency, kAudioDevicePropertySafetyOffset]
+        .map(|selector| get(device, selector, scope, 0_u32).ok());
+    // Some drivers report u32::MAX for "unknown"; an overflow means no usable hint.
+    device_terms
+        .into_iter()
+        .try_fold(stream.checked_add(frames)?, |sum, term| sum.checked_add(term?))
 }
 
 /// A running AUHAL. Dropping it stops the unit before freeing what the IO thread uses.
@@ -188,6 +230,7 @@ pub(super) struct MacStream {
     rt: NonNull<Rt>,
     counters: Arc<Counters>,
     listening: bool,
+    latency: Option<u32>,
 }
 
 // SAFETY: the unit's API may be called from any thread but the IO thread, and `rt` is only touched
@@ -226,6 +269,7 @@ impl MacStream {
             rt: NonNull::from(Box::leak(rt)),
             counters,
             listening: false,
+            latency: None,
         };
         stream.start(config)?;
         Ok(stream)
@@ -264,21 +308,34 @@ impl MacStream {
             return Err(Error::Unsupported(format!("{frames} frames; the device runs {got}")));
         }
 
-        let overload = address(kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal);
+        let one_way = |on: bool, scope| {
+            if on {
+                reported_latency(self.device, scope, frames)
+            } else {
+                Some(0)
+            }
+        };
+        self.latency = one_way(config.inputs > 0, kAudioObjectPropertyScopeInput)
+            .zip(one_way(config.outputs > 0, kAudioObjectPropertyScopeOutput))
+            .and_then(|(i, o)| i.checked_add(o));
+
         // shortcut: removing a listener doesn't wait for a call already running, so the listener's
         // reference is leaked (32 bytes per opened stream); upgrade if streams ever open per second.
         std::mem::forget(Arc::clone(&self.counters));
-        // SAFETY: the leaked reference keeps `counters` alive for any listener call, even after Drop.
-        let status = unsafe {
-            AudioObjectAddPropertyListener(
-                self.device,
-                NonNull::from(&overload),
-                Some(on_overload),
-                Arc::as_ptr(&self.counters).cast_mut().cast(),
-            )
-        };
-        check(status, "listening for overloads")?;
         self.listening = true;
+        for selector in LISTENED {
+            let property = address(selector, kAudioObjectPropertyScopeGlobal);
+            // SAFETY: the leaked reference keeps `counters` alive for any listener call, even after Drop.
+            let status = unsafe {
+                AudioObjectAddPropertyListener(
+                    self.device,
+                    NonNull::from(&property),
+                    Some(on_property),
+                    Arc::as_ptr(&self.counters).cast_mut().cast(),
+                )
+            };
+            check(status, "listening to the device")?;
+        }
         // SAFETY: the unit is initialised and its callback's Rt is allocated.
         check(unsafe { AudioOutputUnitStart(self.unit) }, "starting the device")
     }
@@ -376,22 +433,28 @@ impl Stream for MacStream {
     fn stats(&self) -> StreamStats {
         self.counters.stats()
     }
+
+    fn reported_latency_frames(&self) -> Option<u32> {
+        self.latency
+    }
 }
 
 impl Drop for MacStream {
     fn drop(&mut self) {
-        let overload = address(kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal);
         // SAFETY: called off the IO thread, AudioOutputUnitStop returns once the IO proc can't run
         // again, so after it `rt` is ours alone. Each call is valid on a unit in any state.
         unsafe {
             AudioOutputUnitStop(self.unit);
+            // Removing a listener that was never added just returns an error.
             if self.listening {
-                AudioObjectRemovePropertyListener(
-                    self.device,
-                    NonNull::from(&overload),
-                    Some(on_overload),
-                    Arc::as_ptr(&self.counters).cast_mut().cast(),
-                );
+                for selector in LISTENED {
+                    AudioObjectRemovePropertyListener(
+                        self.device,
+                        NonNull::from(&address(selector, kAudioObjectPropertyScopeGlobal)),
+                        Some(on_property),
+                        Arc::as_ptr(&self.counters).cast_mut().cast(),
+                    );
+                }
             }
             AudioUnitUninitialize(self.unit);
             AudioComponentInstanceDispose(self.unit);

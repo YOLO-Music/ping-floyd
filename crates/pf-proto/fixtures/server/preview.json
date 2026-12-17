@@ -1,4 +1,7 @@
 [
   {"t":"preview","url":"https://example.com/p","preview":{"provider":"oembed","title":"A page","author":"Someone","thumb":"https://example.com/t.jpg","w":640,"h":360}},
-  {"t":"preview","url":"https://example.com/p","error":"Link previews work in rooms on the room server."}
+  {"t":"preview","url":"https://example.com/p","error":"Link previews work in rooms on the room server."},
+  {"t":"preview","url":"https://example.com/x","preview":null,"error":"No preview for that link."},
+  {"t":"preview","url":"https://example.com/g.gif","preview":{"provider":"gif","thumb":"https://example.com/g.gif"}},
+  {"t":"preview","url":"https://tenor.com/v","preview":{"provider":"gif","thumb":"https://example.com/g.mp4","video":true,"w":320,"h":240}}
 ]

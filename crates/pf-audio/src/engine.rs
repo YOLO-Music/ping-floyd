@@ -5,13 +5,15 @@ use std::sync::Arc;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::meter::{MAX_STRIPS, Meters};
+use crate::meter::{Hold, MAX_STRIPS, Meters};
 use crate::strip::{GUARD, MAX_BLOCK, MAX_COMPENSATION, guard, peak};
 use crate::{AudioCallback, Insert, Mix, Planar, SlotOrder, SlotRef, Strip, StripIndex};
 
 const COMMANDS: usize = 256;
 const EVENTS: usize = 256;
-const GARBAGE: usize = 256;
+/// Twice the command ring: [`Controller::send`] empties it before each command that can fill it, so the engine
+/// never finds it full (see there).
+const GARBAGE: usize = 2 * COMMANDS;
 /// Call-bus frames the ring holds for the call thread: 100 ms.
 const CALL_FRAMES: usize = 4_800;
 
@@ -123,6 +125,8 @@ pub struct Engine {
     monitor_on: bool,
     first_output: usize,
     master: f32,
+    call_peak: Hold,
+    monitor_peak: Hold,
     monitor_bus: [f32; 2 * MAX_BLOCK],
     call_bus: [f32; 2 * MAX_BLOCK],
 }
@@ -156,6 +160,8 @@ impl Engine {
             monitor_on: false,
             first_output: 0,
             master: 0.0,
+            call_peak: Hold::default(),
+            monitor_peak: Hold::default(),
             monitor_bus: [0.0; 2 * MAX_BLOCK],
             call_bus: [0.0; 2 * MAX_BLOCK],
         };
@@ -170,8 +176,7 @@ impl Engine {
     }
 
     fn drain_commands(&mut self) {
-        // Every command may hand one thing back, so one stays queued while the garbage ring is full.
-        while !self.garbage.is_full() {
+        loop {
             let Ok(next) = self.commands.peek() else { return };
             if self.pending.is_some() && matches!(next, Command::Graph(_) | Command::Edit(_)) {
                 return; // waits for the running edit's crossfade, in order
@@ -200,7 +205,16 @@ impl Engine {
             }
         }
         let old = std::mem::replace(&mut self.graph, graph);
-        let _ = self.garbage.push(Garbage::Graph(old)); // room was checked before the pop
+        self.meters.clear_from(self.graph.strips.len());
+        self.throw(Garbage::Graph(old));
+    }
+
+    /// Hands `garbage` back to be dropped off the audio thread.
+    fn throw(&mut self, garbage: Garbage) {
+        if let Err(rtrb::PushError::Full(garbage)) = self.garbage.push(garbage) {
+            // Can't happen while the core uses Controller::send, which keeps room; never free it here.
+            std::mem::forget(garbage);
+        }
     }
 
     fn begin(&mut self, edit: Edit) {
@@ -211,7 +225,7 @@ impl Engine {
                 insert: Some(insert), ..
             } = edit
             {
-                let _ = self.garbage.push(Garbage::Insert(insert));
+                self.throw(Garbage::Insert(insert));
             }
             return;
         }
@@ -228,9 +242,7 @@ impl Engine {
         if !strips[a.0].faded_out() || !strips[b.0].faded_out() {
             return;
         }
-        if matches!(edit, Edit::Place { .. }) && self.garbage.is_full() {
-            return; // what it replaces needs a place to go
-        }
+        let mut thrown = None;
         match self.pending.take() {
             Some(Edit::Reorder { strip, order }) => strips[strip.0].reorder(order),
             Some(Edit::Move { from, to }) if from.strip == to.strip => {
@@ -241,26 +253,31 @@ impl Engine {
                     x.swap_slot(from.slot, y, to.slot);
                 }
             }
-            Some(Edit::Place { at, insert }) => {
-                if let Some(old) = strips[at.strip.0].place(at.slot, insert) {
-                    let _ = self.garbage.push(Garbage::Insert(old));
-                }
-            }
+            Some(Edit::Place { at, insert }) => thrown = strips[at.strip.0].place(at.slot, insert),
             Some(Edit::Bypass { at, on }) => strips[at.strip.0].bypass(at.slot, on),
             None => {}
         }
         strips[a.0].fade_to(1.0);
         strips[b.0].fade_to(1.0);
+        if let Some(old) = thrown {
+            self.throw(Garbage::Insert(old));
+        }
     }
 
     fn render(&mut self, input: &Planar<'_>, output: &mut Planar<'_>, offset: usize, frames: usize) {
         let any_solo = self.graph.strips.iter().any(|s| s.mix.solo);
         for (i, strip) in self.graph.strips.iter_mut().enumerate() {
-            if strip.update_latency() {
-                let _ = self.events.push(Event::Latency {
-                    strip: StripIndex(i),
-                    frames: strip.latency(),
-                });
+            // marked told only once the event is in the ring, so a full ring retries next block
+            if let Some(frames) = strip.update_latency()
+                && self
+                    .events
+                    .push(Event::Latency {
+                        strip: StripIndex(i),
+                        frames,
+                    })
+                    .is_ok()
+            {
+                strip.reported(frames);
             }
         }
         let slowest = self
@@ -300,7 +317,9 @@ impl Engine {
             *x *= start + step * (i % frames + 1) as f32;
         }
         guard(monitor, 1.0); // the clamp: the monitor is the only output a speaker hears
-        self.meters.buses(peak(call), peak(monitor));
+        let (call_meter, monitor_meter) = self.meters.bus_peaks();
+        self.call_peak.update(peak(call), frames, call_meter);
+        self.monitor_peak.update(peak(monitor), frames, monitor_meter);
         let (ml, mr) = monitor.split_at(frames);
         for ch in 0..output.channels() {
             let Some(out) = output.channel_mut(ch).and_then(|c| c.get_mut(offset..offset + frames)) else {
@@ -331,7 +350,14 @@ impl AudioCallback for Engine {
 
 impl Controller {
     /// Queues a command; hands it back when the ring is full.
+    ///
+    /// Before a command that hands something back (a graph, a `Place`), it drops what the audio thread already
+    /// let go of. Each command hands back at most one thing, so the garbage ring, twice the command ring, never
+    /// fills and the engine never has to hold up Deafen, a fader or an edit for room.
     pub fn send(&mut self, command: Command) -> Result<(), Command> {
+        if matches!(command, Command::Graph(_) | Command::Edit(Edit::Place { .. })) {
+            self.collect_garbage();
+        }
         self.commands.push(command).map_err(|rtrb::PushError::Full(c)| c)
     }
 

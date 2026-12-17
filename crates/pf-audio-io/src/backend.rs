@@ -21,13 +21,15 @@ pub struct DeviceInfo {
     pub outputs: u16,
     /// Rates the device runs at natively; any other goes through the resampler (ADR-013).
     pub sample_rates: Vec<SampleRate>,
-    /// Buffer sizes the device can really deliver; the picker offers only these.
+    /// Buffer sizes the device can really deliver, with [`BufferSize::Device`] for a device fixed at
+    /// its own period (shared WASAPI, a one-size ASIO driver); the picker offers only these.
     pub buffer_sizes: Vec<BufferSize>,
 }
 
 /// A device driver API on this OS.
 pub trait Backend {
-    /// The name shown in settings: "ASIO", "WASAPI", "Core Audio" or "System (fallback)".
+    /// The name shown in settings, which may name a mode: "ASIO", "WASAPI", "WASAPI exclusive",
+    /// "Core Audio" or "System (fallback)".
     fn name(&self) -> &'static str;
 
     /// The devices this backend can open right now.
@@ -58,6 +60,13 @@ pub trait Stream: Send {
     /// Virtual devices often report 0, so the engine treats this as a hint and prefers a measured
     /// round trip when it has one (ADR-013).
     fn reported_latency_frames(&self) -> Option<u32> {
+        None
+    }
+
+    /// Why the stream stopped by itself, once it has: `DeviceGone` (unplugged, invalidated) or
+    /// `Driver` (e.g. an ASIO reset request). `None` while it runs. The supervisor polls it beside
+    /// [`Stream::stats`] and reopens.
+    fn ended(&self) -> Option<Error> {
         None
     }
 }
