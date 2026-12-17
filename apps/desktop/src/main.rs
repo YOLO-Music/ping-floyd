@@ -49,6 +49,9 @@ fn main() -> anyhow::Result<()> {
         .context("starting the core runtime")?;
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
+    let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
+    let (share, share_task) = pf_core::spawn_share(capture);
+    runtime.spawn(share_task);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
     application().run(move |cx| {
@@ -93,6 +96,8 @@ fn main() -> anyhow::Result<()> {
             chat: core.chat,
             people: core.people,
             events: core.events,
+            share,
+            previews,
             server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
             settings,
             started,
