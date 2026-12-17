@@ -1708,3 +1708,49 @@ fn a_rebounce_renders_a_file_through_the_strips_rack_into_a_new_one() {
     assert!(std::fs::read_to_string(&err).unwrap().contains("no-such"));
     assert!(!bad.exists());
 }
+
+#[test]
+fn a_rebounce_cut_off_by_a_dead_engine_says_so() {
+    let (client, notices, _reader) = start("rebounce-dies", &["--test-inserts"]);
+    let dir = state_dir("rebounce-dies");
+    let src = dir.join("dry.wav");
+    std::fs::write(
+        &src,
+        pf_files::wav_bytes(&[vec![0.5; 4_800]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    // its processor never returns: the render is under way when the engine goes
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![]), strip(vec![Some(test_plugin("hang-audio", &[]))])],
+    });
+    // sent to the running engine, not queued for the next
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        *n == Notice::Engine(EngineEvent::Ready)
+    });
+    let render = |strip: usize, out: &std::path::Path| {
+        client.send(&Request::JamRender(pf_engine::JamRender {
+            strip,
+            source: src.clone(),
+            from: 0,
+            length: 4_800,
+            tail: 0,
+            out: out.to_owned(),
+        }));
+    };
+    // one that ended, and that the app took away: the engine's death later says nothing of it
+    let done = dir.join("done.wav");
+    render(0, &done);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !done.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::remove_file(&done).unwrap();
+    let out = dir.join("rb.wav");
+    render(1, &out);
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarting);
+    let why = std::fs::read_to_string(dir.join("rb.wav.err")).unwrap();
+    assert!(why.contains("engine stopped"), "{why}");
+    assert!(!out.exists());
+    assert!(!dir.join("done.wav.err").exists() && !dir.join("rb.wav.run").exists());
+}

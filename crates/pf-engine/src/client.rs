@@ -125,6 +125,9 @@ struct Inner {
     broken: bool,
     /// Rebounces sent to no engine (before the first is up, between restarts): the next one gets them (#1267).
     renders: Vec<Request>,
+    /// Rebounces given to the running engine, while their `.run` mark is there: one that dies with them says why on
+    /// disk, or the app waits for nothing.
+    rendering: Vec<PathBuf>,
     /// Engines that ended by themselves (a crash, a hang) so far.
     ended: u32,
 }
@@ -203,6 +206,9 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     if matches!(request, Request::Open { .. } | Request::OpenInput { .. }) {
         g.revive = true;
     }
+    if let (Request::JamRender(r), Some(_)) = (request, &g.stdin) {
+        let _ = File::create(crate::render::run_path(&r.out)); // before the engine can end it
+    }
     // a dead pipe: the restart sends the state
     let sent = g
         .stdin
@@ -210,12 +216,17 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
         .is_some_and(|stdin| wire::write_body(stdin, &body).is_ok());
     // a render's end is told only on disk, so a lost one is waited for forever: the next engine gets it (#1267:
     // on Windows the engine's pipe comes after a request sent right after `Client::start`)
-    if !sent && matches!(request, Request::JamRender(_)) {
-        if g.renders.len() >= MAX_RENDERS {
-            eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
-            g.renders.remove(0);
+    if let Request::JamRender(r) = request {
+        if sent {
+            g.rendering.retain(|out| crate::render::run_path(out).exists());
+            g.rendering.push(r.out.clone());
+        } else {
+            if g.renders.len() >= MAX_RENDERS {
+                eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
+                g.renders.remove(0);
+            }
+            g.renders.push(request.clone());
         }
-        g.renders.push(request.clone());
     }
 }
 
@@ -290,6 +301,7 @@ impl Client {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            rendering: Vec::new(),
             ended: 0,
         }));
         let (tx, rx) = mpsc::channel();
@@ -810,6 +822,10 @@ impl Supervisor {
                         let _ = wire::write(pipe, &request);
                     }
                     for request in std::mem::take(&mut g.renders) {
+                        if let Request::JamRender(r) = &request {
+                            let _ = File::create(crate::render::run_path(&r.out));
+                            g.rendering.push(r.out.clone());
+                        }
                         let _ = wire::write(pipe, &request);
                     }
                 }
@@ -834,6 +850,15 @@ impl Supervisor {
             let takes = std::mem::take(&mut lock(&self.inner).state.jam_takes);
             for p in &takes {
                 crate::jam::recover(p);
+            }
+            // and its rebounces not ended: a plug-in that crashed one would crash it again, so none is sent again
+            // shortcut: one still in the pipe, never started, fails too; mark the start in the engine if that shows
+            for out in std::mem::take(&mut lock(&self.inner).rendering) {
+                let run = crate::render::run_path(&out);
+                if run.exists() && !crate::render::told(&out) {
+                    crate::render::refuse(&out, "The engine stopped during the rebounce.");
+                }
+                let _ = std::fs::remove_file(run);
             }
             lock(&self.inner).ended += 1;
 
@@ -1195,6 +1220,7 @@ mod tests {
                 revive: false,
                 broken: false,
                 renders: Vec::new(),
+                rendering: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),
@@ -1238,6 +1264,7 @@ mod tests {
                 revive: false,
                 broken: false,
                 renders: Vec::new(),
+                rendering: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),
@@ -1268,6 +1295,7 @@ mod tests {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            rendering: Vec::new(),
             ended: 0,
         });
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -1294,6 +1322,7 @@ mod tests {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            rendering: Vec::new(),
             ended: 0,
         });
         let (tx, _rx) = std::sync::mpsc::channel();
