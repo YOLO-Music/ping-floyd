@@ -177,7 +177,7 @@ pub struct Comment {
     pub id: u32,
     pub by: String,
     pub ts: Ms,
-    pub at: u32,
+    pub at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub len: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -333,7 +333,7 @@ pub enum JamReq {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        bpm: Option<u32>,
+        bpm: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         beats: Option<u32>,
     },
@@ -345,7 +345,7 @@ pub enum JamReq {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        bpm: Option<u32>,
+        bpm: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         beats: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -403,7 +403,9 @@ pub enum JamReq {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lane: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        comp: Option<Vec<CompPiece>>,
+        #[serde(with = "crate::double_option")]
+        #[ts(type = "Array<import('./CompPiece').CompPiece> | null", optional)]
+        comp: Option<Option<Vec<CompPiece>>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gain: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,7 +454,8 @@ pub enum JamReq {
         song: SongId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         marker: Option<u32>,
-        at: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -473,7 +476,9 @@ pub enum JamReq {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        color: Option<u32>,
+        #[serde(with = "crate::double_option")]
+        #[ts(type = "number | null", optional)]
+        color: Option<Option<u32>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -53,6 +53,13 @@ pub trait Backend {
 pub trait Stream: Send {
     /// Counters for the dropout row of the comparison (ADR-004).
     fn stats(&self) -> StreamStats;
+
+    /// Input plus output latency the driver reports, in frames, or `None` if it reports nothing.
+    /// Virtual devices often report 0, so the engine treats this as a hint and prefers a measured
+    /// round trip when it has one (ADR-013).
+    fn reported_latency_frames(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// What a stream has counted since it started.
@@ -62,4 +69,6 @@ pub struct StreamStats {
     pub dropouts: u64,
     /// Callbacks that panicked and output silence (ADR-024).
     pub faults: u64,
+    /// Times another app changed the device's rate mid-stream; the engine reopens the stream.
+    pub rate_changes: u64,
 }

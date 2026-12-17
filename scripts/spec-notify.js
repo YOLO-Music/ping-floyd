@@ -50,6 +50,7 @@ module.exports = async ({ B, check, shot }) => {
   }
 
   // Mute channel ▸ 1 hour: an amber bell-off in the header, the row dimmed; Unmute channel shows when it ends and clears it
+  // (after 23:00 the hour ends tomorrow, so the time carries a weekday: "until Thu 12:15 AM")
   const mu = await B.run(`${HELP} const r = {};
     rightClick(row()); go('Mute channel'); r.subH = tall(); go('1 hour');
     r.muted = { icon: icon(), amber: bell.classList.contains('bell-muted') && ((bell.style.transition = 'none'), getComputedStyle(bell).color !== getComputedStyle($('search-btn')).color), dim: row().classList.contains('muted'), label: bell.getAttribute('aria-label') };
@@ -64,7 +65,13 @@ module.exports = async ({ B, check, shot }) => {
   );
   check(
     'notifications (#772 d): Mute channel ▸ 1 hour shows an amber bell-off in the header and dims the row; the menus then offer Unmute channel with when it ends; it clears',
-    mu.muted.icon === '#i-bell-off' && mu.muted.amber && mu.muted.dim && /Muted until \d/.test(mu.muted.label) && /^until \d/.test(mu.hint) && mu.bellHint === mu.hint && un.cleared,
+    mu.muted.icon === '#i-bell-off' &&
+      mu.muted.amber &&
+      mu.muted.dim &&
+      /Muted until (?:[A-Z][a-z]+ )?\d/.test(mu.muted.label) &&
+      /^until (?:[A-Z][a-z]+ )?\d/.test(mu.hint) &&
+      mu.bellHint === mu.hint &&
+      un.cleared,
     JSON.stringify({ mu, un })
   );
 

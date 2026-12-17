@@ -7,4 +7,4 @@ import type { StreamLabel } from "./StreamLabel";
 /**
  * `signal.data`: what the servers relay without reading (protocol.md section 7). Each shape has its own key.
  */
-export type Signal = { description: SessionDescription, } | { reset: boolean, } | { label: StreamLabel, } | { watch: boolean, } | { file: FileSignal, } | { candidate: IceCandidate | null, };
+export type Signal = { description: SessionDescription, } | { reset: boolean, } | { label: StreamLabel, } | { watch: boolean, } | { file: FileSignal, } | { candidate: IceCandidate, };

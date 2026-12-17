@@ -7,56 +7,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::{Busy, ClientMsg, IdentityPayload, Peek, ServerMsg, UploadAnswer, parse_client, parse_server};
-
-const CLIENT: &[&str] = &[
-    "join", "chat", "forward", "react", "edit", "delete", "pin", "vote", "pins", "search", "typing", "read", "dm",
-    "rename", "avatar", "profile", "status", "leave", "voice", "mic", "clip", "signal", "ring", "sound", "time",
-    "click", "play", "sounds", "board", "emoji", "event", "gifs", "preview", "grant", "drive", "admin", "jam",
-];
-
-const SERVER: &[&str] = &[
-    "welcome",
-    "members",
-    "error",
-    "notice",
-    "key",
-    "peek",
-    "offline",
-    "moved",
-    "open",
-    "babytalk",
-    "channels",
-    "voiceChannels",
-    "jams",
-    "chat",
-    "update",
-    "dm",
-    "pins",
-    "search",
-    "typing",
-    "read",
-    "avatar",
-    "profile",
-    "click",
-    "play",
-    "time",
-    "signal",
-    "ring",
-    "sound",
-    "sounds",
-    "board",
-    "emoji",
-    "events",
-    "gifs",
-    "preview",
-    "drive",
-    "magic",
-    "access",
-    "jamChat",
-    "jamSong",
-    "jamTicket",
-];
+use crate::{
+    Busy, CLIENT_T as CLIENT, ClientMsg, IdentityPayload, JAM_DO as JAM, Peek, SERVER_T as SERVER, ServerMsg,
+    UploadAnswer, parse_client, parse_server,
+};
 
 const ADMIN: &[&str] = &[
     "kick",
@@ -79,11 +33,7 @@ const ADMIN: &[&str] = &[
     "invites",
     "revoke",
     "revokeall",
-];
-
-const JAM: &[&str] = &[
-    "open", "new", "dupsong", "edit", "delsong", "addtrack", "track", "deltrack", "order", "clip", "split", "join",
-    "delclip", "dellane", "midi", "marker", "comment", "lock", "unlock", "upload", "riff", "file", "uploaded",
+    "ee",
 ];
 
 /// The kinds of `signal.data`, by the key each has.
@@ -219,4 +169,55 @@ fn a_roster_voice_is_a_channel_or_false() {
     };
     assert!(m("false").is_ok() && m(r#""lounge""#).is_ok());
     assert!(m("true").is_err());
+}
+
+/// Each frame is a real one from the #910 review (#928): it must parse and, where it is a message we send, round-trip.
+#[test]
+fn review_928_frames_parse_and_round_trip() {
+    let server = [
+        r#"{"t":"click","bpm":70,"beats":4,"at":1765900000428.5714,"id":3}"#,
+        r#"{"t":"jamSong","song":{"id":"s1","name":"x","bpm":90,"beats":4,"by":"a","ts":1,"changed":1,"next":2,"tracks":[],"comments":[{"id":3,"by":"a","ts":1,"at":-24000,"clip":2,"text":"hi"}]}}"#,
+        r#"{"t":"gifs","q":"cat","pos":"","results":[{"title":"x","preview":"https://a/b.gif","url":"https://a/c.gif"}]}"#,
+        r#"{"t":"ee","ee":["a","b"]}"#,
+    ];
+    for f in server {
+        let m = parse_server(f)
+            .unwrap_or_else(|e| panic!("{e}: {f}"))
+            .unwrap_or_else(|| panic!("ignored: {f}"));
+        let back = serde_json::to_value(&m).expect("serialize");
+        assert_eq!(norm(back), norm(serde_json::from_str(f).expect("json")), "{f}");
+    }
+    let client = [
+        r#"{"t":"voice","joined":true,"channel":"lounge","click":{"bpm":70,"beats":4,"id":3,"at":1765900000428.5714}}"#,
+        r#"{"t":"jam","do":"marker","song":"s1","marker":4,"name":"Chorus"}"#,
+        r#"{"t":"jam","do":"marker","song":"s1","marker":4,"del":true}"#,
+        r#"{"t":"admin","do":"ee","op":"add","phrase":"hello"}"#,
+        r#"{"t":"jam","do":"clip","song":"s1","track":1,"clip":2,"lane":1,"comp":null}"#,
+        r#"{"t":"jam","do":"comment","song":"s1","comment":2,"color":null}"#,
+        r#"{"t":"jam","do":"edit","song":"s1","bpm":120.5}"#,
+    ];
+    for f in client {
+        let m = parse_client(f)
+            .unwrap_or_else(|e| panic!("{e}: {f}"))
+            .unwrap_or_else(|| panic!("ignored: {f}"));
+        let back = serde_json::to_value(&m).expect("serialize");
+        assert_eq!(norm(back), norm(serde_json::from_str(f).expect("json")), "{f}");
+    }
+    // a comp that is absent stays absent
+    let m = parse_client(r#"{"t":"jam","do":"clip","song":"s1","track":1,"clip":2,"lane":1}"#)
+        .unwrap()
+        .unwrap();
+    assert!(!serde_json::to_string(&m).unwrap().contains("comp"));
+    let m = parse_server(r#"{"t":"preview","url":"u","preview":{"provider":"gif","thumb":"a.mp4","video":true}}"#);
+    assert!(m.is_ok(), "{m:?}");
+}
+
+#[test]
+fn review_928_junk_is_an_error_not_a_silent_skip() {
+    // an unknown signal shape is not "end of candidates"
+    assert!(parse_server(r#"{"t":"signal","from":3,"data":{"label":{"stream":"x","kind":"screen"}}}"#).is_err());
+    assert!(parse_server(r#"{"t":"signal","from":3,"data":{}}"#).is_err());
+    // an unknown value inside a known message
+    assert!(parse_server(r#"{"t":"error","msg":"nope","code":"somethingNew"}"#).is_err());
+    assert!(matches!(parse_server("pong"), Ok(None)));
 }

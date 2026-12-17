@@ -1,0 +1,375 @@
+//! Offline renders through the engine with no device (ADR-052). Every callback runs under `assert_no_alloc`.
+#![allow(clippy::float_cmp)] // exact values are the point of these tests
+
+use assert_no_alloc::assert_no_alloc;
+
+use super::{Command, Controller, Edit, Engine, Event, Graph};
+use crate::strip::HALF_FADE;
+use crate::{AudioCallback, Db, InputRoute, Insert, Mix, Planar, SlotOrder, SlotRef, Strip, StripIndex};
+
+const N: usize = 64;
+
+struct Gain(f32);
+impl Insert for Gain {
+    fn process(&mut self, audio: &mut Planar<'_>) {
+        audio.channels_mut().flatten().for_each(|s| *s *= self.0);
+    }
+}
+
+struct Clip(f32);
+impl Insert for Clip {
+    fn process(&mut self, audio: &mut Planar<'_>) {
+        audio
+            .channels_mut()
+            .flatten()
+            .for_each(|s| *s = s.clamp(-self.0, self.0));
+    }
+}
+
+/// Delays both channels by its reported latency, as a look-ahead plug-in does.
+struct Latent {
+    line: Vec<f32>,
+    frames: usize,
+    at: usize,
+}
+impl Latent {
+    fn new(frames: usize) -> Self {
+        Self {
+            line: vec![0.0; 2 * frames],
+            frames,
+            at: 0,
+        }
+    }
+}
+impl Insert for Latent {
+    fn process(&mut self, audio: &mut Planar<'_>) {
+        let n = audio.frames();
+        for (c, channel) in audio.channels_mut().take(2).enumerate() {
+            let line = &mut self.line[c * self.frames..(c + 1) * self.frames];
+            for (i, x) in channel.iter_mut().enumerate() {
+                std::mem::swap(x, &mut line[(self.at + i) % self.frames]);
+            }
+        }
+        self.at = (self.at + n) % self.frames;
+    }
+    fn latency_frames(&self) -> usize {
+        self.frames
+    }
+}
+
+/// A plug-in gone wrong.
+struct Broken;
+impl Insert for Broken {
+    fn process(&mut self, audio: &mut Planar<'_>) {
+        const OUT: [f32; 6] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1000.0, -1000.0, 0.5];
+        for channel in audio.channels_mut() {
+            for (i, x) in channel.iter_mut().enumerate() {
+                *x = OUT[i % OUT.len()];
+            }
+        }
+    }
+}
+
+fn send(c: &mut Controller, command: Command) {
+    assert!(c.send(command).is_ok(), "command ring full");
+}
+
+fn engine_with(strips: Vec<Strip>) -> (Engine, Controller) {
+    let (engine, mut c) = Engine::new();
+    send(&mut c, Command::Graph(Box::new(Graph::try_new(strips).unwrap())));
+    send(
+        &mut c,
+        Command::Monitor {
+            on: true,
+            first_output: 0,
+        },
+    );
+    (engine, c)
+}
+
+fn listening() -> Mix {
+    Mix {
+        listen: true,
+        ..Mix::default()
+    }
+}
+
+/// One callback: `input` holds `ins` channels, the output 2; gives the output's left channel.
+fn block(engine: &mut Engine, input: &mut [f32], ins: usize) -> Vec<f32> {
+    let frames = input.len() / ins;
+    let mut output = vec![0.0; 2 * frames];
+    let inp = Planar::try_new(input, frames).unwrap();
+    let mut out = Planar::try_new(&mut output, frames).unwrap();
+    assert_no_alloc(|| engine.process(&inp, &mut out));
+    output.truncate(frames);
+    output
+}
+
+/// The call bus's left channel since the last read.
+fn call_left(c: &mut Controller) -> Vec<f32> {
+    let ring = c.call_out();
+    let mut left = Vec::new();
+    while let (Ok(l), Ok(_)) = (ring.pop(), ring.pop()) {
+        left.push(l);
+    }
+    left
+}
+
+fn sine(block: usize) -> Vec<f32> {
+    (0..N)
+        .map(|i| 0.4 * (std::f32::consts::TAU * 440.0 * (block * N + i) as f32 / 48_000.0).sin())
+        .collect()
+}
+
+fn largest_step(x: &[f32]) -> f32 {
+    x.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+}
+
+#[test]
+fn reordering_two_inserts_equals_the_reversed_order_without_a_click() {
+    let strip = |a: Box<dyn Insert>, b: Box<dyn Insert>| {
+        Strip::new(InputRoute::Mono(0), listening())
+            .with_insert(0, a)
+            .with_insert(1, b)
+    };
+    let (mut moved, mut c) = engine_with(vec![strip(Box::new(Gain(2.0)), Box::new(Clip(0.5)))]);
+    let (mut reference, _rc) = engine_with(vec![strip(Box::new(Clip(0.5)), Box::new(Gain(2.0)))]);
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for i in 0..40 {
+        if i == 20 {
+            let order = SlotOrder::moving(0, 1).unwrap();
+            send(
+                &mut c,
+                Command::Edit(Edit::Reorder {
+                    strip: StripIndex(0),
+                    order,
+                }),
+            );
+        }
+        a.extend(block(&mut moved, &mut sine(i), 1));
+        b.extend(block(&mut reference, &mut sine(i), 1));
+    }
+    let settled = 26 * N; // 2 × HALF_FADE frames of crossfade, plus the block it lands on
+    assert_eq!(
+        a[settled..],
+        b[settled..],
+        "after the crossfade it is exactly the reversed order"
+    );
+    assert_ne!(a[10 * N..20 * N], b[10 * N..20 * N], "the two orders sound different");
+    let steady = largest_step(&a[2 * N..20 * N]).max(largest_step(&b[2 * N..]));
+    let loudest = a.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+    assert!(
+        largest_step(&a[2 * N..]) <= steady + loudest / HALF_FADE as f32 + 1e-6,
+        "no click above the crossfade's"
+    );
+}
+
+#[test]
+fn the_nan_guard_holds_every_strip_within_64() {
+    let strip = Strip::new(InputRoute::Mono(0), listening()).with_insert(0, Box::new(Broken));
+    let (mut engine, mut c) = engine_with(vec![strip]);
+    let mut monitor = Vec::new();
+    for _ in 0..4 {
+        monitor.extend(block(&mut engine, &mut [0.0; N], 1));
+    }
+    let call = call_left(&mut c);
+    let settled = &call[N..];
+    assert!(settled.iter().all(|x| x.is_finite() && x.abs() <= 64.0));
+    assert_eq!(settled[..6], [0.0, 0.0, 0.0, 64.0, -64.0, 0.5]);
+    assert!(monitor.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+}
+
+#[test]
+fn only_the_monitor_is_clamped_to_full_scale() {
+    let hot = Mix {
+        fader: Db(18.0),
+        ..listening()
+    };
+    let (mut engine, mut c) = engine_with(vec![Strip::new(InputRoute::Mono(0), hot)]);
+    let mut monitor = Vec::new();
+    for _ in 0..3 {
+        monitor = block(&mut engine, &mut [0.9; 4 * N], 1); // past 256 frames: split into two renders
+    }
+    assert!(monitor.iter().all(|&x| x == 1.0));
+    let call = call_left(&mut c);
+    let expected = 0.9 * 10_f32.powf(18.0 / 20.0);
+    assert!(
+        (call[call.len() - 1] - expected).abs() < 1e-5,
+        "the call bus goes on unclamped"
+    );
+    assert!(c.meters().call_peak() > 1.0);
+    assert_eq!(c.meters().monitor_peak(), 1.0);
+}
+
+#[test]
+fn latency_compensation_lines_up_the_call_path_but_not_the_monitor() {
+    let slow = Strip::new(InputRoute::Mono(0), listening()).with_insert(0, Box::new(Latent::new(100)));
+    let fast = Strip::new(InputRoute::Mono(0), listening());
+    let (mut engine, mut c) = engine_with(vec![slow, fast]);
+    let mut monitor = Vec::new();
+    for i in 0..8 {
+        let mut input = [0.0; N];
+        if i == 2 {
+            input[0] = 0.5;
+        }
+        monitor.extend(block(&mut engine, &mut input, 1));
+    }
+    assert_eq!(
+        c.event(),
+        Some(Event::Latency {
+            strip: StripIndex(0),
+            frames: 100
+        })
+    );
+    let hits = |x: &[f32]| {
+        x.iter()
+            .enumerate()
+            .filter(|(_, v)| **v != 0.0)
+            .map(|(i, v)| (i, *v))
+            .collect::<Vec<_>>()
+    };
+    let at = 2 * N;
+    assert_eq!(hits(&call_left(&mut c)), [(at + 100, 1.0)], "both strips land together");
+    assert_eq!(
+        hits(&monitor),
+        [(at, 0.5), (at + 100, 0.5)],
+        "the monitor isn't delayed"
+    );
+}
+
+#[test]
+fn solo_is_monitor_only_and_mute_silences_everywhere() {
+    let strips = (0..3).map(|ch| Strip::new(InputRoute::Mono(ch), listening())).collect();
+    let (mut engine, mut c) = engine_with(strips);
+    let mut input = [[0.1; N], [0.2; N], [0.4; N]].concat();
+    let mut run = |c: &mut Controller, changes: &[(usize, Mix)]| {
+        for &(strip, mix) in changes {
+            send(
+                c,
+                Command::Mix {
+                    strip: StripIndex(strip),
+                    mix,
+                },
+            );
+        }
+        let mut monitor = 0.0;
+        for _ in 0..2 {
+            monitor = block(&mut engine, &mut input, 3)[N - 1];
+        }
+        (monitor, *call_left(c).last().unwrap())
+    };
+    let close = |(m, k): (f32, f32), (em, ek): (f32, f32)| (m - em).abs() < 1e-6 && (k - ek).abs() < 1e-6;
+    assert!(close(run(&mut c, &[]), (0.7, 0.7)));
+    let solo = Mix {
+        solo: true,
+        ..listening()
+    };
+    assert!(
+        close(run(&mut c, &[(1, solo)]), (0.2, 0.7)),
+        "solo: only it on the monitor, the call unchanged"
+    );
+    assert!(
+        close(run(&mut c, &[(1, Mix { mute: true, ..solo })]), (0.0, 0.5)),
+        "mute: gone from both"
+    );
+    let off = Mix {
+        listen: false,
+        ..Mix::default()
+    };
+    let unsent = Mix {
+        send: false,
+        ..listening()
+    };
+    assert!(close(
+        run(&mut c, &[(1, listening()), (0, off), (2, unsent)]),
+        (0.6, 0.3)
+    ));
+}
+
+#[test]
+fn a_graph_swap_keeps_carried_inserts_and_drops_the_rest_off_the_audio_thread() {
+    let strip = Strip::new(InputRoute::Mono(0), listening()).with_insert(0, Box::new(Gain(0.5)));
+    let (mut engine, mut c) = engine_with(vec![strip]);
+    let last = |engine: &mut Engine| {
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            out = block(engine, &mut [1.0; N], 1);
+        }
+        out[N - 1]
+    };
+    assert_eq!(last(&mut engine), 0.5);
+    let carried = Strip::new(InputRoute::Mono(0), listening()).carrying(StripIndex(0));
+    let added = Strip::new(InputRoute::Mono(0), Mix::default());
+    send(
+        &mut c,
+        Command::Graph(Box::new(Graph::try_new(vec![added, carried]).unwrap())),
+    );
+    assert_eq!(last(&mut engine), 0.5, "the insert moved with its strip");
+    send(
+        &mut c,
+        Command::Graph(Box::new(
+            Graph::try_new(vec![Strip::new(InputRoute::Mono(0), listening())]).unwrap(),
+        )),
+    );
+    assert_eq!(last(&mut engine), 1.0, "a strip not carried starts empty");
+    c.collect_garbage(); // the old graphs and the gain drop here
+}
+
+#[test]
+fn place_bypass_and_move_edits_land_after_the_crossfade() {
+    let strips = vec![
+        Strip::new(InputRoute::Mono(0), listening()),
+        Strip::new(InputRoute::Mono(0), Mix::default()),
+    ];
+    let (mut engine, mut c) = engine_with(strips);
+    let mut edit = |c: &mut Controller, edit: Edit| {
+        send(c, Command::Edit(edit));
+        let mut out = Vec::new();
+        for _ in 0..6 {
+            out = block(&mut engine, &mut [1.0; N], 1);
+        }
+        out[N - 1]
+    };
+    let at = SlotRef {
+        strip: StripIndex(0),
+        slot: 3,
+    };
+    assert_eq!(
+        edit(
+            &mut c,
+            Edit::Place {
+                at,
+                insert: Some(Box::new(Gain(0.5)))
+            }
+        ),
+        0.5
+    );
+    assert_eq!(edit(&mut c, Edit::Bypass { at, on: true }), 1.0);
+    assert_eq!(edit(&mut c, Edit::Bypass { at, on: false }), 0.5);
+    let away = SlotRef {
+        strip: StripIndex(1),
+        slot: 0,
+    };
+    assert_eq!(
+        edit(&mut c, Edit::Move { from: at, to: away }),
+        1.0,
+        "moved to the other strip"
+    );
+    assert_eq!(edit(&mut c, Edit::Move { from: away, to: at }), 0.5, "and back");
+    assert_eq!(edit(&mut c, Edit::Place { at, insert: None }), 1.0);
+    let nowhere = SlotRef {
+        strip: StripIndex(9),
+        slot: 0,
+    };
+    assert_eq!(
+        edit(
+            &mut c,
+            Edit::Place {
+                at: nowhere,
+                insert: Some(Box::new(Gain(0.0)))
+            }
+        ),
+        1.0
+    );
+    c.collect_garbage();
+}

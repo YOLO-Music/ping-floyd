@@ -1,0 +1,1 @@
+{"inputs":[2,3],"pre":[{"uid":"builtin:eq","state":"eyJsb3ciOjN9"},{"uid":"VST3-Example Fuzz-1a2b3c4d-5e6f7a8b","state":"Q2NuSwAAAAE=","bypass":true}],"post":[{"uid":"builtin:reverb","state":"eyJtaXgiOjAuMn0="}],"outputs":[2,3],"amp":"VmMyUGFyYW1zAAAAdG9uZTMwMDA=","ampOn":true,"dry":true}
