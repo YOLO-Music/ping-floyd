@@ -99,8 +99,8 @@ impl VelopackUpdater {
     /// After an update, the new version and its notes for the What's new pill, until [`Self::mark_seen`]. None on a
     /// first install (it just remembers the version), when nothing changed, after a rollback and in a dev build, as
     /// today's `noteVersion`. `settings` is the app's settings folder.
-    // shortcut: the notes are this version's only (Velopack's manifest); the releases skipped since `last` need their
-    // notes from the feed once publishing writes them (#888).
+    // shortcut: the notes are this version's only, from Velopack's manifest, and stay empty until publishing passes
+    // `vpk pack --releaseNotes` (#888); the releases skipped since `last` need their notes from the feed then too.
     pub fn whats_new(&self, settings: &Path) -> Option<WhatsNew> {
         let (manager, located) = self.0.app.as_ref().ok()?;
         let now = located.get_manifest_version();
@@ -256,14 +256,17 @@ impl Inner {
             Ok(app) => app,
             Err(why) => return failed(why),
         };
-        if let Some(version) = &self.install_failed {
-            return didnt_install(version); // not retried until the next launch
-        }
         if self.stuck.load(Ordering::SeqCst) {
             return failed(STUCK);
         }
         self.emit(UpdateState::Checking);
         let update = match manager.check_for_updates() {
+            // the version whose install failed isn't retried until the next launch; a newer one is
+            Ok(UpdateCheck::UpdateAvailable(update))
+                if self.install_failed.as_deref() == Some(update.TargetFullRelease.Version.as_str()) =>
+            {
+                return didnt_install(&update.TargetFullRelease.Version);
+            }
             Ok(UpdateCheck::UpdateAvailable(update)) => update,
             Ok(UpdateCheck::NoUpdateAvailable | UpdateCheck::RemoteIsEmpty) => return UpdateState::UpToDate,
             Err(e) => return failed(&reason(&e)),
@@ -480,14 +483,13 @@ fn failed(reason: &str) -> UpdateState {
 
 /// The update to `version` was started but this is still the old version: offer the download instead.
 fn didnt_install(version: &str) -> UpdateState {
-    UpdateState::Failed {
-        reason: format!("The update to {version} didn't install. Download it and install it by hand."),
-        download: Some(download_page(version)),
-    }
+    failed_download(
+        &format!("The update to {version} didn't install. Download it and install it by hand."),
+        version,
+    )
 }
 
 /// A failure this copy can't get past by itself: `reason` plus the release page to download `version` from by hand.
-#[cfg(target_os = "macos")]
 fn failed_download(reason: &str, version: &str) -> UpdateState {
     UpdateState::Failed {
         reason: reason.to_owned(),
@@ -788,8 +790,8 @@ mod tests {
         let first = rx.recv().unwrap();
         assert!(reason_of(&first).contains("didn't install"), "{first:?}");
         assert!(matches!(&first, UpdateState::Failed { download: Some(d), .. } if d.ends_with("/tag/next-v0.0.2")));
-        relaunched.check();
-        assert_eq!(until_done(&rx), [first]);
+        relaunched.check(); // the feed still offers 0.0.2: not retried this launch (a newer version would be)
+        assert_eq!(until_done(&rx), [UpdateState::Checking, first]);
         // and the launch after that tries again
         let again = VelopackUpdater(Arc::new(installed.updater(&url)));
         assert_eq!(watch(&again).recv().unwrap(), UpdateState::Idle);
