@@ -397,7 +397,9 @@ impl Engine {
         let config = Config {
             exe: crate::call::engine_exe(),
             state_dir: state_dir.to_path_buf(),
-            args: Vec::new(),
+            // test copies: PF_NULL_SILENT=<file> silences the null device's tone while that file exists (No signal)
+            args: (std::env::var("PF_NULL_SILENT").ok().filter(|_| mute_audio))
+                .map_or_else(Vec::new, |f| vec!["--null-silent".into(), f]),
         };
         let (client, taps) = match Client::start(config) {
             Ok((mut client, notices)) => {

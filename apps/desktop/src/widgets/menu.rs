@@ -24,6 +24,8 @@ pub struct MenuItem {
     pub danger: bool,
     /// A checked (`Some(true)`) or unchecked radio/check row.
     pub checked: Option<bool>,
+    /// A colour square before its label (a track's colour).
+    pub swatch: Option<u32>,
     /// A submenu instead of an action.
     pub sub: Option<Rc<Vec<MenuItem>>>,
     on_pick: Option<Action>,
@@ -37,6 +39,7 @@ impl MenuItem {
             hint: None,
             danger: false,
             checked: None,
+            swatch: None,
             sub: None,
             on_pick: Some(Rc::new(f)),
         }
@@ -49,6 +52,7 @@ impl MenuItem {
             hint: None,
             danger: false,
             checked: None,
+            swatch: None,
             sub: Some(Rc::new(items)),
             on_pick: None,
         }
@@ -72,6 +76,13 @@ impl MenuItem {
     #[must_use]
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = Some(on);
+        self
+    }
+
+    /// Shows a square of `color` (0xRRGGBB) before the label.
+    #[must_use]
+    pub fn swatch(mut self, color: u32) -> Self {
+        self.swatch = Some(color);
         self
     }
 }
@@ -192,8 +203,14 @@ impl Render for Menu {
         let back = self.stack.len() > 1;
         let items = self.items();
         let count = self.count();
-        let row = |i: usize, label: SharedString, hint: Option<SharedString>, danger: bool, check: Option<bool>| {
+        let row = |i: usize, it: &MenuItem| {
             let lit = self.at == Some(i);
+            let (label, danger, check) = (it.label.clone(), it.danger, it.checked);
+            let hint: Option<SharedString> = if it.sub.is_some() {
+                Some("▸".into())
+            } else {
+                it.hint.clone()
+            };
             let mut r = div()
                 .id(("menu-row", i))
                 .role(if check.is_some() {
@@ -217,6 +234,7 @@ impl Render for Menu {
                     Some(true) => "✓",
                     _ => "",
                 }))
+                .children((it.swatch).map(|c| div().flex_none().size(gpui::rems(0.75)).rounded_sm().bg(rgb(c))))
                 .child(div().flex_1().child(label));
             if let Some(on) = check {
                 r = r.aria_toggled(on.into());
@@ -228,21 +246,10 @@ impl Render for Menu {
         };
         let mut rows = Vec::with_capacity(count);
         if back {
-            rows.push(row(0, "‹ Back".into(), None, false, None));
+            rows.push(row(0, &MenuItem::new("‹ Back", |_, _| {})));
         }
         for (j, it) in items.iter().enumerate() {
-            let hint = if it.sub.is_some() {
-                Some("▸".into())
-            } else {
-                it.hint.clone()
-            };
-            rows.push(row(
-                j + usize::from(back),
-                it.label.clone(),
-                hint,
-                it.danger,
-                it.checked,
-            ));
+            rows.push(row(j + usize::from(back), it));
         }
         div()
             .id("menu")
