@@ -30,7 +30,7 @@ mod mac {
     use std::ffi::c_void;
     use std::ptr;
 
-    use objc2::rc::Retained;
+    use objc2::rc::{Retained, autoreleasepool};
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -82,6 +82,11 @@ mod mac {
 
     impl Editor {
         pub(crate) fn open(controller: &ComPtr<IEditController>, title: &str) -> Result<Self, Error> {
+            // Its own pool, so nothing the view autoreleases outlives the plug-in in an outer one (spike M0f, AU).
+            autoreleasepool(|_| Self::open_in_pool(controller, title))
+        }
+
+        fn open_in_pool(controller: &ComPtr<IEditController>, title: &str) -> Result<Self, Error> {
             let mtm = MainThreadMarker::new().ok_or(Error::Unsupported("plug-in editors off the main thread"))?;
             // SAFETY: VST3 calls on the main thread with locals that outlive them; createView hands over one
             // reference, which ComPtr owns.
@@ -142,14 +147,17 @@ mod mac {
 
     impl Drop for Editor {
         fn drop(&mut self) {
-            // SAFETY: the SDK's order: remove and release the view before its window goes.
-            unsafe {
-                if let Some(v) = self.view.take() {
-                    v.removed();
-                    v.setFrame(ptr::null_mut());
+            // Drained here, before the plug-in is released: the view must be gone first (spike M0f, AU).
+            autoreleasepool(|_| {
+                // SAFETY: the SDK's order: remove and release the view before its window goes.
+                unsafe {
+                    if let Some(v) = self.view.take() {
+                        v.removed();
+                        v.setFrame(ptr::null_mut());
+                    }
                 }
-            }
-            self.window.close();
+                self.window.close();
+            });
         }
     }
 }

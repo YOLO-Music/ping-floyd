@@ -252,29 +252,34 @@ pub(crate) fn pump_windows() {
 /// makes the engine an accessory app: windows of its own, no Dock icon or menu bar.
 #[cfg(target_os = "macos")]
 pub(crate) fn pump_windows() {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use objc2::MainThreadMarker;
+    use objc2::rc::autoreleasepool;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
     use objc2_foundation::NSDefaultRunLoopMode;
 
+    static LAUNCHED: std::sync::Once = std::sync::Once::new();
     let Some(mtm) = MainThreadMarker::new() else {
         return; // a test's engine on another thread: no editors there
     };
     let app = NSApplication::sharedApplication(mtm);
-    if app.activationPolicy() != NSApplicationActivationPolicy::Accessory {
+    LAUNCHED.call_once(|| {
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
-    }
-    let end = Instant::now() + Duration::from_millis(5);
-    while Instant::now() < end {
-        // SAFETY: on the main thread; a nil date returns at once; the mode is AppKit's own constant.
-        let event = unsafe {
-            app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, None, NSDefaultRunLoopMode, true)
-        };
-        let Some(event) = event else { break };
-        app.sendEvent(&event);
-    }
+    });
+    let end = Instant::now() + crate::host::TICK;
+    // Our own pool, as `NSApp.run` would make per event: what AppKit and editors autorelease is freed each tick.
+    autoreleasepool(|_| {
+        while Instant::now() < end {
+            // SAFETY: on the main thread; a nil date returns at once; the mode is AppKit's own constant.
+            let event = unsafe {
+                app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, None, NSDefaultRunLoopMode, true)
+            };
+            let Some(event) = event else { break };
+            app.sendEvent(&event);
+        }
+    });
 }
 
 /// No editors elsewhere: nothing to pump.

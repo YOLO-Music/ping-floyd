@@ -69,7 +69,8 @@ fn every_installed_effect_processes_shows_its_editor_and_restores_its_state() {
         });
 
         // The audio thread runs while this (UI) thread shows the editor: VST3's two-thread model. On the Mac the
-        // editor needs the main thread, which libtest never gives: tests/vst3_editor.rs opens them there.
+        // editor needs the main thread, which libtest never gives: pf-engine's process test
+        // `editors_open_in_the_engine_process_for_a_vst3_and_an_audio_unit` opens them there.
         let editor = std::thread::scope(|s| {
             let audio = s.spawn(|| run(&mut proc_a, 375)); // 1 s
             #[cfg(windows)]
@@ -81,7 +82,7 @@ fn every_installed_effect_processes_shows_its_editor_and_restores_its_state() {
                 editor.map(|()| size)
             };
             #[cfg(not(windows))]
-            let editor: Result<Option<(i32, i32)>, crate::Error> = Ok(Some((1, 1)));
+            let editor: Result<Option<(i32, i32)>, crate::Error> = Ok(None);
             let (finite, allocations) = audio.join().unwrap();
             assert!(finite, "{}: non-finite output", info.name);
             assert_eq!(allocations, 0, "{}: our process code allocated", info.name);
@@ -97,6 +98,7 @@ fn every_installed_effect_processes_shows_its_editor_and_restores_its_state() {
             "{}: blocks failed or weren't finite",
             info.name
         );
+        #[cfg(windows)]
         assert!(
             matches!(editor, Ok(Some((w, h))) if w > 0 && h > 0),
             "{}: editor {editor:?}",
@@ -127,7 +129,9 @@ fn every_installed_effect_processes_shows_its_editor_and_restores_its_state() {
                 eprintln!("  state round trip: {why}");
                 misses.push(format!("{}: {why}", info.name));
             }
-            None => round_trips += 1,
+            // only a plug-in whose state carried a change proves the restore
+            None if change.is_some() => round_trips += 1,
+            None => {}
         }
         // Processors go first, as the engine drops them (ADR-032); then the instances, then the module.
         drop((proc_a, proc_b));

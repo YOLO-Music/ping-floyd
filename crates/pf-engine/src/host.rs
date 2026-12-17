@@ -27,7 +27,7 @@ use crate::wire::{
 };
 
 /// How often the main thread drops garbage, copies meters and pumps editor windows when no request comes.
-const TICK: Duration = Duration::from_millis(5);
+pub(crate) const TICK: Duration = Duration::from_millis(5);
 
 /// A built slot: its plug-in instance, if hosted.
 type Built = Option<Hosted>;

@@ -3,9 +3,8 @@
 //! `assert_no_alloc` sees only Rust's allocator, so a plug-in's C/C++ allocations are invisible to it (spike M0f).
 //! In Windows debug builds each loaded plug-in's import table is patched so its `HeapAlloc`, `HeapReAlloc` and
 //! CRT `malloc`/`calloc`/`realloc`/`_aligned_malloc` count on the calling thread while `count` runs, then go on
-//! to the real function. In Mac debug builds the default malloc zone's allocating functions are wrapped the same
-//! way, so every `malloc`/`new` on the thread counts, whichever library makes it. Release builds and other OSes
-//! count nothing.
+//! to the real function. In Mac debug builds libmalloc's `malloc_logger` counts every malloc, calloc and realloc on
+//! the thread, whichever library makes it. Release builds and other OSes count nothing.
 //! shortcut: on Windows, delay-loaded imports and DLLs the plug-in loads itself aren't patched.
 
 /// Runs `f`, returning its result and the plug-in heap allocations made on this thread meanwhile.
@@ -71,7 +70,7 @@ mod mac {
     }
 
     pub(crate) fn count<R>(f: impl FnOnce() -> R) -> (R, u64) {
-        let Some(&Some(key)) = Some(KEY.get_or_init(install)) else {
+        let Some(key) = *KEY.get_or_init(install) else {
             return (f(), 0);
         };
         // SAFETY: our own key; the slot holds an integer.
