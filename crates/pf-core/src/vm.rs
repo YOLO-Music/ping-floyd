@@ -125,6 +125,20 @@ pub struct MessageVm {
     pub mentions_me: bool,
     /// A file shared in chat: its card's data (the transfer itself is the data channel's).
     pub file: Option<FileVm>,
+    /// A riff: its player's data (the bytes come from `url`).
+    pub riff: Option<RiffVm>,
+}
+
+/// A riff's player: its length and 100 peaks, and where its audio downloads from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiffVm {
+    pub blob: String,
+    pub ext: String,
+    /// Seconds.
+    pub length: f64,
+    pub peaks: Vec<f64>,
+    pub url: String,
 }
 
 /// A file card's data, from the message's `📎 name (size)` line and `[file:id]` tag.

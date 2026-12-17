@@ -17,7 +17,7 @@ use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
 use crate::vm::{
     ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
-    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RoomVm, SearchVm, SoundsVm,
+    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RiffVm, RoomVm, SearchVm, SoundsVm,
 };
 
 /// How long a friend missing after our reconnect stays on the roster (as `GHOST_MS` today).
@@ -334,6 +334,7 @@ fn blank(key: String, from: Option<MemberId>, name: String, text: String, ts: u6
         fwd: None,
         mentions_me: false,
         file: None,
+        riff: None,
     }
 }
 
@@ -795,6 +796,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             fwd: None,
             mentions_me: false,
             file: None,
+            riff: None,
         });
         self.outgoing.insert(
             nonce.clone(),
@@ -1855,6 +1857,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         vm.fwd.clone_from(&m.fwd);
         vm.mentions_me = !mine && m.fwd.is_none() && mentions(&m.text, &[&me, "everyone"]);
         vm.file = file_of(&m.text, m.file.as_ref());
+        vm.riff = m.riff.as_ref().map(|r| RiffVm {
+            blob: r.blob.clone(),
+            ext: r.ext.clone(),
+            length: r.length,
+            peaks: r.peaks.clone(),
+            url: self.jam.blob_url(&r.blob),
+        });
         vm.reactions = m
             .reactions
             .iter()

@@ -479,6 +479,15 @@ impl JamState {
         self.key = key.unwrap_or_default();
     }
 
+    /// Where a room blob (a riff in chat) is downloaded: `jam/blob/<blob>?key=<jam key>`.
+    pub fn blob_url(&self, blob: &str) -> String {
+        self.http(&format!(
+            "jam/blob/{}?key={}",
+            transfer::esc(blob),
+            transfer::esc(&self.key)
+        ))
+    }
+
     /// The room's HTTP address for `path`: `wss://h/room/x` → `https://h/room/x/<path>` (today's `httpBase`).
     pub(super) fn http(&self, path: &str) -> String {
         let base = self

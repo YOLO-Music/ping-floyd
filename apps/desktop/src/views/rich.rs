@@ -173,7 +173,7 @@ impl Rich {
         let only = media::only_links(&m.text);
         let back = pics.iter().any(|(_, s)| s.text_back());
         // a file's card says its 📎 line and a poll's card its question (their own rows draw them)
-        let has_card = m.file.is_some() || m.poll.is_some();
+        let has_card = m.file.is_some() || m.poll.is_some() || (m.riff.is_some() && !m.edited);
         let mut col = div().flex().flex_col().gap_1().min_w(px(0.));
         if !has_card && (!only || back) {
             let blocks = pf_core::chat::format(&m.text, ctx.names);
