@@ -197,8 +197,6 @@ pub struct Shell {
     room: RoomVm,
     chat: Rc<ChatVm>,
     people: PeopleVm,
-    /// Who is talking now, from the calls.
-    speaking: std::collections::BTreeSet<pf_proto::MemberId>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
     joining: Option<Joining>,
@@ -371,7 +369,6 @@ impl Shell {
             room: RoomVm::default(),
             chat: Rc::default(),
             people: PeopleVm::default(),
-            speaking: std::collections::BTreeSet::new(),
             share,
             voice_ui: call_view::VoiceUi::default(),
             joining: None,
@@ -499,6 +496,7 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        self.voice_roster(&v);
         if in_voice(&self.people) && !in_voice(&v) {
             self.left_voice();
         }
