@@ -493,6 +493,7 @@ impl JamView {
             // clip ids are per song: another's would light the wrong region
             self.bounces.failed.clear();
             self.bounces.running.clear();
+            self.bounces.due.clear(); // they'd be tagged with the new song when they flush
             self.mix.dry.clear(); // flips are per song (the core starts each song Wet)
             self.mix.dry_sent.clear();
             self.transport = Transport::default();
