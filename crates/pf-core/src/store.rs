@@ -513,6 +513,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.status = Some(msg);
             }
             Command::Rename(name) => self.send(&ClientMsg::Rename { name }),
+            Command::Admin(req) => self.change(&ClientMsg::Admin(req)),
             Command::SetAvatar(pic) => {
                 self.my_pic.clone_from(&pic);
                 if self.is_joined() {

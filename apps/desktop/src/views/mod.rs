@@ -2,22 +2,28 @@
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
 pub mod call_model;
 pub mod call_view;
+mod chat;
 mod join;
+mod overlay;
 mod room;
+mod saved;
 mod share;
 mod shortcuts;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
+mod time;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
+    App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, ListState,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
 };
-use pf_core::{ChatVm, Command, Delivery, Event, JoinRequest, PeopleVm, Phase, Problem, RoomVm};
-use pf_proto::ErrorCode;
+use pf_core::chat::look::Row;
+use pf_core::{ChatVm, Command, Event, JoinRequest, PeopleVm, Phase, Problem, RoomVm};
+use pf_proto::{ErrorCode, Ms, Reply};
 use tokio::sync::{mpsc, watch};
 
 use crate::rooms::{Saved, address_error, is_room, room_url};
@@ -112,12 +118,6 @@ fn in_voice(p: &PeopleVm) -> bool {
     p.members.iter().any(|m| m.is_me && m.voice != pf_proto::Voice::Out)
 }
 
-/// The index of the message whose key is `key` (the highlighted row follows the message, not its place).
-fn index_of_key(keys: &[String], key: Option<&String>) -> Option<usize> {
-    let key = key?;
-    keys.iter().position(|k| k == key)
-}
-
 /// The join request for what was typed (or saved): a launch join retries, and a room we are admin of gets its key.
 fn join_request(server: &str, saved: &Saved, name: &str, address: &str, password: &str, retry: bool) -> JoinRequest {
     let url = room_url(server, address);
@@ -131,29 +131,9 @@ fn join_request(server: &str, saved: &Saved, name: &str, address: &str, password
     }
 }
 
-/// One channel as the room view draws it, built from the chat view model without keeping a copy of it.
-struct ChannelView {
-    name: String,
-    topic: String,
-    labels: Rc<Vec<SharedString>>,
-    keys: Vec<String>,
-    failed: Vec<bool>,
-    unread: u32,
-}
-
-fn label_of(m: &pf_core::MessageVm) -> SharedString {
-    let tail = match m.delivery {
-        Delivery::Sent if m.edited => " (edited)",
-        Delivery::Sent => "",
-        Delivery::Pending => " (sending…)",
-        Delivery::Failed => " (Not sent)",
-    };
-    format!("{}: {}{tail}", m.name, m.text).into()
-}
-
 /// Which field gets the keyboard next time the window draws.
 #[derive(Debug, Clone, Copy)]
-enum Focus {
+pub(super) enum Focus {
     Join,
     Message,
 }
@@ -195,7 +175,7 @@ pub struct Shell {
     server: String,
     saved: Saved,
     room: RoomVm,
-    chat: Vec<ChannelView>,
+    chat: Rc<ChatVm>,
     people: PeopleVm,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
@@ -214,7 +194,25 @@ pub struct Shell {
     selected_key: Option<String>,
     /// The row highlighted in Your rooms (the arrow keys move it; Enter or a click joins).
     saved_row: Option<usize>,
-    scroll: UniformListScrollHandle,
+    /// The open channel's rows (welcome, date lines, New, messages) and the list that draws them.
+    rows: Rc<Vec<Row>>,
+    list: ListState,
+    /// The read time when the channel was opened: the New line goes over what came after it.
+    new_since: Option<Ms>,
+    /// Messages that arrived below the view while scrolled up (the jump pill says them).
+    below: usize,
+    offset_ms: i64,
+    hovered: Option<String>,
+    reply: Option<Reply>,
+    /// The message being edited, and its box.
+    editing: Option<String>,
+    edit: Entity<TextInput>,
+    messages_focus: FocusHandle,
+    /// How often we used each reaction (the tools bar shows the top three).
+    react_use: BTreeMap<String, u32>,
+    saved_msgs: Vec<saved::SavedMsg>,
+    menu: Option<overlay::OpenMenu>,
+    modal: Option<overlay::Modal>,
     name: Entity<TextInput>,
     address: Entity<TextInput>,
     password: Entity<TextInput>,
@@ -256,7 +254,9 @@ impl Shell {
                 .secret()
                 .on_submit(submit(t3, Self::join_typed))
         });
-        let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(this, Self::send_typed)));
+        let t4 = this.clone();
+        let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(t4, Self::send_typed)));
+        let edit = cx.new(|cx| TextInput::new("Edit message", "", cx).on_submit(submit(this, Self::save_edit)));
         let saved = Saved::load(&w.settings);
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
@@ -321,7 +321,7 @@ impl Shell {
             server: w.server,
             saved,
             room: RoomVm::default(),
-            chat: Vec::new(),
+            chat: Rc::default(),
             people: PeopleVm::default(),
             share,
             voice_ui: call_view::VoiceUi::default(),
@@ -336,7 +336,20 @@ impl Shell {
             channel: 0,
             selected_key: None,
             saved_row: None,
-            scroll: UniformListScrollHandle::new(),
+            rows: Rc::default(),
+            list: chat::new_list(),
+            new_since: None,
+            below: 0,
+            offset_ms: time::offset_ms(),
+            hovered: None,
+            reply: None,
+            editing: None,
+            edit,
+            messages_focus: cx.focus_handle(),
+            react_use: Self::load_react_use(&w.settings),
+            saved_msgs: Self::load_saved(&w.settings),
+            menu: None,
+            modal: None,
             name,
             address,
             password,
@@ -400,26 +413,20 @@ impl Shell {
     }
 
     fn set_chat(&mut self, v: &ChatVm, cx: &mut Context<Self>) {
-        // shortcut: every channel's labels are rebuilt per change (O(history)); only the clone of the ChatVm is gone.
-        self.chat = v
-            .channels
-            .iter()
-            .map(|c| ChannelView {
-                name: c.name.clone(),
-                topic: c.topic.clone(),
-                labels: Rc::new(c.messages.iter().map(label_of).collect()),
-                keys: c.messages.iter().map(|m| m.key.clone()).collect(),
-                failed: c.messages.iter().map(|m| m.delivery == Delivery::Failed).collect(),
-                unread: c.unread,
-            })
-            .collect();
-        if self.channel >= self.chat.len() {
-            self.channel = 0;
+        // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
+        let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        self.chat = Rc::new(v.clone());
+        let now = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        if now.is_none() || now != was {
+            // the channel went (deleted) or the list arrived: show the first, or the same one at its new place
+            let i = was
+                .and_then(|n| self.chat.channels.iter().position(|c| c.name == n))
+                .unwrap_or(0);
+            self.open_channel(i, cx);
+            return;
         }
-        // shortcut: always jump to the newest message; keep the place when scrolled back once history paging lands.
-        if let Some(n) = self.chat.get(self.channel).map(|c| c.keys.len()).filter(|n| *n > 0) {
-            self.scroll.scroll_to_item(n - 1, gpui::ScrollStrategy::Bottom);
-        }
+        self.relayout(true);
+        self.mark_read();
         cx.notify();
     }
 
@@ -514,11 +521,40 @@ impl Shell {
 
     fn send_typed(&mut self, cx: &mut Context<Self>) {
         let text = self.message.read(cx).text().trim().to_string();
-        let Some(channel) = self.chat.get(self.channel).map(|c| c.name.clone()) else {
+        let Some(channel) = self.chat.channels.get(self.channel).map(|c| c.name.clone()) else {
             return;
         };
         if text.is_empty() {
             return;
+        }
+        let members: Vec<_> = self
+            .people
+            .members
+            .iter()
+            .filter(|p| !p.ghost)
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+        let here = pf_core::chat::slash::Here {
+            am_admin: self.am_admin(),
+            room_has_admin: self.people.members.iter().any(|p| p.admin),
+            channel: Some(&channel),
+            members: &members,
+            babytalk: false,
+        };
+        match pf_core::chat::slash::run(&text, &here) {
+            pf_core::chat::slash::Outcome::Chat => {}
+            pf_core::chat::slash::Outcome::Run(c) => {
+                self.notice = None;
+                self.send_command(*c);
+                self.message.update(cx, |t, cx| t.set_text("", cx));
+                cx.notify();
+                return;
+            }
+            pf_core::chat::slash::Outcome::Say(s) => {
+                self.notice = Some(s);
+                cx.notify();
+                return;
+            }
         }
         if self.room.phase != Phase::Joined {
             // the text stays in the box (chat-send.ts)
@@ -528,18 +564,12 @@ impl Shell {
             return;
         }
         self.notice = None;
-        self.send_command(Command::SendChat {
-            channel,
-            text,
-            reply: None,
-        });
+        let reply = self.reply.take();
+        self.send_command(Command::SendChat { channel, text, reply });
         self.message.update(cx, |t, cx| t.set_text("", cx));
+        self.list.scroll_to_end();
+        self.list.set_follow_mode(gpui::FollowMode::Tail);
         cx.notify();
-    }
-
-    /// The highlighted message's row in the open channel.
-    fn selected(&self) -> Option<usize> {
-        index_of_key(&self.chat.get(self.channel)?.keys, self.selected_key.as_ref())
     }
 }
 
@@ -566,9 +596,10 @@ impl Render for Shell {
         self.settle_dialog_focus(window, cx);
         let dialog = self.render_dialog(cx);
         let body = match screen(&self.room.phase, self.entered) {
-            Screen::Room => self.render_room(cx).into_any_element(),
+            Screen::Room => self.render_room(window, cx).into_any_element(),
             Screen::Join => self.render_join(cx).into_any_element(),
         };
+        let overlays = self.render_overlays(window, cx);
         let root = div()
             .size_full()
             .relative()
@@ -581,6 +612,7 @@ impl Render for Shell {
         Self::on_shortcut_actions(root, cx)
             .child(self.announcer.element())
             .children(dialog)
+            .children(overlays)
     }
 }
 
@@ -646,15 +678,5 @@ mod tests {
         assert!(!join_request("ws://s", &saved, "Ann", "other", "", false).retry);
         assert_eq!(join_request("ws://s", &saved, "Ann", "other", "", false).key, None);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn the_selection_follows_the_message_not_the_row() {
-        let keys: Vec<String> = ["a", "b", "c"].map(String::from).into();
-        assert_eq!(index_of_key(&keys, Some(&"b".to_string())), Some(1));
-        let after_older_history: Vec<String> = ["x", "a", "b", "c"].map(String::from).into();
-        assert_eq!(index_of_key(&after_older_history, Some(&"b".to_string())), Some(2));
-        assert_eq!(index_of_key(&keys, Some(&"gone".to_string())), None);
-        assert_eq!(index_of_key(&keys, None), None);
     }
 }

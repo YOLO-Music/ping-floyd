@@ -4422,6 +4422,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "jiff",
  "pf-capture",
  "pf-core",
  "pf-files",
