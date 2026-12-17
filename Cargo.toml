@@ -2,6 +2,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/desktop", "tools/depcheck", "tools/bench"]
+# vendored and patched (ADR-014), not workspace members
+exclude = ["third_party"]
+
 # the browser's wasm (apps/web/build.mjs --profile wasm): small first, for the 3G load (#1003)
 [profile.wasm]
 inherits = "release"
@@ -10,9 +13,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
-
-# vendored and patched (ADR-014), not workspace members
-exclude = ["third_party"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"
