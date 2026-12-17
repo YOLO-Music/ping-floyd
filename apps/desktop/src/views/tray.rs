@@ -1,6 +1,6 @@
 //! The tray (#1082): the Mac's menu bar icon with the unread count beside it and a menu that follows the app (Mute or
 //! Unmute, the update), the window's close button hiding the app to it, and the Dock icon. Windows' tray icon plugs
-//! into `platform::Tray`; until then `platform::HAS_TRAY` is false there and the close button quits.
+//! (`platform/win.rs`) is `platform::Tray` too: left-click opens, the menu is the same rows, and the one-time balloon says it is still running.
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Subscription, Window};
 use tokio::sync::mpsc;
 
@@ -163,6 +163,13 @@ impl Shell {
         })
         .detach();
         let follow = cx.observe(shell, |shell, cx| shell.update(cx, Self::sync_tray));
+        // the icon must not outlive the app: an icon left behind stays in the tray until the mouse passes over it
+        let quitting = shell.downgrade();
+        cx.on_app_quit(move |cx| {
+            drop(quitting.update(cx, |s, _| s.tray_ui.as_mut().map(|u| u.tray = None)));
+            async {}
+        })
+        .detach();
         let ui = TrayUi {
             window: window.window_handle(),
             tray: None,
@@ -184,9 +191,29 @@ impl Shell {
         match on_close(self.prefs.close_quits, ready, self.room.call.voice.is_some()) {
             Close::Quit => return true,
             Close::Restart => self.updater.restart_to_update(),
-            Close::Hide => platform::hide_app(cx),
+            Close::Hide => {
+                platform::hide_app(cx);
+                self.tray_hint(cx);
+            }
         }
         false
+    }
+
+    /// The one-time Windows balloon "still running in the tray" (today's `hinted`).
+    fn tray_hint(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(windows) || self.prefs.tray_hint_shown {
+            return;
+        }
+        if let Some(t) = self.tray_ui.as_ref().and_then(|u| u.tray.as_ref()) {
+            t.balloon(
+                crate::APP_NAME,
+                &format!(
+                    "{} is still running in the tray. Click its icon to open it.",
+                    crate::APP_NAME
+                ),
+            );
+            self.set_prefs(|p| p.tray_hint_shown = true, cx);
+        }
     }
 
     /// Brings the app and its window back (the tray's Open, a notification's click).
@@ -402,6 +429,7 @@ mod tests {
 
     #[test]
     fn every_pick_has_its_own_tag() {
+        assert_eq!(PICKS[0], Pick::Open, "a click on the Windows icon sends tag 0");
         for p in PICKS {
             assert_eq!(PICKS[p as usize], p, "PICKS is in the enum's order");
         }

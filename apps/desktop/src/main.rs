@@ -107,6 +107,7 @@ fn main() -> anyhow::Result<()> {
             None => return Ok(()), // the first copy's window is shown
         }
     };
+    pf_desktop::platform::mark_test_copy(args.mute_audio);
     let shows = single.as_mut().and_then(|g| g.shows.take());
     let settings =
         pf_desktop::profile_dir(&settings, args.profile.as_deref()).context("creating the profile folder")?;
