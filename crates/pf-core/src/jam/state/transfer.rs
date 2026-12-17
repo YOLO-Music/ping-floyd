@@ -716,6 +716,8 @@ impl JamState {
             name: "A file of this song".into(),
             up: false,
             error: Some(why.clone()),
+            track: None,
+            span: None,
             path: None,
         });
         rows.iter()
@@ -728,6 +730,10 @@ impl JamState {
                     .to_owned(),
                 up: true,
                 error: self.stuck.get(&r.id).cloned(),
+                track: r.payload["msg"].get("track").cloned(),
+                span: r.payload["msg"]["start"]
+                    .as_f64()
+                    .zip(r.payload["msg"]["length"].as_f64()),
                 path: str_of(&r.payload, "path").map(PathBuf::from),
             })
             .chain(failed)
