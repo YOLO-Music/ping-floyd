@@ -6,6 +6,7 @@
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
 mod model;
+pub mod play;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -224,14 +225,17 @@ pub struct JamView {
     peaks: HashMap<String, Option<Arc<[i8]>>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     on_export: Option<OnExport>,
+    player: play::Player,
 }
 
 impl JamView {
-    /// The jam room on the core's `JamVm`; `dir` is where its files (and the engine's peak files) live.
+    /// The jam room on the core's `JamVm`; `dir` is where its files (and their peak files) live, `player` the engine
+    /// that plays the song.
     pub fn new(
         commands: mpsc::UnboundedSender<Command>,
         mut vms: watch::Receiver<JamVm>,
         dir: Option<PathBuf>,
+        player: play::Player,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.spawn(async move |this, cx| {
@@ -274,6 +278,7 @@ impl JamView {
             peaks: HashMap::new(),
             bounds: Rc::new(Cell::new(Bounds::default())),
             on_export: None,
+            player,
         }
     }
 
@@ -286,6 +291,8 @@ impl JamView {
         let id = v.open.as_ref().map(|o| o.id.clone());
         if id != self.song_id {
             // another song: nothing of the last one's view carries over
+            self.player.stop();
+            self.player.hold(id.is_some());
             self.song_id = id;
             self.sel.clear();
             self.folders.clear();
@@ -334,8 +341,8 @@ impl JamView {
                 })
                 .detach();
             }
-            // shortcut: engine commands wait for the jam engine (#1023)
-            _ => {}
+            JamEvent::Engine(c) => self.player.plan(c),
+            JamEvent::Layout(_) | JamEvent::Opened(_) => {}
         }
     }
 
@@ -352,8 +359,12 @@ impl JamView {
         }
     }
 
+    /// The playhead: the engine's while it plays the song, else the clock's (no engine, or no device open).
     fn now(&self) -> f64 {
-        self.transport.at(Instant::now(), self.loop_span())
+        self.player
+            .playing_at()
+            .filter(|_| self.transport.playing())
+            .unwrap_or_else(|| self.transport.at(Instant::now(), self.loop_span()))
     }
 
     fn loop_span(&self) -> Option<(f64, f64)> {
@@ -362,6 +373,9 @@ impl JamView {
 
     fn seek(&mut self, to: f64) {
         self.transport.seek(to, Instant::now());
+        if self.transport.playing() {
+            self.player.seek(to.max(0.0));
+        }
         self.head_was = None;
     }
 
@@ -402,9 +416,14 @@ impl JamView {
     fn play_stop(&mut self, cx: &mut Context<Self>) {
         let end = self.song.as_ref().map_or(0.0, |s| s.end());
         if self.transport.playing() {
+            let at = self.now();
             self.transport.stop(Instant::now(), self.loop_span());
+            self.transport.pos = at; // where the engine stopped
+            self.player.stop();
         } else {
             self.transport.play(Instant::now(), end);
+            self.player.cycle(self.loop_span());
+            self.player.play(self.transport.pos);
             self.head_was = None;
         }
         cx.notify();
@@ -722,7 +741,7 @@ impl JamView {
             Drag::Trim { to, .. } | Drag::Fade { to, .. } => *to = at,
             Drag::Swipe { x1, .. } => *x1 = at,
             Drag::Cycle { now, .. } => *now = at,
-            Drag::Scrub => self.transport.seek(at.max(0.0), Instant::now()),
+            Drag::Scrub => self.seek(at),
         }
         // a drag past the edge scrolls the view
         if x > self.geo.width - 8.0 {
@@ -1001,6 +1020,7 @@ impl JamView {
             .child(
                 btn("jam-close", "‹ Songs", "Back to the songs").on_click(cx.listener(|s, _, _, _| {
                     s.transport.stop(Instant::now(), None);
+                    s.player.stop();
                     s.send(JamCmd::Close);
                 })),
             )
@@ -1564,6 +1584,8 @@ impl JamView {
 impl Render for JamView {
     #[allow(clippy::too_many_lines)] // one element tree, built top to bottom
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // the cycle moves from many places (its brace, C, a drag): the engine hears each change once, from here
+        self.player.cycle(self.loop_span());
         let root = div()
             .id("jam")
             .key_context("Jam")

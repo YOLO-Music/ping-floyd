@@ -319,12 +319,11 @@ fn process_loopback_starts_and_stops() {
 fn lists_cameras_and_an_unknown_one_is_not_found_and_frees_the_slot() {
     assert!(cameras().is_ok());
     let id = CameraId::from_saved("no such camera".into());
-    assert_eq!(
-        start_camera(&id, Res::P720, Fps::F30).err(),
-        Some(CaptureError::NotFound)
+    let first = start_camera(&id, Res::P720, Fps::F30).err();
+    // with camera access off in Windows' privacy settings (CI runners) Media Foundation refuses before it looks
+    assert!(
+        matches!(first, Some(CaptureError::NotFound | CaptureError::PermissionDenied)),
+        "{first:?}"
     );
-    assert_eq!(
-        start_camera(&id, Res::P720, Fps::F30).err(),
-        Some(CaptureError::NotFound)
-    ); // not CameraBusy
+    assert_eq!(start_camera(&id, Res::P720, Fps::F30).err(), first); // not CameraBusy
 }

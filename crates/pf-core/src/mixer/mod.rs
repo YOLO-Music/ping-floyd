@@ -193,6 +193,8 @@ pub enum MixerCommand {
     DeviceProblem(String),
     /// A round trip in frames (`None`: no click came back), or why it couldn't be measured.
     Measured(Result<Option<u32>, String>),
+    /// A song is open in the jam room (or none is): it holds the device open too, so the song plays.
+    Jam(bool),
 }
 
 /// A strip's mix as the engine takes it.
@@ -428,8 +430,8 @@ pub struct Mixer {
     protect: bool,
     plugins: Vec<Plugin>,
     device: Device,
-    /// Who needs the device open: (the window, a call), as today's `rtc.hold`.
-    held: (bool, bool),
+    /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
+    held: (bool, bool, bool),
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -476,7 +478,7 @@ impl Mixer {
             protect: st.get("protect").as_deref() != Some("off"),
             plugins: Vec::new(),
             device: Device::default(),
-            held: (false, false),
+            held: (false, false, false),
         };
         for input in inputs {
             m.push(input, st);
@@ -618,6 +620,7 @@ impl Mixer {
             C::Shown
             | C::Closed
             | C::InCall(_)
+            | C::Jam(_)
             | C::Measure
             | C::Picked { .. }
             | C::DeviceProblem(_)
@@ -726,6 +729,10 @@ impl Mixer {
                 self.held.1 = on;
                 self.reopen().into_iter().collect()
             }
+            C::Jam(on) => {
+                self.held.2 = on;
+                self.reopen().into_iter().collect()
+            }
             C::Measure => {
                 let (Some(_), Some((lead, _))) = (&self.device.running, self.wanted()) else {
                     return vec![];
@@ -788,9 +795,12 @@ impl Mixer {
     }
 
     /// Opens the device the strips want, if it isn't the one asked; closes it once nothing holds it (the window, a
-    /// call) or no strip wants one.
+    /// call, the jam room) or no strip wants one.
     fn reopen(&mut self) -> Option<EngineChange> {
-        let want = self.wanted().map(|(_, o)| o).filter(|_| self.held.0 || self.held.1);
+        let want = self
+            .wanted()
+            .map(|(_, o)| o)
+            .filter(|_| self.held.0 || self.held.1 || self.held.2);
         if want == self.device.asked {
             return None;
         }

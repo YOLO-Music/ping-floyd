@@ -623,10 +623,18 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
         Some(&open("", &["Yeti"], true)),
         "an input change opens it again"
     );
+    // an open song holds it too (#1023)
+    m.apply(C::Jam(true), &st);
+    assert!(m.apply(C::InCall(false), &st).is_empty(), "the jam room still holds it");
     assert_eq!(
-        m.apply(C::InCall(false), &st),
+        m.apply(C::Jam(false), &st),
         vec![EngineChange::Close],
         "nothing holds it"
     );
     assert!(m.vm().strips.iter().all(|s| s.device.is_none()));
+    assert_eq!(
+        m.apply(C::Jam(true), &st),
+        vec![open("", &["Yeti"], true)],
+        "a song opens it"
+    );
 }

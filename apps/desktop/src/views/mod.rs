@@ -301,7 +301,10 @@ impl Shell {
             layout: jam::load_layout(&w.settings),
         }));
         let (jam_tx, jam_vms, jam_dir) = (w.commands.clone(), w.jam, w.settings.join("jam"));
-        let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), cx));
+        // the song plays on the app's one engine, and an open song holds its device open
+        let jam_engine = w.mixer.engine.client().map(|c| c.jam());
+        let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()));
+        let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, cx));
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
         let mut room = w.room;
@@ -350,22 +353,24 @@ impl Shell {
             }
         })
         .detach();
-        if let Some(mut connected) = w.call.as_ref().map(|c| c.connected.clone()) {
+        if let Some(crate::call::CallView {
+            mut speaking,
+            mut links,
+        }) = w.call
+        {
             cx.spawn(async move |this, cx| {
-                while connected.changed().await.is_ok() {
-                    let v = connected.borrow_and_update().clone();
-                    if this.update(cx, |s, cx| s.set_connected(v, cx)).is_err() {
+                while speaking.changed().await.is_ok() {
+                    let v = speaking.borrow_and_update().clone();
+                    if this.update(cx, |s, cx| s.set_speaking(v, cx)).is_err() {
                         break;
                     }
                 }
             })
             .detach();
-        }
-        if let Some(mut speaking) = w.call.map(|c| c.speaking) {
             cx.spawn(async move |this, cx| {
-                while speaking.changed().await.is_ok() {
-                    let v = speaking.borrow_and_update().clone();
-                    if this.update(cx, |s, cx| s.set_speaking(v, cx)).is_err() {
+                while links.changed().await.is_ok() {
+                    let v = links.borrow_and_update().clone();
+                    if this.update(cx, |s, cx| s.set_links(v, cx)).is_err() {
                         break;
                     }
                 }
@@ -551,6 +556,7 @@ impl Shell {
                     tracing::warn!("keeping the jam room's layout: {e}");
                 }
             }
+            Event::Ring { from, channel } => self.rang(from, channel, cx),
             // the jam room's file transfers and engine commands: its view runs them
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).

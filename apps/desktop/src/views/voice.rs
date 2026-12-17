@@ -1,6 +1,6 @@
 //! Voice: the speaking feed from the calls, and the call settings that have no home of their own yet (Mute friends'
 //! instruments, Audio quality). The voice channels, the dock and the call itself are `call_view`'s (#1011).
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
@@ -10,6 +10,7 @@ use pf_core::{AudioQuality, Command};
 use pf_proto::MemberId;
 
 use super::Shell;
+use super::call_model::log_delays;
 
 /// A labelled button with a name made at run time (a channel's, a person's).
 fn button(
@@ -44,8 +45,10 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn set_connected(&mut self, v: BTreeSet<MemberId>, cx: &mut Context<Self>) {
-        self.voice_ui.feed.connected = v;
+    pub(super) fn set_links(&mut self, v: BTreeMap<MemberId, pf_rtc::Link>, cx: &mut Context<Self>) {
+        let feed = &mut self.voice_ui.feed;
+        feed.links = v.into_iter().map(|(id, l)| (id, l.into())).collect();
+        log_delays(feed, super::call_view::now_ms());
         cx.notify();
     }
 

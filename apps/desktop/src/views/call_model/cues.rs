@@ -19,7 +19,6 @@ pub enum Cue {
     /// A door shutting: someone left it.
     Leave,
     /// One trill of a ring; asked again every [`RING_EVERY_MS`] while the ring dialog has its tone.
-    /// shortcut: nothing asks for it until the Store reports rings (asked on #978); ask where `ringing` is set
     Ring,
 }
 
