@@ -171,7 +171,6 @@ fn error(id: &'static str, e: Option<&String>, allow: Option<Allow>) -> Option<g
     })
 }
 
-/// A video picture, or what to say instead.
 /// A friend's share sound level: 0 to 100 %, in 5 % steps.
 const SHARE_VOLUME: Slider = Slider {
     min: 0.0,
@@ -199,7 +198,7 @@ fn open_friend(
         this.update(cx, |s, cx| s.open_friend_win(id.clone(), full, cx)).ok();
     }
 }
-
+/// A video picture, or what to say instead.
 fn video(p: &Preview, instead: &'static str) -> AnyElement {
     match p {
         // absolute: a percent height in a plain div follows the picture's own aspect and spills out of its box
@@ -423,7 +422,11 @@ impl Shell {
             let gone = this.clone();
             // its × puts the share back on its card
             window.on_window_should_close(cx, move |_, cx| {
-                gone.update(cx, |s, _| s.share.friend_win = None).ok();
+                gone.update(cx, |s, cx| {
+                    s.share.friend_win = None;
+                    cx.notify();
+                })
+                .ok();
                 true
             });
             cx.new(|_| FriendWin {
