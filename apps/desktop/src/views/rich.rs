@@ -22,10 +22,8 @@ use tokio::sync::mpsc;
 use super::Shell;
 use super::viewer::Viewer;
 use crate::images::{Images, Load, size_of};
-use crate::theme::{ACCENT, FOCUS, MUTED, SURFACE as LINE};
+use crate::palette::pal;
 
-const CODE_BG: u32 = 0x0018_1825;
-const SPOILER: u32 = LINE;
 /// A picture alone fits in this box; 2+ make a grid of squares.
 const ONE: (f32, f32) = (400., 300.);
 const TILE: f32 = 180.;
@@ -221,7 +219,7 @@ impl Rich {
                     .flex_col()
                     .gap_1()
                     .border_l_4()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(pal().row))
                     .pl_2()
                     .children(rows)
                     .into_any_element()
@@ -234,7 +232,7 @@ impl Rich {
                         div()
                             .flex()
                             .gap_2()
-                            .child(div().min_w(px(16.)).text_color(rgb(MUTED)).child(mark))
+                            .child(div().min_w(gpui::rems(1.)).text_color(rgb(pal().muted)).child(mark))
                             .child(
                                 div()
                                     .flex_1()
@@ -350,7 +348,7 @@ impl Rich {
             .focusable()
             .tab_stop(true)
             .px_1()
-            .text_color(rgb(MUTED))
+            .text_color(rgb(pal().muted))
             .cursor_pointer()
             .child(if copied { "Copied" } else { "Copy" })
             .on_click(move |_, _, cx| {
@@ -377,17 +375,17 @@ impl Rich {
             .flex()
             .flex_col()
             .rounded_md()
-            .bg(rgb(CODE_BG))
+            .bg(rgb(pal().deep))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(pal().row))
             .child(
                 div()
                     .flex()
                     .justify_between()
                     .px_2()
                     .pt_1()
-                    .text_size(px(12.))
-                    .child(div().text_color(rgb(MUTED)).child(lang.to_lowercase()))
+                    .text_size(gpui::rems(12. / 16.))
+                    .child(div().text_color(rgb(pal().muted)).child(lang.to_lowercase()))
                     .child(copy),
             )
             .child(
@@ -498,19 +496,24 @@ impl Rich {
             .flex()
             .flex_col()
             .gap_1()
-            .max_w(px(432.))
+            .max_w(gpui::rems(432. / 16.))
             .p_2()
             .rounded_md()
-            .bg(rgb(CODE_BG))
+            .bg(rgb(pal().deep))
             .border_l_4()
             .border_color(rgb(color))
-            .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(site));
+            .child(
+                div()
+                    .text_size(gpui::rems(12. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(site),
+            );
         if let Some(a) = &p.author {
-            card = card.child(div().text_size(px(12.)).child(a.clone()));
+            card = card.child(div().text_size(gpui::rems(12. / 16.)).child(a.clone()));
         }
         card = card.child(
             div()
-                .text_color(rgb(ACCENT))
+                .text_color(rgb(pal().accent))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         );
@@ -579,19 +582,19 @@ fn off(host: &str, grid: bool, id: ElementId) -> AnyElement {
         .gap_1()
         .rounded_md()
         .border_1()
-        .border_color(rgb(LINE))
-        .text_color(rgb(MUTED))
+        .border_color(rgb(pal().row))
+        .text_color(rgb(pal().muted))
         .role(Role::Image)
         .aria_label("The picture didn't load")
         .child("⊘")
-        .child(div().text_size(px(12.)).child(site))
+        .child(div().text_size(gpui::rems(12. / 16.)).child(site))
         .into_any_element()
 }
 
 fn caption(s: &str) -> AnyElement {
     div()
-        .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_size(gpui::rems(12. / 16.))
+        .text_color(rgb(pal().muted))
         .child(s.to_string())
         .into_any_element()
 }
@@ -748,19 +751,19 @@ fn style_of(l: Look) -> HighlightStyle {
         ..HighlightStyle::default()
     };
     if l.code {
-        s.background_color = Some(rgb(CODE_BG).into());
+        s.background_color = Some(rgb(pal().deep).into());
     }
     if l.link {
-        s.color = Some(rgb(ACCENT).into());
+        s.color = Some(rgb(pal().accent).into());
     }
     if let Some(me) = l.mention {
-        s.color = Some(rgb(if me { FOCUS } else { ACCENT }).into());
+        s.color = Some(rgb(if me { pal().focus } else { pal().accent }).into());
         s.background_color = Some(rgba(if me { 0xf9e2_af30 } else { 0x89b4_fa30 }).into());
     }
     if l.hidden {
         // the same colour on both: a solid bar until it's clicked
-        s.color = Some(rgb(SPOILER).into());
-        s.background_color = Some(rgb(SPOILER).into());
+        s.color = Some(rgb(pal().row).into());
+        s.background_color = Some(rgb(pal().row).into());
     }
     s
 }

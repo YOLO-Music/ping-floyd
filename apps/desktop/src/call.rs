@@ -148,15 +148,20 @@ pub struct Taps {
     bus: Option<CallReader>,
     reference: Option<CallReader>,
     friends: Friends,
+    speakers: bool,
 }
 
 impl Taps {
-    /// The call bus, what the output played (voice mode's echo reference) and the friends' slots.
-    pub fn take(client: &mut Client) -> Self {
+    /// The call bus, what the output played (voice mode's echo reference) and the friends' slots. `speakers`: the
+    /// engine plays out loud. Off (the null device: tests, `--mute-audio`) nothing can echo, so nothing is cancelled:
+    /// with a reference, each copy's 440 Hz tone was the friend's tone's "echo" and the first to hear the other
+    /// cancelled its own, leaving that direction silent (#1068). Its calls also stay on loopback (no firewall prompt).
+    pub fn take(client: &mut Client, speakers: bool) -> Self {
         Self {
             bus: client.call_reader(),
-            reference: client.played_reader(),
+            reference: if speakers { client.played_reader() } else { None },
             friends: client.friends(),
+            speakers,
         }
     }
 }
@@ -293,6 +298,7 @@ pub fn spawn(
         engine,
         bus: taps.bus.map(|r| Bus(Arc::new(Mutex::new(r)))),
         reference: taps.reference.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        speakers: taps.speakers,
         hold,
         owners: Arc::new(Mutex::new(Default::default())),
         mode,
@@ -319,6 +325,8 @@ struct Bridge {
     friends: Friends,
     bus: Option<Bus>,
     reference: Option<Bus>,
+    /// A real device: off, a test copy on one computer, whose calls stay on loopback.
+    speakers: bool,
     owners: Owners,
     mode: Mode,
     calls: Option<(
@@ -351,7 +359,7 @@ impl Bridge {
             };
             tokio::select! {
                 e = events.recv() => match e {
-                    Some(e) => self.event(e),
+                    Some(e) => self.event(e).await,
                     None => break,
                 },
                 Some(o) = output => self.output(o),
@@ -360,7 +368,7 @@ impl Bridge {
         }
     }
 
-    fn event(&mut self, e: CallEvent) {
+    async fn event(&mut self, e: CallEvent) {
         match e {
             CallEvent::Peers {
                 me,
@@ -373,8 +381,10 @@ impl Bridge {
                     .calls
                     .as_ref()
                     .is_some_and(|(_, _, m, ice)| *m != me || *ice != ice_servers);
-                if stale || members.is_empty() {
-                    self.calls = None; // hangs up everyone and stops the call thread
+                if (stale || members.is_empty())
+                    && let Some((calls, ..)) = self.calls.take()
+                {
+                    calls.close().await; // all gone before a new one starts (#1074)
                     self.links.send_replace(BTreeMap::new());
                 }
                 if !members.is_empty() && self.calls.is_none() {
@@ -438,6 +448,7 @@ impl Bridge {
             }),
             mode: self.mode,
             field_trials: pf_rtc::FIELD_TRIALS.into(),
+            loopback: !self.speakers,
         };
         match Calls::start(config) {
             Ok((calls, out)) => {

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     AccessibleAction, App, Bounds, DispatchPhase, ElementId, InteractiveElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb,
+    MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas, div, rgb,
 };
 
 /// A slider's range and step.
@@ -130,9 +130,9 @@ pub fn slider(
                 at(e.position.x, w, cx);
             }
         })
-        .w(px(200.))
-        .h(px(24.))
-        .bg(rgb(0x0058_5b70))
+        .w(gpui::rems(200. / 16.))
+        .h(gpui::rems(24. / 16.))
+        .bg(rgb(crate::palette::pal().row))
         .child(
             canvas(
                 move |b, _, _| track.set(b),
@@ -150,7 +150,12 @@ pub fn slider(
             .size_full()
             .absolute(),
         )
-        .child(div().h_full().w(gpui::relative(frac as f32)).bg(rgb(0x0089_b4fa)))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(frac as f32))
+                .bg(rgb(crate::palette::pal().accent)),
+        )
 }
 
 #[cfg(test)]

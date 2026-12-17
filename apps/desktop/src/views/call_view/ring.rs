@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::{OnAction, focus_ring};
-use crate::theme::{ACCENT, ON_ACCENT, PANEL, SURFACE, TEXT};
+use crate::palette::pal;
 use crate::views::call_model::{CallAction, RingVm};
 use crate::widgets::a11y::FocusRule;
 
@@ -62,8 +62,8 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
             .px_3()
             .py_1()
             .rounded_md()
-            .bg(rgb(if primary { ACCENT } else { SURFACE }))
-            .text_color(rgb(if primary { ON_ACCENT } else { TEXT }))
+            .bg(rgb(if primary { pal().accent } else { pal().row }))
+            .text_color(rgb(if primary { pal().on_accent } else { pal().text }))
             .child(label)
     };
     div()
@@ -83,8 +83,8 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
         .flex_col()
         .gap_3()
         .rounded_lg()
-        .bg(rgb(PANEL))
-        .text_color(rgb(TEXT))
+        .bg(rgb(pal().panel))
+        .text_color(rgb(pal().text))
         .child(vm.title.clone())
         .child(
             div()

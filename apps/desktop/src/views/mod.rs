@@ -25,6 +25,7 @@ mod profile;
 mod rich;
 mod sounds;
 mod time;
+mod tray;
 mod viewer;
 
 use std::collections::BTreeMap;
@@ -50,7 +51,6 @@ use crate::widgets::{Editor, TextInput};
 use crate::{APP_NAME, write_bench_line};
 
 use crate::prefs::{self, Prefs};
-use crate::theme::{ERROR, PANEL, TEXT};
 
 /// What start-up hands the shell.
 pub struct Wiring {
@@ -357,6 +357,8 @@ pub struct Shell {
     people_ui: people::PeopleUi,
     /// Notifications, the unread look and the room effects (#998).
     notify_ui: notify::NotifyUi,
+    /// The tray and the close button, once the window exists (#1082).
+    tray_ui: Option<tray::TrayUi>,
 }
 
 impl Shell {
@@ -566,6 +568,7 @@ impl Shell {
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(&w.settings, cx),
+            tray_ui: None,
         };
         shell.voice_ui.cue_out = cue_out;
         shell.start_people(cx);
@@ -911,8 +914,8 @@ impl Render for Shell {
                 .id("switching")
                 .role(Role::Status)
                 .absolute()
-                .top(px(40.))
-                .left(px(72.))
+                .top(gpui::rems(40. / 16.))
+                .left(gpui::rems(72. / 16.))
                 .px_3()
                 .py_1()
                 .rounded_full()
