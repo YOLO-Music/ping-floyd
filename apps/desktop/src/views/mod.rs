@@ -1,5 +1,6 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
+mod account;
 pub mod call_model;
 pub mod call_view;
 mod chat;
@@ -8,6 +9,7 @@ mod frame;
 mod host;
 pub mod jam;
 mod join;
+mod lite;
 mod overlay;
 mod rail;
 mod room;
@@ -89,6 +91,8 @@ pub struct Wiring {
     pub account: pf_core::AccountCore,
     /// What the account stores: it syncs this device's rooms and name through it, so a forgotten room is noted there.
     pub account_store: crate::account_store::SyncStorage,
+    /// Makes another `Store` for a saved room kept live in the background (a lite session).
+    pub lite: Box<dyn Fn() -> pf_core::Core>,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
     pub server: String,
     /// The settings folder.
@@ -407,6 +411,10 @@ pub struct Shell {
     tray_ui: Option<tray::TrayUi>,
     /// Files in chat (#998).
     files_ui: files::FilesUi,
+    /// Saved rooms kept connected in the background (#997).
+    lite: lite::LiteUi,
+    /// Settings › Account: sign in, create, reset, the password, devices.
+    acct_ui: account::AccountUi,
 }
 
 impl Shell {
@@ -566,6 +574,7 @@ impl Shell {
 
         let share = share::ShareView::start(w.share, w.previews, cx);
         let launch = saved.launch().cloned();
+        let notify_store = w.account_store.notify_store();
         let returning = !saved.rooms.is_empty() || !saved.name.is_empty();
         let mut shell = Self {
             commands: w.commands,
@@ -641,10 +650,12 @@ impl Shell {
             os_dark: false,
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
-            notify_ui: notify::NotifyUi::new(&w.settings, cx),
+            notify_ui: notify::NotifyUi::new(notify_store, cx),
             events_ui: events::EventsUi::default(),
             tray_ui: None,
             files_ui: files::FilesUi::default(),
+            lite: lite::LiteUi::new(w.lite),
+            acct_ui: account::AccountUi::new(cx),
         };
         shell.voice_ui.cue_out = cue_out;
         shell.whats_new = shell.updater.whats_new(&shell.settings);
@@ -704,6 +715,7 @@ impl Shell {
         }
         self.room = v;
         self.sync_feed();
+        self.lite_sync(cx);
         cx.notify();
     }
 

@@ -21,16 +21,16 @@ const DISCORD_AUTHORIZE: &str = "https://discord.com/oauth2/authorize?";
 
 /// The account as the join screen uses it.
 pub(super) struct JoinAccount {
-    tx: mpsc::UnboundedSender<AccountCommand>,
-    vm: AccountVm,
+    pub(super) tx: mpsc::UnboundedSender<AccountCommand>,
+    pub(super) vm: AccountVm,
     /// The code field while Discord waits in the browser.
     code: Entity<TextInput>,
     /// The account's own error line.
-    error: Option<String>,
+    pub(super) error: Option<String>,
     /// A private server refused this Discord name: "Ask an admin to add <name>".
     not_listed: Option<String>,
     /// A Discord sign-in started here with a room typed: join it once signed in (#692).
-    rejoin: bool,
+    pub(super) rejoin: bool,
     /// Launch's room, joined once the account's launch sync is done (it may bring a new identity).
     launch: Option<SavedRoom>,
     /// Where the account keeps what it syncs (rooms, name): a forgotten room is noted there.
@@ -109,7 +109,7 @@ impl JoinAccount {
         }
     }
 
-    fn send(&self, c: AccountCommand) {
+    pub(super) fn send(&self, c: AccountCommand) {
         // the account task ends only with the app
         let _ = self.tx.send(c);
     }
@@ -231,6 +231,17 @@ impl Shell {
     /// you're in stays).
     fn reload_synced(&mut self, cx: &mut Context<Self>) {
         self.saved = Saved::load(&self.settings);
+        // the account brought your status, chat font, picture, theme, accent and Saved: read them again
+        let mut me = crate::me::MeFile::load(&self.settings);
+        if !super::people::is_status_emoji(&me.me.status.emoji) {
+            me.me.status.emoji.clear();
+        }
+        self.people_ui.me = me;
+        self.send_status(true);
+        self.prefs = crate::prefs::load(&self.settings);
+        crate::palette::apply(self.prefs.theme(), self.prefs.accent_rgb(), self.os_dark);
+        cx.refresh_windows();
+        self.saved_msgs = Self::load_saved(&self.settings);
         let name = self.saved.name.clone();
         if !name.is_empty() {
             self.name.update(cx, |t, cx| t.set_text(&name, cx));
@@ -374,7 +385,8 @@ impl Shell {
                             t.update(cx, Shell::cancel_join).ok();
                         }),
                 )
-                .child(update);
+                .child(update)
+                .child(version_line());
             return page(card);
         }
 
@@ -405,7 +417,8 @@ impl Shell {
                         })),
                 )
                 .children(self.acct.error.clone().map(error_line))
-                .child(update);
+                .child(update)
+                .child(version_line());
             return page(card);
         }
 
@@ -480,7 +493,7 @@ impl Shell {
         // the account line: signed in (name, Sign out), or the quiet way in
         match &vm.signed_in {
             Some(s) => {
-                let t = this.clone();
+                let (t, t0) = (this.clone(), this.clone());
                 card = card.child(
                     div()
                         .id("signed-in")
@@ -494,6 +507,10 @@ impl Shell {
                         .when(s.discord, |d| {
                             d.child(div().text_color(rgb(p.muted)).child("(Discord)"))
                         })
+                        .child(link("manage", "Manage").on_click(move |_, _, cx| {
+                            t0.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
+                        }))
+                        .child(div().text_color(rgb(p.muted)).child("·"))
                         .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
                             t.update(cx, |s, cx| {
                                 s.acct.send(AccountCommand::SignOut { everywhere: false });
@@ -516,7 +533,14 @@ impl Shell {
                         .child(div().text_color(rgb(p.muted)).child("· optional")),
                 );
             }
-            None => {}
+            None => {
+                let t = this.clone();
+                card = card.child(div().flex().justify_center().child(
+                    link("sign-in-pw", "Sign in with a password").on_click(move |_, _, cx| {
+                        t.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
+                    }),
+                ));
+            }
         }
         if let Some(e) = self.acct.error.clone() {
             card = card.child(error_line(e));
@@ -578,7 +602,7 @@ impl Shell {
         if let Some(e) = error {
             card = card.child(error_line(e).id("join-error"));
         }
-        page(card.child(update))
+        page(card.child(update).child(version_line()))
     }
 
     /// Your rooms: a row each with the rail's letter icon; a click (or Enter) joins with the name as typed, × forgets.
@@ -719,6 +743,9 @@ impl Shell {
         } else {
             col = col.child(div().text_color(rgb(p.muted)).child("You're a guest on this device."));
         }
+        if !vm.discord_waiting {
+            col = col.child(self.account_more(this));
+        }
         if let Some(e) = self.acct.error.clone() {
             col = col.child(error_line(e));
         }
@@ -811,7 +838,7 @@ fn label(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
-fn field(name: &'static str, input: &Entity<TextInput>) -> impl IntoElement {
+pub(super) fn field(name: &'static str, input: &Entity<TextInput>) -> impl IntoElement {
     div().flex().flex_col().gap_1().child(label(name)).child(input.clone())
 }
 
@@ -824,7 +851,7 @@ pub(super) fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
 }
 
 /// A quiet text link that is a button for the keyboard and screen readers.
-fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(super) fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
     crate::widgets::a11y::focus_ring(
         div()
             .id(id)
@@ -836,6 +863,16 @@ fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
             .font_weight(FontWeight::BOLD)
             .child(text),
     )
+}
+
+/// The app's version, small, under the card (today shows it on the join card).
+fn version_line() -> impl IntoElement {
+    div()
+        .id("join-version")
+        .text_center()
+        .text_size(gpui::rems(12. / 16.))
+        .text_color(rgb(pal().muted))
+        .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
 }
 
 /// The browser's 6-digit code from what was typed (spaces or dashes pasted with it are fine).
