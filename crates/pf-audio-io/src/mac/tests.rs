@@ -8,11 +8,12 @@ use pf_audio::{AudioCallback, BufferSize, Planar, SampleRate, StreamConfig};
 
 use objc2_core_audio::{
     AudioObjectPropertyAddress, AudioObjectSetPropertyData, kAudioDeviceProcessorOverload,
-    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeGlobal,
+    kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioDevicePropertyNominalSampleRate,
+    kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeGlobal,
 };
 
 use super::stream::{Counters, Rt, on_property};
-use super::{CoreAudio, Workgroup, address, find};
+use super::{CoreAudio, Workgroup, address, find, get};
 use crate::{Backend, DeviceInfo, StreamStats};
 
 /// Copies input channel `c` to output channel `c`, or panics when told to.
@@ -171,6 +172,14 @@ fn vb_cable() -> DeviceInfo {
         [SampleRate::ENGINE],
         "VB-Cable must already run at 48 kHz"
     );
+    let busy = get(
+        find(&vb.id).unwrap(),
+        kAudioDevicePropertyDeviceIsRunningSomewhere,
+        kAudioObjectPropertyScopeGlobal,
+        0_u32,
+    );
+    // Another client (e.g. an aggregate device a DAW or call app has open) shifts and drifts the loop.
+    assert_eq!(busy.unwrap(), 0, "another app is running VB-Cable; close it first");
     vb
 }
 
@@ -256,7 +265,7 @@ fn set_rate(device: u32, rate: f64) {
 
 /// Plays the other app: changes VB-Cable's rate under a silent stream, then puts it back.
 #[test]
-#[ignore = "needs VB-Cable; briefly changes VB-Cable's rate"]
+#[ignore = "needs VB-Cable; changes its rate system-wide for a moment, so other apps on it react"]
 fn vb_cable_rate_change_is_counted() {
     let vb = vb_cable();
     let config = StreamConfig {
