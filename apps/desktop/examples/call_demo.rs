@@ -86,7 +86,8 @@ impl Demo {
             | CallAction::AskVoiceName
             | CallAction::Ring(_)
             | CallAction::Share(_)
-            | CallAction::Camera(_) => {}
+            | CallAction::Camera(_)
+            | CallAction::Soundboard => {}
         }
     }
 }
