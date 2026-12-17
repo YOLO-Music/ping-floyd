@@ -3,9 +3,13 @@
 #![allow(unsafe_code)] // FFI crate (ADR-051)
 
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod notify;
 #[cfg(windows)]
 mod spell;
+#[cfg(windows)]
+pub use clipboard::{clipboard_html, html_from_cf};
 #[cfg(windows)]
 pub use notify::Announcer;
 #[cfg(windows)]

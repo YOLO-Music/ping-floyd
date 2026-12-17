@@ -387,6 +387,10 @@ pub struct JamState {
     have: BTreeSet<String>,
     prefetch: Prefetch,
     up: Option<transfer::Up>,
+    /// Each outbox entry's last ticket and Drive session: a retry sends with them again, so an upload whose answer
+    /// was lost lands once (the room answers a used ticket's blob; Google says how much a session has).
+    // shortcut: in memory, so a crash in that moment asks a new ticket; keep it in the outbox row if that shows up
+    resume: BTreeMap<i64, (String, Option<String>)>,
     /// Outbox entries the room won't take as they are, with its words.
     stuck: BTreeMap<i64, String>,
     /// Downloads that failed, by blob, with why (they wait for the user's Retry).

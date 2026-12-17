@@ -5,6 +5,7 @@
   import { ui } from './page.svelte.js';
   import { permission, askPermission } from './notify.svelte.js';
   import { cues, setBlips } from './cues.svelte.js';
+  import { presence, setPresence } from './me.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -17,6 +18,7 @@
   const switches = $derived(vm.switches.filter((s) => s.key === 'notifyToast' || s.key === 'notifyBadge' || s.key === 'soundJoin'));
   const words = { notifyToast: 'Notifications when this tab is in the background', notifyBadge: 'Unread count on the tab and app icon', soundJoin: 'Knock and door when someone joins or leaves voice' };
 
+  let dnd = $state(presence() === 'dnd');
   const until = (t) => (t === 0 ? 'until you turn it back on' : `until ${new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
   async function flip(s) {
     const on = !s.on;
@@ -56,6 +58,9 @@
   {@render mutes(vm.muted, (ms) => notifyChange('mute', { url, channel: null, ms }))}
 
   <h3>On this device</h3>
+  <button class="switch-row" role="switch" aria-checked={dnd} onclick={() => setPresence((dnd = !dnd) ? 'dnd' : 'online')}>
+    <span>Do Not Disturb<br /><small class="hint">No toasts or notifications from any room.</small></span><i class="knob" aria-hidden="true"></i>
+  </button>
   {#each switches as s (s.key)}
     <button class="switch-row" role="switch" aria-checked={s.on} onclick={() => flip(s)}>
       <span>{words[s.key] ?? s.label}</span><i class="knob" aria-hidden="true"></i>

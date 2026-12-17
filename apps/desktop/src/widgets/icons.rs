@@ -79,6 +79,7 @@ icons!(
     "trash-2",
     "video",
     "video-off",
+    "users",
     "volume-2",
     "x",
 );

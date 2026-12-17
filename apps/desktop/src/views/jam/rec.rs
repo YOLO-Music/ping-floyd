@@ -54,9 +54,6 @@ pub(super) struct Rec {
     pub(super) range: Option<(f64, f64)>,
     /// The count-in clicks until the playhead gets here, Click on or not (Logic's).
     click_until: Option<f64>,
-    /// Strip keys that keep a dry copy of their takes (today's Record a dry copy, #1121): the input before the rack,
-    /// on this computer only, to re-amp later.
-    dry: Vec<String>,
     /// The recording offset per device (ms; + places takes earlier): today's `jamOffset:<device>`, for delay the
     /// driver doesn't report and Measure didn't find.
     offsets: BTreeMap<String, f64>,
@@ -71,7 +68,7 @@ pub(super) struct Rec {
     listening: Cell<bool>,
 }
 
-/// What `rec.json` in the jam folder keeps across launches: Click, Count-in, each song's arms, the dry copies and
+/// What `rec.json` in the jam folder keeps across launches: Click, Count-in, each song's arms and
 /// each device's recording offset.
 #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Kept {
@@ -79,8 +76,6 @@ struct Kept {
     count_in: u32,
     /// Song id → its arms (strip key, the track's id or none for a new track).
     songs: BTreeMap<String, Vec<(String, Option<Value>)>>,
-    #[serde(default)]
-    dry: Vec<String>,
     #[serde(default)]
     offsets: BTreeMap<String, f64>,
     #[serde(default)]
@@ -201,7 +196,6 @@ impl JamView {
         self.rec.click = k.click;
         self.rec.count_in = k.count_in.min(2);
         self.rec.arms = song.and_then(|s| k.songs.get(s).cloned()).unwrap_or_default();
-        self.rec.dry = k.dry;
         self.rec.offsets = k.offsets;
         self.rec.offset_shown.take(); // the field shows what was kept
         self.rec.bt_said = k.bt_said;
@@ -215,7 +209,6 @@ impl JamView {
         let mut k = kept(dir);
         k.click = self.rec.click;
         k.count_in = self.rec.count_in;
-        k.dry.clone_from(&self.rec.dry);
         k.offsets.clone_from(&self.rec.offsets);
         k.bt_said = self.rec.bt_said;
         if self.rec.arms.is_empty() {
@@ -394,10 +387,13 @@ impl JamView {
             let Some(path) = take_file(dir, &id, "flac") else {
                 continue;
             };
-            let dry = (self.rec.dry.contains(&key))
-                .then(|| dry_file(dir, &id, "flac"))
-                .flatten()
-                .filter(|d| d.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()));
+            let dry = (self
+                .player
+                .strip_vm(&key)
+                .is_some_and(|(_, v)| v.record_dry == Some(true)))
+            .then(|| dry_file(dir, &id, "flac"))
+            .flatten()
+            .filter(|d| d.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()));
             self.send(JamCmd::TakeArmed(Sidecar {
                 id: id.clone(),
                 room: String::new(),
@@ -817,27 +813,16 @@ impl JamView {
                     items.push(MenuItem::new("Add an input in the mixer to record", |_, _| {}));
                 }
                 // today's Record a dry copy (#1121): the strip's input before its rack too, to re-amp later
-                if let Some(k) = s
-                    .rec
-                    .arms
-                    .iter()
-                    .find(|a| a.1.as_ref() == Some(&id))
-                    .map(|a| a.0.clone())
+                // (the strip's own setting, as its DRY chip in the mixer)
+                if let Some((strip, Some(on))) = (s.rec.arms.iter().find(|a| a.1.as_ref() == Some(&id)))
+                    .and_then(|a| s.player.strip_vm(&a.0))
+                    .map(|(_, v)| (v.id, v.record_dry))
                 {
-                    let on = s.rec.dry.contains(&k);
                     let me = cx.weak_entity();
                     items.push(
                         MenuItem::new("Record a dry copy too (re-amp later)", move |_, cx| {
-                            me.update(cx, |s, cx| {
-                                if on {
-                                    s.rec.dry.retain(|d| d != &k);
-                                } else {
-                                    s.rec.dry.push(k.clone());
-                                }
-                                s.rec_save();
-                                cx.notify();
-                            })
-                            .ok();
+                            me.update(cx, |s, _| s.player.mixer(MixerCommand::RecordDry { strip, on: !on }))
+                                .ok();
                         })
                         .checked(on),
                     );

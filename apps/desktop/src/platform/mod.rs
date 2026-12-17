@@ -14,12 +14,14 @@ pub use mac::{
 };
 
 /// The clipboard's HTML (a copied web page or document), read only. Mac: the pasteboard's `public.html`; Windows'
-/// `CF_HTML` is not read yet (a paste there is plain text, as before).
+/// `CF_HTML`.
 #[must_use]
 pub fn clipboard_html() -> Option<String> {
     #[cfg(target_os = "macos")]
     return pf_mac::clipboard_html();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return pf_win::clipboard_html();
+    #[cfg(not(any(target_os = "macos", windows)))]
     None
 }
 
@@ -147,6 +149,11 @@ pub enum Permission {
 /// Plain words saying where to allow `what`, for a notice beside the thing that needed it.
 pub fn how_to_allow(what: Permission) -> String {
     let app = crate::APP_NAME;
+    if cfg!(windows) && what == Permission::Notifications {
+        return format!(
+            "Notifications are turned off for {app}. To allow them: Settings › System › Notifications › {app}."
+        );
+    }
     if !cfg!(target_os = "macos") {
         return format!("Allow {app} in your system's privacy settings.");
     }
@@ -171,7 +178,7 @@ pub fn how_to_allow(what: Permission) -> String {
 
 /// Opens the System Settings pane where `what` is allowed. Does nothing off Mac.
 pub fn open_settings(what: Permission, cx: &App) {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") || (cfg!(windows) && what == Permission::Notifications) {
         open_url(settings_url(what), cx);
     }
 }
@@ -183,6 +190,7 @@ fn settings_url(what: Permission) -> &'static str {
         Permission::Camera => "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
         Permission::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
         Permission::LoginItem => "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+        Permission::Notifications if cfg!(windows) => "ms-settings:notifications",
         Permission::Notifications => "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
     }
 }
@@ -252,9 +260,15 @@ pub fn flash_taskbar() {}
 #[cfg(not(windows))]
 pub fn reapply_badge() {}
 
-/// Whether the app may use `what` now. Only reads it: the first use asks. Always allowed off Mac yet.
+/// Whether the app may use `what` now. Only reads it: the first use asks. Off Mac only notifications are read (Windows'
+/// toast setting); the rest are allowed.
 #[cfg(not(target_os = "macos"))]
-pub fn permission(_what: Permission) -> Access {
+pub fn permission(what: Permission) -> Access {
+    #[cfg(windows)]
+    if what == Permission::Notifications && win_toast::blocked() {
+        return Access::Denied;
+    }
+    let _ = what;
     Access::Allowed
 }
 
@@ -345,7 +359,13 @@ mod tests {
             if cfg!(target_os = "macos") {
                 assert!(how_to_allow(what).contains(pane), "{what:?}");
             }
-            assert!(settings_url(what).starts_with("x-apple.systempreferences:"));
+            assert!(
+                settings_url(what).starts_with(if cfg!(windows) && what == Permission::Notifications {
+                    "ms-settings:"
+                } else {
+                    "x-apple.systempreferences:"
+                })
+            );
         }
     }
 }
