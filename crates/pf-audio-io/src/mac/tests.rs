@@ -47,7 +47,14 @@ fn a_panicking_callback_goes_silent_and_is_counted_once() {
     rt.run(2, &mut out);
     rt.run(2, &mut out);
     assert_eq!(out, [0.0; 4]);
-    assert_eq!(counters.stats(), StreamStats { dropouts: 0, faults: 1 });
+    assert_eq!(
+        counters.stats(),
+        StreamStats {
+            dropouts: 0,
+            faults: 1,
+            rate_changes: 0
+        }
+    );
 }
 
 #[test]
