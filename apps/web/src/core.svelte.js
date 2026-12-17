@@ -4,7 +4,7 @@ export { fileLine };
 
 export const core = $state({
   ready: false,
-  room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [] } },
+  room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [], cameras: [] } },
   chat: { channels: [], dms: [], search: null },
   people: { members: [], offline: [] },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
@@ -147,7 +147,23 @@ export function setSpeaker(on) {
 }
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
 export const openMic = () => app.openMic();
-export const closeMic = () => app?.closeMic();
+export const closeMic = () => (app?.closeMic(), (camera.on = false)); // the camera closes with the mic
+/** The camera: on in a call (its own tap), sent to every friend; a refusal says so as a notice. */
+export const camera = $state({ on: false });
+export async function setCamera(on) {
+  try {
+    if (on) await app.openCamera();
+    else app.closeCamera();
+    camera.on = on;
+    if (on && !me()?.voice) setCamera(false); // left the call while the browser asked
+  } catch (e) {
+    notice(`Camera: ${e?.message || e}`);
+  }
+}
+/** The mic's peak now, 0 to 1 (the mixer's meter). */
+export const micLevel = () => app.micLevel();
+export const myCamera = () => app.myCamera();
+export const cameraOf = (id) => app.camera(id);
 
 // who made what (jam songs and takes), per install, as today's connect.ts ownerKey
 const ownerKey = () =>

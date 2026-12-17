@@ -503,7 +503,15 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.paint_people();
             }
             Command::SetInstrumentsOff(off) => self.room.call.instruments_off = off,
-            Command::CallState { up, speaking } => (self.room.call.up, self.room.call.speaking) = (up, speaking),
+            Command::CallState {
+                up,
+                speaking,
+                cameras,
+                instruments,
+            } => {
+                let c = &mut self.room.call;
+                (c.up, c.speaking, c.cameras, c.instruments) = (up, speaking, cameras, instruments);
+            }
             Command::SetAudioQuality(q) if q != self.room.call.quality => {
                 self.room.call.quality = q;
                 self.call(CallEvent::Quality(q));

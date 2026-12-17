@@ -259,6 +259,25 @@ try {
   // the fake mic beeps, so the friend's ring lights (CallVm.speaking) and no tile still says Connecting…
   check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000));
   check('a connected friend no longer says Connecting…', await b.evaluate(`return !$$('.tile').some((t) => t.textContent.includes('Connecting'))`));
+  // the camera (a fake device only): A turns it on, B sees A's tile show a video with frames; off, it goes
+  await a.tap('.voice-bar .cam');
+  check('Camera on: A shows its own preview, B receives the camera', (await a.until(`return !!$('.tile video.mine')`)) && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000)));
+  check('the camera button is a Lucide icon, pressed while on', await a.evaluate(`const c = $('.voice-bar .cam'); return c.getAttribute('aria-pressed') === 'true' && !!c.querySelector('svg')`));
+  await a.tap('.voice-bar .cam');
+  check('Camera off: the friend goes back to the avatar, the light goes out', (await b.until(`return !$('.tile video')`, 10000)) && (await a.evaluate(`return !$('.tile video')`)));
+  await a.tap('.voice-bar .cam');
+  check('Camera on a second time: B receives it again', await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000));
+  await a.tap('.voice-bar .cam');
+  await b.until(`return !$('.tile video')`, 10000);
+  // the mixer card (phone): A's own mic meter moves with the fake beep; Friends has B's dB fader and Mute for me
+  await a.tap('.voice-bar .mixer-btn');
+  check('Mixer: a sheet with Inputs and Friends segments and a To call card', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .card[aria-label="To call"]')`));
+  check("Mixer: To call's peak readout shows the fake mic's level", await a.until(`const t = $('.mixer .peak')?.textContent ?? ''; return t.startsWith('Peak') && !t.includes('inf')`, 8000));
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
+  check('Mixer: Friends has a card for B with a dB readout', await a.until(`return /dB/.test($('.mixer .card output')?.textContent ?? '')`));
+  await a.evaluate(`const r = $('.mixer .card input[type=range]'); r.value = -20; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check("Mixer: a friend's fader sets their volume in dB", await a.until(`return $('.mixer .card output').textContent === '-20.0 dB'`));
+  await a.key('Escape');
   check('iPhone: a friend plays through Web Audio (no <audio>), the Speaker button shows', await a.evaluate(`return $$('audio').length === 0 && $('.voice-bar .speaker')?.getAttribute('aria-pressed') === 'true'`));
   check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
   await a.tap('.voice-bar .speaker');

@@ -4521,6 +4521,7 @@ dependencies = [
  "pf-relay",
  "pf-rtc",
  "pf-win",
+ "raw-window-handle",
  "rusty-leveldb",
  "semver",
  "serde",

@@ -22,12 +22,12 @@ tokio = { version = "1", features = ["sync", "macros"] }
 wasm-bindgen = "0.2.130" # apps/web/build.mjs runs wasm-bindgen-cli of this exact version
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
-    "AbortSignal", "AudioContext", "Blob", "BlobPropertyBag", "File", "AudioDestinationNode", "AudioParam", "CloseEvent", "console", "Document", "GainNode",
+    "AbortSignal", "AnalyserNode", "AudioContext", "Blob", "BlobPropertyBag", "File", "AudioDestinationNode", "AudioParam", "CloseEvent", "console", "Document", "GainNode",
     "HtmlAudioElement", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints",
     "MediaStreamTrack", "MediaStreamTrackState", "MessageEvent", "Navigator", "RtcConfiguration", "RtcDataChannel", "RtcDataChannelEvent", "RtcDataChannelState", "RtcDataChannelType",
     "RtcIceCandidate", "RtcIceGatheringState", "RtcSessionDescription", "RtcIceCandidateInit",
     "RtcOfferOptions", "RtcPeerConnection", "RtcPeerConnectionIceEvent", "RtcPeerConnectionState",
-    "RtcRtpEncodingParameters", "RtcRtpParameters", "RtcRtpReceiver", "RtcRtpSender", "RtcRtpTransceiver", "RtcSdpType",
+    "RtcRtpEncodingParameters", "RtcRtpParameters", "RtcRtpReceiver", "RtcRtpSender", "RtcRtpTransceiver", "RtcRtpTransceiverDirection", "RtcSdpType",
     "RtcSessionDescriptionInit", "RtcSignalingState", "RtcTrackEvent", "RequestInit", "Response", "Storage", "WebSocket", "Window",
 ] }
 

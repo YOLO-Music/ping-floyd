@@ -140,6 +140,10 @@ pub struct CallVm {
     pub up: Vec<MemberId>,
     /// Friends heard speaking now.
     pub speaking: Vec<MemberId>,
+    /// Friends whose camera is on (we receive it).
+    pub cameras: Vec<MemberId>,
+    /// Friends sending an instrument track (their own volume in My ears).
+    pub instruments: Vec<MemberId>,
 }
 
 #[cfg(test)]

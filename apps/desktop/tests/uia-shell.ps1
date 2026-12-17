@@ -17,7 +17,8 @@ $A = [System.Windows.Automation.AutomationElement]
 $CT = [System.Windows.Automation.ControlType]
 $win = $null
 for ($i = 0; $i -lt 40 -and -not $win; $i++) {
-  $win = $A::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $Title)))
+  # in a room the title is "<room> - Ping Floyd Next", on the join screen just the app's name
+  $win = $A::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -eq $Title -or $_.Current.Name -like "* - $Title" } | Select-Object -First 1
   if (-not $win) { Start-Sleep -m 500 }
 }
 if (-not $win) { Write-Output "FAIL window '$Title' not found"; exit 1 }
