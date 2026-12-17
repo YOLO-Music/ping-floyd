@@ -2,6 +2,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/desktop", "tools/depcheck", "tools/bench"]
+# vendored and patched (ADR-014), not workspace members
+exclude = ["third_party"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -25,3 +27,8 @@ missing_panics_doc = "allow"
 cast_possible_truncation = "allow"
 cast_precision_loss = "allow"
 cast_sign_loss = "allow"
+
+# LiveKit's crates with our two patches (ADR-014; third_party/livekit/vendor.sh re-makes them)
+[patch.crates-io]
+libwebrtc = { path = "third_party/livekit/libwebrtc" }
+webrtc-sys = { path = "third_party/livekit/webrtc-sys" }

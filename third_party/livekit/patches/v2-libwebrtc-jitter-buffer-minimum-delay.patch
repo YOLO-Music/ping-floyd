@@ -1,0 +1,97 @@
+diff --git a/.changeset/libwebrtc_jitter_buffer_minimum_delay.md b/.changeset/libwebrtc_jitter_buffer_minimum_delay.md
+new file mode 100644
+index 000000000..dd70c50fe
+--- /dev/null
++++ b/.changeset/libwebrtc_jitter_buffer_minimum_delay.md
+@@ -0,0 +1,5 @@
++---
++libwebrtc: patch
++---
++
++Add `RtpReceiver::set_jitter_buffer_minimum_delay` to set or clear a minimum delay for the jitter buffer of a receiver.
+diff --git a/libwebrtc/src/native/rtp_receiver.rs b/libwebrtc/src/native/rtp_receiver.rs
+index 9fb80d1b2..f1640bc17 100644
+--- a/libwebrtc/src/native/rtp_receiver.rs
++++ b/libwebrtc/src/native/rtp_receiver.rs
+@@ -12,6 +12,8 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
++use std::time::Duration;
++
+ use cxx::SharedPtr;
+ use tokio::sync::oneshot;
+ use webrtc_sys::rtp_receiver as sys_rr;
+@@ -78,4 +80,44 @@ impl RtpReceiver {
+     pub fn parameters(&self) -> RtpParameters {
+         self.sys_handle.get_parameters().into()
+     }
++
++    pub fn set_jitter_buffer_minimum_delay(&self, delay: Option<Duration>) {
++        self.sys_handle.set_jitter_buffer_minimum_delay(
++            delay.is_some(),
++            delay.map_or(0.0, |d| d.as_secs_f64()),
++        );
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::time::Duration;
++
++    use crate::{
++        peer_connection_factory::{PeerConnectionFactory, RtcConfiguration},
++        rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit},
++        MediaType,
++    };
++
++    #[tokio::test]
++    async fn set_jitter_buffer_minimum_delay() {
++        let factory = PeerConnectionFactory::default();
++        let pc = factory.create_peer_connection(RtcConfiguration::default()).unwrap();
++        let transceiver = pc
++            .add_transceiver_for_media(
++                MediaType::Audio,
++                RtpTransceiverInit {
++                    direction: RtpTransceiverDirection::RecvOnly,
++                    stream_ids: vec![],
++                    send_encodings: vec![],
++                },
++            )
++            .unwrap();
++
++        // Before negotiation the receiver keeps the value for its media channel.
++        let receiver = transceiver.receiver();
++        receiver.set_jitter_buffer_minimum_delay(Some(Duration::from_millis(40)));
++        receiver.set_jitter_buffer_minimum_delay(None);
++        pc.close();
++    }
+ }
+diff --git a/libwebrtc/src/rtp_receiver.rs b/libwebrtc/src/rtp_receiver.rs
+index 4b317b0f6..a996e151b 100644
+--- a/libwebrtc/src/rtp_receiver.rs
++++ b/libwebrtc/src/rtp_receiver.rs
+@@ -12,7 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
+-use std::fmt::Debug;
++use std::{fmt::Debug, time::Duration};
+ 
+ use crate::{
+     imp::rtp_receiver as imp_rr, media_stream::MediaStream, media_stream_track::MediaStreamTrack,
+@@ -44,6 +44,14 @@ impl RtpReceiver {
+     pub fn parameters(&self) -> RtpParameters {
+         self.handle.parameters()
+     }
++
++    /// Sets a minimum delay for this receiver's jitter buffer, or clears it with `None`.
++    ///
++    /// This can only raise the delay the jitter buffer would otherwise target, never lower it.
++    /// libwebrtc caps the value at 10 seconds.
++    pub fn set_jitter_buffer_minimum_delay(&self, delay: Option<Duration>) {
++        self.handle.set_jitter_buffer_minimum_delay(delay)
++    }
+ }
+ 
+ impl Debug for RtpReceiver {
