@@ -141,11 +141,13 @@ enum Garbage {
     Insert(#[allow(dead_code)] Box<dyn Insert>),
 }
 
-/// A strip copied out while the engine taps (a jam take): its audio after the inserts and before the fader,
-/// interleaved stereo, into `ring`.
+/// A strip copied out while the engine taps (a jam take): its audio after the inserts and before the fader (or,
+/// `dry`, its input after the trim), interleaved stereo, into `ring`.
 pub struct Tap {
     /// The strip's index.
     pub strip: usize,
+    /// The dry copy: the strip's input after its trim, before Noise, the gate and the inserts.
+    pub dry: bool,
     /// Where its frames go; a full ring drops them, counted in `dropped`.
     pub ring: Producer<f32>,
     /// Frames that didn't fit.
@@ -396,7 +398,7 @@ impl Engine {
             }
         }
         if self.tapping {
-            tap(&mut self.taps, &self.graph.strips, frames);
+            tap(&mut self.taps, &self.graph.strips, input, offset, frames);
         }
 
         guard(instrument, GUARD);
@@ -473,20 +475,30 @@ impl Engine {
     }
 }
 
-/// Copies each tapped strip's last `frames` into its tap's ring (a full ring counts them dropped).
-fn tap(taps: &mut [Tap], strips: &[Strip], frames: usize) {
+/// Copies each tapped strip's last `frames` (its input read from `input` at `offset`) into its tap's ring (a full
+/// ring counts them dropped).
+fn tap(taps: &mut [Tap], strips: &[Strip], input: &Planar<'_>, offset: usize, frames: usize) {
     for tap in taps {
         let Some(strip) = strips.get(tap.strip) else {
             continue;
         };
-        let (l, r) = strip.rendered(frames);
         if tap.ring.slots() < 2 * frames {
             tap.dropped += frames as u64;
             continue;
         }
-        for (a, b) in l.iter().zip(r) {
-            let _ = tap.ring.push(*a); // room was checked
-            let _ = tap.ring.push(*b);
+        // room was checked
+        if tap.dry {
+            for i in 0..frames {
+                let [a, b] = strip.dry(input, offset, i);
+                let _ = tap.ring.push(a);
+                let _ = tap.ring.push(b);
+            }
+        } else {
+            let (l, r) = strip.rendered(frames);
+            for (a, b) in l.iter().zip(r) {
+                let _ = tap.ring.push(*a);
+                let _ = tap.ring.push(*b);
+            }
         }
     }
 }
