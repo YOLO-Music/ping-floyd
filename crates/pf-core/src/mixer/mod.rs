@@ -159,6 +159,8 @@ pub enum MixerCommand {
     OpenEditor(SlotAt),
     /// The scan's plug-ins, for the slot picker.
     Plugins(Vec<Plugin>),
+    /// Send the whole state again: the engine just started.
+    Resync,
     /// The engine couldn't load the insert at strip `strip` (its place), slot `slot`.
     InsertFailed {
         strip: usize,
@@ -527,6 +529,7 @@ impl Mixer {
                 st.set("protect", if on { "on" } else { "off" });
                 return vec![EngineChange::Protect { on }];
             }
+            C::Resync => return self.start(),
             C::Plugins(list) => {
                 self.plugins = list;
                 return vec![];

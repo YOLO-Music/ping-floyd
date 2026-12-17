@@ -39,6 +39,7 @@ fn a_first_launch_has_one_voice_strip_with_its_gate_off_and_protect_on() {
     assert_eq!(s.input, EngineInput::Stereo(0));
     assert!(start.contains(&EngineChange::Monitor { on: false }));
     assert!(start.contains(&EngineChange::Protect { on: true }));
+    assert_eq!(Mixer::load(&st).apply(C::Resync, &st), start, "a started engine gets it all again");
     let vm = m.vm();
     let v = &vm.strips[0];
     assert_eq!(

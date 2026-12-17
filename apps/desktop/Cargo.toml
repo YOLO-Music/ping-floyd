@@ -8,6 +8,8 @@ license = "MIT"
 [dependencies]
 anyhow = "1"
 pf-core = { path = "../../crates/pf-core" }
+pf-engine = { path = "../../crates/pf-engine" }
+pf-plugins = { path = "../../crates/pf-plugins" }
 pf-proto = { path = "../../crates/pf-proto" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
