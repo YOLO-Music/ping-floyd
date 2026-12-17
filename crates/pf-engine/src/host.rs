@@ -663,7 +663,7 @@ impl Host {
                     .and_then(|j| old_gates.get(j).cloned().flatten())
                     .unwrap_or_default();
                 params.threshold.set(gate.threshold_db.clamp(-100.0, 0.0));
-                strip = strip.with_gate(params.clone(), gate.on);
+                strip = strip.with_gate(params.clone(), gate.on).with_denoise(gate.strong);
                 kept = Some(params);
             }
             self.gates.push(kept);
@@ -727,6 +727,10 @@ impl Host {
                 self.send(Command::Gate {
                     strip: StripIndex(strip),
                     on: gate.on,
+                });
+                self.send(Command::Noise {
+                    strip: StripIndex(strip),
+                    on: gate.strong,
                 });
             }
             None if self.run.is_some() => self.set_strips(self.strips.clone()),
