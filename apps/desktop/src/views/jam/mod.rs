@@ -933,7 +933,7 @@ impl JamView {
                 .zip(self.song.as_ref())
                 .map(|((a, b), s)| (a / s.bar(), b / s.bar()));
             self.send(JamCmd::PlayEveryone {
-                from: self.transport.pos,
+                from: model::restart(self.transport.pos, end, self.loop_span()), // from the song's end: the top, as solo
                 loop_,
             });
             return;
@@ -945,7 +945,7 @@ impl JamView {
             self.player.stop(); // and ends a take
             self.rec_stopped();
         } else {
-            self.transport.play(Instant::now(), end);
+            self.transport.play_cycled(Instant::now(), end, self.loop_span());
             self.player.cycle(self.loop_span());
             self.player.play(self.transport.pos);
             self.head_was = None;

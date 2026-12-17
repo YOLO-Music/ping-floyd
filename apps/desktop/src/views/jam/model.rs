@@ -1016,9 +1016,12 @@ impl Transport {
 
     /// Play from where it is: past the song's end it starts at the top (today's).
     pub fn play(&mut self, now: Instant, end: f64) {
-        if self.pos >= end && end > 0.0 {
-            self.pos = 0.0;
-        }
+        self.play_cycled(now, end, None);
+    }
+
+    /// [`Self::play`] with the cycle (if on): from the song's end it starts at the cycle's start.
+    pub fn play_cycled(&mut self, now: Instant, end: f64, cycle: Option<(f64, f64)>) {
+        self.pos = restart(self.pos, end, cycle);
         self.since = Some(now);
     }
 
@@ -1032,6 +1035,16 @@ impl Transport {
         if self.since.is_some() {
             self.since = Some(now);
         }
+    }
+}
+
+/// Where Play starts from `pos`: there, unless it is at or past the song's end (a take past it, deleted, leaves the
+/// playhead there, and the transport would stop at once), then the cycle's start if one is on, else the top.
+pub fn restart(pos: f64, end: f64, cycle: Option<(f64, f64)>) -> f64 {
+    if end > 0.0 && pos >= end {
+        cycle.map_or(0.0, |(a, _)| a)
+    } else {
+        pos
     }
 }
 
@@ -1442,6 +1455,26 @@ mod tests {
         };
         end.play(t0, 288_000.0);
         assert_eq!(end.pos, 0.0);
+    }
+
+    #[test]
+    fn play_at_the_songs_end_starts_at_the_top_or_the_cycles_start() {
+        let end = 288_000.0;
+        let cycle = Some((96_000.0, 192_000.0));
+        // inside the song: where it is; at or past the end: the top, or the cycle's start with one on
+        assert_eq!(restart(100_000.0, end, None), 100_000.0);
+        assert_eq!(restart(100_000.0, end, cycle), 100_000.0);
+        for pos in [end, end + 1.0, 1e9] {
+            assert_eq!(restart(pos, end, None), 0.0);
+            assert_eq!(restart(pos, end, cycle), 96_000.0);
+        }
+        // an empty song has no end to be at
+        assert_eq!(restart(5.0, 0.0, None), 5.0);
+        // a cycle starting past the song's end is still where it starts
+        assert_eq!(restart(end, end, Some((400_000.0, 500_000.0))), 400_000.0);
+        let mut tr = Transport { pos: end, since: None };
+        tr.play_cycled(Instant::now(), end, cycle);
+        assert!(tr.playing() && tr.pos == 96_000.0);
     }
 
     #[test]
