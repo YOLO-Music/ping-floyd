@@ -5,6 +5,7 @@ mod convert;
 mod graphics;
 mod loopback;
 mod midi;
+mod nv12;
 #[cfg(test)]
 mod tests;
 mod tree;
