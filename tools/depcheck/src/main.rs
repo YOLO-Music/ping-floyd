@@ -20,6 +20,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("pf-engine", &["pf-audio", "pf-audio-io", "pf-plugins", "pf-files"]), // pf-files: the jam engine decodes songs (#1065)
     ("pf-capture", &[]),
     ("pf-mac", &[]),
+    ("pf-win", &[]),
     ("pf-relay", &["pf-proto"]),
     ("pf-wasm", &["pf-core", "pf-proto", "pf-rtc"]),
     ("depcheck", &[]),
@@ -33,6 +34,7 @@ const UNSAFE_OK: &[&str] = &[
     "pf-rtc",
     "pf-capture",
     "pf-mac",
+    "pf-win",
     "pf-engine",
 ];
 

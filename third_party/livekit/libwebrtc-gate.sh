@@ -25,6 +25,10 @@ for lib in "$dir"/lib/*; do
   found=1
   # FFmpeg's own version and licence strings end up in any binary that links it
   grep -a -o -m 3 -E 'FFmpeg version|LGPL version|libavcodec license' "$lib" && fail "FFmpeg or LGPL strings in $lib"
+  # symbol names sit as plain text in an ar/COFF archive's index, so no nm is needed (works on both OSes); unanchored, so
+  # it also catches renamed ones (LK_av_*). Not "H264" or "H265": WebRTC's RTP code and, on Mac, its Objective-C factories
+  # (Apple VideoToolbox, no codec code of ours; they fail to link without rtc_use_h265, #983) are built with no codec behind them.
+  grep -a -o -m 3 -E '(avcodec_(open2|send_packet|receive_frame|alloc_context3)|av_(malloc|frame_alloc|packet_alloc)|WelsCreateSVCEncoder|WelsCreateDecoder|WelsDestroySVCEncoder)' "$lib" && fail "FFmpeg or OpenH264 symbols in $lib"
 done
 [ "$found" = 1 ] || fail "no library in $dir/lib"
 
