@@ -21,4 +21,7 @@ pub use error::Error;
 pub use native::{TokioClock, WsSocket};
 pub use platform::{Clock, Conn, Identity, NoIdentity, Socket};
 pub use store::{Core, spawn, spawn_with};
-pub use vm::{ChannelVm, ChatVm, Delivery, Event, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase, Problem, RoomVm};
+pub use vm::{
+    ChannelVm, ChatVm, Delivery, DmVm, Event, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase, PollOptionVm,
+    PollVm, Problem, ReactionVm, RoomVm,
+};

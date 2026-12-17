@@ -1,4 +1,4 @@
-use pf_proto::{ErrorCode, MemberId, Ms, MsgId, Presence, Voice};
+use pf_proto::{ErrorCode, MemberId, Ms, MsgId, Presence, Reply, Voice};
 
 /// A view model whose revision goes up each time it changes.
 pub(crate) trait Revised {
@@ -75,6 +75,44 @@ pub struct MessageVm {
     pub mine: bool,
     pub edited: bool,
     pub delivery: Delivery,
+    pub pinned: bool,
+    pub reply: Option<Reply>,
+    pub image: Option<ImageVm>,
+    pub poll: Option<PollVm>,
+    /// Emoji in the order the room keeps them.
+    pub reactions: Vec<ReactionVm>,
+}
+
+/// A picture's preview (a JPEG or GIF data URL) and its size, so the UI reserves room before it loads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageVm {
+    pub src: String,
+    pub w: Option<u32>,
+    pub h: Option<u32>,
+}
+
+/// One reaction chip: who reacted (names, as the room keeps them) and whether we did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReactionVm {
+    pub emoji: String,
+    pub who: Vec<String>,
+    pub mine: bool,
+}
+
+/// A poll card. `ends` is when it closes, if it does (the UI compares it with its clock).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PollVm {
+    pub question: String,
+    pub options: Vec<PollOptionVm>,
+    pub ends: Option<Ms>,
+    /// The option we voted for.
+    pub my_vote: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PollOptionVm {
+    pub text: String,
+    pub who: Vec<String>,
 }
 
 /// A text channel with its topic and messages, oldest first.
@@ -83,6 +121,26 @@ pub struct ChannelVm {
     pub name: String,
     pub topic: String,
     pub messages: Vec<MessageVm>,
+    /// When we last read it (the newest time we or another device marked).
+    pub read: Ms,
+    /// Messages from others newer than `read`.
+    pub unread: u32,
+    /// Names typing here now, never ours.
+    pub typing: Vec<String>,
+    /// The channel's pins, as the room last listed them (ask with `Command::Pins`).
+    pub pins: Vec<MessageVm>,
+}
+
+/// A direct-message conversation. Live only: the room stores nothing, and it ends with the session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmVm {
+    pub with: MemberId,
+    pub name: String,
+    pub messages: Vec<MessageVm>,
+    /// Messages from them since it was last read.
+    pub unread: u32,
+    /// They left the room: the box is off.
+    pub gone: bool,
 }
 
 /// All text channels.
@@ -90,6 +148,8 @@ pub struct ChannelVm {
 pub struct ChatVm {
     pub revision: u64,
     pub channels: Vec<ChannelVm>,
+    /// Open conversations, in the order they began.
+    pub dms: Vec<DmVm>,
 }
 revised!(ChatVm);
 

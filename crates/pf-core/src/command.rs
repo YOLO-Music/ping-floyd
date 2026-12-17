@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pf_proto::{Presence, Reply};
+use pf_proto::{MemberId, MsgId, Presence, Reply};
 
 /// A room server's WebSocket address, e.g. `wss://ping.shittydev.com/room/jam` or `ws://127.0.0.1:8787/room/x`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -36,14 +36,91 @@ pub enum Command {
         text: String,
         reply: Option<Reply>,
     },
+    /// Send a picture (a `data:image/jpeg;base64,` or GIF data URL under 100,000 characters) with optional text.
+    SendImage {
+        channel: String,
+        text: String,
+        image: String,
+        w: Option<u32>,
+        h: Option<u32>,
+    },
+    /// Post a poll: 2 to 10 options; `hours` closes it after that long.
+    SendPoll {
+        channel: String,
+        question: String,
+        options: Vec<String>,
+        hours: Option<f64>,
+    },
     /// Send a message that failed again.
-    Retry { channel: String, key: String },
+    Retry {
+        channel: String,
+        key: String,
+    },
+    /// Message one person (live only: the room stores nothing). It shows at once as pending.
+    SendDm {
+        to: MemberId,
+        text: String,
+        image: Option<String>,
+        w: Option<u32>,
+        h: Option<u32>,
+    },
+    /// Send a direct message that failed again.
+    RetryDm {
+        to: MemberId,
+        key: String,
+    },
+    /// Mark a conversation read (opening one nobody wrote in yet starts it).
+    ReadDm {
+        with: MemberId,
+    },
+    /// Change your own message.
+    Edit {
+        channel: String,
+        id: MsgId,
+        text: String,
+    },
+    /// Delete your own message (or any as an admin).
+    Delete {
+        channel: String,
+        id: MsgId,
+    },
+    /// React with an emoji; the same again takes it back.
+    React {
+        channel: String,
+        id: MsgId,
+        emoji: String,
+    },
+    Pin {
+        channel: String,
+        id: MsgId,
+        pinned: bool,
+    },
+    /// Ask for a channel's pins (they arrive in `ChannelVm.pins`).
+    Pins {
+        channel: String,
+    },
+    /// Vote in a poll; `None` takes the vote back.
+    Vote {
+        channel: String,
+        id: MsgId,
+        option: Option<u32>,
+    },
+    /// Mark a channel read up to its newest message. Sent to the room only when signed in (guests keep read state
+    /// per device).
+    MarkRead {
+        channel: String,
+    },
     /// Tell the room we're typing.
-    Typing { channel: String },
+    Typing {
+        channel: String,
+    },
     /// Join a voice channel, or leave voice with `None`. (The calls themselves are a later issue.)
     SetVoice(Option<String>),
     /// Our mute and deafen, as friends see them.
-    SetMic { muted: bool, deafened: bool },
+    SetMic {
+        muted: bool,
+        deafened: bool,
+    },
     /// Our status line, emoji, presence and activity.
     SetStatus {
         status: Option<String>,
