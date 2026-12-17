@@ -1,0 +1,291 @@
+//! The Scenes panel under the header (save the mix, load, rename, delete; the strip presets kept the same way) and
+//! the strip presets in a strip's settings.
+
+use gpui::{
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _, rgb,
+};
+use pf_core::{MixerCommand as C, SavedVm, SceneCommand as S, StripVm};
+
+use super::{BLUE, LIT, MixerWindow, chip, lamp, sends};
+use crate::palette::pal;
+use crate::widgets::TextInput;
+
+/// The open Scenes panel: its name field, and what the field is for.
+pub(crate) struct Scenes {
+    field: Entity<TextInput>,
+    /// Renaming a scene (`false`) or a strip preset (`true`) with this id, instead of saving a new scene.
+    renaming: Option<(bool, String)>,
+    /// A scene waiting for "Load it" (this mix isn't saved).
+    confirm: Option<SavedVm>,
+}
+
+/// Now, in ms since 1970, as today's `Date.now()`.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn small(text: impl Into<gpui::SharedString>) -> gpui::Div {
+    div()
+        .text_size(gpui::rems(11. / 16.))
+        .text_color(rgb(pal().muted))
+        .child(text.into())
+}
+
+impl MixerWindow {
+    pub(crate) fn toggle_scenes(&mut self, cx: &mut Context<Self>) {
+        if self.scenes.take().is_none() {
+            let this = cx.weak_entity();
+            let field = cx.new(|cx| {
+                TextInput::new("Scene name", "Name it, or leave it Scene N", cx).on_submit(move |_, _, cx| {
+                    this.update(cx, MixerWindow::save_or_rename).ok();
+                })
+            });
+            self.scenes = Some(Scenes {
+                field,
+                renaming: None,
+                confirm: None,
+            });
+        }
+        cx.notify();
+    }
+
+    fn save_or_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(sc) = self.scenes.as_mut() else { return };
+        let name = sc.field.read(cx).text().to_owned();
+        let cmd = match sc.renaming.take() {
+            Some((false, id)) => S::Rename { id, name },
+            Some((true, id)) => S::RenamePreset { id, name },
+            None => S::Save { name, at: now() },
+        };
+        sc.field.update(cx, |f, cx| f.set_text("", cx));
+        self.send(C::Scene(cmd));
+        cx.notify();
+    }
+
+    fn rename_in_field(&mut self, preset: bool, saved: &SavedVm, cx: &mut Context<Self>) {
+        let Some(sc) = self.scenes.as_mut() else { return };
+        sc.renaming = Some((preset, saved.id.clone()));
+        sc.field.update(cx, |f, cx| f.set_text(&saved.name, cx));
+        cx.notify();
+    }
+
+    /// A load that would lose an unsaved mix asks first.
+    fn load_scene(&mut self, s: &SavedVm, cx: &mut Context<Self>) {
+        let Some(sc) = self.scenes.as_mut() else { return };
+        if self.vm.ask_before_load && sc.confirm.as_ref() != Some(s) {
+            sc.confirm = Some(s.clone());
+        } else {
+            sc.confirm = None;
+            self.send(C::Scene(S::Load(s.id.clone())));
+        }
+        cx.notify();
+    }
+
+    /// One saved scene or preset: its chip, then rename and delete.
+    fn saved_row(preset: bool, k: usize, s: &SavedVm, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let kind = if preset { "strip preset" } else { "scene" };
+        let (a, b) = (s.clone(), s.clone());
+        let mut row = div().flex().gap(gpui::rems(1. / 16.));
+        if preset {
+            let text = if s.low_latency {
+                format!("{} · Low latency", s.name)
+            } else {
+                s.name.clone()
+            };
+            row = row.child(div().px_2().flex().items_center().bg(rgb(pal().panel)).child(text));
+        } else {
+            row = row.child(
+                chip(("scene", k), format!("Load scene {}", s.name), s.name.clone())
+                    .on_click(cx.listener(move |m, _, _, cx| m.load_scene(&a, cx))),
+            );
+        }
+        let gone = if preset {
+            S::DeletePreset(s.id.clone())
+        } else {
+            S::Delete(s.id.clone())
+        };
+        let this = cx.weak_entity();
+        row.child(
+            chip(
+                ((if preset { "rename-preset" } else { "rename-scene" }), k),
+                format!("Rename {kind} {}", s.name),
+                "Rename".into(),
+            )
+            .on_click(cx.listener(move |m, _, _, cx| m.rename_in_field(preset, &b, cx))),
+        )
+        .child(
+            chip(
+                ((if preset { "delete-preset" } else { "delete-scene" }), k),
+                format!("Delete {kind} {}", s.name),
+                "×".into(),
+            )
+            .on_click(sends(&this, C::Scene(gone))),
+        )
+    }
+
+    /// The Scenes panel: the saved scenes (a click loads one), the name field with Save (or Rename), the strip
+    /// presets to rename or delete, and the last word.
+    pub(crate) fn render_scenes(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let sc = self.scenes.as_ref()?;
+        let vm = &self.vm;
+        let mut scenes = div().flex().flex_wrap().gap_1().items_center().child(small("Scenes"));
+        if vm.scenes.is_empty() {
+            scenes = scenes.child(small("None saved yet: name this mix and Save"));
+        }
+        for (k, s) in vm.scenes.iter().enumerate() {
+            scenes = scenes.child(Self::saved_row(false, k, s, cx));
+        }
+        let mut panel = div()
+            .id("scenes-panel")
+            .role(Role::Group)
+            .aria_label("Scenes")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .mx_2()
+            .p_2()
+            .bg(rgb(pal().panel))
+            .child(scenes);
+        if let Some(s) = &sc.confirm {
+            let again = s.clone();
+            panel = panel.child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .child(format!(
+                        "Load {}? This mix isn't a saved scene, and its plug-in tweaks go.",
+                        s.name
+                    ))
+                    .child(
+                        chip("confirm-load", format!("Load scene {}", s.name), "Load it".into())
+                            .bg(rgb(BLUE))
+                            .text_color(rgb(pal().bg))
+                            .on_click(cx.listener(move |m, _, _, cx| m.load_scene(&again, cx))),
+                    )
+                    .child(
+                        chip("cancel-load", "Keep this mix".into(), "Keep this mix".into()).on_click(cx.listener(
+                            |m, _, _, cx| {
+                                if let Some(sc) = m.scenes.as_mut() {
+                                    sc.confirm = None;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
+        let (label, text) = match &sc.renaming {
+            Some(_) => ("Rename to the name in the field", "Rename"),
+            None => ("Save this mix as a scene", "Save"),
+        };
+        panel = panel.child(
+            div()
+                .flex()
+                .gap_1()
+                .items_center()
+                .child(div().w(gpui::rems(220. / 16.)).child(sc.field.clone()))
+                .child(
+                    chip("save-scene", label.into(), text.into())
+                        .on_click(cx.listener(|m, _, _, cx| m.save_or_rename(cx))),
+                ),
+        );
+        if !vm.presets.is_empty() {
+            let mut presets = div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .items_center()
+                .child(small("Strip presets"));
+            for (k, p) in vm.presets.iter().enumerate() {
+                presets = presets.child(Self::saved_row(true, k, p, cx));
+            }
+            panel = panel.child(presets);
+        }
+        if let Some(status) = &vm.scene_status {
+            panel = panel.child(small(status.clone()));
+        }
+        Some(panel)
+    }
+
+    /// A strip's presets in its settings: those that fit it (a click loads one onto it), and Save with or
+    /// without its looks (fader, pan, name, colour).
+    pub(crate) fn strip_presets(&self, s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElement + use<> {
+        let (id, n) = (s.id, s.number);
+        let mut list = div().flex().flex_wrap().gap(gpui::rems(2. / 16.));
+        for (k, p) in s.presets.iter().enumerate() {
+            list = list.child(
+                chip(
+                    gpui::ElementId::Name(format!("preset-{}-{k}", id.0).into()),
+                    format!("Load strip preset {} onto input {n}", p.name),
+                    p.name.clone(),
+                )
+                .on_click(sends(
+                    this,
+                    C::Scene(S::LoadPreset {
+                        strip: id,
+                        id: p.id.clone(),
+                    }),
+                )),
+            );
+        }
+        let looks = self.looks;
+        let (name, w) = (s.name.clone(), this.clone());
+        div()
+            .flex()
+            .flex_col()
+            .gap(gpui::rems(2. / 16.))
+            .child(small("Presets"))
+            .when(s.presets.is_empty(), |d| {
+                d.child(small(if s.other_presets > 0 {
+                    "None for this kind of strip"
+                } else {
+                    "None saved yet"
+                }))
+            })
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .gap(gpui::rems(2. / 16.))
+                    .child(
+                        chip(
+                            ("save-preset", id.0),
+                            format!("Save input {n} as a strip preset"),
+                            "Save".into(),
+                        )
+                        .on_click(move |_, _, cx: &mut App| {
+                            w.update(cx, |m, _| {
+                                m.send(C::Scene(S::SavePreset {
+                                    strip: id,
+                                    name: name.clone(),
+                                    looks,
+                                    at: now(),
+                                }));
+                            })
+                            .ok();
+                        }),
+                    )
+                    .child({
+                        let w = this.clone();
+                        lamp(
+                            ("preset-looks", id.0),
+                            "Save its fader, pan, name and colour too".into(),
+                            "With looks",
+                            looks,
+                            LIT,
+                        )
+                        .on_click(move |_, _, cx: &mut App| {
+                            w.update(cx, |m, cx| {
+                                m.looks = !m.looks;
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                    }),
+            )
+    }
+}

@@ -225,6 +225,7 @@ fn protect_is_saved_as_todays_on_or_off() {
 
 fn fx(uid: &str, name: &str, vendor: &str) -> Plugin {
     Plugin {
+        aliases: vec![],
         uid: uid.into(),
         name: name.into(),
         vendor: vendor.into(),
@@ -553,6 +554,7 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
             label: label.into(),
             others: others.iter().map(|o| (*o).into()).collect(),
             shared,
+            inputs: 2,
         })
     };
     let add = |label: &str, low_latency| C::AddInput {
@@ -636,5 +638,391 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
         m.apply(C::Jam(true), &st),
         vec![open("", &["Yeti"], true)],
         "a song opens it"
+    );
+}
+
+#[test]
+fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
+    use pf_core::{AudioDevice, EngineOpen};
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    assert!(m.vm().devices.is_empty(), "nothing listed yet");
+    assert_eq!(m.vm().devices_text.as_deref(), Some("Looking for audio devices…"));
+    assert!(m.vm().strips[0].channels.is_empty());
+    let dev = |id: &str, name: &str, inputs| AudioDevice {
+        id: id.into(),
+        name: name.into(),
+        inputs,
+        outputs: 2,
+    };
+    m.apply(
+        C::Devices(vec![
+            dev("headset", "USB Headset", 1),
+            dev("speakers", "MacBook Pro Speakers", 0),
+            dev("2i2", "Scarlett 2i2 USB", 2),
+            dev("18i20", "Scarlett 18i20 USB", 18),
+        ]),
+        &st,
+    );
+    let vm = m.vm();
+    let names: Vec<_> = vm.devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["USB Headset", "Scarlett 2i2 USB", "Scarlett 18i20 USB"],
+        "inputs only"
+    );
+    assert!(vm.devices.iter().all(|d| !d.picked), "the system's: none named yet");
+    assert_eq!(
+        (vm.devices[1].detail.as_str(), vm.devices_text.clone()),
+        ("2 in · 2 out", None)
+    );
+
+    let out = m.apply(C::Device("2i2".into()), &st);
+    assert!(matches!(out[0], EngineChange::Strips(_)));
+    assert_eq!(
+        out.last(),
+        Some(&EngineChange::Open(EngineOpen {
+            label: "Scarlett 2i2 USB".into(),
+            others: vec![],
+            shared: true,
+            inputs: 2,
+        }))
+    );
+    assert!(m.vm().devices[1].picked);
+    assert!(
+        st.get("inputs")
+            .unwrap()
+            .contains(r#""id":"2i2","label":"Scarlett 2i2 USB""#)
+    );
+    let texts: Vec<_> = m.vm().strips[0].channels.iter().map(|c| c.text.clone()).collect();
+    assert_eq!(texts, ["In 1 + 2", "In 1", "In 2"]);
+    assert!(m.vm().strips[0].channels[0].picked, "both, as today's default");
+
+    let out = m.apply(
+        C::Channel {
+            strip: StripId(0),
+            channel: Some(1),
+        },
+        &st,
+    );
+    assert_eq!(strips(&out)[0].input, EngineInput::Mono(1), "In 2");
+    assert!(m.vm().strips[0].channels[2].picked);
+    // a new strip comes onto the device in use, so adding one never moves the device
+    let out = m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: true,
+        },
+        &st,
+    );
+    assert!(
+        matches!(out.last(), Some(EngineChange::Open(o)) if o.label == "Scarlett 2i2 USB" && !o.shared),
+        "{out:?}"
+    );
+    // a big interface: up to In 8 opened and offered
+    let out = m.apply(C::Device("18i20".into()), &st);
+    assert!(matches!(out.last(), Some(EngineChange::Open(o)) if o.inputs == 8));
+    assert_eq!(m.vm().strips[0].channels.len(), 9);
+    // a one-input device: In 1, lit
+    let out = m.apply(C::Device("headset".into()), &st);
+    assert!(matches!(out.last(), Some(EngineChange::Open(o)) if o.inputs == 1));
+    let ch = &m.vm().strips[0].channels;
+    assert_eq!((ch.len(), ch[0].text.as_str(), ch[0].picked), (1, "In 1", true));
+    assert_eq!(strips(&m.start())[0].input, EngineInput::Mono(0));
+    // the engine opened another API's device for it (an ASIO driver): the chip stays on the one picked
+    m.apply(
+        C::Picked {
+            device: "Focusrite USB ASIO".into(),
+            path: "ASIO".into(),
+            refused: None,
+        },
+        &st,
+    );
+    assert!(m.vm().devices[0].picked);
+    assert!(!m.vm().strips[0].channels.is_empty());
+    assert!(m.apply(C::Device("nope".into()), &st).is_empty(), "only a listed one");
+    m.apply(C::Devices(vec![]), &st);
+    assert_eq!(
+        m.vm().devices_text.as_deref(),
+        Some("No audio device the mixer can run on: plug one in, then Rescan")
+    );
+}
+
+#[test]
+fn a_daw_strips_pair_stays_on_the_device() {
+    use pf_core::AudioDevice;
+    let st = MemStorage::default();
+    st.set("inputs", r#"[{"id":"x","label":"Big","music":true,"channel":2}]"#);
+    let mut m = Mixer::load(&st);
+    let dev = |id: &str, inputs| AudioDevice {
+        id: id.into(),
+        name: id.into(),
+        inputs,
+        outputs: 2,
+    };
+    m.apply(C::Devices(vec![dev("Big", 4), dev("Three", 3)]), &st);
+    m.apply(C::Device("Big".into()), &st);
+    let texts: Vec<_> = m.vm().strips[0]
+        .channels
+        .iter()
+        .map(|c| (c.text.clone(), c.picked))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("In 1 + 2".into(), false),
+            ("In 2 + 3".into(), false),
+            ("In 3 + 4".into(), true)
+        ]
+    );
+    m.apply(C::Device("Three".into()), &st);
+    assert_eq!(
+        strips(&m.start())[0].input,
+        EngineInput::Stereo(0),
+        "In 3 + 4 isn't there: In 1 + 2"
+    );
+}
+
+#[test]
+fn a_slot_today_saved_takes_the_scanned_plug_ins_uid_by_its_alias() {
+    let st = MemStorage::default();
+    st.set("inputs", r#"[{"id":"","type":"guitar","key":"k1"}]"#);
+    // as today's rack converts (pre…, amp, post…): the amp and a JUCE-named effect
+    st.set(
+        "rack:k1",
+        r#"{"slots":[{"uid":"VST3-Fuzz-1a2b-3c4d","state":"AQ==."},{"uid":"amp","bypass":true},null,null,null,null,null,null,null,null,null,null,null,null,null]}"#,
+    );
+    let mut m = Mixer::load(&st);
+    let fuzz = Plugin {
+        aliases: vec!["VST3-Fuzz-1a2b-3c4d".into()],
+        ..fx("VST3-0123", "Fuzz", "Acme")
+    };
+    let amp = Plugin {
+        aliases: vec!["amp".into()],
+        ..fx("VST3-4567", "TONE3000", "TONE3000")
+    };
+    let out = m.apply(C::Plugins(vec![fuzz, amp]), &st);
+    let s = &strips(&out)[0];
+    let uids: Vec<_> = s
+        .slots
+        .iter()
+        .flatten()
+        .map(|x| (x.uid.as_str(), x.name.as_str()))
+        .collect();
+    assert_eq!(uids, [("VST3-0123", "Fuzz"), ("VST3-4567", "TONE3000")]);
+    assert_eq!(
+        s.slots[0].as_ref().unwrap().state.as_deref(),
+        Some("AQ==."),
+        "its state stays"
+    );
+    assert!(s.slots[1].as_ref().unwrap().bypass);
+    let saved = st.get("rack:k1").unwrap();
+    assert!(saved.contains(r#""uid":"VST3-0123""#) && saved.contains(r#""uid":"VST3-4567""#));
+    let vm = m.vm();
+    assert_eq!(vm.strips[0].slots[1].credit.as_deref(), Some("Powered by TONE3000"));
+    assert!(vm.strips[0].slots.iter().all(|s| s.problem.is_none()));
+}
+
+fn scene(m: &mut Mixer, st: &MemStorage, cmd: pf_core::SceneCommand) -> Vec<EngineChange> {
+    m.apply(C::Scene(cmd), st)
+}
+
+#[test]
+fn a_scene_saves_the_mix_and_loads_it_back_with_its_low_latency_racks() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: "Interface".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    m.apply(
+        C::Place {
+            at: at(1, 0),
+            uid: Some("VST3-amp".into()),
+        },
+        &st,
+    );
+    m.apply(C::Protect(false), &st);
+    assert!(
+        m.vm().ask_before_load,
+        "an unsaved mix with a Low latency strip asks first"
+    );
+    scene(
+        &mut m,
+        &st,
+        S::Save {
+            name: "  ".into(),
+            at: 1,
+        },
+    );
+    let vm = m.vm();
+    assert_eq!(vm.scenes.len(), 1);
+    assert_eq!(vm.scenes[0].name, "Scene 1");
+    assert_eq!(vm.scene_status.as_deref(), Some("Saved Scene 1"));
+    let id = vm.scenes[0].id.clone();
+    assert!(st.get(&format!("presetRacks:{id}")).unwrap().contains("VST3-amp"));
+
+    // the mix changes, then the scene comes back: two strips, the rack under a new key, Protect off
+    m.apply(C::Remove(StripId(1)), &st);
+    m.apply(C::Protect(true), &st);
+    let out = scene(&mut m, &st, S::Load(id.clone()));
+    assert!(out.contains(&EngineChange::Protect { on: false }));
+    assert!(
+        out.iter().any(|c| matches!(
+            c,
+            EngineChange::Place {
+                strip: 1,
+                slot: 0,
+                insert: Some(_)
+            }
+        )),
+        "placed again, so its saved state loads (not the running one)"
+    );
+    let vm = m.vm();
+    assert_eq!(vm.strips.len(), 2);
+    assert!(vm.strips[1].low_latency);
+    assert_eq!(vm.strips[1].slots[0].uid.as_deref(), Some("VST3-amp"));
+    assert_eq!(vm.scene_status.as_deref(), Some("Loaded Scene 1"));
+    assert_eq!(Mixer::load(&st).vm().strips.len(), 2, "saved as the mix");
+
+    // rename, then delete: gone for good, its racks too
+    scene(
+        &mut m,
+        &st,
+        S::Rename {
+            id: id.clone(),
+            name: "Band".into(),
+        },
+    );
+    assert_eq!(m.vm().scenes[0].name, "Band");
+    scene(&mut m, &st, S::Delete(id.clone()));
+    assert!(m.vm().scenes.is_empty());
+    assert!(st.get("presetsGone").unwrap().contains(&id));
+    assert!(st.get(&format!("presetRacks:{id}")).is_none());
+}
+
+#[test]
+fn a_scene_from_another_computer_keeps_its_strips_but_says_the_plug_in_settings_stayed_there() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    st.set(
+        "scenes",
+        r#"[{"id":"0b8f6f8e-1c1a-4b7e-9d6e-2f1e0c9a7b11","name":"Gig","at":1,"protect":true,
+            "inputs":[{"id":"","label":"","key":"a1"},{"id":"","label":"","key":"b2","type":"guitar"}]}]"#,
+    );
+    let mut m = Mixer::load(&st);
+    assert_eq!(m.vm().scenes.len(), 1);
+    scene(&mut m, &st, S::Load("0b8f6f8e-1c1a-4b7e-9d6e-2f1e0c9a7b11".into()));
+    let vm = m.vm();
+    assert_eq!(vm.strips.len(), 2);
+    assert!(
+        vm.scene_status
+            .unwrap()
+            .ends_with("Plug-in settings for its strips are on the computer that saved it")
+    );
+}
+
+#[test]
+fn a_strip_preset_fits_its_own_kind_and_keeps_the_strips_place() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Gate {
+            strip: StripId(0),
+            on: true,
+        },
+        &st,
+    );
+    m.apply(
+        C::Fader {
+            strip: StripId(0),
+            db: -6.0,
+        },
+        &st,
+    );
+    m.apply(
+        C::Name {
+            strip: StripId(0),
+            name: "Lead".into(),
+        },
+        &st,
+    );
+    scene(
+        &mut m,
+        &st,
+        S::SavePreset {
+            strip: StripId(0),
+            name: "Vox".into(),
+            looks: false,
+            at: 1,
+        },
+    );
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: "USB mic".into(),
+            low_latency: false,
+        },
+        &st,
+    );
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: "Interface".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    let vm = m.vm();
+    assert_eq!(vm.strips[1].presets.len(), 1, "a mic preset fits a mic strip");
+    assert!(vm.strips[2].presets.is_empty(), "not a Low latency one");
+    assert_eq!(vm.strips[2].other_presets, 1);
+    let id = vm.strips[1].presets[0].id.clone();
+    scene(&mut m, &st, S::LoadPreset { strip: StripId(1), id });
+    let vm = m.vm();
+    let v = &vm.strips[1];
+    assert_eq!(v.id, StripId(1), "the same strip, in its place");
+    assert_eq!(v.gate.as_ref().unwrap().text, "−50 dB", "the processing came");
+    assert_eq!(v.fader_text, "0.0 dB", "without looks, the fader stays");
+    assert_ne!(v.name, "Lead");
+    assert_eq!(vm.strips.len(), 3);
+}
+
+#[test]
+fn a_scene_keeps_a_mic_strips_plug_ins_and_asks_before_loading_over_them() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Place {
+            at: at(0, 0),
+            uid: Some("VST3-deesser".into()),
+        },
+        &st,
+    );
+    scene(
+        &mut m,
+        &st,
+        S::Save {
+            name: "Talk".into(),
+            at: 1,
+        },
+    );
+    assert!(m.vm().ask_before_load, "a strip with plug-ins always asks");
+    let id = m.vm().scenes[0].id.clone();
+    scene(&mut m, &st, S::Load(id));
+    assert_eq!(m.vm().strips[0].slots[0].uid.as_deref(), Some("VST3-deesser"));
+    assert_eq!(
+        Mixer::load(&st).vm().strips[0].slots[0].uid.as_deref(),
+        Some("VST3-deesser"),
+        "saved under its new key"
     );
 }

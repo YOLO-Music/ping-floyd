@@ -1,13 +1,15 @@
 //! Draws `call_model`: the call view (a tile per person, the dock under them) and the sidebar's voice list.
 //! Free functions over the model and one action callback, so the shell and `examples/call_demo.rs` draw the same thing.
 use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyView, App, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
-    px, rgb, rgba, transparent_black,
+    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    MouseButton, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba, transparent_black,
 };
 
 use pf_core::PeopleVm;
@@ -119,6 +121,22 @@ fn bars(id: SharedString, level: u8, text: &str) -> gpui::Stateful<gpui::Div> {
     b
 }
 
+/// What screen share and camera (#1002) add to the call view.
+#[derive(Default)]
+pub struct Extras {
+    /// The shares: they fill the area and the tiles become a strip under them.
+    pub stage: Option<AnyElement>,
+    /// Each camera that's on, drawn in its person's tile (yours mirrored).
+    pub cameras: BTreeMap<MemberId, Arc<RenderImage>>,
+    /// Who is sharing their screen: LIVE on their tile.
+    pub live: BTreeSet<MemberId>,
+    /// Flip, on your own tile while your camera is on.
+    pub flip: Option<AnyElement>,
+}
+
+/// The strip's tile width while a share fills the area.
+const STRIP_W: f32 = 176.0;
+
 /// A small marker chip (their mic, Mute for me).
 fn chip(text: &'static str) -> gpui::Div {
     div()
@@ -187,8 +205,32 @@ fn opens_ears(el: gpui::Stateful<gpui::Div>, t: &TileVm, on: &OnAction) -> gpui:
         .on_click(move |_, w, cx| a(CallAction::OpenEars(id.clone()), w, cx))
 }
 
-fn tile(t: &TileVm, w: f32, on: &OnAction) -> gpui::Stateful<gpui::Div> {
+fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction) -> gpui::Stateful<gpui::Div> {
     let h = w / ASPECT;
+    let face = match extras.cameras.get(&t.id) {
+        // a camera fills its tile (cover), as today
+        Some(c) => img(c.clone())
+            .absolute()
+            .inset_0()
+            .size_full()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => avatar(t, (h * 0.3).clamp(40.0, 72.0)).into_any_element(),
+    };
+    let live = extras.live.contains(&t.id).then(|| {
+        div()
+            .absolute()
+            .top(px(8.))
+            .left(px(8.))
+            .px_1()
+            .rounded_sm()
+            .bg(rgb(RED))
+            .text_color(rgb(0x00ff_ffff))
+            .text_xs()
+            .font_weight(gpui::FontWeight::BOLD)
+            .child("LIVE")
+    });
+    let flip = if t.you { extras.flip.take() } else { None };
     let el = div()
         .id(("tile", t.id.0))
         .relative()
@@ -209,7 +251,9 @@ fn tile(t: &TileVm, w: f32, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         .flex()
         .items_center()
         .justify_center()
-        .child(avatar(t, (h * 0.3).clamp(40.0, 72.0)))
+        .child(face)
+        .children(live)
+        .children(flip.map(|f| div().absolute().top(px(6.)).right(px(6.)).child(f)))
         .child(
             div()
                 .absolute()
@@ -243,6 +287,10 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         "deafen" if lit => "headphone-off",
         "deafen" => "headphones",
         "leave-voice" => "phone-off",
+        "dock-share" if lit => "screen-share-off",
+        "dock-share" => "screen-share",
+        "dock-camera" if lit => "video-off",
+        "dock-camera" => "video",
         _ => "x",
     };
     let red = b.apart || lit;
@@ -277,16 +325,69 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
 }
 
 /// The call view: the channel and status, the tiles fitted into what `measured` says is left, the dock under them.
-/// `stage`: a share or camera above the tiles (#1002's), while there is one.
-pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Measured, on: &OnAction) -> gpui::Div {
+/// While someone shares (`x.stage`), the share fills the area and the tiles become a strip under it, as today.
+pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnAction) -> gpui::Div {
+    let status_color = if s.status == Status::Connecting { AMBER } else { GREEN };
+    let dock = div()
+        .id("call-dock")
+        .role(Role::Toolbar)
+        .aria_label("Call controls")
+        .flex()
+        .items_center()
+        .gap_2()
+        .p_2()
+        .rounded_full()
+        .bg(rgb(pal().panel))
+        .children(s.dock.iter().map(|b| dock_button(b, on)));
+    let head = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(crate::widgets::icon("volume-2", 20., rgb(pal().muted)))
+        .child(div().font_weight(gpui::FontWeight::BOLD).child(s.channel.clone()))
+        .child(
+            div()
+                .id("voice-status")
+                .role(Role::Status)
+                .text_color(rgb(status_color))
+                .child(s.status.text()),
+        );
+    let area = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .p_2()
+        .bg(rgb(pal().deep))
+        .text_color(rgb(pal().text))
+        .child(head);
+    if let Some(stage) = x.stage.take() {
+        let mut strip = div()
+            .id("call-strip")
+            .role(Role::Group)
+            .aria_label("People in the call")
+            .flex_none()
+            .max_w_full()
+            .flex()
+            .gap_2()
+            .overflow_x_scroll();
+        for t in &s.tiles {
+            strip = strip.child(tile(t, STRIP_W, &mut x, on));
+        }
+        return area
+            .child(div().w_full().flex_1().min_h(px(0.)).flex().child(stage))
+            .child(strip)
+            .child(dock);
+    }
     let (width, height) = measured.get();
     let (cols, w) = fit_grid(s.tiles.len(), width, height, ASPECT, GAP);
     // the grid's own width, so the tiles wrap after `cols` of them
     let grid_w = cols as f32 * w + (cols - 1) as f32 * GAP;
-    let status_color = if s.status == Status::Connecting { AMBER } else { GREEN };
     let mut grid = div().w(px(grid_w)).flex().flex_wrap().justify_center().gap_2();
     for t in &s.tiles {
-        grid = grid.child(tile(t, w, on));
+        grid = grid.child(tile(t, w, &mut x, on));
     }
     let m = measured.clone();
     // a resize re-fits the tiles on the next frame (today's ResizeObserver)
@@ -317,45 +418,7 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
     if s.alone {
         middle = middle.child(div().text_color(rgb(pal().muted)).child("Waiting for friends to join…"));
     }
-    let dock = div()
-        .id("call-dock")
-        .role(Role::Toolbar)
-        .aria_label("Call controls")
-        .flex()
-        .items_center()
-        .gap_2()
-        .p_2()
-        .rounded_full()
-        .bg(rgb(pal().panel))
-        .children(s.dock.iter().map(|b| dock_button(b, on)));
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_2()
-        .p_2()
-        .bg(rgb(pal().deep))
-        .text_color(rgb(pal().text))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(crate::widgets::icon("volume-2", 20., rgb(pal().muted)))
-                .child(div().font_weight(gpui::FontWeight::BOLD).child(s.channel.clone()))
-                .child(
-                    div()
-                        .id("voice-status")
-                        .role(Role::Status)
-                        .text_color(rgb(status_color))
-                        .child(s.status.text()),
-                ),
-        )
-        .children(stage)
-        .child(middle)
-        .child(dock)
+    area.child(middle).child(dock)
 }
 
 /// The sidebar's voice channels: each joins on click, ours highlighted, with who is in each under it. Right-click or
@@ -475,18 +538,18 @@ pub(super) struct VoiceUi {
     ring_pop: Option<Entity<RingPop>>,
     /// The Add voice channel dialog's name field.
     voice_name: Option<Entity<TextInput>>,
-    /// Where cues and the chat's sounds go (mono at 48 kHz): the engine's `call::Cues`; `None` plays nothing (tests, and
+    /// Where cues and the chat's sounds go (the engine's voices); `None` plays nothing (tests, and
     /// without an engine).
-    pub(super) cue_out: Option<SoundOut>,
+    pub(super) cue_out: Option<crate::call::Cues>,
 }
-
-/// Plays mono samples at 48 kHz once.
-pub(super) type SoundOut = Box<dyn Fn(&[f32])>;
 
 impl VoiceUi {
     fn cue(&mut self, cue: Option<Cue>) {
         if let (Some(c), Some(out)) = (cue, &self.cue_out) {
-            out(&super::call_model::cues::sound(c, super::sounds::RATE));
+            out.play(
+                pf_engine::Kind::Cue,
+                &[super::call_model::cues::sound(c, super::sounds::RATE)],
+            );
         }
     }
 }
@@ -572,6 +635,16 @@ impl Shell {
             CallAction::CopyLink(name) => cx.write_to_clipboard(ClipboardItem::new_string(voice_link(name))),
             CallAction::AskVoiceName => self.ask_voice_name(window, cx),
             CallAction::RingDecline => self.voice_ui.ringing = None,
+            CallAction::Share(on) => self.share_cmd(if *on {
+                pf_core::ShareCommand::OpenPicker
+            } else {
+                pf_core::ShareCommand::StopShare
+            }),
+            CallAction::Camera(on) => self.share_cmd(if *on {
+                pf_core::ShareCommand::OpenCamera
+            } else {
+                pf_core::ShareCommand::StopCamera
+            }),
             _ => {
                 if let Some(c) = a.command() {
                     self.send_command(c);
@@ -728,11 +801,23 @@ impl Shell {
     pub(super) fn voice_roster(&mut self, next: &PeopleVm) {
         let deafened = my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
         self.voice_ui.cue(roster_cues(&self.people, next, deafened));
+        if let Some(out) = &self.voice_ui.cue_out
+            && super::in_voice(&self.people)
+            && !super::in_voice(next)
+        {
+            out.stop_kind(pf_engine::Kind::Board); // Leave stops soundboard sounds
+        }
     }
 
     /// The Store's call state into the feed: our Mute and Deafen as pressed, and Mute friends' instruments.
     pub(super) fn sync_feed(&mut self) {
         let call = &self.room.call;
+        if let Some(out) = &self.voice_ui.cue_out {
+            if call.deafened && self.voice_ui.feed.mic.is_none_or(|m| !m.1) {
+                out.stop_kind(pf_engine::Kind::Board); // Deafen stops soundboard sounds and holds the rest
+            }
+            out.deafen(call.deafened);
+        }
         self.voice_ui.feed.mic = Some((call.muted, call.deafened));
         self.voice_ui.feed.instruments_off = call.instruments_off;
     }
@@ -775,9 +860,9 @@ impl Shell {
             return None;
         }
         let s = call_screen(&self.people, &self.voice_ui.feed)?;
-        // shortcut: the share sits above the tiles; today's strip of tiles under a full-size share comes with #1002's layout
-        let stage = self.render_stage(cx).map(IntoElement::into_any_element);
-        Some(call_area(&s, stage, &self.voice_ui.measured, &Self::on_action(cx)))
+        let me = s.tiles.iter().find(|t| t.you).map(|t| t.id.clone());
+        let extras = self.call_extras(me, cx);
+        Some(call_area(&s, extras, &self.voice_ui.measured, &Self::on_action(cx)))
     }
 }
 

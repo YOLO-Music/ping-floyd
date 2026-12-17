@@ -966,6 +966,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.event(Event::Notice("Not connected to the room.".into()));
             return;
         }
+        // the room answers with the query as it reads it (rules.ts plain, 50, lowercased): the answer must match ours
+        let q = crate::jam::js::plain(Some(&serde_json::Value::String(q)), 50).to_lowercase();
         // More GIFs keeps what is shown
         let results = match (&pos, self.chat.gifs.take()) {
             (Some(_), Some(g)) if g.q == q => g.results,

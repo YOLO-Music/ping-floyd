@@ -36,9 +36,9 @@ pub use chat::files::FileEvent;
 pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 pub use mixer::{
-    AudioDeviceVm, COLORS, EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, FLOOR_DB,
-    GATE_DB, GateVm, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm, Plugin, SLOTS, SlotAt, SlotVm, StripId,
-    StripVm, Track, spawn_mixer,
+    AudioDevice, AudioDeviceVm, COLORS, DeviceChoiceVm, EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot,
+    EngineStrip, FLOOR_DB, GATE_DB, GateVm, InputChoiceVm, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm, Plugin,
+    SLOTS, SavedVm, SceneCommand, SlotAt, SlotVm, StripId, StripVm, Track, spawn_mixer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};

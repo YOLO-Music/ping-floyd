@@ -470,14 +470,14 @@ impl Shell {
             }
         })
         .detach();
-        let mut cue_out: Option<call_view::SoundOut> = None;
+        let mut cue_out = None;
         if let Some(crate::call::CallView {
             mut speaking,
             mut links,
             cues,
         }) = w.call
         {
-            cue_out = Some(Box::new(move |s| cues.play(s)));
+            cue_out = Some(cues);
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
@@ -709,13 +709,17 @@ impl Shell {
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
+            Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
                 let sounds = self.notify_ui.fx.play(&e);
                 self.fx_sounds(&sounds);
             }
             Event::Babytalk(on) => {
-                let sound = self.notify_ui.fx.baby(on);
-                self.fx_sounds(&[sound]);
+                // hidden: no fanfare, but a screen reader still hears it
+                if !self.notify_ui.hidden {
+                    let sound = self.notify_ui.fx.baby(on);
+                    self.fx_sounds(&[sound]);
+                }
                 self.announcer
                     .say(if on { "Baby talk is on." } else { "Baby talk is over." });
             }

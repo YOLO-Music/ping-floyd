@@ -11,7 +11,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use pf_proto::{ClientMsg, MemberId, ServerMsg, SessionDescription, Signal};
-use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Link, Mode, Output, Path, TrackKind, ring};
+use pf_rtc::{
+    CHANNELS, Calls, Config, FRAME, Frame, Incoming, Input, Link, Mode, Output, Path, Picture, Pixels, TrackKind,
+    VideoFeed, VideoKind, VideoSend, ring,
+};
 use rtrb::{Producer, RingBuffer};
 
 /// Pushes `hz` into the ring 10 ms at a time, in real time, like the engine's callback would.
@@ -163,6 +166,8 @@ enum Seen {
     Connected,
     Track(TrackKind),
     Stats(Link),
+    Video(VideoKind, tokio::sync::mpsc::Receiver<Picture>),
+    Watching(bool),
 }
 
 /// The room's relay: what `out`'s side sends `to` the other arrives at `other` `from` it. While `open` is off it
@@ -188,7 +193,17 @@ fn relay(
                         Output::Connected(_) => Some(Seen::Connected),
                         Output::Track { kind, .. } => Some(Seen::Track(*kind)),
                         Output::Stats { link, .. } => Some(Seen::Stats(*link)),
+                        Output::Watching { watching, .. } => Some(Seen::Watching(*watching)),
                         _ => None,
+                    };
+                    let o = match o {
+                        Output::Video { kind, frames, .. } => {
+                            if let Some(seen) = &seen {
+                                let _ = seen.send(Seen::Video(kind, frames));
+                            }
+                            continue;
+                        }
+                        o => o,
                     };
                     if let (Some(seen), Some(copy)) = (&seen, copy) {
                         let _ = seen.send(copy);
@@ -334,5 +349,141 @@ fn an_offer_collision_rolls_back_the_polite_side() {
     let instrument = |s: &Seen| matches!(s, Seen::Track(TrackKind::Instrument));
     next(&a_seen, 20, "b's instrument at a", instrument);
     next(&b_seen, 20, "a's instrument at b", instrument);
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Pushes a 640×360 frame of one colour at 30 fps until stopped: NV12 grey (a shade lighter every other frame: a
+/// screencast sends nothing while the screen stays still), or BGRA blue.
+fn frames(feed: VideoFeed, nv12: bool, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let (w, h) = (640u32, 360u32);
+        let grey = |y: u8| [vec![y; (w * h) as usize], vec![128u8; (w * h / 2) as usize]].concat();
+        let greys = [grey(198), grey(204)];
+        let blue: Vec<u8> = [255u8, 0, 0, 255].repeat((w * h) as usize);
+        let mut n = 0;
+        while !stop.load(Ordering::Relaxed) {
+            n += 1;
+            let pixels = if nv12 {
+                Pixels::Nv12 {
+                    stride: w,
+                    data: &greys[n % 2],
+                }
+            } else {
+                Pixels::Bgra {
+                    stride: w * 4,
+                    data: &blue,
+                }
+            };
+            feed.push(&Frame {
+                width: w,
+                height: h,
+                pixels,
+            });
+            std::thread::sleep(Duration::from_millis(33));
+        }
+    });
+}
+
+/// The next picture within 20 s, or `None` once the video ended.
+fn picture(frames: &mut tokio::sync::mpsc::Receiver<Picture>) -> Option<Picture> {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        match frames.try_recv() {
+            Ok(p) => return Some(p),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return None,
+            Err(_) => {
+                assert!(Instant::now() < end, "no picture within 20 s");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+fn watch(from: u32, on: bool) -> Input {
+    Input::Server(ServerMsg::Signal {
+        from: MemberId(from),
+        data: Signal::Watch { watch: on },
+    })
+}
+
+/// Video (#1002): a's share and camera reach b as a screen and a camera (by the camera's label), as pictures of the
+/// colours sent; b's `{watch: false}` reaches a; stopping the share ends b's pictures of it, the camera goes on.
+#[test]
+fn a_share_and_a_camera_arrive_as_pictures_and_a_stopped_share_ends() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks, _) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
+    let (b, b_out) = side(2, 880.0, &stop, tracks);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (a_seen_tx, a_seen) = mpsc::channel();
+    let (b_seen_tx, b_seen) = mpsc::channel();
+    let open = Arc::new(AtomicBool::new(true));
+    relay(&runtime, a_out, 1, Some(Arc::clone(&b)), &open, Some(a_seen_tx));
+    relay(&runtime, b_out, 2, Some(Arc::clone(&a)), &open, Some(b_seen_tx));
+    let (screen, camera) = (VideoFeed::default(), VideoFeed::default());
+    frames(screen.clone(), true, Arc::clone(&stop));
+    frames(camera.clone(), false, Arc::clone(&stop));
+    let send = |feed: &VideoFeed| {
+        Some(VideoSend {
+            feed: feed.clone(),
+            bitrate: 2_000_000,
+            fps: 30,
+        })
+    };
+    let kinds = [(VideoKind::Screen, &screen), (VideoKind::Camera, &camera)];
+    for (kind, feed) in kinds {
+        a.send(Input::Video { kind, send: send(feed) }).unwrap();
+    }
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    b.send(Input::Members(vec![MemberId(1)])).unwrap();
+
+    let mut got = std::collections::HashMap::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    while got.len() < 2 {
+        let left = end
+            .checked_duration_since(Instant::now())
+            .expect("both videos within 20 s");
+        if let Ok(Seen::Video(kind, frames)) = b_seen.recv_timeout(left) {
+            got.insert(kind, frames);
+        }
+    }
+    let mut screen_frames = got.remove(&VideoKind::Screen).expect("a screen");
+    let mut camera_frames = got.remove(&VideoKind::Camera).expect("a camera");
+    std::thread::sleep(Duration::from_secs(2)); // past the black frames a source sends before its first capture
+    let _ = (screen_frames.try_recv(), camera_frames.try_recv());
+    let mid = |p: &Picture| {
+        let i = ((p.height / 2 * p.width + p.width / 2) * 4) as usize;
+        [p.bgra[i], p.bgra[i + 1], p.bgra[i + 2]]
+    };
+    let s = picture(&mut screen_frames).expect("a screen picture");
+    assert_eq!((s.width, s.height), (640, 360));
+    let grey = mid(&s);
+    assert!(grey.iter().all(|c| (190..=235).contains(c)), "grey: {grey:?}");
+    let c = picture(&mut camera_frames).expect("a camera picture");
+    let [bl, gr, re] = mid(&c);
+    assert!(bl > 180 && gr < 70 && re < 70, "blue: {:?}", [bl, gr, re]);
+
+    a.send(watch(2, false)).unwrap();
+    next(&a_seen, 5, "a hears b isn't watching", |s| {
+        matches!(s, Seen::Watching(false))
+    });
+    a.send(watch(2, true)).unwrap();
+
+    a.send(Input::Video {
+        kind: VideoKind::Screen,
+        send: None,
+    })
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    while picture(&mut screen_frames).is_some() {
+        assert!(
+            Instant::now() < end,
+            "the share still sends pictures 15 s after it stopped"
+        );
+    }
+    assert!(picture(&mut camera_frames).is_some(), "the camera goes on");
     stop.store(true, Ordering::Relaxed);
 }

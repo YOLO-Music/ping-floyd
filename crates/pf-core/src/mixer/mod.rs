@@ -6,6 +6,8 @@
 //! Saved as today: the inputs under `inputs` (mixer.js's fields, ADR-040), Protect under `protect` (`on`/`off`).
 //! Each strip's 15 slots are Next's own, under `rack:<key>` (pf-audio's `Rack` JSON).
 
+mod device;
+mod scenes;
 mod vm;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,8 @@ use crate::helpers::presets::{Json, input_of};
 use crate::platform::{MaybeSend, Storage};
 use crate::vm::Revised;
 
+pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
+pub use scenes::{SavedVm, SceneCommand};
 pub use vm::{AudioDeviceVm, GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
 /// Insert slots per strip (ADR-030, Logic's count).
@@ -64,6 +68,8 @@ pub struct Plugin {
     pub uid: String,
     pub name: String,
     pub vendor: String,
+    /// The uids today's app gave it (its scan's, and `amp` for TONE3000): a slot saved with one becomes this one.
+    pub aliases: Vec<String>,
 }
 
 /// What the mixer window asks (ADR-026).
@@ -195,6 +201,17 @@ pub enum MixerCommand {
     Measured(Result<Option<u32>, String>),
     /// A song is open in the jam room (or none is): it holds the device open too, so the song plays.
     Jam(bool),
+    /// The engine's devices, for the device picker.
+    Devices(Vec<AudioDevice>),
+    /// Run the strips on this device (its id, as listed).
+    Device(String),
+    /// A strip's input on the device: one channel, or `None` for In 1 + 2.
+    Channel {
+        strip: StripId,
+        channel: Option<u16>,
+    },
+    /// Scenes and strip presets.
+    Scene(SceneCommand),
 }
 
 /// A strip's mix as the engine takes it.
@@ -306,6 +323,8 @@ pub struct EngineOpen {
     pub others: Vec<String>,
     /// Never exclusive: no Low latency strip needs it, and a mic is shared with other apps.
     pub shared: bool,
+    /// Input channels to open: the device's own, up to 8.
+    pub inputs: u16,
 }
 
 /// What the engine said of the device, for its strip.
@@ -313,6 +332,8 @@ pub struct EngineOpen {
 struct Device {
     /// The open asked last; `None` once closed, failed or ended, so the next input change opens it again.
     asked: Option<EngineOpen>,
+    /// The device's name, once the engine opened it.
+    name: Option<String>,
     running: Option<String>,
     problem: Option<String>,
     round_trip: Option<String>,
@@ -429,9 +450,18 @@ pub struct Mixer {
     next: u32,
     protect: bool,
     plugins: Vec<Plugin>,
+    /// The engine's input devices; `None` until it lists them.
+    devices: Option<Vec<AudioDevice>>,
     device: Device,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
+    /// The saved scenes and strip presets, checked.
+    scenes: Vec<Json>,
+    presets: Vec<Json>,
+    /// The mix's fingerprint as last saved or loaded as a scene.
+    last_scene: Option<String>,
+    /// The Scenes panel's last word: saved, loaded, what was left out.
+    scene_status: Option<String>,
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -477,9 +507,15 @@ impl Mixer {
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
             plugins: Vec::new(),
+            devices: None,
             device: Device::default(),
             held: (false, false, false),
+            scenes: Vec::new(),
+            presets: Vec::new(),
+            last_scene: None,
+            scene_status: None,
         };
+        m.reread(st);
         for input in inputs {
             m.push(input, st);
         }
@@ -490,6 +526,12 @@ impl Mixer {
     }
 
     fn push(&mut self, input: Input, st: &impl Storage) {
+        let strip = self.strip_of(input, st);
+        self.strips.push(strip);
+    }
+
+    /// A new strip for `input`, its saved rack loaded (the cut built-ins dropped with a note).
+    fn strip_of(&mut self, input: Input, st: &impl Storage) -> Strip {
         let mut strip = Strip {
             id: StripId(self.next),
             input,
@@ -523,7 +565,7 @@ impl Mixer {
             [one] => Some(format!("{one} was removed: add a plug-in for it")),
             many => Some(format!("{} were removed: add plug-ins for them", many.join(", "))),
         };
-        self.strips.push(strip);
+        strip
     }
 
     /// Everything the engine needs after a start (or its restart): the strips, the monitor and Protect.
@@ -625,11 +667,14 @@ impl Mixer {
             | C::Picked { .. }
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
+            C::Devices(_) | C::Device(_) | C::Channel { .. } => return self.picker_command(cmd, st),
+            C::Scene(c) => return self.scene_command(c, st),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
                 self.plugins = list;
-                return if changed { vec![self.layout()] } else { vec![] };
+                let moved = self.adopt(st);
+                return if changed || moved { vec![self.layout()] } else { vec![] };
             }
             C::SlotState {
                 strip,
@@ -654,10 +699,9 @@ impl Mixer {
                 return vec![];
             }
             C::AddInput { id, label, low_latency } => {
-                if self.strips.len() >= MAX_STRIPS {
+                if !self.add(id, label, low_latency, st) {
                     return vec![];
                 }
-                self.push(new_input(id, label, low_latency), st);
                 vec![self.layout()]
             }
             C::Remove(id) => match self.at(id) {
@@ -711,6 +755,21 @@ impl Mixer {
         out
     }
 
+    /// Add input, on the device the strips run on (the engine runs one) unless one is named; false at the limit.
+    fn add(&mut self, mut id: String, mut label: String, low_latency: bool, st: &impl Storage) -> bool {
+        if self.strips.len() >= MAX_STRIPS {
+            return false;
+        }
+        if label.is_empty()
+            && let Some(s) = self.strips.iter().find(|s| s.input.app.is_none())
+        {
+            id.clone_from(&s.input.id);
+            label = s.input.label.clone().unwrap_or_default();
+        }
+        self.push(new_input(id, label, low_latency), st);
+        true
+    }
+
     /// The window and calls holding the device, Measure, and what the engine says of the device.
     fn device_command(&mut self, cmd: MixerCommand) -> Vec<EngineChange> {
         use MixerCommand as C;
@@ -748,6 +807,7 @@ impl Mixer {
             }
             C::Picked { device, path, refused } => {
                 self.device.running = Some(format!("Running on {device} · {path}"));
+                self.device.name = Some(device);
                 self.device.problem =
                     refused.map(|r| format!("Exclusive mode didn't work ({r}), so it runs shared: a little later"));
                 vec![]
@@ -774,15 +834,10 @@ impl Mixer {
 
     /// The strip whose input the device is, and how to open it.
     fn wanted(&self) -> Option<(usize, EngineOpen)> {
-        let device = |s: &Strip| s.input.app.is_none();
-        let lead = self
-            .strips
-            .iter()
-            .position(Strip::low_latency)
-            .or_else(|| self.strips.iter().position(device))?;
+        let lead = self.lead()?;
         let label = |s: &Strip| s.input.label.clone().unwrap_or_default();
         let others = (self.strips.iter().enumerate())
-            .filter(|&(i, s)| i != lead && device(s))
+            .filter(|&(i, s)| i != lead && s.input.app.is_none())
             .map(|(_, s)| label(s))
             .filter(|l| !l.is_empty())
             .collect();
@@ -790,8 +845,15 @@ impl Mixer {
             label: label(&self.strips[lead]),
             others,
             shared: !self.strips[lead].low_latency(),
+            inputs: self.open_inputs(),
         };
         Some((lead, open))
+    }
+
+    /// The strip whose input the device is: the first Low latency strip, else the first device strip.
+    fn lead(&self) -> Option<usize> {
+        (self.strips.iter().position(Strip::low_latency))
+            .or_else(|| self.strips.iter().position(|s| s.input.app.is_none()))
     }
 
     /// Opens the device the strips want, if it isn't the one asked; closes it once nothing holds it (the window, a
@@ -985,6 +1047,40 @@ impl Mixer {
         }
         out.push(EngineChange::Monitor { on: false });
         out
+    }
+
+    /// Slots today's app saved, by the uid it gave a plug-in: they take Next's uid for it, and are saved so.
+    fn adopt(&mut self, st: &impl Storage) -> bool {
+        let mut any = false;
+        for i in 0..self.strips.len() {
+            let mut moved = false;
+            for s in self.strips[i].slots.iter_mut().flatten() {
+                if self.plugins.iter().any(|p| p.uid == s.saved.uid) {
+                    continue;
+                }
+                if let Some(p) = self.plugins.iter().find(|p| p.aliases.contains(&s.saved.uid)) {
+                    s.saved.uid.clone_from(&p.uid);
+                    moved = true;
+                }
+            }
+            if moved {
+                self.save_rack(i, st);
+            }
+            any |= moved;
+        }
+        any
+    }
+
+    /// Strip `i`'s plug-ins placed again, so each loads its saved state (the engine keeps a rack whose plug-ins
+    /// match, with their running state).
+    fn reload(&self, i: usize) -> impl Iterator<Item = EngineChange> + '_ {
+        (self.strips[i].slots.iter().enumerate()).filter_map(move |(k, s)| {
+            Some(EngineChange::Place {
+                strip: i,
+                slot: k,
+                insert: Some(self.engine_slot(&s.as_ref()?.saved)),
+            })
+        })
     }
 
     fn save_rack(&mut self, i: usize, st: &impl Storage) {

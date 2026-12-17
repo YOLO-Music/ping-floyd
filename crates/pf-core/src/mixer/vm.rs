@@ -1,6 +1,8 @@
 //! What the mixer window draws: every label, value text and lamp state, so the UI formats nothing (ADR-026).
 
-use super::{COLORS, FLOOR_DB, GATE_DB, Mixer, Plugin, SLOTS, Strip, StripId, to_db};
+use super::{
+    COLORS, DeviceChoiceVm, FLOOR_DB, GATE_DB, InputChoiceVm, Mixer, Plugin, SLOTS, SavedVm, Strip, StripId, to_db,
+};
 
 use crate::vm::Revised;
 
@@ -81,6 +83,11 @@ pub struct StripVm {
     pub device: Option<AudioDeviceVm>,
     /// More than one strip: its × and grip show.
     pub removable: bool,
+    /// Its input on the device, as chips; empty until the engine lists the device, and for an app.
+    pub channels: Vec<InputChoiceVm>,
+    /// The strip presets that fit it (Low latency ones only on Low latency strips), and how many are for the other kind.
+    pub presets: Vec<SavedVm>,
+    pub other_presets: usize,
 }
 
 /// The device line on its strip, as today's Running on and red strip line.
@@ -119,6 +126,16 @@ pub struct MixerVm {
     pub plugins: Vec<Plugin>,
     /// Add input is off at the engine's strip limit.
     pub can_add: bool,
+    /// The device picker: every input device the engine listed, the one the strips run on lit.
+    pub devices: Vec<DeviceChoiceVm>,
+    /// Instead of the chips: still looking, or none listed.
+    pub devices_text: Option<String>,
+    pub scenes: Vec<SavedVm>,
+    pub presets: Vec<SavedVm>,
+    /// Loading a scene asks first: the mix isn't a saved scene, or a Low latency strip is in it.
+    pub ask_before_load: bool,
+    /// The Scenes panel's last word.
+    pub scene_status: Option<String>,
 }
 
 impl Revised for MixerVm {
@@ -177,6 +194,8 @@ impl Mixer {
             .map(|(i, s)| self.strip_vm(i, s, max, count))
             .collect();
         let instrument_strips = strips.iter().filter(|s| s.low_latency).count();
+        let (devices, devices_text) = self.devices_vm();
+        let (scenes, presets) = self.scenes_vm();
         MixerVm {
             revision: 0,
             master: MasterVm {
@@ -201,6 +220,42 @@ impl Mixer {
                 p
             },
             can_add: count < super::MAX_STRIPS,
+            devices,
+            devices_text,
+            scenes,
+            presets,
+            ask_before_load: self.ask_before_load(),
+            scene_status: self.scene_status.clone(),
+        }
+    }
+
+    /// Slot `k` of strip `s` (place `number`).
+    fn slot_vm(&self, s: &Strip, number: usize, k: usize) -> SlotVm {
+        let x = s.slots[k].as_ref();
+        let plugin = x.and_then(|x| self.plugins.iter().find(|p| p.uid == x.saved.uid));
+        let name = x.map(|x| self.plugin_name(&x.saved.uid));
+        let bypass = x.is_some_and(|x| x.saved.bypass);
+        let missing = !self.plugins.is_empty() && plugin.is_none();
+        let problem = x.and_then(|x| x.failed.clone().or_else(|| missing.then(|| "Not installed".to_owned())));
+        let label = match &name {
+            None => format!("Input {number} slot {}: empty", k + 1),
+            Some(n) => format!(
+                "Input {number} slot {}: {n}{}{}",
+                k + 1,
+                if bypass { ", bypassed" } else { "" },
+                if problem.is_some() { ", couldn't load" } else { "" }
+            ),
+        };
+        let t3000 = |t: &str| t.to_ascii_uppercase().contains("TONE3000");
+        SlotVm {
+            index: k,
+            uid: x.map(|x| x.saved.uid.clone()),
+            credit: (name.as_deref().is_some_and(t3000) || plugin.is_some_and(|p| t3000(&p.vendor)))
+                .then(|| "Powered by TONE3000".into()),
+            name,
+            bypass,
+            problem,
+            label,
         }
     }
 
@@ -223,36 +278,8 @@ impl Mixer {
         // unrounded, so a fine (Alt) step moves from where it is; the text rounds
         let fader_db = to_db(s.input.gain).clamp(FLOOR_DB, max);
         let trim = s.input.trim.unwrap_or(0.0);
-        let slots: Vec<SlotVm> = (0..SLOTS)
-            .map(|k| {
-                let x = s.slots[k].as_ref();
-                let plugin = x.and_then(|x| self.plugins.iter().find(|p| p.uid == x.saved.uid));
-                let name = x.map(|x| self.plugin_name(&x.saved.uid));
-                let bypass = x.is_some_and(|x| x.saved.bypass);
-                let missing = !self.plugins.is_empty() && plugin.is_none();
-                let problem = x.and_then(|x| x.failed.clone().or_else(|| missing.then(|| "Not installed".to_owned())));
-                let label = match &name {
-                    None => format!("Input {number} slot {}: empty", k + 1),
-                    Some(n) => format!(
-                        "Input {number} slot {}: {n}{}{}",
-                        k + 1,
-                        if bypass { ", bypassed" } else { "" },
-                        if problem.is_some() { ", couldn't load" } else { "" }
-                    ),
-                };
-                let t3000 = |t: &str| t.to_ascii_uppercase().contains("TONE3000");
-                SlotVm {
-                    index: k,
-                    uid: x.map(|x| x.saved.uid.clone()),
-                    credit: (name.as_deref().is_some_and(t3000) || plugin.is_some_and(|p| t3000(&p.vendor)))
-                        .then(|| "Powered by TONE3000".into()),
-                    name,
-                    bypass,
-                    problem,
-                    label,
-                }
-            })
-            .collect();
+        let slots: Vec<SlotVm> = (0..SLOTS).map(|k| self.slot_vm(s, number, k)).collect();
+        let (presets, other_presets) = self.presets_for(i);
         let slots_shown = s
             .slots
             .iter()
@@ -304,6 +331,9 @@ impl Mixer {
             note: s.note.clone(),
             device: self.device_vm(i),
             removable: count > 1,
+            channels: self.channels_vm(i),
+            presets,
+            other_presets,
         }
     }
 }

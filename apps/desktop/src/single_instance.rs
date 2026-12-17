@@ -190,7 +190,7 @@ mod mac {
 fn show_first() {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextW, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
+        EnumWindows, GetWindowTextW, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
     unsafe extern "system" fn each(hwnd: HWND, _: LPARAM) -> i32 {
         let mut buf = [0u16; 256];
@@ -198,7 +198,8 @@ fn show_first() {
         let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 256) };
         let title = String::from_utf16_lossy(&buf[..usize::try_from(n).unwrap_or(0)]);
         // SAFETY: plain window calls on a handle EnumWindows just gave us.
-        if title.ends_with(crate::APP_NAME) && unsafe { IsWindowVisible(hwnd) } != 0 {
+        if title.ends_with(crate::APP_NAME) {
+            // hidden in the tray too: ShowWindow(SW_RESTORE) brings it back
             // SAFETY: restoring and raising a window handle EnumWindows just gave us.
             unsafe {
                 ShowWindow(hwnd, SW_RESTORE);
