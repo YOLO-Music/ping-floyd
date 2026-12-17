@@ -222,6 +222,7 @@ async fn the_platforms_call_state_reaches_the_room_vm() {
             up: vec![MemberId(6)],
             speaking: vec![MemberId(6)],
             cameras: vec![MemberId(6)],
+            instruments: vec![],
         })
         .unwrap();
     let vm = core.room.wait_for(|r| r.call.up == [MemberId(6)]).await.unwrap();
