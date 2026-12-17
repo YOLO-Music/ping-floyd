@@ -18,6 +18,7 @@ const EVERY: Duration = Duration::from_mins(30);
 #[cfg(target_os = "macos")]
 const NOT_SIGNED: &str = "This update isn't signed by Ping Floyd, so it wasn't installed.";
 
+/// Called on the updater's threads with its state lock held: post to the UI thread, never call back into the updater.
 type Listener = Box<dyn Fn(UpdateState) + Send>;
 
 /// Velopack's updater. Dropping it stops the 30-minute checks.
@@ -164,6 +165,8 @@ impl Inner {
             let package = located
                 .get_packages_dir()
                 .join(::velopack::misc::get_safe_filename(&asset.FileName));
+            // shortcut: a refused update is downloaded and refused again at every check; remember its version if
+            // that turns out to happen for real.
             if !self.signed_alike(&package) {
                 let _ = std::fs::remove_file(&package);
                 return failed(NOT_SIGNED);
@@ -549,11 +552,8 @@ mod tests {
     #[test]
     fn feed_error_is_failed_in_plain_words() {
         let installed = Installed::new("down");
-        let url = format!(
-            "http://{}",
-            TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
-        ); // closed at once
-        let updater = VelopackUpdater(Arc::new(installed.updater(&url)));
+        let url = "http://127.0.0.1:1"; // nothing listens on port 1
+        let updater = VelopackUpdater(Arc::new(installed.updater(url)));
         let rx = watch(&updater);
         updater.check();
         let seen = until_done(&rx);
@@ -579,6 +579,9 @@ mod tests {
             [UpdateState::Idle, UpdateState::Checking, UpdateState::UpToDate]
         ));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        while updater.0.busy.load(Ordering::SeqCst) {
+            std::thread::yield_now(); // the final state goes out just before the check lets go
+        }
         updater.check(); // and once it's done, checking works again
         assert!(matches!(
             until_done(&rx)[..],
@@ -586,26 +589,38 @@ mod tests {
         ));
     }
 
+    /// Checks for the ad-hoc signed 0.0.2 as an app whose designated requirement is `requirement`; the final state
+    /// and whether the package is still there.
     #[cfg(target_os = "macos")]
-    #[test]
-    fn certificate_signed_app_refuses_an_ad_hoc_update() {
-        let installed = Installed::new("adhoc");
+    fn check_signed_as(name: &str, requirement: &str) -> (UpdateState, bool) {
+        let installed = Installed::new(name);
         let body = package(&installed.0.join("build"));
         let (url, go, _) = feed(vec![releases("0.0.2", &body), (PACKAGE.into(), body)]);
         go.send(()).unwrap();
         let mut inner = installed.updater(&url);
-        inner.requirement = Ok(Some(
-            r#"identifier "app.pingfloyd.next" and certificate leaf = H"0123456789abcdef0123456789abcdef01234567""#
-                .into(),
-        ));
+        inner.requirement = Ok(Some(requirement.into()));
         let updater = VelopackUpdater(Arc::new(inner));
         let rx = watch(&updater);
         updater.check();
-        let seen = until_done(&rx);
-        assert_eq!(reason_of(seen.last().unwrap()), NOT_SIGNED);
-        assert!(
-            !installed.0.join("packages").join(PACKAGE).exists(),
-            "a refused package is deleted"
-        );
+        let last = until_done(&rx).pop().unwrap();
+        (last, installed.0.join("packages").join(PACKAGE).exists())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn certificate_signed_app_refuses_an_ad_hoc_update() {
+        let leaf =
+            r#"identifier "app.pingfloyd.next" and certificate leaf = H"0123456789abcdef0123456789abcdef01234567""#;
+        let (last, kept) = check_signed_as("adhoc", leaf);
+        assert_eq!(reason_of(&last), NOT_SIGNED);
+        assert!(!kept, "a refused package is deleted");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_update_meeting_the_requirement_is_offered() {
+        let (last, kept) = check_signed_as("meets", r#"identifier "app.pingfloyd.next""#);
+        assert!(matches!(last, UpdateState::Ready { .. }), "{}", reason_of(&last));
+        assert!(kept);
     }
 }

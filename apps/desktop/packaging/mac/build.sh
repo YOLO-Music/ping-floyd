@@ -30,7 +30,7 @@ identity=- keychain=()
 if [ -n "${MAC_SIGN_P12:-}" ]; then
   kc=$out/sign.keychain-db kcpw=$(openssl rand -hex 16)
   security create-keychain -p "$kcpw" "$kc"
-  trap 'security delete-keychain "$kc" 2>/dev/null || true' EXIT
+  trap 'rm -f "$out/sign.p12"; security delete-keychain "$kc" 2>/dev/null || true' EXIT
   security set-keychain-settings "$kc" # no auto-lock mid-build
   security unlock-keychain -p "$kcpw" "$kc"
   base64 --decode <<<"$MAC_SIGN_P12" > "$out/sign.p12"
