@@ -1,0 +1,120 @@
+//! In-memory fakes of the platform traits (ADR-021), so the session is tested without sockets or real time.
+//! Run tests with `#[tokio::test(start_paused = true)]`: time then jumps to the next timer when everything is idle.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+
+use crate::{Clock, Conn, Error, Socket};
+
+/// A clock on tokio's (pausable) time that remembers every sleep it was asked for.
+#[derive(Clone, Default)]
+pub struct TestClock {
+    sleeps: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl TestClock {
+    /// Every duration passed to `sleep` so far, except the 30 s keep-alive pings.
+    pub fn sleeps(&self) -> Vec<Duration> {
+        self.sleeps.lock().map_or_default(|s| s.clone())
+    }
+}
+
+impl Clock for TestClock {
+    fn now_ms(&self) -> u64 {
+        1_700_000_000_000
+    }
+
+    fn sleep(&self, d: Duration) -> impl Future<Output = ()> + Send + use<> {
+        if d != Duration::from_secs(30)
+            && let Ok(mut s) = self.sleeps.lock()
+        {
+            s.push(d);
+        }
+        tokio::time::sleep(d)
+    }
+}
+
+/// The server's end of one fake connection.
+pub struct ServerEnd {
+    /// The URL the client asked for.
+    pub url: String,
+    /// What the client sent (`ping` frames included).
+    pub from_client: mpsc::UnboundedReceiver<String>,
+    /// Send frames to the client; dropping this closes the connection.
+    pub to_client: mpsc::UnboundedSender<String>,
+}
+
+/// The test's view of a [`FakeSocket`]: take each connection the client opens, or make the next ones fail.
+pub struct FakeNet {
+    accepted: mpsc::UnboundedReceiver<ServerEnd>,
+    fail: Arc<Mutex<u32>>,
+}
+
+impl FakeNet {
+    /// Waits for the client to connect.
+    pub async fn accept(&mut self) -> Option<ServerEnd> {
+        self.accepted.recv().await
+    }
+
+    /// A connection the client already opened, if any (does not wait).
+    pub fn accept_now(&mut self) -> Option<ServerEnd> {
+        self.accepted.try_recv().ok()
+    }
+
+    /// Refuses the next `n` connections.
+    pub fn fail_next(&self, n: u32) {
+        if let Ok(mut f) = self.fail.lock() {
+            *f = n;
+        }
+    }
+}
+
+/// A [`Socket`] whose servers are [`ServerEnd`]s.
+#[derive(Clone)]
+pub struct FakeSocket {
+    accepted: mpsc::UnboundedSender<ServerEnd>,
+    fail: Arc<Mutex<u32>>,
+}
+
+impl FakeSocket {
+    /// A socket and the net that sees what connects to it.
+    pub fn new() -> (Self, FakeNet) {
+        let (accepted, rx) = mpsc::unbounded_channel();
+        let fail = Arc::new(Mutex::new(0));
+        (
+            Self {
+                accepted,
+                fail: fail.clone(),
+            },
+            FakeNet { accepted: rx, fail },
+        )
+    }
+}
+
+impl Socket for FakeSocket {
+    fn connect(&self, url: String) -> impl Future<Output = Result<Conn, Error>> + Send + use<> {
+        let refused = self.fail.lock().is_ok_and(|mut f| {
+            let r = *f > 0;
+            *f = f.saturating_sub(1);
+            r
+        });
+        let (tx, from_client) = mpsc::unbounded_channel();
+        let (to_client, rx) = mpsc::unbounded_channel();
+        if !refused {
+            let _ = self.accepted.send(ServerEnd {
+                url,
+                from_client,
+                to_client,
+            });
+        }
+        async move {
+            if refused {
+                Err(Error::Connect("refused".into()))
+            } else {
+                Ok(Conn { tx, rx })
+            }
+        }
+    }
+}
