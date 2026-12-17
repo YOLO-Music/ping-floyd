@@ -127,7 +127,7 @@ struct Inner {
     renders: Vec<Request>,
     /// Rebounces given to the running engine, while their `.run` mark is there: one that dies with them says why on
     /// disk, or the app waits for nothing.
-    rendering: Vec<PathBuf>,
+    rendering: Vec<wire::JamRender>,
     /// Engines that ended by themselves (a crash, a hang) so far.
     ended: u32,
 }
@@ -218,16 +218,22 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     // on Windows the engine's pipe comes after a request sent right after `Client::start`)
     if let Request::JamRender(r) = request {
         if sent {
-            g.rendering.retain(|out| crate::render::run_path(out).exists());
-            g.rendering.push(r.out.clone());
+            g.rendering
+                .retain(|r| crate::render::run_path(&r.out).exists() || crate::render::started_path(&r.out).exists());
+            g.rendering.push(r.clone());
         } else {
-            if g.renders.len() >= MAX_RENDERS {
-                eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
-                g.renders.remove(0);
-            }
-            g.renders.push(request.clone());
+            wait_for_engine(&mut g, request.clone());
         }
     }
+}
+
+/// Keeps a rebounce for the next engine; past [`MAX_RENDERS`] the oldest is dropped.
+fn wait_for_engine(g: &mut Inner, request: Request) {
+    if g.renders.len() >= MAX_RENDERS {
+        eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
+        g.renders.remove(0);
+    }
+    g.renders.push(request);
 }
 
 /// The backing track as the engine plays it ([`Client::backing`]): samples at 48 kHz.
@@ -824,7 +830,7 @@ impl Supervisor {
                     for request in std::mem::take(&mut g.renders) {
                         if let Request::JamRender(r) = &request {
                             let _ = File::create(crate::render::run_path(&r.out));
-                            g.rendering.push(r.out.clone());
+                            g.rendering.push(r.clone());
                         }
                         let _ = wire::write(pipe, &request);
                     }
@@ -851,14 +857,19 @@ impl Supervisor {
             for p in &takes {
                 crate::jam::recover(p);
             }
-            // and its rebounces not ended: a plug-in that crashed one would crash it again, so none is sent again
-            // shortcut: one still in the pipe, never started, fails too; mark the start in the engine if that shows
-            for out in std::mem::take(&mut lock(&self.inner).rendering) {
-                let run = crate::render::run_path(&out);
-                if run.exists() && !crate::render::told(&out) {
-                    crate::render::refuse(&out, "The engine stopped during the rebounce.");
+            // and its rebounces: one it started and didn't end says so (a plug-in that crashed it would crash the
+            // next engine too); one it never took up goes to the next engine
+            {
+                let mut g = lock(&self.inner);
+                for r in std::mem::take(&mut g.rendering) {
+                    if crate::render::told(&r.out) {
+                        crate::render::unmark(&r.out);
+                    } else if crate::render::started_path(&r.out).exists() {
+                        crate::render::refuse(&r.out, "The engine stopped during the rebounce.");
+                    } else if crate::render::run_path(&r.out).exists() {
+                        wait_for_engine(&mut g, Request::JamRender(r));
+                    }
                 }
-                let _ = std::fs::remove_file(run);
             }
             lock(&self.inner).ended += 1;
 
@@ -1339,8 +1350,14 @@ mod tests {
         for n in 0..super::MAX_RENDERS + 5 {
             super::send(&inner, &tx, &render(n));
         }
-        let g = inner.lock().unwrap();
+        let mut g = inner.lock().unwrap();
         assert_eq!(g.renders.len(), super::MAX_RENDERS);
         assert_eq!(g.renders[0], render(5), "the first five were dropped");
+        // a dead engine's never-started one, sent again, keeps the cap too
+        super::wait_for_engine(&mut g, render(99));
+        assert_eq!(
+            (g.renders.len(), g.renders.last()),
+            (super::MAX_RENDERS, Some(&render(99)))
+        );
     }
 }

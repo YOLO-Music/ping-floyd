@@ -417,6 +417,7 @@ impl Host {
 
     /// A rebounce: a second instance of each plug-in on the strip, with the live one's state now, run apart.
     fn render(&mut self, r: wire::JamRender) {
+        crate::render::mark_started(&r.out); // before any plug-in loads: one that crashes the engine ends this one
         let Some(strip) = self.strips.get(r.strip) else {
             return crate::render::refuse(&r.out, "That track has no rack.");
         };

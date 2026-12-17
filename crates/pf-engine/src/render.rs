@@ -56,7 +56,7 @@ pub(crate) fn start(
             ))
         });
         match got {
-            Ok(()) => drop(std::fs::remove_file(run_path(&r.out))),
+            Ok(()) => unmark(&r.out),
             Err(e) => refuse(&r.out, &e),
         }
     });
@@ -77,7 +77,19 @@ pub(crate) fn refuse(out: &Path, why: &str) {
     if std::fs::write(&part, why).is_ok() {
         let _ = std::fs::rename(&part, err_path(out));
     }
+    unmark(out);
+}
+
+/// The render's marks go: it ended.
+pub(crate) fn unmark(out: &Path) {
     let _ = std::fs::remove_file(run_path(out));
+    let _ = std::fs::remove_file(started_path(out));
+}
+
+/// The engine took the render up: its `.run` mark becomes `.started` (a dead engine's started one isn't sent
+/// again; one it never started is).
+pub(crate) fn mark_started(out: &Path) {
+    let _ = std::fs::rename(run_path(out), started_path(out));
 }
 
 /// The render's end is on disk: `out` came, or why not.
@@ -85,10 +97,17 @@ pub(crate) fn told(out: &Path) -> bool {
     out.exists() || err_path(out).exists()
 }
 
-/// Beside `out` from the client's send until the engine told the end: the client's mark of a render under way.
+/// Beside `out` from the client's send until the engine takes it up: the client's mark of a render handed off.
 pub(crate) fn run_path(out: &Path) -> PathBuf {
     let mut p = out.as_os_str().to_owned();
     p.push(".run");
+    PathBuf::from(p)
+}
+
+/// Beside `out` from the engine taking the render up until it told the end.
+pub(crate) fn started_path(out: &Path) -> PathBuf {
+    let mut p = out.as_os_str().to_owned();
+    p.push(".started");
     PathBuf::from(p)
 }
 
