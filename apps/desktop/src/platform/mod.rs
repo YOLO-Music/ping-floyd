@@ -260,6 +260,26 @@ pub fn mark_test_copy(on: bool) {
     let _ = on;
 }
 
+/// Has the screen reader say `text` (the announcer's words): a UI Automation notification on Windows, where GPUI's
+/// status region isn't live. The Mac reads the status region itself.
+pub fn announce(window: &Window, text: &str) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        thread_local!(static SAY: std::cell::RefCell<Option<pf_win::Announcer>> = const { std::cell::RefCell::new(None) });
+        let Ok(RawWindowHandle::Win32(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) else {
+            return;
+        };
+        SAY.with(|s| {
+            s.borrow_mut()
+                .get_or_insert_with(|| pf_win::Announcer::new(h.hwnd.get()))
+                .say(text);
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (window, text);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
