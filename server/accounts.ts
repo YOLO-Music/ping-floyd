@@ -214,7 +214,8 @@ const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(
 // never sees the proof. Never a redirect to 127.0.0.1 (#529: Chrome flags a public page sending a secret there). discord/finish
 // then finds, makes or links the account and makes the session token (never stored but as its hash). Secrets DISCORD_CLIENT_ID/SECRET; tests point DISCORD_AUTH,
 // DISCORD_API and DISCORD_REDIRECT at a fake (scripts/fake-discord.js).
-const discordOn = (env) => !!(env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET);
+// ACCOUNTS_WORKER: the Accounts object is another Worker's (wrangler.next.toml's script_name), which holds the keys
+const discordOn = (env) => !!((env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET) || env.ACCOUNTS_WORKER);
 // New flows' redirect_uri: it must be registered with Discord (OAuth2 > Redirects), or Discord refuses the sign-in page.
 // The callback serves /auth/discord and /oauth/discord either way. Check a new one before switching: open discord/start's
 // url with this redirect_uri in a browser signed in to Discord ("Invalid OAuth2 redirect_uri" = not registered; Discord's
@@ -253,7 +254,8 @@ export const builtIn = (env): string[] =>
     .split(/[\s,]+/)
     .map((s) => s.toLowerCase())
     .filter(Boolean);
-export const isPrivate = (env) => builtIn(env).length > 0;
+// PRIVATE_SERVER = "1" (the Next test site, wrangler.next.toml): private even with no names, so then nobody gets in
+export const isPrivate = (env) => builtIn(env).length > 0 || env.PRIVATE_SERVER === '1';
 export const PRIVATE = 'This server is private. Host your own room with Host in the desktop app.';
 const PRIVATE_SIGNUP = 'This server is private: new accounts are for its developers only. Host your own room with Host in the desktop app.';
 const DNAME = /^[a-z0-9_.]{2,32}$/; // a Discord username as Discord makes them now
@@ -388,6 +390,12 @@ export async function accountHttp(req, env) {
   if (what === 'discord/finish') body.proof = cookie?.[1];
   try {
     const { status = 200, ...res } = await accounts(env).act(what, body, lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'));
+    // Discord sends the browser back to this Worker's callback (the same address unless the Accounts object is another Worker's)
+    if (what === 'discord/start' && typeof res.url === 'string') {
+      const u = new URL(res.url);
+      u.searchParams.set('redirect_uri', DISCORD_REDIRECT(env));
+      res.url = u.href;
+    }
     return out(status, res, cookie ? { 'Set-Cookie': PROOF_COOKIE('', 0) } : {});
   } catch (e) {
     console.error('account', what, e?.message); // the message only: bodies hold passwords

@@ -33,7 +33,7 @@ pub fn rail_icons(rooms: &[String]) -> Vec<String> {
 }
 
 impl Shell {
-    /// In a call: leaving or switching asks first (an unsent riff, clip or a take joins this with the jam room).
+    /// In a call: leaving or switching asks first (an unsent riff or a take joins this with the jam room).
     fn in_call(&self) -> bool {
         self.people
             .members

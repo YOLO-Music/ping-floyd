@@ -127,8 +127,22 @@ enum Garbage {
     Insert(#[allow(dead_code)] Box<dyn Insert>),
 }
 
+/// A strip copied out while the engine taps (a jam take): its audio after the inserts and before the fader,
+/// interleaved stereo, into `ring`.
+pub struct Tap {
+    /// The strip's index.
+    pub strip: usize,
+    /// Where its frames go; a full ring drops them, counted in `dropped`.
+    pub ring: Producer<f32>,
+    /// Frames that didn't fit.
+    pub dropped: u64,
+}
+
 /// The real-time side: a device backend runs it as its [`AudioCallback`].
 pub struct Engine {
+    /// The taps (swapped in by [`Engine::swap_taps`], never allocated here), and whether they copy now.
+    taps: Vec<Tap>,
+    tapping: bool,
     graph: Box<Graph>,
     commands: Consumer<Command>,
     events: Producer<Event>,
@@ -175,6 +189,8 @@ impl Engine {
         let protect = ProtectParams::default();
         let rate = SampleRate::ENGINE.0 as f32;
         let engine = Self {
+            taps: Vec::new(),
+            tapping: false,
             graph: Box::default(),
             commands,
             events,
@@ -341,6 +357,22 @@ impl Engine {
                 strip.process(input, offset, frames, any_solo, monitor, bus, delay, meter);
             }
         }
+        if self.tapping {
+            for tap in &mut self.taps {
+                let Some(strip) = self.graph.strips.get(tap.strip) else {
+                    continue;
+                };
+                let (l, r) = strip.rendered(frames);
+                if tap.ring.slots() < 2 * frames {
+                    tap.dropped += frames as u64;
+                    continue;
+                }
+                for (a, b) in l.iter().zip(r) {
+                    let _ = tap.ring.push(*a); // room was checked
+                    let _ = tap.ring.push(*b);
+                }
+            }
+        }
 
         guard(instrument, GUARD);
         let instrument_peak = peak(instrument);
@@ -398,6 +430,18 @@ fn finish(protect: &mut Fx<Protect>, bus: &mut [f32], frames: usize) {
     protect.process(l, Some(r));
     for x in bus {
         *x = soft_clip(*x);
+    }
+}
+
+impl Engine {
+    /// Exchanges the taps for `taps` (on the audio thread: nothing is allocated or freed here).
+    pub fn swap_taps(&mut self, taps: &mut Vec<Tap>) {
+        std::mem::swap(&mut self.taps, taps);
+    }
+
+    /// Whether the taps copy from the next block on: a take starts and ends on a block's edge.
+    pub fn set_tapping(&mut self, on: bool) {
+        self.tapping = on;
     }
 }
 

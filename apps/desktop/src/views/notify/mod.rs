@@ -73,11 +73,9 @@ impl NotifyUi {
         self.core.view.away
     }
 
-    /// Shows a desktop notification (if that switch is on) whose click opens `target`.
-    pub fn toast(&self, title: &str, body: &str, target: Target) {
-        if self.core.switch(Switch::Toast) {
-            os::show(title, body, &self.clicks, target);
-        }
+    /// Shows a desktop notification whose click opens `target` (a reminder: shown even with the switch off, as today).
+    pub fn remind(&self, title: &str, body: &str, target: Target) {
+        os::show(title, body, &self.clicks, target);
     }
 }
 
@@ -107,14 +105,34 @@ impl Shell {
         self.people.members.iter().find(|p| p.is_me).map(|p| p.name.clone())
     }
 
+    /// The chat column is showing (not the jam room, nor the call in place of the chat).
+    fn chat_shown(&self) -> bool {
+        self.pane == super::Pane::Chat && (self.voice_ui.show_chat || !super::in_voice(&self.people))
+    }
+
+    /// The open channel is what's on screen (no conversation over it).
+    pub(super) fn channel_shown(&self) -> bool {
+        self.chat_shown() && self.people_ui.dm.is_none()
+    }
+
+    /// Shows channel `i`: out of a conversation, the jam room or the call.
+    pub(super) fn show_channel(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.people_ui.dm = None;
+        self.voice_ui.show_chat = true;
+        self.pane = super::Pane::Chat;
+        self.open_channel(i, cx);
+    }
+
     /// Where the user looks now, and Do Not Disturb and Deafen, for the next feed.
     fn notify_view(&mut self) {
-        let n = &mut self.notify_ui.core;
-        n.view = View {
-            away: n.view.away,
-            channel: self.chat.channels.get(self.channel).map(|c| c.name.clone()),
-            dm: self.people_ui.dm.clone(),
+        let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        let view = View {
+            away: self.notify_ui.core.view.away,
+            channel: channel.filter(|_| self.channel_shown()),
+            dm: self.people_ui.dm.clone().filter(|_| self.chat_shown()),
         };
+        let n = &mut self.notify_ui.core;
+        n.view = view;
         n.dnd = self.people_ui.me.me.status.dnd();
         n.deafened = self.room.call.deafened;
     }
@@ -180,11 +198,14 @@ impl Shell {
         match t {
             Target::Channel(c) => {
                 if let Some(i) = self.chat.channels.iter().position(|x| &x.name == c) {
-                    self.people_ui.dm = None;
-                    self.open_channel(i, cx);
+                    self.show_channel(i, cx);
                 }
             }
-            Target::Dm(with) => self.open_dm(with, cx),
+            Target::Dm(with) => {
+                self.pane = super::Pane::Chat;
+                self.voice_ui.show_chat = true;
+                self.open_dm(with, cx);
+            }
         }
         if let Some(h) = self.notify_ui.window {
             cx.defer(move |cx| drop(h.update(cx, |_, w, _| w.activate_window())));
@@ -201,7 +222,12 @@ impl Shell {
             for c in read_all(&self.chat) {
                 self.send_command(c);
             }
-        } else if let Some(c) = self.chat.channels.get(self.channel).filter(|c| c.unread > 0) {
+        } else if let Some(c) = self
+            .chat
+            .channels
+            .get(self.channel)
+            .filter(|c| c.unread > 0 && self.channel_shown())
+        {
             self.send_command(Command::MarkRead {
                 channel: c.name.clone(),
             });
@@ -274,10 +300,7 @@ impl Shell {
                     )
                 })
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    s.people_ui.dm = None;
-                    s.voice_ui.show_chat = true;
-                    s.pane = super::Pane::Chat;
-                    s.open_channel(i, cx);
+                    s.show_channel(i, cx);
                 }))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
@@ -436,6 +459,7 @@ impl Shell {
                 d.child(
                     div()
                         .id("babytalk-chip")
+                        .role(Role::Status)
                         .px_2()
                         .rounded(px(10.))
                         .bg(rgb(pal().row))
@@ -636,6 +660,8 @@ impl Shell {
                     .text_color(rgb(pal().muted))
                     .child("No notifications, sounds or flashes; the badge stays."),
             );
+        // shortcut: the sound switches and the jam ones are stored (today's keys, synced) but nothing reads them until the
+        // engine's one-shot output (#994) and the jam notifications land; wire them there
         for (i, &sw) in Switch::ALL.iter().enumerate() {
             let head = match sw {
                 Switch::MessageSound => Some("Sounds"),

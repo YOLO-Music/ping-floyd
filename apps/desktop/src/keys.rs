@@ -313,12 +313,7 @@ pub fn ptt_ignored_while_typing(acc: &str) -> bool {
 }
 
 /// The global hotkeys' actions, in the order the dialog lists them.
-pub const HOTKEYS: [(&str, &str); 4] = [
-    ("mute", "Mute"),
-    ("deafen", "Deafen"),
-    ("clip", "Clip that"),
-    ("overlay", "Overlay controls"),
-];
+pub const HOTKEYS: [(&str, &str); 3] = [("mute", "Mute"), ("deafen", "Deafen"), ("overlay", "Overlay controls")];
 
 /// The keys the user chose: none by default (opt-in). Kept in `keys.json` in Next's settings folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,7 +445,7 @@ mod tests {
         assert!(k.status(false)["mute"].starts_with("Another app"));
         k.set_global("deafen", None).unwrap();
         assert_eq!(k.status(false)["mute"], "");
-        assert!(k.set_global("clip", Some("M".into())).is_err());
+        assert!(k.set_global("overlay", Some("M".into())).is_err());
     }
 
     #[test]

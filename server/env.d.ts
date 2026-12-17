@@ -17,6 +17,7 @@ declare namespace Cloudflare {
     ALLOWED_DISCORD?: string; // a private server: allowed Discord usernames, comma-separated (accounts.ts isPrivate)
     // vars: tests and fakes point these elsewhere or shrink the limits
     ACCOUNT_CALLS?: string;
+    ACCOUNTS_WORKER?: string; // the Worker whose Accounts object this uses (wrangler.next.toml): Discord sign-in on without keys here
     ACCOUNTS_TEST?: string;
     ADDR_WRITES?: string;
     BUSY_CACHE_MS?: string;
@@ -38,6 +39,7 @@ declare namespace Cloudflare {
     JOIN_LIMIT?: string;
     JOIN_WAIT_MS?: string;
     KLIPY_API?: string;
+    PRIVATE_SERVER?: string; // "1": private even with no ALLOWED_DISCORD names (nobody gets in then)
     MYINSTANTS?: string;
     PREVIEW_API?: string;
     OFFLINE_MAX?: string;

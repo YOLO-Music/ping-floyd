@@ -104,9 +104,14 @@ mod mac {
         for _ in 0..20 {
             match file.try_lock() {
                 Ok(()) => {
-                    let socket = listen(dir, shows)?;
-                    file.set_len(0)?;
-                    file.write_all(socket.as_os_str().as_bytes())?;
+                    // keep the lock even when later launches can't reach us: two copies on one settings folder is worse
+                    let socket = listen(dir, shows).and_then(|socket| {
+                        file.set_len(0)?;
+                        file.write_all(socket.as_os_str().as_bytes())
+                    });
+                    if let Err(e) = socket {
+                        eprintln!("single-instance: a second launch can't reach this copy: {e}");
+                    }
                     return Ok(Some(file));
                 }
                 Err(TryLockError::WouldBlock) => {}
@@ -174,6 +179,7 @@ mod mac {
             drop(first);
             let (tx, _) = unbounded_channel();
             assert!(acquire(&dir, tx).unwrap().is_some(), "free again once the first ends");
+            let _ = std::fs::remove_file(OsStr::from_bytes(&std::fs::read(dir.join("instance.lock")).unwrap()));
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
