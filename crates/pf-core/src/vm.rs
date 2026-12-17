@@ -60,6 +60,8 @@ pub struct RoomVm {
     pub voice_channels: Vec<String>,
     /// The admin key the room gave us (keep it, join with it next time).
     pub key: Option<String>,
+    /// The room's key for jam audio downloads (`…/jam/blob/<id>?key=`), this session's.
+    pub jam_key: Option<String>,
 }
 revised!(RoomVm);
 

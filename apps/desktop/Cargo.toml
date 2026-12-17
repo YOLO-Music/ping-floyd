@@ -22,6 +22,8 @@ rubato = "5.1.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+# the jam room's file transfers (jam_files.rs); already in the workspace through pf-core
+ureq = "3"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 jiff = "1"

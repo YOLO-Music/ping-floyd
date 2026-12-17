@@ -1443,6 +1443,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.room.lite = false;
         self.room.open = f.open == Some(true);
         self.room.voice_channels = f.voice_channels.unwrap_or_default();
+        self.room.jam_key = f.jam_key;
         self.take_key(f.key);
         self.mine.extend(f.mine.unwrap_or_default());
         self.set_channels(&f.channels, &f.topics);

@@ -1,6 +1,7 @@
 //! Next's identity and start-up files (ADR-003).
 pub mod capture;
 pub mod jam_export;
+pub mod jam_files;
 pub mod keys;
 pub mod mixer;
 pub mod rooms;

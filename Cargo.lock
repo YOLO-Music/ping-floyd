@@ -4438,6 +4438,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
+ "ureq",
  "velopack",
  "windows-sys 0.61.2",
 ]
