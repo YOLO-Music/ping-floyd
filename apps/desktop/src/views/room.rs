@@ -80,7 +80,8 @@ impl Shell {
             None => chat.into_any_element(),
         };
         // the call or the chat, as in Discord; the jam room takes the column when it is open
-        let main = if self.pane == super::Pane::Jam {
+        // one view in one window: while the song is in its own, the room shows the chat
+        let main = if self.pane == super::Pane::Jam && self.jam_window.is_none() {
             div().size_full().child(self.jam.clone()).into_any_element()
         } else {
             self.render_call(window, cx).map_or(chat, IntoElement::into_any_element)

@@ -170,6 +170,12 @@ impl Shell {
             .child(icon(if jam_on { "arrow-left" } else { "guitar" }, 18., rgb(p.muted)))
             .child(if jam_on { "Back to chat" } else { "Jam room" })
             .on_click(cx.listener(|s, _, window, cx| {
+                // the song is in its own window: bring that forward instead
+                if let Some(h) = s.jam_window
+                    && h.update(cx, |_, w, _| w.activate_window()).is_ok()
+                {
+                    return;
+                }
                 s.pane = if s.pane == super::Pane::Jam {
                     super::Pane::Chat
                 } else {
