@@ -362,15 +362,15 @@ pub struct Engine {
     scanning: Mutex<()>,
     mute_audio: bool,
     /// Re-lists the devices when the system's default output changes (kept for the app's life).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     _default_output: Option<pf_engine::DefaultOutputWatch>,
 }
 
-/// Friends follow the Mac's default output: on a change, the engine lists its devices again (a test copy touches
+/// Friends follow the system's default output: on a change, the engine lists its devices again (a test copy touches
 /// no system device).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn watch_default_output(client: Option<&Arc<Client>>) -> Option<pf_engine::DefaultOutputWatch> {
-    // Core Audio's thread only pokes a channel; this thread asks the engine (a burst of changes is one listing), and
+    // The OS's notification thread only pokes a channel; this thread asks the engine (a burst of changes is one listing), and
     // holds the client weakly so the engine still shuts down with the app.
     let client = Arc::downgrade(client?);
     let (poke, pokes) = std::sync::mpsc::channel::<()>();
@@ -379,7 +379,11 @@ fn watch_default_output(client: Option<&Arc<Client>>) -> Option<pf_engine::Defau
             while pokes.try_recv().is_ok() {}
             let Some(c) = client.upgrade() else { break };
             c.send(&Request::Devices {
-                backend: BackendKind::CoreAudio,
+                backend: if cfg!(windows) {
+                    BackendKind::Wasapi
+                } else {
+                    BackendKind::CoreAudio
+                },
             });
         }
     });
@@ -427,7 +431,7 @@ impl Engine {
             found: Mutex::default(),
             scanning: Mutex::default(),
             mute_audio,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             _default_output: watch_default_output(client.as_ref().filter(|_| !mute_audio)),
         };
         (engine, taps)

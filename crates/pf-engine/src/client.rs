@@ -125,6 +125,9 @@ struct Inner {
     broken: bool,
     /// Rebounces sent to no engine (before the first is up, between restarts): the next one gets them (#1267).
     renders: Vec<Request>,
+    /// Rebounces given to the running engine, while their `.run` mark is there: one that dies with them says why on
+    /// disk, or the app waits for nothing.
+    rendering: Vec<wire::JamRender>,
     /// Engines that ended by themselves (a crash, a hang) so far.
     ended: u32,
 }
@@ -203,6 +206,9 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     if matches!(request, Request::Open { .. } | Request::OpenInput { .. }) {
         g.revive = true;
     }
+    if let (Request::JamRender(r), Some(_)) = (request, &g.stdin) {
+        crate::render::mark_handed(&r.out); // before the engine can take it up
+    }
     // a dead pipe: the restart sends the state
     let sent = g
         .stdin
@@ -210,13 +216,26 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
         .is_some_and(|stdin| wire::write_body(stdin, &body).is_ok());
     // a render's end is told only on disk, so a lost one is waited for forever: the next engine gets it (#1267:
     // on Windows the engine's pipe comes after a request sent right after `Client::start`)
-    if !sent && matches!(request, Request::JamRender(_)) {
-        if g.renders.len() >= MAX_RENDERS {
-            eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
-            g.renders.remove(0);
+    if let Request::JamRender(r) = request {
+        if sent {
+            g.rendering
+                .retain(|x| crate::render::run_path(&x.out).exists() || crate::render::started_path(&x.out).exists());
+            g.rendering.push(r.clone());
+        } else {
+            wait_for_engine(&mut g, request.clone());
         }
-        g.renders.push(request.clone());
     }
+}
+
+/// Keeps a rebounce for the next engine; past [`MAX_RENDERS`] the oldest is dropped, and says so on disk.
+fn wait_for_engine(g: &mut Inner, request: Request) {
+    if g.renders.len() >= MAX_RENDERS {
+        eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
+        if let Request::JamRender(r) = g.renders.remove(0) {
+            crate::render::refuse(&r.out, "Too many rebounces waited for the engine.");
+        }
+    }
+    g.renders.push(request);
 }
 
 /// The backing track as the engine plays it ([`Client::backing`]): samples at 48 kHz.
@@ -290,6 +309,7 @@ impl Client {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            rendering: Vec::new(),
             ended: 0,
         }));
         let (tx, rx) = mpsc::channel();
@@ -810,6 +830,10 @@ impl Supervisor {
                         let _ = wire::write(pipe, &request);
                     }
                     for request in std::mem::take(&mut g.renders) {
+                        if let Request::JamRender(r) = &request {
+                            crate::render::mark_handed(&r.out);
+                            g.rendering.push(r.clone());
+                        }
                         let _ = wire::write(pipe, &request);
                     }
                 }
@@ -834,6 +858,20 @@ impl Supervisor {
             let takes = std::mem::take(&mut lock(&self.inner).state.jam_takes);
             for p in &takes {
                 crate::jam::recover(p);
+            }
+            // and its rebounces: one it started and didn't end says so (a plug-in that crashed it would crash the
+            // next engine too); one it never took up goes to the next engine
+            {
+                let mut g = lock(&self.inner);
+                for r in std::mem::take(&mut g.rendering) {
+                    if crate::render::told(&r.out) {
+                        crate::render::unmark(&r.out);
+                    } else if crate::render::started_path(&r.out).exists() {
+                        crate::render::refuse(&r.out, "The engine stopped during the rebounce.");
+                    } else if crate::render::run_path(&r.out).exists() {
+                        wait_for_engine(&mut g, Request::JamRender(r));
+                    }
+                }
             }
             lock(&self.inner).ended += 1;
 
@@ -952,6 +990,12 @@ impl Supervisor {
 
     /// After giving up: waits until the app opens a device again (true) or quits (false).
     fn wait_for_revive(&self) -> bool {
+        // no engine until the app opens one again: the rebounces waiting for one fail now, not whenever that is
+        for request in std::mem::take(&mut lock(&self.inner).renders) {
+            if let Request::JamRender(r) = request {
+                crate::render::refuse(&r.out, "The engine stopped and won't restart until you open a device.");
+            }
+        }
         loop {
             {
                 let g = lock(&self.inner);
@@ -1195,6 +1239,7 @@ mod tests {
                 revive: false,
                 broken: false,
                 renders: Vec::new(),
+                rendering: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),
@@ -1238,6 +1283,7 @@ mod tests {
                 revive: false,
                 broken: false,
                 renders: Vec::new(),
+                rendering: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),
@@ -1268,6 +1314,7 @@ mod tests {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            rendering: Vec::new(),
             ended: 0,
         });
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -1294,9 +1341,12 @@ mod tests {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            rendering: Vec::new(),
             ended: 0,
         });
         let (tx, _rx) = std::sync::mpsc::channel();
+        let dir = std::env::temp_dir().join(format!("pf-render-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         let render = |n: usize| {
             Request::JamRender(crate::wire::JamRender {
                 strip: n,
@@ -1304,14 +1354,26 @@ mod tests {
                 from: 0,
                 length: 1,
                 tail: 0,
-                out: "b.wav".into(),
+                out: dir.join(format!("{n}.wav")),
             })
         };
         for n in 0..super::MAX_RENDERS + 5 {
             super::send(&inner, &tx, &render(n));
         }
-        let g = inner.lock().unwrap();
+        let mut g = inner.lock().unwrap();
         assert_eq!(g.renders.len(), super::MAX_RENDERS);
         assert_eq!(g.renders[0], render(5), "the first five were dropped");
+        // a dead engine's never-started one, sent again, keeps the cap too
+        super::wait_for_engine(&mut g, render(99));
+        assert_eq!(
+            (g.renders.len(), g.renders.last()),
+            (super::MAX_RENDERS, Some(&render(99)))
+        );
+        assert!(
+            dir.join("4.wav.err").exists() && dir.join("5.wav.err").exists(),
+            "a dropped one says so"
+        );
+        drop(g);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -20,6 +20,13 @@ pub const RATE_WITHOUT_PINGS: f64 = 300.0 * 1024.0;
 /// How often the sender pings in a call, in ms.
 pub const PING_EVERY_MS: u64 = 250;
 
+/// A sender that serves ranges (to an asker whose ask said `ranged`) says this after the name line, and then sends bytes
+/// only for what is asked, one `range:<start>-<end>` text at a time (bytes `start..end`). A sender from before it sends the
+/// whole file there instead, so an asker that sees bytes first is downloading the file whole.
+pub const RANGED: &str = "ranged";
+/// The most one range request may ask for.
+pub const RANGE_MAX: u64 = 16 << 20;
+
 /// What the sender says first: the file's name, size and type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
@@ -35,6 +42,21 @@ pub struct Meta {
 pub fn meta_ok(text: &str, shown: &str) -> Option<Meta> {
     let meta: Meta = serde_json::from_str(text).ok()?;
     (!shown.is_empty() && meta.size <= FILE_MAX && un_bidi(&meta.name) == shown).then_some(meta)
+}
+
+/// The asker's request for bytes `start..end` of the file.
+#[must_use]
+pub fn range_text(start: u64, end: u64) -> String {
+    format!("range:{start}-{end}")
+}
+
+/// What a `range:<start>-<end>` text asks of a file of `size` bytes: `None` when it isn't one, is empty, runs past the
+/// end or is over [`RANGE_MAX`].
+#[must_use]
+pub fn range_ok(text: &str, size: u64) -> Option<(u64, u64)> {
+    let (a, b) = text.strip_prefix("range:")?.split_once('-')?;
+    let (start, end) = (a.parse::<u64>().ok()?, b.parse::<u64>().ok()?);
+    (start < end && end <= size && end - start <= RANGE_MAX).then_some((start, end))
 }
 
 /// Whether `size` bytes fit the size the chat's card shows (`fileSize`: `300 KB`, `3.2 MB`, `1.50 GB`), give or take
@@ -166,6 +188,26 @@ mod tests {
         );
         assert!(!fits_shown(1_000_000_000, "3 KB") && !fits_shown(5_000_000, "3.2 MB"));
         assert!(!fits_shown(10, "") && !fits_shown(10, "3 TB") && !fits_shown(10, "x KB"));
+    }
+
+    #[test]
+    fn a_range_is_inside_the_file_and_not_huge() {
+        assert_eq!(range_ok(&range_text(10, 20), 100), Some((10, 20)));
+        assert_eq!(range_ok("range:0-100", 100), Some((0, 100)));
+        for bad in [
+            "range:5-5",
+            "range:6-5",
+            "range:0-101",
+            "range:-1-5",
+            "range:a-b",
+            "range:1",
+            "ready",
+            "range:0-16777217",
+        ] {
+            assert_eq!(range_ok(bad, 100), None, "{bad}");
+        }
+        assert_eq!(range_ok("range:0-16777216", 1 << 30), Some((0, RANGE_MAX)));
+        assert_eq!(range_ok("range:0-16777217", 1 << 30), None);
     }
 
     #[test]

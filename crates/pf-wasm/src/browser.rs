@@ -492,6 +492,34 @@ impl App {
         })
     }
 
+    /// Opens a friend's file to play as it comes: a `DirectFile` to pull byte ranges from, or, from a sender that can't
+    /// serve ranges, the whole file as a `Blob` (rejected as too big over `max_whole` MB). `progress(percent)` is for the
+    /// whole-file case.
+    #[wasm_bindgen(js_name = streamFile)]
+    pub fn stream_file(
+        &self,
+        from: u32,
+        id: String,
+        name: String,
+        size: String,
+        progress: js_sys::Function,
+        max_whole: f64,
+    ) -> js_sys::Promise {
+        let files = self.files.clone();
+        wasm_bindgen_futures::future_to_promise(async move {
+            files
+                .stream(
+                    pf_proto::MemberId(from),
+                    id,
+                    (name, size),
+                    progress,
+                    (max_whole * 1_048_576.0) as u64,
+                )
+                .await
+                .map_err(|why| JsValue::from_str(why.text()))
+        })
+    }
+
     /// Where the user looks (`{url, away, channel, dm, dnd, deafened}`): the notifications follow it.
     #[wasm_bindgen(js_name = notifyView)]
     pub fn notify_view(&self, json: &str) -> Result<(), JsError> {

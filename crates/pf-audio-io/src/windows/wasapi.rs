@@ -15,7 +15,7 @@ use ::windows::Win32::Media::Audio::{
     AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE_ACTIVE,
     EDataFlow, IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
     IMMEndpoint, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
-    eCapture, eRender,
+    eCapture, eConsole, eRender,
 };
 use ::windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
 use ::windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
@@ -175,6 +175,25 @@ impl From<::windows::core::Error> for Error {
         } else {
             Self::Driver(e.message())
         }
+    }
+}
+
+/// Windows' default output endpoint (the console role's), by its id; `None` with no output at all.
+///
+/// # Errors
+/// COM failing to list endpoints.
+pub fn default_output() -> Result<Option<DeviceId>, Error> {
+    com_on_caller();
+    // SAFETY: COM is initialised on this thread; the id string is freed once copied.
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let Ok(device) = all.GetDefaultAudioEndpoint(eRender, eConsole) else {
+            return Ok(None);
+        };
+        let p = device.GetId()?;
+        let id = p.to_string();
+        CoTaskMemFree(Some(p.0.cast()));
+        Ok(Some(DeviceId(id.map_err(|e| Error::Driver(e.to_string()))?)))
     }
 }
 

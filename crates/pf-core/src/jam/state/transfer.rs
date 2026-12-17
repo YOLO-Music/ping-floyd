@@ -716,6 +716,8 @@ impl JamState {
             name: "A file of this song".into(),
             up: false,
             error: Some(why.clone()),
+            track: None,
+            span: None,
             path: None,
         });
         rows.iter()
@@ -728,6 +730,10 @@ impl JamState {
                     .to_owned(),
                 up: true,
                 error: self.stuck.get(&r.id).cloned(),
+                track: r.payload["msg"].get("track").cloned(),
+                span: r.payload["msg"]["start"]
+                    .as_f64()
+                    .zip(r.payload["msg"]["length"].as_f64()),
                 path: str_of(&r.payload, "path").map(PathBuf::from),
             })
             .chain(failed)
@@ -764,6 +770,19 @@ impl JamState {
             }
         }
         out
+    }
+
+    /// What "Move N takes to Google Drive" shows: nothing without a Drive linked, else the files this computer has.
+    pub(super) fn movable_here(&self) -> usize {
+        let Some(dir) = self.dir.as_ref().filter(|_| self.drive_linked) else {
+            return 0;
+        };
+        (self.movable().into_iter())
+            .filter(|(_, _, f)| {
+                let ext = f.ext.clone().unwrap_or_else(|| "wav".into());
+                cache_file(dir, &f.blob, &ext).is_some_and(|p| disk::exists(&p))
+            })
+            .count()
     }
 
     /// Move N takes: an outbox row per movable file this computer has (the open song fetches them all first).
