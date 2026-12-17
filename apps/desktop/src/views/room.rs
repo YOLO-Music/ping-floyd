@@ -46,7 +46,11 @@ impl Shell {
             &channels,
             Some(self.channel),
             move |i, _, cx| {
-                t.update(cx, |s, cx| s.open_channel(i, cx)).ok();
+                t.update(cx, |s, cx| {
+                    s.voice_ui.show_chat = true;
+                    s.open_channel(i, cx);
+                })
+                .ok();
             },
         );
         let people_list = list("people", "People", &people, None, |_, _, _| {});
@@ -104,6 +108,7 @@ impl Shell {
             );
         }
         main = main.child(self.message.clone());
+        let main = self.render_call(cx).map_or(main, |c| c.flex_1().min_w(px(0.)));
 
         let mut side = div()
             .w(px(200.))
@@ -116,6 +121,7 @@ impl Shell {
             .child(channel_list)
             .child("People")
             .child(people_list)
+            .child(self.render_voice_list(cx))
             .child(leave);
         let t = this.clone();
         side = side.child(update_box(&self.update, move |_, cx| {

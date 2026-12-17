@@ -5,6 +5,8 @@ mod join;
 mod overlay;
 mod room;
 mod saved;
+mod shortcuts;
+pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod time;
 
 use std::collections::BTreeMap;
@@ -26,9 +28,7 @@ use crate::update::{UpdateState, Updater};
 use crate::widgets::TextInput;
 use crate::write_bench_line;
 
-const TEXT: u32 = 0x00cd_d6f4;
-const PANEL: u32 = 0x0031_3244;
-const ERROR: u32 = 0x00f3_8ba8;
+use crate::theme::{ACCENT, BG, ERROR, ON_ACCENT, PANEL, TEXT};
 
 /// What start-up hands the shell.
 pub struct Wiring {
@@ -142,17 +142,19 @@ pub fn bind_keys(cx: &mut App) {
 
 /// A labelled button a screen reader can find and press.
 fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true)
-        .px_3()
-        .py_1()
-        .bg(rgb(0x0089_b4fa))
-        .text_color(rgb(0x001e_1e2e))
-        .child(label)
+    crate::widgets::a11y::focus_ring(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .focusable()
+            .tab_stop(true)
+            .px_3()
+            .py_1()
+            .bg(rgb(ACCENT))
+            .text_color(rgb(ON_ACCENT)),
+    )
+    .child(label)
 }
 
 /// The window's one view.
@@ -195,9 +197,8 @@ pub struct Shell {
     /// How often we used each reaction (the tools bar shows the top three).
     react_use: BTreeMap<String, u32>,
     saved_msgs: Vec<saved::SavedMsg>,
-    settings: PathBuf,
     menu: Option<overlay::OpenMenu>,
-    dialog: Option<overlay::Dialog>,
+    modal: Option<overlay::Modal>,
     name: Entity<TextInput>,
     address: Entity<TextInput>,
     password: Entity<TextInput>,
@@ -205,6 +206,12 @@ pub struct Shell {
     focus: Option<Focus>,
     started: Instant,
     bench_log: Option<PathBuf>,
+    keys: crate::keys::Keys,
+    settings: PathBuf,
+    switcher: Option<shortcuts::Switcher>,
+    shortcuts: Option<shortcuts::Shortcuts>,
+    dialog: crate::widgets::a11y::FocusRule,
+    announcer: crate::widgets::a11y::Announcer,
     exit_after_first_frame: bool,
 }
 
@@ -324,9 +331,8 @@ impl Shell {
             messages_focus: cx.focus_handle(),
             react_use: Self::load_react_use(&w.settings),
             saved_msgs: Self::load_saved(&w.settings),
-            settings: w.settings.clone(),
             menu: None,
-            dialog: None,
+            modal: None,
             name,
             address,
             password,
@@ -334,6 +340,12 @@ impl Shell {
             focus: Some(Focus::Join),
             started: w.started,
             bench_log: w.bench_log,
+            keys: crate::keys::Keys::load(&w.settings),
+            settings: w.settings.clone(),
+            switcher: None,
+            shortcuts: None,
+            dialog: crate::widgets::a11y::FocusRule::new(cx),
+            announcer: crate::widgets::a11y::Announcer::default(),
             exit_after_first_frame: w.exit_after_first_frame,
         };
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
@@ -421,7 +433,10 @@ impl Shell {
 
     fn event(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
-            Event::Notice(s) => self.notice = Some(s),
+            Event::Notice(s) => {
+                self.announcer.say(&s);
+                self.notice = Some(s);
+            }
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
             // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
             Event::Key(k) => {
@@ -431,7 +446,8 @@ impl Shell {
                     tracing::warn!("keeping the admin key: {e}");
                 }
             }
-            Event::Moved => {}
+            // shortcut: the jam room has no view yet, its events are dropped; PR B (#958) shows them
+            Event::Moved | Event::Jam(_) => {}
         }
         cx.notify();
     }
@@ -508,7 +524,7 @@ impl Shell {
             pf_core::chat::slash::Outcome::Chat => {}
             pf_core::chat::slash::Outcome::Run(c) => {
                 self.notice = None;
-                self.send_command(c);
+                self.send_command(*c);
                 self.message.update(cx, |t, cx| t.set_text("", cx));
                 cx.notify();
                 return;
@@ -556,20 +572,25 @@ impl Render for Shell {
             };
             window.focus(&field.focus_handle(cx), cx);
         }
+        self.settle_dialog_focus(window, cx);
+        let dialog = self.render_dialog(cx);
         let body = match screen(&self.room.phase, self.entered) {
             Screen::Room => self.render_room(window, cx).into_any_element(),
             Screen::Join => self.render_join(cx).into_any_element(),
         };
         let overlays = self.render_overlays(window, cx);
-        div()
+        let root = div()
             .size_full()
             .relative()
-            .bg(rgb(0x001e_1e2e))
+            .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(14.))
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
-            .child(body)
+            .child(body);
+        Self::on_shortcut_actions(root, cx)
+            .child(self.announcer.element())
+            .children(dialog)
             .children(overlays)
     }
 }
