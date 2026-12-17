@@ -162,6 +162,7 @@ pub struct Room {
     last_join: u64,
     /// Each address's writes today: lockoutKey -> (UTC day, count).
     // shortcut: in memory, so a restart of the host forgets today's counts; store them if a flooder ever restarts it
+    // shortcut: one entry per address a day (dropped at 00:00 UTC), like `fails`; cap it if strangers ever pile them up
     writes: HashMap<String, (u64, u32)>,
     /// The time in ms; tests set their own.
     pub clock: fn() -> u64,
