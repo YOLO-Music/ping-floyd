@@ -61,7 +61,7 @@ fn tone(kind: &str, f: f64, t: f64, len: f64) -> f64 {
         }
         "pad" => {
             let v: f64 = [0.997, 1.0, 1.003].iter().map(|d| saw(f * d * s)).sum::<f64>() / 3.0;
-            0.4 * v * env(t, len, 0.3 * RATE, 1e9, 0.5 * RATE)
+            0.4 * v * env(t, len, 0.3 * RATE, 1e9, 0.3 * RATE)
         }
         _ => {
             // keys: a decaying sine with a little bell on top

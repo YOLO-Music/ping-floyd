@@ -498,6 +498,19 @@ impl MixerWindow {
             self.vm.strips.len()
         ));
         self.send(MixerCommand::Move { strip: id, to });
+        // the line is for a screen reader to catch once: it goes after a few seconds (unless a newer move replaced it)
+        let said = self.moved.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+            this.update(cx, |m, cx| {
+                if m.moved == said {
+                    m.moved = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 

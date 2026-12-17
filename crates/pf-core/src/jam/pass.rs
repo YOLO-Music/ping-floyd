@@ -373,13 +373,15 @@ pub fn bounce_jobs(was: Option<&Value>, song: &Value, me: &str) -> Vec<BounceJob
             continue;
         };
         for c in list(t, "clips") {
-            if str_of(c, "by") != Some(me) || !due.iter().any(|d| same(Some(d), get(c, "id"))) {
+            let v = nan(c, "v");
+            // the room places a bounce by its region's version: a region without one can't take it
+            if str_of(c, "by") != Some(me) || !v.is_finite() || !due.iter().any(|d| same(Some(d), get(c, "id"))) {
                 continue;
             }
             jobs.push(BounceJob {
                 track: get(t, "id").cloned().unwrap_or(Value::Null),
                 clip: get(c, "id").cloned().unwrap_or(Value::Null),
-                v: nan(c, "v"),
+                v,
                 name: str_of(t, "name").unwrap_or("MIDI").to_owned(),
                 kind: kind.to_owned(),
                 notes: render_notes(c, bpm),
