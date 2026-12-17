@@ -202,7 +202,7 @@ pub struct Shell {
     saved: Saved,
     room: RoomVm,
     chat: Rc<ChatVm>,
-    people: PeopleVm,
+    people: Rc<PeopleVm>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
     joining: Option<Joining>,
@@ -393,7 +393,7 @@ impl Shell {
             saved,
             room: RoomVm::default(),
             chat: Rc::default(),
-            people: PeopleVm::default(),
+            people: Rc::default(),
             share,
             voice_ui: call_view::VoiceUi::default(),
             joining: None,
@@ -527,11 +527,12 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        self.keep_my_name(&v, cx);
         self.voice_roster(&v);
         if in_voice(&self.people) && !in_voice(&v) {
             self.left_voice();
         }
-        self.people = v;
+        self.people = Rc::new(v);
         cx.notify();
     }
 
