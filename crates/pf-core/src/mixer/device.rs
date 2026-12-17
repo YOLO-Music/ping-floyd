@@ -86,7 +86,7 @@ impl Mixer {
         vec![self.layout()]
     }
 
-    fn listed(&self) -> &[AudioDevice] {
+    pub(super) fn listed(&self) -> &[AudioDevice] {
         self.devices.as_deref().unwrap_or_default()
     }
 

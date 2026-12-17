@@ -824,3 +824,163 @@ fn a_slot_today_saved_takes_the_scanned_plug_ins_uid_by_its_alias() {
     assert_eq!(vm.strips[0].slots[1].credit.as_deref(), Some("Powered by TONE3000"));
     assert!(vm.strips[0].slots.iter().all(|s| s.problem.is_none()));
 }
+
+fn scene(m: &mut Mixer, st: &MemStorage, cmd: pf_core::SceneCommand) -> Vec<EngineChange> {
+    m.apply(C::Scene(cmd), st)
+}
+
+#[test]
+fn a_scene_saves_the_mix_and_loads_it_back_with_its_low_latency_racks() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: "Interface".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    m.apply(
+        C::Place {
+            at: at(1, 0),
+            uid: Some("VST3-amp".into()),
+        },
+        &st,
+    );
+    m.apply(C::Protect(false), &st);
+    assert!(
+        m.vm().ask_before_load,
+        "an unsaved mix with a Low latency strip asks first"
+    );
+    scene(
+        &mut m,
+        &st,
+        S::Save {
+            name: "  ".into(),
+            at: 1,
+        },
+    );
+    let vm = m.vm();
+    assert_eq!(vm.scenes.len(), 1);
+    assert_eq!(vm.scenes[0].name, "Scene 1");
+    assert_eq!(vm.scene_status.as_deref(), Some("Saved Scene 1"));
+    let id = vm.scenes[0].id.clone();
+    assert!(st.get(&format!("presetRacks:{id}")).unwrap().contains("VST3-amp"));
+
+    // the mix changes, then the scene comes back: two strips, the rack under a new key, Protect off
+    m.apply(C::Remove(StripId(1)), &st);
+    m.apply(C::Protect(true), &st);
+    let out = scene(&mut m, &st, S::Load(id.clone()));
+    assert!(out.contains(&EngineChange::Protect { on: false }));
+    let vm = m.vm();
+    assert_eq!(vm.strips.len(), 2);
+    assert!(vm.strips[1].low_latency);
+    assert_eq!(vm.strips[1].slots[0].uid.as_deref(), Some("VST3-amp"));
+    assert_eq!(vm.scene_status.as_deref(), Some("Loaded Scene 1"));
+    assert_eq!(Mixer::load(&st).vm().strips.len(), 2, "saved as the mix");
+
+    // rename, then delete: gone for good, its racks too
+    scene(
+        &mut m,
+        &st,
+        S::Rename {
+            id: id.clone(),
+            name: "Band".into(),
+        },
+    );
+    assert_eq!(m.vm().scenes[0].name, "Band");
+    scene(&mut m, &st, S::Delete(id.clone()));
+    assert!(m.vm().scenes.is_empty());
+    assert!(st.get("presetsGone").unwrap().contains(&id));
+    assert!(st.get(&format!("presetRacks:{id}")).is_none());
+}
+
+#[test]
+fn a_scene_from_another_computer_keeps_its_strips_but_says_the_plug_in_settings_stayed_there() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    st.set(
+        "scenes",
+        r#"[{"id":"0b8f6f8e-1c1a-4b7e-9d6e-2f1e0c9a7b11","name":"Gig","at":1,"protect":true,
+            "inputs":[{"id":"","label":"","key":"a1"},{"id":"","label":"","key":"b2","type":"guitar"}]}]"#,
+    );
+    let mut m = Mixer::load(&st);
+    assert_eq!(m.vm().scenes.len(), 1);
+    scene(&mut m, &st, S::Load("0b8f6f8e-1c1a-4b7e-9d6e-2f1e0c9a7b11".into()));
+    let vm = m.vm();
+    assert_eq!(vm.strips.len(), 2);
+    assert!(
+        vm.scene_status
+            .unwrap()
+            .ends_with("Plug-in settings for its Low latency strips are on the computer that saved it")
+    );
+}
+
+#[test]
+fn a_strip_preset_fits_its_own_kind_and_keeps_the_strips_place() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Gate {
+            strip: StripId(0),
+            on: true,
+        },
+        &st,
+    );
+    m.apply(
+        C::Fader {
+            strip: StripId(0),
+            db: -6.0,
+        },
+        &st,
+    );
+    m.apply(
+        C::Name {
+            strip: StripId(0),
+            name: "Lead".into(),
+        },
+        &st,
+    );
+    scene(
+        &mut m,
+        &st,
+        S::SavePreset {
+            strip: StripId(0),
+            name: "Vox".into(),
+            looks: false,
+            at: 1,
+        },
+    );
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: "USB mic".into(),
+            low_latency: false,
+        },
+        &st,
+    );
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: "Interface".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    let vm = m.vm();
+    assert_eq!(vm.strips[1].presets.len(), 1, "a mic preset fits a mic strip");
+    assert!(vm.strips[2].presets.is_empty(), "not a Low latency one");
+    assert_eq!(vm.strips[2].other_presets, 1);
+    let id = vm.strips[1].presets[0].id.clone();
+    scene(&mut m, &st, S::LoadPreset { strip: StripId(1), id });
+    let vm = m.vm();
+    let v = &vm.strips[1];
+    assert_eq!(v.id, StripId(1), "the same strip, in its place");
+    assert_eq!(v.gate.as_ref().unwrap().text, "−50 dB", "the processing came");
+    assert_eq!(v.fader_text, "0.0 dB", "without looks, the fader stays");
+    assert_ne!(v.name, "Lead");
+    assert_eq!(vm.strips.len(), 3);
+}

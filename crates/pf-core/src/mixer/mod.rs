@@ -7,6 +7,7 @@
 //! Each strip's 15 slots are Next's own, under `rack:<key>` (pf-audio's `Rack` JSON).
 
 mod device;
+mod scenes;
 mod vm;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ use crate::platform::{MaybeSend, Storage};
 use crate::vm::Revised;
 
 pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
+pub use scenes::{SavedVm, SceneCommand};
 pub use vm::{AudioDeviceVm, GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
 /// Insert slots per strip (ADR-030, Logic's count).
@@ -208,6 +210,8 @@ pub enum MixerCommand {
         strip: StripId,
         channel: Option<u16>,
     },
+    /// Scenes and strip presets.
+    Scene(SceneCommand),
 }
 
 /// A strip's mix as the engine takes it.
@@ -451,6 +455,13 @@ pub struct Mixer {
     device: Device,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
+    /// The saved scenes and strip presets, checked.
+    scenes: Vec<Json>,
+    presets: Vec<Json>,
+    /// The mix's fingerprint as last saved or loaded as a scene.
+    last_scene: Option<String>,
+    /// The Scenes panel's last word: saved, loaded, what was left out.
+    scene_status: Option<String>,
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -499,7 +510,12 @@ impl Mixer {
             devices: None,
             device: Device::default(),
             held: (false, false, false),
+            scenes: Vec::new(),
+            presets: Vec::new(),
+            last_scene: None,
+            scene_status: None,
         };
+        m.reread(st);
         for input in inputs {
             m.push(input, st);
         }
@@ -510,6 +526,12 @@ impl Mixer {
     }
 
     fn push(&mut self, input: Input, st: &impl Storage) {
+        let strip = self.strip_of(input, st);
+        self.strips.push(strip);
+    }
+
+    /// A new strip for `input`, its saved rack loaded (the cut built-ins dropped with a note).
+    fn strip_of(&mut self, input: Input, st: &impl Storage) -> Strip {
         let mut strip = Strip {
             id: StripId(self.next),
             input,
@@ -543,7 +565,7 @@ impl Mixer {
             [one] => Some(format!("{one} was removed: add a plug-in for it")),
             many => Some(format!("{} were removed: add plug-ins for them", many.join(", "))),
         };
-        self.strips.push(strip);
+        strip
     }
 
     /// Everything the engine needs after a start (or its restart): the strips, the monitor and Protect.
@@ -646,6 +668,7 @@ impl Mixer {
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
             C::Devices(_) | C::Device(_) | C::Channel { .. } => return self.picker_command(cmd, st),
+            C::Scene(c) => return self.scene_command(c, st),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
