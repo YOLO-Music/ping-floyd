@@ -1058,6 +1058,35 @@ impl MixerWindow {
                 }),
             )
         });
+        // the amp comes from the user's own TONE3000 plug-in: without it, the link and a rescan
+        let has_t3k = self.vm.plugins.iter().any(|x| {
+            format!("{} {}", x.name, x.vendor)
+                .to_ascii_uppercase()
+                .contains("TONE3000")
+        });
+        p = p.when(!has_t3k && !self.scanning, |p| {
+            p.child(
+                chip(
+                    ("get-tone3000", at.strip.0 * 100 + at.slot as u32),
+                    "Install the TONE3000 plug-in (free)".into(),
+                    "Install the TONE3000 plug-in (free)".into(),
+                )
+                .on_click(|_, _, cx| crate::platform::open_url("https://www.tone3000.com/plugin/download", cx)),
+            )
+            .child(
+                chip(
+                    ("check-tone3000", at.strip.0 * 100 + at.slot as u32),
+                    "Check again for the plug-in".into(),
+                    "Check again".into(),
+                )
+                .on_click({
+                    let t = this.clone();
+                    move |_, _, cx| {
+                        t.update(cx, super::MixerWindow::rescan).ok();
+                    }
+                }),
+            )
+        });
         for (k, plugin) in self.vm.plugins.iter().enumerate() {
             let t = this.clone();
             let uid = plugin.uid.clone();
