@@ -2,9 +2,11 @@
 //! that crashes or hangs is skipped and can't take the app down. The child is `pf-plugin-scan <bundle>` (this
 //! crate's binary), or the app itself re-invoked with an argument that calls `scan_child`.
 
-use std::io::{Read, Write};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::error::Error;
@@ -34,19 +36,25 @@ pub fn vst3_dirs() -> Vec<PathBuf> {
 
 /// Every `.vst3` bundle (or old single file) under `dirs`, looking into plain folders but not into bundles.
 pub fn find_bundles(dirs: &[PathBuf]) -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    /// Folders deep: plug-in makers nest one or two; a link loop stops here at the latest.
+    const DEPTH: usize = 8;
+    fn walk(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+        // Each real folder once: a junction or symlink pointing back up would loop.
+        if depth > DEPTH || !dir.canonicalize().is_ok_and(|real| seen.insert(real)) {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for p in entries.flatten().map(|e| e.path()) {
             if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vst3")) {
                 out.push(p);
             } else if p.is_dir() {
-                walk(&p, out);
+                walk(&p, depth + 1, seen, out);
             }
         }
     }
-    let mut out = Vec::new();
+    let (mut out, mut seen) = (Vec::new(), HashSet::new());
     for d in dirs {
-        walk(d, &mut out);
+        walk(d, 0, &mut seen, &mut out);
     }
     out
 }
@@ -65,12 +73,16 @@ pub fn scan_bundle(mut scanner: Command, bundle: &Path, timeout: Duration) -> Re
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| fail(format!("couldn't start the scanner: {e}")))?;
-    let mut stdout = child.stdout.take().ok_or_else(|| fail("no stdout".into()))?;
-    // Read on a thread so a chatty child can't fill the pipe and stall.
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stdout.read_to_string(&mut s);
-        s
+    let stdout = child.stdout.take().ok_or_else(|| fail("no stdout".into()))?;
+    // Read on a thread so a chatty child can't fill the pipe and stall. Lines come over a channel: a helper the
+    // plug-in started may inherit the pipe and keep it open long after the scanner exits.
+    let (lines, read) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
     });
     let end = Instant::now() + timeout;
     let status = loop {
@@ -85,11 +97,16 @@ pub fn scan_bundle(mut scanner: Command, bundle: &Path, timeout: Duration) -> Re
             Err(e) => return Err(fail(e.to_string())),
         }
     };
-    let out = reader.join().unwrap_or_default();
     if !status.success() {
         return Err(fail(format!("the scanner exited with {status}")));
     }
-    Ok(out.lines().filter_map(|l| from_line(l, bundle)).collect())
+    // Everything it wrote is in the pipe by now; a second is plenty to read it.
+    let until = end.min(Instant::now() + Duration::from_secs(1));
+    let mut found = Vec::new();
+    while let Ok(line) = read.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        found.extend(from_line(&line, bundle));
+    }
+    Ok(found)
 }
 
 /// The child's side: loads `bundle` and writes what it offers to `out`, one tagged line per plug-in.
@@ -102,6 +119,8 @@ pub fn scan_child(bundle: &Path, out: &mut impl Write) -> Result<(), Error> {
             reason: e.to_string(),
         })?;
     }
+    // Never unloaded: the process exits next, and plug-ins that crash in ExitDll would fail a good scan.
+    std::mem::forget(module);
     Ok(())
 }
 
@@ -136,8 +155,7 @@ fn from_line(line: &str, bundle: &Path) -> Option<PluginInfo> {
 /// Reads lines a child wrote; for tests that check a real scan's output.
 #[cfg(test)]
 pub(crate) fn parse(out: &[u8], bundle: &Path) -> Vec<PluginInfo> {
-    use std::io::BufRead;
-    std::io::BufReader::new(out)
+    BufReader::new(out)
         .lines()
         .map_while(Result::ok)
         .filter_map(|l| from_line(&l, bundle))
@@ -201,5 +219,51 @@ mod tests {
         let r = scan_bundle(sleeper, Path::new("Hang.vst3"), Duration::from_millis(300));
         assert!(matches!(r, Err(Error::ScanFailed { .. })), "{r:?}");
         assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_link_loop_is_walked_once() {
+        let d = temp("loop");
+        std::fs::create_dir_all(d.join("Vendor")).unwrap();
+        std::fs::create_dir_all(d.join("Amp.vst3")).unwrap();
+        let link = d.join("Vendor").join("back");
+        #[cfg(windows)] // a junction: needs no privilege, unlike a symlink
+        let made = Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&d)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&d, &link).is_ok();
+        assert!(made, "couldn't make the link");
+        assert_eq!(find_bundles(std::slice::from_ref(&d)), vec![d.join("Amp.vst3")]);
+        let _ = std::fs::remove_dir(&link); // the link only, never what it points at
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_helper_holding_the_scanners_stdout_doesnt_hang_the_scan() {
+        // The scanner writes its line and exits; a process it started keeps the pipe open for 5 s.
+        let line = format!("pf-plugin\t{}\tAmp\tMaker\tFx", ClassId([1; 16]));
+        let mut scanner;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            scanner = Command::new("cmd");
+            scanner.raw_arg(format!("/c start /b ping -n 5 127.0.0.1 & echo {line}& rem"));
+        }
+        #[cfg(unix)]
+        {
+            scanner = Command::new("sh");
+            scanner.args(["-c", &format!("sleep 5 & printf '{line}\\n'")]); // the bundle becomes $0
+        }
+        let t = Instant::now();
+        let found = scan_bundle(scanner, Path::new("Amp.vst3"), Duration::from_secs(20)).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(4), "took {:?}", t.elapsed());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Amp");
     }
 }

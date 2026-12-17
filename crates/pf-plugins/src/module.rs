@@ -84,24 +84,28 @@ impl Module {
         let lib = unsafe { libloading::Library::new(&file) }.map_err(|e| fail(e.to_string()))?;
         #[cfg(all(windows, debug_assertions))]
         let lib = crate::alloc_check::hook_library(lib);
-        // SAFETY: `InitDll` and `GetPluginFactory` are the SDK's documented exports with these signatures.
-        unsafe {
-            if let Ok(init) = lib.get::<unsafe extern "C" fn() -> bool>(entry::INIT)
-                && !init()
-            {
-                return Err(fail("its entry function failed".into()));
-            }
-            let get = lib
-                .get::<unsafe extern "system" fn() -> *mut IPluginFactory>(b"GetPluginFactory")
-                .map_err(|e| fail(e.to_string()))?;
-            // GetPluginFactory hands over one reference, which ComPtr now owns.
-            let factory = ComPtr::from_raw(get()).ok_or_else(|| fail("GetPluginFactory returned null".into()))?;
-            Ok(Self {
-                path: bundle.to_path_buf(),
-                factory: Some(factory),
-                lib: Some(lib),
-            })
+        // SAFETY: `InitDll` is the SDK's documented export with this signature.
+        if let Ok(init) = unsafe { lib.get::<unsafe extern "C" fn() -> bool>(entry::INIT) }
+            // SAFETY: as above; called once, before anything else in the module.
+            && !unsafe { init() }
+        {
+            return Err(fail("its entry function failed".into()));
         }
+        // From here Drop pairs InitDll with ExitDll, on the error paths below too.
+        let mut module = Self {
+            path: bundle.to_path_buf(),
+            factory: None,
+            lib: Some(lib),
+        };
+        if let Some(lib) = &module.lib {
+            // SAFETY: `GetPluginFactory` is the SDK's documented export with this signature.
+            let get = unsafe { lib.get::<unsafe extern "system" fn() -> *mut IPluginFactory>(b"GetPluginFactory") }
+                .map_err(|e| fail(e.to_string()))?;
+            // SAFETY: as above. It hands over one reference, which ComPtr now owns.
+            let factory = unsafe { ComPtr::from_raw(get()) };
+            module.factory = Some(factory.ok_or_else(|| fail("GetPluginFactory returned null".into()))?);
+        }
+        Ok(module)
     }
 
     /// The effects and instruments it offers.
