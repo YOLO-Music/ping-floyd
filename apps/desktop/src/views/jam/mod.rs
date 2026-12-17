@@ -619,6 +619,7 @@ impl JamView {
     fn together(&mut self, e: TogetherEvent, cx: &mut Context<Self>) {
         match e {
             TogetherEvent::Click(g) => {
+                tracing::info!(?g, "together: the click's grid");
                 self.player.group_click(g);
                 self.click_held = g.is_some();
                 self.hold_device();
@@ -631,6 +632,7 @@ impl JamView {
                 late_ms,
                 loop_,
             } => {
+                tracing::info!(song, from, at, late_ms, "together: a play for everyone starts");
                 self.start_for_everyone(&song, from, at, late_ms, loop_);
             }
             TogetherEvent::Stopped => {
@@ -645,6 +647,11 @@ impl JamView {
             }
         }
         cx.notify();
+    }
+
+    /// Test copies (`--smoke`'s probe): the engine's heard playhead at a wall time, for a two-copy timing check by logs.
+    pub(crate) fn probe(&self) {
+        tracing::info!(wall_ms = wall_ms(), pos = ?self.player.playing_at(), together = ?self.vm.together, "smoke probe");
     }
 
     /// The device must be open for the click to sound: held while it runs, as an open song holds it.

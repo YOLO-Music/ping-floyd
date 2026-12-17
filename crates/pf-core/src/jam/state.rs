@@ -685,17 +685,33 @@ impl JamState {
                 Voice::In(c) => Some(c.clone()),
                 Voice::Out => None,
             });
-        if voice != self.voice {
-            // another channel is another click and play; the room hands over the new one's
-            self.voice = voice;
-            fx.events
-                .extend(self.together.left_voice().into_iter().map(JamEvent::Together));
-            if self.voice.is_some() && self.together.stale(now) {
-                fx.send.push(self.together.start_round(now));
-            }
-        }
+        // the room put us elsewhere (another device took the voice, a refused move): as if we asked
+        self.set_voice(voice, now, &mut fx);
         self.refresh(now, &mut fx);
         fx
+    }
+
+    /// We asked for `voice` (another channel, or out). What plays in the old channel ends now, as today's `voiceChanged`:
+    /// the room's answer hands over the new channel's click and play before the roster that shows us there (#1171), so
+    /// waiting for the roster would drop them.
+    pub fn voice_asked(&mut self, voice: Option<String>, now: u64) -> Effects {
+        let mut fx = Effects::default();
+        self.set_voice(voice, now, &mut fx);
+        self.refresh(now, &mut fx);
+        fx
+    }
+
+    /// Into `voice`: another channel is another click and play.
+    fn set_voice(&mut self, voice: Option<String>, now: u64, fx: &mut Effects) {
+        if voice == self.voice {
+            return;
+        }
+        self.voice = voice;
+        fx.events
+            .extend(self.together.left_voice().into_iter().map(JamEvent::Together));
+        if self.voice.is_some() && self.together.stale(now) {
+            fx.send.push(self.together.start_round(now));
+        }
     }
 
     /// A frame from the room; jam ones are ours (`jamSong`, a `notice` answering our `req`). Others: nothing.
