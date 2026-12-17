@@ -1,5 +1,6 @@
 //! Next's identity and start-up files (ADR-003).
 pub mod rooms;
+pub mod update;
 pub mod views;
 pub mod widgets;
 
@@ -22,6 +23,8 @@ pub struct Args {
     pub bench_log: Option<PathBuf>,
     /// The room server to join rooms on (a local `wrangler dev`, for tests); today's server by default.
     pub server: Option<String>,
+    /// Start the fake updater in this state (`idle`, `checking`, `uptodate`, `downloading`, `ready`, `failed`), for UI tests.
+    pub fake_update: Option<String>,
 }
 
 impl Args {
@@ -36,6 +39,7 @@ impl Args {
                 "--exit-after-first-frame" => out.exit_after_first_frame = true,
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
                 "--server" => out.server = Some(it.next().ok_or("--server needs an address")?),
+                "--fake-update" => out.fake_update = Some(it.next().ok_or("--fake-update needs a state")?),
                 // shortcut: links are dropped, not opened; keep them here when joining by link lands.
                 s if s.starts_with("pingfloyd-next://") || s.starts_with("-psn_") => {}
                 _ => return Err(format!("unknown argument {a}")),
@@ -101,7 +105,8 @@ mod tests {
                 mute_audio: true,
                 exit_after_first_frame: false,
                 bench_log: Some("b.txt".into()),
-                server: None
+                server: None,
+                fake_update: None,
             }
         );
         assert!(Args::parse(["--nope".to_string()]).is_err());
@@ -113,6 +118,7 @@ mod tests {
                 exit_after_first_frame: false,
                 bench_log: None,
                 server: None,
+                fake_update: None,
             }
         );
         assert!(Args::parse(["--bench-log".to_string()]).is_err());

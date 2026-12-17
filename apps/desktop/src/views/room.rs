@@ -6,6 +6,7 @@ use gpui::{
 use pf_core::{Command, Delivery, Phase};
 
 use super::{ERROR, PANEL, Shell, button};
+use crate::update::update_box;
 use crate::widgets::{list, virtual_list};
 
 impl Shell {
@@ -135,6 +136,10 @@ impl Shell {
             .child("People")
             .child(people_list)
             .child(leave);
+        let t = this.clone();
+        side = side.child(update_box(&self.update, move |_, cx| {
+            t.update(cx, |s, _| s.press_update()).ok();
+        }));
         if reconnecting {
             side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
         }

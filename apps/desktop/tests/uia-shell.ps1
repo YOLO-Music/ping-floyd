@@ -1,6 +1,6 @@
 # Drives the app shell through UI Automation: the room view must expose the Channels list, the Messages list and the
 # Message box, and a message typed there must come back in the list. Run by tests/uia.rs (ignored by default).
-param([string]$Title = "Ping Floyd Next", [string]$Text = "hello from uia")
+param([string]$Title = "Ping Floyd Next", [string]$Text = "hello from uia", [string]$Mode = "room")
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
 # Windows keeps a new process in the background; pressing Alt first lets this script bring the window to the front,
 # which SendKeys needs.
@@ -31,8 +31,16 @@ function Wait-For($name, $type) {
   for ($i = 0; $i -lt 40; $i++) { $e = Find $name $type; if ($e) { return $e }; Start-Sleep -m 500 }
   return $null
 }
+if ($Mode -eq "join") {
+  # no saved room: the join screen shows the same update box, here in the Ready state
+  $restart = Wait-For "Restart to update" $CT::Button
+  Check ($null -ne $restart) "join screen offers the Restart to update button"
+  Check ($null -ne (Find "Room password" $CT::Edit)) "join screen has its fields"
+  exit $fail
+}
 # the last room opens by itself (launch-into-last-room), so the room view is what we find
 $msgs = Wait-For "Messages" $CT::List
+Check ($null -ne (Find "Restart to update" $CT::Button)) "room view offers the Restart to update button"
 Check ($null -ne $msgs) "message list 'Messages' exposed with role List"
 $box = Find "Message" $CT::Edit
 Check ($null -ne $box) "message box 'Message' exposed with role Edit"

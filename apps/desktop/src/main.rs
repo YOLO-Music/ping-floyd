@@ -10,6 +10,7 @@ use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use pf_core::{TokioClock, WsSocket};
 use pf_desktop::rooms::DEFAULT_SERVER;
+use pf_desktop::update::FakeUpdater;
 use pf_desktop::views::{Shell, Wiring};
 use pf_desktop::widgets::bind_text_field_keys;
 use pf_desktop::{APP_NAME, Args, prepare_settings, settings_base};
@@ -59,7 +60,14 @@ fn main() -> anyhow::Result<()> {
             }),
             ..Default::default()
         };
+        let fake = args
+            .fake_update
+            .as_deref()
+            .and_then(FakeUpdater::parse)
+            .map_or_else(FakeUpdater::default, FakeUpdater::starting_in);
         let wiring = Wiring {
+            // shortcut: the fake until the Velopack updater lands (#960)
+            updater: Box::new(fake),
             commands: core.commands,
             room: core.room,
             chat: core.chat,

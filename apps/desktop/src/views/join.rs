@@ -6,6 +6,7 @@ use gpui::{
 use pf_core::Phase;
 
 use super::{ERROR, Shell, button};
+use crate::update::update_box;
 use crate::widgets::list;
 
 impl Shell {
@@ -83,6 +84,10 @@ impl Shell {
                     .child(e),
             );
         }
+        let t = this.clone();
+        card = card.child(update_box(&self.update, move |_, cx| {
+            t.update(cx, |s, _| s.press_update()).ok();
+        }));
         div().size_full().flex().justify_center().items_center().child(card)
     }
 }

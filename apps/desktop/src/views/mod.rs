@@ -15,6 +15,7 @@ use pf_core::{ChatVm, Command, Delivery, Event, JoinRequest, PeopleVm, Phase, Ro
 use tokio::sync::{mpsc, watch};
 
 use crate::rooms::{Saved, room_url};
+use crate::update::{UpdateState, Updater};
 use crate::widgets::TextInput;
 use crate::write_bench_line;
 
@@ -34,6 +35,8 @@ pub struct Wiring {
     pub people: watch::Receiver<PeopleVm>,
     /// One-off things (toasts).
     pub events: mpsc::UnboundedReceiver<Event>,
+    /// The update flow (the Velopack one, or the fake).
+    pub updater: Box<dyn Updater>,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
     pub server: String,
     /// The settings folder.
@@ -67,6 +70,9 @@ pub struct Shell {
     /// The room we're in, as the user typed it.
     current: Option<String>,
     notice: Option<String>,
+    /// The update, drawn by every screen through `update_box`.
+    update: UpdateState,
+    updater: Box<dyn Updater>,
     form_error: Option<String>,
     channel: usize,
     selected: Option<usize>,
@@ -107,6 +113,7 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
 
 impl Shell {
     /// Builds the shell, starts watching the view models, and joins the last room when there is one.
+    #[allow(clippy::too_many_lines)] // wiring: one watcher task per view model
     pub fn new(w: Wiring, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         let submit = |this: gpui::WeakEntity<Self>, f: fn(&mut Self, &mut Context<Self>)| {
@@ -137,6 +144,18 @@ impl Shell {
         let mut chat = w.chat;
         let mut people = w.people;
         let mut events = w.events;
+        let (update_tx, mut update_rx) = mpsc::unbounded_channel();
+        w.updater.subscribe(Box::new(move |s| {
+            let _ = update_tx.send(s); // the shell is gone only at quit
+        }));
+        cx.spawn(async move |this, cx| {
+            while let Some(s) = update_rx.recv().await {
+                if this.update(cx, |sh, cx| sh.set_update(s, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             while room.changed().await.is_ok() {
                 let v = room.borrow_and_update().clone();
@@ -184,6 +203,8 @@ impl Shell {
             joining: None,
             current: None,
             notice: None,
+            update: UpdateState::default(),
+            updater: w.updater,
             form_error: None,
             channel: 0,
             selected: None,
@@ -241,6 +262,20 @@ impl Shell {
         }
         self.chat = v;
         cx.notify();
+    }
+
+    fn set_update(&mut self, s: UpdateState, cx: &mut Context<Self>) {
+        self.update = s;
+        cx.notify();
+    }
+
+    /// The update box's button: Restart when ready, else check.
+    fn press_update(&self) {
+        if matches!(self.update, UpdateState::Ready { .. }) {
+            self.updater.restart_to_update();
+        } else {
+            self.updater.check();
+        }
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {

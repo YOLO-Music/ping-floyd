@@ -85,7 +85,13 @@ fn the_room_view_exposes_the_message_list_and_box() {
     )
     .unwrap();
     let mut app = Command::new(target.join("debug/pf-desktop.exe"))
-        .args(["--mute-audio", "--server", &format!("ws://127.0.0.1:{port}")])
+        .args([
+            "--mute-audio",
+            "--fake-update",
+            "ready",
+            "--server",
+            &format!("ws://127.0.0.1:{port}"),
+        ])
         .env("APPDATA", &appdata)
         .stderr(Stdio::null())
         .spawn()
@@ -103,6 +109,30 @@ fn the_room_view_exposes_the_message_list_and_box() {
     };
     app.kill().ok();
     app.wait().ok();
+    // again with nothing saved: the join screen must show the same update box
+    let bare = tmp.join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    let mut app2 = Command::new(target.join("debug/pf-desktop.exe"))
+        .args(["--mute-audio", "--fake-update", "ready"])
+        .env("APPDATA", &bare)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/uia-shell.ps1");
+    let join = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script,
+            "-Mode",
+            "join",
+        ])
+        .output()
+        .unwrap();
+    app2.kill().ok();
+    app2.wait().ok();
     // `cmd` starts node: kill the whole tree
     Command::new("taskkill")
         .args(["/F", "/T", "/PID", &wrangler.id().to_string()])
@@ -111,6 +141,8 @@ fn the_room_view_exposes_the_message_list_and_box() {
     wrangler.wait().ok();
     let _ = std::fs::remove_dir_all(&tmp);
     let out = out.expect("wrangler dev did not come up");
+    let jtext = String::from_utf8_lossy(&join.stdout);
+    assert!(join.status.success(), "UIA join-screen check failed:\n{jtext}");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "UIA shell check failed:\n{text}");
 }
