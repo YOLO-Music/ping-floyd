@@ -107,7 +107,7 @@ test('scheduled jams (rules.js eventChange): add (going), validated; Going by na
   assert.deepEqual(eventChange(one, { do: 'delete', id }, bob, { ...opts, admin: true }).events, []);
   const keyless = add([], {}, bob).events;
   assert.deepEqual(eventChange(keyless, { do: 'delete', id: keyless[0].id }, { name: 'bob' }, opts).events, []); // no key: by name
-  assert.match(eventChange(one, { do: 'edit', id }, ann, opts).error, /Unknown/);
+  assert.match(eventChange(one, { do: 'rename', id }, ann, opts).error, /Unknown/);
   // a day past its time it's dropped; the list stays sorted by time
   assert.deepEqual(eventsNow([{ when: now - 864e5 - 1 }, { when: now - 3600e3 }, null, 'x'], now), [{ when: now - 3600e3 }]);
   assert.deepEqual(
