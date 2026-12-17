@@ -80,7 +80,8 @@ pub enum TogetherEvent {
 }
 
 /// What the jam bar shows.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TogetherVm {
     /// "Clock in sync ±N ms": the uncertainty, or none yet ("Syncing the clock…").
     pub sync_ms: Option<u32>,
@@ -94,7 +95,8 @@ pub struct TogetherVm {
     pub in_voice: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClickVm {
     pub bpm: f64,
     pub beats: u32,
@@ -102,7 +104,8 @@ pub struct ClickVm {
     pub by: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlayVm {
     pub song: String,
     pub mine: bool,

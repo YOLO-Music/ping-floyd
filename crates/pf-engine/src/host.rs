@@ -81,7 +81,12 @@ struct Running {
     plugs: Plugs,
     /// Its block in 48 kHz frames: what a side ring's reader steers around.
     block: usize,
+    /// Its name and path (ASIO, WASAPI shared…): what a measured round trip is kept under.
+    key: String,
 }
+
+/// Measured round trips, as what each adds to its device's reported latency (samples), by [`Running::key`].
+const ROUND_TRIPS: &str = "round-trips.json";
 
 /// The engine process's state, owned by its main thread.
 struct Host {
@@ -352,7 +357,8 @@ impl Host {
             | Request::JamLoop { .. }
             | Request::JamClick { .. }
             | Request::JamRecord { .. } => self.jam.request(request),
-            Request::JamRender(r) => self.render(r),
+            // its plug-ins load here: marked slow, so the watchdog gives a heavy one its time
+            Request::JamRender(r) => self.slow(|h| h.render(r)),
             Request::JamArm { takes, adjust } => {
                 let strips = &self.strips;
                 let mono = |i: usize| strips.get(i).is_some_and(|s| matches!(s.input, InputSpec::Mono(_)));
@@ -602,9 +608,12 @@ impl Host {
                     .reported_output_latency_frames()
                     .map_or(reported / 2.0, to_48k);
                 let (conv_in, conv_out) = convert::delays(opened.config);
+                let key = format!("{name} · {}", opened.path);
                 let latency = jam::Latency {
                     take: reported + (conv_in + conv_out) as f64,
                     output: output as u64 + conv_out,
+                    measured: (self.round_trips().get(&key).copied().unwrap_or(0.0))
+                        .clamp(-jam::MEASURED_MAX, jam::MEASURED_MAX),
                 };
                 let path = if opened.config.sample_rate == SampleRate::ENGINE {
                     opened.path.to_owned()
@@ -619,6 +628,7 @@ impl Host {
                     api,
                     plugs,
                     block,
+                    key,
                 });
                 self.emit(&EngineEvent::Picked {
                     device: name,
@@ -836,7 +846,10 @@ impl Host {
                     .and_then(|j| old_gates.get(j).cloned().flatten())
                     .unwrap_or_default();
                 params.threshold.set(gate.threshold_db.clamp(-100.0, 0.0));
-                strip = strip.with_gate(params.clone(), gate.on).with_denoise(gate.strong);
+                strip = strip
+                    .with_gate(params.clone(), gate.on)
+                    .with_denoise(gate.strong)
+                    .with_auto_level(gate.auto_level);
                 kept = Some(params);
             }
             self.gates.push(kept);
@@ -905,6 +918,10 @@ impl Host {
                 self.send(Command::Noise {
                     strip: StripIndex(strip),
                     on: gate.strong,
+                });
+                self.send(Command::AutoLevel {
+                    strip: StripIndex(strip),
+                    on: gate.auto_level,
                 });
             }
             None if self.run.is_some() => self.set_strips(self.strips.clone()),
@@ -1178,6 +1195,19 @@ impl Host {
         if answer != IDLE {
             self.measuring = false;
             let frames = (answer != NONE_BACK).then(|| u32::try_from(answer).unwrap_or(u32::MAX));
+            if let (Some(f), Some(key)) = (frames, self.run.as_ref().map(|r| r.key.clone())) {
+                let missed = self.jam.measured(f64::from(f));
+                let mut trips = self.round_trips();
+                trips.insert(key, missed);
+                // best effort: without it this device's takes are placed by Measure only until a relaunch
+                if let Ok(json) = serde_json::to_vec(&trips) {
+                    let path = self.state_dir.join(ROUND_TRIPS);
+                    let tmp = path.with_extension("json.tmp");
+                    if std::fs::write(&tmp, json).is_ok() {
+                        let _ = std::fs::rename(&tmp, &path);
+                    }
+                }
+            }
             self.emit(&EngineEvent::RoundTrip { frames });
         }
         self.check_sides();
@@ -1318,6 +1348,14 @@ impl Host {
                 let _ = std::fs::rename(&tmp, &path);
             }
         }
+    }
+
+    /// What Measure found each device's report misses ([`ROUND_TRIPS`]); none when it can't be read.
+    fn round_trips(&self) -> std::collections::BTreeMap<String, f64> {
+        std::fs::read(self.state_dir.join(ROUND_TRIPS))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
     }
 
     fn try_emit(&mut self, event: &EngineEvent) -> io::Result<()> {

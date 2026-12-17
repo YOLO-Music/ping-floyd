@@ -338,11 +338,21 @@ impl JamState {
     }
 
     /// A rebounce into the outbox: the room's `upload` with `into`, a new take in that region's folder.
-    pub(super) fn rebounce(&mut self, path: &std::path::Path, track: &Value, into: &Value, start: f64, length: f64) {
-        let Some(song) = self.open.as_ref().map(|o| o.id.clone()) else {
-            return;
-        };
+    pub(super) fn rebounce(
+        &mut self,
+        song: &str,
+        path: &std::path::Path,
+        track: &Value,
+        into: &Value,
+        start: f64,
+        length: f64,
+    ) {
         let size = disk::size(path).unwrap_or(0);
+        // rendered for a song no longer open (it took a while), or nothing came: no upload
+        if self.open.as_ref().is_none_or(|o| o.id != song) || size == 0 {
+            disk::remove(path);
+            return;
+        }
         let msg = json!({
             "track": track, "into": into, "ext": "wav", "size": size, "start": start.round(), "in": 0,
             "length": length.round(),

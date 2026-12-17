@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::js::{deep_eq, get, list, nan, same, str_of};
 
 /// A region (or a take folder's new pass) to point at.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Change {
     pub track: Value,
     pub clip: Value,

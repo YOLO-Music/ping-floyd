@@ -164,6 +164,11 @@ pub enum MixerCommand {
         strip: StripId,
         mode: NoiseMode,
     },
+    /// A mic strip's Auto level (a slow gain rider; on unless turned off, as today).
+    AutoLevel {
+        strip: StripId,
+        on: bool,
+    },
     /// Its threshold, dBFS (−100 to 0); moves live.
     Threshold {
         strip: StripId,
@@ -343,6 +348,8 @@ pub struct EngineStrip {
     pub gate: Option<(bool, f32)>,
     /// A mic strip's Strong noise suppression (`RNNoise`), ahead of its gate.
     pub strong: bool,
+    /// A mic strip's Auto level, after its gate.
+    pub auto_level: bool,
     pub slots: Vec<Option<EngineSlot>>,
 }
 
@@ -394,6 +401,7 @@ pub enum EngineChange {
         threshold_db: f32,
         /// Strong noise suppression.
         strong: bool,
+        auto_level: bool,
     },
     /// Open the device the strips run on (replacing the one open), picked as today's app picks it.
     Open(EngineOpen),
@@ -585,6 +593,11 @@ impl Strip {
         saved.and_then(NoiseMode::parse).unwrap_or(default)
     }
 
+    /// Auto level: on unless saved off (today's `agc: false`).
+    fn auto_level(&self) -> bool {
+        self.input.rest.get("agc").and_then(Value::as_bool) != Some(false)
+    }
+
     /// Its rack's storage key, once it has one (its first slot gives it one).
     fn rack_key(&self) -> Option<String> {
         self.input.key.as_ref().map(|k| format!("rack:{k}"))
@@ -764,6 +777,7 @@ impl Mixer {
             instrument: false,
             gate: None,
             strong: false,
+            auto_level: false,
             slots: (s.slots.iter())
                 .map(|x| x.as_ref().map(|x| self.engine_slot(&x.saved)))
                 .collect(),
@@ -871,6 +885,7 @@ impl Mixer {
                 .has_gate()
                 .then(|| (s.input.gate, s.input.threshold.unwrap_or(GATE_DB))),
             strong: s.has_gate() && s.noise() == NoiseMode::Strong,
+            auto_level: s.has_gate() && s.auto_level(),
             slots: s
                 .slots
                 .iter()
@@ -1087,6 +1102,16 @@ impl Mixer {
             }
             C::Gate { strip, on } => return self.gate(strip, st, |i| i.gate = on),
             C::Noise { strip, mode } => return self.noise(strip, mode, st),
+            // today's `agc`, saved only when off
+            C::AutoLevel { strip, on } => {
+                return self.gate(strip, st, |i| {
+                    if on {
+                        i.rest.remove("agc");
+                    } else {
+                        i.rest.insert("agc".into(), Value::Bool(false));
+                    }
+                });
+            }
             C::Threshold { strip, db } => {
                 return self.gate(strip, st, |i| i.threshold = Some(db.clamp(-100.0, 0.0)));
             }
@@ -1280,13 +1305,13 @@ impl Mixer {
             return vec![];
         };
         f(&mut self.strips[i].input);
-        let strong = self.strips[i].noise() == NoiseMode::Strong;
-        let input = &self.strips[i].input;
+        let s = &self.strips[i];
         let change = EngineChange::Gate {
             strip: i,
-            on: input.gate,
-            threshold_db: input.threshold.unwrap_or(GATE_DB),
-            strong,
+            on: s.input.gate,
+            threshold_db: s.input.threshold.unwrap_or(GATE_DB),
+            strong: s.noise() == NoiseMode::Strong,
+            auto_level: s.auto_level(),
         };
         self.save_inputs(st);
         vec![change]

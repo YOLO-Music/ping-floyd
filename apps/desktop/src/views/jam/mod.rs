@@ -490,6 +490,12 @@ impl JamView {
             self.mix_sync(); // off for a song closed; a new one's racks follow its plan
             self.sel.clear();
             self.folders.clear();
+            // clip ids are per song: another's would light the wrong region
+            self.bounces.failed.clear();
+            self.bounces.running.clear();
+            self.bounces.due.clear(); // they'd be tagged with the new song when they flush
+            self.mix.dry.clear(); // flips are per song (the core starts each song Wet)
+            self.mix.dry_sent.clear();
             self.transport = Transport::default();
             self.cycle = None;
             self.cycle_on = false;
@@ -526,6 +532,7 @@ impl JamView {
                 p.update(cx, |p, cx| p.set_song(s, cx));
             }
             self.src = src;
+            self.find_dry();
             // a changed song may name files whose peaks have landed since
             self.peaks.retain(|_, p| p.is_some());
             if let Some(s) = &self.song {
@@ -2216,6 +2223,8 @@ impl JamView {
                         .then(|| self.rebounce_button(first_t, first, cx))
                         .flatten(),
                 )
+                .children((picked.len() == 1).then(|| self.bounce_state(first, cx)).flatten())
+                .children((picked.len() == 1).then(|| self.wet_dry(first, cx)).flatten())
                 .child(btn("jam-copy", "Copy", "Copy (Ctrl/⌘ + C)").on_click(cx.listener(|s, _, _, cx| s.copy(cx))))
                 .when(!self.copied.is_empty(), |d| {
                     d.child(

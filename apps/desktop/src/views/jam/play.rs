@@ -164,9 +164,10 @@ impl Player {
         self.send(&Request::JamArm { takes, adjust: 0.0 });
     }
 
-    /// Records the armed strips while the song plays, or ends the take.
-    pub fn record(&self, on: bool) {
-        self.send(&Request::JamRecord { on });
+    /// Records the armed strips while the song plays, or ends the take; `until`: a punch-out, where the engine ends
+    /// it by itself (past it by the strips' latency).
+    pub fn record(&self, on: bool, until: Option<f64>) {
+        self.send(&Request::JamRecord { on, until });
     }
 
     /// The metronome (and the count-in's tempo), sent only when it changed.

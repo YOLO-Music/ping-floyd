@@ -745,6 +745,7 @@ fn gate(strip: usize, on: bool, threshold_db: f32) -> Request {
             on,
             threshold_db,
             strong: false,
+            auto_level: false,
         },
     }
 }
@@ -793,6 +794,7 @@ fn a_strips_strong_noise_suppression_turns_on_and_off_live() {
             on: false,
             threshold_db: -100.0,
             strong,
+            auto_level: false,
         },
     };
     client.send(&strong(true));
@@ -1101,8 +1103,8 @@ fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops(
 }
 
 /// A take on the null loopback (the song's output back on input 1 a block later) of a song with a click at
-/// 0.5 s: placed by its `.done` as the app places it (the playhead at its first frame, less its latency, with the
-/// block's round trip as the user's recording offset), the click lands on 0.5 s within a few frames, at 48 kHz and
+/// 0.5 s: placed by its `.done` as the app places it (the playhead at its first frame, less its latency, the
+/// round trip Measure found on the device), the click lands on 0.5 s within a few frames, at 48 kHz and
 /// on a device held at 44.1 kHz (converted: the song keeps its speed and the take its place).
 #[test]
 #[allow(clippy::too_many_lines, reason = "one take per device, read top to bottom")]
@@ -1154,15 +1156,19 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
         std::thread::sleep(Duration::from_millis(300)); // the song decoded
         let take = dir.join(format!("{id}.flac"));
         let _ = std::fs::remove_file(&take);
-        let round_trip = 128.0 * 48_000.0 / rate; // the loopback's block, as Measure finds it
+        // #1120: Measure's round trip places the take from now on (kept for this device): no adjust needed
+        client.send(&Request::Measure { output: 0, input: 0 });
+        assert!(round_trip(&notices).is_some(), "{id}");
+        assert!(dir.join("round-trips.json").exists(), "kept");
         jam.send(&Request::JamArm {
             takes: vec![JamArmTake {
                 strip: 0,
                 path: take.clone(),
+                dry: false,
             }],
-            adjust: round_trip,
+            adjust: 0.0,
         });
-        jam.send(&Request::JamRecord { on: true });
+        jam.send(&Request::JamRecord { on: true, until: None });
         jam.send(&Request::JamPlay {
             from: 4_800.0,
             lead: 2_400.0,
@@ -1219,6 +1225,119 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
         );
         jam.send(&Request::JamStop);
     }
+}
+
+/// `<file>.done` as it comes, unasked.
+fn done_of(take: &std::path::Path) -> JamTakeDone {
+    let done = take.with_extension("flac.done");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !done.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    serde_json::from_slice(&std::fs::read(&done).unwrap_or_else(|e| panic!("{}: {e}", done.display()))).unwrap()
+}
+
+/// #1120 and #1121 on the null loopback: a punched take ends by itself once its frames reach the punch-out plus its
+/// latency (the strip's inserts' 96 frames and the loopback's block), on that block's edge, with no stop sent; its
+/// dry copy is the strip's input, 96 frames of silence first, so it lines up with the take frame for frame (the test
+/// plug-in reports latency without delaying: the take is the input itself) and lands the click on its sample.
+#[test]
+fn a_punched_take_ends_by_itself_and_its_dry_copy_lines_up() {
+    const CLICK: usize = 24_000;
+    const LATE: u32 = 96;
+    let (client, notices, _call) = start("punch", &["--test-inserts"]);
+    let dir = state_dir("punch");
+    let wav = dir.join("click.wav");
+    let mut song = vec![0.0_f32; 96_000];
+    song[CLICK] = 0.9;
+    std::fs::write(
+        &wav,
+        pf_files::wav_bytes(&[song], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    let jam = client.jam();
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("latency", &LATE.to_le_bytes()))])],
+    });
+    jam.send(&Request::JamSong {
+        tracks: vec![JamTrack {
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            stem: None,
+            pieces: vec![JamPiece {
+                path: wav,
+                start: 0.0,
+                at: 0.0,
+                len: 96_000.0,
+                gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+            }],
+        }],
+    });
+    open(&client, "null-loopback");
+    wait_for(&notices, Duration::from_secs(10), |n| latency_of(n, 0, LATE as usize));
+    std::thread::sleep(Duration::from_millis(300)); // the song decoded
+    let (wet, dry) = (dir.join("wet.flac"), dir.join("dry.flac"));
+    let take = |path: &std::path::Path, dry| JamArmTake {
+        strip: 0,
+        path: path.to_owned(),
+        dry,
+    };
+    jam.send(&Request::JamArm {
+        takes: vec![take(&wet, false), take(&dry, true)],
+        adjust: 128.0, // the loopback's block
+    });
+    let until = 30_000.0;
+    jam.send(&Request::JamRecord {
+        on: true,
+        until: Some(until),
+    });
+    jam.send(&Request::JamPlay {
+        from: 4_800.0,
+        lead: 0.0,
+    });
+    let (wd, dd) = (done_of(&wet), done_of(&dry));
+    assert!(jam.position().1, "the song plays on");
+    jam.send(&Request::JamStop);
+    assert_eq!(
+        (wd.at, wd.head, wd.dropped, wd.error.as_deref()),
+        (4_800, 0, 0, None),
+        "{wd:?}"
+    );
+    assert_eq!(dd.latency, wd.latency, "placed alike");
+    let need = until + wd.latency - 4_800.0;
+    let past = wd.frames as f64 - need;
+    assert!(
+        (0.0..128.0).contains(&past),
+        "ends on the first block edge past {need}: {wd:?}"
+    );
+    assert_eq!(dd.frames, wd.frames + u64::from(LATE));
+    let (wa, da) = (
+        pf_files::decode(std::fs::read(&wet).unwrap(), Some("flac")).unwrap(),
+        pf_files::decode(std::fs::read(&dry).unwrap(), Some("flac")).unwrap(),
+    );
+    let late = LATE as usize;
+    assert!(da.samples[..late].iter().all(|&x| x == 0.0), "its lag first");
+    assert_eq!(
+        &da.samples[late..],
+        &wa.samples[..],
+        "then the strip's input, frame for frame"
+    );
+    let peak = da
+        .samples
+        .iter()
+        .enumerate()
+        .max_by(|x, y| x.1.abs().total_cmp(&y.1.abs()))
+        .map(|(i, _)| i as f64)
+        .unwrap();
+    let landed = dd.at as f64 + (peak - dd.head as f64) - dd.latency;
+    assert!(
+        (landed - CLICK as f64).abs() <= 3.0,
+        "the dry click landed at {landed} ({dd:?})"
+    );
 }
 
 #[test]

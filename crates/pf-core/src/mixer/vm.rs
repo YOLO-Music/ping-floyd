@@ -21,6 +21,8 @@ pub struct GateVm {
     /// The strip's noise suppression, the Noise segment.
     pub noise: NoiseMode,
     pub on: bool,
+    /// Auto level's toggle.
+    pub auto_level: bool,
     pub threshold_db: f32,
     /// The slot's value: the threshold when on, else `Off`.
     pub text: String,
@@ -386,6 +388,7 @@ impl Mixer {
                 GateVm {
                     noise: s.noise(),
                     on: s.input.gate,
+                    auto_level: s.auto_level(),
                     threshold_db: db,
                     text: if s.input.gate {
                         threshold_text.clone()

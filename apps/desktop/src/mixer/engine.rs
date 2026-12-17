@@ -95,6 +95,7 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
             on,
             threshold_db,
             strong: s.strong,
+            auto_level: s.auto_level,
         }),
         slots: s
             .slots
@@ -162,12 +163,14 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
             on,
             threshold_db,
             strong,
+            auto_level,
         } => Request::Gate {
             strip: *strip,
             gate: GateSpec {
                 on: *on,
                 threshold_db: *threshold_db,
                 strong: *strong,
+                auto_level: *auto_level,
             },
         },
         EngineChange::Open(o) => Request::OpenInput {
@@ -289,6 +292,8 @@ pub struct Levels {
     pub strips: Vec<f32>,
     /// Each strip's raw input peak (the gate's threshold sits over it).
     pub inputs: Vec<f32>,
+    /// The gain each strip's Auto level applies now, dB.
+    pub auto_db: Vec<f32>,
     /// What friends get, before Protect.
     pub call: f32,
     /// Protect's largest gain reduction since the last frame, dB (≤ 0).
@@ -416,6 +421,7 @@ impl Engine {
             return Levels {
                 strips: vec![0.0; strips],
                 inputs: vec![0.0; strips],
+                auto_db: vec![0.0; strips],
                 call: 0.0,
                 protect_db: 0.0,
             };
@@ -424,6 +430,7 @@ impl Engine {
         Levels {
             strips: each.iter().map(|l| l.map_or(0.0, |l| l.peak)).collect(),
             inputs: each.iter().map(|l| l.map_or(0.0, |l| l.input_peak)).collect(),
+            auto_db: each.iter().map(|l| l.map_or(0.0, |l| l.auto_db)).collect(),
             call: c.call_meter_peak(),
             protect_db: c.protect_reduction_db(),
         }
@@ -538,6 +545,7 @@ mod tests {
             instrument: true,
             gate: None,
             strong: false,
+            auto_level: false,
             slots: vec![
                 Some(engine_slot(&uid)),
                 None,
@@ -582,6 +590,7 @@ mod tests {
             on: true,
             threshold_db: -50.0,
             strong: true,
+            auto_level: true,
         };
         assert!(matches!(
             to_request(&gate, &f, BackendKind::Null),
@@ -590,6 +599,7 @@ mod tests {
                 gate: GateSpec {
                     on: true,
                     strong: true,
+                    auto_level: true,
                     ..
                 }
             })

@@ -47,7 +47,8 @@ impl Default for Layout {
 }
 
 /// A row of the song list.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SongRowVm {
     pub id: String,
     pub name: String,
@@ -61,7 +62,8 @@ pub struct SongRowVm {
 }
 
 /// Someone's record lock on the open song.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LockVm {
     pub name: String,
     /// The tracks it holds; `None` the whole song (an older app's).
@@ -70,7 +72,8 @@ pub struct LockVm {
 }
 
 /// The open song.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SongVm {
     pub id: String,
     /// Today's song JSON with every pending edit applied (what the room will say, predicted); `None` until it comes.
@@ -92,7 +95,8 @@ pub struct SongVm {
 }
 
 /// A file going up or down.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TransferVm {
     pub id: String,
     pub name: String,
@@ -100,12 +104,16 @@ pub struct TransferVm {
     /// Waiting to retry, with the room's words for why it didn't go.
     pub error: Option<String>,
     /// The take's file on this computer, for Save to a file.
+    #[serde(skip)]
     pub path: Option<std::path::PathBuf>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JamVm {
     pub revision: u64,
+    /// Where a room blob downloads: `{blob}` is replaced by its id (the page plays the song from these).
+    pub blob_url: String,
     pub songs: Vec<SongRowVm>,
     pub open: Option<SongVm>,
     pub layout: Layout,
@@ -125,7 +133,8 @@ pub struct JamVm {
 }
 
 /// A move to Google Drive under way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MovingVm {
     /// The take under way, from 1.
     pub at: usize,

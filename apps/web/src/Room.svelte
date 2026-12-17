@@ -13,6 +13,8 @@
   import Saved from './Saved.svelte';
   import NotifySheet from './NotifySheet.svelte';
   import Settings from './Settings.svelte';
+  import RoomSettings from './RoomSettings.svelte';
+  import Jams from './Jams.svelte';
   import ShareSheet from './ShareSheet.svelte';
   import Icon from './Icon.svelte';
   import { longpress } from './longpress.js';
@@ -23,6 +25,7 @@
     if (self?.deafened) stopSounds(); // Deafen stops the soundboard
   });
   let mixer = $state(false);
+  let jams = $state(false); // a computer's Jams, in a sheet (phones have the tab)
   let sharing = $state(false);
   let board = $state(false);
   $effect(() => {
@@ -217,6 +220,7 @@
           {/each}
         </ul>
       {/if}
+      {#if !ui.phone}<h3>Jams</h3><button class="chan" onclick={() => (jams = true)}><Icon name="music" /> Songs and scheduled jams</button>{/if}
       <h3>Voice channels</h3>
       <ul>
         {#each core.room.voiceChannels as c (c)}
@@ -250,7 +254,7 @@
       {#if ui.phone && ui.tab === 'voice'}<Voice />{/if}
       {#if !ui.phone && (here || ui.preview)}<div class="voice-pane"><Voice /></div>{/if}
       {#if ui.phone && ui.tab === 'jams'}
-        <section class="jams"><p class="empty">Jams aren't in the browser yet: open them in the desktop app.</p></section>
+        <Jams />
       {/if}
       {#if ui.phone && ui.tab === 'people'}<People />{/if}
     </main>
@@ -279,7 +283,7 @@
     {#if ui.phone}
       <nav class="tabs" aria-label="Sections">
         {#each tabs as [id, label] (id)}
-          <button class="tab" class:dot={id === 'chat' && news} class:live={id === 'voice' && here} aria-current={ui.tab === id ? 'page' : undefined} onclick={() => (ui.tab = id)}
+          <button class="tab" class:dot={(id === 'chat' && news) || (id === 'jams' && core.jam.songs.some((s) => s.news))} class:live={id === 'voice' && here} aria-current={ui.tab === id ? 'page' : undefined} onclick={() => (ui.tab = id)}
             >{label}</button
           >
         {/each}
@@ -290,6 +294,10 @@
 
 {#if mixer}
   <Mixer onclose={() => (mixer = false)} />
+{/if}
+
+{#if jams}
+  <Sheet label="Jams" onclose={() => (jams = false)}><Jams /></Sheet>
 {/if}
 
 {#if sharing}
@@ -345,12 +353,15 @@
       <button onclick={() => (more = 'saved')}>Saved messages</button>
       <button onclick={() => (more = 'notify')}>Notifications</button>
       <button onclick={() => (more = 'settings')}>Settings</button>
+      {#if self?.admin}<button onclick={() => (more = 'room')}><Icon name="shield" /> Room settings</button>{/if}
     </div>
   </Sheet>
 {:else if more === 'saved'}
   <Saved onclose={() => (more = null)} />
 {:else if more === 'settings'}
   <Settings onclose={() => (more = null)} onnotify={() => (more = 'notify')} />
+{:else if more === 'room'}
+  <RoomSettings onclose={() => (more = null)} />
 {:else if more === 'notify'}
   <NotifySheet onclose={() => (more = null)} />
 {:else if more === 'pins' || more === 'mentions'}

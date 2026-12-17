@@ -7,7 +7,8 @@ use super::js::{get, list, nan, num, truthy};
 use super::rules::{Caps, jam_used};
 
 /// Bytes used against the caps.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Meter {
     pub mine: f64,
     pub member_max: f64,
