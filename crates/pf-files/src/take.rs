@@ -55,7 +55,11 @@ impl<W: Write + Seek> WavTake<W> {
         for i in 0..n {
             for c in channels {
                 let x = c.as_ref()[i];
-                let v = if x.is_nan() { 0 } else { js_round(f64::from(x.clamp(-1.0, 1.0)) * TOP) as i32 };
+                let v = if x.is_nan() {
+                    0
+                } else {
+                    js_round(f64::from(x.clamp(-1.0, 1.0)) * TOP) as i32
+                };
                 self.bytes.extend_from_slice(&v.to_le_bytes()[..3]);
             }
         }
@@ -67,9 +71,13 @@ impl<W: Write + Seek> WavTake<W> {
     /// The header rewritten for what's written so far (a cut-off take then reads right in any player).
     pub fn sync(&mut self) -> Result<(), Error> {
         // shortcut: RIFF can't describe >4 GiB (~8 h of stereo); past it the header stays 0 and readers count the file
-        let size = u32::try_from(self.data).ok().filter(|s| *s <= u32::MAX - 36).unwrap_or(0);
+        let size = u32::try_from(self.data)
+            .ok()
+            .filter(|s| *s <= u32::MAX - 36)
+            .unwrap_or(0);
         self.w.seek(SeekFrom::Start(0))?;
-        self.w.write_all(&wav_header(size, self.channels as u16, Depth::Int24, self.rate))?;
+        self.w
+            .write_all(&wav_header(size, self.channels as u16, Depth::Int24, self.rate))?;
         self.w.seek(SeekFrom::End(0))?;
         self.w.flush()?;
         Ok(())
@@ -88,7 +96,8 @@ impl<W: Write + Seek> WavTake<W> {
 }
 
 /// A 24-bit FLAC encoded as it records: a frame each 4096 samples, the last one shorter at [`FlacTake::finish`],
-/// which also writes the length into STREAMINFO (0 until then: "not known", which the format allows).
+/// which also writes the length into STREAMINFO (0 until then, "not known", which the format allows, or what
+/// [`FlacTake::sync`] last wrote).
 pub struct FlacTake<W: Write + Seek> {
     w: W,
     rate: u32,
@@ -153,14 +162,25 @@ impl<W: Write + Seek> FlacTake<W> {
         self.total
     }
 
+    /// STREAMINFO rewritten for the whole frames written so far, so a take cut off by a crash reads up to there (the
+    /// samples still waiting for a whole frame stay out: only the last frame may be short).
+    pub fn sync(&mut self) -> Result<(), Error> {
+        self.head(self.number * BLOCK as u64)
+    }
+
+    fn head(&mut self, n: u64) -> Result<(), Error> {
+        let end = self.w.stream_position()?;
+        self.w.seek(SeekFrom::Start(0))?;
+        self.w.write_all(&header(self.buf.len(), self.rate, n))?;
+        self.w.seek(SeekFrom::Start(end))?;
+        self.w.flush()?;
+        Ok(())
+    }
+
     /// The last frame and the length written; `w` back.
     pub fn finish(mut self) -> Result<W, Error> {
         self.flush_frame()?;
-        let end = self.w.stream_position()?;
-        self.w.seek(SeekFrom::Start(0))?;
-        self.w.write_all(&header(self.buf.len(), self.rate, self.total))?;
-        self.w.seek(SeekFrom::Start(end))?;
-        self.w.flush()?;
+        self.head(self.total)?;
         Ok(self.w)
     }
 }

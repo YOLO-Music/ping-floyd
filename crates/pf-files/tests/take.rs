@@ -47,6 +47,21 @@ fn a_flac_take_in_blocks_is_the_whole_files_bytes() {
 }
 
 #[test]
+fn a_cut_off_flac_take_reads_back_its_synced_frames() {
+    let ch = music(3 * 4096 + 500);
+    let mut file = Cursor::new(Vec::new());
+    let mut t = FlacTake::new(&mut file, 2, 48_000).unwrap();
+    t.write(&ch).unwrap();
+    t.sync().unwrap();
+    drop(t); // a crash: the last 500 samples never made a frame
+    let bytes = file.into_inner();
+    let mut flac = claxon::FlacReader::new(&bytes[..]).unwrap();
+    assert_eq!(flac.streaminfo().samples, Some(3 * 4096));
+    let got: Vec<i32> = flac.samples().map(Result::unwrap).collect();
+    assert_eq!(got.len(), 2 * 3 * 4096, "every whole frame, read to the end");
+}
+
+#[test]
 fn a_wav_take_is_the_whole_files_bytes_and_a_cut_off_one_says_nothing_wrong() {
     let ch = music(5000);
     let mut t = WavTake::new(Cursor::new(Vec::new()), 2, 48_000).unwrap();
@@ -73,10 +88,25 @@ fn a_wav_take_is_the_whole_files_bytes_and_a_cut_off_one_says_nothing_wrong() {
 #[test]
 fn takes_refuse_what_they_cant_hold() {
     let z = [0.0f32; 4];
-    assert!(matches!(WavTake::new(Cursor::new(Vec::new()), 3, 48_000), Err(Error::Channels)));
-    assert!(matches!(FlacTake::new(Cursor::new(Vec::new()), 0, 48_000), Err(Error::Channels)));
-    assert!(matches!(FlacTake::new(Cursor::new(Vec::new()), 1, 0), Err(Error::Unsupported(_))));
+    assert!(matches!(
+        WavTake::new(Cursor::new(Vec::new()), 3, 48_000),
+        Err(Error::Channels)
+    ));
+    assert!(matches!(
+        FlacTake::new(Cursor::new(Vec::new()), 0, 48_000),
+        Err(Error::Channels)
+    ));
+    assert!(matches!(
+        FlacTake::new(Cursor::new(Vec::new()), 1, 0),
+        Err(Error::Unsupported(_))
+    ));
     let mut t = FlacTake::new(Cursor::new(Vec::new()), 2, 48_000).unwrap();
-    assert!(matches!(t.write(&[&z[..]]), Err(Error::Channels)), "the channels it was opened with");
-    assert!(matches!(t.write(&[&z[..], &z[..2]]), Err(Error::Channels)), "one length");
+    assert!(
+        matches!(t.write(&[&z[..]]), Err(Error::Channels)),
+        "the channels it was opened with"
+    );
+    assert!(
+        matches!(t.write(&[&z[..], &z[..2]]), Err(Error::Channels)),
+        "one length"
+    );
 }

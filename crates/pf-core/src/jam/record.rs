@@ -78,7 +78,7 @@ impl Arms {
             .map(|(k, t)| (k.clone(), Some(t.clone())))
             .collect();
         if on.is_empty() {
-            fallback.map(|f| vec![(f.to_owned(), None)]).unwrap_or_default()
+            fallback.map_or_default(|f| vec![(f.to_owned(), None)])
         } else {
             on
         }
@@ -166,7 +166,11 @@ pub struct Start {
 /// Takes start on a bar line: the punch-in, else the cycle's start, else the playhead's bar (Snap), else the playhead.
 /// Playing on (no punch), the take starts where the playhead is when it lands.
 pub fn start_of(t: &Transport) -> Start {
-    let count_in = if t.punch.is_some() { t.count_in.max(1) } else { t.count_in };
+    let count_in = if t.punch.is_some() {
+        t.count_in.max(1)
+    } else {
+        t.count_in
+    };
     let from = match (t.punch, t.cycle) {
         (Some(p), _) => p.start,
         (None, Some(c)) => c.start,
@@ -513,7 +517,9 @@ pub fn over_take(song: &Value, track: &Value, passes: &[Pass]) -> Option<Value> 
     }
     let (c, _) = best?;
     let lanes = c.get("lanes").and_then(Value::as_array).map_or(1, Vec::len);
-    ((lanes + passes.len()) as f64 <= LANES).then(|| c.get("id").cloned()).flatten()
+    ((lanes + passes.len()) as f64 <= LANES)
+        .then(|| c.get("id").cloned())
+        .flatten()
 }
 
 #[cfg(test)]

@@ -53,8 +53,18 @@ pub(crate) fn header(channels: usize, rate: u32, n: u64) -> [u8; HEADER] {
 }
 
 /// A frame of every channel's `range` (≤ BLOCK samples), as bytes.
-pub(crate) fn frame_bytes<C: AsRef<[f32]>>(channels: &[C], number: u64, range: std::ops::Range<usize>, rate: u32, out: &mut Vec<u8>) {
-    let mut w = Bits { out: std::mem::take(out), acc: 0, n: 0 };
+pub(crate) fn frame_bytes<C: AsRef<[f32]>>(
+    channels: &[C],
+    number: u64,
+    range: std::ops::Range<usize>,
+    rate: u32,
+    out: &mut Vec<u8>,
+) {
+    let mut w = Bits {
+        out: std::mem::take(out),
+        acc: 0,
+        n: 0,
+    };
     frame(&mut w, channels, number, range, rate);
     *out = w.out;
 }
