@@ -12,6 +12,7 @@ struct Demo {
     volume: f64,
     preset: Option<usize>,
     row: Option<usize>,
+    scroll: gpui::UniformListScrollHandle,
     name: Entity<TextInput>,
 }
 
@@ -52,6 +53,7 @@ impl Render for Demo {
             "rows",
             "Rows",
             5000,
+            &self.scroll,
             self.row,
             |i| format!("Row {i}").into(),
             move |i, _, cx| {
@@ -96,6 +98,7 @@ fn main() {
                 volume: 50.0,
                 preset: None,
                 row: None,
+                scroll: gpui::UniformListScrollHandle::default(),
                 name,
             })
         })

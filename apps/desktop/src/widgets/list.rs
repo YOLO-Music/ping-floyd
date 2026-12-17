@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, px, rgb, uniform_list,
+    App, ElementId, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, Window, div, px, rgb, uniform_list,
 };
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -93,11 +93,13 @@ pub fn list(
 }
 
 /// A scrolling list of `count` rows of which only the visible ones are built; `label_of` names row `i`.
-/// Give it a parent with a height: the list fills it.
+/// The parent must give it a height (a fixed one, or a flex child with `min_h(0)`): the list fills it, and with none no
+/// rows are laid out, so neither the screen nor UI Automation sees any.
 pub fn virtual_list(
     id: impl Into<SharedString>,
     label: &str,
     count: usize,
+    scroll: &UniformListScrollHandle,
     selected: Option<usize>,
     label_of: impl Fn(usize) -> SharedString + 'static,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
@@ -114,6 +116,7 @@ pub fn virtual_list(
                 .collect::<Vec<_>>()
         },
     )
+    .track_scroll(scroll)
     .h_full();
     container(id, label, count, selected, &on_select)
         .size_full()

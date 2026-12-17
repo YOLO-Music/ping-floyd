@@ -6,8 +6,24 @@ publish = false
 license = "MIT"
 
 [dependencies]
-pf-audio = { path = "../pf-audio" }
+rtrb = "0.3.2"
+rubato = { version = "5.1.1", default-features = false }
+thiserror = "2.0.21"
+
+# LiveKit ships libwebrtc prebuilts for Windows and Mac only among our desktops (Linux is dropped), so the calls
+# themselves build only there. Pinned exactly and patched (ADR-014): [patch.crates-io], third_party/livekit/.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+libwebrtc = "=0.5.0"
 pf-proto = { path = "../pf-proto" }
+tokio = { version = "1.48", features = ["rt", "sync", "time", "macros"] }
+tokio-stream = "0.1.17"
+tracing = "0.1.41"
+
+[dev-dependencies]
+assert_no_alloc = "1.1.2"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+tokio = { version = "1.48", features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true
