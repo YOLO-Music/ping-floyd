@@ -66,6 +66,8 @@ pub struct Plugin {
     pub uid: String,
     pub name: String,
     pub vendor: String,
+    /// The uids today's app gave it (its scan's, and `amp` for TONE3000): a slot saved with one becomes this one.
+    pub aliases: Vec<String>,
 }
 
 /// What the mixer window asks (ADR-026).
@@ -646,6 +648,7 @@ impl Mixer {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
                 self.plugins = list;
+                self.adopt(st);
                 return if changed { vec![self.layout()] } else { vec![] };
             }
             C::SlotState {
@@ -1003,6 +1006,25 @@ impl Mixer {
         }
         out.push(EngineChange::Monitor { on: false });
         out
+    }
+
+    /// Slots today's app saved, by the uid it gave a plug-in: they take Next's uid for it, and are saved so.
+    fn adopt(&mut self, st: &impl Storage) {
+        for i in 0..self.strips.len() {
+            let mut moved = false;
+            for s in self.strips[i].slots.iter_mut().flatten() {
+                if self.plugins.iter().any(|p| p.uid == s.saved.uid) {
+                    continue;
+                }
+                if let Some(p) = self.plugins.iter().find(|p| p.aliases.contains(&s.saved.uid)) {
+                    s.saved.uid.clone_from(&p.uid);
+                    moved = true;
+                }
+            }
+            if moved {
+                self.save_rack(i, st);
+            }
+        }
     }
 
     fn save_rack(&mut self, i: usize, st: &impl Storage) {

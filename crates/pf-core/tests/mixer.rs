@@ -225,6 +225,7 @@ fn protect_is_saved_as_todays_on_or_off() {
 
 fn fx(uid: &str, name: &str, vendor: &str) -> Plugin {
     Plugin {
+        aliases: vec![],
         uid: uid.into(),
         name: name.into(),
         vendor: vendor.into(),
@@ -712,4 +713,44 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
     );
     assert!(m.vm().devices[1].picked);
     assert!(m.apply(C::Device("Nope".into()), &st).is_empty(), "only a listed one");
+}
+
+#[test]
+fn a_slot_today_saved_takes_the_scanned_plug_ins_uid_by_its_alias() {
+    let st = MemStorage::default();
+    st.set("inputs", r#"[{"id":"","type":"guitar","key":"k1"}]"#);
+    // as today's rack converts (pre…, amp, post…): the amp and a JUCE-named effect
+    st.set(
+        "rack:k1",
+        r#"{"slots":[{"uid":"VST3-Fuzz-1a2b-3c4d","state":"AQ==."},{"uid":"amp","bypass":true},null,null,null,null,null,null,null,null,null,null,null,null,null]}"#,
+    );
+    let mut m = Mixer::load(&st);
+    let fuzz = Plugin {
+        aliases: vec!["VST3-Fuzz-1a2b-3c4d".into()],
+        ..fx("VST3-0123", "Fuzz", "Acme")
+    };
+    let amp = Plugin {
+        aliases: vec!["amp".into()],
+        ..fx("VST3-4567", "TONE3000", "TONE3000")
+    };
+    let out = m.apply(C::Plugins(vec![fuzz, amp]), &st);
+    let s = &strips(&out)[0];
+    let uids: Vec<_> = s
+        .slots
+        .iter()
+        .flatten()
+        .map(|x| (x.uid.as_str(), x.name.as_str()))
+        .collect();
+    assert_eq!(uids, [("VST3-0123", "Fuzz"), ("VST3-4567", "TONE3000")]);
+    assert_eq!(
+        s.slots[0].as_ref().unwrap().state.as_deref(),
+        Some("AQ==."),
+        "its state stays"
+    );
+    assert!(s.slots[1].as_ref().unwrap().bypass);
+    let saved = st.get("rack:k1").unwrap();
+    assert!(saved.contains(r#""uid":"VST3-0123""#) && saved.contains(r#""uid":"VST3-4567""#));
+    let vm = m.vm();
+    assert_eq!(vm.strips[0].slots[1].credit.as_deref(), Some("Powered by TONE3000"));
+    assert!(vm.strips[0].slots.iter().all(|s| s.problem.is_none()));
 }

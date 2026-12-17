@@ -2,6 +2,7 @@
 //! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
 pub mod engine;
 mod meter;
+pub mod racks;
 mod saved;
 mod strip;
 

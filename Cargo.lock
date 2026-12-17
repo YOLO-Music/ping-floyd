@@ -4428,6 +4428,7 @@ dependencies = [
  "image",
  "jiff",
  "mac-notification-sys",
+ "pf-audio",
  "pf-capture",
  "pf-core",
  "pf-engine",
