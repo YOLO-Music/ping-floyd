@@ -2,7 +2,7 @@
 //! input 1, its output thrown away. Tests and the bench run on it, so nothing ever plays (pf-host's null device).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -18,12 +18,22 @@ pub(crate) struct Null;
 /// The device id of a null device that's "unplugged" 300 ms after its first open in this process (the device-gone
 /// test); every later open runs on.
 pub(crate) const ENDS_ONCE: &str = "null-ends-once";
+/// One whose sample rate is "changed" (its driver's control panel) 300 ms after its first open.
+pub(crate) const RATE_ONCE: &str = "null-rate-once";
+/// One that makes listing devices fail as busy while it's open, as an ASIO driver does.
+pub(crate) const LISTS_BUSY: &str = "null-lists-busy";
+
+/// Open [`LISTS_BUSY`] streams.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
 
 struct NullStream {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     /// When it "goes": the device-gone test.
     ends: Option<Instant>,
+    /// When its rate "changes": the rate-change test.
+    rate_changes: Option<Instant>,
+    busy: bool,
 }
 
 impl Backend for Null {
@@ -32,6 +42,9 @@ impl Backend for Null {
     }
 
     fn devices(&self) -> Result<Vec<DeviceInfo>, Error> {
+        if BUSY.load(Relaxed) > 0 {
+            return Err(Error::DeviceBusy);
+        }
         Ok(vec![DeviceInfo {
             id: DeviceId("null".into()),
             name: "Null (test)".into(),
@@ -49,8 +62,12 @@ impl Backend for Null {
         mut callback: Box<dyn AudioCallback>,
     ) -> Result<Box<dyn Stream>, Error> {
         static ENDED: AtomicBool = AtomicBool::new(false);
-        let ends =
-            (device.0 == ENDS_ONCE && !ENDED.swap(true, Relaxed)).then(|| Instant::now() + Duration::from_millis(300));
+        static RATED: AtomicBool = AtomicBool::new(false);
+        let once = |id: &str, done: &AtomicBool| {
+            (device.0 == id && !done.swap(true, Relaxed)).then(|| Instant::now() + Duration::from_millis(300))
+        };
+        let (ends, rate_changes) = (once(ENDS_ONCE, &ENDED), once(RATE_ONCE, &RATED));
+        let busy = device.0 == LISTS_BUSY;
         let frames = config.buffer.frames();
         let rate = config.sample_rate.0.max(1);
         let halt = Arc::new(AtomicBool::new(false));
@@ -82,17 +99,25 @@ impl Backend for Null {
                 }
             })
             .map_err(|e| Error::Driver(e.to_string()))?;
+        if busy {
+            BUSY.fetch_add(1, Relaxed);
+        }
         Ok(Box::new(NullStream {
             stop: halt,
             thread: Some(thread),
             ends,
+            rate_changes,
+            busy,
         }))
     }
 }
 
 impl Stream for NullStream {
     fn stats(&self) -> StreamStats {
-        StreamStats::default()
+        StreamStats {
+            rate_changes: u64::from(self.rate_changes.is_some_and(|t| Instant::now() >= t)),
+            ..StreamStats::default()
+        }
     }
 
     fn ended(&self) -> Option<Error> {
@@ -102,6 +127,9 @@ impl Stream for NullStream {
 
 impl Drop for NullStream {
     fn drop(&mut self) {
+        if self.busy {
+            BUSY.fetch_sub(1, Relaxed);
+        }
         self.stop.store(true, Relaxed);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
