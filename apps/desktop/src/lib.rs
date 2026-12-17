@@ -124,6 +124,7 @@ mod tests {
                 bench_log: None,
                 server: None,
                 fake_update: None,
+                open_mixer: false,
             }
         );
         assert!(Args::parse(["--bench-log".to_string()]).is_err());
