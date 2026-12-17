@@ -301,7 +301,17 @@ export function sendCamera(stream) {
 }
 /** A live switch: the old camera stops first (phones open one at a time), the new one is swapped in; refused, the previous
  * choices come back and the friends keep the picture. Gives back whether it switched. */
+let switching = false;
 export async function switchCamera(change) {
+  if (switching) return false; // a double tap on Flip
+  switching = true;
+  try {
+    return await switchNow(change);
+  } finally {
+    switching = false;
+  }
+}
+async function switchNow(change) {
   const was = { facing: camera.facing, device: camera.device, res: camera.res };
   app.myCamera()?.getTracks().forEach((t) => t.stop());
   try {

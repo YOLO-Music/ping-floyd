@@ -26,7 +26,7 @@ export function syncLite(here, rooms, name) {
         address,
         openLite(address, name, room.password ?? '', (v) => {
           if (!open.has(address)) return;
-          if (v.refused) return refused.add(address), delete lite.rooms[address];
+          if (v.refused) return refused.add(address), dropLite(address);
           lite.rooms[address] = { unread: v.unread, mentions: v.mentions };
         })
       );

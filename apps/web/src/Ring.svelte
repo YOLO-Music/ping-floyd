@@ -19,6 +19,8 @@
     ringing = null;
   };
 
+  $effect(() => stop); // leaving the room silences it
+
   $effect(() => {
     const c = ringed.call;
     if (!c) return;

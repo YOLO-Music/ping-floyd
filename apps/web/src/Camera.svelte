@@ -12,6 +12,7 @@
   let busy = $state(false);
   let devices = $state([]);
   let sent = false;
+  let closed = false;
 
   // one preview at a time: choosing again while one was opening waits for it (a webcam opened twice at once can time out)
   let chain = Promise.resolve();
@@ -21,7 +22,9 @@
       stream = null;
       starting = true;
       try {
-        stream = await openCameraStream(camera);
+        const got = await openCameraStream(camera);
+        if (closed && !sent) got.getTracks().forEach((t) => t.stop()); // closed while it opened: the light goes out
+        else stream = got;
         await list();
       } catch (e) {
         notice(`Camera: ${e?.message || e}`);
@@ -32,9 +35,11 @@
     devices = ((await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []).filter((d) => d.kind === 'videoinput');
   }
   $effect(() => {
+    closed = false;
     if (camera.on) list();
     else preview();
     return () => {
+      closed = true;
       if (!sent) stream?.getTracks().forEach((t) => t.stop()); // closed without Turn on: the light goes out
     };
   });
@@ -57,7 +62,7 @@
     onclose();
   }
   const FACING = [['user', 'Front'], ['environment', 'Back']];
-  const shown = $derived(camera.on ? myCamera() : stream);
+  const shown = $derived((camera.rev, camera.on ? myCamera() : stream));
   const mirrored = $derived(camera.facing === 'user' || !phoneCamera);
 </script>
 
