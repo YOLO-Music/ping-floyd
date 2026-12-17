@@ -258,16 +258,22 @@ impl Recorder {
             Msg::Put(who, kind, samples, end) => {
                 let Some(rings) = self.rings.as_mut() else { return };
                 let frames = samples.len() / 2;
-                let people = rings.keys().map(|(w, _)| w).collect::<std::collections::BTreeSet<_>>().len();
+                let people = rings
+                    .keys()
+                    .map(|(w, _)| w)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len();
                 // us and 5 friends at most: a 7th person is left out
                 if people >= STREAMS && !rings.keys().any(|(w, _)| *w == who) {
                     return;
                 }
-                let ring = rings.entry((who.clone(), kind)).or_insert_with(|| Ring::new(self.minutes));
+                let ring = rings
+                    .entry((who.clone(), kind))
+                    .or_insert_with(|| Ring::new(self.minutes));
                 if who.is_none() && self.muted {
                     ring.put(&[], frames, end);
                 } else {
-                    let (l, r): (Vec<f32>, Vec<f32>) = samples.chunks_exact(2).map(|f| (f[0], f[1])).unzip();
+                    let (l, r): (Vec<f32>, Vec<f32>) = samples.as_chunks::<2>().0.iter().map(|&[l, r]| (l, r)).unzip();
                     ring.put(&[&l, &r], frames, end);
                 }
             }
@@ -287,7 +293,10 @@ impl Recorder {
                 *s = s.saturating_add(v);
             }
         }
-        people.into_iter().filter(|(_, pcm)| pcm.iter().any(|&v| v != 0)).collect()
+        people
+            .into_iter()
+            .filter(|(_, pcm)| pcm.iter().any(|&v| v != 0))
+            .collect()
     }
 }
 
@@ -369,19 +378,23 @@ mod tests {
             .collect();
         let r = recorder(&puts);
         let rings = r.rings.as_ref().unwrap();
-        assert_eq!(rings.len(), STREAMS + 1, "six people, one of them with an instrument too");
+        assert_eq!(
+            rings.len(),
+            STREAMS + 1,
+            "six people, one of them with an instrument too"
+        );
     }
 
     #[test]
     fn off_the_taps_send_nothing() {
         let taps = Taps::spawn().unwrap();
         taps.put(&None, TrackKind::Voice, &[0.5; 960]);
-        assert!(taps.grab(480).is_empty());
+        assert_eq!(taps.grab(480), []);
         taps.start(1);
         taps.put(&None, TrackKind::Voice, &[0.5; 960]);
         assert_eq!(taps.grab(480), [(None, vec![16384; 480])]);
         taps.stop();
-        assert!(taps.grab(480).is_empty());
+        assert_eq!(taps.grab(480), []);
     }
 
     #[test]

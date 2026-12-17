@@ -17,6 +17,8 @@ use pf_proto::{ClientMsg, MemberId};
 use pf_rtc::{Buffer, Calls, Config, Input, Link, Mode, Output, Quality, SAMPLES, Sink, Source, TrackKind};
 use tokio::sync::{mpsc, watch};
 
+use crate::views::call_model::clip;
+
 // the engine reads friends' rings as pf-rtc's `Incoming` does, which the call's steering assumes
 const _: () = {
     assert!(pf_engine::PRIME_FRAMES == pf_rtc::TARGET);
@@ -88,24 +90,29 @@ pub fn null_device() -> DeviceSpec {
 }
 
 /// The engine's call bus as what a call sends. Shared, so calls restarted for another room read the same ring
-/// (the lock is the call thread's alone; the engine's callback never sees it).
+/// (the lock is the call thread's alone; the engine's callback never sees it). The voice's also feeds our clip ring.
 #[derive(Clone)]
-struct Bus(Arc<Mutex<CallReader>>);
+struct Bus(Arc<Mutex<CallReader>>, Option<clip::Taps>);
 
 impl Source for Bus {
     fn read_frame(&mut self, out: &mut [f32; SAMPLES]) -> bool {
         let mut reader = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        reader.available() >= SAMPLES && reader.read(out) == SAMPLES
+        let read = reader.available() >= SAMPLES && reader.read(out) == SAMPLES;
+        if let (true, Some(taps)) = (read, &self.1) {
+            taps.put(&None, TrackKind::Voice, out);
+        }
+        read
     }
 }
 
 /// Who each friend slot plays: (member, track), set while its track runs.
 type Owners = Arc<Mutex<[Option<(MemberId, TrackKind)>; FRIENDS]>>;
 
-/// A friend's received track into its engine slot.
+/// A friend's received track into its engine slot (and their clip ring).
 struct Slot {
     writer: FriendWriter,
     owners: Owners,
+    tap: Option<(clip::Taps, clip::Who, TrackKind)>,
 }
 
 impl Sink for Slot {
@@ -114,6 +121,9 @@ impl Sink for Slot {
     }
 
     fn write(&mut self, samples: &[f32]) -> bool {
+        if let Some((taps, who, kind)) = &self.tap {
+            taps.put(who, *kind, samples);
+        }
         self.writer.write(samples)
     }
 }
@@ -167,6 +177,56 @@ pub struct CallView {
     pub speaking: watch::Receiver<BTreeSet<MemberId>>,
     /// Each friend's link, from the calls' stats; a friend without one has no call yet.
     pub links: watch::Receiver<BTreeMap<MemberId, Link>>,
+    /// One-shot sounds (the voice UI's cues).
+    pub cues: Cues,
+    /// The clip buffer's taps on the call's audio; `None` if its thread didn't start.
+    pub clip: Option<clip::Taps>,
+}
+
+/// Frames a cue is fed in: the engine's prime, so the first block starts it and the queue stays far under a stall.
+const CUE_BLOCK: usize = pf_engine::PRIME_FRAMES;
+
+/// One-shot sounds through a free friend slot, so they play on the monitor pair beside friends.
+#[derive(Clone)]
+pub struct Cues(Friends);
+
+impl Cues {
+    /// Plays mono samples at 48 kHz once, from a thread of its own; nothing when every slot is in use.
+    pub fn play(&self, mono: &[f32]) {
+        let Some(mut writer) = self.0.claim() else {
+            return tracing::debug!("no engine slot free for a cue");
+        };
+        self.0.set_gain(writer.slot(), 1.0);
+        let samples = cue_samples(mono);
+        // a device that isn't playing never drains the queue: give up a second after the cue's own length
+        let give_up = Instant::now() + Duration::from_millis(1_000 + (samples.len() / 96) as u64);
+        let spawned = std::thread::Builder::new().name("pf-cue".into()).spawn(move || {
+            for block in samples.chunks(2 * CUE_BLOCK) {
+                while writer.queued() >= 2 * 2 * CUE_BLOCK || !writer.write(block) {
+                    if Instant::now() > give_up {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            // played out before the writer drops, which silences and frees the slot
+            while writer.queued() > 0 && Instant::now() < give_up {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("cue: {e}");
+        }
+    }
+}
+
+/// A mono cue as a friend slot's interleaved stereo, with a block of silence after it so the slot's drop never cuts
+/// its tail.
+fn cue_samples(mono: &[f32]) -> Vec<f32> {
+    mono.iter()
+        .flat_map(|&v| [v, v])
+        .chain(std::iter::repeat_n(0.0, 2 * CUE_BLOCK))
+        .collect()
 }
 
 /// Runs the calls on `runtime` until `events` ends: pf-core's events in, signalling back as commands. `in_call`
@@ -181,11 +241,16 @@ pub fn spawn(
 ) -> CallView {
     let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
     let (links_tx, links) = watch::channel(BTreeMap::new());
+    let clip = clip::Taps::spawn()
+        .inspect_err(|e| tracing::warn!("clip taps: {e}"))
+        .ok();
+    let cues = Cues(taps.friends.clone());
     let bridge = Bridge {
         friends: taps.friends,
         engine,
-        bus: taps.bus.map(|r| Bus(Arc::new(Mutex::new(r)))),
-        reference: taps.reference.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        bus: taps.bus.map(|r| Bus(Arc::new(Mutex::new(r)), clip.clone())),
+        reference: taps.reference.map(|r| Bus(Arc::new(Mutex::new(r)), None)),
+        clip: clip.clone(),
         in_call: Box::new(in_call),
         owners: Arc::new(Mutex::new(Default::default())),
         mode,
@@ -203,7 +268,12 @@ pub fn spawn(
     let guard = runtime.enter();
     tokio::spawn(bridge.run(events));
     drop(guard);
-    CallView { speaking, links }
+    CallView {
+        speaking,
+        links,
+        cues,
+        clip,
+    }
 }
 
 struct Bridge {
@@ -212,6 +282,7 @@ struct Bridge {
     friends: Friends,
     bus: Option<Bus>,
     reference: Option<Bus>,
+    clip: Option<clip::Taps>,
     owners: Owners,
     mode: Mode,
     calls: Option<(
@@ -283,6 +354,9 @@ impl Bridge {
             }
             CallEvent::Muted(muted) => {
                 self.muted = muted;
+                if let Some(taps) = &self.clip {
+                    taps.muted(muted);
+                }
                 self.sending();
             }
             CallEvent::Gains(gains) => {
@@ -311,7 +385,7 @@ impl Bridge {
         let Some(bus) = self.bus.clone() else {
             return tracing::warn!("calls: the engine's call bus is taken");
         };
-        let (friends, owners) = (self.friends.clone(), Arc::clone(&self.owners));
+        let (friends, owners, taps) = (self.friends.clone(), Arc::clone(&self.owners), self.clip.clone());
         let config = Config {
             me: me.clone(),
             ice_servers: ice_servers.clone(),
@@ -326,6 +400,7 @@ impl Bridge {
                 Box::new(Slot {
                     writer,
                     owners: Arc::clone(&owners),
+                    tap: taps.clone().map(|t| (t, Some(from.clone()), kind)),
                 })
             }),
             mode: self.mode,
@@ -421,5 +496,18 @@ impl Bridge {
             *s = set;
             changed
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cue_plays_as_stereo_with_a_block_of_silence_after() {
+        let s = cue_samples(&[0.5, -0.25]);
+        assert_eq!(s.len(), 2 * (2 + CUE_BLOCK), "the first block alone primes the slot");
+        assert_eq!(&s[..4], [0.5, 0.5, -0.25, -0.25]);
+        assert!(s[4..].iter().all(|&v| v == 0.0));
     }
 }
