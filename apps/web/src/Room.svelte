@@ -2,7 +2,7 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera } from './core.svelte.js';
+  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera, stopSounds } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
@@ -15,6 +15,9 @@
 
   const self = $derived(me());
   const here = $derived(myVoice());
+  $effect(() => {
+    if (self?.deafened) stopSounds(); // Deafen stops the soundboard
+  });
   let mixer = $state(false);
   let board = $state(false);
   $effect(() => {
