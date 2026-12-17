@@ -1961,6 +1961,72 @@ fn an_engine_that_cant_start_says_so_and_retry_opens_the_device_again() {
 }
 
 #[test]
+fn use_shared_mode_is_kept_per_input_and_opens_the_device_shared_until_exclusive_is_tried_again() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::AddInput {
+            id: "mic".into(),
+            label: "Focusrite".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    m.apply(C::Shown, &st);
+    let picked = |path: &str| C::Picked {
+        device: "Focusrite".into(),
+        path: path.into(),
+        refused: None,
+    };
+    let shared_of = |out: &[EngineChange]| {
+        out.iter().find_map(|c| match c {
+            EngineChange::Open(o) => Some(o.shared),
+            _ => None,
+        })
+    };
+    m.apply(picked("WASAPI exclusive"), &st);
+    let lead = m.vm().strips.iter().position(|s| s.device.is_some()).unwrap();
+    assert_eq!(m.vm().strips[lead].device.as_ref().unwrap().shared_choice, Some(false));
+    assert_eq!(shared_of(&m.apply(C::Shared(true), &st)), Some(true), "reopened shared");
+    m.apply(picked("WASAPI shared"), &st);
+    assert_eq!(m.vm().strips[lead].device.as_ref().unwrap().shared_choice, Some(true));
+    assert_eq!(shared_of(&Mixer::load(&st).apply(C::Shown, &st)), Some(true), "kept");
+    assert_eq!(
+        shared_of(&m.apply(C::Shared(false), &st)),
+        Some(false),
+        "exclusive tried again"
+    );
+}
+
+#[test]
+fn a_shared_switch_during_a_jam_take_waits_for_its_end() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::AddInput {
+            id: "mic".into(),
+            label: "Focusrite".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    m.apply(C::Shown, &st);
+    m.apply(
+        C::Picked {
+            device: "Focusrite".into(),
+            path: "WASAPI exclusive".into(),
+            refused: None,
+        },
+        &st,
+    );
+    let opens = |out: &[EngineChange]| out.iter().filter(|c| matches!(c, EngineChange::Open(_))).count();
+    m.apply(C::Taking(true), &st);
+    assert_eq!(opens(&m.apply(C::Shared(true), &st)), 0, "held during the take");
+    assert_eq!(opens(&m.apply(C::Taking(false), &st)), 1, "reopened when it ends");
+    assert_eq!(opens(&m.apply(C::Taking(false), &st)), 0, "only once");
+}
+
+#[test]
 fn record_a_dry_copy_is_off_by_default_and_saved_as_todays_record_dry() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);

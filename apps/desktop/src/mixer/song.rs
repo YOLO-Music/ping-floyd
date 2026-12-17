@@ -389,6 +389,8 @@ pub(crate) fn plays_for_picker(
                 .when(on, |d| d.bg(look::tint(LIT, 0.28)))
                 .when(!ok, |d| d.opacity(0.4))
                 .focus_visible(|s| s.shadow(vec![look::ring()]))
+                // icon-only choices: the name and why one is off show on hover
+                .tooltip(crate::views::people::tip(format!("{name}: {tip}")))
                 .child(crate::widgets::icon(
                     ic,
                     14.,

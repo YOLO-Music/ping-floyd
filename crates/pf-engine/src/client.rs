@@ -45,6 +45,8 @@ const SLOW_HANG: Duration = Duration::from_secs(20);
 const LOG_MAX: u64 = 1 << 20;
 /// The file naming the shared block in use, so the next start can remove one a crashed app left (Mac).
 const SHM_NAME: &str = "engine-shm";
+/// The most rebounces kept for an engine that isn't up (#1291): past it the oldest is dropped.
+const MAX_RENDERS: usize = 32;
 
 /// How to start the engine.
 #[derive(Clone, Debug)]
@@ -219,6 +221,10 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
             g.rendering.retain(|out| crate::render::run_path(out).exists());
             g.rendering.push(r.out.clone());
         } else {
+            if g.renders.len() >= MAX_RENDERS {
+                eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
+                g.renders.remove(0);
+            }
             g.renders.push(request.clone());
         }
     }
@@ -259,10 +265,10 @@ impl JamHandle {
         lock(&self.inner).ended
     }
 
-    /// A strip's levels, as [`Client::strip_level`]: for the jam Console's meters (its own strips, so the mixer's
-    /// meters keep their peaks).
+    /// A strip's levels, as [`Client::strip_level`], for the jam Console's meters: from peaks of their own, so the
+    /// Console and the mixer don't take each other's.
     pub fn strip_level(&self, strip: usize) -> Option<Level> {
-        self.shared.meters.strip(strip)
+        self.shared.meters.jam_strip(strip)
     }
 
     /// A strip's RMS after its fader, its peaks left to the meters (the jam room's No signal).
@@ -1303,5 +1309,36 @@ mod tests {
         super::send(&inner, &tx, &render);
         super::send(&inner, &tx, &Request::JamStop); // a transport press isn't played late
         assert_eq!(inner.lock().unwrap().renders, vec![render]);
+    }
+
+    #[test]
+    fn the_waiting_renders_are_capped_and_the_oldest_goes() {
+        let inner = std::sync::Mutex::new(super::Inner {
+            state: State::default(),
+            stdin: None,
+            pid: None,
+            quitting: false,
+            revive: false,
+            broken: false,
+            renders: Vec::new(),
+            ended: 0,
+        });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let render = |n: usize| {
+            Request::JamRender(crate::wire::JamRender {
+                strip: n,
+                source: "a.wav".into(),
+                from: 0,
+                length: 1,
+                tail: 0,
+                out: "b.wav".into(),
+            })
+        };
+        for n in 0..super::MAX_RENDERS + 5 {
+            super::send(&inner, &tx, &render(n));
+        }
+        let g = inner.lock().unwrap();
+        assert_eq!(g.renders.len(), super::MAX_RENDERS);
+        assert_eq!(g.renders[0], render(5), "the first five were dropped");
     }
 }

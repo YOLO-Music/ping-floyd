@@ -4,8 +4,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, EventEmitter, Focusable as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, WindowBounds, WindowHandle, WindowOptions, div, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, Focusable as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, WindowBounds, WindowHandle, WindowOptions, div, px,
+    size,
 };
 
 use super::JamView;
@@ -15,16 +16,23 @@ pub struct PopOut;
 
 impl EventEmitter<PopOut> for JamView {}
 
+/// Draws the shell's question over the song's window, when it was asked there.
+type Ask = Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
+
 /// The song's own window.
 pub struct JamWindow {
     jam: Entity<JamView>,
+    /// The shell's question asked from here (Stop recording?), drawn over this window.
+    ask: Ask,
     _left: Subscription,
 }
 
-/// Opens `jam` in its own window; `closed` runs once it's gone (by its close button or by leaving the song).
+/// Opens `jam` in its own window; `closed` runs once it's gone (by its close button or by leaving the song), and
+/// `ask` draws a question asked from the song over it.
 pub fn open(
     jam: Entity<JamView>,
     closed: impl FnOnce(&mut App) + 'static,
+    ask: impl Fn(&mut Window, &mut App) -> Option<AnyElement> + 'static,
     cx: &mut App,
 ) -> gpui::Task<anyhow::Result<WindowHandle<JamWindow>>> {
     // shortcut: a fixed first size, centred; keep its place as the mixer's does if people move it about
@@ -66,17 +74,21 @@ pub fn open(
                 }
             }),
             jam,
+            ask: Box::new(ask),
         })
     })
 }
 
 impl Render for JamWindow {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ask = (self.ask)(window, cx);
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .child(crate::widgets::title_bar::title_bar("Song", window))
             .child(div().flex_1().min_h(px(0.)).child(self.jam.clone()))
+            .children(ask)
     }
 }

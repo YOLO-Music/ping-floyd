@@ -117,6 +117,37 @@ fn kill(pid: u32) {
     assert!(status.unwrap().status.success());
 }
 
+/// The jam Console and the mixer each see a strip's peak (#1298's follow-up: one read used to take the other's),
+/// and `--null-silent` takes the tone away while its file exists and gives it back after (the jam's No signal).
+#[test]
+fn the_mixer_and_the_jam_each_see_a_peak_and_the_null_device_goes_silent_on_ask() {
+    let quiet = state_dir("silent").join("quiet"); // goes with the engine's folder
+    let (client, notices, _reader) = start("silent", &["--null-silent", quiet.to_str().unwrap()]);
+    let jam = client.jam();
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let (mixer, console) = (client.strip_level(0).unwrap(), jam.strip_level(0).unwrap());
+    assert!((mixer.peak - TONE).abs() < 0.01, "the mixer: {mixer:?}");
+    assert!((console.peak - TONE).abs() < 0.01, "the Console too: {console:?}");
+    let level = |want: fn(f32) -> bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !want(jam.strip_rms(0).unwrap()) {
+            assert!(Instant::now() < end, "rms stuck at {:?}", jam.strip_rms(0));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    std::fs::write(&quiet, b"").unwrap();
+    level(|r| r < 1e-4);
+    std::fs::remove_file(&quiet).unwrap();
+    level(|r| r > 0.1);
+}
+
 #[test]
 fn a_strip_on_the_null_device_reaches_the_call_bus_and_meters_through_shared_memory() {
     let (client, notices, mut reader) = start("pcm", &[]);

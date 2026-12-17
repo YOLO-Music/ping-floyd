@@ -5,7 +5,7 @@ use pf_core::jam::state::JamCmd;
 use serde_json::json;
 
 use super::model::Track;
-use super::{JamView, LIT, color_of, lamp, u};
+use super::{COLORS, JamView, LIT, color_of, lamp, u};
 use crate::widgets::MenuItem;
 
 /// The colours' names, in `COLORS`' order (today's `COLOR_NAMES`).
@@ -33,14 +33,15 @@ impl JamView {
             .tab_stop(true)
             .cursor(CursorStyle::PointingHand)
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                let items = (COLOR_NAMES.iter().enumerate())
-                    .map(|(k, n)| {
+                let items = (COLOR_NAMES.iter().zip(COLORS).enumerate())
+                    .map(|(k, (n, c))| {
                         let (me, id) = (cx.weak_entity(), id.clone());
                         MenuItem::new(*n, move |_, cx| {
                             let op = json!({ "do": "track", "track": id, "color": k });
                             me.update(cx, |s, _| s.send(JamCmd::Op(op))).ok();
                         })
                         .checked(now == Some(k))
+                        .swatch(c)
                     })
                     .collect();
                 s.open_menu(format!("Color of {name}"), e.position(), items, w, cx);
