@@ -1,7 +1,9 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
-import init, { App, roomUrl, fileLine, scenesFrom } from './pkg/pf_wasm.js';
+import init, { App, roomUrl, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
-export { fileLine };
+import { onFileEvent } from './upload.svelte.js';
+import { onEffects } from './effects.svelte.js';
+export { fileLine, fileKind, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind }; // pf-core's chat format and message box (pf-wasm chat.rs)
 
 export const core = $state({
   ready: false,
@@ -59,13 +61,18 @@ function playSound(from, url) {
   a.play().catch(done);
 }
 
+/** A friend's ring (`{from, channel}`), for Ring.svelte to take. */
+export const ringed = $state({ call: null });
 function onEvent({ t, c }) {
   if (t === 'sound') playSound(c.from, c.url);
   else if (t === 'notice') notice(c);
+  else if (t === 'effects') onEffects(c);
+  else if (t === 'fileTicket' || t === 'fileRefused') onFileEvent(t, c);
   else if (t === 'key' && session.url)
     put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
   else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens
   else if (t === 'moved') notice('Your voice moved to your other device.');
+  else if (t === 'ring') ringed.call = c; // Ring.svelte shows it
 }
 
 // Sign in with Discord (accounts.md): the join card's error line and "not on this server's list" card, and a sign-in
@@ -210,14 +217,29 @@ export function setSpeaker(on) {
 export const setInputDevice = (id) => app.setInputDevice(id).then(() => true, (e) => (notice(`Microphone: ${e?.message || e}`), false)); // in a call it switches now
 export const setOutputDevice = (id) => app.setOutputDevice(id);
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
-export const openMic = async () => (await app.openMic(), app.setTrim(mixer.trim));
-/** The To call strip's Trim in dB (±24, kept per device): the mixer's input gain; 0 sends the mic direct. */
-export const mixer = $state({ trim: Math.max(-24, Math.min(24, Number(localStorage.trim) || 0)) });
+export const openMic = async () => (await app.openMic(), applyTrim());
+/** The To call strip's Trim in dB (±24, kept per device): the mixer's input gain; 0 sends the mic direct. With Auto level
+ * on (kept per device) the gain is the rider's, -12 to +24, and Trim is left as it was for when Auto goes off. */
+export const mixer = $state({ trim: Math.max(-24, Math.min(24, Number(localStorage.trim) || 0)), auto: localStorage.autoLevel === 'on', rider: 0 });
+// a gain of exactly 0 sends the mic direct, which swaps the sent track: the rider never rests on it
+const applyTrim = () => app?.setTrim(mixer.auto ? mixer.rider || 0.05 : mixer.trim);
 export function setTrim(db) {
   mixer.trim = db;
   put('trim', db);
-  app?.setTrim(db);
+  applyTrim();
 }
+export function setAuto(on) {
+  mixer.auto = on;
+  mixer.rider = 0;
+  put('autoLevel', on ? 'on' : 'off');
+  applyTrim();
+}
+export function setRider(db) {
+  mixer.rider = db;
+  applyTrim();
+}
+/** The mic's RMS now, 0 to 1, after the gain (what the auto level rides). */
+export const micRms = () => app.micRms();
 /** Saved scenes (pf-core's shapes, `localStorage.scenes`: a scene is the inputs and Protect, as on the computer). The web has
  * one input, the To call mic: its Trim and Mute. Saving fails (false) at 12 scenes or when pf-core rejects the scene. */
 export const scenes = $state({ list: [] }); // read in start(), once pf-wasm is up
@@ -249,18 +271,76 @@ export function loadScene(id) {
   if (i.muted && !me()?.muted) send('setMic', { muted: !!i.muted, deafened: !!me()?.deafened });
 }
 export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
-/** The camera: on in a call (its own tap), sent to every friend; a refusal says so as a notice. */
-export const camera = $state({ on: false });
-export async function setCamera(on) {
+/** The camera: its choices (kept per device) and whether it is on. `rev` counts swaps, so a tile plays the new stream. */
+export const CAM_SIZES = { 360: [640, 360], 720: [1280, 720], 1080: [1920, 1080] };
+export const camera = $state({
+  on: false,
+  rev: 0,
+  facing: localStorage.camFacing === 'environment' ? 'environment' : 'user', // phones: Front or Back
+  device: localStorage.camDevice ?? '', // computers: a device id ('' the browser's pick)
+  res: localStorage.camRes in CAM_SIZES ? localStorage.camRes : '720'
+});
+/** Opens a camera stream for these choices, on its own (the dialog's preview is the one that is sent); rejects in the browser's words. */
+export function openCameraStream({ facing, device, res }) {
+  const [width, height] = CAM_SIZES[res];
+  const video = { width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: 30 } };
+  if (device) video.deviceId = { exact: device };
+  else if (coarse) video.facingMode = { ideal: facing };
+  return navigator.mediaDevices.getUserMedia({ video });
+}
+const coarse = matchMedia('(pointer: coarse)').matches;
+export const phoneCamera = coarse;
+export function setCameraChoice(change) {
+  Object.assign(camera, change);
+  put('camFacing', camera.facing);
+  put('camDevice', camera.device);
+  put('camRes', camera.res);
+}
+/** Sends `stream` (the preview) to every friend; a switch while live swaps it in place. */
+export function sendCamera(stream) {
+  if (!me()?.voice) return stream.getTracks().forEach((t) => t.stop()); // left the call while the browser asked
+  app.setCamera(stream);
+  camera.on = true;
+  camera.rev++;
+}
+/** A live switch: the old camera stops first (phones open one at a time), the new one is swapped in; refused, the previous
+ * choices come back and the friends keep the picture. Gives back whether it switched. */
+let switching = false;
+export async function switchCamera(change) {
+  if (switching) return false; // a double tap on Flip
+  switching = true;
   try {
-    if (on) await app.openCamera();
-    else app.closeCamera();
-    camera.on = on;
-    if (on && !me()?.voice) setCamera(false); // left the call while the browser asked
-  } catch (e) {
-    notice(`Camera: ${e?.message || e}`);
+    return await switchNow(change);
+  } finally {
+    switching = false;
   }
 }
+async function switchNow(change) {
+  const was = { facing: camera.facing, device: camera.device, res: camera.res };
+  app.myCamera()?.getTracks().forEach((t) => t.stop());
+  try {
+    sendCamera(await openCameraStream({ ...was, ...change }));
+    setCameraChoice(change);
+    return true;
+  } catch (e) {
+    notice(`Camera: ${e?.message || e}`);
+    try {
+      sendCamera(await openCameraStream(was));
+    } catch {
+      camera.on = false;
+      app.closeCamera();
+    }
+    return false;
+  }
+}
+export function stopCamera() {
+  app?.closeCamera();
+  camera.on = false;
+}
+/** Each connected friend's round trip in ms by id (from pf-wasm's `getStats` reads). */
+export const callDelays = () => Object.fromEntries(JSON.parse(app?.linkStats() || '[]').map(([id, rtt]) => [id, rtt]));
+/** The mixer closed: the mic's level meter sleeps. */
+export const sleepMeter = () => app?.sleepMeter();
 /** Screen share (#978): a browser with getDisplayMedia sends its screen (not an iPhone's, which has none) to the friends who
  * watch it; res and fps are the chips' choices, kept per device. */
 export const canShare = !iphone && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
@@ -319,6 +399,14 @@ const ownerKey = () => {
   put('ownerKey', k);
   return k;
 };
+
+/** A saved room kept live in the background (pf-wasm's lite session): `onUpdate({unread, mentions, refused})` as it changes;
+ * the handle's `leave()` ends it. */
+export function openLite(address, name, password, onUpdate) {
+  const url = roomUrl(location.origin, address);
+  const body = { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, ownerKey: ownerKey(), retry: true };
+  return app.openLite((_, json) => onUpdate(JSON.parse(json)), JSON.stringify({ t: 'join', c: body }));
+}
 
 /** Joins `address` (a room name); throws the Room box's reason when it can't be joined from a browser. */
 export function join(address, name, password, retry = false) {

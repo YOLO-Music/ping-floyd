@@ -18,6 +18,7 @@ use super::people::now_ms;
 use super::{Shell, pal};
 use crate::mixer::FileStorage;
 use crate::platform;
+use crate::rooms::room_id;
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::{focus_ring, toggle};
 use crate::widgets::icon;
@@ -44,6 +45,8 @@ pub(crate) struct NotifyUi {
     badge: Option<platform::Badge>,
     /// The inbox's "new" line: when it was last opened, as it was when this opening began.
     inbox_since: Option<u64>,
+    /// A clicked notification of another room's channel: open it once that room's channels are here.
+    want: Option<(String, String)>,
     /// What the OS says about our notifications, and when it was read (a few seconds are reused).
     os_access: std::cell::Cell<Option<std::time::Instant>>,
     /// 1 when the OS has notifications off for the app (read off the UI thread: the system may take a moment).
@@ -84,6 +87,7 @@ impl NotifyUi {
             title: crate::APP_NAME.into(),
             badge: None,
             inbox_since: None,
+            want: None,
         }
     }
 
@@ -181,6 +185,7 @@ impl Shell {
         if a.sound {
             self.message_sound();
         }
+        self.open_wanted(cx);
         for t in a.toasts {
             os::show(&t.title, &t.body, &self.notify_ui.clicks, t.target);
         }
@@ -251,6 +256,20 @@ impl Shell {
         }));
     }
 
+    /// The clicked notification's channel, once the room it came from is the one on screen and has it.
+    fn open_wanted(&mut self, cx: &mut Context<Self>) {
+        let Some((room, channel)) = self.notify_ui.want.clone() else {
+            return;
+        };
+        if self.current.as_deref().is_none_or(|c| room_id(c) != room_id(&room)) {
+            return;
+        }
+        if let Some(i) = self.chat.channels.iter().position(|x| x.name == channel) {
+            self.notify_ui.want = None;
+            self.show_channel(i, cx);
+        }
+    }
+
     /// A notification (or reminder) was clicked: its chat opens and the window comes forward.
     fn notify_clicked(&mut self, t: &Target, cx: &mut Context<Self>) {
         match t {
@@ -265,6 +284,11 @@ impl Shell {
                 self.open_dm(with, cx);
             }
             Target::Room(a) => self.switch_to(a, cx),
+            Target::RoomChannel(a, c) => {
+                self.notify_ui.want = Some((a.clone(), c.clone()));
+                self.switch_to(a, cx);
+                self.open_wanted(cx);
+            }
             Target::Schedule => self.events_ui.want = true,
             Target::Song(id) => {
                 self.pane = super::Pane::Jam;

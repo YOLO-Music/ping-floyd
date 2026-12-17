@@ -81,6 +81,7 @@ fn start_audio(
             in_call,
             pf_rtc::Mode::Voice,
             media,
+            mixer.vm.clone(),
         )
     });
     let wiring = MixerWiring {

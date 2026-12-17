@@ -218,7 +218,11 @@ impl ExportPopover {
                                 .tab_stop(true)
                                 .text_color(rgb(pal().accent))
                                 .child("Show in folder")
-                                .on_click(move |_, _, cx| cx.reveal_path(&last)),
+                                .on_click(move |_, _, cx| {
+                                    if !crate::platform::TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+                                        cx.reveal_path(&last);
+                                    }
+                                }),
                         ),
                 )
             }

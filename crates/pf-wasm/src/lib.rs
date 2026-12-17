@@ -7,6 +7,8 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 mod calls;
 #[cfg(target_arch = "wasm32")]
+mod chat;
+#[cfg(target_arch = "wasm32")]
 mod files;
 #[cfg(any(target_arch = "wasm32", test))]
 mod jam;

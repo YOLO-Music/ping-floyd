@@ -85,6 +85,11 @@ struct Client {
     commands: tokio::sync::mpsc::UnboundedSender<Command>,
     room: watch::Receiver<pf_core::RoomVm>,
     call: CallView,
+    engine: std::sync::Arc<pf_engine::Client>,
+    /// The mixer's view as the calls read it (whether the instrument track carries something).
+    mixer: watch::Sender<pf_core::MixerVm>,
+    /// What the engine's output played: friends (the monitor is off), voice and instrument tracks alike.
+    played: Option<pf_engine::CallReader>,
 }
 
 fn client(name: &str) -> Client {
@@ -118,19 +123,26 @@ fn client_with(name: &str, hearing_myself: bool) -> Client {
         });
         taps = taps.cancelling(&mut engine);
     }
+    let played = engine.played_reader();
+    let engine = std::sync::Arc::new(engine);
+    let (mixer, vm) = watch::channel(pf_core::MixerVm::default());
     let view = call::spawn(
         &tokio::runtime::Handle::current(),
         core.calls,
         core.commands.clone(),
-        (std::sync::Arc::new(engine), taps),
+        (engine.clone(), taps),
         |_| {},
         pf_rtc::Mode::Voice,
         pf_desktop::media::CallMedia::new(core.commands.clone()),
+        vm,
     );
     Client {
         commands: core.commands,
         room: core.room,
         call: view,
+        engine,
+        mixer,
+        played,
     }
 }
 
@@ -225,6 +237,78 @@ async fn hearing_yourself_in_voice_mode_still_reaches_friends() {
     // and goes on hearing her once the canceller has had time to adapt
     tokio::time::sleep(Duration::from_secs(5)).await;
     hears(&mut b, &a_id, true, 5, "alice's voice was cancelled for bob").await;
+}
+
+/// #1171 Into the call: alice's track bus (a backing track; her voice track silent) reaches bob on her instrument
+/// track while its Send is on, and its Send off silences it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs wrangler dev (cd server && npm ci) and the engine built"]
+async fn the_track_bus_reaches_friends_on_the_instrument_track_and_send_off_silences_it() {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_test_writer()
+        .try_init();
+    let w = Wrangler::start();
+    let room = format!(
+        "pftrack{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+    );
+    let mut a = client("alice-track");
+    let mut b = client("bob-track");
+    // alice: no voice strip, a song on the track bus with its Send on
+    a.engine.send(&Request::Strips { strips: Vec::new() });
+    let wav = std::env::temp_dir().join(format!("pf-desktop-call-{}-song.wav", std::process::id()));
+    let tone: Vec<f32> = (0..48_000).map(|i| 0.4 * (i as f32 * 0.0576).sin()).collect();
+    std::fs::write(
+        &wav,
+        pf_files::wav_bytes(&[tone], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    a.engine.send(&Request::Backing {
+        path: Some(wav.clone()),
+    });
+    for _ in 0..500 {
+        if a.engine.backing().len > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    a.engine.send(&Request::BackingSet {
+        playing: true,
+        looped: true,
+        gain: 1.0,
+    });
+    a.engine.send(&Request::TrackSend { on: true });
+    a.mixer.send_modify(|v| v.instrument_sends = true);
+    joined(&mut b, w.1, &room, "bob").await;
+    joined(&mut a, w.1, &room, "alice").await;
+    let played = b.played.as_mut().unwrap();
+    plays(played, true, 40, "bob never heard alice's song").await;
+    a.engine.send(&Request::TrackSend { on: false });
+    plays(played, false, 10, "bob still hears alice's song with its Send off").await;
+    a.engine.send(&Request::TrackSend { on: true });
+    plays(played, true, 10, "bob never heard alice's song again").await;
+    let _ = std::fs::remove_file(wav);
+}
+
+/// Waits until what `played` holds is loud (or, `on` false, silent) for a whole second.
+async fn plays(played: &mut pf_engine::CallReader, on: bool, secs: u64, what: &str) {
+    let mut buf = vec![0.0; 1 << 14];
+    let (end, mut since) = (std::time::Instant::now() + Duration::from_secs(secs + 1), None);
+    while std::time::Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let n = played.read(&mut buf);
+        let loud = buf[..n].iter().any(|s| s.abs() > 0.05);
+        if n == 0 || loud != on {
+            since = None;
+            continue;
+        }
+        let at = *since.get_or_insert_with(std::time::Instant::now);
+        if at.elapsed() >= Duration::from_secs(1) {
+            return;
+        }
+    }
+    panic!("{what} (within {secs} s)");
 }
 
 /// Waits until `c` hears `who` (or, `on` false, stops hearing them); held a whole second, so a blink doesn't count.
