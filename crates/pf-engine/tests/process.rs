@@ -1549,11 +1549,12 @@ fn a_rebounce_renders_a_file_through_the_strips_rack_into_a_new_one() {
     render(1, &bad);
     let (err, good_err) = (dir.join("rb2.wav.err"), dir.join("rb.wav.err"));
     let until = Instant::now() + Duration::from_secs(30);
-    while !((good.exists() || good_err.exists()) && err.exists()) && Instant::now() < until {
+    while !(good_err.exists() || good.exists() && err.exists()) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
     // #1267: say why strip 0's render didn't come, rather than only that the file is missing
-    let why = std::fs::read_to_string(&good_err).unwrap_or_else(|_| "no file and no .err after 30 s".into());
+    let why = std::fs::read_to_string(&good_err)
+        .unwrap_or_else(|_| format!("no file and no .err after 30 s (strip 1's .err came: {})", err.exists()));
     let bytes = std::fs::read(&good).unwrap_or_else(|e| panic!("rb.wav: {e}; the engine said: {why}"));
     let got = pf_files::decode_48k(bytes, Some("wav")).unwrap();
     assert_eq!((got.len(), got[0].len()), (2, 4_900));

@@ -49,7 +49,16 @@ pub(crate) fn start(
                 .and_then(|src| render(&src, r.from, r.length, r.tail, chain))
                 .and_then(|out| write(&r.out, &out))
         }))
-        .unwrap_or_else(|_| Err("the rebounce stopped on an error".into()));
+        .unwrap_or_else(|p| {
+            let why = p
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| p.downcast_ref::<String>().cloned());
+            Err(format!(
+                "the rebounce stopped: {}",
+                why.unwrap_or_else(|| "a panic".into())
+            ))
+        });
         if let Err(e) = got {
             refuse(&r.out, &e);
         }
