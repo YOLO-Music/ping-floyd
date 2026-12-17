@@ -773,6 +773,7 @@ impl Host {
             self.strips.push(spec);
         }
         self.write_live(None);
+        self.jam.remap(&from);
         let mut strips = Vec::with_capacity(from.len());
         for (i, from) in from.into_iter().enumerate() {
             let spec = self.strips[i].clone();

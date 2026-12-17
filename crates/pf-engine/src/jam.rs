@@ -128,6 +128,8 @@ pub(crate) struct Recording {
     at: AtomicU64,
     head: AtomicU64,
     frames: AtomicU64,
+    /// Takes begun: a take's writer whose count never moved reports none of the last take's numbers (#1206).
+    begun: AtomicU64,
 }
 
 /// A position from the wire: a negative or NaN one is 0.
@@ -173,9 +175,11 @@ impl Loader {
             }
             let stem = t.stem.filter(|&k| k < STEMS);
             song.stems |= stem.is_some();
+            // a stem's gain and pan are its strip's fader and pan, after the rack
+            let (gain, pan) = if stem.is_some() { (1.0, 0.0) } else { (t.gain, t.pan) };
             song.tracks.push(Track {
-                gain: t.gain as f32,
-                bal: [(1.0 - t.pan).min(1.0) as f32, (1.0 + t.pan).min(1.0) as f32],
+                gain: gain as f32,
+                bal: [(1.0 - pan).min(1.0) as f32, (1.0 + pan).min(1.0) as f32],
                 mono: t.mono,
                 pieces,
                 stem,
@@ -309,6 +313,16 @@ impl Control {
         self.send_ahead(false);
     }
 
+    /// The strips were rebuilt: strip `i` is the old strip `from[i]` (carried, its latency known) or new (none yet).
+    pub(crate) fn remap(&mut self, from: &[Option<usize>]) {
+        let old = std::mem::take(&mut self.chains);
+        self.chains = from
+            .iter()
+            .map(|j| j.and_then(|j| old.get(j).copied()).unwrap_or(0))
+            .collect();
+        self.send_ahead(false);
+    }
+
     /// The strips now: which reads each stem.
     pub(crate) fn stems(&mut self, inputs: impl IntoIterator<Item = crate::wire::InputSpec>) {
         self.stem_strips = [None; STEMS];
@@ -356,9 +370,11 @@ impl Control {
         }
         let (finish, done) = mpsc::channel();
         let rec = Arc::clone(&self.rec);
+        // tapping already (armed mid-take): these taps join the take under way
+        let since = (!rec.on.load(Acquire)).then(|| rec.begun.load(Acquire));
         let spawned = std::thread::Builder::new()
             .name("pf-engine-take".into())
-            .spawn(move || write_takes(files, &rec, &done));
+            .spawn(move || write_takes(files, &rec, since, &done));
         match spawned {
             Ok(_) => self.writer = Some(Writer { finish, strips }),
             Err(e) => eprintln!("jam: no take writer: {e}"),
@@ -591,7 +607,13 @@ fn write_done(path: &Path, done: &JamTakeDone) -> std::io::Result<()> {
 
 /// The take writer: empties the rings into the files every [`WRITE_EVERY`], and once told the take is over (and
 /// the callback has stopped tapping), closes them.
-fn write_takes(files: Vec<(Consumer<f32>, PathBuf, bool)>, rec: &Recording, finish: &Receiver<Finish>) {
+/// `since`: the takes begun when it was armed, if none was under way.
+fn write_takes(
+    files: Vec<(Consumer<f32>, PathBuf, bool)>,
+    rec: &Recording,
+    since: Option<u64>,
+    finish: &Receiver<Finish>,
+) {
     let mut outs: Vec<TakeOut> = files
         .into_iter()
         .map(|(from, path, mono)| TakeOut::open(from, path, mono))
@@ -624,15 +646,20 @@ fn write_takes(files: Vec<(Consumer<f32>, PathBuf, bool)>, rec: &Recording, fini
         latency: Vec::new(),
         cycle: None,
     });
-    let tapped = rec.frames.load(Relaxed);
+    let tapped = since.is_none_or(|b| rec.begun.load(Acquire) != b);
+    let (at, head, frames) = if tapped {
+        (rec.at.load(Relaxed), rec.head.load(Relaxed), rec.frames.load(Relaxed))
+    } else {
+        (0, 0, 0) // stopped before it played: an empty take
+    };
     for (i, out) in outs.into_iter().enumerate() {
         let done = JamTakeDone {
-            at: rec.at.load(Relaxed),
-            head: rec.head.load(Relaxed),
+            at,
+            head,
             frames: 0,
             latency: f.latency.get(i).copied().unwrap_or(0.0),
             cycle: f.cycle,
-            dropped: tapped.saturating_sub(out.written),
+            dropped: frames.saturating_sub(out.written),
             error: None,
         };
         out.close(done);
@@ -731,6 +758,7 @@ impl Player {
                 self.rec.at.store(self.pos, Relaxed);
                 self.rec.head.store(self.lead, Relaxed);
                 self.rec.frames.store(0, Relaxed);
+                self.rec.begun.fetch_add(1, Release);
             }
             self.tapping = want;
             self.rec.on.store(want, Release);
@@ -837,7 +865,7 @@ impl Player {
                 n = n.min(b - self.pos);
             }
             if let Some(song) = &self.song {
-                mix(song, self.pos, n as usize, done, &mut l, &mut r);
+                mix(song, self.pos, n as usize, done, &mut l, &mut r, stems.is_some());
                 if let Some(s) = stems.as_deref_mut() {
                     self.mix_stems(song, n as usize, done, frames, s);
                 }
@@ -1021,8 +1049,10 @@ fn mix(
     offset: usize,
     left: &mut Option<&mut [f32]>,
     right: &mut Option<&mut [f32]>,
+    stems: bool,
 ) {
-    for track in song.tracks.iter().filter(|t| t.stem.is_none()) {
+    // without stems (a block past STEM_FRAMES) a stem track plays on the pair, dry, rather than not at all
+    for track in song.tracks.iter().filter(|t| !stems || t.stem.is_none()) {
         mix_track(track, from, frames, offset, left, right);
     }
 }
@@ -1073,10 +1103,12 @@ fn mix_track(
 #[allow(clippy::float_cmp)] // exact values are the point
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use assert_no_alloc::assert_no_alloc;
 
-    use super::{Click, Msg, Piece, Song, Track, player};
+    use super::{Click, Control, Msg, Piece, Song, Track, player};
+    use crate::wire::{JamArmTake, JamTakeDone, Request};
 
     fn piece(audio: Vec<Vec<f32>>, start: u64, at: u64, len: u64) -> Piece {
         Piece {
@@ -1168,6 +1200,21 @@ mod tests {
         assert_eq!(sl[32], ramp[0], "then from its start, as the playhead will be");
         assert_eq!(sr[39], ramp[7]);
         assert_eq!(sr[40], ramp[8], "the playhead wrapped: 8 ahead of 0");
+    }
+
+    #[test]
+    fn without_stems_a_stem_track_plays_on_the_pair() {
+        let (mut ends, mut p) = player();
+        let mut t = track(vec![piece(vec![vec![0.5; 8]], 0, 0, 8)]);
+        t.stem = Some(0);
+        let song = Song {
+            tracks: vec![t],
+            stems: true,
+        };
+        assert!(ends.tx.push(Msg::Song(Arc::new(song))).is_ok());
+        assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
+        let (l, ..) = block(&mut p, 4);
+        assert_eq!(l[0], 0.5, "a block too long for stems still plays it");
     }
 
     #[test]
@@ -1385,6 +1432,43 @@ mod tests {
         );
         assert!(!rec.on.load(Relaxed));
         assert_eq!(p.render(None, None, None, 128).0, 5_056, "the song plays on");
+    }
+
+    /// #1206: a take stopped before it played once reported the last take's place and every frame of it dropped.
+    #[test]
+    fn a_take_stopped_before_it_played_reports_none_of_the_last_one() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = std::env::temp_dir().join(format!("pf-jam-untapped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.flac");
+        let _ = std::fs::remove_file(&path);
+        let mut c = Control::start().unwrap();
+        // the last take, through a player sharing the record
+        let (mut e, mut p) = c.player();
+        assert!(e.tx.push(Msg::Record(true, 1)).is_ok());
+        assert!(e.tx.push(Msg::Play(4_800.0, 2_400.0)).is_ok());
+        p.begin();
+        p.render(None, None, None, 128);
+        assert!(e.tx.push(Msg::Record(false, 2)).is_ok());
+        p.begin();
+        assert_eq!(c.rec.frames.load(Relaxed), 128);
+        c.arm(
+            vec![JamArmTake {
+                strip: 0,
+                path: path.clone(),
+            }],
+            0.0,
+            |_| true,
+        );
+        c.request(Request::JamStop); // no device: the writer closes at once
+        let done = dir.join("t.flac.done");
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !done.exists() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let d: JamTakeDone = serde_json::from_slice(&std::fs::read(&done).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((d.at, d.head, d.frames, d.dropped), (0, 0, 0, 0), "{d:?}");
     }
 
     #[test]

@@ -556,6 +556,9 @@ pub(super) struct VoiceUi {
     ring_pop: Option<Entity<RingPop>>,
     /// The Add voice channel dialog's name field.
     voice_name: Option<Entity<TextInput>>,
+    /// The Click prompt's tempo and beats fields, and what it says is wrong.
+    click_fields: Option<(Entity<TextInput>, Entity<TextInput>)>,
+    click_error: Option<&'static str>,
     /// Where cues and the chat's sounds go (the engine's voices); `None` plays nothing (tests, and
     /// without an engine).
     pub(super) cue_out: Option<crate::call::Cues>,
@@ -660,11 +663,9 @@ impl Shell {
             }),
             CallAction::Mixer => self.toggle_mixer(cx),
             // the shared metronome lives in the jam room's core; the dock only starts and stops it
-            CallAction::Click(on) => self.send_command(Command::Jam(if *on {
-                JamCmd::Click { bpm: None, beats: None }
-            } else {
-                JamCmd::StopClick
-            })),
+            // starting asks for the tempo and beats first (today's together popover); stopping needs no question
+            CallAction::Click(true) => self.ask_click(window, cx),
+            CallAction::Click(false) => self.send_command(Command::Jam(JamCmd::StopClick)),
             CallAction::Soundboard => self.open_board(window, cx),
             CallAction::Camera(on) => self.share_cmd(if *on {
                 pf_core::ShareCommand::OpenCamera
@@ -768,6 +769,75 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// The Click button's prompt: tempo (20-300) and beats a bar (1-12), then everyone hears the click.
+    fn ask_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (t1, t2) = (
+            cx.new(|cx| TextInput::new("Tempo in beats per minute", "120", cx)),
+            cx.new(|cx| TextInput::new("Beats in a bar", "4", cx)),
+        );
+        t1.update(cx, |t, cx| t.set_text("120", cx));
+        t2.update(cx, |t, cx| t.set_text("4", cx));
+        self.voice_ui.click_fields = Some((t1.clone(), t2));
+        self.voice_ui.click_error = None;
+        self.open_modal(
+            "Click for everyone",
+            move |s, _, cx| {
+                let Some((t, b)) = s.voice_ui.click_fields.clone() else {
+                    return div().into_any_element();
+                };
+                let go = cx.listener(|s, _, w, cx| s.start_click(w, cx));
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child("Tempo (beats a minute)")
+                    .child(t)
+                    .child("Beats in a bar")
+                    .child(b);
+                if let Some(e) = s.voice_ui.click_error {
+                    col = col.child(
+                        div()
+                            .id("click-error")
+                            .role(Role::Status)
+                            .text_color(rgb(pal().error))
+                            .child(e),
+                    );
+                }
+                col.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(super::button("click-start", "Start").on_click(go)),
+                )
+                .into_any_element()
+            },
+            window,
+            cx,
+        );
+        window.focus(&t1.focus_handle(cx), cx);
+    }
+
+    fn start_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((t, b)) = self.voice_ui.click_fields.clone() else {
+            return;
+        };
+        match parse_click(t.read(cx).text(), b.read(cx).text()) {
+            Ok((bpm, beats)) => {
+                self.voice_ui.click_fields = None;
+                self.send_command(Command::Jam(JamCmd::Click {
+                    bpm: Some(bpm),
+                    beats: Some(beats),
+                }));
+                self.close_modal(window, cx);
+            }
+            Err(why) => {
+                self.voice_ui.click_error = Some(why);
+                self.announcer.say(why);
+                cx.notify();
+            }
+        }
     }
 
     /// Admins: a name for a new voice channel (the room checks it and says why when it refuses).
@@ -892,8 +962,26 @@ impl Shell {
     }
 }
 
+/// The Click prompt's two fields as a tempo and a meter, or what is wrong with them.
+fn parse_click(bpm: &str, beats: &str) -> Result<(f64, u32), &'static str> {
+    let bpm = bpm.trim().parse::<f64>().ok().filter(|b| (20.0..=300.0).contains(b));
+    let beats = beats.trim().parse::<u32>().ok().filter(|b| (1..=12).contains(b));
+    match (bpm, beats) {
+        (Some(b), Some(m)) => Ok((b, m)),
+        (None, _) => Err("Tempo is 20 to 300 beats a minute."),
+        _ => Err("Beats in a bar is 1 to 12."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_click_prompt_takes_a_tempo_and_a_meter() {
+        assert_eq!(parse_click(" 96 ", "3"), Ok((96.0, 3)));
+        assert!(parse_click("10", "4").is_err() && parse_click("120", "13").is_err());
+        assert!(parse_click("fast", "4").is_err() && parse_click("120", "").is_err());
+    }
+
     use super::*;
     use crate::palette::contrast;
 

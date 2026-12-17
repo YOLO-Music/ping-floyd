@@ -1411,3 +1411,76 @@ fn friends_follow_the_system_default_output_and_an_explicit_pick_wins() {
         Some("airpods")
     );
 }
+
+#[test]
+fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_track() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme")]), &st);
+    let rack = |track: &str| pf_core::JamRack {
+        track: track.into(),
+        name: format!("Track {track}"),
+        gain_db: -6.0,
+        pan: 0.5,
+    };
+    let out = m.apply(
+        C::JamRacks {
+            song: "s1".into(),
+            tracks: vec![rack("a"), rack("b")],
+        },
+        &st,
+    );
+    let layout = strips(&out);
+    assert_eq!(layout.len(), 3, "the voice, then a rack per track");
+    assert_eq!(layout[1].input, EngineInput::Jam(0));
+    assert_eq!(layout[2].input, EngineInput::Jam(1));
+    assert!(!layout[1].mix.send && layout[1].mix.listen);
+    assert!((layout[1].mix.fader_db + 6.0).abs() < 0.01 && layout[1].mix.pan == 0.5);
+    let vm = m.vm();
+    assert_eq!(vm.jam.len(), 2);
+    assert_eq!(vm.jam[1].track, "b");
+    let b = vm.jam[1].id;
+    let out = m.apply(
+        C::Place {
+            at: SlotAt { strip: b, slot: 0 },
+            uid: Some("VST3-fuzz".into()),
+        },
+        &st,
+    );
+    assert!(
+        matches!(out[0], EngineChange::Place { strip: 2, slot: 0, .. }),
+        "{out:?}"
+    );
+    assert!(st.get("rack:jam-s1-b").is_some_and(|t| t.contains("VST3-fuzz")));
+    // a's gone: b is stem 0 now, its plug-in kept
+    let out = m.apply(
+        C::JamRacks {
+            song: "s1".into(),
+            tracks: vec![rack("b")],
+        },
+        &st,
+    );
+    let layout = strips(&out);
+    assert_eq!(layout[1].input, EngineInput::Jam(0));
+    assert_eq!(layout[1].slots[0].as_ref().unwrap().uid, "VST3-fuzz");
+    // Mix off: the racks go; back on, the saved one loads
+    assert_eq!(
+        strips(&m.apply(
+            C::JamRacks {
+                song: "s1".into(),
+                tracks: vec![]
+            },
+            &st
+        ))
+        .len(),
+        1
+    );
+    let out = m.apply(
+        C::JamRacks {
+            song: "s1".into(),
+            tracks: vec![rack("b")],
+        },
+        &st,
+    );
+    assert_eq!(strips(&out)[1].slots[0].as_ref().unwrap().uid, "VST3-fuzz");
+}

@@ -223,8 +223,12 @@ async fn the_platforms_call_state_reaches_the_room_vm() {
             speaking: vec![MemberId(6)],
             cameras: vec![MemberId(6)],
             instruments: vec![],
+            shares: vec![MemberId(6)],
         })
         .unwrap();
     let vm = core.room.wait_for(|r| r.call.up == [MemberId(6)]).await.unwrap();
-    assert_eq!((vm.call.speaking.len(), vm.call.cameras.len()), (1, 1));
+    assert_eq!(
+        (vm.call.speaking.len(), vm.call.cameras.len(), vm.call.shares.len()),
+        (1, 1, 1)
+    );
 }

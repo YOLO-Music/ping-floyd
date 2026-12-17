@@ -12,15 +12,40 @@ use pf_engine::{
 /// The null device's tone on input 1 is 0.25 (−12 dBFS); through a strip at 0 dB it reaches the call bus as is.
 const TONE: f32 = 0.25;
 
-fn start(test: &str, args: &[&str]) -> (Client, Receiver<Notice>, CallReader) {
+/// A test's engine; its state folder is deleted once the engine is gone (#1206: they piled up in the temp folder).
+struct Engine(Option<Client>, std::path::PathBuf);
+
+impl std::ops::Deref for Engine {
+    type Target = Client;
+    fn deref(&self) -> &Client {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl std::ops::DerefMut for Engine {
+    fn deref_mut(&mut self) -> &mut Client {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        drop(self.0.take()); // waits for the engine to quit: its files close
+        let _ = std::fs::remove_dir_all(&self.1);
+    }
+}
+
+fn start(test: &str, args: &[&str]) -> (Engine, Receiver<Notice>, CallReader) {
+    // a folder left by an earlier run under this pid (Windows reuses them) holds its files: a stale take's .done
+    let _ = std::fs::remove_dir_all(state_dir(test));
     let config = Config {
         exe: env!("CARGO_BIN_EXE_pf-engine").into(),
-        state_dir: std::env::temp_dir().join(format!("pf-engine-test-{}-{test}", std::process::id())),
+        state_dir: state_dir(test),
         args: args.iter().map(|a| (*a).to_owned()).collect(),
     };
     let (mut client, notices) = Client::start(config).unwrap();
     let reader = client.call_reader().unwrap();
-    (client, notices, reader)
+    (Engine(Some(client), state_dir(test)), notices, reader)
 }
 
 fn strip(slots: Vec<Option<SlotSpec>>) -> StripSpec {
@@ -1017,16 +1042,14 @@ fn the_round_trip_is_measured_on_a_loopback_at_each_buffer_size() {
 
 #[test]
 fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops() {
-    let dir = state_dir("jam");
-    std::fs::create_dir_all(&dir).unwrap();
-    let wav = dir.join("take.wav");
+    let (mut client, notices, _call) = start("jam", &[]);
+    let wav = state_dir("jam").join("take.wav");
     let one_second = vec![0.5_f32; 48_000];
     std::fs::write(
         &wav,
         pf_files::wav_bytes(&[one_second], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
     )
     .unwrap();
-    let (mut client, notices, _call) = start("jam", &[]);
     let mut played = client.played_reader().unwrap();
     let jam = client.jam();
     jam.send(&Request::JamSong {
@@ -1085,8 +1108,8 @@ fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops(
 #[allow(clippy::too_many_lines, reason = "one take per device, read top to bottom")]
 fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
     const CLICK: usize = 24_000;
+    let (client, notices, _call) = start("take", &[]);
     let dir = state_dir("take");
-    std::fs::create_dir_all(&dir).unwrap();
     let wav = dir.join("click.wav");
     let mut song = vec![0.0_f32; 96_000];
     song[CLICK] = 0.9;
@@ -1095,7 +1118,6 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
         pf_files::wav_bytes(&[song], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
     )
     .unwrap();
-    let (client, notices, _call) = start("take", &[]);
     let jam = client.jam();
     client.send(&Request::Strips {
         strips: vec![strip(vec![])],
@@ -1145,8 +1167,14 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
             from: 4_800.0,
             lead: 2_400.0,
         });
-        let end = Instant::now() + Duration::from_secs(5);
-        while jam.position().0 < 40_000.0 && Instant::now() < end {
+        // #1206: until this play reaches the callback, the playhead reads where the last leg left it (past 40 000)
+        let (end, mut played) = (Instant::now() + Duration::from_secs(5), false);
+        while Instant::now() < end {
+            let at = jam.position().0;
+            played |= at < 40_000.0;
+            if played && at >= 40_000.0 {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         jam.send(&Request::JamStop);
