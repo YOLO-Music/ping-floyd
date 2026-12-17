@@ -660,6 +660,7 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
             shared,
             inputs: 2,
             outputs: 2,
+            buffer: 128,
         })
     };
     let add = |label: &str, low_latency| C::AddInput {
@@ -807,6 +808,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
             shared: true,
             inputs: 2,
             outputs: 2,
+            buffer: 128,
         }))
     );
     assert!(m.vm().devices[1].picked);
@@ -1518,4 +1520,31 @@ fn jam_racks_past_sixteen_strips_neither_run_nor_take_slots_and_a_volume_is_a_mi
     );
     assert!(out.iter().all(|c| matches!(c, EngineChange::Mix { .. })), "{out:?}");
     assert!(matches!(&out[0], EngineChange::Mix { strip: 1, mix } if (mix.fader_db + 12.0).abs() < 0.01));
+}
+
+#[test]
+fn the_buffer_is_one_of_three_sizes_kept_and_reopens_the_device_with_it() {
+    use pf_core::EngineOpen;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    assert!(m.apply(C::Buffer(100), &st).is_empty(), "not a size on the chips");
+    let out = m.apply(C::Buffer(64), &st);
+    assert!(
+        out.iter()
+            .any(|c| matches!(c, EngineChange::Open(EngineOpen { buffer: 64, .. }))),
+        "the open runs again with 64"
+    );
+    assert_eq!(st.get("buffer").as_deref(), Some("64"));
+    assert_eq!(m.vm().strips[0].device.as_ref().map(|d| d.buffer), Some(64));
+    assert!(m.apply(C::Buffer(64), &st).is_empty(), "the same size does nothing");
+    m.apply(C::Reported(Some(480)), &st);
+    assert_eq!(
+        m.vm().strips[0]
+            .device
+            .as_ref()
+            .and_then(|d| d.latency.clone())
+            .as_deref(),
+        Some("Driver latency 10.0 ms")
+    );
 }
