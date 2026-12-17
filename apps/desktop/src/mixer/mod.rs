@@ -998,7 +998,7 @@ impl MixerWindow {
             .id("master")
             .role(Role::Group)
             .aria_label("To call")
-            .w(px(if compact { 100. } else { 132. }))
+            .w(gpui::rems(if compact { 100. } else { 132. } / 16.))
             .flex_none()
             .m_2() // the lane's padding, so the bus lines up with the strips
             .flex()
