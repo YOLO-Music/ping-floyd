@@ -23,6 +23,7 @@ use crate::Error;
 use crate::host::set_state;
 use crate::os::{self, Job, Mapping};
 use crate::shm::{FRIENDS, Ring, Shared};
+use crate::voices::Voices;
 use crate::wire::{self, EngineEvent, LIVE_PLUGINS, LivePlugins, MAX_MESSAGE, Request, StripSpec};
 
 /// Crashes this close together count toward giving up and toward blaming a plug-in.
@@ -119,6 +120,7 @@ pub struct Client {
     instrument: Option<CallReader>,
     played: Option<CallReader>,
     friends: Friends,
+    voices: Voices,
 }
 
 /// The jam room's side of the engine: a cheap clone for the app's transport and playhead.
@@ -250,6 +252,7 @@ impl Client {
                 shared: Arc::clone(&shared),
                 used: Arc::new(Mutex::new([false; FRIENDS])),
             },
+            voices: Voices::new(Arc::clone(&shared)),
             inner,
             shared,
             notices: tx,
@@ -300,6 +303,11 @@ impl Client {
     /// Friends' received tracks' slots.
     pub fn friends(&self) -> Friends {
         self.friends.clone()
+    }
+
+    /// The app's sounds on the monitor pair (cues, riffs, the soundboard, file audio).
+    pub fn voices(&self) -> Voices {
+        self.voices.clone()
     }
 
     /// A strip's levels for the 30 Hz meters; reading starts its peaks over.

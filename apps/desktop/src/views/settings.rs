@@ -64,14 +64,14 @@ fn switch(id: &'static str, label: &str, help: &str, on: bool, h: Handler) -> im
                 .on_click(h)
                 .child(
                     div()
-                        .w(px(36.))
-                        .h(px(18.))
+                        .w(gpui::rems(36. / 16.))
+                        .h(gpui::rems(18. / 16.))
                         .rounded_full()
                         .bg(rgb(if on { p.accent } else { p.row }))
                         .child(
                             div()
-                                .size(px(14.))
-                                .mt(px(2.))
+                                .size(gpui::rems(14. / 16.))
+                                .mt(gpui::rems(2. / 16.))
                                 .rounded_full()
                                 .bg(rgb(p.text))
                                 .ml(px(if on { 20. } else { 2. })),
@@ -79,7 +79,7 @@ fn switch(id: &'static str, label: &str, help: &str, on: bool, h: Handler) -> im
                 )
                 .child(label.to_string()),
         )
-        .child(div().text_size(px(12.)).child(help.to_string()))
+        .child(div().text_size(gpui::rems(12. / 16.)).child(help.to_string()))
 }
 
 fn card(title: &str) -> gpui::Div {
@@ -89,7 +89,7 @@ fn card(title: &str) -> gpui::Div {
         .gap_2()
         .p_3()
         .bg(rgb(pal().panel))
-        .child(div().text_size(px(16.)).child(title.to_string()))
+        .child(div().text_size(gpui::rems(1.)).child(title.to_string()))
 }
 
 fn choice(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, h: Handler) -> impl IntoElement {
@@ -102,7 +102,7 @@ fn choice(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bo
 }
 
 impl Shell {
-    fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
+    pub(super) fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
         f(&mut self.prefs);
         palette::apply(self.prefs.theme(), self.prefs.accent_rgb(), self.os_dark);
         if let Err(e) = crate::prefs::save(&self.settings, &self.prefs) {
@@ -147,7 +147,7 @@ impl Shell {
         let hex = ui.hex.clone();
 
         let mut nav = div()
-            .w(px(260.))
+            .w(gpui::rems(260. / 16.))
             .flex()
             .flex_col()
             .gap_1()
@@ -195,7 +195,7 @@ impl Shell {
             } else {
                 group.label().into()
             };
-            nav = nav.child(div().mt_2().text_size(px(12.)).child(title));
+            nav = nav.child(div().mt_2().text_size(gpui::rems(12. / 16.)).child(title));
             for s in sections {
                 let on = s == section;
                 nav = nav.child(
@@ -234,7 +234,7 @@ impl Shell {
             .flex_col()
             .gap_3()
             .p_4()
-            .child(div().text_size(px(20.)).child(section.label()))
+            .child(div().text_size(gpui::rems(20. / 16.)).child(section.label()))
             .child(body);
         if let Some(n) = &self.info {
             main = main.child(div().id("settings-info").role(Role::Status).child(n.clone()));
@@ -298,7 +298,7 @@ impl Shell {
                     .aria_selected(on)
                     .focusable()
                     .tab_stop(true)
-                    .w(px(120.))
+                    .w(gpui::rems(120. / 16.))
                     .p_1()
                     .flex()
                     .flex_col()
@@ -311,11 +311,17 @@ impl Shell {
                     // a mini preview: the theme's background, a panel and its button
                     .child(
                         div()
-                            .h(px(48.))
+                            .h(gpui::rems(48. / 16.))
                             .flex()
                             .bg(rgb(mini.bg))
-                            .child(div().w(px(30.)).h_full().bg(rgb(mini.panel)))
-                            .child(div().m_2().w(px(40.)).h(px(10.)).bg(rgb(mini.accent))),
+                            .child(div().w(gpui::rems(30. / 16.)).h_full().bg(rgb(mini.panel)))
+                            .child(
+                                div()
+                                    .m_2()
+                                    .w(gpui::rems(40. / 16.))
+                                    .h(gpui::rems(10. / 16.))
+                                    .bg(rgb(mini.accent)),
+                            ),
                     )
                     .child(t.label()),
             );
@@ -331,7 +337,7 @@ impl Shell {
                     .aria_selected(on)
                     .focusable()
                     .tab_stop(true)
-                    .size(px(28.))
+                    .size(gpui::rems(28. / 16.))
                     .rounded_full()
                     .border_2()
                     .border_color(rgb(if on { p.text } else { p.panel }))
@@ -393,16 +399,7 @@ impl Shell {
                 "Start with the computer",
                 "Launches hidden in the tray when you sign in.",
                 pr.start_with_computer,
-                click(this, |s, cx| {
-                    let on = !s.prefs.start_with_computer;
-                    match crate::autostart::set(on) {
-                        Ok(()) => s.set_prefs(|p| p.start_with_computer = on, cx),
-                        Err(e) => {
-                            s.notice = Some(format!("Couldn't change it: {e}"));
-                            cx.notify();
-                        }
-                    }
-                }),
+                click(this, Self::toggle_start_with_computer),
             ));
         if cfg!(target_os = "macos") {
             c = c
@@ -411,15 +408,22 @@ impl Shell {
                     "Show in menu bar",
                     "The menu bar icon with the unread count.",
                     pr.show_menu_bar,
-                    click(this, |s, cx| s.set_prefs(|p| p.show_menu_bar = !p.show_menu_bar, cx)),
+                    click(this, Self::toggle_menu_bar),
                 ))
                 .child(switch(
                     "dock-icon",
                     "Show Dock icon",
                     "Off: Ping Floyd lives in the menu bar.",
                     pr.show_dock_icon,
-                    click(this, |s, cx| s.set_prefs(|p| p.show_dock_icon = !p.show_dock_icon, cx)),
+                    click(this, Self::toggle_dock_icon),
                 ));
+            if !pr.show_dock_icon {
+                // macOS may still show the app among the Dock's suggested and recent apps (#628)
+                c = c.child(
+                    quiet("dock-settings", "Desktop & Dock settings")
+                        .on_click(click(this, |_, cx| cx.open_url(crate::platform::DOCK_SETTINGS_URL))),
+                );
+            }
         }
         let call = &self.room.call;
         let off = call.instruments_off;

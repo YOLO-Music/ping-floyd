@@ -16,9 +16,8 @@ use pf_core::chat::suggest;
 use pf_core::helpers::emoji::{self, Emoji};
 use pf_core::{Command, Phase};
 
-use super::Shell;
 use super::rich::Rich;
-use crate::theme::{MUTED, PANEL, SURFACE};
+use super::{Shell, pal};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::editor::Word;
 use crate::widgets::{Editor, MenuItem, TextInput};
@@ -130,7 +129,14 @@ fn on_menu(this: &WeakEntity<Shell>, which: Which) -> impl Fn(Point<Pixels>, Wor
 /// The message box and the edit box.
 pub(super) fn boxes(this: &WeakEntity<Shell>, cx: &mut Context<Shell>) -> (Entity<Editor>, Entity<Editor>) {
     let message = cx.new(|cx| {
+        let paste = this.clone();
         Editor::new("Message", "Message", cx)
+            .on_paste_files(move |item, window, cx| {
+                let (this, item) = (paste.clone(), item.clone());
+                window.defer(cx, move |_, cx| {
+                    this.update(cx, |s, cx| s.paste_files(&item, cx)).ok();
+                });
+            })
             .on_submit(later(this, |s, _, cx| s.send_typed(cx)))
             .on_change(later(this, Shell::typed))
             .on_menu(on_menu(this, Which::Message))
@@ -426,7 +432,7 @@ impl Shell {
             .id("emoji-grid")
             .flex()
             .flex_wrap()
-            .max_h(px(240.))
+            .max_h(gpui::rems(240. / 16.))
             .overflow_y_scroll();
         for (i, e) in found.iter().enumerate() {
             let face = match &e.pic {
@@ -440,14 +446,14 @@ impl Shell {
                     .role(Role::Button)
                     .aria_label(SharedString::from(e.name.clone()))
                     .focusable()
-                    .w(px(32.))
-                    .h(px(32.))
+                    .w(gpui::rems(32. / 16.))
+                    .h(gpui::rems(32. / 16.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(20.))
-                    .rounded(px(4.))
-                    .hover(|s| s.bg(rgb(SURFACE)))
+                    .text_size(gpui::rems(20. / 16.))
+                    .rounded(gpui::rems(4. / 16.))
+                    .hover(|s| s.bg(rgb(pal().row)))
                     .child(face)
                     .on_click(cx.listener(move |s, _, w, cx| s.pick_emoji(&pick, w, cx))),
             );
@@ -461,13 +467,13 @@ impl Shell {
                 .absolute()
                 .bottom_full()
                 .right_0()
-                .w(px(340.))
+                .w(gpui::rems(340. / 16.))
                 .p_2()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .rounded(px(8.))
-                .bg(rgb(PANEL))
+                .rounded(gpui::rems(8. / 16.))
+                .bg(rgb(pal().panel))
                 .occlude()
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "escape" {
@@ -477,7 +483,10 @@ impl Shell {
                 }))
                 .child(search)
                 .child(if found.is_empty() {
-                    div().text_color(rgb(MUTED)).child("No emoji found").into_any_element()
+                    div()
+                        .text_color(rgb(pal().muted))
+                        .child("No emoji found")
+                        .into_any_element()
                 } else {
                     grid.into_any_element()
                 })
@@ -493,6 +502,9 @@ impl Shell {
             col = col.child(format_bar("format-bar", &self.message, active));
         }
         let p = super::pal();
+        let clip = box_btn("file-btn", "Send a file", false)
+            .child(crate::widgets::icon("paperclip", 20., rgb(p.muted)))
+            .on_click(cx.listener(|_, _, _, cx| Shell::pick_files(cx)));
         let aa = box_btn("aa", "Formatting", self.compose.bar)
             .font_weight(gpui::FontWeight::BOLD)
             .child("Aa")
@@ -519,15 +531,16 @@ impl Shell {
             .children(self.render_pop(cx));
         // today's .composer: one rounded field the width of the column, its buttons inside on the right
         col.child(
-            div()
+            Self::drop_target(div(), cx)
                 .relative()
                 .w_full()
                 .flex()
                 .items_end()
-                .gap(px(2.))
-                .pr(px(6.))
-                .rounded(px(8.))
+                .gap(gpui::rems(2. / 16.))
+                .pr(gpui::rems(6. / 16.))
+                .rounded(gpui::rems(8. / 16.))
                 .bg(rgb(p.input))
+                .child(clip)
                 .child(boxed)
                 .child(aa)
                 .child(smiley)
@@ -547,14 +560,14 @@ fn box_btn(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gp
         .tab_stop(true)
         .cursor_pointer()
         .flex_none()
-        .min_w(px(32.))
-        .h(px(32.))
-        .my(px(6.))
-        .px(px(6.))
+        .min_w(gpui::rems(32. / 16.))
+        .h(gpui::rems(32. / 16.))
+        .my(gpui::rems(6. / 16.))
+        .px(gpui::rems(6. / 16.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(gpui::rems(6. / 16.))
         .text_color(rgb(if on { p.text } else { p.muted }))
         .when(on, |d| d.bg(rgb(p.row)))
         .hover(move |s| s.bg(rgb(p.row)).text_color(rgb(p.text)))
@@ -602,7 +615,7 @@ pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -
         .flex_wrap()
         .gap_1()
         .px_2()
-        .bg(rgb(PANEL));
+        .bg(rgb(pal().panel));
     for (mark, label, face, k) in BAR {
         let ed = ed.clone();
         bar = bar.child(
@@ -623,8 +636,8 @@ fn tool(id: &'static str, label: &'static str, face: &'static str, on: bool) -> 
         .focusable()
         .tab_stop(true)
         .px_2()
-        .py(px(2.))
-        .rounded(px(4.))
-        .bg(rgb(if on { SURFACE } else { PANEL }))
+        .py(gpui::rems(2. / 16.))
+        .rounded(gpui::rems(4. / 16.))
+        .bg(rgb(if on { pal().row } else { pal().panel }))
         .child(face)
 }

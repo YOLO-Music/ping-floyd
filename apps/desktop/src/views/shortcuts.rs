@@ -2,10 +2,10 @@
 //! (Ctrl/⌘ + /) where the global hotkeys and push-to-talk are set. Today's `renderer/shortcuts.ts`.
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, rgb,
 };
 
-use super::{ERROR, PANEL, Shell};
+use super::{Shell, pal};
 use crate::keys::{HOTKEYS, Mods, chord_of, combo_text, rank, step_channel};
 use crate::widgets::{TextInput, list_picking};
 
@@ -318,7 +318,7 @@ impl Shell {
                 .size_full()
                 .flex()
                 .justify_center()
-                .pt(px(80.))
+                .pt(gpui::rems(80. / 16.))
                 .bg(gpui::rgba(0x0000_0088))
                 .on_click(move |_, _, cx| {
                     t.update(cx, Self::close_dialog).ok();
@@ -362,13 +362,13 @@ impl Shell {
                 .aria_label("Quick switcher")
                 .key_context("Dialog Switcher")
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .w(px(480.))
-                .max_h(px(420.))
+                .w(gpui::rems(480. / 16.))
+                .max_h(gpui::rems(420. / 16.))
                 .flex()
                 .flex_col()
                 .gap_1()
                 .p_2()
-                .bg(rgb(PANEL))
+                .bg(rgb(pal().panel))
                 .child(input)
                 .child(results)
                 .into_any_element(),
@@ -404,9 +404,9 @@ impl Shell {
             .aria_label(name)
             .focusable()
             .tab_stop(true)
-            .focus_visible(|s| s.border_2().border_color(rgb(crate::theme::FOCUS)))
+            .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
             .px_2()
-            .bg(rgb(crate::theme::SURFACE))
+            .bg(rgb(pal().row))
             .child(shown)
             .on_click(move |_, w, cx| {
                 t.update(cx, |s, cx| {
@@ -421,7 +421,7 @@ impl Shell {
         let mut row = div()
             .flex()
             .gap_2()
-            .child(div().w(px(160.)).child(label.to_string()))
+            .child(div().w(gpui::rems(160. / 16.)).child(label.to_string()))
             .child(set);
         if let Some(clear) = on_clear {
             let t = cx.weak_entity();
@@ -432,9 +432,9 @@ impl Shell {
                     .aria_label(format!("No key for {label}"))
                     .focusable()
                     .tab_stop(true)
-                    .focus_visible(|s| s.border_2().border_color(rgb(crate::theme::FOCUS)))
+                    .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
                     .px_2()
-                    .child("×")
+                    .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
                     .on_click(move |_, _, cx| {
                         t.update(cx, |s, cx| {
                             match &clear {
@@ -467,9 +467,9 @@ impl Shell {
             .aria_label("Close")
             .track_focus(&self.dialog.first)
             .tab_stop(true)
-            .focus_visible(|s| s.border_2().border_color(rgb(crate::theme::FOCUS)))
+            .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
             .px_2()
-            .child("×")
+            .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
             .on_click(move |_, _, cx| {
                 t.update(cx, Self::close_dialog).ok();
             });
@@ -480,20 +480,20 @@ impl Shell {
             .key_context(if recording { "Dialog Recording" } else { "Dialog" })
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| s.record(ev, cx)))
-            .w(px(520.))
-            .max_h(px(480.))
+            .w(gpui::rems(520. / 16.))
+            .max_h(gpui::rems(480. / 16.))
             .flex()
             .flex_col()
             .gap_1()
             .p_3()
-            .bg(rgb(PANEL))
+            .bg(rgb(pal().panel))
             .child(div().flex().justify_between().child("Keyboard shortcuts").child(close));
         for (acc, what) in SHORTCUTS {
             body = body.child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().w(px(160.)).child(combo_text(Some(acc), MAC)))
+                    .child(div().w(gpui::rems(160. / 16.)).child(combo_text(Some(acc), MAC)))
                     .child(what),
             );
         }
@@ -511,7 +511,7 @@ impl Shell {
                 cx,
             );
             if let Some(why) = status_of.get(action).filter(|w| !w.is_empty()) {
-                row = row.child(div().text_color(rgb(ERROR)).child(*why));
+                row = row.child(div().text_color(rgb(pal().error)).child(*why));
             }
             body = body.child(row);
         }
@@ -532,7 +532,7 @@ impl Shell {
                 div()
                     .id("shortcuts-status")
                     .role(Role::Status)
-                    .text_color(rgb(ERROR))
+                    .text_color(rgb(pal().error))
                     .child(status),
             );
         }

@@ -13,7 +13,7 @@ use rtrb::Consumer;
 
 use crate::jam::Player;
 use crate::os::Mapping;
-use crate::shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, Ring, STALL_FRAMES};
+use crate::shm::{FRIEND_RING, FRIENDS, OFF, PLAY, PRIME_FRAMES, Ring, STALL_FRAMES};
 
 /// The round trip's impulse: one sample at −6 dBFS.
 const IMPULSE: f32 = 0.5;
@@ -165,6 +165,26 @@ impl AudioCallback for Callback {
                     }
                 });
                 friend.peak.fetch_max(peak.to_bits(), Relaxed);
+            }
+            // the app's sounds (cues, riffs, the soundboard), as the app's voices module says
+            for voice in &self.shared.voices {
+                let cmd = voice.cmd.load(Acquire);
+                match cmd & 3 {
+                    PLAY => {
+                        voice.ring.pop_with(2 * frames, |i, s| {
+                            let side = if i % 2 == 0 { &mut pl } else { &mut pr };
+                            if let Some(x) = side.as_mut().and_then(|c| c.get_mut(i / 2)) {
+                                *x = (*x + s).clamp(-1.0, 1.0);
+                            }
+                        });
+                    }
+                    // once per Off, then the app may fill it again
+                    OFF if voice.took.load(Relaxed) != cmd => {
+                        voice.ring.skip_to(0);
+                        voice.took.store(cmd, Release);
+                    }
+                    _ => {}
+                }
             }
             if let Some(jam) = &mut self.jam {
                 let (pos, playing) = jam.render(pl.as_deref_mut(), pr.as_deref_mut(), n);

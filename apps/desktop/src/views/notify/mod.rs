@@ -29,8 +29,12 @@ const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) struct NotifyUi {
     pub core: Notifier<FileStorage>,
     pub fx: RoomFx,
-    /// The message sound's file of our own, decoded once it's first played.
+    /// The message sound's file of our own, decoded once it's first played (empty: it won't decode, so Uh-oh).
     pub custom: Option<Vec<f32>>,
+    /// No part of the window shows (minimized or covered): room effects are skipped, sound and all, as today's hidden
+    /// tab.
+    pub hidden: bool,
+    visibility: Option<Subscription>,
     /// Why the last picked file was refused.
     pub sound_error: Option<String>,
     clicks: mpsc::UnboundedSender<Target>,
@@ -66,6 +70,8 @@ impl NotifyUi {
             fx: RoomFx::default(),
             custom: None,
             sound_error: None,
+            hidden: false,
+            visibility: None,
             clicks,
             window: None,
             activation: None,
@@ -73,6 +79,11 @@ impl NotifyUi {
             badge: None,
             inbox_since: None,
         }
+    }
+
+    /// The unread mark last put on the Dock (the tray shows it too).
+    pub fn badge(&self) -> Option<platform::Badge> {
+        self.badge
     }
 
     /// The window is in the background (or hidden): chat on screen doesn't count as read.
@@ -90,7 +101,7 @@ impl NotifyUi {
 fn segment(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
     toggle(id, label, on)
         .py_1()
-        .rounded(px(6.))
+        .rounded(gpui::rems(6. / 16.))
         .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
 }
 
@@ -179,6 +190,7 @@ impl Shell {
                 }
                 if attention {
                     w.request_attention();
+                    platform::flash_taskbar();
                 }
             }));
         });
@@ -197,6 +209,10 @@ impl Shell {
             s.mark_read();
             cx.notify();
         }));
+        self.notify_ui.hidden = !window.is_visible();
+        self.notify_ui.visibility = Some(cx.observe_window_visibility(window, |s, v, _, _| {
+            s.notify_ui.hidden = v == gpui::WindowVisibility::Hidden;
+        }));
     }
 
     /// A notification (or reminder) was clicked: its chat opens and the window comes forward.
@@ -213,9 +229,7 @@ impl Shell {
                 self.open_dm(with, cx);
             }
         }
-        if let Some(h) = self.notify_ui.window {
-            cx.defer(move |cx| drop(h.update(cx, |_, w, _| w.activate_window())));
-        }
+        self.show_main(cx); // from the tray too
         cx.notify();
     }
 
@@ -273,12 +287,12 @@ impl Shell {
                 .aria_size_of_set(count)
                 .aria_selected(i == selected)
                 .relative()
-                .py(px(5.))
-                .rounded(px(4.))
+                .py(gpui::rems(5. / 16.))
+                .rounded(gpui::rems(4. / 16.))
                 .px_2()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(gpui::rems(6. / 16.))
                 .hover(|s| s.bg(rgb(pal().row)))
                 .when(i == selected, |d| d.bg(rgb(pal().row)))
                 .text_color(rgb(if unread || i == selected {
@@ -291,11 +305,11 @@ impl Shell {
                     d.font_weight(gpui::FontWeight::BOLD).child(
                         div()
                             .absolute()
-                            .left(px(-8.))
-                            .top(px(12.))
-                            .w(px(4.))
-                            .h(px(8.))
-                            .rounded_r(px(4.))
+                            .left(gpui::rems(-8. / 16.))
+                            .top(gpui::rems(12. / 16.))
+                            .w(gpui::rems(4. / 16.))
+                            .h(gpui::rems(8. / 16.))
+                            .rounded_r(gpui::rems(4. / 16.))
                             .bg(rgb(pal().text)),
                     )
                 })
@@ -439,10 +453,10 @@ impl Shell {
         let muted = self.notify_ui.core.muted(&url, Some(&channel), now_ms());
         let dnd = self.people_ui.me.me.status.dnd();
         let (icon, says) = match (muted, level) {
-            (Some(_), _) => ("🔕", "Muted".to_owned()),
-            (None, Level::Nothing) => ("🔕", Level::Nothing.name().to_owned()),
-            (None, Level::Mentions) => ("@🔔", Level::Mentions.name().to_owned()),
-            (None, Level::All) => ("🔔", "All messages".to_owned()),
+            (Some(_), _) => ("bell-off", "Muted".to_owned()),
+            (None, Level::Nothing) => ("bell-off", Level::Nothing.name().to_owned()),
+            (None, Level::Mentions) => ("bell", Level::Mentions.name().to_owned()),
+            (None, Level::All) => ("bell", "All messages".to_owned()),
         };
         let tool = |id: &'static str, label: String| {
             focus_ring(
@@ -466,7 +480,7 @@ impl Shell {
                         .id("babytalk-chip")
                         .role(Role::Status)
                         .px_2()
-                        .rounded(px(10.))
+                        .rounded(gpui::rems(10. / 16.))
                         .bg(rgb(pal().row))
                         .aria_label("Baby talk is on")
                         .child("🍼 Baby talk"),
@@ -474,7 +488,7 @@ impl Shell {
             })
             .child(
                 tool("inbox-btn", "Mentions".into())
-                    .child("@")
+                    .child(crate::widgets::icon("at-sign", 18., rgb(pal().muted)))
                     .on_click(cx.listener(|s, _, w, cx| s.inbox_dialog(w, cx))),
             )
             .child(
@@ -482,23 +496,23 @@ impl Shell {
                     "notify-btn",
                     format!("Notifications: {says}{}", if dnd { ", Do Not Disturb" } else { "" }),
                 )
-                .child(icon)
+                .child(crate::widgets::icon(icon, 18., rgb(pal().muted)))
                 .when(dnd, |d| {
                     d.child(
                         div()
                             .absolute()
                             .right_0()
                             .top_0()
-                            .size(px(7.))
+                            .size(gpui::rems(7. / 16.))
                             .rounded_full()
-                            .bg(rgb(0x00f2_3f43)),
+                            .bg(rgb(crate::palette::DND)),
                     )
                 })
                 .on_click(cx.listener(|s, _, w, cx| s.bell_dialog(w, cx))),
             )
             .child(
                 tool("saved-btn", "Saved".into())
-                    .child("🔖")
+                    .child(crate::widgets::icon("bookmark", 18., rgb(pal().muted)))
                     .on_click(cx.listener(|s, _, w, cx| s.saved_dialog(w, cx))),
             )
     }
@@ -631,7 +645,7 @@ impl Shell {
                     .tab_stop(true),
             )
             .px_2()
-            .rounded(px(10.))
+            .rounded(gpui::rems(10. / 16.))
             .bg(rgb(pal().row))
             .child(label)
             .on_click(cx.listener(set(Some(ms))))
@@ -808,7 +822,7 @@ impl Shell {
                             .tab_stop(true),
                     )
                     .p_1()
-                    .rounded(px(6.))
+                    .rounded(gpui::rems(6. / 16.))
                     .when(r.new, |d| d.bg(rgb(pal().row)).font_weight(gpui::FontWeight::BOLD))
                     .child(label)
                     .on_click(cx.listener(move |s, _, w, cx| {

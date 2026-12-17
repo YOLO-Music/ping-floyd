@@ -110,15 +110,27 @@
     if (r.address === session.address) leaveRoom();
   }
 
-  // the message box on a phone: the app fits above the keyboard (iPhone Safari doesn't shrink the page for it)
+  // the message box on a phone: the app fits above the keyboard (iPhone Safari doesn't shrink the page for it, and scrolls
+  // the page up to show the box: pinned back to the top, else the top bar is off screen and the box sits at the top)
   let height = $state(null);
   $effect(() => {
     const vv = window.visualViewport;
-    if (!vv || !ui.phone || !ui.typing) return (height = null);
-    const fit = () => (height = `${vv.height}px`);
+    if (!vv || !ui.phone || !ui.typing) {
+      height = null;
+      scrollTo(0, 0); // the keyboard closed: Safari may leave the page scrolled
+      return;
+    }
+    const fit = () => {
+      height = `${vv.height}px`;
+      if (vv.scale === 1) scrollTo(0, 0); // zoomed in, a pan is the user's own
+    };
     fit();
     vv.addEventListener('resize', fit);
-    return () => vv.removeEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+    return () => {
+      vv.removeEventListener('resize', fit);
+      vv.removeEventListener('scroll', fit);
+    };
   });
 
   // ⋯ (Pinned messages, Mentions) and Search

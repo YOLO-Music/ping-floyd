@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, px, rgb, rgba,
+    div, rgb, rgba,
 };
 
 use super::Shell;
@@ -111,11 +111,11 @@ impl Shell {
                     }
                 }))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .w(px(440.))
+                .w(gpui::rems(440. / 16.))
                 .max_h(gpui::relative(0.9))
-                .p(px(24.))
-                .rounded(px(12.))
-                .bg(rgb(0x0018_1825))
+                .p(gpui::rems(24. / 16.))
+                .rounded(gpui::rems(12. / 16.))
+                .bg(rgb(crate::palette::pal().deep))
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -123,7 +123,7 @@ impl Shell {
                     div()
                         .flex()
                         .items_center()
-                        .child(div().flex_1().text_size(px(18.)).child(title))
+                        .child(div().flex_1().text_size(gpui::rems(18. / 16.)).child(title))
                         .child(
                             div()
                                 .id("dialog-x")
@@ -132,7 +132,7 @@ impl Shell {
                                 .focusable()
                                 .tab_stop(true)
                                 .px_2()
-                                .child("×")
+                                .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
                                 .on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))),
                         ),
                 )

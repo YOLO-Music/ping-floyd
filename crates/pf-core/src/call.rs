@@ -33,6 +33,17 @@ pub enum CallEvent {
 pub struct Gains {
     pub voice: f32,
     pub instrument: f32,
+    /// Their screen share's sound.
+    pub share: f32,
+}
+
+impl Gains {
+    /// Before any gains came: everything at 100%.
+    pub const UNITY: Self = Self {
+        voice: 1.0,
+        instrument: 1.0,
+        share: 1.0,
+    };
 }
 
 /// Your own mix of one friend (My ears): only for you, kept by their name.
@@ -45,6 +56,15 @@ pub struct Ears {
     /// Their instrument track, 0 to 1, apart from their voice.
     pub instrument_volume: f32,
     pub instrument_muted: bool,
+    /// Their shared computer sound, 0 to 1, its own (today's `shareVolume`/`shareMuted`).
+    #[serde(default = "one")]
+    pub share_volume: f32,
+    #[serde(default)]
+    pub share_muted: bool,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl Default for Ears {
@@ -54,6 +74,8 @@ impl Default for Ears {
             muted: false,
             instrument_volume: 1.0,
             instrument_muted: false,
+            share_volume: 1.0,
+            share_muted: false,
         }
     }
 }
@@ -71,7 +93,16 @@ impl Ears {
         } else {
             self.instrument_volume.clamp(0.0, 1.0)
         };
-        Gains { voice, instrument }
+        let share = if deafened || self.share_muted {
+            0.0
+        } else {
+            self.share_volume.clamp(0.0, 1.0)
+        };
+        Gains {
+            voice,
+            instrument,
+            share,
+        }
     }
 }
 
@@ -124,5 +155,30 @@ mod tests {
         assert!((ears.gains(false, true).voice - 0.5).abs() < f32::EPSILON);
         let muted = Ears { muted: true, ..ears };
         assert_eq!(muted.gains(false, false).instrument, 0.0);
+        // a share's sound: its own volume and mute; Deafen wins, their voice's mute doesn't reach it
+        assert_eq!(muted.gains(false, false).share, 1.0);
+        let share = Ears {
+            share_volume: 0.25,
+            ..Ears::default()
+        };
+        assert_eq!(share.gains(false, true).share, 0.25);
+        assert_eq!(share.gains(true, false).share, 0.0);
+        assert_eq!(
+            Ears {
+                share_muted: true,
+                ..share
+            }
+            .gains(false, false)
+            .share,
+            0.0
+        );
+    }
+
+    #[test]
+    fn ears_saved_before_shares_load() {
+        let old: Ears =
+            serde_json::from_str(r#"{"volume":0.5,"muted":false,"instrument_volume":1,"instrument_muted":false}"#)
+                .unwrap();
+        assert_eq!((old.share_volume, old.share_muted), (1.0, false));
     }
 }

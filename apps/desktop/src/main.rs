@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{Context as _, anyhow};
 use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use pf_core::{TokioClock, WsSocket};
+use pf_core::{TokioClock, UreqHttp, WsSocket};
 use pf_desktop::call;
 use pf_desktop::mixer::engine::Engine;
 use pf_desktop::mixer::{FileStorage, MixerWiring};
@@ -48,8 +48,14 @@ fn start_audio(
     mute_audio: bool,
     calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
     commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
+    media: pf_desktop::media::CallMedia,
+    friends: pf_desktop::mixer::FriendsLink,
 ) -> (MixerWiring, Option<call::CallView>) {
-    let (mixer, mixer_task) = pf_core::spawn_mixer(FileStorage::open(settings.join("mixer.json")));
+    let mut saved = FileStorage::open(settings.join("mixer.json"));
+    if let Some(base) = pf_desktop::settings_base() {
+        saved = saved.reading(pf_desktop::mixer::racks::today_dir(&base)); // today's racks, read-only (ADR-040)
+    }
+    let (mixer, mixer_task) = pf_core::spawn_mixer(saved.clone());
     let (engine, taps) = Engine::start(&settings.join("engine"), mute_audio, mixer.commands.clone());
     let engine = Arc::new(engine);
     runtime.spawn(mixer_task); // after the engine started: its first changes reach it
@@ -64,13 +70,23 @@ fn start_audio(
         let in_call = move |on| {
             let _ = held.send(pf_core::MixerCommand::InCall(on));
         };
-        call::spawn(runtime.handle(), calls, commands, engine, in_call, pf_rtc::Mode::Voice)
+        call::spawn(
+            runtime.handle(),
+            calls,
+            commands,
+            engine,
+            in_call,
+            pf_rtc::Mode::Voice,
+            media,
+        )
     });
     let wiring = MixerWiring {
         commands: mixer.commands,
         vm: mixer.vm,
         engine,
         mute_audio,
+        saved,
+        friends,
     };
     (wiring, call)
 }
@@ -107,6 +123,7 @@ fn main() -> anyhow::Result<()> {
             None => return Ok(()), // the first copy's window is shown
         }
     };
+    pf_desktop::platform::mark_test_copy(args.mute_audio);
     let shows = single.as_mut().and_then(|g| g.shows.take());
     let settings =
         pf_desktop::profile_dir(&settings, args.profile.as_deref()).context("creating the profile folder")?;
@@ -117,10 +134,48 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("starting the core runtime")?;
-    let (core, store) = pf_core::spawn(WsSocket, TokioClock);
+    let server = args.server.clone().unwrap_or_else(|| DEFAULT_SERVER.to_string());
+    // accounts (optional): the Store asks it for a room's signed identity on each connect; a guest's answer is none
+    let device = if cfg!(target_os = "macos") {
+        "Mac app"
+    } else {
+        "Windows app"
+    };
+    let entered = runtime.enter(); // its first timer is made here
+    let (account, identity, account_task) = pf_core::spawn_account(
+        &server,
+        device,
+        UreqHttp::default(),
+        FileStorage::open(settings.join("account.json")),
+        TokioClock,
+    );
+    drop(entered);
+    runtime.spawn(account_task);
+    let (core, store) = pf_core::spawn_with(WsSocket, TokioClock, identity);
     runtime.spawn(store);
-    let (mixer, call) = start_audio(&runtime, &settings, args.mute_audio, core.calls, core.commands.clone());
-    let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
+    let media = pf_desktop::media::CallMedia::new(core.commands.clone());
+    let (mixer, call) = start_audio(
+        &runtime,
+        &settings,
+        args.mute_audio,
+        core.calls,
+        core.commands.clone(),
+        media.clone(),
+        pf_desktop::mixer::FriendsLink {
+            commands: core.commands.clone(),
+            people: core.people.clone(),
+            room: core.room.clone(),
+        },
+    );
+    // files in chat: test copies (--mute-audio) stay on loopback, as their calls do
+    let files = pf_desktop::files::spawn(
+        runtime.handle(),
+        core.files,
+        core.commands.clone(),
+        core.room.clone(),
+        args.mute_audio,
+    );
+    let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture, media);
     let (share, share_task) = pf_core::spawn_share(capture);
     runtime.spawn(share_task);
     let failed = Arc::new(AtomicBool::new(false));
@@ -133,8 +188,10 @@ fn main() -> anyhow::Result<()> {
         pf_desktop::views::bind_shortcut_keys(cx);
         pf_desktop::platform::set_app_menu(cx);
         pf_desktop::widgets::a11y::apply_reduced_motion(cx);
-        // macOS keeps an app alive with no window, and the Store would stay in the room: closing the window quits (Windows does
-        // this already). shortcut: no tray yet; when one lands, closing hides the window and Quit is the tray's.
+        // the Mac: started as a login item, the app starts hidden (the menu bar icon or the Dock brings it back)
+        let hidden = pf_desktop::platform::launched_at_login();
+        // macOS keeps an app alive with no window, and the Store would stay in the room: once the main window really
+        // closes (Close button quits, or no tray yet on Windows), the app quits
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -173,15 +230,21 @@ fn main() -> anyhow::Result<()> {
             mixer,
             events: core.events,
             call,
+            files: Some(files),
             share,
             previews,
-            server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
+            account,
+            server,
             settings,
             started,
             bench_log: args.bench_log,
             exit_after_first_frame: args.exit_after_first_frame,
         };
-        let opening = cx.open_window(opts, move |_, cx| cx.new(|cx| Shell::new(wiring, cx)));
+        let opening = cx.open_window(opts, move |window, cx| {
+            let shell = cx.new(|cx| Shell::new(wiring, cx));
+            Shell::attach_window(&shell, window, cx); // the close button and the tray (#1082)
+            shell
+        });
         // the window opens on a task: a failure must end the process, not leave it running without a window
         cx.spawn(async move |cx| {
             let window = match opening.await {
@@ -193,6 +256,9 @@ fn main() -> anyhow::Result<()> {
                     return;
                 }
             };
+            if hidden {
+                cx.update(pf_desktop::platform::hide_app);
+            }
             // the Mac: a second launch asks this copy to show itself
             let Some(mut shows) = shows else { return };
             while shows.recv().await.is_some() {
@@ -200,7 +266,9 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
-        cx.activate(true);
+        if !hidden {
+            cx.activate(true);
+        }
     });
     if failed.load(Ordering::SeqCst) {
         return Err(anyhow!("could not open the window"));

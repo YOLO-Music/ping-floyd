@@ -4428,6 +4428,7 @@ dependencies = [
  "image",
  "jiff",
  "mac-notification-sys",
+ "pf-audio",
  "pf-capture",
  "pf-core",
  "pf-engine",
@@ -4447,6 +4448,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "velopack",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 
@@ -4569,6 +4571,8 @@ dependencies = [
  "pf-proto",
  "rtrb",
  "rubato",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",

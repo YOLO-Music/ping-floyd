@@ -1,5 +1,6 @@
-//! Screen share and camera (#1002): the Share screen and Camera toggles, the share picker, the camera dialog, your
-//! share and camera on the stage, and the share's own window. Drawn from `ShareVm`; clicks send `ShareCommand`s.
+//! Screen share and camera (#1002): the Share screen and Camera toggles, the share picker, the camera dialog, the
+//! shares on the stage (yours, and friends' behind Watch), cameras on the call's tiles, and your share's own window.
+//! Drawn from `ShareVm` and the calls' `Remote`; clicks send `ShareCommand`s (Watch goes to the calls).
 use std::sync::Arc;
 
 use gpui::{
@@ -7,14 +8,18 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, StyledImage, Toggled, Window, WindowBounds, WindowHandle,
     WindowOptions, div, img, prelude::*, px, rgb, size,
 };
-use pf_core::{CameraRes, ShareCommand, ShareCore, ShareFps, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Thumb};
+use pf_core::{
+    CameraRes, Command, ShareCommand, ShareCore, ShareFps, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Thumb,
+};
+use pf_proto::MemberId;
+use pf_rtc::VideoKind;
 use tokio::sync::mpsc;
 
-use super::{ERROR, PANEL, Shell, button};
+use super::call_view::Extras;
+use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
+use crate::media::{CallMedia, Remote};
 
-const ACCENT: u32 = 0x0058_65f2;
-const OFF: u32 = 0x0040_4249;
 const LIVE: u32 = 0x00fa_777c;
 
 /// What the shell keeps for screen share and camera.
@@ -28,6 +33,9 @@ pub(super) struct ShareView {
     popout: Option<WindowHandle<PopOut>>,
     /// The pop-out window is on its way (opening is async).
     opening: bool,
+    /// Friends' shares and cameras, and who watches ours.
+    media: CallMedia,
+    remote: Remote,
 }
 
 impl ShareView {
@@ -38,6 +46,16 @@ impl ShareView {
             while vm.changed().await.is_ok() {
                 let v = vm.borrow_and_update().clone();
                 if this.update(cx, |s, cx| s.set_share(v, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut remote = previews.media.remote();
+        cx.spawn(async move |this, cx| {
+            while remote.changed().await.is_ok() {
+                let r = remote.borrow_and_update().clone();
+                if this.update(cx, |s, cx| s.set_remote(r, cx)).is_err() {
                     break;
                 }
             }
@@ -62,6 +80,8 @@ impl ShareView {
             thumbs: Vec::new(),
             popout: None,
             opening: false,
+            media: previews.media,
+            remote: Remote::default(),
         }
     }
 }
@@ -84,8 +104,8 @@ fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, on: bool)
         .px_3()
         .py_1()
         .rounded_md()
-        .bg(rgb(if on { ACCENT } else { OFF }))
-        .text_color(rgb(if on { 0x001e_1e2e } else { super::TEXT }))
+        .bg(rgb(if on { pal().accent } else { pal().row }))
+        .text_color(rgb(if on { 0x001e_1e2e } else { pal().text }))
         .child(label)
 }
 
@@ -95,7 +115,7 @@ fn row(label: &'static str, items: impl IntoIterator<Item = gpui::Stateful<gpui:
         .flex()
         .items_center()
         .gap_2()
-        .child(div().w(px(90.)).child(label))
+        .child(div().w(gpui::rems(90. / 16.)).child(label))
         .child(
             div()
                 .id(label)
@@ -114,23 +134,32 @@ fn dialog(label: &'static str) -> gpui::Stateful<gpui::Div> {
         .id(label)
         .role(Role::Dialog)
         .aria_label(label)
-        .w(px(660.))
+        .w(gpui::rems(660. / 16.))
         .p_4()
         .flex()
         .flex_col()
         .gap_3()
-        .bg(rgb(PANEL))
+        .bg(rgb(pal().panel))
         .rounded_md()
 }
 
 fn error(id: &'static str, e: Option<&String>) -> Option<gpui::Stateful<gpui::Div>> {
-    e.map(|e| div().id(id).role(Role::Alert).text_color(rgb(ERROR)).child(e.clone()))
+    e.map(|e| {
+        div()
+            .id(id)
+            .role(Role::Alert)
+            .text_color(rgb(pal().error))
+            .child(e.clone())
+    })
 }
 
 /// A video picture, or what to say instead.
 fn video(p: &Preview, instead: &'static str) -> AnyElement {
     match p {
+        // absolute: a percent height in a plain div follows the picture's own aspect and spills out of its box
         Some(i) => img(i.clone())
+            .absolute()
+            .inset_0()
             .size_full()
             .object_fit(ObjectFit::Contain)
             .into_any_element(),
@@ -153,7 +182,7 @@ fn sends(cx: &mut Context<Shell>, c: ShareCommand) -> impl Fn(&gpui::ClickEvent,
 }
 
 impl Shell {
-    fn share_cmd(&self, c: ShareCommand) {
+    pub(super) fn share_cmd(&self, c: ShareCommand) {
         let _ = self.share.tx.send(c); // the task ends only with the app
     }
 
@@ -184,8 +213,68 @@ impl Shell {
             }
             _ => {}
         }
+        (self.voice_ui.feed.sharing, self.voice_ui.feed.camera) = (v.screen.is_some(), v.camera.is_some());
         self.share.vm = v;
         cx.notify();
+    }
+
+    fn set_remote(&mut self, r: Remote, cx: &mut Context<Self>) {
+        // each picture is drawn once: free the ones replaced from the atlas
+        for (key, old) in &self.share.remote.pictures {
+            if r.pictures.get(key).is_none_or(|new| !Arc::ptr_eq(new, old)) {
+                cx.drop_image(old.clone(), None);
+            }
+        }
+        self.share.remote = r;
+        cx.notify();
+    }
+
+    fn name_of(&self, id: &MemberId) -> String {
+        (self.people.members.iter())
+            .find(|p| p.id == *id)
+            .map_or_else(|| "Someone".into(), |p| p.name.clone())
+    }
+
+    /// Friends sharing their screen now, by when they started.
+    fn sharers(&self) -> Vec<MemberId> {
+        let mut list: Vec<_> = (self.share.remote.live.iter())
+            .filter(|((_, kind), _)| *kind == VideoKind::Screen)
+            .map(|((id, _), n)| (*n, id.clone()))
+            .collect();
+        list.sort();
+        list.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// What the call view adds for screen share and camera: the stage, cameras on the tiles, LIVE, your Flip.
+    pub(super) fn call_extras(&self, me: Option<MemberId>, cx: &mut Context<Self>) -> Extras {
+        let vm = &self.share.vm;
+        let r = &self.share.remote;
+        let mut cameras: std::collections::BTreeMap<_, _> = (r.pictures.iter())
+            .filter(|((_, kind), _)| *kind == VideoKind::Camera)
+            .map(|((id, _), p)| (id.clone(), p.clone()))
+            .collect();
+        let mut live: std::collections::BTreeSet<_> = self.sharers().into_iter().collect();
+        if let Some(me) = me {
+            if vm.camera.is_some()
+                && let Some(p) = &self.share.camera
+            {
+                cameras.insert(me.clone(), p.clone()); // mirrored already: yours only
+            }
+            if vm.screen.is_some() {
+                live.insert(me);
+            }
+        }
+        let flip = vm.camera.as_ref().filter(|c| c.can_flip).map(|_| {
+            button("flip", "Flip")
+                .on_click(sends(cx, ShareCommand::FlipCamera))
+                .into_any_element()
+        });
+        Extras {
+            stage: self.stage(true, cx).map(IntoElement::into_any_element),
+            cameras,
+            live,
+            flip,
+        }
     }
 
     fn set_preview(&mut self, camera: bool, p: Preview, cx: &mut Context<Self>) {
@@ -266,11 +355,11 @@ impl Shell {
                 .tab_stop(true)
                 .cursor_pointer()
                 .flex_1()
-                .h(px(32.))
+                .h(gpui::rems(32. / 16.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded(gpui::rems(6. / 16.))
                 .bg(rgb(if on { LIVE } else { super::pal().row }))
                 .child(crate::widgets::icon(
                     glyph,
@@ -309,13 +398,29 @@ impl Shell {
         div().flex().gap_2().child(cam).child(share)
     }
 
-    /// Your share and your camera, above the messages while either is live.
+    /// The shares, above the messages while one is live (cameras are on the call's tiles).
     pub(super) fn render_stage(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.stage(false, cx)
+    }
+
+    /// Your share and friends' side by side; `fill`: the call view's, filling its area.
+    fn stage(&self, fill: bool, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let vm = &self.share.vm;
-        if vm.screen.is_none() && vm.camera.is_none() {
+        let sharers = self.sharers();
+        if vm.screen.is_none() && sharers.is_empty() {
             return None;
         }
-        let mut stage = div().id("stage").h(px(260.)).flex().gap_2();
+        let stage = div()
+            .id("stage")
+            .role(Role::Group)
+            .aria_label("Screen shares")
+            .flex()
+            .gap_2();
+        let mut stage = if fill {
+            stage.size_full()
+        } else {
+            stage.w_full().h(gpui::rems(260. / 16.))
+        };
         if let Some(s) = &vm.screen {
             let pop = if s.popped {
                 button("put-back", "Put back").on_click(sends(cx, ShareCommand::PopOut(false)))
@@ -332,6 +437,12 @@ impl Shell {
             } else {
                 format!("LIVE · Your screen: {}", s.title)
             };
+            let names: Vec<_> = self.share.remote.watching.iter().map(|id| self.name_of(id)).collect();
+            let watchers = if names.is_empty() {
+                "Nobody is watching yet".to_string()
+            } else {
+                format!("Watching: {}", names.join(", "))
+            };
             stage = stage.child(
                 div()
                     .id("your-share")
@@ -345,41 +456,130 @@ impl Shell {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap_2()
                             .items_center()
                             .child(div().flex_1().text_color(rgb(LIVE)).child(caption))
                             .child(pop)
                             .child(button("stop-sharing", "Stop sharing").on_click(sends(cx, ShareCommand::StopShare))),
                     )
-                    .child(div().flex_1().min_h(px(0.)).bg(rgb(0x0011_111b)).child(picture)),
-            );
-        }
-        if let Some(c) = &vm.camera {
-            let mut bar = div().flex().gap_1().items_center().child(div().flex_1().child("You"));
-            if c.can_flip {
-                bar = bar.child(button("flip", "Flip").on_click(sends(cx, ShareCommand::FlipCamera)));
-            }
-            bar = bar.child(button("stop-camera", "Stop camera").on_click(sends(cx, ShareCommand::StopCamera)));
-            stage = stage.child(
-                div()
-                    .id("your-camera")
-                    .role(Role::Group)
-                    .aria_label(format!("Your camera: {}", c.camera.name))
-                    .w(px(300.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(bar)
+                    .child(div().flex_1().min_h(px(0.)).bg(rgb(0x0011_111b)).child(picture))
                     .child(
                         div()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .bg(rgb(0x0011_111b))
-                            .child(video(&self.share.camera, "Starting camera…")),
+                            .id("watchers")
+                            .role(Role::Status)
+                            .text_size(px(12.))
+                            .child(watchers),
                     ),
             );
         }
+        for id in sharers {
+            stage = stage.child(self.friend_share(&id, cx));
+        }
         Some(stage)
+    }
+
+    /// A friend's share: a Watch card until you watch it (today's: nothing is sent to you before), then its picture
+    /// with Stop watching and its sound's own volume and mute.
+    fn friend_share(&self, id: &MemberId, cx: &mut Context<Self>) -> AnyElement {
+        let name = self.name_of(id);
+        let card = div()
+            .id(gpui::ElementId::Name(format!("share-of-{}", id.0).into()))
+            .role(Role::Group)
+            .aria_label(format!("{name}'s screen"))
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap_1();
+        let media = self.share.media.clone();
+        let (who, on) = (id.clone(), !self.share.remote.watched.contains(id));
+        let watch = move |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| media.watch(&who, on);
+        if on {
+            return card
+                .items_center()
+                .justify_center()
+                .bg(rgb(0x0011_111b))
+                .rounded_md()
+                .child(format!("{name} is sharing their screen"))
+                .child(button("watch", "Watch").on_click(watch))
+                .into_any_element();
+        }
+        let picture = self
+            .share
+            .remote
+            .pictures
+            .get(&(id.clone(), VideoKind::Screen))
+            .cloned();
+        let bar = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(rgb(LIVE))
+                    .child(format!("LIVE · {name}'s screen")),
+            )
+            .children(self.share_sound(id, cx))
+            .child(button("stop-watching", "Stop watching").on_click(watch));
+        card.child(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .bg(rgb(0x0011_111b))
+                    .child(video(&picture, "Waiting for their picture…")),
+            )
+            .into_any_element()
+    }
+
+    /// A friend's share sound: its own mute and volume (today's `shareVolume`/`shareMuted`); Deafen still wins.
+    fn share_sound(&self, id: &MemberId, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let p = self.people.members.iter().find(|p| p.id == *id)?;
+        let (name, ears) = (p.name.clone(), p.ears);
+        let set = |ears: pf_core::Ears| {
+            let (this, name) = (cx.weak_entity(), name.clone());
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                let c = Command::SetEars {
+                    name: name.clone(),
+                    ears,
+                };
+                this.update(cx, |s, _| s.send_command(c)).ok();
+            }
+        };
+        let mute = pf_core::Ears {
+            share_muted: !ears.share_muted,
+            ..ears
+        };
+        let levels = [(25, 0.25), (50, 0.5), (100, 1.0)].map(|(pct, v)| {
+            let on = !ears.share_muted && (ears.share_volume - v).abs() < 0.01;
+            choice(format!("share-vol-{pct}"), format!("{pct}%"), on).on_click(set(pf_core::Ears {
+                share_volume: v,
+                share_muted: false,
+                ..ears
+            }))
+        });
+        Some(
+            div()
+                .id("share-sound-level")
+                .role(Role::Group)
+                .aria_label(format!("{name}'s share sound"))
+                .flex()
+                .gap_1()
+                .items_center()
+                .child(
+                    choice(
+                        "share-mute",
+                        if ears.share_muted { "Sound off" } else { "Sound on" },
+                        !ears.share_muted,
+                    )
+                    .role(Role::Switch)
+                    .on_click(set(mute)),
+                )
+                .children(levels),
+        )
     }
 
     /// The share picker or the camera dialog, over the room.
@@ -444,13 +644,13 @@ impl Shell {
             .items_center()
             .child(
                 div()
-                    .w(px(34.))
-                    .h(px(18.))
+                    .w(gpui::rems(34. / 16.))
+                    .h(gpui::rems(18. / 16.))
                     .rounded_full()
-                    .bg(rgb(if o.sound { ACCENT } else { OFF }))
+                    .bg(rgb(if o.sound { pal().accent } else { pal().row }))
                     .flex()
                     .when(o.sound, gpui::Styled::justify_end)
-                    .child(div().size(px(18.)).rounded_full().bg(rgb(super::TEXT))),
+                    .child(div().size(gpui::rems(18. / 16.)).rounded_full().bg(rgb(pal().text))),
             )
             .child(if o.sound {
                 "Include computer sound: on"
@@ -477,7 +677,7 @@ impl Shell {
                 .child(row("Resolution", res))
                 .child(row("Frame rate", fps))
                 .child(sound)
-                .child(div().text_size(px(12.)).child(
+                .child(div().text_size(gpui::rems(12. / 16.)).child(
                     "Sends what your computer plays, without Ping Floyd's own sound, so friends don't hear themselves.",
                 ))
                 .children(error("share-error", p.error.as_ref()))
@@ -508,18 +708,23 @@ impl Shell {
             .aria_selected(selected)
             .focusable()
             .tab_stop(true)
-            .w(px(196.))
+            .w(gpui::rems(196. / 16.))
             .p_1()
             .flex()
             .flex_col()
             .gap_1()
             .rounded_md()
             .border_2()
-            .border_color(rgb(if selected { ACCENT } else { PANEL }))
-            .bg(rgb(OFF))
-            .child(div().h(px(100.)).bg(rgb(0x0011_111b)).child(video(&thumb, "")))
+            .border_color(rgb(if selected { pal().accent } else { pal().panel }))
+            .bg(rgb(pal().row))
+            .child(
+                div()
+                    .h(gpui::rems(100. / 16.))
+                    .bg(rgb(0x0011_111b))
+                    .child(video(&thumb, "")),
+            )
             .child(div().truncate().child(s.title.clone()))
-            .child(div().text_size(px(12.)).truncate().child(kind))
+            .child(div().text_size(gpui::rems(12. / 16.)).truncate().child(kind))
             .on_click(sends(cx, ShareCommand::PickSource(s.id.clone())))
             .into_any_element()
     }
@@ -557,10 +762,10 @@ impl Shell {
                     ShareCommand::CloseCamera,
                     cx,
                 ))
-                .child(div().h(px(300.)).bg(rgb(0x0011_111b)).child(preview))
+                .child(div().h(gpui::rems(300. / 16.)).bg(rgb(0x0011_111b)).child(preview))
                 .child(row("Camera", cams))
                 .child(row("Quality", res))
-                .child(div().text_size(px(12.)).child(
+                .child(div().text_size(gpui::rems(12. / 16.)).child(
                     "A phone can be your camera too: on a Mac with an iPhone nearby it shows up here (Continuity \
                      Camera), or join the room from the phone's browser.",
                 ))
@@ -583,7 +788,7 @@ impl Shell {
         div()
             .flex()
             .items_center()
-            .child(div().flex_1().text_size(px(18.)).child(title))
+            .child(div().flex_1().text_size(gpui::rems(18. / 16.)).child(title))
             .child(
                 div()
                     .id(close_id)
@@ -592,7 +797,7 @@ impl Shell {
                     .focusable()
                     .tab_stop(true)
                     .px_2()
-                    .child("×")
+                    .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
                     .on_click(sends(cx, close)),
             )
     }
@@ -609,8 +814,8 @@ impl Shell {
             .gap_2()
             .child(
                 button(cancel_id, "Cancel")
-                    .bg(rgb(OFF))
-                    .text_color(rgb(super::TEXT))
+                    .bg(rgb(pal().row))
+                    .text_color(rgb(pal().text))
                     .on_click(sends(cx, cancel)),
             )
             .child(primary)
@@ -632,7 +837,7 @@ impl Render for PopOut {
             .flex()
             .flex_col()
             .bg(rgb(0x0011_111b))
-            .text_color(rgb(super::TEXT))
+            .text_color(rgb(pal().text))
             .child(crate::widgets::title_bar::title_bar(self.title.clone(), window))
             .child(
                 div()

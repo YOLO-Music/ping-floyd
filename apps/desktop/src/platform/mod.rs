@@ -1,14 +1,35 @@
 //! The OS glue the shell calls (#1031): the app menu, the Dock or taskbar badge, permissions and Start with the
-//! computer. One API for every OS; `mac.rs` is the Mac half, and off Mac each call does nothing yet (Windows' halves
+//! computer, the tray (the Mac's menu bar icon) and the Dock icon. One API for every OS; `mac.rs` is the Mac half, and off Mac each call does nothing yet (Windows' halves
 //! come with #997 and #998). Attention (the Dock bounce, the taskbar flash) is GPUI's own `window.request_attention()`:
 //! both OSes, and only while the window isn't active.
 use gpui::{App, Window};
-pub use pf_mac::{Access, LoginItem};
+pub use pf_mac::{Access, LoginItem, MenuRow as TrayRow};
 
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{launched_at_login, permission, set_app_menu, set_badge, set_start_with_computer, start_with_computer};
+pub use mac::{
+    Tray, dock_recents_on, hide_app, launched_at_login, permission, set_app_menu, set_badge, set_dock_icon,
+    set_start_with_computer, start_with_computer,
+};
+
+mod overlay;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+mod win_taskbar;
+#[cfg(windows)]
+pub mod win_toast;
+#[cfg(windows)]
+pub use win::{Tray, hide_app};
+#[cfg(windows)]
+pub use win_taskbar::{flash as flash_taskbar, reapply as reapply_badge, set_badge};
+
+/// The window's close button hides the app to a tray icon instead of quitting (#1082).
+pub const HAS_TRAY: bool = cfg!(any(target_os = "macos", windows));
+
+/// macOS' Desktop & Dock settings, where "Show suggested and recent apps in Dock" is.
+pub const DOCK_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Desktop-Settings.extension";
 
 /// The unread mark on the Dock or taskbar icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,17 +118,59 @@ fn settings_url(what: Permission) -> &'static str {
 pub fn show_window(window: &mut Window, cx: &mut App) {
     #[cfg(target_os = "macos")]
     pf_mac::unhide_app();
+    #[cfg(windows)]
+    win::show_app();
     cx.activate(true);
     window.activate_window();
+}
+
+/// The tray icon and its menu. Not built here: `new` gives `None`.
+#[cfg(not(any(target_os = "macos", windows)))]
+pub struct Tray;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+impl Tray {
+    /// Adds the icon; a picked row's tag goes to `picks`.
+    pub fn new(_picks: tokio::sync::mpsc::UnboundedSender<isize>) -> Option<Self> {
+        None
+    }
+
+    /// Its menu, and the unread count beside it.
+    pub fn set(&self, _rows: &[TrayRow], _unread: &str) {}
+
+    /// A balloon from the icon (Windows).
+    pub fn balloon(&self, _title: &str, _text: &str) {}
+}
+
+/// Hides the app (every window) to the tray. Does nothing here.
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn hide_app(_cx: &mut App) {}
+
+/// Shows or hides the Dock icon. Windows has no Dock.
+#[cfg(not(target_os = "macos"))]
+pub fn set_dock_icon(_cx: &mut App, _on: bool) {}
+
+/// Whether macOS' "Show suggested and recent apps in Dock" is on. Mac only.
+#[cfg(not(target_os = "macos"))]
+pub fn dock_recents_on() -> Option<bool> {
+    None
 }
 
 /// Puts the app menu in the menu bar. Windows has none.
 #[cfg(not(target_os = "macos"))]
 pub fn set_app_menu(_cx: &mut App) {}
 
-/// Shows `badge` on the Dock icon. Does nothing off Mac yet.
-#[cfg(not(target_os = "macos"))]
+/// Shows `badge` on the Dock icon. Does nothing here.
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn set_badge(_badge: Badge) {}
+
+/// Flashes the taskbar button until the window is brought forward. Windows only (the Dock bounce is GPUI's).
+#[cfg(not(windows))]
+pub fn flash_taskbar() {}
+
+/// Puts the unread badge on the taskbar button again after the window came back from the tray. Windows only.
+#[cfg(not(windows))]
+pub fn reapply_badge() {}
 
 /// Whether the app may use `what` now. Only reads it: the first use asks. Always allowed off Mac yet.
 #[cfg(not(target_os = "macos"))]
@@ -121,16 +184,32 @@ pub fn start_with_computer() -> LoginItem {
     LoginItem::Off
 }
 
-/// Turns Start with the computer on or off; it launches hidden (see `launched_at_login`). Not built off Mac yet.
+/// Turns Start with the computer on or off: Windows' Run key (`autostart`). A test copy counts as registered but never
+/// touches the OS setting (the owner's real Run key stays theirs).
 #[cfg(not(target_os = "macos"))]
-pub fn set_start_with_computer(_on: bool) -> Result<LoginItem, String> {
-    Err("Start with the computer isn't built on this system yet.".into())
+pub fn set_start_with_computer(on: bool) -> Result<LoginItem, String> {
+    if TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(if on { LoginItem::On } else { LoginItem::Off });
+    }
+    crate::autostart::set(on).map(|()| if on { LoginItem::On } else { LoginItem::Off })
 }
 
-/// Whether the OS started the app with the computer, so it opens hidden. Call while starting up.
+/// Whether the OS started the app with the computer (the Run key's `--hidden`), so it opens hidden. Call while starting up.
 #[cfg(not(target_os = "macos"))]
 pub fn launched_at_login() -> bool {
-    false
+    cfg!(windows) && std::env::args().any(|a| a == crate::autostart::HIDDEN)
+}
+
+/// Set once at start by a test copy (`--mute-audio`): the OS settings stay untouched.
+#[cfg(not(target_os = "macos"))]
+pub static TEST_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A test copy (`--mute-audio`) never changes the OS's Start with the computer. Call once at start.
+pub fn mark_test_copy(on: bool) {
+    #[cfg(not(target_os = "macos"))]
+    TEST_COPY.store(on, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    let _ = on;
 }
 
 #[cfg(test)]

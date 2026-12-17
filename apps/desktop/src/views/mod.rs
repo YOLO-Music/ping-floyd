@@ -19,12 +19,14 @@ pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod dms;
 mod effects;
+mod files;
 mod notify;
 mod people;
 mod profile;
 mod rich;
 mod sounds;
 mod time;
+mod tray;
 mod viewer;
 
 use std::collections::BTreeMap;
@@ -50,7 +52,6 @@ use crate::widgets::{Editor, TextInput};
 use crate::{APP_NAME, write_bench_line};
 
 use crate::prefs::{self, Prefs};
-use crate::theme::{ERROR, PANEL, TEXT};
 
 /// What start-up hands the shell.
 pub struct Wiring {
@@ -68,6 +69,8 @@ pub struct Wiring {
     pub events: mpsc::UnboundedReceiver<Event>,
     /// The calls' own state (who is talking); `None` when the audio engine didn't start.
     pub call: Option<crate::call::CallView>,
+    /// Files in chat; `None` sends and fetches nothing.
+    pub files: Option<crate::files::FilesView>,
     /// The mixer's task and the app's engine.
     pub mixer: MixerWiring,
     /// Screen share and camera.
@@ -76,6 +79,8 @@ pub struct Wiring {
     pub previews: crate::capture::Previews,
     /// The update flow (the Velopack one, or the fake).
     pub updater: Box<dyn Updater>,
+    /// The account (optional): Sign in with Discord on the join screen.
+    pub account: pf_core::AccountCore,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
     pub server: String,
     /// The settings folder.
@@ -161,6 +166,8 @@ fn join_request(server: &str, saved: &Saved, name: &str, address: &str, password
 pub(super) enum Focus {
     Join,
     Message,
+    /// The code field while Discord waits in the browser.
+    Code,
 }
 
 #[allow(missing_docs)] // the macro writes the types
@@ -289,8 +296,8 @@ pub struct Shell {
     form_error: Option<String>,
     channel: usize,
     selected_key: Option<String>,
-    /// The row highlighted in Your rooms (the arrow keys move it; Enter or a click joins).
-    saved_row: Option<usize>,
+    /// The account as the join screen uses it (Sign in with Discord, the launch join).
+    acct: join::JoinAccount,
     /// The open channel's rows (welcome, date lines, New, messages) and the list that draws them.
     rows: Rc<Vec<Row>>,
     list: ListState,
@@ -357,6 +364,10 @@ pub struct Shell {
     people_ui: people::PeopleUi,
     /// Notifications, the unread look and the room effects (#998).
     notify_ui: notify::NotifyUi,
+    /// The tray and the close button, once the window exists (#1082).
+    tray_ui: Option<tray::TrayUi>,
+    /// Files in chat (#998).
+    files_ui: files::FilesUi,
 }
 
 impl Shell {
@@ -381,12 +392,17 @@ impl Shell {
                 .on_submit(submit(t2, Self::join_another))
                 .on_change(move |text, _, cx| {
                     // an invite link pasted in the box fills in the room and its password
-                    if text.contains("#join=") {
-                        let (text, this) = (text.to_string(), t6.clone());
-                        cx.defer(move |cx| {
-                            this.update(cx, |s, cx| s.fill_invite(&text, cx)).ok();
-                        });
-                    }
+                    let (text, this) = (text.to_string(), t6.clone());
+                    cx.defer(move |cx| {
+                        this.update(cx, |s, cx| {
+                            if text.contains("#join=") {
+                                s.fill_invite(&text, cx);
+                            } else {
+                                s.fill_saved_password(&text, cx);
+                            }
+                        })
+                        .ok();
+                    });
                 })
         });
         let password = cx.new(|cx| {
@@ -463,14 +479,14 @@ impl Shell {
             }
         })
         .detach();
-        let mut cue_out: Option<call_view::SoundOut> = None;
+        let mut cue_out = None;
         if let Some(crate::call::CallView {
             mut speaking,
             mut links,
             cues,
         }) = w.call
         {
-            cue_out = Some(Box::new(move |s| cues.play(s)));
+            cue_out = Some(cues);
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
@@ -500,6 +516,7 @@ impl Shell {
         .detach();
 
         let share = share::ShareView::start(w.share, w.previews, cx);
+        let launch = saved.launch().cloned();
         let mut shell = Self {
             commands: w.commands,
             server: w.server,
@@ -519,7 +536,7 @@ impl Shell {
             form_error: None,
             channel: 0,
             selected_key: None,
-            saved_row: None,
+            acct: join::JoinAccount::start(w.account, launch.clone(), cx),
             rows: Rc::default(),
             list: chat::new_list(),
             new_since: None,
@@ -566,16 +583,16 @@ impl Shell {
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(&w.settings, cx),
+            tray_ui: None,
+            files_ui: files::FilesUi::default(),
         };
         shell.voice_ui.cue_out = cue_out;
+        shell.start_files(w.files, cx);
         shell.start_people(cx);
-        // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
-        // its error over the room and password, and retries like a reconnect (boot.js)
-        if let Some(r) = shell.saved.launch().cloned() {
+        // the launch join fills the form now (a failure shows over it) and starts once the account is ready (join.rs)
+        if let Some(r) = launch {
             shell.address.update(cx, |t, cx| t.set_text(&r.address, cx));
             shell.password.update(cx, |t, cx| t.set_text(&r.password, cx));
-            let name = shell.saved.name.clone();
-            shell.join(&name, &r.address, &r.password, true, cx);
         }
         shell
     }
@@ -699,13 +716,17 @@ impl Shell {
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
+            Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
                 let sounds = self.notify_ui.fx.play(&e);
                 self.fx_sounds(&sounds);
             }
             Event::Babytalk(on) => {
-                let sound = self.notify_ui.fx.baby(on);
-                self.fx_sounds(&[sound]);
+                // hidden: no fanfare, but a screen reader still hears it
+                if !self.notify_ui.hidden {
+                    let sound = self.notify_ui.fx.baby(on);
+                    self.fx_sounds(&[sound]);
+                }
                 self.announcer
                     .say(if on { "Baby talk is on." } else { "Baby talk is over." });
             }
@@ -760,6 +781,7 @@ impl Shell {
     fn cancel_join(&mut self, cx: &mut Context<Self>) {
         self.send_command(Command::Leave);
         self.joining = None;
+        self.acct.cancel_launch();
         cx.notify();
     }
 
@@ -869,6 +891,7 @@ impl Render for Shell {
                 Focus::Message => self.message.focus_handle(cx),
                 Focus::Join if self.name.read(cx).text().is_empty() => self.name.focus_handle(cx),
                 Focus::Join => self.address.focus_handle(cx),
+                Focus::Code => self.acct.code_focus(cx),
             };
             window.focus(&field, cx);
         }
@@ -911,8 +934,8 @@ impl Render for Shell {
                 .id("switching")
                 .role(Role::Status)
                 .absolute()
-                .top(px(40.))
-                .left(px(72.))
+                .top(gpui::rems(40. / 16.))
+                .left(gpui::rems(72. / 16.))
                 .px_3()
                 .py_1()
                 .rounded_full()

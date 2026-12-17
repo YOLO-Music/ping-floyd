@@ -132,7 +132,6 @@ impl Shell {
                 if let Err(e) = s.saved.forget(&a) {
                     tracing::warn!("forgetting the room: {e}");
                 }
-                s.saved_row = None;
                 cx.notify();
             },
             cx,
@@ -242,7 +241,7 @@ impl Shell {
             .id("rail")
             .role(Role::List)
             .aria_label("Your rooms")
-            .w(px(72.))
+            .w(gpui::rems(72. / 16.))
             .flex_none()
             .flex()
             .flex_col()
@@ -258,11 +257,11 @@ impl Shell {
             let color = pf_core::people::color_of(&room_id(addr));
             let pill = div()
                 .absolute()
-                .left(px(-12.))
+                .left(gpui::rems(-12. / 16.))
                 .top(px(if current { 4. } else { 20. }))
-                .w(px(4.))
+                .w(gpui::rems(4. / 16.))
                 .h(px(if current { 40. } else { 8. }))
-                .rounded_r(px(4.))
+                .rounded_r(gpui::rems(4. / 16.))
                 .bg(rgb(p.text));
             rail = rail.child(
                 div()
@@ -277,9 +276,9 @@ impl Shell {
                     })
                     .focusable()
                     .tab_stop(true)
-                    .size(px(48.))
-                    .when(current, |d| d.rounded(px(16.)))
-                    .when(!current, |d| d.rounded_full().hover(|s| s.rounded(px(16.))))
+                    .size(gpui::rems(48. / 16.))
+                    .when(current, |d| d.rounded(gpui::rems(1.)))
+                    .when(!current, |d| d.rounded_full().hover(|s| s.rounded(gpui::rems(1.))))
                     .flex()
                     .justify_center()
                     .items_center()
@@ -313,9 +312,9 @@ impl Shell {
                 .aria_label("Join another room")
                 .focusable()
                 .tab_stop(true)
-                .size(px(48.))
+                .size(gpui::rems(48. / 16.))
                 .rounded_full()
-                .hover(|s| s.rounded(px(16.)))
+                .hover(|s| s.rounded(gpui::rems(1.)))
                 .flex()
                 .justify_center()
                 .items_center()
@@ -385,7 +384,7 @@ impl Shell {
                 }))
                 .child(
                     div()
-                        .w(px(420.))
+                        .w(gpui::rems(420. / 16.))
                         .p_4()
                         .gap_3()
                         .flex()

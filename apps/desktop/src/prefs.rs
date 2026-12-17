@@ -29,6 +29,8 @@ pub struct Prefs {
     pub show_menu_bar: bool,
     /// Mac: the Dock icon.
     pub show_dock_icon: bool,
+    /// Windows: the one-time "still running in the tray" balloon was shown.
+    pub tray_hint_shown: bool,
 }
 
 impl Default for Prefs {
@@ -41,6 +43,7 @@ impl Default for Prefs {
             start_with_computer: false,
             show_menu_bar: true,
             show_dock_icon: true,
+            tray_hint_shown: false,
         }
     }
 }

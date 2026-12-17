@@ -27,9 +27,9 @@ pub(super) fn icon_btn(
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
-        .size(px(32.))
+        .size(gpui::rems(32. / 16.))
         .flex_none()
-        .rounded(px(6.))
+        .rounded(gpui::rems(6. / 16.))
         .flex()
         .items_center()
         .justify_center()
@@ -50,7 +50,7 @@ fn heading(text: &'static str) -> gpui::Div {
         .px_2()
         .pt_4()
         .pb_1()
-        .text_size(px(12.))
+        .text_size(gpui::rems(12. / 16.))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
         .child(text.to_uppercase())
@@ -60,16 +60,16 @@ fn heading(text: &'static str) -> gpui::Div {
 pub(super) fn badge(n: u32) -> gpui::Div {
     div()
         .flex_none()
-        .min_w(px(16.))
-        .h(px(16.))
-        .px(px(4.))
+        .min_w(gpui::rems(1.))
+        .h(gpui::rems(1.))
+        .px(gpui::rems(4. / 16.))
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
         .bg(rgb(RED))
         .text_color(rgb(0x00ff_ffff))
-        .text_size(px(11.))
+        .text_size(gpui::rems(11. / 16.))
         .font_weight(gpui::FontWeight::BOLD)
         .child(n.to_string())
 }
@@ -82,6 +82,18 @@ impl Shell {
 
     fn set_mic(&mut self, muted: bool, deafened: bool) {
         self.send_command(Command::SetMic { muted, deafened });
+    }
+
+    /// Mute or Unmute (here and in the tray); unmuting also undeafens, as today.
+    pub(super) fn toggle_mute(&mut self) {
+        let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
+        self.set_mic(!muted, deafened && !muted);
+    }
+
+    /// Deafen or Undeafen (here and in the tray).
+    pub(super) fn toggle_deafen(&mut self) {
+        let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
+        self.set_mic(muted, !deafened);
     }
 
     /// The sidebar: room name and its buttons, channels, voice channels, then the voice panel and your row.
@@ -97,7 +109,7 @@ impl Shell {
             .gap_1()
             .pl_4()
             .pr_2()
-            .h(px(48.))
+            .h(gpui::rems(48. / 16.))
             .border_b_1()
             .border_color(rgb(p.deep))
             .child(
@@ -148,10 +160,10 @@ impl Shell {
             .cursor_pointer()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(gpui::rems(6. / 16.))
             .px_2()
-            .py(px(5.))
-            .rounded(px(4.))
+            .py(gpui::rems(5. / 16.))
+            .rounded(gpui::rems(4. / 16.))
             .when(jam_on, |d| d.bg(rgb(p.row)))
             .hover(move |s| s.bg(rgb(p.row)))
             .text_color(rgb(if jam_on { p.text } else { p.muted }))
@@ -231,7 +243,7 @@ impl Shell {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(gpui::rems(12. / 16.))
                                             .text_color(rgb(p.muted))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
@@ -260,9 +272,7 @@ impl Shell {
                         if muted { "Unmute" } else { "Mute" },
                         Some(muted),
                     )
-                    .on_click(cx.listener(
-                        move |s, _, _, _| s.set_mic(!muted, deafened && !muted), // unmuting also undeafens, as today
-                    )),
+                    .on_click(cx.listener(|s, _, _, _| s.toggle_mute())),
                 )
                 .child(
                     icon_btn(
@@ -271,7 +281,7 @@ impl Shell {
                         if deafened { "Undeafen" } else { "Deafen" },
                         Some(deafened),
                     )
-                    .on_click(cx.listener(move |s, _, _, _| s.set_mic(muted, !deafened))),
+                    .on_click(cx.listener(|s, _, _, _| s.toggle_deafen())),
                 );
         }
         row = row.child(
@@ -280,7 +290,7 @@ impl Shell {
         );
         me_panel = me_panel.child(row);
         div()
-            .w(px(260.))
+            .w(gpui::rems(260. / 16.))
             .flex_none()
             .h_full()
             .flex()
@@ -295,7 +305,7 @@ impl Shell {
     /// The member list (the right column): theirs groups Online, Guests and Offline (people.rs).
     pub(super) fn render_member_column(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
-            .w(px(220.))
+            .w(gpui::rems(220. / 16.))
             .flex_none()
             .h_full()
             .flex()

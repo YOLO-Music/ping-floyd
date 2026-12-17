@@ -33,8 +33,7 @@ pub fn set(on: bool) -> Result<(), String> {
     {
         if on {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            // shortcut: no --hidden until the tray lands (#997 follow-up): a hidden start with no tray would be invisible
-            let cmd = format!("\"{}\"", exe.display());
+            let cmd = format!("\"{}\" {HIDDEN}", exe.display());
             reg(&["add", RUN, "/v", NAME, "/t", "REG_SZ", "/d", &cmd, "/f"])?;
             // a stale "disabled" from Settings would keep it off
             let _ = reg(&["delete", APPROVED, "/v", NAME, "/f"]);
@@ -51,11 +50,28 @@ pub fn set(on: bool) -> Result<(), String> {
     }
 }
 
+/// Names (or forgets) the app for Windows toasts: an unpackaged app's `AppUserModelID` needs a display name under HKCU
+/// before its notifications show. Removed by the uninstaller (`remove`).
+pub fn toast_name(on: bool) {
+    #[cfg(windows)]
+    {
+        let key = format!(r"HKCU\Software\Classes\AppUserModelId\{}", crate::APP_ID);
+        let _ = if on {
+            reg(&["add", &key, "/v", "DisplayName", "/d", crate::APP_NAME, "/f"])
+        } else {
+            reg(&["delete", &key, "/f"])
+        };
+    }
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
 /// Removes the Run value and its `StartupApproved` twin; nothing there is fine. Run by the uninstaller (not on an update).
 pub fn remove() {
     #[cfg(windows)]
     {
         let _ = reg(&["delete", RUN, "/v", NAME, "/f"]);
         let _ = reg(&["delete", APPROVED, "/v", NAME, "/f"]);
+        toast_name(false);
     }
 }

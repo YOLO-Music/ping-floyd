@@ -190,7 +190,8 @@ fn hiss(b: &mut Buf, t: f32, h: &Hiss, noise: &mut Noise) {
 
 /// One soft brass note: two detuned saws through a low-pass (cues.ts `brass`).
 fn brass(b: &mut Buf, t: f32, freq: f32, len: f32, gain: f32) {
-    let (mut lp, mut o1, mut o2) = (Biquad::low(2400.0, 1.0, b.rate), Osc(0.0), Osc(0.3));
+    // both from Web Audio's start (a saw at 0, rising): out of phase they'd cancel the note's start
+    let (mut lp, mut o1, mut o2) = (Biquad::low(2400.0, 1.0, b.rate), Osc(0.5), Osc(0.5));
     b.add(t, len + 0.2, |x| {
         let v = o1.next(Wave::Saw, freq * cents(-8.0)) + o2.next(Wave::Saw, freq * cents(8.0));
         ad(x, 0.02, gain, len + 0.15) * lp.run(v)
@@ -303,7 +304,7 @@ fn tada(b: &mut Buf, t: f32) {
 /// "Uh-oh", ~350 ms, our own design (msg-sound.ts `uhoh`): two voice-like blips a falling fourth apart.
 fn uhoh(b: &mut Buf, t: f32) {
     for (at, f, form, len) in [(0.0, 480.0, 900.0, 0.15), (0.19, 360.0, 560.0, 0.16)] {
-        let (mut o1, mut o2, mut bp) = (Osc(0.0), Osc(0.5), Biquad::band(form * 1.15, 4.0, b.rate));
+        let (mut o1, mut o2, mut bp) = (Osc(0.5), Osc(0.5), Biquad::band(form * 1.15, 4.0, b.rate));
         b.add(t + at, len + 0.02, |x| {
             bp.tune(exp(form * 1.15, form * 0.85, x / len));
             let freq = exp(f * 1.07, f * 0.95, x / 0.09);
@@ -315,7 +316,7 @@ fn uhoh(b: &mut Buf, t: f32) {
             } else {
                 exp(1.0, 0.001, (x - len * 0.55) / (len * 0.45))
             };
-            0.33 * g * bp.run(v)
+            0.32 * g * bp.run(v) // today's 0.33 peaks right at −12 dBFS here; its promise is under
         });
     }
 }
@@ -484,11 +485,11 @@ fn done(b: Buf) -> Vec<f32> {
     b.out.into_iter().map(|v| v.clamp(-1.0, 1.0)).collect()
 }
 
-/// The message sound: `custom` is the decoded file of your own (played at half, as today), if any.
+/// The message sound: `custom` is the decoded file of your own (played at half, as today); none or empty is Uh-oh.
 pub(super) fn message(kind: Kind, custom: Option<&[f32]>) -> Vec<f32> {
     let mut b = Buf::new(RATE);
     match (kind, custom) {
-        (Kind::Custom, Some(s)) => return s.iter().map(|v| v * 0.5).collect(),
+        (Kind::Custom, Some(s)) if !s.is_empty() => return s.iter().map(|v| v * 0.5).collect(),
         (Kind::Classic, _) => {
             b.blip(0.0, 880.0);
             b.blip(0.08, 1320.0);
@@ -528,15 +529,21 @@ pub(super) fn effects(sounds: &[FxSound]) -> Vec<f32> {
     done(b)
 }
 
-/// A picked file as the message sound: mono at [`RATE`], or today's words for why not.
-pub(super) fn custom_file(bytes: Vec<u8>, ext: Option<&str>) -> Result<Vec<f32>, String> {
-    if bytes.len() > FILE_MAX {
+/// Today's words for a file over [`FILE_MAX`].
+fn too_big(len: usize) -> Result<(), String> {
+    if len > FILE_MAX {
         return Err(format!(
             "That file is {} KB: pick one under {} KB.",
-            bytes.len().div_ceil(1024),
+            len.div_ceil(1024),
             FILE_MAX / 1024
         ));
     }
+    Ok(())
+}
+
+/// A picked file as the message sound: mono at [`RATE`], or today's words for why not.
+pub(super) fn custom_file(bytes: Vec<u8>, ext: Option<&str>) -> Result<Vec<f32>, String> {
+    too_big(bytes.len())?;
     let ch = pf_files::decode_48k(bytes, ext).map_err(|e| format!("That file can't be played: {e}."))?;
     let n = ch.first().map_or(0, Vec::len);
     let secs = n as f32 / RATE as f32;
@@ -550,10 +557,11 @@ pub(super) fn custom_file(bytes: Vec<u8>, ext: Option<&str>) -> Result<Vec<f32>,
 }
 
 impl Shell {
-    /// Plays mono samples at [`RATE`] once on the cue path (nothing without an engine).
+    /// Plays mono samples at [`RATE`] once on the cue path (nothing without an engine, and nothing for silence: it
+    /// would hold the device and the one cue for nothing).
     pub(super) fn play_sound(&self, samples: &[f32]) {
-        if let Some(out) = &self.voice_ui.cue_out {
-            out(samples);
+        if let Some(out) = self.voice_ui.cue_out.as_ref().filter(|_| !samples.is_empty()) {
+            out.play(pf_engine::Kind::Cue, &[samples]);
         }
     }
 
@@ -576,8 +584,13 @@ impl Shell {
     pub(super) fn message_sound(&mut self) {
         let kind = self.msg_kind();
         if kind == Kind::Custom && self.notify_ui.custom.is_none() {
+            // once a run (≤ 200 KB, ≤ 3 s: a few ms); a failure is kept too, so it isn't tried on every message
+            let ext = self.msg_file_name().and_then(|n| {
+                let p = std::path::Path::new(&n);
+                p.extension().and_then(|e| e.to_str()).map(str::to_owned)
+            });
             let kept = std::fs::read(self.settings.join(FILE)).map_err(|e| e.to_string());
-            self.notify_ui.custom = kept.and_then(|b| custom_file(b, None)).ok();
+            self.notify_ui.custom = Some(kept.and_then(|b| custom_file(b, ext.as_deref())).unwrap_or_default());
         }
         self.play_sound(&message(kind, self.notify_ui.custom.as_deref()));
     }
@@ -618,24 +631,32 @@ impl Shell {
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().chars().take(80).collect::<String>());
+            let Ok(keep) = this.read_with(cx, |s, _| s.settings.join(FILE)) else {
+                return;
+            };
             let read = cx
                 .background_executor()
                 .spawn(async move {
+                    // the size first: a big video picked by mistake is never read
+                    too_big(std::fs::metadata(&path).map_err(|e| e.to_string())?.len() as usize)?;
                     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                    custom_file(bytes.clone(), ext.as_deref()).map(|s| (bytes, s))
+                    let samples = custom_file(bytes.clone(), ext.as_deref())?;
+                    Ok::<_, String>((bytes, samples))
                 })
                 .await;
             this.update(cx, |s, cx| {
-                match read {
-                    Ok((bytes, samples)) => match std::fs::write(s.settings.join(FILE), bytes) {
-                        Ok(()) => {
-                            s.notify_ui.core.store().set(NAME_KEY, &name.unwrap_or_default());
-                            s.notify_ui.custom = Some(samples);
-                            s.notify_ui.sound_error = None;
-                            s.set_msg_kind(Kind::Custom);
-                        }
-                        Err(e) => s.notify_ui.sound_error = Some(format!("The file couldn't be kept: {e}.")),
-                    },
+                // kept here, with the name, so the last pick to finish wins both (≤ 200 KB: a quick write)
+                let kept = read.and_then(|(bytes, samples)| {
+                    std::fs::write(&keep, bytes).map_err(|e| format!("The file couldn't be kept: {e}."))?;
+                    Ok(samples)
+                });
+                match kept {
+                    Ok(samples) => {
+                        s.notify_ui.core.store().set(NAME_KEY, &name.unwrap_or_default());
+                        s.notify_ui.custom = Some(samples);
+                        s.notify_ui.sound_error = None;
+                        s.set_msg_kind(Kind::Custom);
+                    }
                     Err(e) => s.notify_ui.sound_error = Some(e),
                 }
                 cx.notify();
@@ -687,7 +708,8 @@ mod tests {
             vec![0.4, -0.2],
             "half, as today"
         );
-        assert_eq!(message(Kind::Custom, None), s, "a file that won't decode: Uh-oh");
+        assert_eq!(message(Kind::Custom, None), s, "a file not read yet: Uh-oh");
+        assert_eq!(message(Kind::Custom, Some(&[])), s, "a file that won't decode: Uh-oh");
     }
 
     #[test]

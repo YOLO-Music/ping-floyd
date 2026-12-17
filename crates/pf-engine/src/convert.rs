@@ -245,6 +245,8 @@ mod tests {
     /// the engine heard, and the converter's delays.
     fn looped(rate: u32, tone: bool, secs: usize) -> (Vec<f32>, (u64, u64)) {
         let heard = Arc::new(Mutex::new(Vec::with_capacity(48_000 * (secs + 1))));
+        // Apple's std Mutex allocates its pthread mutex on first lock: do that here, not under assert_no_alloc
+        drop(heard.lock().unwrap());
         let echo = Echo {
             at: 0,
             click: 4_800,

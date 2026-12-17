@@ -11,7 +11,7 @@ use gpui::{
     rgb, size,
 };
 
-use crate::theme::ACCENT;
+use crate::palette::pal;
 use pf_core::chat::compose::{self, Edit, Mark, Marks};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -136,7 +136,11 @@ pub struct Editor {
     on_change: Option<OnText>,
     on_submit: Option<OnText>,
     on_menu: Option<OnMenu>,
+    on_paste_files: Option<OnPasteFiles>,
 }
+
+/// A paste with no text: the clipboard's pictures or files (a screenshot, copied files).
+type OnPasteFiles = Box<dyn Fn(ClipboardItem, &mut Window, &mut App)>;
 
 impl Editor {
     /// The grey hint shown while the box is empty ("Message #general").
@@ -162,7 +166,16 @@ impl Editor {
             on_change: None,
             on_submit: None,
             on_menu: None,
+            on_paste_files: None,
         }
+    }
+
+    /// Calls `f` with the clipboard when a paste has no text (a picture or files); text pastes as usual. Excel and Word
+    /// copy a picture of the text alongside it, and the text is what's meant.
+    #[must_use]
+    pub fn on_paste_files(mut self, f: impl Fn(ClipboardItem, &mut Window, &mut App) + 'static) -> Self {
+        self.on_paste_files = Some(Box::new(f));
+        self
     }
 
     /// Calls `f` with the text and caret after every edit (not after `set_text`).
@@ -438,7 +451,14 @@ impl Editor {
                 }
             }
             "paste" => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                let Some(item) = cx.read_from_clipboard() else { return };
+                let text = item
+                    .entries()
+                    .iter()
+                    .any(|e| matches!(e, gpui::ClipboardEntry::String(_)));
+                if let (false, Some(f)) = (text, &self.on_paste_files) {
+                    f(item, window, cx);
+                } else if let Some(t) = item.text() {
                     self.insert(&t.replace("\r\n", "\n"), window, cx); // plain text only
                 }
             }
@@ -553,10 +573,10 @@ fn styled(base: &TextRun, len: usize, marks: Marks, syntax: bool) -> TextRun {
     }
     if on(Mark::Code) || on(Mark::Block) {
         r.font.family = MONO.into();
-        r.background_color = Some(hsla(0., 0., 1., 0.08));
+        r.background_color = Some(rgb(pal().row).into());
     }
     if on(Mark::Link) {
-        r.color = rgb(ACCENT).into();
+        r.color = rgb(pal().accent).into();
     }
     if on(Mark::Spoiler) {
         r.background_color = Some(hsla(0., 0., 0., 0.45));
@@ -840,7 +860,7 @@ impl Editor {
             let rect = |x0: Pixels, y0: Pixels, x1: Pixels, y1: Pixels| {
                 fill(
                     Bounds::from_corners(bounds.origin + point(x0, y0), bounds.origin + point(x1, y1)),
-                    hsla(0.6, 0.9, 0.6, 0.35),
+                    gpui::Hsla::from(rgb(pal().accent)).opacity(0.35),
                 )
             };
             if a.y == b.y {
@@ -857,7 +877,7 @@ impl Editor {
             let run = TextRun {
                 len: self.placeholder.len(),
                 font: style.font(),
-                color: hsla(0., 0., 1., 0.35),
+                color: rgb(pal().muted).into(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -877,7 +897,10 @@ impl Editor {
         }
         let caret = self.point_for(self.cursor_offset()).unwrap_or_default();
         if focused && sel.is_empty() {
-            window.paint_quad(fill(Bounds::new(bounds.origin + caret, size(px(2.), lh)), rgb(ACCENT)));
+            window.paint_quad(fill(
+                Bounds::new(bounds.origin + caret, size(px(2.), lh)),
+                rgb(pal().accent),
+            ));
         }
         if std::mem::take(&mut self.reveal) {
             self.reveal_caret(caret, lh, window);
@@ -957,11 +980,11 @@ impl Render for Editor {
             )
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .max_h(px(220.))
+            .max_h(gpui::rems(220. / 16.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .px_4()
-            .py(px(11.))
+            .py(gpui::rems(11. / 16.))
             .child(EditorElement { editor: cx.entity() })
     }
 }

@@ -100,8 +100,15 @@ pub struct Palette {
     pub deep: u32,
     /// Text fields and the message box: halfway from the background to a row (today's `--input`).
     pub input: u32,
-    /// Quieter text (topics, hints), 4.5:1 on the background.
+    /// Quieter text (topics, hints), 4.5:1 on the background, a panel and a row.
     pub muted: u32,
+    /// The keyboard focus ring: 3:1 on every surface, as a control's boundary needs.
+    pub focus: u32,
+    /// A message row under the pointer (today's `--hover-msg`).
+    pub hover: u32,
+    /// Good-news and caution text (the person card's "In Lounge" and "Idle" chips), 4.5:1 on the background.
+    pub positive: u32,
+    pub caution: u32,
 }
 
 impl Palette {
@@ -130,7 +137,15 @@ impl Palette {
             error,
             deep: mix(panel, 0x00_0000, 0.3),
             input: mix(bg, row, 0.5),
-            muted: reach_contrast(mix(text, bg, 0.35), bg, 4.5, text),
+            muted: [bg, panel, row]
+                .into_iter()
+                .fold(mix(text, bg, 0.35), |c, on| reach_contrast(c, on, 4.5, text)),
+            focus: [bg, panel, row]
+                .into_iter()
+                .fold(accent, |c, on| reach_contrast(c, on, 3.0, text)),
+            hover: mix(bg, 0x00_0000, 0.06),
+            positive: reach_contrast(GREEN, bg, 4.5, text),
+            caution: reach_contrast(AMBER, bg, 4.5, text),
         }
     }
 
@@ -142,6 +157,9 @@ impl Palette {
         self.accent = reach_contrast(accent, 0xff_ffff, min, 0x00_0000);
         self.on_accent = 0xff_ffff;
         self.link = reach_contrast(accent, self.bg, min, if theme.light() { 0x00_0000 } else { 0xff_ffff });
+        self.focus = [self.bg, self.panel, self.row]
+            .into_iter()
+            .fold(self.link, |c, on| reach_contrast(c, on, 3.0, self.text));
         self
     }
 }
@@ -209,6 +227,11 @@ pub const RED: u32 = 0xda373c;
 pub const GREEN: u32 = 0x23a559;
 /// The amber lamp (today's `--led-amber`): the Jams flask, Connecting….
 pub const AMBER: u32 = 0xf2b33d;
+/// A picture's status dots (graphics: 3:1 on the dark themes; the dot sits in a ring of the background).
+pub const ONLINE: u32 = 0x23_a55a;
+pub const IDLE: u32 = 0xf0_b232;
+pub const DND: u32 = 0xf2_3f43;
+pub const OFFLINE: u32 = 0x80_848e;
 
 /// The accent swatches (renderer/theme.ts `ACCENTS`).
 pub const ACCENTS: [(&str, u32); 8] = [
@@ -221,6 +244,9 @@ pub const ACCENTS: [(&str, u32); 8] = [
     ("Pink", 0xec4899),
     ("Purple", 0xa855f7),
 ];
+
+/// Short for [`current`] at a call site.
+pub use self::current as pal;
 
 static CURRENT: Mutex<Option<Palette>> = Mutex::new(None);
 
@@ -278,6 +304,15 @@ mod tests {
             assert!(contrast(p.text, p.bg) >= 7.0, "{t:?} text");
             assert!(contrast(p.on_accent, p.accent) >= 4.5, "{t:?} button");
             assert!(contrast(p.error, p.bg) >= 4.5, "{t:?} error");
+            for on in [p.bg, p.panel, p.row] {
+                assert!(contrast(p.muted, on) >= 4.5, "{t:?} muted on {on:06x}");
+                assert!(contrast(p.focus, on) >= 3.0, "{t:?} focus on {on:06x}");
+                assert!(contrast(p.text, on) >= 4.5, "{t:?} text on {on:06x}");
+            }
+            assert!(
+                contrast(p.positive, p.bg) >= 4.5 && contrast(p.caution, p.bg) >= 4.5,
+                "{t:?} chips"
+            );
         }
     }
 }
