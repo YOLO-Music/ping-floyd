@@ -20,9 +20,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Every Linux check in one job (fmt, clippy, tests, depcheck, licences, the proto types, the wasm build, advisories and
+  # wrangler): one runner instead of five. Jobs took 2 to 7 min but waited up to 36 min for a free runner, so the job
+  # count was what slowed merges. Required: rust-lint and rust-windows.
   rust-lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
@@ -30,22 +33,38 @@ jobs:
       - run: cargo fmt --all --check
       # pf-desktop (GPUI) is linted and tested on Windows and Mac below; Linux has no GPUI target here
       - run: cargo clippy --workspace --exclude pf-desktop --all-targets -- -D warnings
+      # the pf-proto tests export the TypeScript types into server/gen (.cargo/config.toml): start clean so drift shows
+      - run: rm -rf server/gen
       - run: cargo test --workspace --exclude pf-desktop
+      - name: Generated types match the committed ones (pf-proto, ADR-011)
+        run: |
+          git add --intent-to-add server/gen
+          git diff --exit-code -- server/gen || { echo "::error::server/gen is out of date: run cargo test -p pf-proto and commit it"; exit 1; }
+      - name: Generated types type-check
+        run: npx --yes -p typescript@5 tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler server/gen/*.ts
+      - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
       - run: cargo run -p depcheck
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check bans licenses sources
-
-  # advisories: a new RustSec entry must not turn a required check red with no code change
-  rust-advisories:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
+      # advisories: a new RustSec entry must not turn a required check red with no code change
       - uses: EmbarkStudios/cargo-deny-action@v2
+        continue-on-error: true
         with:
           command: check advisories
+      # pf-core's session against the room server on local wrangler dev (workerd on the runner; nothing is deployed).
+      # Not gating until it has been green for a week (#927).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: wrangler (not gating)
+        continue-on-error: true
+        run: |
+          (cd server && npm ci)
+          mkdir -p out/renderer # the wrangler.toml assets directory must exist; the test needs no web app
+          cargo test -p pf-core --test wrangler -- --ignored
 
   rust-windows:
     runs-on: windows-latest
@@ -68,54 +87,6 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build -p pf-desktop
-
-  # pf-proto (ADR-011): the generated TypeScript types are checked in under server/gen; fail when they drift from the Rust types
-  proto-types:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@v2
-      # the export runs as part of the tests, into server/gen (.cargo/config.toml)
-      - run: rm -rf server/gen
-      - run: cargo test -p pf-proto
-      - name: Generated types match the committed ones
-        run: |
-          git add --intent-to-add server/gen
-          git diff --exit-code -- server/gen || { echo "::error::server/gen is out of date: run cargo test -p pf-proto and commit it"; exit 1; }
-      - name: Generated types type-check
-        run: npx --yes -p typescript@5 tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler server/gen/*.ts
-
-  rust-wasm:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
-
-  # pf-core's session against the room server on local wrangler dev (workerd on the runner; nothing is deployed).
-  # Not a required check until it has been green for a week (#927).
-  rust-wrangler:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: server/package-lock.json
-      - working-directory: server
-        run: npm ci
-      - run: mkdir -p out/renderer # wrangler.toml's assets directory must exist; the test needs no web app
-      - run: cargo test -p pf-core --test wrangler -- --ignored
 
   # Velopack packages for Next (ADR-015, #888), uploaded as artifacts. Build-only: publishing next-v0.N.M
   # pre-releases to GitHub Releases is not wired yet.
