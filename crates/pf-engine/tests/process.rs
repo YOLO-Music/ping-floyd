@@ -274,7 +274,7 @@ fn the_engine_answers_to_the_app_for_the_mic_permission() {
 /// The engine on real Core Audio through #967's shared memory, VB-Cable only: a friend's 0.25 tone goes out on
 /// VB-Cable's pair, back in on its input 1, through a strip onto the call ring. Then the engine is killed: the
 /// restart reopens VB-Cable and the call ring resumes. Nothing reaches speakers. Refuses while another app runs
-/// VB-Cable. Run alone: `cargo test -p pf-engine --test process -- --ignored core_audio`.
+/// VB-Cable unless `PF_VB_SHARED=1`. Run alone: `cargo test -p pf-engine --test process -- --ignored core_audio`.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs VB-Cable, idle, at 48 kHz"]
@@ -286,9 +286,10 @@ fn core_audio_through_shared_memory_on_vb_cable_survives_an_engine_restart() {
         .into_iter()
         .find(|d| d.name.contains("VB-Cable"))
         .expect("VB-Cable installed"); // never any other device: speakers and headphones stay closed
+    // PF_VB_SHARED=1 runs it anyway: the control at the end (silence once the tone stops) shows the audio was ours.
     assert!(
-        !pf_audio_io::mac::running_somewhere(&vb.id).unwrap(),
-        "another app is running VB-Cable; close it first"
+        std::env::var_os("PF_VB_SHARED").is_some() || !pf_audio_io::mac::running_somewhere(&vb.id).unwrap(),
+        "another app is running VB-Cable; close it first (or PF_VB_SHARED=1)"
     );
     assert_eq!(
         vb.sample_rates,
@@ -339,5 +340,12 @@ fn core_audio_through_shared_memory_on_vb_cable_survives_an_engine_restart() {
     let after = call_peak(&mut reader, Duration::from_millis(600));
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     feeding.join().unwrap();
+    call_peak(&mut reader, Duration::from_millis(300)); // drains what was queued: the friends ring, VB-Cable's loop
+    let control = call_peak(&mut reader, Duration::from_millis(400));
+    eprintln!("Core Audio on VB-Cable: call ring {before} before the kill, {after} after, {control} with the tone off");
     assert!(after > 0.15, "the call ring resumes after the restart: {after}");
+    assert!(
+        control < 0.01,
+        "with the tone off the call ring is quiet, so the audio was ours: {control}"
+    );
 }
