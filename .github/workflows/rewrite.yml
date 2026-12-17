@@ -122,7 +122,9 @@ jobs:
         run: npm ci
       - run: node --test --test-name-pattern="^relay" server/parity.test.js
       - run: npx vite build
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 # Chromium's sandbox, as ci.yml's e2e
       - run: xvfb-run -a node crates/pf-relay/tests/electron-join.js # test copies run --mute-audio
+        timeout-minutes: 5
         env:
           PF_RELAY_BIN: ${{ github.workspace }}/target/debug/pf-relay
   # Velopack packages for Next (ADR-015, #888), uploaded as artifacts with their SHA256SUMS-<os>.txt, which publishing
