@@ -167,18 +167,18 @@ impl Palette {
 
 /// `a` moved `k` (0..1) of the way to `b`.
 #[allow(clippy::many_single_char_names)]
-pub(crate) fn mix(a: u32, b: u32, k: f64) -> u32 {
+fn mix(a: u32, b: u32, k: f64) -> u32 {
     let (x, y) = (channels(a), channels(b));
     (0..3).fold(0u32, |acc, n| {
         (acc << 8) | ((x[n] + (y[n] - x[n]) * k).round() as u32).min(255)
     })
 }
 
-/// `bg` pushed `k` of the way away from `text` (to black under light text, white under dark): a button's hover and
+/// `bg` pushed `k` of the way away from `text` (to black under text lighter than mid-grey, white under dark): a button's hover and
 /// pressed tints, which keep its text readable.
 #[must_use]
 pub fn away_from(bg: u32, text: u32, k: f64) -> u32 {
-    mix(bg, if luminance(text) > 0.5 { 0x00_0000 } else { 0xff_ffff }, k)
+    mix(bg, if luminance(text) > 0.18 { 0x00_0000 } else { 0xff_ffff }, k)
 }
 
 fn channels(c: u32) -> [f64; 3] {
