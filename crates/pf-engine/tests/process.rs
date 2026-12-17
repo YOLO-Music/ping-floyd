@@ -1625,23 +1625,36 @@ fn a_rebounce_cut_off_by_a_dead_engine_says_so() {
     .unwrap();
     // its processor never returns: the render is under way when the engine goes
     client.send(&Request::Strips {
-        strips: vec![strip(vec![Some(test_plugin("hang-audio", &[]))])],
+        strips: vec![strip(vec![]), strip(vec![Some(test_plugin("hang-audio", &[]))])],
     });
-    let out = dir.join("rb.wav");
-    client.send(&Request::JamRender(pf_engine::JamRender {
-        strip: 0,
-        source: src,
-        from: 0,
-        length: 4_800,
-        tail: 0,
-        out: out.clone(),
-    }));
+    // sent to the running engine, not queued for the next
     wait_for(&notices, Duration::from_secs(10), |n| {
         *n == Notice::Engine(EngineEvent::Ready)
     });
+    let render = |strip: usize, out: &std::path::Path| {
+        client.send(&Request::JamRender(pf_engine::JamRender {
+            strip,
+            source: src.clone(),
+            from: 0,
+            length: 4_800,
+            tail: 0,
+            out: out.to_owned(),
+        }));
+    };
+    // one that ended, and that the app took away: the engine's death later says nothing of it
+    let done = dir.join("done.wav");
+    render(0, &done);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !done.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::remove_file(&done).unwrap();
+    let out = dir.join("rb.wav");
+    render(1, &out);
     kill(client.engine_pid().unwrap());
     wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarting);
     let why = std::fs::read_to_string(dir.join("rb.wav.err")).unwrap();
     assert!(why.contains("engine stopped"), "{why}");
     assert!(!out.exists());
+    assert!(!dir.join("done.wav.err").exists() && !dir.join("rb.wav.run").exists());
 }

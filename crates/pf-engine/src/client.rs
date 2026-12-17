@@ -123,7 +123,8 @@ struct Inner {
     broken: bool,
     /// Rebounces sent to no engine (before the first is up, between restarts): the next one gets them (#1267).
     renders: Vec<Request>,
-    /// Rebounces given to the running engine: one that dies with them says why on disk, or the app waits forever.
+    /// Rebounces given to the running engine, while their `.run` mark is there: one that dies with them says why on
+    /// disk, or the app waits for nothing.
     rendering: Vec<PathBuf>,
     /// Engines that ended by themselves (a crash, a hang) so far.
     ended: u32,
@@ -199,6 +200,9 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
         drop(g);
         return refuse(reason);
     }
+    if let Request::JamRender(r) = request {
+        let _ = File::create(crate::render::run_path(&r.out)); // before the engine can end it
+    }
     g.state.apply(request);
     if matches!(request, Request::Open { .. } | Request::OpenInput { .. }) {
         g.revive = true;
@@ -212,7 +216,7 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     // on Windows the engine's pipe comes after a request sent right after `Client::start`)
     if let Request::JamRender(r) = request {
         if sent {
-            g.rendering.retain(|out| !crate::render::told(out));
+            g.rendering.retain(|out| crate::render::run_path(out).exists());
             g.rendering.push(r.out.clone());
         } else {
             g.renders.push(request.clone());
@@ -840,11 +844,14 @@ impl Supervisor {
             for p in &takes {
                 crate::jam::recover(p);
             }
-            // and its rebounces: a plug-in that crashed one would crash it again, so it isn't sent again
+            // and its rebounces not ended: a plug-in that crashed one would crash it again, so none is sent again
+            // shortcut: one still in the pipe, never started, fails too; mark the start in the engine if that shows
             for out in std::mem::take(&mut lock(&self.inner).rendering) {
-                if !crate::render::told(&out) {
+                let run = crate::render::run_path(&out);
+                if run.exists() && !crate::render::told(&out) {
                     crate::render::refuse(&out, "The engine stopped during the rebounce.");
                 }
+                let _ = std::fs::remove_file(run);
             }
             lock(&self.inner).ended += 1;
 
@@ -1206,6 +1213,7 @@ mod tests {
                 revive: false,
                 broken: false,
                 renders: Vec::new(),
+                rendering: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),
@@ -1249,6 +1257,7 @@ mod tests {
                 revive: false,
                 broken: false,
                 renders: Vec::new(),
+                rendering: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),

@@ -55,8 +55,9 @@ pub(crate) fn start(
                 why.unwrap_or_else(|| "a panic".into())
             ))
         });
-        if let Err(e) = got {
-            refuse(&r.out, &e);
+        match got {
+            Ok(()) => drop(std::fs::remove_file(run_path(&r.out))),
+            Err(e) => refuse(&r.out, &e),
         }
     });
     if let Err(e) = spawned {
@@ -76,11 +77,19 @@ pub(crate) fn refuse(out: &Path, why: &str) {
     if std::fs::write(&part, why).is_ok() {
         let _ = std::fs::rename(&part, err_path(out));
     }
+    let _ = std::fs::remove_file(run_path(out));
 }
 
 /// The render's end is on disk: `out` came, or why not.
 pub(crate) fn told(out: &Path) -> bool {
     out.exists() || err_path(out).exists()
+}
+
+/// Beside `out` from the client's send until the engine told the end: the client's mark of a render under way.
+pub(crate) fn run_path(out: &Path) -> PathBuf {
+    let mut p = out.as_os_str().to_owned();
+    p.push(".run");
+    PathBuf::from(p)
 }
 
 /// Where a render's failure is told.
