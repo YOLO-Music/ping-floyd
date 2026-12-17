@@ -34,7 +34,7 @@ impl SettingsUi {
     }
 }
 
-type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(super) type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A click that runs `f` on the shell.
 fn click(this: &WeakEntity<Shell>, f: impl Fn(&mut Shell, &mut Context<Shell>) + Clone + 'static) -> Handler {
@@ -45,7 +45,7 @@ fn click(this: &WeakEntity<Shell>, f: impl Fn(&mut Shell, &mut Context<Shell>) +
     })
 }
 
-fn switch(id: &'static str, label: &str, help: &str, on: bool, h: Handler) -> impl IntoElement {
+pub(super) fn switch(id: &'static str, label: &str, help: &str, on: bool, h: Handler) -> impl IntoElement {
     let p = pal();
     div()
         .flex()

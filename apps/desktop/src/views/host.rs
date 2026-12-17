@@ -1,0 +1,153 @@
+//! "Or host a server on this computer" (#1179): a dialog with the password and port, an on/off switch, and the
+//! addresses to share as chips (a click copies one). The relay itself is `crate::host`.
+use gpui::{
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Role, StatefulInteractiveElement, Styled, Window, div, rgb,
+};
+
+use super::join::error_line;
+use super::settings::{Handler, switch};
+use super::{Shell, button, pal, quiet};
+use crate::host::{Host, local_ips, share_addresses};
+use crate::widgets::TextInput;
+
+/// The dialog's state.
+pub(super) struct HostUi {
+    host: Host,
+    password: Entity<TextInput>,
+    port: Entity<TextInput>,
+    error: Option<String>,
+}
+
+impl HostUi {
+    pub(super) fn new(host: Host, cx: &mut Context<Shell>) -> Self {
+        let port = pf_relay::host_port(std::env::var("PF_PORT_OFFSET").ok().as_deref());
+        Self {
+            host,
+            password: cx.new(|cx| TextInput::new("Server password", "friends need it to join", cx).secret()),
+            port: cx.new(|cx| {
+                let mut t = TextInput::new("Port", "7777", cx);
+                t.set_text(&port.to_string(), cx);
+                t
+            }),
+            error: None,
+        }
+    }
+}
+
+fn click(
+    this: &gpui::WeakEntity<Shell>,
+    f: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) -> Handler {
+    let this = this.clone();
+    Box::new(move |_, w, cx| {
+        this.update(cx, |s, cx| f(s, w, cx)).ok();
+    })
+}
+
+impl Shell {
+    pub(super) fn open_host(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.host_ui.error = None;
+        self.open_modal("Host a server on this computer", |s, _, cx| s.host_body(cx), w, cx);
+    }
+
+    /// The switch: on starts the relay with the password and port typed, off stops it.
+    fn host_toggle(&mut self, cx: &mut Context<Self>) {
+        let ui = &mut self.host_ui;
+        if ui.host.port().is_some() {
+            ui.host.stop();
+            ui.error = None;
+        } else {
+            let pw = ui.password.read(cx).text().to_string();
+            let port = ui.port.read(cx).text().trim().parse::<u16>().ok().filter(|p| *p > 0);
+            ui.error = match port {
+                None => Some("The port is a number from 1 to 65535.".into()),
+                Some(p) => ui.host.start(&pw, p).err(),
+            };
+        }
+        cx.notify();
+    }
+
+    /// Joins the hosted room from this computer (you are its admin).
+    fn host_join_own(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(port) = self.host_ui.host.port() else { return };
+        let pw = self.host_ui.password.read(cx).text().to_string();
+        self.address
+            .update(cx, |t, cx| t.set_text(&format!("127.0.0.1:{port}"), cx));
+        self.password.update(cx, |t, cx| t.set_text(&pw, cx));
+        self.close_modal(w, cx);
+        self.join_another(cx);
+    }
+
+    fn host_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let p = pal();
+        let ui = &self.host_ui;
+        let running = ui.host.port();
+        let field = |name: &'static str, input: &Entity<TextInput>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(gpui::rems(12. / 16.))
+                        .text_color(rgb(p.muted))
+                        .child(name),
+                )
+                .child(input.clone())
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(field("Server password", &ui.password))
+            .child(field("Port", &ui.port))
+            .child(switch(
+                "host-switch",
+                "Hosting",
+                "On: friends can join with an address below and the password. You are the room's admin.",
+                running.is_some(),
+                click(&this, |s, _, cx| s.host_toggle(cx)),
+            ));
+        if ui.host.loopback_only() {
+            body = body.child("This test copy hosts on this computer only.");
+        }
+        if let Some(e) = ui.error.clone() {
+            body = body.child(error_line(e));
+        }
+        if let Some(port) = running {
+            let addrs = if ui.host.loopback_only() {
+                Vec::new()
+            } else {
+                share_addresses(local_ips(), port)
+            };
+            let mut chips = div().id("host-addrs").flex().flex_wrap().gap_2();
+            for a in addrs.into_iter().chain(std::iter::once(format!("127.0.0.1:{port}"))) {
+                let text = a.clone();
+                chips = chips.child(
+                    quiet(gpui::SharedString::from(format!("host-addr-{a}")), a.clone())
+                        .aria_label(format!("Copy {a}"))
+                        .on_click(move |_, _, cx: &mut App| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        }),
+                );
+            }
+            body = body
+                .child(
+                    div()
+                        .text_size(gpui::rems(12. / 16.))
+                        .text_color(rgb(p.muted))
+                        .child("Friends type one of these in Room (a click copies it). 127.0.0.1 is this computer."),
+                )
+                .child(chips.role(Role::List).aria_label("Addresses to share"))
+                .child(
+                    button("host-join", "Join your room")
+                        .flex()
+                        .justify_center()
+                        .on_click(click(&this, Self::host_join_own)),
+                );
+        }
+        body.into_any_element()
+    }
+}
