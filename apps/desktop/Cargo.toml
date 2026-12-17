@@ -10,6 +10,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 
 [dependencies]
 anyhow = "1"
+pf-capture = { path = "../../crates/pf-capture" }
 pf-core = { path = "../../crates/pf-core" }
 pf-proto = { path = "../../crates/pf-proto" }
 serde = { version = "1", features = ["derive"] }
