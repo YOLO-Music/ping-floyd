@@ -6,10 +6,28 @@
 /// The markdown for `html`, tidied, or empty when it holds no text.
 #[must_use]
 pub fn md_from_html(html: &str) -> String {
-    let mut p = Parser { s: html, at: 0 };
+    // a paste is read up to this much: a hostile page can't make it slow or deep
+    let html = html.get(..html.len().min(MAX)).unwrap_or_else(|| {
+        let mut n = MAX;
+        while !html.is_char_boundary(n) {
+            n -= 1;
+        }
+        &html[..n]
+    });
+    let lower = html.to_ascii_lowercase();
+    let mut p = Parser {
+        s: html,
+        low: &lower,
+        at: 0,
+        depth: 0,
+    };
     let root = p.nodes(None);
     tidy(&render(&root))
 }
+
+/// The most HTML read, and the deepest nesting kept (deeper tags are dropped, their text stays).
+const MAX: usize = 1 << 20;
+const DEPTH: usize = 48;
 
 #[derive(Debug)]
 enum Node {
@@ -24,7 +42,10 @@ enum Node {
 
 struct Parser<'a> {
     s: &'a str,
+    /// `s` in ASCII lower case, the same length: closing tags are found in it.
+    low: &'a str,
     at: usize,
+    depth: usize,
 }
 
 const VOID: [&str; 12] = [
@@ -74,18 +95,30 @@ impl Parser<'_> {
             }
             if SKIP.contains(&tag.as_str()) {
                 let close = format!("</{tag}");
-                let low = self.s[self.at..].to_ascii_lowercase();
-                self.at += low.find(&close).unwrap_or(self.s.len() - self.at);
+                self.at += self.low[self.at..].find(&close).unwrap_or(self.s.len() - self.at);
                 if let Some(i) = self.s[self.at..].find('>') {
                     self.at += i + 1;
                 }
                 continue;
             }
-            let kids = if VOID.contains(&tag.as_str()) || inner.ends_with('/') {
+            let st = attr(attrs, "style");
+            let hidden = style_has(&st, "display", |v| v.starts_with("none"))
+                || style_has(&st, "visibility", |v| v.starts_with("hidden"))
+                || attrs
+                    .to_ascii_lowercase()
+                    .split_whitespace()
+                    .any(|a| a == "hidden" || a.starts_with("hidden="));
+            let kids = if VOID.contains(&tag.as_str()) || inner.ends_with('/') || self.depth >= DEPTH {
                 Vec::new()
             } else {
-                self.nodes(Some(&tag))
+                self.depth += 1;
+                let k = self.nodes(Some(&tag));
+                self.depth -= 1;
+                k
             };
+            if hidden {
+                continue; // hidden text is never pasted
+            }
             out.push(Node::El {
                 style: attr(attrs, "style"),
                 href: attr(attrs, "href"),
@@ -154,6 +187,11 @@ fn decode(t: &str) -> String {
     out
 }
 
+/// Zero-width and direction-changing characters: they spoof link text and names.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
 fn text_of(kids: &[Node]) -> String {
     kids.iter()
         .map(|k| match k {
@@ -166,7 +204,7 @@ fn text_of(kids: &[Node]) -> String {
 fn collapse(t: &str) -> String {
     let mut out = String::new();
     let mut space = false;
-    for c in t.chars() {
+    for c in t.chars().filter(|c| !is_format(*c)) {
         if c.is_whitespace() {
             space = true;
         } else {
@@ -249,8 +287,7 @@ fn one(n: &Node) -> String {
         return link(&out, href).unwrap_or(out);
     }
     if tag == "li" {
-        let mark = if href.is_empty() { "- " } else { "" };
-        return format!("\n{mark}{}\n", out.trim());
+        return format!("\n- {}\n", out.trim());
     }
     if matches!(
         tag,
@@ -370,6 +407,18 @@ mod tests {
         );
         assert_eq!(md_from_html("<pre>x\ny</pre>"), "```\nx\ny\n```");
         assert_eq!(md_from_html("<code>a`b</code>"), "`ab`");
+    }
+
+    #[test]
+    fn hostile_input_is_bounded_and_hidden_or_spoofing_text_is_dropped() {
+        let deep = "<div><b>".repeat(100_000) + "x";
+        assert!(md_from_html(&deep).contains('x'));
+        assert_eq!(
+            md_from_html("a<span style=\"display:none\">secret</span><p hidden>h</p>b"),
+            "ab"
+        );
+        assert_eq!(md_from_html("a&#x202E;b\u{200b}c"), "abc");
+        assert_eq!(md_from_html("<li href=\"x\">i</li>"), "- i");
     }
 
     #[test]

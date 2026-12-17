@@ -311,6 +311,7 @@ pub struct JamView {
 impl JamView {
     /// The jam room on the core's `JamVm`; `dir` is where its files (and their peak files) live, `player` the engine
     /// that plays the song.
+    #[allow(clippy::too_many_lines)] // one constructor (one line over; the jam owner may split it)
     pub fn new(
         commands: mpsc::UnboundedSender<Command>,
         mut vms: watch::Receiver<JamVm>,

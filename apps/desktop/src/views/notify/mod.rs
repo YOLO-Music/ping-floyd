@@ -45,7 +45,9 @@ pub(crate) struct NotifyUi {
     /// The inbox's "new" line: when it was last opened, as it was when this opening began.
     inbox_since: Option<u64>,
     /// What the OS says about our notifications, and when it was read (a few seconds are reused).
-    os_access: std::cell::Cell<Option<(std::time::Instant, platform::Access)>>,
+    os_access: std::cell::Cell<Option<std::time::Instant>>,
+    /// 1 when the OS has notifications off for the app (read off the UI thread: the system may take a moment).
+    os_blocked: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl NotifyUi {
@@ -71,6 +73,7 @@ impl NotifyUi {
             core: Notifier::new(store),
             fx: RoomFx::default(),
             os_access: std::cell::Cell::new(None),
+            os_blocked: std::sync::Arc::default(),
             custom: None,
             sound_error: None,
             hidden: false,
@@ -797,7 +800,7 @@ impl Shell {
                     .child("No notifications, sounds or flashes; the badge stays."),
             );
         // the OS has notifications off for the app: a quiet line saying how to allow them (read only, never asked)
-        if n.switch(Switch::Toast) && self.notifications_blocked() {
+        if n.switch(Switch::Toast) && self.notifications_blocked(cx) {
             col = col.child(
                 div()
                     .id("notify-blocked")
@@ -861,17 +864,30 @@ impl Shell {
     }
 
     /// The OS turned notifications off for the app (read at most every 3 s: the answer comes from the system).
-    fn notifications_blocked(&self) -> bool {
-        let fresh = |t: std::time::Instant| t.elapsed() < std::time::Duration::from_secs(3);
-        let access = match self.notify_ui.os_access.get() {
-            Some((t, a)) if fresh(t) => a,
-            _ => {
-                let a = platform::permission(platform::Permission::Notifications);
-                self.notify_ui.os_access.set(Some((std::time::Instant::now(), a)));
-                a
-            }
-        };
-        access == platform::Access::Denied
+    fn notifications_blocked(&self, cx: &mut Context<Self>) -> bool {
+        let stale = self
+            .notify_ui
+            .os_access
+            .get()
+            .is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3));
+        if stale {
+            self.notify_ui.os_access.set(Some(std::time::Instant::now()));
+            let flag = self.notify_ui.os_blocked.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(platform::permission(platform::Permission::Notifications) == platform::Access::Denied);
+            });
+            // a change made in System Settings shows on the next look; the line repaints when the answer differs
+            cx.spawn(async move |this, cx| {
+                if let Ok(now) = rx.await
+                    && flag.swap(now, std::sync::atomic::Ordering::Relaxed) != now
+                {
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }
+            })
+            .detach();
+        }
+        self.notify_ui.os_blocked.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The message sound's choice as segments (Uh-oh, Classic, Custom file), Choose file… and ▶, and why a file was

@@ -32,7 +32,8 @@ pub fn notifications_access() -> Access {
     use objc2_foundation::NSBundle;
     use objc2_user_notifications::{UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter};
     // the centre throws without a bundle id
-    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+    let bundle = NSBundle::mainBundle();
+    if bundle.bundleIdentifier().is_none() || !bundle.bundlePath().to_string().to_ascii_lowercase().ends_with(".app") {
         return Access::Allowed;
     }
     let (tx, rx) = std::sync::mpsc::channel();

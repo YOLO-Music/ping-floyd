@@ -215,7 +215,7 @@ impl Shell {
         };
         let u = self.files_ui.uploads.remove(i);
         // every byte went but no answer came: the room may have it and posted its message, so no second copy goes
-        if u.pct == Some(100) && why == "Couldn't reach the room." {
+        if u.pct == Some(100) && why == pf_core::jam::net::NO_ROOM {
             self.notice = Some(format!(
                 "{} may not have reached the room: check the chat, then send it again.",
                 u.name
