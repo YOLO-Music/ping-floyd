@@ -247,6 +247,10 @@ impl Strip {
         self
     }
 
+    pub(crate) fn has_denoise(&self) -> bool {
+        self.denoise.is_some()
+    }
+
     pub(crate) fn denoise_on(&mut self, on: bool) {
         if let Some(d) = &mut self.denoise {
             d.set_bypass(!on);
@@ -294,10 +298,22 @@ impl Strip {
         }
     }
 
-    /// Reads the chain's latency (each insert's cached value; bypassed ones still delay) for the compensation;
-    /// gives it back when the core hasn't been told it yet.
+    /// Reads the chain's latency (each insert's cached value; bypassed ones still delay; Strong noise suppression's
+    /// 10 ms while it's on) for the compensation; gives it back when the core hasn't been told it yet.
     pub(crate) fn update_latency(&mut self) -> Option<usize> {
-        self.run.latency = self.run.slots.iter().flatten().map(|s| s.latency_frames()).sum();
+        let denoise = self
+            .denoise
+            .as_ref()
+            .filter(|d| !d.is_bypassed())
+            .map_or(0, |_| Denoise::LATENCY);
+        self.run.latency = denoise
+            + self
+                .run
+                .slots
+                .iter()
+                .flatten()
+                .map(|s| s.latency_frames())
+                .sum::<usize>();
         (self.run.latency != self.run.reported).then_some(self.run.latency)
     }
 
