@@ -70,6 +70,7 @@ impl Shell {
             .as_ref()
             .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w))
             .cloned();
+        self.read_dm_if_seen(window);
         let chat = match dm {
             Some(d) => self.render_dm(&d, cx).into_any_element(),
             None => chat.into_any_element(),

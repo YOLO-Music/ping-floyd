@@ -19,6 +19,18 @@ pub const ACCENT: u32 = 0x0058_65f2;
 pub const ON_ACCENT: u32 = 0x00ff_ffff;
 /// The focus ring: 3:1 or more against every surface, as the guidelines ask of a control's boundary.
 pub const FOCUS: u32 = 0x00f9_e2af;
+/// Good news text (the person card's "In Lounge" chip).
+pub const POSITIVE: u32 = 0x00a6_e3a1;
+/// Caution text (the person card's "Idle" chip).
+pub const CAUTION: u32 = 0x00f9_e2af;
+/// A picture's status dot (graphics: 3:1): Online.
+pub const ONLINE: u32 = 0x0023_a55a;
+/// Idle's dot.
+pub const IDLE: u32 = 0x00f0_b232;
+/// Do Not Disturb's dot.
+pub const DND: u32 = 0x00f2_3f43;
+/// Offline's (and Invisible's) dot.
+pub const OFFLINE: u32 = 0x0080_848e;
 
 fn channel(c: u32) -> f64 {
     let c = f64::from(c) / 255.0;
@@ -61,6 +73,18 @@ mod tests {
             assert!(contrast(ERROR, bg) >= 4.5, "error on {bg:06x}");
         }
         assert!(contrast(ON_ACCENT, ACCENT) >= 4.5, "text on the accent");
+    }
+
+    #[test]
+    fn chips_and_status_dots_stand_out() {
+        for fg in [POSITIVE, CAUTION] {
+            assert!(contrast(fg, BG) >= 4.5, "chip text {fg:06x}");
+        }
+        for dot in [ONLINE, IDLE, DND, OFFLINE] {
+            for bg in [BG, PANEL] {
+                assert!(contrast(dot, bg) >= 3.0, "dot {dot:06x} on {bg:06x}");
+            }
+        }
     }
 
     #[test]
