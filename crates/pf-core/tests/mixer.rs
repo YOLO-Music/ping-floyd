@@ -1727,6 +1727,184 @@ fn the_buffer_is_one_of_three_sizes_kept_and_reopens_the_device_with_it() {
             .as_ref()
             .and_then(|d| d.latency.clone())
             .as_deref(),
-        Some("Driver latency 10.0 ms")
+        Some("You hear yourself 10 ms late: playable")
+    );
+}
+
+#[test]
+fn nothing_holding_it_closes_the_mic_at_once_but_idles_an_interface_and_a_calls_mic_a_while() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    assert_eq!(
+        m.apply(C::Closed, &st).last(),
+        Some(&EngineChange::Close),
+        "a mic: the OS light goes at once"
+    );
+    assert_eq!(m.idle(), None);
+    // a call lets go for a moment (a redial's roster): the mic stays a few seconds, and comes back with no reopen
+    m.apply(C::InCall(true), &st);
+    assert!(m.apply(C::InCall(false), &st).is_empty());
+    assert_eq!(m.idle(), Some(std::time::Duration::from_secs(5)));
+    assert!(
+        m.apply(C::InCall(true), &st).is_empty(),
+        "back before it slept: nothing reopens"
+    );
+    assert_eq!(m.idle(), None);
+    m.apply(C::InCall(false), &st);
+    assert_eq!(
+        m.apply(C::Sleep, &st),
+        [EngineChange::Close],
+        "the grace ran out: the engine sleeps"
+    );
+    assert!(m.apply(C::Sleep, &st).is_empty(), "a late Sleep does nothing");
+    // only a Low latency strip: today's 30 s grace, so the interface isn't closed and opened again
+    m.apply(
+        C::AddInput {
+            id: "2i2".into(),
+            label: "2i2".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    m.apply(C::Remove(StripId(0)), &st);
+    m.apply(C::Jam(true), &st);
+    assert!(m.apply(C::Jam(false), &st).is_empty());
+    assert_eq!(m.idle(), Some(std::time::Duration::from_secs(30)));
+    assert!(
+        m.apply(C::Shown, &st).is_empty(),
+        "the mixer opens on the running device"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_task_puts_the_engine_to_sleep_once_the_grace_runs_out() {
+    let st = MemStorage::default();
+    let (mut core, task) = spawn_mixer(st.clone());
+    let task = tokio::spawn(task);
+    core.commands.send(C::InCall(true)).unwrap();
+    core.commands.send(C::InCall(false)).unwrap();
+    let mut seen = Vec::new();
+    while let Some(c) = core.engine.recv().await {
+        if c == EngineChange::Close {
+            break;
+        }
+        seen.push(c);
+    }
+    assert!(seen.iter().any(|c| matches!(c, EngineChange::Open(_))), "{seen:?}");
+    drop(core.commands);
+    task.await.unwrap();
+}
+
+#[test]
+fn a_lone_plain_mic_goes_direct_until_something_is_on_it() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    assert!(
+        !m.vm().strips[0].direct,
+        "auto level and noise suppression are on by default"
+    );
+    m.apply(C::AutoLevel { strip: s, on: false }, &st);
+    let out = m.apply(
+        C::Noise {
+            strip: s,
+            mode: pf_core::NoiseMode::Off,
+        },
+        &st,
+    );
+    assert!(out.contains(&EngineChange::Direct(true)), "{out:?}");
+    assert!(m.vm().strips[0].direct);
+    let out = m.apply(C::Pan { strip: s, pan: 0.5 }, &st);
+    assert!(out.contains(&EngineChange::Direct(false)), "a pan mixes it");
+    m.apply(C::Pan { strip: s, pan: 0.0 }, &st);
+    let out = m.apply(
+        C::AddInput {
+            id: "b".into(),
+            label: "b".into(),
+            low_latency: false,
+        },
+        &st,
+    );
+    assert!(out.contains(&EngineChange::Direct(false)), "two inputs are a mix");
+}
+
+#[test]
+fn a_strip_says_its_plug_ins_and_their_delay_and_how_late_you_hear_yourself() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Plugins(vec![fx("VST3-a", "A", "X"), fx("VST3-b", "B", "X")]), &st);
+    m.apply(C::Shown, &st);
+    assert_eq!(m.vm().strips[0].status, None);
+    m.apply(
+        C::Place {
+            at: at(0, 0),
+            uid: Some("VST3-a".into()),
+        },
+        &st,
+    );
+    m.apply(
+        C::Place {
+            at: at(0, 1),
+            uid: Some("VST3-b".into()),
+        },
+        &st,
+    );
+    m.apply(C::StripLatency { strip: 0, frames: 144 }, &st);
+    assert_eq!(m.vm().strips[0].status.as_deref(), Some("2 plug-ins · 3.0 ms"));
+    m.apply(C::Reported(Some(240)), &st);
+    assert_eq!(
+        m.vm().strips[0]
+            .device
+            .as_ref()
+            .and_then(|d| d.latency.clone())
+            .as_deref(),
+        Some("You hear yourself 8 ms late: feels instant"),
+        "the driver's 5 ms plus the rack's 3"
+    );
+}
+
+#[test]
+fn dropouts_move_the_buffer_up_a_size_and_say_so() {
+    use pf_core::EngineOpen;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let out = m.apply(C::Dropouts, &st);
+    assert!(
+        out.iter()
+            .any(|c| matches!(c, EngineChange::Open(EngineOpen { buffer: 256, .. })))
+    );
+    assert_eq!(st.get("buffer").as_deref(), Some("256"), "kept for the next launch");
+    let d = m.vm().strips[0].device.clone().unwrap();
+    assert_eq!(
+        d.buffer_note.as_deref(),
+        Some("Dropouts at 128: the buffer went up to 256 (2.7 ms later)")
+    );
+    assert!(m.apply(C::Dropouts, &st).is_empty(), "256 is the largest");
+    m.apply(C::Buffer(128), &st);
+    assert_eq!(
+        m.vm().strips[0].device.clone().unwrap().buffer_note,
+        None,
+        "a pick clears it"
+    );
+}
+
+#[test]
+fn an_engine_that_cant_start_says_so_and_retry_opens_the_device_again() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(C::EngineDown(Some("The audio engine can't start".into())), &st);
+    assert_eq!(m.vm().engine_problem.as_deref(), Some("The audio engine can't start"));
+    let out = m.apply(C::Retry, &st);
+    assert!(out.iter().any(|c| matches!(c, EngineChange::Open(_))), "{out:?}");
+    assert_eq!(m.vm().engine_problem, None);
+    // a mic with no outputs and nothing else to play on
+    m.apply(C::Devices(vec![device("mic", 1, 0, None)]), &st);
+    m.apply(C::Device("mic".into()), &st);
+    assert_eq!(
+        m.vm().output_problem.as_deref(),
+        Some("No output to hear on: plug in headphones or speakers, then Rescan")
     );
 }

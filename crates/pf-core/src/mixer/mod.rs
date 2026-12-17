@@ -11,6 +11,8 @@ mod scenes;
 pub(crate) use scenes::uuid;
 mod vm;
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, watch};
@@ -61,6 +63,10 @@ pub const GATE_DB: f32 = -50.0;
 const MAX_STRIPS: usize = 16;
 /// The engine's aux slots (pf-engine's `AUX`): at most this many apps play at once (Add app).
 const AUX: usize = 4;
+/// How long a device with no mic on it stays open once nothing holds it (today's `rtc.grace`).
+const GRACE: Duration = Duration::from_secs(30);
+/// How long a mic stays open after a call lets go: a redial's roster comes back within it.
+const REDIAL: Duration = Duration::from_secs(5);
 /// Built-ins the owner cut (#869): a saved slot holding one shows unavailable, bypassed, until removed (#993).
 pub(crate) const CUT: &[(&str, &str)] = &[
     ("builtin:reverb", "Reverb"),
@@ -250,6 +256,20 @@ pub enum MixerCommand {
     Reported(Option<u32>),
     /// Open the device with this many frames per callback (64, 128 or 256).
     Buffer(u32),
+    /// The device kept missing its deadline (more than 5 dropouts in a minute): the buffer goes up one size and
+    /// stays so, as today's Mac falls back to its larger buffer.
+    Dropouts,
+    /// A strip's rack latency, by its place, in frames at 48 kHz (the engine's word, after a plug-in reports it).
+    StripLatency {
+        strip: usize,
+        frames: u32,
+    },
+    /// The audio engine can't run (why, in the user's words), or runs again (`None`).
+    EngineDown(Option<String>),
+    /// Retry, on the engine's or the device's red line: the device opens again (which starts a stopped engine).
+    Retry,
+    /// The grace after the last hold let go ran out ([`Mixer::idle`]): the device closes, and the engine sleeps.
+    Sleep,
     /// The device couldn't open, or stopped by itself (in the user's words): closed until an input changes.
     DeviceProblem(String),
     /// A round trip in frames (`None`: no click came back), or why it couldn't be measured.
@@ -414,6 +434,8 @@ pub enum EngineChange {
     Open(EngineOpen),
     /// Close the device.
     Close,
+    /// A lone plain mic goes to friends as it is: no Protect, no soft clip (today's direct mic).
+    Direct(bool),
     /// Aux slot `slot` plays this, or nothing.
     Aux {
         slot: usize,
@@ -467,8 +489,8 @@ struct Device {
     running: Option<String>,
     problem: Option<String>,
     round_trip: Option<String>,
-    /// What the driver reports (input plus output), once the engine opened the device.
-    latency: Option<String>,
+    /// What the driver reports (input plus output), frames at 48 kHz, once the engine opened the device.
+    reported: Option<u32>,
 }
 
 /// A saved input, mixer.js's fields; the ones the mixer doesn't use yet ride along in `rest`.
@@ -566,6 +588,8 @@ struct Strip {
     /// Never saved: Listen on speakers would feed back at launch.
     listen: bool,
     solo: bool,
+    /// Its rack's latency, frames at 48 kHz, as the engine last said (never saved).
+    latency: u32,
 }
 
 impl Strip {
@@ -631,6 +655,14 @@ pub struct Mixer {
     held: (bool, bool, bool),
     /// Frames per callback the device opens with. Saved under `buffer`.
     buffer: u32,
+    /// Why the buffer went up by itself (dropouts), until one is picked.
+    buffer_note: Option<String>,
+    /// Open with nothing holding it: how long it stays so before [`MixerCommand::Sleep`].
+    idle: Option<Duration>,
+    /// The last hold to let go was the call's (a redial lets go for a moment).
+    call_let_go: bool,
+    /// Why the audio engine can't run.
+    engine_problem: Option<String>,
     /// Where friends and Hear play: the device picked (its id), if not the one the strips run on. Saved.
     output_pick: Option<String>,
     output_problem: Option<String>,
@@ -652,6 +684,7 @@ pub struct Mixer {
 struct Sent {
     aux: [Option<AuxSource>; AUX],
     output: Option<String>,
+    direct: bool,
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -706,6 +739,10 @@ impl Mixer {
             app_problems: Default::default(),
             sent: Sent::default(),
             held: (false, false, false),
+            buffer_note: None,
+            idle: None,
+            call_let_go: false,
+            engine_problem: None,
             buffer: st
                 .get("buffer")
                 .and_then(|b| b.parse().ok())
@@ -739,6 +776,7 @@ impl Mixer {
             slots: [const { None }; SLOTS],
             listen: false,
             solo: false,
+            latency: 0,
         };
         self.next += 1;
         let rack: RackFile = strip
@@ -957,7 +995,35 @@ impl Mixer {
             self.output_problem = None;
             out.push(EngineChange::Output(output));
         }
+        let direct = self.direct();
+        if direct != self.sent.direct {
+            self.sent.direct = direct;
+            out.push(EngineChange::Direct(direct));
+        }
         out
+    }
+
+    /// A lone plain mic, nothing on it that adds gain: it goes to friends as captured (today's direct mic, whose
+    /// capture never passes full scale). Auto level and noise suppression need Protect behind them.
+    pub(super) fn direct(&self) -> bool {
+        let [s] = self.strips.as_slice() else { return false };
+        self.jam_shown().is_empty()
+            && s.has_gate()
+            && !s.daw()
+            && s.input.send
+            && !s.input.muted
+            && s.input.gain <= 1.0
+            && s.input.trim.unwrap_or(0.0) == 0.0
+            && s.input.pan.unwrap_or(0.0) == 0.0
+            && !s.auto_level()
+            && s.noise() == NoiseMode::Off
+            && s.slots.iter().flatten().all(|x| x.saved.bypass)
+    }
+
+    /// How long the device stays open with nothing holding it, before the mixer wants [`MixerCommand::Sleep`].
+    #[must_use]
+    pub fn idle(&self) -> Option<Duration> {
+        self.idle
     }
 
     /// Each aux slot's source: the ones told keep their slot (a running capture isn't restarted), new ones take a
@@ -1001,8 +1067,33 @@ impl Mixer {
                     return vec![];
                 }
                 self.buffer = b;
+                self.buffer_note = None;
                 st.set("buffer", &b.to_string());
                 return self.reopen();
+            }
+            C::Dropouts => {
+                let Some(&b) = BUFFERS.iter().find(|&&b| b > self.buffer) else {
+                    return vec![];
+                };
+                self.buffer_note = Some(format!(
+                    "Dropouts at {}: the buffer went up to {b} ({:.1} ms later)",
+                    self.buffer,
+                    f64::from(b - self.buffer) / 48.0
+                ));
+                self.buffer = b;
+                // kept, as today's `safeHint` keeps the safer buffer from the next launch; a pick undoes it
+                st.set("buffer", &b.to_string());
+                return self.reopen();
+            }
+            C::StripLatency { strip, frames } => {
+                if let Some(s) = self.strips.get_mut(strip) {
+                    s.latency = frames;
+                }
+                return vec![];
+            }
+            C::EngineDown(why) => {
+                self.engine_problem = why;
+                return vec![];
             }
             C::Protect(on) => {
                 self.protect = on;
@@ -1018,6 +1109,8 @@ impl Mixer {
             | C::InCall(_)
             | C::Jam(_)
             | C::Measure
+            | C::Retry
+            | C::Sleep
             | C::Picked { .. }
             | C::Reported(_)
             | C::DeviceProblem(_)
@@ -1180,17 +1273,26 @@ impl Mixer {
                 self.held.0 = true;
                 self.reopen().into_iter().collect()
             }
+            C::Retry => {
+                self.engine_problem = None;
+                self.device = Device::default(); // forgets the open asked, so it's asked again
+                self.reopen()
+            }
+            C::Sleep if self.idle.is_some() => self.settle(true),
             C::Closed => {
+                self.call_let_go = false;
                 self.held.0 = false;
                 let mut out = self.closed();
                 out.extend(self.reopen());
                 out
             }
             C::InCall(on) => {
+                self.call_let_go = !on;
                 self.held.1 = on;
                 self.reopen().into_iter().collect()
             }
             C::Jam(on) => {
+                self.call_let_go = false;
                 self.held.2 = on;
                 self.reopen().into_iter().collect()
             }
@@ -1225,7 +1327,7 @@ impl Mixer {
                 vec![]
             }
             C::Reported(frames) => {
-                self.device.latency = frames.map(|f| format!("Driver latency {:.1} ms", f64::from(f) / 48.0));
+                self.device.reported = frames;
                 vec![]
             }
             C::Measured(r) => {
@@ -1269,10 +1371,25 @@ impl Mixer {
     /// Opens the device the strips want, if it isn't the one asked; closes it once nothing holds it (the window, a
     /// call, the jam room) or no strip wants one.
     fn reopen(&mut self) -> Vec<EngineChange> {
-        let want = self
-            .wanted()
-            .map(|(_, o)| o)
-            .filter(|_| self.held.0 || self.held.1 || self.held.2);
+        self.settle(false)
+    }
+
+    /// [`Self::reopen`]; with nothing holding it, an open device first idles a while ([`Self::idle`]) unless
+    /// `sleep`: today's 30 s grace while no mic is open (an interface isn't closed and opened again between the
+    /// song and the mixer), a few seconds after a call (a redial's roster blip), else at once (the OS mic light).
+    fn settle(&mut self, sleep: bool) -> Vec<EngineChange> {
+        let held = self.held.0 || self.held.1 || self.held.2;
+        let want = self.wanted().map(|(_, o)| o).filter(|_| held);
+        let mic = self.strips.iter().any(|s| s.aux().is_none() && !s.low_latency());
+        let grace = match (mic, self.call_let_go) {
+            (false, _) => Some(GRACE),
+            (true, true) => Some(REDIAL),
+            (true, false) => None,
+        };
+        self.idle = grace.filter(|_| !sleep && !held && want.is_none() && self.device.asked.is_some());
+        if self.idle.is_some() {
+            return vec![];
+        }
         if want == self.device.asked {
             return vec![];
         }
@@ -1594,7 +1711,25 @@ pub fn spawn_mixer<St: Storage>(storage: St) -> (MixerCore, impl Future<Output =
         for c in first {
             let _ = engine_tx.send(c);
         }
-        while let Some(cmd) = rx.recv().await {
+        // when the device last began to idle: its grace counts from then, whatever else comes meanwhile
+        let mut idle_since: Option<tokio::time::Instant> = None;
+        loop {
+            idle_since = mixer
+                .idle()
+                .map(|_| idle_since.unwrap_or_else(tokio::time::Instant::now));
+            let grace = async {
+                match (idle_since, mixer.idle()) {
+                    (Some(at), Some(d)) => tokio::time::sleep_until(at + d).await,
+                    _ => std::future::pending().await,
+                }
+            };
+            let cmd = tokio::select! {
+                c = rx.recv() => match c {
+                    Some(c) => c,
+                    None => break,
+                },
+                () = grace => MixerCommand::Sleep,
+            };
             for c in mixer.apply(cmd, &storage) {
                 let _ = engine_tx.send(c); // nobody listening: no engine (the web, a test)
             }
