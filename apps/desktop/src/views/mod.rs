@@ -7,6 +7,7 @@ mod join;
 mod overlay;
 mod room;
 mod saved;
+mod share;
 mod shortcuts;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod time;
@@ -44,6 +45,10 @@ pub struct Wiring {
     pub people: watch::Receiver<PeopleVm>,
     /// One-off things (toasts).
     pub events: mpsc::UnboundedReceiver<Event>,
+    /// Screen share and camera.
+    pub share: pf_core::ShareCore,
+    /// Their previews.
+    pub previews: crate::capture::Previews,
     /// The update flow (the Velopack one, or the fake).
     pub updater: Box<dyn Updater>,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
@@ -108,6 +113,11 @@ fn retry_text(attempt: u32) -> String {
     format!("Could not connect. Trying again in {wait} s…")
 }
 
+/// Whether the roster has us in a voice channel.
+fn in_voice(p: &PeopleVm) -> bool {
+    p.members.iter().any(|m| m.is_me && m.voice != pf_proto::Voice::Out)
+}
+
 /// The join request for what was typed (or saved): a launch join retries, and a room we are admin of gets its key.
 fn join_request(server: &str, saved: &Saved, name: &str, address: &str, password: &str, retry: bool) -> JoinRequest {
     let url = room_url(server, address);
@@ -167,6 +177,7 @@ pub struct Shell {
     room: RoomVm,
     chat: Rc<ChatVm>,
     people: PeopleVm,
+    share: share::ShareView,
     voice_ui: call_view::VoiceUi,
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
@@ -304,6 +315,7 @@ impl Shell {
         })
         .detach();
 
+        let share = share::ShareView::start(w.share, w.previews, cx);
         let mut shell = Self {
             commands: w.commands,
             server: w.server,
@@ -311,6 +323,7 @@ impl Shell {
             room: RoomVm::default(),
             chat: Rc::default(),
             people: PeopleVm::default(),
+            share,
             voice_ui: call_view::VoiceUi::default(),
             joining: None,
             current: None,
@@ -389,6 +402,7 @@ impl Shell {
             tracing::warn!("forgetting the deleted room: {e}");
         }
         if matches!(v.phase, Phase::Idle | Phase::Failed(_) | Phase::Removed(_)) {
+            self.left_voice();
             self.joining = None;
             self.current = None;
             self.entered = false;
@@ -431,6 +445,9 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        if in_voice(&self.people) && !in_voice(&v) {
+            self.left_voice();
+        }
         self.people = v;
         cx.notify();
     }
