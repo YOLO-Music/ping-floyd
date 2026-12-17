@@ -159,7 +159,7 @@ const FKEYS: [u32; 20] = [
 /// is ⌃, `Alt` is ⌥; `Super` and keys a Mac lacks (Insert, F21–F24) give `None`. Key codes are positions on an ANSI
 /// keyboard, the same as `RegisterEventHotKey` wants.
 #[must_use]
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 pub fn parse_mac(acc: &str) -> Option<(u32, u32)> {
     let mut mods = 0;
     let mut parts: Vec<&str> = acc.split('+').collect();

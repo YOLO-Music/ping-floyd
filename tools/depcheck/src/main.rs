@@ -25,6 +25,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("pf-capture", &[]),
     ("pf-mac", &[]),
     ("pf-win", &[]),
+    ("pf-midi", &[]), // midir (MIT): the MIDI pedal's input (#985)
     ("pf-relay", &["pf-proto"]),
     ("pf-wasm", &["pf-core", "pf-proto", "pf-rtc"]),
     ("depcheck", &[]),
