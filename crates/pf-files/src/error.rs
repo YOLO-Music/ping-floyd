@@ -7,6 +7,9 @@ pub enum Error {
     /// A sample rate, bitrate or size the format can't hold.
     #[error("unsupported {0}")]
     Unsupported(&'static str),
+    /// A file this can't read back, in words for the user.
+    #[error("{0}")]
+    Decode(&'static str),
     /// The FLAC encoder refused the audio.
     #[error("FLAC: {0}")]
     Flac(String),
