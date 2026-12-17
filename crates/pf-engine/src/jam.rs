@@ -1419,7 +1419,7 @@ mod tests {
         assert!(e.tx.push(Msg::Record(true, 1)).is_ok());
         assert!(e.tx.push(Msg::Play(4_800.0, 2_400.0)).is_ok());
         p.begin();
-        p.render(None, None, 128);
+        p.render(None, None, None, 128);
         assert!(e.tx.push(Msg::Record(false, 2)).is_ok());
         p.begin();
         assert_eq!(c.rec.frames.load(Relaxed), 128);
