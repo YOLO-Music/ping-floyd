@@ -484,3 +484,16 @@ fn flush_to_zero_on_the_io_thread() {
     );
     assert_eq!(stats, StreamStats::default());
 }
+
+#[test]
+fn the_default_output_reads_and_its_listener_registers_and_unregisters() {
+    // read-only: no stream opens, no sound plays
+    let listed = CoreAudio.devices().unwrap();
+    if let Some(id) = super::default_output().unwrap() {
+        assert!(
+            listed.iter().any(|d| d.id == id),
+            "the default output is a listed device"
+        );
+    }
+    drop(super::watch_default_output(|| {}).unwrap());
+}

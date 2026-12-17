@@ -163,7 +163,8 @@ pub fn inbox_query(name: &str) -> String {
 }
 
 /// Where the user looks: the window's focus and what's on screen in the room.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(default)]
 pub struct View {
     /// The window isn't focused (or is hidden).
     pub away: bool,
@@ -174,7 +175,8 @@ pub struct View {
 }
 
 /// What a notification's click opens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", content = "to", rename_all = "camelCase")]
 pub enum Target {
     Channel(String),
     Dm(MemberId),
@@ -185,7 +187,7 @@ pub enum Target {
 }
 
 /// A desktop notification to show. `silent` when our own sound plays with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Toast {
     pub title: String,
     pub body: String,
@@ -194,7 +196,7 @@ pub struct Toast {
 }
 
 /// What new messages do now: notifications, one message ping, one taskbar flash or Dock bounce.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct Alerts {
     pub toasts: Vec<Toast>,
     pub sound: bool,
@@ -202,7 +204,8 @@ pub struct Alerts {
 }
 
 /// One channel's bell and unread look.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChannelNotifyVm {
     pub level: Level,
     /// The level is its own, not the room's default.
@@ -228,7 +231,8 @@ impl ChannelNotifyVm {
 }
 
 /// What the UI draws for notifications in the room on screen.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NotifyVm {
     /// The room's default and its mute.
     pub level: Level,

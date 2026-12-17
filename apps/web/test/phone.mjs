@@ -117,6 +117,10 @@ async function page(phone) {
   };
   await send('Runtime.enable');
   // the test reads each call's WebRTC stats (packets and levels), never its sound
+  // a Notification stand-in: records what is shown and every ask for permission (headless has no real prompt)
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__notes = []; window.__asked = 0; window.Notification = class { static permission = 'default'; static requestPermission() { __asked++; Notification.permission = 'granted'; return Promise.resolve('granted'); } constructor(title, o) { __notes.push({ title, ...o }); } close() {} };`
+  });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
   if (phone) {
     // an iPhone: friends play through Web Audio (the loudspeaker), the Speaker button switches to the earpiece
@@ -418,6 +422,124 @@ try {
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
   check('the rail shows the room just joined', await a.evaluate(`return !!$('.room-icon.here')`));
+
+  // --- Saved, Notifications (#1003) ---
+  const row = (p, text, sel = '.sheet .rows button') => p.evaluate(`const b = $$(${JSON.stringify(sel)}).find((x) => x.textContent.trim().startsWith(${JSON.stringify(text)})); if (!b) return false; b.click(); return true`);
+  const more = async (text) => {
+    await a.tap('.top [aria-label="More"]');
+    await a.until(`return !!$('.sheet')`);
+    await row(a, text);
+  };
+  const say = (text) => b.evaluate(`const i = $('.composer input'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check('the browser never asked for notification permission on load', (await a.evaluate(`return __asked`)) === 0);
+  await a.evaluate(`$$('[aria-label="Message actions"]')[0].click()`);
+  await a.until(`return !!$('.sheet')`);
+  await row(a, 'Save for later');
+  check("Save for later: the message is in localStorage.saved (today's key and form)", await a.until(`const l = JSON.parse(localStorage.saved ?? '[]'); return l.length === 1 && l[0].channel === 'general' && !!l[0].snippet && l[0].room.startsWith('ws')`));
+  await more('Saved messages');
+  check('⋯ → Saved messages lists it with reminder chips (no dropdown)', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Saved for later' && $$('.saved .chip').length === 5 && !$('.sheet select')`));
+  await a.evaluate(`$$('.saved .chip').find((c) => c.textContent === 'In 1 hour').click()`);
+  check('a reminder chip sets it (shown, saved with remindAt)', await a.until(`return /^Reminder /.test($('.saved .hint')?.textContent ?? '') && !!JSON.parse(localStorage.saved)[0].remindAt`));
+  await a.evaluate(`$('.saved .chip.icon').click()`);
+  check('the x chip empties the list', await a.until(`return /Nothing saved/.test($('.saved').textContent) && localStorage.saved === '[]'`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+
+  await more('Notifications');
+  check('⋯ → Notifications: bell as segments, mutes as chips, switches (no dropdown)', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Notifications' && $$('.segment').length === 2 && $$('.segment button').length === 6 && $$('.chips-row .chip').length >= 5 && !!$('.switch-row[role=switch]') && !$('.sheet select')`));
+  check('permission is asked only on its own tap: not yet', (await a.evaluate(`return __asked`)) === 0 && /Allow in this browser/.test(await a.evaluate(`return $('.sheet').textContent`)));
+  await a.evaluate(`$$('.segment')[1].querySelectorAll('button')[0].click()`);
+  check('the room level All is kept (notifyRoom:<url>)', await a.until(`return Object.keys(localStorage).some((k) => k.startsWith('notifyRoom:') && localStorage[k] === 'all')`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+
+  // away (unfocused): a friend's message is an in-app toast until permission is given, then a browser notification
+  await a.evaluate(`document.hasFocus = () => false; dispatchEvent(new Event('blur'))`);
+  await a.tap('.tab:nth-child(4)'); // People: the chat isn't on screen
+  await sleep(3200);
+  await say('toast me');
+  check('away, no permission yet: an in-app toast names who and where', await a.until(`return /bob in #general/.test($('.toast-card')?.textContent ?? '') && /toast me/.test($('.toast-card').textContent)`), await a.evaluate(`return $('.toasts').textContent`));
+  check('the tab title carries the unread count', await a.until(`return /^\\(\\d+\\) Ping Floyd$/.test(document.title)`), await a.evaluate(`return document.title`));
+  await a.evaluate(`$('.toast-card').click()`);
+  check('a toast opens its channel', await a.until(`return !$('.toast-card') && $('.tab[aria-current]').textContent === 'Chat'`));
+  await more('Notifications');
+  await a.until(`return !!$('.sheet .sheet-title')`);
+  await a.evaluate(`$$('.chip').find((c) => /Allow in this browser/.test(c.textContent)).click()`);
+  check('Allow in this browser (a tap) asks once', await a.until(`return __asked === 1`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await a.tap('.tab:nth-child(4)');
+  await sleep(3200);
+  await say('again');
+  check('away with permission: a browser notification (no toast)', await a.until(`return __notes.some((n) => /bob in #general/.test(n.title) && n.body === 'again') && !$('.toast-card')`), await a.evaluate(`return JSON.stringify(__notes)`));
+  // mute the room for an hour: no more alerts, the title goes amber, Unmute puts it back
+  await a.tap('.tab:nth-child(1)');
+  await more('Notifications');
+  await a.until(`return !!$('.sheet .sheet-title')`);
+  await a.evaluate(`$$('.chips-row')[1].querySelectorAll('.chip')[1].click()`); // This room: 1 hour
+  check('Mute room 1 hour: muted until a time, the title amber', await a.until(`return $$('.chips-row .chip').some((c) => c.textContent.includes('Unmute')) && Object.keys(localStorage).some((k) => k.startsWith('mute:')) && $('.top .title.muted')`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await a.tap('.tab:nth-child(4)');
+  await sleep(3200);
+  const shown = await a.evaluate(`return __notes.length`);
+  await say('quiet');
+  await sleep(1500);
+  check('a muted room raises no notification or toast', (await a.evaluate(`return __notes.length`)) === shown && (await a.evaluate(`return !$('.toast-card')`)));
+  await a.evaluate(`document.hasFocus = () => true; dispatchEvent(new Event('focus'))`);
+  await a.tap('.tab:nth-child(1)');
+  await more('Notifications');
+  await a.until(`return !!$('.sheet .sheet-title')`);
+  await a.evaluate(`$$('.chip').find((c) => c.textContent.includes('Unmute')).click()`);
+  check('Unmute lifts the mute', await a.until(`return !Object.keys(localStorage).some((k) => k.startsWith('mute:'))`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+
+  // --- Settings (#1003) ---
+  await more('Settings');
+  check('⋯ → Settings: profile, appearance, audio and notifications, as segments, chips and swatches (no dropdown)', await a.until(`const t = $('.sheet')?.textContent ?? ''; return /Profile/.test(t) && /Appearance/.test(t) && /Audio/.test(t) && !$('.sheet select') && $$('.sheet .theme-chip').length === 8`));
+  check('no Check for updates, Host or zoom in the browser', await a.evaluate(`return !/Check for updates|Host|Zoom/.test($('.sheet').textContent)`));
+  await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Light')).click()`);
+  check('Light theme: the page repaints and the choice is kept (localStorage.theme)', await a.until(`return localStorage.theme === 'light' && document.documentElement.style.getPropertyValue('--bg') === '#ffffff' && getComputedStyle(document.body).backgroundColor !== 'rgb(30, 31, 34)'`));
+  await a.evaluate(`$('[aria-label="Accent Green"]').click()`);
+  check('an accent swatch recolours buttons and is kept', await a.until(`return localStorage.accent === '#23a55a' && document.documentElement.style.getPropertyValue('--accent') === '#23a55a'`));
+  await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Dark')).click(); $$('.chip').find((c) => c.textContent === "Theme's own").click()`);
+  check('Dark again and the theme\'s own accent: the stylesheet\'s colours are back', await a.until(`return localStorage.theme === 'dark' && !localStorage.accent && document.documentElement.style.getPropertyValue('--bg') === ''`));
+  await a.evaluate(`const i = $('[aria-label="About me"]'); i.value = 'plays bass'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit()`);
+  await a.evaluate(`$('[aria-label="Name colour #23a55a"]').click()`);
+  check('About me and a name colour are kept (localStorage.profile) and sent', await a.until(`const p = JSON.parse(localStorage.profile ?? '{}'); return p.about === 'plays bass' && p.color === '#23a55a'`));
+  await sleep(1500); // the card is a snapshot: the profile must have arrived
+  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  check("a friend's card for you shows About me", await b.until(`return /plays bass/.test($('.person-card .about')?.textContent ?? '')`));
+  await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Close').click()`);
+  // the audio pickers
+  check('Audio: Default is pressed; the microphones are chips', await a.until(`const g = $('[aria-label="Microphone"]'); return !!g && g.querySelector('.chip[aria-pressed="true"]').textContent === 'Default'`));
+  const mics = await a.evaluate(`return $$('[aria-label="Microphone"] .chip').length`);
+  if (mics > 1) {
+    await a.evaluate(`$$('[aria-label="Microphone"] .chip')[1].click()`);
+    check('a microphone chip is kept (localStorage.micId) for the next join', await a.until(`return !!localStorage.micId`));
+  }
+  const sinks = await a.evaluate(`return 'setSinkId' in HTMLMediaElement.prototype`);
+  check('speakers can be picked where setSinkId exists', !sinks || (await a.evaluate(`return !!$('[aria-label="Speakers"]')`)));
+  // Do Not Disturb: the core holds back the notification
+  await a.evaluate(`$$('.pres button').find((x) => x.textContent === 'Do Not Disturb').click()`);
+  check('Do Not Disturb is kept and friends see it (people list)', await a.until(`return localStorage.presence === 'dnd'`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await a.tap('.tab:nth-child(4)');
+  await sleep(3200);
+  const before = await a.evaluate(`return __notes.length`);
+  await say('dnd quiet');
+  await sleep(1500);
+  check('Do Not Disturb: no notification or toast while away', (await a.evaluate(`return __notes.length`)) === before && (await a.evaluate(`return !$('.toast-card')`)));
+  await a.evaluate(`document.hasFocus = () => true; dispatchEvent(new Event('focus'))`);
+  await a.tap('.tab:nth-child(1)');
+  await more('Settings');
+  await a.until(`return !!$('.sheet .sheet-title')`);
+  await a.evaluate(`$$('.pres button').find((x) => x.textContent === 'Online').click()`);
+  check('Online again', await a.until(`return !localStorage.presence`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
   // a first DM (on the computer): its conversation opens and stays
   await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
   await b.until(`return !!$('.person-card')`);
@@ -511,6 +633,17 @@ try {
   await c.go(SITE);
   await join(c, room, 'cy');
   check('a channel with history opens at its newest message', await c.until(`const l = $('.messages'); return l && l.scrollHeight > l.clientHeight && l.scrollHeight - l.scrollTop - l.clientHeight < 4 && $$('.msg .text').some((t) => t.textContent.startsWith('line 6 '))`, 15000), await c.evaluate(`const l = $('.messages'); return l ? [l.scrollHeight, l.clientHeight, l.scrollTop, $$('.msg').length].join() : 'no list'`));
+
+  // Rename (Settings): the third phone; friends see it. The room limits renames, so this is the only one
+  await c.tap('.top [aria-label="More"]');
+  await c.until(`return !!$('.sheet')`);
+  await row(c, 'Settings');
+  await c.until(`return !!$('[aria-label="Your name"]')`);
+  check('Rename stays off until the name changes', await c.evaluate(`return $$('.sheet form button').find((x) => x.textContent === 'Rename').disabled`));
+  await c.evaluate(`const i = $('[aria-label="Your name"]'); i.value = 'cy2'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await c.evaluate(`$$('.sheet form button').find((x) => x.textContent === 'Rename').click()`);
+  check('Rename: friends see the new name', await b.until(`return $$('.members .person').some((p) => p.textContent.includes('cy2'))`));
+  await c.key('Escape');
 
   // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
   fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));
