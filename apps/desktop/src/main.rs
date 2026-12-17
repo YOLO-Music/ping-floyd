@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{Context as _, anyhow};
 use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use pf_core::{TokioClock, WsSocket};
+use pf_core::{TokioClock, UreqHttp, WsSocket};
 use pf_desktop::call;
 use pf_desktop::mixer::engine::Engine;
 use pf_desktop::mixer::{FileStorage, MixerWiring};
@@ -119,7 +119,24 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("starting the core runtime")?;
-    let (core, store) = pf_core::spawn(WsSocket, TokioClock);
+    let server = args.server.clone().unwrap_or_else(|| DEFAULT_SERVER.to_string());
+    // accounts (optional): the Store asks it for a room's signed identity on each connect; a guest's answer is none
+    let device = if cfg!(target_os = "macos") {
+        "Mac app"
+    } else {
+        "Windows app"
+    };
+    let entered = runtime.enter(); // its first timer is made here
+    let (account, identity, account_task) = pf_core::spawn_account(
+        &server,
+        device,
+        UreqHttp::default(),
+        FileStorage::open(settings.join("account.json")),
+        TokioClock,
+    );
+    drop(entered);
+    runtime.spawn(account_task);
+    let (core, store) = pf_core::spawn_with(WsSocket, TokioClock, identity);
     runtime.spawn(store);
     let (mixer, call) = start_audio(&runtime, &settings, args.mute_audio, core.calls, core.commands.clone());
     let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
@@ -179,7 +196,8 @@ fn main() -> anyhow::Result<()> {
             call,
             share,
             previews,
-            server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
+            account,
+            server,
             settings,
             started,
             bench_log: args.bench_log,

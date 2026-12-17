@@ -132,7 +132,6 @@ impl Shell {
                 if let Err(e) = s.saved.forget(&a) {
                     tracing::warn!("forgetting the room: {e}");
                 }
-                s.saved_row = None;
                 cx.notify();
             },
             cx,
