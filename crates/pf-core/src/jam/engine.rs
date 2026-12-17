@@ -224,16 +224,19 @@ pub fn patch(a: &[TrackPlan], b: &[TrackPlan]) -> Option<EngineCmd> {
     }
     let (mut upsert, mut remove, mut mix) = (Vec::new(), Vec::new(), Vec::new());
     for (x, y) in a.iter().zip(b) {
+        // by set: a song's pieces per track can be many, and this runs on every change
+        let had: std::collections::HashSet<&str> = x.pieces.iter().map(|p| p.id.as_str()).collect();
+        let has: std::collections::HashSet<&str> = y.pieces.iter().map(|p| p.id.as_str()).collect();
         remove.extend(
             x.pieces
                 .iter()
-                .filter(|p| !y.pieces.iter().any(|q| q.id == p.id))
+                .filter(|p| !has.contains(p.id.as_str()))
                 .map(|p| p.id.clone()),
         );
         upsert.extend(
             y.pieces
                 .iter()
-                .filter(|q| !x.pieces.iter().any(|p| p.id == q.id))
+                .filter(|q| !had.contains(q.id.as_str()))
                 .map(|q| (y.id.clone(), q.clone())),
         );
         if x.mix != y.mix {
@@ -270,5 +273,22 @@ mod tests {
         // a file not cached yet is left out
         let none = plan(&song(0, 1.0), &[], |p: &Played| (p.blob == "b2").then(|| "x".into()));
         assert_eq!(none[0].pieces.len(), 0);
+    }
+
+    /// A track of many pieces patches in linear time (a relayed song can hold any number): one moved, one each way.
+    #[test]
+    fn a_patch_of_many_pieces_names_only_what_changed() {
+        let clips = |moved: u32| -> Value {
+            let c: Vec<Value> = (0..20_000u32)
+                .map(|i| json!({ "id": i + 10, "blob": "b1", "ext": "wav", "start": if i == 0 { moved } else { i * 1000 }, "in": 0, "length": 480 }))
+                .collect();
+            json!({ "id": "s", "tracks": [{ "id": 1, "clips": c }] })
+        };
+        let path = |p: &Played| Some(format!("cache/{}", p.blob));
+        let (a, b) = (plan(&clips(0), &[], path), plan(&clips(500), &[], path));
+        let Some(EngineCmd::SongPatch { upsert, remove, .. }) = patch(&a, &b) else {
+            panic!("no patch")
+        };
+        assert_eq!((upsert.len(), remove.len()), (1, 1));
     }
 }
