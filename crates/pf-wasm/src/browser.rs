@@ -1,0 +1,207 @@
+//! The core on the browser's own socket, timers and localStorage (ADR-012, ADR-021), and the one class the page uses.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use pf_core::{Clock, Command, Conn, Error, ReadStore, RoomUrl, Socket};
+use pf_proto::Ms;
+use tokio::sync::{mpsc, oneshot};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{MessageEvent, WebSocket};
+
+use crate::{command, view};
+
+/// `Date.now()` and `setTimeout`.
+#[derive(Clone, Copy, Default)]
+struct WebClock;
+
+impl Clock for WebClock {
+    fn now_ms(&self) -> u64 {
+        js_sys::Date::now() as u64
+    }
+
+    fn sleep(&self, d: Duration) -> impl Future<Output = ()> + use<> {
+        let ms = i32::try_from(d.as_millis()).unwrap_or(i32::MAX);
+        let p = js_sys::Promise::new(&mut |resolve, _| {
+            if let Some(w) = web_sys::window() {
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+            }
+        });
+        async move {
+            let _ = JsFuture::from(p).await;
+        }
+    }
+}
+
+type Handlers = (
+    Closure<dyn FnMut()>,
+    Closure<dyn FnMut()>,
+    Closure<dyn FnMut(MessageEvent)>,
+);
+
+/// Unhooks and closes the socket when dropped: a connect the core gave up on, or a socket it's done with. Without it a
+/// late event would call a dropped closure.
+struct Open {
+    ws: WebSocket,
+    _handlers: Handlers,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.ws.set_onopen(None);
+        self.ws.set_onclose(None);
+        self.ws.set_onmessage(None);
+        let _ = self.ws.close();
+    }
+}
+
+/// The browser's `WebSocket` as the core's [`Conn`].
+#[derive(Clone, Copy, Default)]
+struct WebSock;
+
+impl Socket for WebSock {
+    fn connect(&self, url: String) -> impl Future<Output = Result<Conn, Error>> + use<> {
+        async move {
+            let ws = WebSocket::new(&url).map_err(|e| Error::Connect(format!("{e:?}")))?;
+            let (inbox, rx) = mpsc::unbounded_channel();
+            let inbox = Rc::new(RefCell::new(Some(inbox)));
+            let (opened, is_open) = oneshot::channel();
+            let opened = Rc::new(RefCell::new(Some(opened)));
+            let on_open = {
+                let o = opened.clone();
+                Closure::<dyn FnMut()>::new(move || {
+                    if let Some(t) = o.borrow_mut().take() {
+                        let _ = t.send(true);
+                    }
+                })
+            };
+            // a close (an error is always followed by one) before the open fails the connect; after it, ends `rx`
+            let on_close = {
+                let i = inbox.clone();
+                Closure::<dyn FnMut()>::new(move || {
+                    if let Some(t) = opened.borrow_mut().take() {
+                        let _ = t.send(false);
+                    }
+                    i.borrow_mut().take();
+                })
+            };
+            let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
+                if let (Some(t), Some(s)) = (inbox.borrow().as_ref(), e.data().as_string()) {
+                    let _ = t.send(s);
+                }
+            });
+            ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+            ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+            ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+            let open = Open {
+                ws,
+                _handlers: (on_open, on_close, on_message),
+            };
+            if is_open.await != Ok(true) {
+                return Err(Error::Connect(format!("couldn't reach {url}")));
+            }
+            let (tx, mut out) = mpsc::unbounded_channel::<String>();
+            spawn_local(async move {
+                while let Some(t) = out.recv().await {
+                    if open.ws.send_with_str(&t).is_err() {
+                        break;
+                    }
+                }
+                drop(open); // the core dropped its end
+            });
+            Ok(Conn { tx, rx })
+        }
+    }
+}
+
+/// Per-device read times in today's `localStorage["seen:<room url>"]` (`{channel: ms}`, ADR-040).
+#[derive(Clone, Copy, Default)]
+struct LocalReads;
+
+fn local() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+impl ReadStore for LocalReads {
+    fn load(&self, url: &RoomUrl) -> BTreeMap<String, Ms> {
+        local()
+            .and_then(|s| s.get_item(&format!("seen:{}", url.0)).ok()?)
+            .and_then(|j| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&j).ok())
+            .map_or_default(|m| {
+                m.into_iter()
+                    .filter_map(|(c, t)| Some((c, Ms(t.as_f64()? as u64))))
+                    .collect()
+            })
+    }
+
+    fn save(&self, url: &RoomUrl, reads: &BTreeMap<String, Ms>) {
+        if let (Some(s), Ok(j)) = (local(), serde_json::to_string(reads)) {
+            let _ = s.set_item(&format!("seen:{}", url.0), &j);
+        }
+    }
+}
+
+fn tell(cb: &js_sys::Function, kind: &str, v: &serde_json::Value) {
+    // a throwing handler is the page's bug; the core goes on
+    let _ = cb.call2(&JsValue::NULL, &kind.into(), &v.to_string().into());
+}
+
+/// The core for one page: `new App((kind, json) => …)` gets every view model (`room`, `chat`, `people`) as it changes
+/// and each `event`; `send(json)` sends a command.
+#[wasm_bindgen]
+pub struct App {
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+#[wasm_bindgen]
+impl App {
+    /// Starts the core; `on_update(kind, json)` is called with each view model at once and on every change.
+    #[wasm_bindgen(constructor)]
+    pub fn new(on_update: js_sys::Function) -> App {
+        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, pf_core::NoIdentity, LocalReads);
+        spawn_local(run);
+        macro_rules! watch {
+            ($rx:expr, $kind:literal, $f:path) => {{
+                let (mut rx, cb) = ($rx, on_update.clone());
+                spawn_local(async move {
+                    loop {
+                        let v = $f(&rx.borrow_and_update());
+                        tell(&cb, $kind, &v);
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }};
+        }
+        watch!(core.room, "room", view::room_json);
+        watch!(core.chat, "chat", view::chat_json);
+        watch!(core.people, "people", view::people_json);
+        let mut events = core.events;
+        spawn_local(async move {
+            while let Some(e) = events.recv().await {
+                tell(&on_update, "event", &view::event_json(&e));
+            }
+        });
+        App {
+            commands: core.commands,
+        }
+    }
+
+    /// Sends one command (`{t: 'chat', channel, text}` …); a malformed one throws.
+    pub fn send(&self, json: &str) -> Result<(), JsError> {
+        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
+        let c = command::command_of(&v).map_err(|e| JsError::new(&e))?;
+        self.commands.send(c).map_err(|_| JsError::new("the core stopped"))
+    }
+}
+
+/// The Room box's WebSocket address on this page's server, or why it can't be joined (thrown, in today's words).
+#[wasm_bindgen(js_name = roomUrl)]
+pub fn room_url(origin: &str, typed: &str) -> Result<String, JsError> {
+    crate::address::room_url(origin, typed).map_err(JsError::new)
+}
