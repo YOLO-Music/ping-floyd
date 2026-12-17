@@ -5,10 +5,6 @@ edition = "2024"
 publish = false
 license = "MIT"
 
-[features]
-# ASIO through pf-audio-io's optional SDK build (ADR-013); off by default so CI builds without the SDK.
-asio = ["pf-audio-io/asio"]
-
 [dependencies]
 pf-audio = { path = "../pf-audio" }
 pf-audio-io = { path = "../pf-audio-io" }

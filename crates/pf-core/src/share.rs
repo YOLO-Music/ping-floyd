@@ -282,20 +282,6 @@ pub fn spawn_share<C: Capture>(capture: C) -> (ShareCore, impl Future<Output = (
     (ShareCore { commands, vm }, task.run(rx))
 }
 
-struct Running<L> {
-    _live: L,
-    ended: oneshot::Receiver<()>,
-}
-
-impl<L> From<Started<L>> for Running<L> {
-    fn from(s: Started<L>) -> Self {
-        Self {
-            _live: s.live,
-            ended: s.ended,
-        }
-    }
-}
-
 enum Step {
     Command(Option<ShareCommand>),
     ScreenEnded,
@@ -303,7 +289,7 @@ enum Step {
 }
 
 /// Waits for a running capture to end by itself; never, when there's none.
-async fn ended<L>(r: &mut Option<Running<L>>) {
+async fn ended<L>(r: &mut Option<Started<L>>) {
     match r {
         Some(r) => {
             let _ = (&mut r.ended).await;
@@ -316,9 +302,9 @@ struct Task<C: Capture> {
     capture: C,
     out: watch::Sender<ShareVm>,
     vm: ShareVm,
-    screen: Option<Running<C::Live>>,
+    screen: Option<Started<C::Live>>,
     /// The one open camera: the dialog's preview, or the live camera.
-    cam: Option<Running<C::Live>>,
+    cam: Option<Started<C::Live>>,
     options: ShareOptions,
     // shortcut: kept for this run only; save them with the settings (#997) so a launch remembers the camera.
     last_camera: Option<CameraId>,
@@ -333,12 +319,10 @@ impl<C: Capture> Task<C> {
                 () = ended(&mut self.screen) => Step::ScreenEnded,
                 () = ended(&mut self.cam) => Step::CameraEnded,
             };
+            self.vm.notice = None; // told once
             match step {
                 Step::Command(None) => break,
-                Step::Command(Some(c)) => {
-                    self.vm.notice = None;
-                    self.apply(c).await;
-                }
+                Step::Command(Some(c)) => self.apply(c).await,
                 Step::ScreenEnded => {
                     self.screen = None;
                     self.vm.screen = None;
@@ -485,7 +469,7 @@ impl<C: Capture> Task<C> {
         self.publish();
         match self.capture.start_share(&id, opts).await {
             Ok((started, sound_error)) => {
-                self.screen = Some(started.into());
+                self.screen = Some(started);
                 self.vm.picker = None;
                 self.vm.screen = Some(LiveShareVm {
                     title,
@@ -557,7 +541,7 @@ impl<C: Capture> Task<C> {
         let Some(d) = &mut self.vm.camera_dialog else { return };
         match opened {
             Ok(started) => {
-                self.cam = Some(started.into());
+                self.cam = Some(started);
                 d.open = true;
                 d.can_turn_on = true;
             }
@@ -600,7 +584,7 @@ impl<C: Capture> Task<C> {
         self.cam = None; // one camera at a time: phones and some webcams can't open a second
         match self.capture.start_camera(&next.id, self.camera_res).await {
             Ok(started) => {
-                self.cam = Some(started.into());
+                self.cam = Some(started);
                 self.last_camera = Some(next.id.clone());
                 self.vm.camera = Some(LiveCameraVm {
                     camera: next,
@@ -610,7 +594,7 @@ impl<C: Capture> Task<C> {
             Err(e) => {
                 let why = camera_error(&e);
                 if let Ok(started) = self.capture.start_camera(&now.id, self.camera_res).await {
-                    self.cam = Some(started.into());
+                    self.cam = Some(started);
                     self.vm.notice = Some(format!("Couldn't switch to {}: {why}", next.name));
                 } else {
                     self.vm.camera = None;

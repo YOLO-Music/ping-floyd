@@ -66,6 +66,8 @@ struct Running {
     controller: Controller,
     /// Dropped last: stopping the device drops the callback and so the engine.
     stream: Box<dyn Stream>,
+    /// Its rate changes when opened: a change since (its driver's control panel) reopens it.
+    rate_changes: u64,
 }
 
 /// The engine process's state, owned by its main thread.
@@ -92,6 +94,8 @@ struct Host {
     gates: Vec<Option<GateParams>>,
     /// Protect from clipping on the tracks to friends.
     protect: bool,
+    /// Each device API's last list: an ASIO driver can't be listed while one is open (listing loads them all).
+    listed: Vec<(BackendKind, Vec<DeviceEntry>)>,
     polled: Instant,
 }
 
@@ -159,6 +163,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         next_id: 1,
         gates: Vec::new(),
         protect: true,
+        listed: Vec::new(),
         polled: Instant::now(),
     }));
     let rx = Rc::new(rx);
@@ -264,28 +269,47 @@ impl Host {
     }
 
     fn devices(&mut self, kind: BackendKind) {
-        let listed = backend(kind).and_then(|b| b.devices().map_err(|e| e.to_string()));
-        match listed {
-            Ok(devices) => {
-                let devices = devices
-                    .into_iter()
-                    .map(|d| DeviceEntry {
-                        id: d.id.0,
-                        name: d.name,
-                        inputs: d.inputs,
-                        outputs: d.outputs,
-                        sample_rates: d.sample_rates.iter().map(|r| r.0).collect(),
-                        buffer_sizes: d.buffer_sizes.iter().map(|b| b.frames() as u32).collect(),
-                    })
-                    .collect();
-                self.emit(&EngineEvent::Devices { backend: kind, devices });
-            }
+        match self.list(kind) {
+            Ok(devices) => self.emit(&EngineEvent::Devices { backend: kind, devices }),
             Err(reason) => self.fail("devices", None, reason),
         }
     }
 
+    /// A device API's devices, kept; while its device is open and it can't list (ASIO), the last list.
+    fn list(&mut self, kind: BackendKind) -> Result<Vec<DeviceEntry>, String> {
+        let listed = match backend(kind)?.devices() {
+            Ok(listed) => listed,
+            Err(pf_audio_io::Error::DeviceBusy) => {
+                return self
+                    .listed
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .map(|(_, d)| d.clone())
+                    .ok_or_else(|| pf_audio_io::Error::DeviceBusy.to_string());
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let devices: Vec<DeviceEntry> = listed
+            .into_iter()
+            .map(|d| DeviceEntry {
+                id: d.id.0,
+                name: d.name,
+                inputs: d.inputs,
+                outputs: d.outputs,
+                sample_rates: d.sample_rates.iter().map(|r| r.0).collect(),
+                buffer_sizes: d.buffer_sizes.iter().map(|b| b.frames() as u32).collect(),
+            })
+            .collect();
+        self.listed.retain(|(k, _)| *k != kind);
+        self.listed.push((kind, devices.clone()));
+        Ok(devices)
+    }
+
     fn open(&mut self, device: &DeviceSpec) {
         self.close();
+        if !self.listed.iter().any(|(k, _)| *k == device.backend) {
+            let _ = self.list(device.backend); // now, while it can: an open ASIO driver can't be listed
+        }
         let (engine, mut controller) = Engine::new();
         let outs = [controller.take_call_out(), controller.take_instrument_out()];
         let callback = Callback::new(engine, outs, Arc::clone(&self.shared), Arc::clone(&self.first_output));
@@ -303,7 +327,12 @@ impl Host {
         match opened {
             Ok(stream) => {
                 let reported_latency_frames = stream.reported_latency_frames();
-                self.run = Some(Running { controller, stream });
+                let rate_changes = stream.stats().rate_changes;
+                self.run = Some(Running {
+                    controller,
+                    stream,
+                    rate_changes,
+                });
                 self.emit(&EngineEvent::Opened {
                     reported_latency_frames,
                 });
@@ -716,7 +745,9 @@ impl Host {
             self.shared
                 .meters
                 .put_protect(if self.protect { reduction } else { 0.0 });
-            ended = run.stream.ended();
+            ended = run.stream.ended().map(|e| e.to_string()).or_else(|| {
+                (run.stream.stats().rate_changes != run.rate_changes).then(|| "its sample rate changed".to_owned())
+            });
         }
         for e in &events {
             self.emit(e);
@@ -725,11 +756,9 @@ impl Host {
             return;
         }
         if let Some(reason) = ended {
-            // unplugged, or the driver reset: the app reopens it (the supervisor, from its state)
+            // unplugged, the driver reset, or its rate changed: the app reopens it (the supervisor, from its state)
             self.slow(Self::close);
-            self.emit(&EngineEvent::Ended {
-                reason: reason.to_string(),
-            });
+            self.emit(&EngineEvent::Ended { reason });
         }
         self.reactivate();
         if self.polled.elapsed() >= STATE_POLL {
@@ -1019,7 +1048,7 @@ fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {
         BackendKind::WasapiExclusive => Ok(Box::new(pf_audio_io::windows::Wasapi {
             mode: pf_audio_io::windows::WasapiMode::Exclusive,
         })),
-        #[cfg(all(windows, feature = "asio"))]
+        #[cfg(windows)]
         BackendKind::Asio => Ok(Box::new(pf_audio_io::windows::Asio)),
         #[cfg(target_os = "macos")]
         BackendKind::CoreAudio => Ok(Box::new(pf_audio_io::mac::CoreAudio)),

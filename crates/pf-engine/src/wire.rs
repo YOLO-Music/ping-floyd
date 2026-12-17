@@ -167,7 +167,7 @@ pub enum BackendKind {
     Wasapi,
     /// WASAPI exclusive (Windows).
     WasapiExclusive,
-    /// ASIO (Windows, built with the `asio` feature).
+    /// ASIO (Windows).
     Asio,
     /// Core Audio (Mac).
     CoreAudio,

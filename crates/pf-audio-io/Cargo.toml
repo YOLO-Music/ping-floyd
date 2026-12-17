@@ -5,11 +5,6 @@ edition = "2024"
 publish = false
 license = "MIT"
 
-[features]
-# Does nothing now: ASIO is always built on Windows, through our own SDK-free bindings (#933).
-# Kept until pf-engine stops naming it.
-asio = []
-
 [dependencies]
 pf-audio = { path = "../pf-audio" }
 thiserror = "2.0.21"
