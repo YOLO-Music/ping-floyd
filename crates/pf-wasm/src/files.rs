@@ -195,31 +195,8 @@ impl Files {
         mut answers: UnboundedReceiver<FileSignal>,
         progress: &js_sys::Function,
     ) -> Result<Asked, Failure> {
-        let Ask {
-            from,
-            id,
-            xfer,
-            shown,
-            voice,
-            ranged,
-        } = *ask;
-        let (name, size) = (shown.0.as_str(), shown.1.as_str());
-        self.send(
-            from,
-            FileSignal {
-                want: Some(id.to_owned()),
-                xfer: xfer.to_owned(),
-                description: Some(SessionDescription {
-                    kind: "offer".into(),
-                    sdp,
-                }),
-                voice: Some(voice),
-                pings: Some(true),
-                ready: Some(true),
-                ranged: ranged.map(|_| true),
-                error: None,
-            },
-        );
+        let (name, size, ranged) = (ask.shown.0.as_str(), ask.shown.1.as_str(), ask.ranged);
+        self.send_ask(ask, sdp);
         let events = &mut c.events;
         // before the file starts: the ask's deadline; after: a sender gone quiet this long has stalled. One timer at a
         // time (a dropped sleep's setTimeout still runs): it's re-armed when it fires early.
@@ -302,6 +279,26 @@ impl Files {
                 },
             }
         }
+    }
+
+    /// The ask: a full offer, and what we can do (pings, ranges).
+    fn send_ask(&self, ask: &Ask<'_>, sdp: String) {
+        self.send(
+            ask.from,
+            FileSignal {
+                want: Some(ask.id.to_owned()),
+                xfer: ask.xfer.to_owned(),
+                description: Some(SessionDescription {
+                    kind: "offer".into(),
+                    sdp,
+                }),
+                voice: Some(ask.voice),
+                pings: Some(true),
+                ready: Some(true),
+                ranged: ask.ranged.map(|_| true),
+                error: None,
+            },
+        );
     }
 
     fn send(&self, to: &MemberId, file: FileSignal) {
