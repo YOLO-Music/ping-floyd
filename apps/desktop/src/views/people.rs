@@ -244,7 +244,13 @@ pub(crate) fn byline(
         .flex()
         .items_center()
         .gap_2()
-        .child(avatar(name, who.and_then(|p| p.pic.as_deref()), None, 24.))
+        // today's chat: the picture sits in the row's 72 px gutter, beside the name and the text under it
+        .child(
+            avatar(name, who.and_then(|p| p.pic.as_deref()), None, 40.)
+                .absolute()
+                .left(px(-56.))
+                .top(px(2.)),
+        )
         .child(styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::BOLD));
     // someone still here opens their card, by mouse or keyboard; a name from history is just a name
     let Some(id) = who.map(|p| p.id.clone()) else { return by };
@@ -435,16 +441,20 @@ impl Shell {
         let shown = presence_of(p.presence.as_ref());
         let line = people::shown_line(p);
         let title = people::member_title(p);
-        let mut tags = Vec::new();
-        if p.is_me {
-            tags.push("you".to_string());
-        }
-        if p.admin {
-            tags.push("Admin".into());
-        }
-        if let (pf_proto::Voice::In(c), true) = (&p.voice, shown != Shown::Offline) {
-            tags.push(format!("🔊 {}", people::voice_title(c)));
-        }
+        // today's member tags: a crown for an admin, "you", a speaker while in voice (the tooltip says which channel)
+        let in_voice = matches!(&p.voice, pf_proto::Voice::In(_)) && shown != Shown::Offline;
+        let tags = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .when(p.admin, |d| {
+                d.child(crate::widgets::icon("crown", 14., rgb(crate::palette::AMBER)))
+            })
+            .when(p.is_me, |d| d.child("you"))
+            .when(in_voice, |d| d.child(crate::widgets::icon("volume-2", 14., rgb(MUTED))));
         let (id, t) = (p.id.clone(), cx.weak_entity());
         let open = move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
             t.update(cx, |s, cx| s.open_person(&id, w, cx)).ok();
@@ -480,9 +490,9 @@ impl Shell {
             let (id, pos) = (id2.clone(), e.position);
             t2.update(cx, |s, cx| s.person_menu(&id, pos, w, cx)).ok();
         })
-        .child(avatar(&p.name, p.pic.as_deref(), Some(shown), 28.))
+        .child(avatar(&p.name, p.pic.as_deref(), Some(shown), 32.))
         .child(who.flex_1())
-        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(tags.join(" · ")))
+        .child(tags)
         .into_any_element()
     }
 
@@ -498,9 +508,14 @@ impl Shell {
                 .focusable()
                 .tab_stop(true),
         )
+        .flex()
+        .items_center()
+        .gap_1()
         .text_size(px(12.))
+        .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(MUTED))
-        .pt_2()
+        .pt_4()
+        .pb_1()
         .on_click(move |_, _, cx| {
             t.update(cx, |s, cx| {
                 s.people_ui.folded[i] ^= true;
@@ -508,7 +523,12 @@ impl Shell {
             })
             .ok();
         })
-        .child(format!("{} {title}", if folded { "▸" } else { "▾" }))
+        .child(crate::widgets::icon(
+            if folded { "chevron-right" } else { "chevron-down" },
+            12.,
+            rgb(MUTED),
+        ))
+        .child(title.to_uppercase())
         .into_any_element()
     }
 
@@ -562,7 +582,12 @@ impl Shell {
             Some(&my.status.text),
             self.people_ui.daw.filter(|_| my.status.show_daw),
         );
-        let line = if line.is_empty() && shown != Shown::Online {
+        let line = if line.is_empty()
+            && shown == Shown::Online
+            && let Some(c) = &self.room.call.voice
+        {
+            format!("In {}", people::voice_title(c)) // today's #me-status
+        } else if line.is_empty() && shown != Shown::Online {
             shown.label().to_string()
         } else {
             line
@@ -607,7 +632,11 @@ impl Shell {
             .on_click(move |_, w, cx| {
                 t.update(cx, |s, cx| s.start_rename(w, cx)).ok();
             })
-            .child(styled_name(&name, my.profile.as_ref()).truncate())
+            .child(
+                styled_name(&name, my.profile.as_ref())
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .truncate(),
+            )
             .into_any_element()
         };
         div().id("me-row").flex().items_center().gap_2().p_1().child(pic).child(
@@ -617,6 +646,7 @@ impl Shell {
                     .text_size(px(12.))
                     .text_color(rgb(MUTED))
                     .truncate()
+                    .when(line.is_empty(), gpui::Styled::hidden)
                     .child(line),
             ),
         )

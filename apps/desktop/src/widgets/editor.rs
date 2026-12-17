@@ -139,6 +139,11 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// The grey hint shown while the box is empty ("Message #general").
+    pub fn set_placeholder(&mut self, p: impl Into<SharedString>) {
+        self.placeholder = p.into();
+    }
+
     /// A box with an accessible `label` and a `placeholder`.
     pub fn new(label: impl Into<SharedString>, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
@@ -955,9 +960,8 @@ impl Render for Editor {
             .max_h(px(220.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px_2()
-            .py_1()
-            .bg(rgb(0x0040_4258))
+            .px_4()
+            .py(px(11.))
             .child(EditorElement { editor: cx.entity() })
     }
 }
