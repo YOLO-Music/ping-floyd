@@ -16,12 +16,11 @@ pub struct JoinRequest {
     pub key: Option<String>,
     pub owner_key: Option<String>,
     pub owner_keys_old: Vec<String>,
-    /// A signed identity (worker only).
+    /// A signed identity (worker only), used for the first connect only; later ones ask the `Identity`.
     pub identity: Option<String>,
-    /// Signed in to an account: a private server's refusal asks once for a fresh identity
-    /// ([`crate::Event::IdentityNeeded`]) before the join fails.
-    pub signed_in: bool,
     pub lite: Option<BTreeMap<String, u64>>,
+    /// Keep trying (1, 2, 4 … 60 s) when the first connect fails, as a launch join does. A lite join always does.
+    pub retry: bool,
 }
 
 /// What the UI asks of the core (ADR-026). It never changes state any other way.
@@ -54,6 +53,4 @@ pub enum Command {
     },
     /// Change our name.
     Rename(String),
-    /// The answer to [`crate::Event::IdentityNeeded`] for `url`: a fresh signed identity, or `None` when there is none.
-    Identity { url: RoomUrl, identity: Option<String> },
 }

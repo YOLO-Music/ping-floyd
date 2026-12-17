@@ -19,6 +19,6 @@ pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, WsSocket};
-pub use platform::{Clock, Conn, MaybeSend, Socket};
-pub use store::{Core, spawn};
+pub use platform::{Clock, Conn, Identity, MaybeSend, NoIdentity, Socket};
+pub use store::{Core, spawn, spawn_with};
 pub use vm::{ChannelVm, ChatVm, Delivery, Event, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase, Problem, RoomVm};

@@ -1,7 +1,5 @@
 use pf_proto::{ErrorCode, MemberId, Ms, MsgId, Presence, Voice};
 
-use crate::RoomUrl;
-
 /// A view model whose revision goes up each time it changes.
 pub(crate) trait Revised {
     fn revision_mut(&mut self) -> &mut u64;
@@ -140,9 +138,6 @@ pub enum Event {
     Key(String),
     /// Our account joined voice on another device.
     Moved,
-    /// A private server refused the join, maybe for a missing or old identity: fetch a fresh one for this room's server
-    /// (not a cached one) and answer with `Command::Identity` within 5 s. No answer, or `None`, fails the join.
-    IdentityNeeded(RoomUrl),
     /// A reconnect didn't get our id back (a new one): everything was cleared and rebuilt from the new welcome.
     SessionReset,
 }

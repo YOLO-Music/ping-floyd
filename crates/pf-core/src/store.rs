@@ -1,27 +1,31 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::task::Poll;
 use std::time::Duration;
 
 use pf_proto::{
-    ChatMessage, ClientMsg, ErrorCode, FullWelcome, Join, Lite, Member, MemberId, Ms, MsgId, Resume, ServerMsg,
-    StoredMessage, Welcome,
+    ChatMessage, ClientMsg, ErrorCode, FullWelcome, Join, Lite, Member, MemberId, Ms, MsgId, Reply, Resume, ServerMsg,
+    StoredMessage, Voice, Welcome,
 };
 use tokio::sync::{mpsc, watch};
 
 use crate::Error;
-use crate::command::{Command, JoinRequest};
-use crate::platform::{BoxFuture, Clock, Conn, MaybeSend, Socket};
+use crate::command::{Command, JoinRequest, RoomUrl};
+use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, Socket};
 use crate::vm::{
     ChannelVm, ChatVm, Delivery, Event, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase, Problem, Revised, RoomVm,
 };
 
 /// How long a friend missing after our reconnect stays on the roster (as `GHOST_MS` today).
 const GHOST: Duration = Duration::from_secs(20);
-/// How long the UI may take to fetch a fresh identity for a private server (as today's `identityFor(.., 5000, true)`).
-const IDENTITY_WAIT: Duration = Duration::from_secs(5);
 /// A quiet connection isn't dropped as idle.
 const PING: Duration = Duration::from_secs(30);
+/// A sent message the room hasn't echoed by now is "Not sent" (as `sendChat` today).
+const SEND_DEADLINE: Duration = Duration::from_secs(10);
+/// A connect that hasn't opened by now is a failed one (a half-open network can hang forever).
+const CONNECT: Duration = Duration::from_secs(15);
 
 type Sleep = BoxFuture<()>;
+type Connecting = BoxFuture<Result<(Conn, Option<String>), Error>>;
 
 /// The UI's end: send commands, read the latest view models, drain events (ADR-026).
 pub struct Core {
@@ -32,9 +36,18 @@ pub struct Core {
     pub events: mpsc::UnboundedReceiver<Event>,
 }
 
-/// Makes the `Store` and its handle. Spawn the returned future on the runtime (`tokio::spawn`, or the browser's).
-/// It ends when `Core.commands` is dropped.
+/// Makes the `Store` and its handle, for a guest (or an identity only given at `Join`). Spawn the returned future on
+/// the runtime (`tokio::spawn`, or the browser's). It ends when `Core.commands` is dropped.
 pub fn spawn<S: Socket, C: Clock>(socket: S, clock: C) -> (Core, impl Future<Output = ()> + MaybeSend) {
+    spawn_with(socket, clock, NoIdentity)
+}
+
+/// As [`spawn`], asking `identity` for a fresh signed identity on every connect.
+pub fn spawn_with<S: Socket, C: Clock, I: Identity>(
+    socket: S,
+    clock: C,
+    identity: I,
+) -> (Core, impl Future<Output = ()> + MaybeSend) {
     let (commands, rx) = mpsc::unbounded_channel();
     let (room_tx, room) = watch::channel(RoomVm::default());
     let (chat_tx, chat) = watch::channel(ChatVm::default());
@@ -43,6 +56,7 @@ pub fn spawn<S: Socket, C: Clock>(socket: S, clock: C) -> (Core, impl Future<Out
     let store = Store {
         socket,
         clock,
+        identity,
         out: Out {
             room: room_tx,
             chat: chat_tx,
@@ -54,16 +68,19 @@ pub fn spawn<S: Socket, C: Clock>(socket: S, clock: C) -> (Core, impl Future<Out
         people: PeopleVm::default(),
         link: Link::Down,
         ghost_timer: None,
+        deadlines: Vec::new(),
+        outgoing: BTreeMap::new(),
         req: None,
         resume: None,
         reconnecting: 0,
-        private_retried: false,
+        private: None,
         joined: false,
         raw: Vec::new(),
         ghosts: Vec::new(),
         mine: BTreeSet::new(),
         voice: None,
         mic: None,
+        status: None,
         nonce: 0,
     };
     (
@@ -87,25 +104,16 @@ struct Out {
 
 enum Link {
     Down,
-    Connecting(BoxFuture<Result<Conn, Error>>),
+    Connecting(Connecting),
     Waiting(Sleep),
-    Up {
-        conn: Conn,
-        ping: Sleep,
-    },
-    /// Refused by a private server, waiting for `Command::Identity` until `late`.
-    Identity {
-        refused: Problem,
-        late: Sleep,
-    },
+    Up { conn: Conn, ping: Sleep },
 }
 
 enum LinkEv {
-    Connected(Result<Conn, Error>),
+    Connected(Result<(Conn, Option<String>), Error>),
     RetryDue,
     Frame(Option<String>),
     Ping,
-    IdentityLate,
 }
 
 impl Link {
@@ -121,31 +129,40 @@ impl Link {
                 f = conn.rx.recv() => LinkEv::Frame(f),
                 () = ping => LinkEv::Ping,
             },
-            Link::Identity { late, .. } => {
-                late.await;
-                LinkEv::IdentityLate
-            }
         }
     }
 }
 
+/// What we sent for a message not yet the room's copy: to resend it (with its reply) and to tell it from the room's.
+struct Outgoing {
+    text: String,
+    reply: Option<Reply>,
+    sent_ms: u64,
+}
+
 /// The one owner of session state (ADR-025).
-struct Store<S, C> {
+struct Store<S, C, I> {
     socket: S,
     clock: C,
+    identity: I,
     out: Out,
     room: RoomVm,
     chat: ChatVm,
     people: PeopleVm,
     link: Link,
     ghost_timer: Option<Sleep>,
+    /// One per message awaiting its echo, by nonce.
+    deadlines: Vec<(String, Sleep)>,
+    /// Messages shown as pending or not sent, by nonce.
+    outgoing: BTreeMap<String, Outgoing>,
     req: Option<JoinRequest>,
     /// Our id back for a seamless reconnect; a new secret comes with each welcome.
     resume: Option<Resume>,
-    /// Failed reconnect attempts in a row; 0 when not reconnecting.
+    /// Failed connect or reconnect attempts in a row; 0 when none.
     reconnecting: u32,
-    /// This join already asked for a fresh identity once.
-    private_retried: bool,
+    /// A private server refused this join: it's tried once more with a fresh identity, and a retry that fails ends with
+    /// this refusal.
+    private: Option<Problem>,
     /// Welcomed at least once in this session.
     joined: bool,
     /// The roster as the server last sent it.
@@ -155,10 +172,25 @@ struct Store<S, C> {
     mine: BTreeSet<MsgId>,
     voice: Option<String>,
     mic: Option<(bool, bool)>,
+    /// Our last status, emoji, presence and activity: the room forgets them when it restarts.
+    status: Option<ClientMsg>,
     nonce: u64,
 }
 
-impl<S: Socket, C: Clock> Store<S, C> {
+/// Completes with the nonce of the first deadline to pass; pends forever with none.
+async fn next_deadline(deadlines: &mut [(String, Sleep)]) -> String {
+    std::future::poll_fn(|cx| {
+        for (nonce, sleep) in deadlines.iter_mut() {
+            if sleep.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(nonce.clone());
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Command>) {
         loop {
             tokio::select! {
@@ -171,6 +203,10 @@ impl<S: Socket, C: Clock> Store<S, C> {
                     self.ghost_timer = None;
                     self.ghosts.clear();
                     self.paint_people();
+                }
+                nonce = next_deadline(&mut self.deadlines) => {
+                    self.deadlines.retain(|(n, _)| *n != nonce);
+                    self.mark(&nonce, Delivery::Failed);
                 }
             }
             self.publish();
@@ -210,18 +246,7 @@ impl<S: Socket, C: Clock> Store<S, C> {
                 self.reset();
             }
             Command::SendChat { channel, text, reply } => self.send_chat(&channel, text, reply),
-            Command::Retry { channel, key } => {
-                let failed = self.chat.channels.iter_mut().find(|c| c.name == channel).and_then(|c| {
-                    let i = c
-                        .messages
-                        .iter()
-                        .position(|m| m.key == key && m.delivery == Delivery::Failed)?;
-                    Some(c.messages.remove(i))
-                });
-                if let Some(m) = failed {
-                    self.send_chat(&channel, m.text, None);
-                }
-            }
+            Command::Retry { channel, key } => self.retry(&channel, &key),
             Command::Typing { channel } => self.send(&ClientMsg::Typing { channel }),
             Command::SetVoice(channel) => {
                 self.voice.clone_from(&channel);
@@ -237,19 +262,16 @@ impl<S: Socket, C: Clock> Store<S, C> {
                 presence,
                 activity,
             } => {
-                self.send(&ClientMsg::Status {
+                let msg = ClientMsg::Status {
                     status,
                     emoji,
                     presence,
                     activity,
-                });
+                };
+                self.send(&msg);
+                self.status = Some(msg);
             }
             Command::Rename(name) => self.send(&ClientMsg::Rename { name }),
-            Command::Identity { url, identity } => {
-                if self.req.as_ref().is_some_and(|r| r.url == url) {
-                    self.identity(identity);
-                }
-            }
         }
     }
 
@@ -262,31 +284,51 @@ impl<S: Socket, C: Clock> Store<S, C> {
         self.send(&msg);
     }
 
-    fn send_chat(&mut self, channel: &str, text: String, reply: Option<pf_proto::Reply>) {
-        if text.trim().is_empty() || !matches!(self.room.phase, Phase::Joined) {
-            if !text.trim().is_empty() {
-                self.event(Event::Notice("Not connected to the room.".into()));
-            }
+    fn is_joined(&self) -> bool {
+        matches!(self.room.phase, Phase::Joined)
+    }
+
+    /// Sends a message, shown at once as pending. Not connected (a reconnect, say): it is kept as "Not sent" with
+    /// Retry, never dropped, because the UI has already cleared its box.
+    fn send_chat(&mut self, channel: &str, text: String, reply: Option<Reply>) {
+        if text.trim().is_empty() {
             return;
+        }
+        let online = self.is_joined();
+        if !online {
+            self.event(Event::Notice("Not connected to the room.".into()));
         }
         self.nonce += 1;
         let nonce = format!("n{}", self.nonce);
-        let ts = Ms(self.clock.now_ms());
-        let name = self.my_name();
-        let me = self.room.me.clone();
-        if let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == channel) {
-            ch.messages.push(MessageVm {
-                key: nonce.clone(),
-                id: None,
-                from: me,
-                name,
+        let sent_ms = self.clock.now_ms();
+        let (name, me) = (self.my_name(), self.room.me.clone());
+        let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == channel) else {
+            return;
+        };
+        ch.messages.push(MessageVm {
+            key: nonce.clone(),
+            id: None,
+            from: me,
+            name,
+            text: text.clone(),
+            ts: Ms(sent_ms),
+            mine: true,
+            edited: false,
+            delivery: if online { Delivery::Pending } else { Delivery::Failed },
+        });
+        self.outgoing.insert(
+            nonce.clone(),
+            Outgoing {
                 text: text.clone(),
-                ts,
-                mine: true,
-                edited: false,
-                delivery: Delivery::Pending,
-            });
+                reply: reply.clone(),
+                sent_ms,
+            },
+        );
+        if !online {
+            return;
         }
+        self.deadlines
+            .push((nonce.clone(), Box::pin(self.clock.sleep(SEND_DEADLINE))));
         self.send(&ClientMsg::Chat(pf_proto::Chat {
             channel: channel.to_owned(),
             text,
@@ -297,6 +339,30 @@ impl<S: Socket, C: Clock> Store<S, C> {
             poll: None,
             nonce: Some(nonce),
         }));
+    }
+
+    fn retry(&mut self, channel: &str, key: &str) {
+        if !self.is_joined() {
+            // the row stays "Not sent" until we're back
+            self.event(Event::Notice("Not connected to the room.".into()));
+            return;
+        }
+        let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == channel) else {
+            return;
+        };
+        let Some(i) = ch
+            .messages
+            .iter()
+            .position(|m| m.key == key && m.delivery == Delivery::Failed)
+        else {
+            return;
+        };
+        let old = ch.messages.remove(i);
+        let (text, reply) = self
+            .outgoing
+            .remove(&old.key)
+            .map_or((old.text, None), |o| (o.text, o.reply));
+        self.send_chat(channel, text, reply);
     }
 
     fn my_name(&self) -> String {
@@ -313,35 +379,55 @@ impl<S: Socket, C: Clock> Store<S, C> {
         self.reset();
         self.room.phase = Phase::Connecting;
         self.room.lite = req.lite.is_some();
-        self.connect(&req);
         self.req = Some(req);
+        self.connect();
     }
 
     /// Back to nothing: a leave, or a join to another room.
     fn reset(&mut self) {
         self.link = Link::Down;
         self.ghost_timer = None;
+        self.deadlines.clear();
+        self.outgoing.clear();
         self.req = None;
         self.resume = None;
         self.reconnecting = 0;
-        self.private_retried = false;
+        self.private = None;
         self.joined = false;
         self.raw.clear();
         self.ghosts.clear();
         self.mine.clear();
         self.voice = None;
         self.mic = None;
+        self.status = None;
         self.room = RoomVm::default();
         self.chat = ChatVm::default();
         self.people = PeopleVm::default();
     }
 
-    fn connect(&mut self, req: &JoinRequest) {
-        let f = self.socket.connect(req.url.0.clone());
-        self.link = Link::Connecting(Box::pin(f));
-    }
-
     // ---- the socket ----
+
+    /// Opens the socket with a fresh identity, giving up after `CONNECT`.
+    fn connect(&mut self) {
+        let Some(req) = &self.req else { return };
+        let url: RoomUrl = req.url.clone();
+        // a token given at Join is good for the first connect only (they last an hour)
+        let first = (!self.joined && self.reconnecting == 0)
+            .then(|| req.identity.clone())
+            .flatten();
+        let (socket, identity, timeout) = (self.socket.clone(), self.identity.clone(), self.clock.sleep(CONNECT));
+        let work = async move {
+            let id = identity.fresh(url.clone()).await.or(first);
+            let conn = socket.connect(url.0).await?;
+            Ok((conn, id))
+        };
+        self.link = Link::Connecting(Box::pin(async move {
+            tokio::select! {
+                r = work => r,
+                () = timeout => Err(Error::Connect("timed out".into())),
+            }
+        }));
+    }
 
     fn send(&mut self, msg: &ClientMsg) {
         if let (Link::Up { conn, .. }, Ok(text)) = (&self.link, serde_json::to_string(msg)) {
@@ -352,21 +438,15 @@ impl<S: Socket, C: Clock> Store<S, C> {
 
     fn link_event(&mut self, ev: LinkEv) {
         match ev {
-            LinkEv::Connected(Ok(conn)) => {
+            LinkEv::Connected(Ok((conn, identity))) => {
                 let ping = Box::pin(self.clock.sleep(PING));
                 self.link = Link::Up { conn, ping };
-                let join = self.join_msg();
+                let join = self.join_msg(identity);
                 self.send(&join);
             }
             LinkEv::Connected(Err(_)) | LinkEv::Frame(None) => self.closed(),
-            LinkEv::RetryDue => {
-                if let Some(req) = self.req.take() {
-                    self.connect(&req);
-                    self.req = Some(req);
-                }
-            }
+            LinkEv::RetryDue => self.connect(),
             LinkEv::Frame(Some(text)) => self.frame(&text),
-            LinkEv::IdentityLate => self.identity(None),
             LinkEv::Ping => {
                 if let Link::Up { conn, ping } = &mut self.link {
                     let _ = conn.tx.send("ping".into());
@@ -376,10 +456,20 @@ impl<S: Socket, C: Clock> Store<S, C> {
         }
     }
 
-    fn join_msg(&self) -> ClientMsg {
+    fn join_msg(&self, identity: Option<String>) -> ClientMsg {
         let req = self.req.clone().unwrap_or_default();
-        let lite = req.lite.map(|since| Lite {
-            since: since.into_iter().map(|(k, v)| (k, Ms(v))).collect(),
+        // the newest we hold per channel moves `since` forward, so a lite reconnect asks only for what's new
+        let lite = req.lite.map(|mut since| {
+            for ch in &self.chat.channels {
+                let held = ch.messages.iter().filter(|m| m.id.is_some()).map(|m| m.ts.0).max();
+                if let Some(t) = held {
+                    let e = since.entry(ch.name.clone()).or_insert(0);
+                    *e = (*e).max(t);
+                }
+            }
+            Lite {
+                since: since.into_iter().map(|(k, v)| (k, Ms(v))).collect(),
+            }
         });
         ClientMsg::Join(Join {
             v: 2, // the protocol we speak (#544)
@@ -388,7 +478,7 @@ impl<S: Socket, C: Clock> Store<S, C> {
             key: self.room.key.clone().or(req.key),
             owner_key: req.owner_key,
             owner_keys_old: (!req.owner_keys_old.is_empty()).then_some(req.owner_keys_old),
-            identity: req.identity,
+            identity,
             // a lite session never resumes (the server ignores one)
             resume: if lite.is_some() { None } else { self.resume.clone() },
             lite,
@@ -398,10 +488,14 @@ impl<S: Socket, C: Clock> Store<S, C> {
     /// The socket closed or never opened.
     fn closed(&mut self) {
         self.link = Link::Down;
-        if self.req.is_none() {
-            return;
+        let Some(req) = &self.req else { return };
+        if !self.joined
+            && let Some(p) = self.private.clone()
+        {
+            return self.refused(p);
         }
-        if !self.joined {
+        // a first connect that fails is final, unless it's a launch join (`retry`) or a lite one, as today
+        if !self.joined && !req.retry && req.lite.is_none() {
             self.room.phase = Phase::Failed(Problem {
                 message: "Could not reach the room server. Check your internet connection.".into(),
                 code: None,
@@ -436,6 +530,7 @@ impl<S: Socket, C: Clock> Store<S, C> {
             ServerMsg::Error { msg, code } => self.refused(Problem { message: msg, code }),
             ServerMsg::Notice { text, nonce } => {
                 if let Some(n) = nonce {
+                    self.deadlines.retain(|(d, _)| *d != n);
                     self.mark(&n, Delivery::Failed);
                 }
                 self.event(Event::Notice(text));
@@ -471,19 +566,11 @@ impl<S: Socket, C: Clock> Store<S, C> {
     }
 
     fn refused(&mut self, p: Problem) {
-        // a private server: signed in, the identity may have been missing (the UI's wait ran out) or old, so once more
-        // with a fresh one before failing (as today)
-        if !self.joined
-            && !self.private_retried
-            && p.code == Some(ErrorCode::PrivateServer)
-            && let Some(url) = self.req.as_ref().filter(|r| r.signed_in).map(|r| r.url.clone())
-        {
-            self.private_retried = true;
-            self.link = Link::Identity {
-                refused: p,
-                late: Box::pin(self.clock.sleep(IDENTITY_WAIT)),
-            };
-            self.event(Event::IdentityNeeded(url));
+        // a private server: the identity may have been missing (the account's fetch was slow) or old, so once more with
+        // a fresh one before failing (as today's connect.ts)
+        if !self.joined && self.private.is_none() && p.code == Some(ErrorCode::PrivateServer) {
+            self.private = Some(p);
+            self.connect();
             return;
         }
         let removed = self.joined;
@@ -495,39 +582,23 @@ impl<S: Socket, C: Clock> Store<S, C> {
         self.joined = false;
     }
 
-    /// The answer to `Event::IdentityNeeded` (`None` too when it came late): join again with it, or fail as refused.
-    fn identity(&mut self, identity: Option<String>) {
-        let Link::Identity { refused, .. } = &self.link else {
-            return; // not asked, or a Join or Leave since
-        };
-        let refused = refused.clone();
-        match (identity, self.req.take()) {
-            (Some(id), Some(mut req)) => {
-                req.identity = Some(id);
-                self.connect(&req);
-                self.req = Some(req);
-            }
-            (_, req) => {
-                self.req = req;
-                self.refused(refused);
-            }
-        }
-    }
-
     fn welcome(&mut self, w: Welcome) {
-        let (id, resumed) = match &w {
-            Welcome::Lite(l) => (l.id.clone(), false),
-            Welcome::Full(f) => (f.id.clone(), f.resumed == Some(true)),
+        let (id, resumed, lite) = match &w {
+            Welcome::Lite(l) => (l.id.clone(), false, true),
+            Welcome::Full(f) => (f.id.clone(), f.resumed == Some(true), false),
         };
-        let back = self.reconnecting > 0;
+        let back = self.joined;
         let same = resumed && self.room.me.as_ref() == Some(&id);
-        if self.joined && !same {
+        // a lite session carries on across a reconnect (it never resumes, and its history is only the newest)
+        if self.joined && !same && !lite {
             // a new id (an older server, a secret the room forgot): nothing carries over
             let (key, lite) = (self.room.key.clone(), self.room.lite);
             self.raw.clear();
             self.mine.clear();
             self.chat = ChatVm::default();
             self.people = PeopleVm::default();
+            self.outgoing.clear();
+            self.deadlines.clear();
             self.room = RoomVm {
                 lite,
                 key,
@@ -551,17 +622,20 @@ impl<S: Socket, C: Clock> Store<S, C> {
                 self.room.voice_channels = l.voice_channels;
                 self.take_key(l.key);
                 self.mine.extend(l.mine);
-                self.set_channels(&l.channels, &std::collections::BTreeMap::new());
-                self.history(l.history);
+                self.set_channels(&l.channels, &BTreeMap::new());
+                self.history(l.history, false);
             }
             Welcome::Full(f) => self.full_welcome(*f, id),
         }
-        if same && back {
-            // the room forgot our voice state: say it again (out of voice, so a Leave pressed while away lands)
+        // the room forgot (or never had) our voice, mute and status: say them again
+        if back && !lite {
             self.send_voice();
             if let (Some((muted, deafened)), true) = (self.mic, self.voice.is_some()) {
                 self.send(&ClientMsg::Mic { muted, deafened });
             }
+        }
+        if let (Some(s), false) = (self.status.clone(), lite) {
+            self.send(&s);
         }
     }
 
@@ -573,7 +647,7 @@ impl<S: Socket, C: Clock> Store<S, C> {
         self.take_key(f.key);
         self.mine.extend(f.mine.unwrap_or_default());
         self.set_channels(&f.channels, &f.topics);
-        self.history(f.history);
+        self.history(f.history, true);
         self.people.offline = f
             .offline
             .unwrap_or_default()
@@ -593,7 +667,7 @@ impl<S: Socket, C: Clock> Store<S, C> {
         }
     }
 
-    fn set_channels(&mut self, names: &[String], topics: &std::collections::BTreeMap<String, String>) {
+    fn set_channels(&mut self, names: &[String], topics: &BTreeMap<String, String>) {
         let mut old = std::mem::take(&mut self.chat.channels);
         self.chat.channels = names
             .iter()
@@ -611,25 +685,64 @@ impl<S: Socket, C: Clock> Store<S, C> {
             .collect();
     }
 
-    /// The welcome again after a reconnect is merged in (idempotent), not stacked.
-    fn history(&mut self, history: std::collections::BTreeMap<String, Vec<ChatMessage>>) {
-        for (_, msgs) in history {
-            for m in msgs {
-                if let ChatMessage::Stored(m) = m {
-                    self.put(&m, None);
+    /// A welcome's history. A full one is the whole truth (what was deleted while we were away is gone), so `replace`
+    /// rebuilds each channel from it; a lite one is only the newest, so it is merged. Our own messages not yet the
+    /// room's are checked against it: one it has is dropped (it was stored, the echo was lost), the rest are "Not
+    /// sent", since nothing can echo them now.
+    fn history(&mut self, mut history: BTreeMap<String, Vec<ChatMessage>>, replace: bool) {
+        let names: Vec<String> = self.chat.channels.iter().map(|c| c.name.clone()).collect();
+        for name in names {
+            let stored: Vec<StoredMessage> = history
+                .remove(&name)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|m| match m {
+                    ChatMessage::Stored(m) => Some(*m),
+                    ChatMessage::Deleted(_) => None,
+                })
+                .collect();
+            let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == name) else {
+                continue;
+            };
+            let (local, kept): (Vec<MessageVm>, Vec<MessageVm>) = std::mem::take(&mut ch.messages)
+                .into_iter()
+                .partition(|m| m.id.is_none());
+            if !replace {
+                ch.messages = kept;
+            }
+            for m in &stored {
+                self.put(m, None);
+            }
+            let mut taken = BTreeSet::new();
+            for mut row in local {
+                let hit = self.outgoing.get(&row.key).and_then(|o| {
+                    stored.iter().position(|m| {
+                        let ours = Some(&m.from) == self.room.me.as_ref() || self.mine.contains(&m.id);
+                        !taken.contains(&m.id.0) && ours && m.text == o.text && m.ts.0 >= o.sent_ms
+                    })
+                });
+                self.deadlines.retain(|(n, _)| *n != row.key);
+                if let Some(i) = hit {
+                    taken.insert(stored[i].id.0);
+                    self.outgoing.remove(&row.key);
+                    continue;
+                }
+                row.delivery = Delivery::Failed;
+                if let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == name) {
+                    ch.messages.push(row);
                 }
             }
         }
     }
 
     /// Adds or replaces a stored message. `nonce`: our own pending copy, which the room's replaces (even after it
-    /// failed).
+    /// failed), keeping its row key so the UI sees one row change, not a removal and an insert.
     fn put(&mut self, m: &StoredMessage, nonce: Option<&str>) {
-        let mine = self.mine.contains(&m.id) || Some(&m.from) == self.room.me.as_ref() && nonce.is_some();
+        let mine = self.mine.contains(&m.id) || Some(&m.from) == self.room.me.as_ref();
         if mine {
             self.mine.insert(m.id.clone());
         }
-        let vm = MessageVm {
+        let mut vm = MessageVm {
             key: format!("m{}", m.id.0),
             id: Some(m.id.clone()),
             from: Some(m.from.clone()),
@@ -640,6 +753,10 @@ impl<S: Socket, C: Clock> Store<S, C> {
             edited: m.edited == Some(true),
             delivery: Delivery::Sent,
         };
+        if let Some(n) = nonce {
+            self.outgoing.remove(n);
+            self.deadlines.retain(|(d, _)| d != n);
+        }
         let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == m.channel) else {
             return;
         };
@@ -648,6 +765,7 @@ impl<S: Socket, C: Clock> Store<S, C> {
             .iter()
             .position(|x| x.id.as_ref() == Some(&m.id) || nonce.is_some_and(|n| x.id.is_none() && x.key == n));
         if let Some(i) = slot {
+            vm.key.clone_from(&ch.messages[i].key);
             ch.messages[i] = vm;
         } else {
             let at = ch
@@ -657,21 +775,39 @@ impl<S: Socket, C: Clock> Store<S, C> {
         }
     }
 
+    /// Marks our message `nonce` as `d`, if it is still waiting for its echo.
     fn mark(&mut self, nonce: &str, d: Delivery) {
         for ch in &mut self.chat.channels {
-            for m in ch.messages.iter_mut().filter(|m| m.id.is_none() && m.key == nonce) {
+            for m in ch
+                .messages
+                .iter_mut()
+                .filter(|m| m.id.is_none() && m.key == nonce && m.delivery == Delivery::Pending)
+            {
                 m.delivery = d;
             }
         }
     }
 
     fn members(&mut self, members: Vec<Member>, gone: Option<&MemberId>) {
-        // ghosts: friends who dropped out with us stay until back, gone for good (kicked, left voice: `gone`), or
-        // their name is back under another id (names are unique in a room)
-        self.ghosts
-            .retain(|g| Some(&g.id) != gone && !members.iter().any(|m| m.id == g.id || m.name == g.name));
+        // ghosts: friends who dropped out with us stay as they were until they're back (in voice again, if they were),
+        // gone for good (kicked, left voice: `gone`), or their name is back under another id (names are unique in a
+        // room, and compared in lowercase)
+        self.ghosts.retain(|g| {
+            let name = g.name.to_lowercase();
+            let back = members
+                .iter()
+                .find(|m| m.id == g.id)
+                .is_some_and(|m| m.voice != Voice::Out || g.voice == Voice::Out);
+            Some(&g.id) != gone && !back && !members.iter().any(|m| m.id != g.id && m.name.to_lowercase() == name)
+        });
         if self.ghosts.is_empty() {
             self.ghost_timer = None;
+        }
+        // a rename sticks: the next join says the roster's name for us, not the one we started with
+        if let (Some(me), Some(req)) = (&self.room.me, &mut self.req)
+            && let Some(m) = members.iter().find(|m| &m.id == me)
+        {
+            req.name.clone_from(&m.name);
         }
         self.raw = members;
         self.paint_people();
@@ -679,12 +815,12 @@ impl<S: Socket, C: Clock> Store<S, C> {
 
     fn paint_people(&mut self) {
         let me = self.room.me.clone();
-        let person = |m: &Member, ghost: bool| PersonVm {
+        let person = |m: &Member, ghost: bool, voice: Voice| PersonVm {
             id: m.id.clone(),
             name: m.name.clone(),
             is_me: Some(&m.id) == me.as_ref(),
             admin: m.admin,
-            voice: m.voice.clone(),
+            voice,
             muted: m.muted == Some(true),
             deafened: m.deafened == Some(true),
             status: m.status.clone(),
@@ -696,12 +832,20 @@ impl<S: Socket, C: Clock> Store<S, C> {
         self.people.members = self
             .raw
             .iter()
-            .map(|m| person(m, false))
+            // back in the room but not yet in voice again: still shown in the call, as before the drop
+            .map(|m| {
+                let voice = self
+                    .ghosts
+                    .iter()
+                    .find(|g| g.id == m.id)
+                    .map_or_else(|| m.voice.clone(), |g| g.voice.clone());
+                person(m, false, voice)
+            })
             .chain(
                 self.ghosts
                     .iter()
                     .filter(|g| !self.raw.iter().any(|m| m.id == g.id))
-                    .map(|g| person(g, true)),
+                    .map(|g| person(g, true, g.voice.clone())),
             )
             .collect();
     }

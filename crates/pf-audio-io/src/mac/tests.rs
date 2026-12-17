@@ -6,8 +6,14 @@ use std::time::{Duration, Instant};
 
 use pf_audio::{AudioCallback, BufferSize, Planar, SampleRate, StreamConfig};
 
-use super::stream::{Counters, Rt};
-use super::{CoreAudio, Workgroup};
+use objc2_core_audio::{
+    AudioObjectPropertyAddress, AudioObjectSetPropertyData, kAudioDeviceProcessorOverload,
+    kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioDevicePropertyNominalSampleRate,
+    kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeGlobal,
+};
+
+use super::stream::{Counters, Rt, on_property};
+use super::{CoreAudio, Workgroup, address, find, get};
 use crate::{Backend, DeviceInfo, StreamStats};
 
 /// Copies input channel `c` to output channel `c`, or panics when told to.
@@ -83,6 +89,28 @@ fn an_oversized_cycle_is_a_silent_dropout() {
 }
 
 #[test]
+fn the_listener_counts_overloads_and_rate_changes_only() {
+    let counters = Counters::default();
+    let changed: [AudioObjectPropertyAddress; 3] = [
+        kAudioDeviceProcessorOverload,
+        kAudioDevicePropertyNominalSampleRate,
+        kAudioDevicePropertyVolumeScalar,
+    ]
+    .map(|selector| address(selector, kAudioObjectPropertyScopeGlobal));
+    let refcon = (&raw const counters).cast_mut().cast();
+    // SAFETY: refcon is a live Counters and `changed` holds the 3 addresses passed.
+    unsafe { on_property(0, 3, std::ptr::NonNull::from(&changed).cast(), refcon) };
+    assert_eq!(
+        counters.stats(),
+        StreamStats {
+            dropouts: 1,
+            faults: 0,
+            rate_changes: 1
+        }
+    );
+}
+
+#[test]
 fn devices_list_without_error() {
     // CI's Mac runners may have no audio devices at all; listing must still succeed.
     CoreAudio.devices().unwrap();
@@ -144,11 +172,19 @@ fn vb_cable() -> DeviceInfo {
         [SampleRate::ENGINE],
         "VB-Cable must already run at 48 kHz"
     );
+    let busy = get(
+        find(&vb.id).unwrap(),
+        kAudioDevicePropertyDeviceIsRunningSomewhere,
+        kAudioObjectPropertyScopeGlobal,
+        0_u32,
+    );
+    // Another client (e.g. an aggregate device a DAW or call app has open) shifts and drifts the loop.
+    assert_eq!(busy.unwrap(), 0, "another app is running VB-Cable; close it first");
     vb
 }
 
 /// VB-Cable loopback at each buffer size: the measured round trip, a clean run, the workgroup join,
-/// and an overload counted. Run with `cargo test -p pf-audio-io -- --ignored vb_cable`.
+/// and an overload counted. Run alone: `cargo test -p pf-audio-io -- --ignored --exact mac::tests::vb_cable_loop`.
 #[test]
 #[ignore = "needs VB-Cable"]
 fn vb_cable_loop() {
@@ -181,6 +217,7 @@ fn vb_cable_loop() {
         probe.stall.store(true, Relaxed);
         std::thread::sleep(Duration::from_millis(500));
         let stalled = stream.stats();
+        let reported = stream.reported_latency_frames().map(u64::from);
         drop(stream);
 
         let (min, max, clicks) = (
@@ -189,11 +226,64 @@ fn vb_cable_loop() {
             probe.clicks.load(Relaxed),
         );
         let frames = buffer.frames() as u64;
-        eprintln!("VB-Cable {frames}: round trip {min}..{max} frames over {clicks} clicks; {clean:?} then {stalled:?}");
+        eprintln!(
+            "VB-Cable {frames}: round trip {min}..{max} frames over {clicks} clicks, reported {reported:?}; \
+             {clean:?} then {stalled:?}"
+        );
         assert!(clicks >= 4 && min == max, "every click returns at the same lag");
         // VB-Cable reports 0 for its latency terms, so reported = 2 buffers; it really adds 1097 frames (spike M4).
+        assert_eq!(reported, Some(2 * frames));
         assert_eq!(min, 2 * frames + 1097);
         assert_eq!(clean, StreamStats::default());
         assert!(stalled.dropouts > 0, "a 30 ms stall overruns the HAL's deadline");
     }
+}
+
+/// Puts VB-Cable back at 48 kHz however the test ends.
+struct RestoreRate(u32);
+impl Drop for RestoreRate {
+    fn drop(&mut self) {
+        set_rate(self.0, 48_000.0);
+    }
+}
+
+fn set_rate(device: u32, rate: f64) {
+    let property = address(kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal);
+    // SAFETY: the nominal rate is an f64 and the size says so.
+    let status = unsafe {
+        AudioObjectSetPropertyData(
+            device,
+            std::ptr::NonNull::from(&property),
+            0,
+            std::ptr::null(),
+            size_of::<f64>() as u32,
+            std::ptr::NonNull::from(&rate).cast(),
+        )
+    };
+    assert_eq!(status, 0, "setting VB-Cable's rate");
+}
+
+/// Plays the other app: changes VB-Cable's rate under a silent stream, then puts it back. Run alone:
+/// `cargo test -p pf-audio-io -- --ignored --exact mac::tests::a_device_rate_change_is_counted`.
+#[test]
+#[ignore = "needs VB-Cable; changes its rate system-wide for a moment, so other apps on it react"]
+fn a_device_rate_change_is_counted() {
+    let vb = vb_cable();
+    let config = StreamConfig {
+        sample_rate: SampleRate::ENGINE,
+        buffer: BufferSize::F128,
+        inputs: 0,
+        outputs: 2,
+    };
+    let stream = CoreAudio.open(&vb.id, config, Box::new(Through(false))).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(stream.stats().rate_changes, 0);
+    let restore = RestoreRate(find(&vb.id).unwrap());
+    set_rate(restore.0, 44_100.0);
+    std::thread::sleep(Duration::from_millis(500));
+    let stats = stream.stats();
+    drop(stream);
+    drop(restore);
+    eprintln!("VB-Cable rate change: {stats:?}");
+    assert!(stats.rate_changes > 0);
 }

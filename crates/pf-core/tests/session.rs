@@ -1,10 +1,12 @@
 //! The session against fakes: join, welcome, chat, resume, ghosts, reconnect backoff and the lockout answers.
 #![allow(clippy::unwrap_used)] // test helpers
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use pf_core::testing::{FakeNet, FakeSocket, ServerEnd, TestClock};
-use pf_core::{Command, Core, Delivery, Event, JoinRequest, Phase, RoomUrl, spawn};
+use pf_core::{Command, Core, Delivery, Event, Identity, JoinRequest, Phase, RoomUrl, spawn, spawn_with};
 use serde_json::{Value, json};
 
 fn start() -> (Core, FakeNet, TestClock) {
@@ -198,7 +200,7 @@ async fn a_dropped_socket_reconnects_with_backoff_and_resume_keeping_state_and_g
     let j = next_json(&mut s).await;
     assert_eq!(j["resume"], json!({"id":5,"secret":"s1"}));
     assert_eq!(
-        clock.sleeps()[..3],
+        backoffs(&clock)[..3],
         [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)]
     );
     s.to_client.send(welcome(5, "s2", true)).unwrap();
@@ -277,7 +279,7 @@ async fn a_refused_join_fails_without_retrying_and_a_deleted_room_removes() {
     let mut s = net.accept().await.unwrap();
     next_json(&mut s).await;
     s.to_client
-        .send(json!({"t":"error","msg":"Wrong password.","code":"privateServer"}).to_string())
+        .send(json!({"t":"error","msg":"Wrong password."}).to_string())
         .unwrap();
     let r = core
         .room
@@ -286,13 +288,10 @@ async fn a_refused_join_fails_without_retrying_and_a_deleted_room_removes() {
         .unwrap()
         .clone();
     let Phase::Failed(p) = r.phase else { unreachable!() };
-    assert_eq!(
-        (p.message.as_str(), p.code),
-        ("Wrong password.", Some(pf_proto::ErrorCode::PrivateServer))
-    );
+    assert_eq!((p.message.as_str(), p.code), ("Wrong password.", None));
     drop(s);
     tokio::time::sleep(Duration::from_secs(120)).await;
-    assert!(clock.sleeps().is_empty() && net.accept_now().is_none(), "no retry");
+    assert!(backoffs(&clock).is_empty() && net.accept_now().is_none(), "no retry");
 
     let s = joined(&mut core, &mut net).await;
     s.to_client
@@ -305,104 +304,6 @@ async fn a_refused_join_fails_without_retrying_and_a_deleted_room_removes() {
     drop(s);
     tokio::time::sleep(Duration::from_secs(120)).await;
     assert!(net.accept_now().is_none(), "a deleted room is never rejoined");
-}
-
-fn join_signed_in(core: &Core) {
-    let req = JoinRequest {
-        url: RoomUrl("ws://x/room/jam".into()),
-        name: "alice".into(),
-        password: "pw".into(),
-        identity: Some("old".into()),
-        signed_in: true,
-        ..JoinRequest::default()
-    };
-    core.commands.send(Command::Join(Box::new(req))).unwrap();
-}
-
-fn answer(url: &str, identity: Option<&str>) -> Command {
-    Command::Identity {
-        url: RoomUrl(url.into()),
-        identity: identity.map(Into::into),
-    }
-}
-
-async fn refused_private(net: &mut FakeNet) -> Value {
-    let mut s = net.accept().await.unwrap();
-    let join = next_json(&mut s).await;
-    s.to_client
-        .send(json!({"t":"error","msg":"This server is private.","code":"privateServer"}).to_string())
-        .unwrap();
-    join
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_private_server_refusal_asks_once_for_a_fresh_identity_and_joins_with_it() {
-    let (mut core, mut net, clock) = start();
-    join_signed_in(&core);
-    assert_eq!(refused_private(&mut net).await["identity"], "old");
-    assert_eq!(
-        core.events.recv().await,
-        Some(Event::IdentityNeeded(RoomUrl("ws://x/room/jam".into())))
-    );
-    assert_eq!(core.room.borrow().phase, Phase::Connecting, "not failed while it waits");
-    // an answer for another room (a join since, now refused too) is not ours
-    core.commands.send(answer("ws://y/room/other", Some("theirs"))).unwrap();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(net.accept_now().is_none(), "another room's identity is not used");
-    core.commands.send(answer("ws://x/room/jam", Some("fresh"))).unwrap();
-    let mut s = net.accept().await.unwrap();
-    assert_eq!(next_json(&mut s).await["identity"], "fresh");
-    s.to_client.send(welcome(5, "s1", false)).unwrap();
-    core.room.wait_for(|r| r.phase == Phase::Joined).await.unwrap();
-    assert_eq!(
-        clock.sleeps(),
-        [Duration::from_secs(5)],
-        "the identity wait only; no backoff"
-    );
-
-    // refused again with the fresh one: fails, and doesn't ask twice
-    join_signed_in(&core);
-    refused_private(&mut net).await;
-    assert!(matches!(core.events.recv().await, Some(Event::IdentityNeeded(_))));
-    core.commands.send(answer("ws://x/room/jam", Some("fresh"))).unwrap();
-    refused_private(&mut net).await;
-    let r = core
-        .room
-        .wait_for(|r| matches!(r.phase, Phase::Failed(_)))
-        .await
-        .unwrap()
-        .clone();
-    assert!(matches!(r.phase, Phase::Failed(p) if p.message == "This server is private."));
-    tokio::time::sleep(Duration::from_secs(120)).await;
-    assert!(net.accept_now().is_none() && core.events.try_recv().is_err());
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_private_server_refusal_fails_when_no_identity_comes() {
-    let (mut core, mut net, _clock) = start();
-    // no answer within 5 s
-    join_signed_in(&core);
-    refused_private(&mut net).await;
-    assert!(matches!(core.events.recv().await, Some(Event::IdentityNeeded(_))));
-    tokio::time::sleep(Duration::from_millis(4900)).await;
-    assert_eq!(core.room.borrow().phase, Phase::Connecting);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(matches!(core.room.borrow().phase, Phase::Failed(_)));
-    core.commands.send(answer("ws://x/room/jam", Some("late"))).unwrap();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(net.accept_now().is_none(), "a late answer is ignored");
-
-    // answered with none
-    join_signed_in(&core);
-    refused_private(&mut net).await;
-    assert!(matches!(core.events.recv().await, Some(Event::IdentityNeeded(_))));
-    core.commands.send(answer("ws://x/room/jam", None)).unwrap();
-    core.room
-        .wait_for(|r| matches!(r.phase, Phase::Failed(_)))
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_secs(120)).await;
-    assert!(net.accept_now().is_none(), "an empty answer never joins");
 }
 
 #[tokio::test(start_paused = true)]
@@ -451,4 +352,96 @@ async fn presence_status_and_rename_go_out_as_the_protocol_says() {
         ),
         ("al", true, Some(pf_proto::Presence::Dnd))
     );
+}
+
+/// The reconnect waits (1 s, 2 s, 4 …), not the 10 s send deadline, 15 s connect limit or 20 s ghost timer.
+fn backoffs(clock: &TestClock) -> Vec<Duration> {
+    clock
+        .sleeps()
+        .into_iter()
+        .filter(|d| *d < Duration::from_secs(8))
+        .collect()
+}
+
+/// An account whose first fetch was too slow (`None`), then "tok2", "tok3" …
+#[derive(Clone, Default)]
+struct SlowFirst(Arc<AtomicU32>);
+
+impl Identity for SlowFirst {
+    fn fresh(&self, _url: RoomUrl) -> impl Future<Output = Option<String>> + Send + use<> {
+        let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        std::future::ready((n > 1).then(|| format!("tok{n}")))
+    }
+}
+
+fn private(s: &ServerEnd) {
+    s.to_client
+        .send(json!({"t":"error","msg":"This server is private.","code":"privateServer"}).to_string())
+        .unwrap();
+}
+
+async fn failed_with(core: &mut Core) -> pf_core::Problem {
+    let r = core
+        .room
+        .wait_for(|r| matches!(r.phase, Phase::Failed(_)))
+        .await
+        .unwrap()
+        .clone();
+    let Phase::Failed(p) = r.phase else { unreachable!() };
+    p
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_private_server_refusal_retries_once_with_a_fresh_identity() {
+    let (socket, mut net) = FakeSocket::new();
+    let clock = TestClock::default();
+    let (mut core, task) = spawn_with(socket, clock.clone(), SlowFirst::default());
+    tokio::spawn(task);
+    join(&core, false);
+    let mut s = net.accept().await.unwrap();
+    assert_eq!(
+        next_json(&mut s).await["identity"],
+        Value::Null,
+        "the first fetch ran out"
+    );
+    private(&s);
+    let mut s = net.accept().await.unwrap();
+    assert_eq!(
+        next_json(&mut s).await["identity"],
+        "tok2",
+        "joins again at once with a fresh one"
+    );
+    s.to_client.send(welcome(5, "s1", false)).unwrap();
+    core.room.wait_for(|r| r.phase == Phase::Joined).await.unwrap();
+    assert!(backoffs(&clock).is_empty(), "no backoff");
+
+    // refused again with the fresh one: fails with the room's words, no third try
+    join(&core, false);
+    let mut s = net.accept().await.unwrap();
+    next_json(&mut s).await;
+    private(&s);
+    let mut s = net.accept().await.unwrap();
+    next_json(&mut s).await;
+    private(&s);
+    assert_eq!(failed_with(&mut core).await.message, "This server is private.");
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(net.accept_now().is_none(), "retried once only");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_private_server_retry_that_cannot_connect_fails_with_the_refusal() {
+    let (mut core, mut net, _clock) = start();
+    join(&core, false);
+    let mut s = net.accept().await.unwrap();
+    next_json(&mut s).await;
+    net.fail_next(1);
+    private(&s);
+    let p = failed_with(&mut core).await;
+    assert_eq!(
+        (p.message.as_str(), p.code),
+        ("This server is private.", Some(pf_proto::ErrorCode::PrivateServer)),
+        "not \"Could not reach\""
+    );
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(net.accept_now().is_none());
 }
