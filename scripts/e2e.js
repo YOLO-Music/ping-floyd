@@ -3146,6 +3146,9 @@ async function updateChecks(A, feed) {
   await A(`seen = []; ${btn}.click()`);
   const newer = await until(() => A(`return seen.includes('downloading') && seenNext + ' ' + seen.join()`), 15000);
   check('Check for updates, newer version: Checking…, then it downloads 99.0.0', /^99\.0\.0 checking,downloading/.test(newer), String(newer));
+  // settings shows the download (and then Restart) itself: before #960 its button just vanished there
+  const inSettings = await A(`const u = document.querySelector('#user-settings .update'); return u && !u.hidden && u.textContent`);
+  check('Check for updates in User settings: the download shows right there, not only at the bottom of the app', /99\.0\.0/.test(inSettings), String(inSettings));
   await A(`$('user-settings').close(); renderUpdate({ current: '${version}' })`);
 }
 
