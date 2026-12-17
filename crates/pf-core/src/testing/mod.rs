@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::{Clock, Conn, Error, Socket};
+use crate::{Clock, Conn, Error, MaybeSend, Socket};
 
 /// A clock on tokio's (pausable) time that remembers every sleep it was asked for.
 #[derive(Clone, Default)]
@@ -26,7 +26,7 @@ impl Clock for TestClock {
         1_700_000_000_000
     }
 
-    fn sleep(&self, d: Duration) -> impl Future<Output = ()> + Send + use<> {
+    fn sleep(&self, d: Duration) -> impl Future<Output = ()> + MaybeSend + use<> {
         if d != Duration::from_secs(30)
             && let Ok(mut s) = self.sleeps.lock()
         {
@@ -109,7 +109,7 @@ impl FakeSocket {
 }
 
 impl Socket for FakeSocket {
-    fn connect(&self, url: String) -> impl Future<Output = Result<Conn, Error>> + Send + use<> {
+    fn connect(&self, url: String) -> impl Future<Output = Result<Conn, Error>> + MaybeSend + use<> {
         let hung = self.hang.lock().is_ok_and(|mut h| {
             let r = *h > 0;
             *h = h.saturating_sub(1);
