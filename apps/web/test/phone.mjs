@@ -452,6 +452,71 @@ try {
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click()`);
   check('Mixer: Reset trim goes back to 0.0 dB', await a.until(`return $('.mixer .card output').textContent === '0.0 dB' && localStorage.trim === '0'`));
+  // the mixer's strip (#1125 rows: Protect, pan, Hear, Solo, the output picker, the gate, the phone's input card)
+  await a.evaluate(`window.__t = []; const st = AudioParam.prototype.setTargetAtTime; AudioParam.prototype.setTargetAtTime = function (v, ...x) { __t.push(+v.toFixed(4)); return st.call(this, v, ...x); }; window.__swaps = 0; const rt = RTCRtpSender.prototype.replaceTrack; RTCRtpSender.prototype.replaceTrack = function (...x) { __swaps++; return rt.apply(this, x); }`);
+  const ramps = () => a.evaluate(`return __t.slice(-5)`); // the graph's ramps in order: trim, left, right, Hear, Solo
+  const mxSlide = (id, v) => a.evaluate(`const r = $('.mixer #${id}'); r.value = ${v}; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  const mxPress = (label) => a.evaluate(`$$('.mixer .toggle').find((x) => x.textContent.trim() === '${label}').click()`);
+  const mxPressed = (label) => a.evaluate(`return $$('.mixer .toggle').find((x) => x.textContent.trim() === '${label}').getAttribute('aria-pressed')`);
+  const mxOut = (id) => `$('.mixer #${id}').closest('.row').querySelector('output').textContent`;
+  check('Mixer (phone): an input card for the mic holds Trim, Auto level, Pan, Gate, Hear and Solo, all inside the 390 px screen', await a.until(`const c = $('.mixer .card[aria-label=Voice]'); const m = $('.mixer'); return !!c && ['#trim', '#pan'].every((s) => c.querySelector(s)) && ['Auto level', 'Gate', 'Hear', 'Solo'].every((l) => [...c.querySelectorAll('.toggle')].some((x) => x.textContent.trim() === l)) && m.scrollWidth <= m.clientWidth + 1`));
+  check('Protect: a lamp on To call, on by default, enabled (it loaded)', await a.evaluate(`const p = $('.mixer .card[aria-label="To call"] .toggle'); return p.textContent.trim() === 'Protect' && p.getAttribute('aria-pressed') === 'true' && !p.disabled && !!p.querySelector('svg')`));
+  await mxPress('Protect');
+  check('Protect: the lamp turns it off, saved', await a.until(`return localStorage.protect === 'off' && $('.mixer .card[aria-label="To call"] .toggle').getAttribute('aria-pressed') === 'false'`));
+  await mxPress('Protect');
+  check('Protect: on again, saved, and said under the lamp', await a.until(`return localStorage.protect === 'on' && $('.mixer .card[aria-label="To call"] .hint').textContent.startsWith('Peaks past full scale')`));
+  const wk = await a.evaluate(`
+    const run = async (name, opts, amp) => {
+      const ctx = new OfflineAudioContext(1, 48000, 48000);
+      await ctx.audioWorklet.addModule('worklets.js');
+      const buf = ctx.createBuffer(1, 48000, 48000);
+      buf.getChannelData(0).forEach((_, i, d) => (d[i] = amp * Math.sin(i / 20)));
+      const src = ctx.createBufferSource(); src.buffer = buf;
+      src.connect(new AudioWorkletNode(ctx, name, opts)).connect(ctx.destination); src.start();
+      return (await ctx.startRendering()).getChannelData(0);
+    };
+    const peak = (d) => d.reduce((p, v) => Math.max(p, Math.abs(v)), 0);
+    const o = { processorOptions: { ceiling: 10 ** (-1 / 20) } };
+    const hot = await run('protect', o, 4);
+    const quiet = await run('protect', o, 0.5);
+    const shut = await run('noise-gate', {}, 0.001); // -63 dB, under the default -50
+    const open = await run('noise-gate', {}, 0.1); // -23 dB
+    return { hot: peak(hot), quiet: quiet.every((v, i) => v === Math.fround(0.5 * Math.sin(i / 20))), shut: peak(shut.slice(24000)), open: peak(open.slice(24000)) }`);
+  check('Protect: an offline render of +12 dBFS holds at -1 dBFS, the quiet part bit-exact', wk.hot <= 0.8914 && wk.hot > 0.88 && wk.quiet, JSON.stringify(wk));
+  check("the gate's worklet keeps today's -50 dB threshold: -63 dB is closed (silence), -23 dB passes", wk.shut < 1e-4 && wk.open > 0.09, JSON.stringify(wk));
+  const swapsBefore = await a.evaluate(`return __swaps`);
+  await mxPress('Gate');
+  check('Gate: a toggle (off by default, kept) that opens its threshold slider (-50 dB) with a line on the live meter', await a.until(`return localStorage.gate === 'on' && $('.mixer #gate')?.value === '-50' && !!$('.mixer .meter .tick')`));
+  check('Gate on: the mic goes through the gate (one swap), and the friend still hears it', (await a.until(`return __swaps > ${swapsBefore}`)) && (await flow(b)).recv > 50);
+  const swapsMid = await a.evaluate(`return __swaps`);
+  await mxSlide('gate', -30);
+  check('Gate: the threshold is live and kept, and swaps nothing in the sent track', (await a.until(`return localStorage.threshold === '-30' && ${mxOut('gate')} === '-30 dB'`)) && (await a.evaluate(`return __swaps`)) === swapsMid);
+  await mxSlide('pan', -100);
+  check('Pan: hard left says L 100, keeps the left as loud and silences the right; kept', (await a.until(`return ${mxOut('pan')} === 'L 100' && localStorage.pan === '-1'`)) && JSON.stringify((await ramps()).slice(1, 3)) === '[1,0]', JSON.stringify(await ramps()));
+  await mxSlide('pan', 40);
+  const panRight = JSON.stringify((await ramps()).slice(1, 3));
+  await a.evaluate(`$('.mixer [aria-label="Centre pan"]').click()`);
+  check('Pan: R 40 is a balance (left 0.6, right 1); Centre is C with both sides at 1', panRight === '[0.6,1]' && (await a.until(`return ${mxOut('pan')} === 'C'`)) && JSON.stringify((await ramps()).slice(1, 3)) === '[1,1]', panRight);
+  await mxPress('Hear');
+  check('Hear: a toggle, never kept (feedback), saying to use headphones; the mic plays on your output', (await a.until(`return localStorage.listen === undefined && $('.mixer .card[aria-label=Voice] .hint:last-child')?.textContent.includes('headphones')`)) && (await mxPressed('Hear')) === 'true' && (await ramps())[3] === 1 && (await ramps())[4] === 0, JSON.stringify(await ramps()));
+  await mxPress('Solo');
+  check('Solo: taps before the fader and overrides Hear while on', (await ramps())[3] === 0 && (await ramps())[4] === 1 && (await mxPressed('Solo')) === 'true', JSON.stringify(await ramps()));
+  await a.evaluate(`$$('.voice-bar button').find((x) => /^Deafen/.test(x.getAttribute('aria-label') ?? '')).click()`);
+  check('Deafen silences Hear and Solo too', await a.until(`const t = __t.slice(-5); return t[3] === 0 && t[4] === 0`), JSON.stringify(await ramps()));
+  await a.evaluate(`$$('.voice-bar button').find((x) => /^Undeafen/.test(x.getAttribute('aria-label') ?? '')).click()`);
+  await mxPress('Solo');
+  await mxPress('Hear');
+  await mxPress('Gate');
+  await mxSlide('pan', 0);
+  check('Gate off and centred: the mic is sent direct again (one more swap), both kept', (await a.until(`return localStorage.gate === 'off' && localStorage.pan === '0'`)) && (await a.until(`return __swaps > ${swapsMid}`)) && (await flow(b)).recv > 50);
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
+  check('Output: where you hear friends is a row of chips (Default pressed) on Friends', await a.until(`const g = $('.mixer [role=group][aria-label="Output: where you hear friends"]'); return !!g && g.querySelector('.chip[aria-pressed=true]')?.textContent.trim() === 'Default'`));
+  await a.key('Escape');
+  await a.evaluate(`window.__sink = HTMLMediaElement.prototype.setSinkId; HTMLMediaElement.prototype.setSinkId = undefined`);
+  await a.tap('.voice-bar .mixer-btn');
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
+  check("Output: a browser that can't move its output (no setSinkId) shows no picker", await a.until(`return !!$('.mixer .card') && !$('.mixer [role=group][aria-label^=Output]')`));
+  await a.evaluate(`HTMLMediaElement.prototype.setSinkId = __sink; $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
   await a.evaluate(`$$('.mixer .chip.play').find((x) => x.textContent === 'Louder').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   check('Mixer: loading the scene brings the trim back', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB'`));

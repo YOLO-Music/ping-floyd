@@ -118,6 +118,12 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .mixer .row input[type='range'] { flex: 1; min-height: var(--tap); }
 .mixer .row output { min-width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
 .mixer .meter { height: 12px; background: var(--bg); border-radius: 6px; overflow: hidden; }
+.mixer .meter { position: relative; }
+.mixer .meter .tick { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--fg); }
+.mixer .gr { height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
+.mixer .gr i { display: block; height: 100%; background: #f0b232; }
+.mixer .row label svg { width: 16px; height: 16px; vertical-align: -3px; }
+.mixer .hint { margin: 0; color: var(--muted); font-size: 12px; }
 .mixer .meter i { display: block; height: 100%; background: var(--green); }
 .mixer .peak { min-height: var(--tap); flex: 1; text-align: left; background: none; }
 .mixer .peak.hot { color: var(--red); }
