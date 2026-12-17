@@ -243,6 +243,7 @@ fn switches_title_and_the_inbox() {
 #[test]
 fn read_all_marks_every_unread_channel_and_dm() {
     let mut c = chat(vec![channel("a", vec![], 2, 0), channel("b", vec![], 0, 0)]);
+    c.songs = vec![channel("jam:s1", vec![], 1, 0), channel("jam:s2", vec![], 0, 0)];
     c.dms.push(DmVm {
         with: MemberId(7),
         name: "x".into(),
@@ -254,9 +255,27 @@ fn read_all_marks_every_unread_channel_and_dm() {
         read_all(&c),
         [
             Command::MarkRead { channel: "a".into() },
+            Command::MarkRead {
+                channel: "jam:s1".into()
+            },
             Command::ReadDm { with: MemberId(7) }
         ]
     );
+}
+
+/// A song's chat looks unread on the song as a channel does (#1125): its count in the badge, its @mentions, and a
+/// muted one never looks unread.
+#[test]
+fn a_song_chat_looks_unread_by_its_own_mute() {
+    let mut n = Notifier::new(MemStorage::default());
+    let mut c = chat(vec![channel("general", vec![], 0, 0)]);
+    c.songs = vec![channel("jam:s1", vec![], 3, 1)];
+    n.feed(URL, &c, T0);
+    let song = |n: &Notifier<MemStorage>| n.vm(T0).channels["jam:s1"].clone();
+    assert!(song(&n).looks_unread() && song(&n).badge() == 1);
+    assert_eq!(n.vm(T0).title_count, 3);
+    n.mute(URL, Some("jam:s1"), Some(0), T0);
+    assert!(!song(&n).looks_unread() && song(&n).badge() == 0, "muted");
 }
 
 fn alert(kind: JamAlertKind) -> JamAlert {
