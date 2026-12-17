@@ -163,7 +163,8 @@ impl LiteNotify {
         let now = now();
         {
             let h = self.host.borrow();
-            // never "here": the room isn't on screen
+            // never "here": the room isn't on screen. Toasts while the window is away, as the shown room's and the
+            // desktop's background rooms (`lite_alert`); focused, the sound and the pill say it
             self.n.view = View {
                 away: h.view.away,
                 ..View::default()
@@ -178,6 +179,7 @@ impl LiteNotify {
             .into_values()
             .filter(|c| c.level != Level::Nothing && c.muted.is_none());
         let (unread, mentions) = loud.fold((0, 0), |(u, m), c| (u + c.unread, m + c.mentions));
+        // a DM always counts, as its alert goes through a mute (`alert_of`)
         let unread = unread + chat.dms.iter().map(|d| d.unread).sum::<u32>();
         let reads = read_all(chat);
         let v =
