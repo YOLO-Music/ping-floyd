@@ -267,7 +267,7 @@ impl MixerWindow {
 
         // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings; Trim
         // goes red saying Clipping while the interface clips before it (its popover says what to turn down)
-        let clip = self.clipping(i, Instant::now());
+        let clip = self.clipping(id, Instant::now());
         let trim = if clip { "Clipping" } else { s.trim_text.as_str() };
         let mut well = div().flex().gap(px(2.)).child(
             set_slot(
@@ -734,7 +734,7 @@ impl MixerWindow {
         }
         p = p.child(colors);
         let t = this.clone();
-        if self.clipping(i, Instant::now()) {
+        if self.clipping(id, Instant::now()) {
             p = p.child(
                 div()
                     .id(("clip-say", id.0))
