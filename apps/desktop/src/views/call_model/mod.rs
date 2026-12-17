@@ -4,7 +4,7 @@
 #![allow(missing_docs)]
 use std::collections::{BTreeMap, BTreeSet};
 
-use pf_core::people::{color_of, letter_of};
+use pf_core::people::{Shown, color_of, letter_of, presence_of};
 use pf_core::{Command, PeopleVm, PersonVm};
 use pf_proto::{AdminReq, MemberId, Voice};
 
@@ -100,6 +100,7 @@ impl Link {
 
 /// What the calls know that the roster doesn't. #978's call wiring fills it; tests and the demo use a fake one.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // what is live right now: mute state, share, camera, click
 pub struct CallFeed {
     /// Who is talking now (the green ring).
     pub speaking: BTreeSet<MemberId>,
@@ -119,6 +120,8 @@ pub struct CallFeed {
     /// Our share and our camera are live (#1002): the dock's Share and Camera say Stop.
     pub sharing: bool,
     pub camera: bool,
+    /// Click for everyone is running: the dock's Click is lit.
+    pub click: bool,
 }
 
 /// Adds each connected friend's delay to their graph, at most once a second (each friend's stats land apart),
@@ -180,6 +183,8 @@ pub struct TileVm {
     /// Their profile picture (a `data:` URL), drawn instead of the letter when it decodes.
     pub pic: Option<String>,
     pub speaking: bool,
+    /// Their status dot on the avatar (Online, Idle, Do Not Disturb).
+    pub shown: Shown,
     /// A friend whose call isn't up yet: dimmed, "Connecting…".
     pub connecting: bool,
     pub mic: Mic,
@@ -270,6 +275,8 @@ pub enum CallAction {
     Mixer,
     /// The soundboard dialog.
     Soundboard,
+    /// Click for everyone (the shared metronome): start it, or stop it for all.
+    Click(bool),
 }
 
 impl CallAction {
@@ -302,6 +309,7 @@ impl CallAction {
             | CallAction::Share(_)
             | CallAction::Camera(_)
             | CallAction::Mixer
+            | CallAction::Click(_)
             | CallAction::Soundboard => None,
         }
     }
@@ -318,9 +326,9 @@ pub struct DockButton {
     pub action: CallAction,
 }
 
-/// The dock's buttons for our Mute and Deafen, Share and Camera (#1002), then Leave. Mixer (#957) joins it from its issue.
+/// The dock's buttons, in today's order: Mute, Deafen, Camera, Share (#1002), Soundboard, Click for everyone, Mixer, Leave.
 /// Each toggles only its own flag (Mute and then Deafen, undeafened, is still muted); Mute shows pressed while deafened.
-fn dock((muted, deafened): (bool, bool), (sharing, camera): (bool, bool)) -> Vec<DockButton> {
+fn dock((muted, deafened): (bool, bool), (sharing, camera, click): (bool, bool, bool)) -> Vec<DockButton> {
     vec![
         DockButton {
             id: "mute",
@@ -343,13 +351,6 @@ fn dock((muted, deafened): (bool, bool), (sharing, camera): (bool, bool)) -> Vec
             },
         },
         DockButton {
-            id: "dock-share",
-            label: if sharing { "Stop sharing" } else { "Share screen" },
-            pressed: Some(sharing),
-            apart: false,
-            action: CallAction::Share(!sharing),
-        },
-        DockButton {
             id: "dock-camera",
             label: if camera { "Stop camera" } else { "Camera" },
             pressed: Some(camera),
@@ -357,11 +358,11 @@ fn dock((muted, deafened): (bool, bool), (sharing, camera): (bool, bool)) -> Vec
             action: CallAction::Camera(!camera),
         },
         DockButton {
-            id: "dock-mixer",
-            label: "Mixer",
-            pressed: None,
+            id: "dock-share",
+            label: if sharing { "Stop sharing" } else { "Share screen" },
+            pressed: Some(sharing),
             apart: false,
-            action: CallAction::Mixer,
+            action: CallAction::Share(!sharing),
         },
         DockButton {
             id: "dock-soundboard",
@@ -369,6 +370,24 @@ fn dock((muted, deafened): (bool, bool), (sharing, camera): (bool, bool)) -> Vec
             pressed: None,
             apart: false,
             action: CallAction::Soundboard,
+        },
+        DockButton {
+            id: "dock-click",
+            label: if click {
+                "Stop the click for everyone"
+            } else {
+                "Click for everyone"
+            },
+            pressed: Some(click),
+            apart: false,
+            action: CallAction::Click(!click),
+        },
+        DockButton {
+            id: "dock-mixer",
+            label: "Mixer",
+            pressed: None,
+            apart: false,
+            action: CallAction::Mixer,
         },
         DockButton {
             id: "leave-voice",
@@ -421,6 +440,7 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         color: color_of(&p.name),
         pic: p.pic.clone(),
         speaking: feed.speaking.contains(&p.id),
+        shown: presence_of(p.presence.as_ref()),
         connecting: with_me && !p.is_me && link.is_none(),
         mic: Mic::of(muted, deafened),
         muted_for_me: !p.is_me && p.ears.muted,
@@ -450,7 +470,7 @@ pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
         },
         alone: tiles.iter().all(|t| t.you),
         tiles,
-        dock: dock(mic, (feed.sharing, feed.camera)),
+        dock: dock(mic, (feed.sharing, feed.camera, feed.click)),
     })
 }
 
@@ -725,24 +745,31 @@ pub(super) mod tests {
             [
                 ("mute", Some(true), false),
                 ("deafen", Some(false), false),
-                ("dock-share", Some(false), false),
                 ("dock-camera", Some(false), false),
-                ("dock-mixer", None, false),
+                ("dock-share", Some(false), false),
                 ("dock-soundboard", None, false),
+                ("dock-click", Some(false), false),
+                ("dock-mixer", None, false),
                 ("leave-voice", None, true)
             ]
         );
-        assert_eq!(s.dock[2].action, CallAction::Share(true));
+        assert_eq!(s.dock[3].action, CallAction::Share(true));
+        assert_eq!(s.dock[5].action, CallAction::Click(true));
         let live = CallFeed {
             sharing: true,
             camera: true,
+            click: true,
             ..CallFeed::default()
         };
         let d = call_screen(&r, &live).unwrap().dock;
-        assert_eq!((d[2].label, d[3].label), ("Stop sharing", "Stop camera"));
+        assert_eq!((d[3].label, d[2].label), ("Stop sharing", "Stop camera"));
         assert_eq!(
-            (&d[2].action, &d[3].action),
-            (&CallAction::Share(false), &CallAction::Camera(false))
+            (&d[3].action, &d[2].action, &d[5].action),
+            (
+                &CallAction::Share(false),
+                &CallAction::Camera(false),
+                &CallAction::Click(false)
+            )
         );
         assert_eq!(
             s.dock[0].action.command(),
@@ -758,7 +785,7 @@ pub(super) mod tests {
                 deafened: true
             })
         );
-        assert_eq!(s.dock[6].action.command(), Some(Command::SetVoice(None)));
+        assert_eq!(s.dock[7].action.command(), Some(Command::SetVoice(None)));
         assert_eq!(CallAction::OpenEars(MemberId(2)).command(), None);
         assert_eq!(
             CallAction::Ring(MemberId(3)).command(),

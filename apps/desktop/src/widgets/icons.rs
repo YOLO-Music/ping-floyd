@@ -53,6 +53,7 @@ icons!(
     "settings",
     "signal",
     "sliders-vertical",
+    "timer",
     "smile",
     "smile-plus",
     "square",

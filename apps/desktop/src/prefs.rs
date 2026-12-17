@@ -31,6 +31,10 @@ pub struct Prefs {
     pub show_dock_icon: bool,
     /// Windows: the one-time "still running in the tray" balloon was shown.
     pub tray_hint_shown: bool,
+    /// The in-game overlay (off until you turn it on): who is in your call, over your game.
+    pub overlay: bool,
+    /// Its corner of the main display (`ingame::Corner`'s key).
+    pub overlay_corner: String,
 }
 
 impl Default for Prefs {
@@ -44,6 +48,8 @@ impl Default for Prefs {
             show_menu_bar: true,
             show_dock_icon: true,
             tray_hint_shown: false,
+            overlay: false,
+            overlay_corner: crate::ingame::Corner::default().key().into(),
         }
     }
 }

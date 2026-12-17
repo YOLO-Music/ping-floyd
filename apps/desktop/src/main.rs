@@ -248,6 +248,7 @@ fn main() -> anyhow::Result<()> {
         let opening = cx.open_window(opts, move |window, cx| {
             let shell = cx.new(|cx| Shell::new(wiring, cx));
             Shell::attach_window(&shell, window, cx); // the close button and the tray (#1082)
+            Shell::attach_keys(&shell, window, cx); // global hotkeys, push-to-talk, the overlay (#999)
             shell
         });
         // the window opens on a task: a failure must end the process, not leave it running without a window

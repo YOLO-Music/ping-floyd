@@ -4519,6 +4519,7 @@ dependencies = [
  "pf-plugins",
  "pf-proto",
  "pf-rtc",
+ "raw-window-handle",
  "rusty-leveldb",
  "semver",
  "serde",

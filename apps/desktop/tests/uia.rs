@@ -48,6 +48,7 @@ fn free_port() -> u16 {
 /// The app joins its saved last room on a local `wrangler dev`, and UIA sees the lists and the message box.
 #[test]
 #[ignore = "needs an interactive Windows desktop and `npm ci` in server/"]
+#[allow(clippy::too_many_lines)] // one script: wrangler, the app, UIA, clean-up
 fn the_room_view_exposes_the_message_list_and_box() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let built = Command::new(env!("CARGO"))
@@ -62,7 +63,16 @@ fn the_room_view_exposes_the_message_list_and_box() {
     let _ = std::fs::remove_dir_all(&tmp);
     let port = free_port();
     let mut wrangler = Command::new("cmd")
-        .args(["/C", "npx", "wrangler", "dev", "--port", &port.to_string()])
+        .args([
+            "/C",
+            "npx",
+            "wrangler",
+            "dev",
+            "--ip",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ])
         .args(["--inspector-port", &free_port().to_string(), "--persist-to"])
         .arg(tmp.join("wrangler"))
         .current_dir(root.join("server"))

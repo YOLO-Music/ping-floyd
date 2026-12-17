@@ -416,6 +416,7 @@ impl Shell {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_lines)] // one card a group: the window, voice and audio, updates
     fn app_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let pr = &self.prefs;
         let mut c = card("The window")
@@ -475,7 +476,7 @@ impl Shell {
                 click(this, move |s, _| s.send_command(Command::SetAudioQuality(q))),
             ));
         }
-        let voice = card("Voice and audio")
+        let mut voice = card("Voice and audio")
             .child("Audio quality")
             .child(quality)
             .child(switch(
@@ -484,7 +485,29 @@ impl Shell {
                 "You stop hearing the instrument tracks; their voices stay.",
                 off,
                 click(this, move |s, _| s.send_command(Command::SetInstrumentsOff(!off))),
+            ))
+            .child(switch(
+                "overlay",
+                "In-game overlay",
+                "A small window over your game while you are in voice: who is talking, and Mute and Deafen.",
+                pr.overlay,
+                click(this, |s, cx| s.set_prefs(|p| p.overlay = !p.overlay, cx)),
             ));
+        if pr.overlay {
+            let here = crate::ingame::Corner::from_key(&pr.overlay_corner);
+            let mut corners = div().flex().flex_wrap().gap_1();
+            for (i, c) in crate::ingame::Corner::ALL.into_iter().enumerate() {
+                corners = corners.child(choice(
+                    ("overlay-corner", i),
+                    c.label(),
+                    here == c,
+                    click(this, move |s, cx| {
+                        s.set_prefs(|p| p.overlay_corner = c.key().into(), cx);
+                    }),
+                ));
+            }
+            voice = voice.child("Overlay corner").child(corners);
+        }
         // shortcut: the failed state's release-page link (`UpdateState::Failed.download`, #960) lands with that branch;
         // then open it with `cx.open_url`.
         let t = this.clone();
