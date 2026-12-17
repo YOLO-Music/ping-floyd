@@ -412,7 +412,7 @@ impl Shell {
         };
         // the song plays on the app's one engine, and an open song holds its device open
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
-        let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()));
+        let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()), Some(w.mixer.vm.clone()));
         let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, cx));
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
