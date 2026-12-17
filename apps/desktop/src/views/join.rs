@@ -5,20 +5,22 @@ use gpui::{
 };
 use pf_core::Phase;
 
-use super::{ERROR, Shell, button};
+use super::{ERROR, Shell, button, problem_text, retry_text};
 use crate::update::update_box;
-use crate::widgets::list;
+use crate::widgets::list_picking;
 
 impl Shell {
     pub(super) fn render_join(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        let connecting = matches!(self.room.phase, Phase::Connecting);
-        let error = match &self.room.phase {
-            Phase::Failed(p) | Phase::Removed(p) => Some(p.message.clone()),
-            _ => self.form_error.clone(),
+        let typed = self.address.read(cx).text().trim().to_string();
+        let waiting = matches!(self.room.phase, Phase::Connecting | Phase::Reconnecting { .. });
+        // a failure shows over the fields, which a launch join has filled
+        let (status, error) = match &self.room.phase {
+            Phase::Connecting => (Some("Connecting…".to_string()), None),
+            Phase::Reconnecting { attempt } => (Some(retry_text(*attempt)), None),
+            Phase::Failed(p) | Phase::Removed(p) => (None, Some(problem_text(&typed, p))),
+            _ => (None, self.form_error.clone()),
         };
-        let typed = self.address.read(cx).text().trim().to_lowercase();
-        let known = self.saved.rooms.iter().any(|r| r.address == typed);
         let mut card = div()
             .w(px(420.))
             .flex()
@@ -33,47 +35,60 @@ impl Shell {
         if !self.saved.rooms.is_empty() {
             let names: Vec<SharedString> = self.saved.rooms.iter().map(|r| r.address.clone().into()).collect();
             let rooms = self.saved.rooms.clone();
-            let t = this.clone();
-            card = card
-                .child("Your rooms")
-                .child(list("recent", "Your rooms", &names, None, move |i, _, cx| {
+            let (t_sel, t_pick) = (this.clone(), this.clone());
+            card = card.child("Your rooms").child(list_picking(
+                "recent",
+                "Your rooms",
+                &names,
+                self.saved_row,
+                // the arrow keys only move the highlight: Enter or a click joins
+                move |i, _, cx| {
+                    t_sel
+                        .update(cx, |s, cx| {
+                            s.saved_row = Some(i);
+                            cx.notify();
+                        })
+                        .ok();
+                },
+                Some(move |i: usize, _: &mut gpui::Window, cx: &mut gpui::App| {
                     let r = rooms[i].clone();
-                    t.update(cx, |s, cx| {
-                        s.address.update(cx, |t, cx| t.set_text(&r.address, cx));
-                        s.password.update(cx, |t, cx| t.set_text(&r.password, cx));
-                        s.join_typed(cx);
-                    })
-                    .ok();
-                }));
+                    t_pick
+                        .update(cx, |s, cx| {
+                            s.address.update(cx, |t, cx| t.set_text(&r.address, cx));
+                            s.password.update(cx, |t, cx| t.set_text(&r.password, cx));
+                            s.join_typed(cx);
+                        })
+                        .ok();
+                }),
+            ));
         }
         let t = this.clone();
-        let join = button("join", if connecting { "Joining…" } else { "Join" }).on_click(move |_, _, cx| {
+        let join = button("join", if waiting { "Joining…" } else { "Join" }).on_click(move |_, _, cx| {
             t.update(cx, Shell::join_typed).ok();
         });
         card = card.child(div().flex().gap_2().child(join));
-        if connecting {
+        if waiting {
             let t = this.clone();
             card = card.child(button("cancel", "Cancel").on_click(move |_, _, cx| {
+                t.update(cx, Shell::cancel_join).ok();
+            }));
+        }
+        if self.saved.find(&typed).is_some() {
+            let t = this.clone();
+            card = card.child(button("forget", "Forget this room").on_click(move |_, _, cx| {
                 t.update(cx, |s, cx| {
-                    s.send_command(pf_core::Command::Leave);
-                    s.joining = None;
+                    let a = s.address.read(cx).text().trim().to_string();
+                    if let Err(e) = s.saved.forget(&a) {
+                        tracing::warn!("forgetting the room: {e}");
+                    }
+                    s.saved_row = None;
                     cx.notify();
                 })
                 .ok();
             }));
         }
-        if known {
-            let t = this.clone();
-            card = card.child(button("forget", "Forget this room").on_click(move |_, _, cx| {
-                t.update(cx, |s, cx| {
-                    let a = s.address.read(cx).text().trim().to_lowercase();
-                    if let Err(e) = s.saved.forget(&a) {
-                        tracing::warn!("forgetting the room: {e}");
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }));
+        if let Some(s) = status {
+            card = card.child(div().id("join-status").role(gpui::Role::Status).child(s));
         }
         if let Some(e) = error {
             card = card.child(
