@@ -133,6 +133,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         mine: BTreeSet::new(),
         voice: None,
         mic: None,
+        rec_mute: (None, false),
         status: None,
         nonce: 0,
         pics: BTreeMap::new(),
@@ -272,6 +273,8 @@ struct Store<S, C, I, R> {
     mine: BTreeSet<MsgId>,
     voice: Option<String>,
     mic: Option<(bool, bool)>,
+    /// A take of ours under way: its song, and whether it muted us (today's `jam.muteFor`, `jam.recMuted`).
+    rec_mute: (Option<String>, bool),
     /// Our last status, emoji, presence and activity: the room forgets them when it restarts.
     status: Option<ClientMsg>,
     nonce: u64,
@@ -459,6 +462,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     self.mark(&nonce, Delivery::Failed);
                 }
             }
+            self.rec_mute();
             self.sync_calls();
             self.publish();
         }
@@ -569,6 +573,30 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
 
     fn call(&self, e: CallEvent) {
         let _ = self.out.calls.send(e);
+    }
+
+    /// A take mutes you in voice (today's `recMute`): friends shouldn't hear it, but a song's jam voice hears it live.
+    /// The end unmutes only if the take muted you; already muted stays muted.
+    fn rec_mute(&mut self) {
+        let take = self.jam.my_take();
+        if take == self.rec_mute.0 {
+            return;
+        }
+        let (muted, deafened) = self.mic.unwrap_or_default();
+        match &take {
+            Some(song) if !muted && self.voice.as_deref() != Some(&format!("jam:{song}")) => {
+                self.mic = Some((true, deafened));
+                self.send(&ClientMsg::Mic { muted: true, deafened });
+                self.rec_mute.1 = true;
+            }
+            None if std::mem::take(&mut self.rec_mute.1) => {
+                self.mic = Some((false, deafened));
+                self.send(&ClientMsg::Mic { muted: false, deafened });
+            }
+            _ => {}
+        }
+        self.rec_mute.0 = take;
+        self.jam.set_rec_muted(self.rec_mute.1);
     }
 
     /// Tells the calls what changed: who to call (our voice channel, as the roster has it; ghosts stay until they're
@@ -683,6 +711,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
             Command::SetMic { muted, deafened } => {
                 self.mic = Some((muted, deafened));
+                // your own Mute or Unmute now: a take's end doesn't undo it
+                self.rec_mute.1 = false;
+                self.jam.set_rec_muted(false);
                 self.send(&ClientMsg::Mic { muted, deafened });
                 // the click for everyone is silent while deafened
                 let fx = self
@@ -1376,6 +1407,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.mine.clear();
         self.voice = None;
         self.mic = None;
+        self.rec_mute = (None, false);
         self.status = None;
         self.pics.clear();
         self.profiles.clear();

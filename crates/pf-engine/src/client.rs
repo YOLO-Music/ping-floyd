@@ -243,6 +243,11 @@ impl JamHandle {
     pub fn strip_level(&self, strip: usize) -> Option<Level> {
         self.shared.meters.strip(strip)
     }
+
+    /// A strip's RMS after its fader, its peaks left to the meters (the jam room's No signal).
+    pub fn strip_rms(&self, strip: usize) -> Option<f32> {
+        self.shared.meters.strip_rms(strip)
+    }
 }
 
 impl Client {

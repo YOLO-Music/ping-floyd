@@ -140,6 +140,8 @@ pub struct Track {
     pub gain: f64,
     /// Left −1 … right 1 (0 centre), for everyone: the same balance law as the mixer's.
     pub pan: f64,
+    /// Stereo (the room's default) or mono, for everyone.
+    pub stereo: bool,
     pub instrument: bool,
     pub clips: Vec<Clip>,
 }
@@ -276,6 +278,7 @@ impl Song {
                 mute: t.get("mute").and_then(Value::as_bool).unwrap_or(false),
                 gain: t.get("gain").and_then(Value::as_f64).unwrap_or(1.0),
                 pan: t.get("pan").and_then(Value::as_f64).unwrap_or(0.0).clamp(-1.0, 1.0),
+                stereo: t.get("stereo").and_then(Value::as_bool).unwrap_or(true),
                 instrument: t.get("sound").is_some_and(|s| !s.is_null()),
                 clips: arr(t, "clips").iter().map(clip_of).collect(),
             })

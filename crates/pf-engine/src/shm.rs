@@ -221,6 +221,11 @@ impl SharedMeters {
         self.monitor_peak.fetch_max(monitor.to_bits(), Relaxed);
     }
 
+    /// A strip's RMS, leaving its peaks to the meters.
+    pub(crate) fn strip_rms(&self, strip: usize) -> Option<f32> {
+        Some(f32::from_bits(self.strips.get(strip)?[1].load(Relaxed)))
+    }
+
     /// A strip's levels; reading starts its peaks over.
     pub(crate) fn strip(&self, strip: usize) -> Option<Level> {
         let [peak, rms, input, auto] = self.strips.get(strip)?;
