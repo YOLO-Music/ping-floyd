@@ -1,13 +1,16 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
+mod account;
 pub mod call_model;
 pub mod call_view;
 mod chat;
+mod demo;
 pub mod ears;
 mod frame;
 mod host;
 pub mod jam;
 mod join;
+mod lite;
 mod overlay;
 mod rail;
 mod room;
@@ -59,8 +62,21 @@ use crate::{APP_NAME, write_bench_line};
 
 use crate::prefs::{self, Prefs};
 
+/// Screens a test copy opens by itself once in a room (`--open-settings`, `--open-jam`, `--jam-mode`).
+#[derive(Default)]
+pub struct Demo {
+    /// A User settings section by name.
+    pub settings: Option<String>,
+    /// A folder of audio and MIDI files for a new song.
+    pub jam: Option<PathBuf>,
+    /// The jam room's mode: `mix`, `chat` or `notes`.
+    pub mode: Option<String>,
+}
+
 /// What start-up hands the shell.
 pub struct Wiring {
+    /// Test-only screens to open.
+    pub demo: Demo,
     /// Commands to the `Store`.
     pub commands: mpsc::UnboundedSender<Command>,
     /// The latest view models.
@@ -89,6 +105,8 @@ pub struct Wiring {
     pub account: pf_core::AccountCore,
     /// What the account stores: it syncs this device's rooms and name through it, so a forgotten room is noted there.
     pub account_store: crate::account_store::SyncStorage,
+    /// Makes another `Store` for a saved room kept live in the background (a lite session).
+    pub lite: Box<dyn Fn() -> pf_core::Core>,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
     pub server: String,
     /// The settings folder.
@@ -407,12 +425,16 @@ pub struct Shell {
     tray_ui: Option<tray::TrayUi>,
     /// Files in chat (#998).
     files_ui: files::FilesUi,
+    /// Saved rooms kept connected in the background (#997).
+    lite: lite::LiteUi,
+    /// Settings › Account: sign in, create, reset, the password, devices.
+    acct_ui: account::AccountUi,
 }
 
 impl Shell {
     /// Builds the shell, starts watching the view models, and opens the last named room when there is one.
     #[allow(clippy::too_many_lines)] // wiring: one watcher task per view model
-    pub fn new(w: Wiring, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut w: Wiring, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         let submit = |this: gpui::WeakEntity<Self>, f: fn(&mut Self, &mut Context<Self>)| {
             move |_: &str, _: &mut Window, cx: &mut App| {
@@ -470,6 +492,7 @@ impl Shell {
         ] {
             let _ = w.commands.send(c);
         }
+        let demo = std::mem::take(&mut w.demo);
         let admin_in = AdminInputs {
             text: cx.new(|cx| TextInput::new("New text channel", "channel name", cx)),
             voice: cx.new(|cx| TextInput::new("New voice channel", "voice channel name", cx)),
@@ -566,6 +589,7 @@ impl Shell {
 
         let share = share::ShareView::start(w.share, w.previews, cx);
         let launch = saved.launch().cloned();
+        let notify_store = w.account_store.notify_store();
         let returning = !saved.rooms.is_empty() || !saved.name.is_empty();
         let mut shell = Self {
             commands: w.commands,
@@ -641,15 +665,18 @@ impl Shell {
             os_dark: false,
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
-            notify_ui: notify::NotifyUi::new(&w.settings, cx),
+            notify_ui: notify::NotifyUi::new(notify_store, cx),
             events_ui: events::EventsUi::default(),
             tray_ui: None,
             files_ui: files::FilesUi::default(),
+            lite: lite::LiteUi::new(w.lite),
+            acct_ui: account::AccountUi::new(cx),
         };
         shell.voice_ui.cue_out = cue_out;
         shell.whats_new = shell.updater.whats_new(&shell.settings);
         shell.start_files(w.files, cx);
         shell.start_people(cx);
+        Shell::start_demo(demo, cx);
         // the launch join fills the form now (a failure shows over it) and starts once the account is ready (join.rs)
         if let Some(r) = launch {
             shell.address.update(cx, |t, cx| t.set_text(&r.address, cx));
@@ -704,6 +731,7 @@ impl Shell {
         }
         self.room = v;
         self.sync_feed();
+        self.lite_sync(cx);
         cx.notify();
     }
 

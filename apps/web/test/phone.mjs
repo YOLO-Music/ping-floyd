@@ -119,7 +119,7 @@ async function page(phone) {
   // the test reads each call's WebRTC stats (packets and levels), never its sound
   // a Notification stand-in: records what is shown and every ask for permission (headless has no real prompt)
   await send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `window.__notes = []; window.__asked = 0; window.Notification = class { static permission = 'default'; static requestPermission() { __asked++; Notification.permission = 'granted'; return Promise.resolve('granted'); } constructor(title, o) { __notes.push({ title, ...o }); } close() {} };`
+    source: `window.__notes = []; window.__asked = 0; window.Notification = class { static permission = 'default'; static requestPermission() { __asked++; Notification.permission = 'granted'; return Promise.resolve('granted'); } constructor(title, o) { __notes.push({ title, ...o }); } close() {} }; ServiceWorkerRegistration.prototype.showNotification = function (title, o) { __notes.push({ title, ...o, viaSW: true }); return Promise.resolve(); };`
   });
   // the message cue is two oscillators: the test counts what was scheduled, never hears it
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__osc = 0; const co = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { __osc++; return co.call(this); };` });
@@ -492,7 +492,12 @@ try {
   await a.tap('.tab:nth-child(4)');
   await sleep(3200);
   await say('again');
+  check('the service worker is registered at / and shows it through registration.showNotification', await a.until(`return (await navigator.serviceWorker.getRegistration('/'))?.active?.scriptURL.endsWith('/sw.js') && __notes.some((n) => n.viaSW && n.data?.kind === 'channel' && n.tag === 'channel-general')`), await a.evaluate(`return JSON.stringify(__notes)`));
+  const swh = await a.evaluate(`const r = await fetch('/sw.js'); return r.headers.get('cache-control') + ' ' + (r.headers.get('content-type') ?? '')`);
+  check('/sw.js is served no-cache as JavaScript', /no-cache.*javascript/.test(swh), swh);
   check('away with permission: a browser notification (no toast)', await a.until(`return __notes.some((n) => /bob in #general/.test(n.title) && n.body === 'again') && !$('.toast-card')`), await a.evaluate(`return JSON.stringify(__notes)`));
+  await a.evaluate(`navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open', target: { kind: 'channel', to: 'general' } } }))`);
+  check('a click on a system notification (the worker message) opens its channel', await a.until(`return $('.tab[aria-current]').textContent === 'Chat'`));
   // mute the room for an hour: no more alerts, the title goes amber, Unmute puts it back
   await a.tap('.tab:nth-child(1)');
   await more('Notifications');

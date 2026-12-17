@@ -11,6 +11,7 @@ use pf_core::{
     AuxSource, EngineChange, EngineInput, Mixer, MixerCommand as C, Plugin, SlotAt, Storage, StripId, Track,
     spawn_mixer,
 };
+use serde_json::json;
 
 fn at(strip: u32, slot: usize) -> SlotAt {
     SlotAt {
@@ -1430,6 +1431,30 @@ fn a_daw_strip_without_a_loopback_plays_a_virtual_cable_in_an_aux_slot() {
 }
 
 #[test]
+fn a_cable_strip_past_the_four_aux_slots_says_why_it_is_silent() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let cable = pf_core::AudioDevice {
+        name: "CABLE Output (VB-Audio Virtual Cable)".into(),
+        ..device("vb", 2, 0, None)
+    };
+    m.apply(C::Devices(vec![device("x", 2, 2, None), cable]), &st);
+    m.apply(C::Device("x".into()), &st);
+    for app in ["A", "B", "C", "D"] {
+        m.apply(C::AddApp(app.into()), &st);
+    }
+    m.apply(C::AddDaw, &st);
+    let vm = m.vm();
+    let last = vm.strips.last().unwrap();
+    assert!(last.cable);
+    assert_eq!(
+        last.note.as_deref(),
+        Some("Four apps or cables already play: remove one to hear this one")
+    );
+}
+
+#[test]
 fn an_insert_failure_marks_its_slot_only_while_that_plug_in_sits_there() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
@@ -1463,12 +1488,18 @@ fn a_plug_in_that_crashed_the_engine_twice_is_kept_off_until_turned_back_on() {
         },
         &st,
     );
-    let crashed = C::Crashed {
+    let crashed = |uid: &str| C::Crashed {
         strip: 0,
         slot: 0,
         name: "Fuzz".into(),
+        uid: uid.into(),
     };
-    assert!(m.apply(crashed, &st).is_empty(), "the engine bypassed it already");
+    m.apply(crashed("b"), &st);
+    assert!(
+        !m.vm().strips[0].slots[0].bypass,
+        "another plug-in crashed there: a late notice"
+    );
+    assert!(m.apply(crashed("a"), &st).is_empty(), "the engine bypassed it already");
     let slot = &m.vm().strips[0].slots[0];
     assert!(slot.bypass);
     assert_eq!(
@@ -1589,6 +1620,53 @@ fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_tr
         &st,
     );
     assert_eq!(strips(&out)[1].slots[0].as_ref().unwrap().uid, "VST3-fuzz");
+}
+
+#[test]
+fn jam_dry_flips_are_kept_in_the_racks_file_across_a_song_close() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let open = |m: &mut Mixer, on: bool| {
+        let tracks = if on {
+            vec![pf_core::JamRack {
+                track: "a".into(),
+                name: "A".into(),
+                gain_db: 0.0,
+                pan: 0.0,
+            }]
+        } else {
+            vec![]
+        };
+        m.apply(
+            C::JamRacks {
+                song: "s1".into(),
+                tracks,
+            },
+            &st,
+        );
+    };
+    open(&mut m, true);
+    let out = m.apply(
+        C::JamDry {
+            track: "a".into(),
+            clips: vec![json!(7)],
+        },
+        &st,
+    );
+    assert!(out.is_empty(), "a flip is no engine change: {out:?}");
+    assert_eq!(m.vm().jam[0].dry, vec![json!(7)]);
+    assert_eq!(m.vm().jam[0].key, "jam-s1-a");
+    open(&mut m, false);
+    open(&mut m, true);
+    assert_eq!(m.vm().jam[0].dry, vec![json!(7)], "kept with no plug-ins in the rack");
+    m.apply(
+        C::JamDry {
+            track: "a".into(),
+            clips: vec![],
+        },
+        &st,
+    );
+    assert_eq!(st.get("rack:jam-s1-a"), None, "all Wet and no plug-ins: no file");
 }
 
 #[test]
