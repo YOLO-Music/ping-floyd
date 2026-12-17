@@ -278,8 +278,9 @@ impl LivePlugins {
 impl InputSpec {
     pub(crate) fn to_route(self) -> InputRoute {
         match self {
-            Self::Mono(c) => InputRoute::Mono(c),
-            Self::Stereo(c) => InputRoute::Stereo(c),
+            // No interface has 65,536 channels: an absurd one saturates to a channel the device lacks (silence).
+            Self::Mono(c) => InputRoute::Mono(u16::try_from(c).unwrap_or(u16::MAX)),
+            Self::Stereo(c) => InputRoute::Stereo(u16::try_from(c).unwrap_or(u16::MAX - 1)),
         }
     }
 }
