@@ -129,7 +129,14 @@ fn on_menu(this: &WeakEntity<Shell>, which: Which) -> impl Fn(Point<Pixels>, Wor
 /// The message box and the edit box.
 pub(super) fn boxes(this: &WeakEntity<Shell>, cx: &mut Context<Shell>) -> (Entity<Editor>, Entity<Editor>) {
     let message = cx.new(|cx| {
+        let paste = this.clone();
         Editor::new("Message", "Message", cx)
+            .on_paste_files(move |item, window, cx| {
+                let (this, item) = (paste.clone(), item.clone());
+                window.defer(cx, move |_, cx| {
+                    this.update(cx, |s, cx| s.paste_files(&item, cx)).ok();
+                });
+            })
             .on_submit(later(this, |s, _, cx| s.send_typed(cx)))
             .on_change(later(this, Shell::typed))
             .on_menu(on_menu(this, Which::Message))
@@ -495,6 +502,9 @@ impl Shell {
             col = col.child(format_bar("format-bar", &self.message, active));
         }
         let p = super::pal();
+        let clip = box_btn("file-btn", "Send a file", false)
+            .child(crate::widgets::icon("paperclip", 20., rgb(p.muted)))
+            .on_click(cx.listener(|_, _, _, cx| Shell::pick_files(cx)));
         let aa = box_btn("aa", "Formatting", self.compose.bar)
             .font_weight(gpui::FontWeight::BOLD)
             .child("Aa")
@@ -521,7 +531,7 @@ impl Shell {
             .children(self.render_pop(cx));
         // today's .composer: one rounded field the width of the column, its buttons inside on the right
         col.child(
-            div()
+            Self::drop_target(div(), cx)
                 .relative()
                 .w_full()
                 .flex()
@@ -530,6 +540,7 @@ impl Shell {
                 .pr(gpui::rems(6. / 16.))
                 .rounded(gpui::rems(8. / 16.))
                 .bg(rgb(p.input))
+                .child(clip)
                 .child(boxed)
                 .child(aa)
                 .child(smiley)
