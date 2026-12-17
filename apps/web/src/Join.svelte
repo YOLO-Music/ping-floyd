@@ -1,13 +1,12 @@
 <script>
   // The join card: a room name, your name and the room's password, and the rooms joined on this device as rows.
-  import { core, join, savedRooms, forgetRoom } from './core.svelte.js';
+  import { core, join, saved, forgetRoom } from './core.svelte.js';
   import { setTypedPassword } from './page.svelte.js';
 
   let address = $state(localStorage.address ?? '');
   let name = $state(localStorage.name ?? '');
-  let password = $state(savedRooms().find((r) => r.address === localStorage.address)?.password ?? '');
+  let password = $state(saved.rooms.find((r) => r.address === localStorage.address)?.password ?? '');
   let error = $state('');
-  let rooms = $state(savedRooms());
 
   const phase = $derived(core.room.phase);
   const status = $derived(
@@ -15,7 +14,10 @@
   );
 
   // a half-typed password holds back an update's reload (a saved one comes back by itself)
-  setTypedPassword(() => !!password && password !== rooms.find((r) => r.address === address.trim().toLowerCase())?.password);
+  $effect(() => {
+    setTypedPassword(() => !!password && password !== saved.rooms.find((r) => r.address === address.trim().toLowerCase())?.password);
+    return () => setTypedPassword(() => false);
+  });
 
   function go(e) {
     e?.preventDefault();
@@ -32,10 +34,6 @@
     password = r.password ?? '';
     if (name.trim()) go();
   }
-  function forget(r) {
-    forgetRoom(r.address);
-    rooms = savedRooms();
-  }
 </script>
 
 <main class="join">
@@ -46,13 +44,13 @@
     <label>Password <input type="password" bind:value={password} autocomplete="current-password" placeholder="if the room has one" /></label>
     <button class="primary" type="submit" disabled={!core.ready || phase.kind === 'connecting'}>{core.ready ? 'Join' : 'Loading…'}</button>
     <p class="join-status" role="status">{status}</p>
-    {#if rooms.length}
+    {#if saved.rooms.length}
       <h2>Your rooms</h2>
       <ul class="rooms">
-        {#each rooms as r (r.address)}
+        {#each saved.rooms as r (r.address)}
           <li>
             <button type="button" class="room-row" onclick={() => pick(r)}>{r.address}</button>
-            <button type="button" class="icon" aria-label={`Forget ${r.address}`} onclick={() => forget(r)}>×</button>
+            <button type="button" class="icon" aria-label={`Forget ${r.address}`} onclick={() => forgetRoom(r.address)}>×</button>
           </li>
         {/each}
       </ul>

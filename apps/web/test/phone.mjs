@@ -107,6 +107,11 @@ async function page(phone) {
     await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   } else await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   const touch = (type, x, y) => send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const key = async (k) => {
+    const code = { Escape: 27 }[k];
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code: k, windowsVirtualKeyCode: code });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: code });
+  };
   const tap = async (sel) => {
     const [x, y] = await evaluate(`const r = $(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
     await touch('touchStart', x, y);
@@ -117,7 +122,7 @@ async function page(phone) {
     await send('Page.navigate', { url });
     await until(`return document.readyState === 'complete'`);
   };
-  return { send, evaluate, until, touch, tap, go };
+  return { send, evaluate, until, touch, tap, key, go };
 }
 const join = (p, room, name) =>
   p.evaluate(`const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
@@ -203,7 +208,7 @@ try {
   await sleep(600);
   await a.touch('touchEnd', mx, my);
   await a.until(`return !!$('.sheet')`);
-  await a.evaluate(`$('.sheet').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await a.key('Escape');
   check('the action sheet closes on Escape, the focus back on the message', await a.until(`return !$('.sheet') && document.activeElement === $$('.msg').at(-1)`));
   await a.touch('touchStart', mx, my);
   await sleep(600);
@@ -211,6 +216,36 @@ try {
   await a.until(`return !!$('.sheet')`);
   await a.evaluate(`history.back()`);
   check('the action sheet closes on Back', await a.until(`return !$('.sheet')`));
+  const longPress = async () => {
+    await a.touch('touchStart', mx, my);
+    await sleep(600);
+    await a.touch('touchEnd', mx, my);
+    return a.until(`return !!$('.sheet')`);
+  };
+  await longPress();
+  const [sx, sy] = await a.evaluate(`const r = $('.sheet-body').getBoundingClientRect(); return [r.x + r.width / 2, r.y + 10]`);
+  for (const [dy, step] of [[0, 0], [40, 1], [90, 2], [140, 3]]) await a.touch(step ? 'touchMove' : 'touchStart', sx, sy + dy);
+  await a.touch('touchEnd', sx, sy + 140);
+  check('the action sheet closes on a swipe down', await a.until(`return !$('.sheet')`));
+  await longPress();
+  await a.tap('.sheet .rows button'); // Reply
+  check('Reply leaves the focus in the message box', await a.until(`return !$('.sheet') && !!$('.replying') && document.activeElement === $('.composer input')`));
+  await a.evaluate(`$('.replying button').click(); document.activeElement.blur()`);
+  await a.tap('.top [aria-label="More"]');
+  await a.until(`return !!$('.sheet')`);
+  await a.tap('.sheet .rows button:nth-child(2)'); // Mentions
+  await sleep(500);
+  check('⋯ → Mentions: a sheet opened from a sheet stays open', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Mentions'`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  check('the rail shows the room just joined', await a.evaluate(`return !!$('.room-icon.here')`));
+  // a first DM (on the computer): its conversation opens and stays
+  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  await b.until(`return !!$('.person-card')`);
+  await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Message').click()`);
+  await sleep(800);
+  check('Message on a person card opens a DM with them', await b.until(`return $('.top .title').textContent === 'ann' && /ann/.test($('.composer input').placeholder)`));
+  await b.evaluate(`$$('.sidebar .chan')[0].click()`);
 
   // finger-sized controls
   const small = await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
@@ -222,6 +257,15 @@ try {
   await a.evaluate(`$('.composer input').focus()`);
   check('phone: typing hides the tabs and the voice bar', await a.until(`return document.body.classList.contains('typing-open') && getComputedStyle($('.tabs')).display === 'none' && getComputedStyle($('.voice-bar')).display === 'none'`));
   await a.evaluate(`document.activeElement.blur()`);
+
+  // a channel with history opens at its newest message (a third phone joins after 30 more)
+  await b.evaluate(`const i = $('.composer input'), f = $('.composer');
+    for (let n = 1; n <= 6; n++) { i.value = 'line ' + n + ' ' + 'long words '.repeat(30); i.dispatchEvent(new Event('input', { bubbles: true })); f.requestSubmit(); await new Promise((r) => setTimeout(r, 700)); }`);
+  await b.until(`return $$('.msg .text').some((t) => t.textContent.startsWith('line 6 '))`, 15000);
+  const c = await page(true);
+  await c.go(SITE);
+  await join(c, room, 'cy');
+  check('a channel with history opens at its newest message', await c.until(`const l = $('.messages'); return l && l.scrollHeight > l.clientHeight && l.scrollHeight - l.scrollTop - l.clientHeight < 4 && $$('.msg .text').some((t) => t.textContent.startsWith('line 6 '))`, 15000), await c.evaluate(`const l = $('.messages'); return l ? [l.scrollHeight, l.clientHeight, l.scrollTop, $$('.msg').length].join() : 'no list'`));
 
   // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
   fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));

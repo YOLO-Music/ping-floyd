@@ -1,59 +1,74 @@
+<script module>
+  // Sheets share one history entry: one that replaces another (⋯ → Pinned messages) must not take Back's entry away
+  // from the new one.
+  let open = 0;
+</script>
+
 <script>
-  // Every menu: a bottom sheet with 44 px rows on a phone, a small card on a computer. Escape, Back, a tap outside or a
-  // swipe down closes it; the finger that opened it (a long press) picks nothing as it lifts; the focus goes back.
+  // Every menu: a bottom sheet with 44 px rows on a phone, a small card on a computer. A modal <dialog>, so what's
+  // behind it is inert and Tab stays inside. Escape, Back, a tap outside or a swipe down closes it; the finger that
+  // opened it (a long press) picks nothing as it lifts; the focus goes back where it was.
   import { onMount } from 'svelte';
 
   let { label, onclose, children } = $props();
-  let sheet = $state();
+  let dialog = $state();
+  let body = $state();
   let armed = false; // a press went down on the sheet itself: only then does a click inside count
+  let outside = false; // a press went down outside it (on the backdrop, which is the dialog element itself)
   let startY = null;
-  let outside = false;
 
   onMount(() => {
     const back = document.activeElement;
     let popped = false;
-    history.pushState({ sheet: true }, '');
+    if (open++ === 0 && !history.state?.sheet) history.pushState({ sheet: true }, '');
     const onPop = () => {
       popped = true;
       onclose();
     };
     addEventListener('popstate', onPop);
-    sheet.querySelector('button, [href], input, [tabindex]')?.focus({ preventScroll: true });
+    dialog.showModal();
     return () => {
       removeEventListener('popstate', onPop);
-      if (!popped && history.state?.sheet) history.back();
-      if (back?.isConnected) back.focus({ preventScroll: true });
+      open--;
+      // later: a sheet that replaces this one mounts first and keeps the entry
+      queueMicrotask(() => !open && !popped && history.state?.sheet && history.back());
+      // only if nothing took it meanwhile (Reply focuses the message box)
+      const now = document.activeElement;
+      if (back?.isConnected && (!now || now === document.body || dialog?.contains(now))) back.focus({ preventScroll: true });
     };
   });
 
-  function onkeydown(e) {
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      onclose();
-    }
+  function oncancel(e) {
+    e.preventDefault(); // Escape: we close it ourselves, so the page's state says so
+    onclose();
+  }
+  function onpointerdown(e) {
+    if (e.target === dialog) outside = true;
+    else armed = true;
   }
   function onclickcapture(e) {
+    if (e.target === dialog) {
+      if (outside) onclose();
+      return;
+    }
     if (armed || e.detail === 0) return; // a key press (Enter, Space) on a focused row counts
     e.preventDefault();
     e.stopPropagation();
   }
 </script>
 
-<!-- only a press that starts outside closes it: the lifting finger of the long press that opened it lands here too -->
-<div class="scrim" onpointerdown={() => (outside = true)} onclick={() => outside && onclose()} role="presentation"></div>
-<div
+<dialog
   class="sheet"
-  role="dialog"
-  aria-modal="true"
   aria-label={label}
-  tabindex="-1"
-  bind:this={sheet}
-  {onkeydown}
+  bind:this={dialog}
+  {oncancel}
+  {onpointerdown}
   {onclickcapture}
-  onpointerdown={() => (armed = true)}
-  ontouchstart={(e) => (startY = e.touches[0].clientY)}
+  ontouchstart={(e) => (startY = body.scrollTop > 0 ? null : e.touches[0].clientY)}
   ontouchmove={(e) => startY !== null && e.touches[0].clientY - startY > 60 && ((startY = null), onclose())}
 >
-  <div class="grip" aria-hidden="true"></div>
-  {@render children()}
-</div>
+  <div class="sheet-body" bind:this={body}>
+    <div class="grip" aria-hidden="true"></div>
+    {@render children()}
+  </div>
+</dialog>
