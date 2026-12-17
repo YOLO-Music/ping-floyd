@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use pf_core::Storage;
+use pf_proto::Presence;
 
 use crate::me::MeFile;
 use crate::mixer::FileStorage;
@@ -16,7 +17,8 @@ use crate::rooms::write_atomic;
 const GONE_MAX: usize = 30;
 const ADMIN: &str = "adminKey:";
 /// The synced keys `me.json` holds (today's `localStorage` names).
-const ME: [&str; 8] = [
+const ME: [&str; 9] = [
+    "dnd",
     "statusText",
     "statusEmoji",
     "statusUntil",
@@ -82,9 +84,12 @@ impl SyncStorage {
             "statusText" => text(&s.text),
             "statusEmoji" => text(&s.emoji),
             "statusUntil" => s.status_until.map(|t| t.to_string()),
+            // today's `dnd` ("1") is Do Not Disturb; `presence` is only idle or invisible (the server refuses "dnd")
+            "dnd" => (s.presence == Some(Presence::Dnd)).then(|| "1".to_owned()),
             "presence" => s
                 .presence
                 .as_ref()
+                .filter(|p| **p != Presence::Dnd)
                 .and_then(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_owned)),
             "presenceUntil" => s.presence_until.map(|t| t.to_string()),
             "chatFont" => m.chat_font,
@@ -110,6 +115,14 @@ impl SyncStorage {
             }
             "statusEmoji" => s.emoji = v.unwrap_or_default(),
             "statusUntil" => s.status_until = n(),
+            "dnd" if value == Some("1") => s.presence = Some(Presence::Dnd),
+            "dnd" => {
+                if s.presence == Some(Presence::Dnd) {
+                    s.presence = None;
+                }
+            }
+            // Do Not Disturb (the `dnd` key) wins over a presence set beside it
+            "presence" if s.presence == Some(Presence::Dnd) => return,
             "presence" => s.presence = value.and_then(|p| serde_json::from_value(p.into()).ok()),
             "presenceUntil" => s.presence_until = n(),
             "chatFont" => f.me.chat_font = v,
@@ -286,7 +299,8 @@ mod tests {
         s.set("statusText", "practising");
         s.set("statusEmoji", "🎸");
         s.set("statusUntil", "99");
-        s.set("presence", "dnd");
+        s.set("dnd", "1");
+        s.set("presence", "idle"); // Do Not Disturb wins
         s.set("theme", "midnight");
         s.set("accent", "#14b8a6");
         s.set("saved", "[]");
@@ -298,7 +312,10 @@ mod tests {
             ("practising", "🎸")
         );
         assert_eq!(me.status.status_until, Some(99));
-        assert_eq!(s.get("presence").as_deref(), Some("dnd"));
+        assert_eq!(s.get("dnd").as_deref(), Some("1"));
+        assert_eq!(s.get("presence"), None, "the server refuses presence dnd");
+        s.remove("dnd");
+        assert_eq!(s.get("dnd"), None);
         assert_eq!(prefs::load(&dir).theme, "midnight");
         assert_eq!(s.get("accent").as_deref(), Some("#14b8a6"));
         assert_eq!(s.get("saved").as_deref(), Some("[]"));
