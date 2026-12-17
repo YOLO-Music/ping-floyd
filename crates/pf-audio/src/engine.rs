@@ -99,6 +99,12 @@ pub enum Command {
         /// On.
         on: bool,
     },
+    /// A lone plain mic: the voice bus goes out as it is, without Protect or the soft clip (today's direct mic:
+    /// its capture is never past full scale). Off by default.
+    Direct {
+        /// On.
+        on: bool,
+    },
     /// A mic strip's noise gate (one made with [`Strip::with_gate`]) on or off; its threshold moves through the
     /// `GateParams` given there.
     Gate {
@@ -155,6 +161,7 @@ pub struct Tap {
 }
 
 /// The real-time side: a device backend runs it as its [`AudioCallback`].
+#[allow(clippy::struct_excessive_bools)] // independent switches the callback reads
 pub struct Engine {
     /// The taps (swapped in by [`Engine::swap_taps`], never allocated here), and whether they copy now.
     taps: Vec<Tap>,
@@ -181,6 +188,8 @@ pub struct Engine {
     /// Protect on each call bus, as today's `makeBus` (one `ProtectParams`: the master shows the larger reduction).
     call_protect: Fx<Protect>,
     instrument_protect: Fx<Protect>,
+    /// [`Command::Direct`]: the voice bus skips its last stages.
+    direct: bool,
     /// This thread has made Strong noise suppression's one-time allocations.
     warm: bool,
 }
@@ -230,6 +239,7 @@ impl Engine {
             jam_bus: [0.0; 2 * MAX_BLOCK],
             call_protect: Fx::new(Protect::new(rate, protect.clone())),
             instrument_protect: Fx::new(Protect::new(rate, protect.clone())),
+            direct: false,
             warm: false,
         };
         let controller = Controller {
@@ -267,6 +277,7 @@ impl Engine {
                     self.call_protect.set_bypass(!on);
                     self.instrument_protect.set_bypass(!on);
                 }
+                Command::Direct { on } => self.direct = on,
                 Command::Gate { strip, on } => {
                     if let Some(s) = self.graph.strips.get_mut(strip.0) {
                         s.gate_on(on);
@@ -414,7 +425,11 @@ impl Engine {
         }
         guard(call, GUARD);
         let call_peak = peak(call);
-        finish(&mut self.call_protect, call, frames);
+        if self.direct {
+            guard(call, 1.0); // as captured; a float device past full scale still stops there
+        } else {
+            finish(&mut self.call_protect, call, frames);
+        }
         if self.call.slots() >= call.len() {
             let (l, r) = call.split_at(frames);
             for (a, b) in l.iter().zip(r) {

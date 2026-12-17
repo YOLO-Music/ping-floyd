@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use pf_core::{AudioQuality, CallEvent, Clock, Command, Gains, VoiceBuffer};
+use pf_core::{AudioQuality, CallEvent, Clock, Command, Gains, UpLoss, VoiceBuffer, loss_hint};
 use pf_proto::{IceCandidate, IceServer, MemberId, SessionDescription, Signal, StreamKind, StreamLabel};
 use pf_rtc::{munge_opus, share_bitrate};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -30,6 +30,8 @@ const WATCHDOG: Duration = Duration::from_secs(10);
 /// The voice buffer's Smoothest, in ms (pf-rtc's `Buffer::Smoothest`): `jitterBufferTarget` on every receiver.
 const SMOOTHEST_MS: f64 = 60.0;
 /// How often the tiles' state (connected, speaking) is read.
+/// How often each call's `getStats` is read (pf-rtc's `POLL`).
+const STATS: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(200);
 /// A friend's audio level (0 to 1, linear) over this (about -34 dBFS, desktop's threshold) lights their ring.
 const SPEAKING: f64 = 0.02;
@@ -63,6 +65,11 @@ pub(crate) struct Media {
     trimmed: Option<(AudioContext, GainNode, MediaStreamTrack)>,
     /// The friends watching our share now (they said so), for the sharer's chips.
     watchers: Vec<u32>,
+    /// Each connected friend's `(round trip ms, the loss they report on our audio 0 to 1)`, from `getStats` every [`STATS`].
+    links: Vec<(u32, u32, f64)>,
+    /// A friend keeps losing our audio (pf-core's rule) and the Audio quality the hint is for.
+    losing: bool,
+    quality: AudioQuality,
 }
 
 /// `setSinkId` on an `<audio>` or an `AudioContext` where the browser has it (Chrome, Edge; not Safari or Firefox's
@@ -193,6 +200,17 @@ impl Handle {
             stop(&cam);
         }
         let _ = self.tx.send(In::Camera);
+    }
+
+    /// The packet-loss hint (pf-core's rule on `getStats`), if a friend keeps losing our audio.
+    pub(crate) fn loss_hint(&self) -> Option<String> {
+        let m = self.media.borrow();
+        loss_hint(m.quality, m.losing)
+    }
+
+    /// `(member id, round trip ms, loss on our audio)` per connected friend.
+    pub(crate) fn links(&self) -> Vec<(u32, u32, f64)> {
+        self.media.borrow().links.clone()
     }
 
     /// The mic's peak right now, 0 to 1 (0 with no mic): the mixer's meter. Made on the first ask, so it needs a tap.
@@ -438,6 +456,12 @@ pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: Unbounde
             WebClock.sleep(TICK).await;
         }
     });
+    let polls = tx.clone();
+    spawn_local(async move {
+        while polls.send(In::Stats).is_ok() {
+            WebClock.sleep(STATS).await;
+        }
+    });
     let core = tx.clone();
     spawn_local(async move {
         while let Some(e) = events.recv().await {
@@ -487,6 +511,10 @@ enum In {
     Speaker,
     /// Time to read who is connected and speaking.
     Tick,
+    /// Time to read each call's `getStats`.
+    Stats,
+    /// One friend's report: `(round trip ms, loss on our audio)`, tagged with the peer's generation.
+    Link(MemberId, u64, u32, f64),
     /// Our camera came on or went off.
     Camera,
     /// Our share started or ended.
@@ -529,6 +557,9 @@ struct Peer {
     watched: Option<bool>,
     /// The kinds of track received so far: one of each is taken.
     kinds: Vec<Kind>,
+    /// The loss they report on our audio, the last polls (the packet-loss hint's window).
+    up: UpLoss,
+    rtt_ms: u32,
     _handlers: [Handler; 3],
 }
 
@@ -621,6 +652,16 @@ impl Calls {
                 }
             }
             In::Tick => self.report(),
+            In::Stats => self.poll_stats(),
+            In::Link(id, generation, rtt_ms, lost) => {
+                if let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) {
+                    peer.rtt_ms = rtt_ms;
+                    if !self.muted {
+                        peer.up.push(lost); // muted, the last report is stale: skipped, not cleared
+                    }
+                }
+                self.refresh_links();
+            }
             In::Camera => self.send_camera().await,
             In::Share => self.send_share().await,
             In::Trim => {
@@ -707,6 +748,7 @@ impl Calls {
             }
             CallEvent::Quality(q) => {
                 self.quality = q;
+                self.media.borrow_mut().quality = q;
                 self.tune_all();
             }
             CallEvent::MaxAll(on) => {
@@ -797,6 +839,8 @@ impl Calls {
                 share_in: None,
                 watched: None,
                 kinds: Vec::new(),
+                up: UpLoss::default(),
+                rtt_ms: 0,
                 _handlers: [on_candidate, on_state, on_track],
             },
         );
@@ -811,6 +855,43 @@ impl Calls {
     }
 
     /// Tells the core who is connected, speaking and sending a camera, an instrument or a share (sorted), when any changed.
+    /// Reads each connected call's `getStats`: the round trip and the loss its receiver reports on our audio.
+    /// What the page reads: the hint only while we send (a muted mic's last report is stale) and only for friends still here.
+    fn refresh_links(&self) {
+        let mut m = self.media.borrow_mut();
+        m.losing = !self.muted && self.peers.values().any(|p| p.up.losing());
+        m.links = self.peers.iter().map(|(id, p)| (id.0, p.rtt_ms, p.up.last())).collect();
+    }
+
+    fn poll_stats(&self) {
+        self.refresh_links(); // friends who left, and a mute, show within a poll
+        for (id, peer) in &self.peers {
+            if peer.pc.connection_state() != RtcPeerConnectionState::Connected {
+                continue;
+            }
+            let (tx, id, generation, report) = (self.tx.clone(), id.clone(), peer.generation, peer.pc.get_stats());
+            spawn_local(async move {
+                let Ok(report) = JsFuture::from(report).await else {
+                    return;
+                };
+                let (mut rtt, mut lost) = (0.0f64, 0.0f64);
+                // the report is map-like: `[key, stats]` entries; the receiver's view of our audio is `remote-inbound-rtp`
+                if let Ok(Some(entries)) = js_sys::try_iter(&report) {
+                    for entry in entries.flatten() {
+                        let stats = js_sys::Reflect::get_u32(&entry, 1).unwrap_or(JsValue::UNDEFINED);
+                        let field = |k: &str| js_sys::Reflect::get(&stats, &k.into()).ok();
+                        let is = |k: &str, v: &str| field(k).and_then(|x| x.as_string()).as_deref() == Some(v);
+                        if is("type", "remote-inbound-rtp") && is("kind", "audio") {
+                            lost = lost.max(field("fractionLost").and_then(|x| x.as_f64()).unwrap_or(0.0));
+                            rtt = rtt.max(field("roundTripTime").and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        }
+                    }
+                }
+                let _ = tx.send(In::Link(id, generation, (rtt * 1000.0).round() as u32, lost));
+            });
+        }
+    }
+
     fn report(&mut self) {
         let mut now: [Vec<MemberId>; 5] = Default::default();
         let at = js_sys::Date::now();
