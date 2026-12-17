@@ -194,6 +194,7 @@ mod tests {
 
     /// A real register-then-unregister on this Mac: F19 is on no keyboard; a second holder is refused.
     #[test]
+    #[ignore = "takes a real OS hotkey (another Mac session could hold it): run by hand with --ignored"]
     fn a_key_registers_once_and_lets_go() {
         let mut a = HotKeys::new(|_| {}).expect("handler");
         assert!(a.register(1, CMD | SHIFT | CONTROL | OPTION, 80));

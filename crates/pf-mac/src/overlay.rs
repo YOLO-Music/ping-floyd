@@ -6,16 +6,19 @@ use objc2_app_kit::{NSScreen, NSView, NSWindowCollectionBehavior};
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 
 /// Styles the overlay window behind `handle`: on every Space and over full-screen apps, kept when the app is not
-/// active, and click-through unless `live`. Does nothing off the main thread or for a handle that isn't an `AppKit` one.
-pub fn overlay_style(handle: WindowHandle<'_>, live: bool) {
-    let Some(_mtm) = MainThreadMarker::new() else { return };
+/// active, and click-through unless `live`. Does nothing, and says so with `false`, off the main thread, for a handle that isn't an
+/// `AppKit` one, or while the view has no window yet (the caller retries).
+pub fn overlay_style(handle: WindowHandle<'_>, live: bool) -> bool {
+    let Some(_mtm) = MainThreadMarker::new() else {
+        return false;
+    };
     let RawWindowHandle::AppKit(h) = handle.as_raw() else {
-        return;
+        return false;
     };
     // SAFETY: raw-window-handle guarantees the pointer is a live NSView for as long as `handle` is borrowed; this
     // runs on the main thread.
     let view: &NSView = unsafe { h.ns_view.cast::<NSView>().as_ref() };
-    let Some(window) = view.window() else { return };
+    let Some(window) = view.window() else { return false };
     window.setHidesOnDeactivate(false);
     window.setIgnoresMouseEvents(!live);
     window.setCollectionBehavior(
@@ -24,6 +27,7 @@ pub fn overlay_style(handle: WindowHandle<'_>, live: bool) {
             | NSWindowCollectionBehavior::Stationary
             | NSWindowCollectionBehavior::IgnoresCycle,
     );
+    true
 }
 
 /// The main display's work area (the screen less the menu bar and Dock) in points, top-left origin: `x, y, w, h`.
