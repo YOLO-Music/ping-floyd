@@ -347,7 +347,8 @@ impl JamView {
     /// plays one take's file as is; its gain and fades stay the region's, after the rack.
     pub(super) fn rebounce(&mut self, track: &Value, clip: &Value, cx: &mut Context<Self>) {
         if self.mix.rebouncing.is_some() {
-            return;
+            self.status = Some("A rebounce is under way: one at a time.".into());
+            return cx.notify();
         }
         let (Some(dir), Some(song)) = (self.dir.clone(), self.song.as_ref()) else {
             return;
@@ -393,6 +394,7 @@ impl JamView {
             out: out.clone(),
         });
         let (track, into, start, length) = (track.clone(), clip.clone(), p.start, p.len);
+        let song = self.player.song().to_owned();
         self.mix.rebouncing = Some(into.clone());
         self.status = Some("Rebouncing…".into());
         cx.notify();
@@ -420,6 +422,7 @@ impl JamView {
                 s.mix.rebouncing = None;
                 if said.is_none() {
                     s.send(pf_core::jam::state::JamCmd::Rebounce {
+                        song,
                         path: out,
                         track,
                         into,
@@ -450,7 +453,7 @@ impl JamView {
                 "jam-rebounce",
                 "refresh-cw",
                 "Rebounce: this take through its track's rack, into a new take of its folder",
-                self.mix.rebouncing.is_some(),
+                self.mix.rebouncing.as_ref() == Some(&c),
                 LIT,
             )
             .on_click(cx.listener(move |s, _, _, cx| s.rebounce(&t, &c, cx))),
