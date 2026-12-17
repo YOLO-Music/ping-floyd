@@ -54,11 +54,9 @@ impl Backend for CoreAudio {
                 config.inputs, config.outputs, info.inputs, info.outputs
             )));
         }
+        // Ping Floyd never changes a device's rate: the user does, in Audio MIDI Setup.
         if !info.sample_rates.contains(&config.sample_rate) {
-            return Err(Error::Unsupported(format!(
-                "{} Hz; the device runs at {:?} and Ping Floyd never changes a device's rate",
-                config.sample_rate.0, info.sample_rates
-            )));
+            return Err(Error::Rate(info.sample_rates.first().map(|r| r.0)));
         }
         if !info.buffer_sizes.contains(&config.buffer) {
             return Err(Error::Unsupported(format!("{} frames", config.buffer.frames())));

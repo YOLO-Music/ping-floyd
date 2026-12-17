@@ -143,6 +143,8 @@ impl ReadStore for LocalReads {
     }
 }
 
+// shortcut: the whole view model as JSON on every change (a typing note re-sends the chat); split the hot fields into
+// their own feed if a big room with pictures lags on a phone.
 fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
     // a throwing handler is the page's bug; the core goes on (and a view model always serializes)
     if let Ok(json) = serde_json::to_string(v) {

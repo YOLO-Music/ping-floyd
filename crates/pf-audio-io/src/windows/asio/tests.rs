@@ -24,6 +24,8 @@ struct Fake {
     raw: Raw,
     sample_type: i32,
     rate: Cell<f64>,
+    /// Refuses a new rate.
+    locked: Cell<bool>,
     refs: Cell<i32>,
     started: Cell<bool>,
     stopped: Cell<bool>,
@@ -40,6 +42,7 @@ impl Fake {
             raw: Raw { vtbl: &raw const VTBL },
             sample_type,
             rate: Cell::new(44_100.0),
+            locked: Cell::new(false),
             refs: Cell::new(1),
             started: Cell::new(false),
             stopped: Cell::new(false),
@@ -118,7 +121,11 @@ unsafe extern "system" fn sample_rate(raw: *mut Raw, rate: *mut f64) -> i32 {
     0
 }
 unsafe extern "system" fn set_sample_rate(raw: *mut Raw, rate: f64) -> i32 {
-    this(raw).rate.set(rate);
+    let f = this(raw);
+    if f.locked.get() {
+        return -995;
+    }
+    f.rate.set(rate);
     0
 }
 unsafe extern "system" fn channel_info(raw: *mut Raw, info: *mut ChannelInfo) -> i32 {
@@ -273,7 +280,7 @@ fn a_fake_driver_streams_both_halves_and_reports_its_events() {
     assert_eq!(stream.stats().rate_changes, 1);
     assert!(stream.ended().is_none());
     (cb.message)(RESET_REQUEST, 0, std::ptr::null_mut(), std::ptr::null_mut());
-    assert!(matches!(stream.ended(), Some(Error::Driver(_))));
+    assert!(matches!(stream.ended(), Some(Error::Reset)));
     assert_eq!(stream.stats().faults, 0);
 
     drop(stream);
@@ -309,6 +316,16 @@ fn what_the_driver_cant_run_is_refused_and_released() {
     );
     assert!(matches!(f64s, Err(Error::Unsupported(_))));
     assert!(fake.callbacks.get().is_null(), "no buffers made");
+    let fake = Fake::new(ffi::INT32_LSB);
+    fake.locked.set(true); // a clock locked elsewhere
+    let locked = start(
+        fake.driver(),
+        "Fake ASIO",
+        config(BufferSize::F128),
+        Box::new(Double),
+        OneStream::take().unwrap(),
+    );
+    assert!(matches!(locked, Err(Error::Rate(Some(44_100)))));
     drop(OneStream::take().unwrap());
 }
 
