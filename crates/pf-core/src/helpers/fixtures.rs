@@ -356,3 +356,26 @@ fn presets_match_the_ts() {
         same!(json!(presets::low_of(&p)), c["low"], "{c}");
     }
 }
+
+fn pic_json(p: &crate::chat::Pic) -> Value {
+    json!({"link": p.link, "src": p.src, "gif": p.gif, "video": p.video, "ask": p.ask, "q": p.q, "host": p.host, "w": p.w, "h": p.h})
+}
+
+#[test]
+fn pics_match_the_ts() {
+    use crate::chat::media;
+    let f = load(include_str!("fixtures/pics.json"));
+    for (i, o) in cases(&f, "imageOf") {
+        let got = media::image_of(i.as_str().unwrap())
+            .as_ref()
+            .map_or(Value::Null, pic_json);
+        same!(got, o, "imageOf {i}");
+    }
+    for (i, o) in cases(&f, "imagesIn") {
+        let got: Vec<Value> = media::images_in(i.as_str().unwrap()).iter().map(pic_json).collect();
+        same!(json!(got), o, "imagesIn {i}");
+    }
+    for (i, o) in cases(&f, "previewHost") {
+        assert_eq!(media::preview_host(i.as_str().unwrap()), o.as_bool().unwrap(), "{i}");
+    }
+}

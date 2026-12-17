@@ -1442,6 +1442,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.chat.previews.insert(a.url, v);
             }
             ServerMsg::Jams { jams } => self.jam.list(jams),
+            ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
             // shortcut: calls and the rest are later issues' messages; dropped here (jamSong: the jam room's, above)
             _ => {}
         }
@@ -1560,6 +1561,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.mine.extend(f.mine.unwrap_or_default());
         self.set_channels(&f.channels, &f.topics);
         self.history(f.history, true);
+        self.chat.emoji = f.emoji;
         // ids are the welcome's keys; one that isn't a number is no member of ours
         let by_id = |k: String| k.parse().ok().map(MemberId);
         self.pics

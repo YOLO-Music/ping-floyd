@@ -208,6 +208,8 @@ pub struct ChatVm {
     pub gifs: Option<GifsVm>,
     /// Link previews by URL, each asked for once per session.
     pub previews: BTreeMap<String, PreviewVm>,
+    /// The room's own emoji (`:name:` and its picture), from the welcome and each change.
+    pub emoji: Vec<pf_proto::Emoji>,
 }
 revised!(ChatVm);
 

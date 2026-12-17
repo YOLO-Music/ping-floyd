@@ -35,6 +35,8 @@ unicode-segmentation = "1"
 velopack = { version = "=1.3.39-g8d2844f", features = ["public-utils"] }
 # compares the versions Velopack reports (its own semver::Version)
 semver = "1"
+# chat pictures from https links, fetched off the UI thread (src/images.rs); already in the tree through pf-core
+ureq = "3"
 
 [lints]
 workspace = true

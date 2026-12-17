@@ -16,7 +16,7 @@ use pf_desktop::rooms::DEFAULT_SERVER;
 use pf_desktop::update::velopack::VelopackUpdater;
 use pf_desktop::update::{FakeUpdater, Updater};
 use pf_desktop::views::{Shell, Wiring};
-use pf_desktop::widgets::bind_text_field_keys;
+use pf_desktop::widgets::{bind_editor_keys, bind_text_field_keys};
 use pf_desktop::{APP_NAME, Args, prepare_settings, settings_base};
 use tracing_subscriber::fmt::writer::MakeWriterExt as _;
 
@@ -111,6 +111,7 @@ fn main() -> anyhow::Result<()> {
     let failed_in = failed.clone();
     application().run(move |cx| {
         bind_text_field_keys(cx);
+        bind_editor_keys(cx);
         pf_desktop::views::bind_keys(cx);
         pf_desktop::views::bind_shortcut_keys(cx);
         pf_desktop::platform::set_app_menu(cx);

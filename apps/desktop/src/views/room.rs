@@ -18,10 +18,13 @@ impl Shell {
             .chat
             .channels
             .iter()
-            .map(|c| match (c.mentions, c.unread) {
-                (0, 0) => format!("# {}", c.name),
-                (0, _) => format!("# {} •", c.name),
-                (n, _) => format!("# {} ({n})", c.name),
+            .map(|c| {
+                let pencil = if self.has_draft(&c.name) { " ✎" } else { "" };
+                match (c.mentions, c.unread) {
+                    (0, 0) => format!("# {}{pencil}", c.name),
+                    (0, _) => format!("# {}{pencil} •", c.name),
+                    (n, _) => format!("# {}{pencil} ({n})", c.name),
+                }
             })
             .map(Into::into)
             .collect();
@@ -109,7 +112,7 @@ impl Shell {
                     .child(n.clone()),
             );
         }
-        main = main.child(self.message.clone());
+        main = main.child(self.render_composer(cx));
         let main = self.render_call(cx).map_or(main, |c| c.flex_1().min_w(px(0.)));
 
         let mut side = div()
