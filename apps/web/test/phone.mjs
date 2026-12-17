@@ -224,6 +224,7 @@ try {
   await a.evaluate(`$('.voice-card.picked .join-voice').click()`);
   check('phone: Join on the card joins it', await a.until(`return !!$('.voice-bar')`));
   check('Voice tab: ☰ and the voice channel on top, a green dot on the tab', await a.until(`return $('.top .title').textContent !== 'Voice' && !!$('.menu-btn') && !!$('.tab.live')`));
+  check('the voice bar: Lucide icons in round buttons (Mute, Deafen, Leave), none a text glyph', await a.evaluate(`const b = $$('.voice-bar button'); return b.length >= 3 && b.every((x) => x.querySelector('svg') && !x.textContent.trim() && getComputedStyle(x).borderRadius === '50%' && x.getBoundingClientRect().width >= 44)`));
 
   // --- Web voice audio (pf-wasm's calls): B joins A's call; WebRTC stats, never sound ---
   await b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
