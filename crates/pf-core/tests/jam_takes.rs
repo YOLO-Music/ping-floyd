@@ -231,3 +231,30 @@ fn a_kept_song_opens_offline_read_only_and_says_whats_new_since_you_closed_it() 
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The cache keeps its cap on every write, not only on a room switch: a download past it evicts what no song open needs.
+#[test]
+fn a_download_past_the_cap_evicts_at_once() {
+    let d = dir("cap");
+    for b in ["old1", "old2"] {
+        let p = cache_file(&d, b, "wav").unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![0u8; 600]).unwrap();
+    }
+    let (mut jam, _) = launch(&d, 0);
+    jam.set_cache_cap(1_000);
+    std::fs::write(cache_file(&d, "new", "wav").unwrap(), vec![0u8; 600]).unwrap();
+    jam.command(
+        JamCmd::Fetched {
+            blob: "new".into(),
+            ok: true,
+        },
+        10,
+    );
+    let left = ["old1", "old2", "new"]
+        .iter()
+        .filter(|b| cache_file(&d, b, "wav").unwrap().exists())
+        .count();
+    assert_eq!(left, 1, "back under 1,000 bytes");
+    let _ = std::fs::remove_dir_all(&d);
+}

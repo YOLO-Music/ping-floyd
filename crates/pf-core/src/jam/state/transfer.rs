@@ -16,6 +16,7 @@ use crate::jam::disk;
 use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, evict, part_file, take_file, wanted};
 use crate::jam::js::{get, num, str_of};
 use crate::jam::pass::{Pass, take_place};
+use crate::jam::rules::EXTS;
 use crate::jam::take::{Refusal, Sidecar, classify, next_try, placement};
 use crate::jam::vm::TransferVm;
 
@@ -47,9 +48,9 @@ impl JamState {
             }
         };
         self.db = Db(db);
-        self.have = dir.as_deref().map_or_else(BTreeSet::new, |d| {
-            disk::cache_list(d).into_iter().map(|f| f.0).collect()
-        });
+        let files = dir.as_deref().map_or_else(Vec::new, disk::cache_list);
+        self.cache_bytes = files.iter().map(|f| f.2).sum();
+        self.have = files.into_iter().map(|f| f.0).collect();
         self.dir = dir;
         self.recover(now);
     }
@@ -124,6 +125,28 @@ impl JamState {
         }
     }
 
+    fn cap(&self) -> u64 {
+        if self.cache_cap > 0 {
+            self.cache_cap
+        } else {
+            DEFAULT_CAP
+        }
+    }
+
+    /// A file now in the cache (a download, a take or import landed): counted, and the cap kept.
+    pub(super) fn cached(&mut self, blob: &str) {
+        self.have.insert(blob.to_owned());
+        let Some(dir) = &self.dir else { return };
+        let size = EXTS
+            .iter()
+            .find_map(|e| cache_file(dir, blob, e).and_then(|p| disk::size(&p)))
+            .unwrap_or(0);
+        self.cache_bytes += size;
+        if self.cache_bytes > self.cap() {
+            self.evict_cache();
+        }
+    }
+
     /// The cache past its cap: the least recently opened songs' files go, never the open song's.
     pub(super) fn evict_cache(&mut self) {
         let Some(dir) = self.dir.clone() else { return };
@@ -155,7 +178,9 @@ impl JamState {
                 song_opened: opened.get(blob).copied(),
             })
             .collect();
-        for blob in evict(&all, &keep, DEFAULT_CAP) {
+        self.cache_bytes = all.iter().map(|f| f.bytes).sum();
+        for blob in evict(&all, &keep, self.cap()) {
+            self.cache_bytes -= all.iter().find(|f| f.blob == blob).map_or(0, |f| f.bytes);
             if let Some(p) = files
                 .iter()
                 .find(|f| f.0 == blob)
@@ -374,7 +399,8 @@ impl JamState {
                 && let Some(to) = cache_file(&dir, blob, ext)
                 && disk::copy(from.as_ref(), &to)
             {
-                self.have.insert(blob.to_owned());
+                self.cached(blob);
+                self.touch();
             }
             return;
         }
@@ -384,7 +410,8 @@ impl JamState {
             if let (Some(from), Some(to)) = (str_of(&r.payload, "path"), cache_file(&dir, blob, ext))
                 && disk::rename(from.as_ref(), &to)
             {
-                self.have.insert(blob.to_owned());
+                self.cached(blob);
+                self.touch();
             }
             if let Some(take) = str_of(&r.payload, "take") {
                 disk::drop_sidecar(&dir, take);

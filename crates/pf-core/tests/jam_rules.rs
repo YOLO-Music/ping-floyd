@@ -263,3 +263,21 @@ fn jam_pass_matches_the_typescript() {
     }
     report(&bad, all.len());
 }
+
+/// Before a room echoes `req`, a notice is an op's refusal only in the room's refusal words: every refusal the
+/// TypeScript gives in the fixtures must be one of them (a new one on main fails here until it's added).
+#[test]
+fn every_refusal_in_the_fixtures_reads_as_one() {
+    let mut missing = std::collections::BTreeSet::new();
+    for f in ["change.json", "host.json"] {
+        for c in load(f).as_array().unwrap() {
+            if let Some(e) = c["out"]["error"].as_str()
+                && !pf_core::jam::state::is_refusal(e)
+            {
+                missing.insert(e.to_owned());
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not in state.rs REFUSALS: {missing:#?}");
+    assert!(!pf_core::jam::state::is_refusal("bob turned on the clip buffer."));
+}
