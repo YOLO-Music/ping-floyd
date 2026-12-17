@@ -88,7 +88,8 @@ impl Shell {
         };
         let sidebar = self.render_sidebar(cx);
         // the jam room keeps the width for the timeline (#1147)
-        let members = (self.pane != super::Pane::Jam).then(|| self.render_member_column(cx));
+        let members =
+            (self.pane != super::Pane::Jam || self.jam_window.is_some()).then(|| self.render_member_column(cx));
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);

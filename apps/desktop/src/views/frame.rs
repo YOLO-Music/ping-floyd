@@ -151,7 +151,7 @@ impl Shell {
 
         let channel_list = self.render_channels(cx);
         let voice_list = self.render_voice_list(cx);
-        let jam_on = self.pane == super::Pane::Jam;
+        let jam_on = self.pane == super::Pane::Jam && self.jam_window.is_none(); // popped out: the row brings that window up
         let jam_row = crate::widgets::a11y::focus_ring(div().id("jam-room"))
             .role(Role::Button)
             .aria_label(if jam_on { "Back to chat" } else { "Jam room" })

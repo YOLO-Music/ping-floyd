@@ -952,13 +952,14 @@ impl Shell {
 
     /// ⧉: the song moves into its own window and the room goes back to the chat.
     fn pop_out_jam(&mut self, jam: Entity<jam::JamView>, cx: &mut Context<Self>) {
-        if self.jam_window.is_some() {
-            return;
+        if self.jam_window.is_some() || jam.read(cx).popped {
+            return; // open, or on its way (a double click)
         }
         let me = cx.weak_entity();
         let closed = move |cx: &mut gpui::App| {
             me.update(cx, |s, cx| {
                 s.jam_window = None;
+                s.focus = Some(Focus::Message);
                 cx.notify();
             })
             .ok();
@@ -972,7 +973,13 @@ impl Shell {
                         s.jam_window = Some(h);
                         s.pane = Pane::Chat;
                     }
-                    Err(e) => tracing::warn!("popping the song out: {e:#}"),
+                    Err(e) => {
+                        tracing::warn!("popping the song out: {e:#}");
+                        s.jam.update(cx, |j, cx| {
+                            j.popped = false;
+                            cx.notify();
+                        });
+                    }
                 }
                 cx.notify();
             })

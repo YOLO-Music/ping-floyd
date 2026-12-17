@@ -244,7 +244,7 @@ pub struct JamView {
     song_id: Option<String>,
     focus: FocusHandle,
     /// It's in its own window (`popout`): that window's ← closes the song, and there's no ⧉ there.
-    popped: bool,
+    pub(crate) popped: bool,
     geo: Geo,
     y0: f32,
     sel: BTreeSet<String>,
