@@ -844,6 +844,8 @@ pub(crate) struct Player {
     tapping: bool,
     rec: Arc<Recording>,
     ahead: [u64; STEMS],
+    /// The clicks of the last render, left then right, when kept apart from the song ([`Player::clicks_apart`]).
+    clicks: Box<[f32]>,
 }
 
 /// A player and its main-thread ends (tests; the host's comes from [`Control::player`]).
@@ -879,6 +881,7 @@ fn player_with(rec: Arc<Recording>) -> (Ends, Player) {
         tapping: false,
         rec,
         ahead: [0; STEMS],
+        clicks: Box::default(),
     };
     (Ends { tx, garbage: old, taps }, player)
 }
@@ -890,6 +893,18 @@ impl Player {
     pub(crate) fn process(&mut self, l: Option<&mut [f32]>, r: Option<&mut [f32]>, frames: usize) -> (u64, bool) {
         self.take_messages();
         self.render(l, r, None, frames)
+    }
+
+    /// Renders the clicks apart from the song (blocks up to [`STEM_FRAMES`]): the song goes to friends with the
+    /// track bus, the click stays ours (today's: "the click stays monitor-only").
+    pub(crate) fn clicks_apart(mut self) -> Self {
+        self.clicks = vec![0.0; 2 * STEM_FRAMES].into_boxed_slice();
+        self
+    }
+
+    /// The last render's clicks, left and right (`frames` each), when kept apart.
+    pub(crate) fn clicks(&self, frames: usize) -> Option<(&[f32], &[f32])> {
+        self.clicks.get(..2 * frames).map(|c| c.split_at(frames))
     }
 
     /// Whether the song plays into stems, so the callback lays them out.
@@ -969,11 +984,46 @@ impl Player {
     pub(crate) fn render_at(
         &mut self,
         t0: f64,
-        mut l: Option<&mut [f32]>,
-        mut r: Option<&mut [f32]>,
+        l: Option<&mut [f32]>,
+        r: Option<&mut [f32]>,
+        stems: Option<&mut [f32]>,
+        frames: usize,
+    ) -> (u64, bool) {
+        let mut clicks = std::mem::take(&mut self.clicks); // an empty box: nothing allocated or freed
+        let out = self.render_parts(t0, l, r, &mut clicks, stems, frames);
+        self.clicks = clicks;
+        out
+    }
+
+    /// [`Self::render_at`], the clicks into `clicks` when it has room for them (else onto the pair).
+    #[allow(clippy::too_many_lines, reason = "one block's order, read top to bottom")]
+    fn render_parts<'a>(
+        &mut self,
+        t0: f64,
+        mut l: Option<&'a mut [f32]>,
+        mut r: Option<&'a mut [f32]>,
+        clicks: &'a mut [f32],
         mut stems: Option<&mut [f32]>,
         frames: usize,
     ) -> (u64, bool) {
+        let split = clicks.len() >= 2 * frames;
+        let (mut cl, mut cr) = if split {
+            let pair = &mut clicks[..2 * frames];
+            pair.fill(0.0);
+            let (left, right) = pair.split_at_mut(frames);
+            (Some(left), Some(right))
+        } else {
+            (None, None)
+        };
+        macro_rules! click_out {
+            () => {
+                if split {
+                    (&mut cl, &mut cr)
+                } else {
+                    (&mut l, &mut r)
+                }
+            };
+        }
         if let Some(s) = stems.as_deref_mut() {
             s.fill(0.0);
         }
@@ -988,7 +1038,8 @@ impl Player {
                 level: g.level,
             };
             let v0 = ((t0 - g.at) * 48.0).round() as i64;
-            wave(c, v0, frames, 0, &mut l, &mut r, false);
+            let (kl, kr) = click_out!();
+            wave(c, v0, frames, 0, kl, kr, false);
         }
         let mut done = 0;
         if let Some((from, at)) = self.pending {
@@ -1009,12 +1060,13 @@ impl Player {
         }
         if self.lead > 0 {
             let n = self.lead.min(frames as u64);
+            let (kl, kr) = click_out!();
             self.click_into(
                 self.pos.cast_signed() - self.lead.cast_signed(),
                 n as usize,
                 0,
-                &mut l,
-                &mut r,
+                kl,
+                kr,
                 true,
             );
             self.lead -= n;
@@ -1032,7 +1084,8 @@ impl Player {
                     self.mix_stems(song, n as usize, done, frames, s);
                 }
             }
-            self.click_into(self.pos.cast_signed(), n as usize, done, &mut l, &mut r, false);
+            let (kl, kr) = click_out!();
+            self.click_into(self.pos.cast_signed(), n as usize, done, kl, kr, false);
             self.pos += n;
             self.run += n;
             done += n as usize;
@@ -1485,6 +1538,37 @@ mod tests {
             l[150..].iter().all(|&x| x == 0.0),
             "the metronome off: no click once it plays"
         );
+    }
+
+    /// Into the call: kept apart, the count-in and the click for everyone never reach the pair (friends get the
+    /// pair with the track bus); the clicks are there for the monitor, and the playhead runs as before.
+    #[test]
+    fn clicks_kept_apart_stay_off_the_pair() {
+        let (mut ends, p) = player();
+        let mut p = p.clicks_apart();
+        let click = Click {
+            on: true,
+            beat: 100.0,
+            beats: 4,
+            level: 0.5,
+        };
+        let g = super::Group {
+            at: 0.0,
+            beat_ms: 10.0,
+            beats: 4,
+            level: 0.5,
+        };
+        assert!(ends.tx.push(Msg::Click(Some(click))).is_ok());
+        assert!(ends.tx.push(Msg::Group(Some(g))).is_ok());
+        assert!(ends.tx.push(Msg::Play(1_000.0, 400.0)).is_ok());
+        p.take_messages();
+        let (mut l, mut r) = (vec![0.0; 300], vec![0.0; 300]);
+        let (pos, on) = assert_no_alloc(|| p.render_at(0.0, Some(&mut l), Some(&mut r), None, 300));
+        assert_eq!((pos, on), (1_000, true), "held through the count-in");
+        assert!(l.iter().chain(&r).all(|&x| x == 0.0), "no click in the pair");
+        let (cl, cr) = p.clicks(300).unwrap();
+        assert!(cl[..100].iter().any(|x| x.abs() > 0.1) && cl == cr, "the clicks, apart");
+        assert!(p.clicks(super::STEM_FRAMES + 1).is_none());
     }
 
     /// A block of `n` frames heard from room-local time `t0` ms.

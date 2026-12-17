@@ -8,8 +8,9 @@ use fancy_regex::Regex;
 
 use crate::helpers::jsre;
 
-/// A run of a message's text and how it looks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A run of a message's text and how it looks (serialized for the web page: `{t, c}`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "t", content = "c", rename_all = "camelCase")]
 pub enum Span {
     Text(String),
     Bold(Vec<Span>),
@@ -55,7 +56,8 @@ pub enum Span {
 }
 
 /// A message's lines, grouped.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "t", content = "c", rename_all = "camelCase")]
 pub enum Block {
     /// Plain lines (`\n` inside a `Text` is a line break).
     Para(Vec<Span>),

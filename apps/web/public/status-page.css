@@ -1,0 +1,9 @@
+/* what the release page takes from the app's own stylesheet: the page, its cards, its buttons and lists */
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, sans-serif; }
+[hidden] { display: none !important; }
+h1, h3 { margin: 0; }
+.set-section { margin-top: 12px; padding: var(--s-3) var(--s-4) var(--s-4); border-radius: var(--r-md); background: var(--surface); }
+.set-section > h3 { margin: 0 0 8px; font-size: var(--fs-xs); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+button { cursor: pointer; border: 0; border-radius: var(--btn-r); padding: var(--btn-pad); background: var(--secondary); color: var(--text); font: inherit; }
+button:hover { filter: brightness(1.1); }
+.list { list-style: none; margin: 0; padding: 0; }

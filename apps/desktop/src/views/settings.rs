@@ -263,7 +263,7 @@ impl Shell {
         nav = nav
             .child(div().flex_1())
             .child(quiet("whats-new-open", "What's new").on_click(click(&this, |s, cx| {
-                cx.open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest");
+                crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
                 if s.whats_new.take().is_some() {
                     s.updater.mark_seen(&s.settings);
                 }
@@ -511,8 +511,9 @@ impl Shell {
             if !pr.show_dock_icon {
                 // macOS may still show the app among the Dock's suggested and recent apps (#628)
                 c = c.child(
-                    quiet("dock-settings", "Desktop & Dock settings")
-                        .on_click(click(this, |_, cx| cx.open_url(crate::platform::DOCK_SETTINGS_URL))),
+                    quiet("dock-settings", "Desktop & Dock settings").on_click(click(this, |_, cx| {
+                        crate::platform::open_url(crate::platform::DOCK_SETTINGS_URL, cx);
+                    })),
                 );
             }
         }
