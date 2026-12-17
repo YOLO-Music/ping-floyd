@@ -253,6 +253,7 @@ pub struct JamView {
     lane: Option<(usize, usize, usize)>,
     news_at: usize,
     hover: CursorStyle,
+    /// The jam folder: set once at the start and never changed, so the bounce thread keeps its copy.
     dir: Option<PathBuf>,
     peaks: HashMap<String, Option<Arc<[i8]>>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -313,6 +314,7 @@ impl JamView {
         })
         .detach();
         Self::watch_mixer(player.mixer_vms(), cx);
+        Self::meter_loop(cx);
         // regions dragged out (#1007's grip): its lines go to the status line
         let drag_out = dir.clone().map(|d| {
             let out = cx.new(|_| DragOut::new(d));
@@ -2964,7 +2966,7 @@ impl Render for JamView {
                     .child(lanes)
                     .children(self.render_side(cx)),
             )
-            .children(self.render_console(cx))
+            .children(self.render_console(window, cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
             .children(self.render_region_bar(&shown, cx))
             .children(self.render_status())

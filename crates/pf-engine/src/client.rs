@@ -204,6 +204,12 @@ impl JamHandle {
         let pos = self.shared.jam_pos.load(Relaxed) as f64;
         (pos, self.shared.jam_playing.load(Relaxed) != 0)
     }
+
+    /// A strip's levels, as [`Client::strip_level`]: for the jam Console's meters (its own strips, so the mixer's
+    /// meters keep their peaks).
+    pub fn strip_level(&self, strip: usize) -> Option<Level> {
+        self.shared.meters.strip(strip)
+    }
 }
 
 impl Client {

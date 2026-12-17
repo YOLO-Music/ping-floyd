@@ -3,13 +3,18 @@
 //! Console under the tracks shows a strip per track: its inserts (add, swap, bypass, its editor, remove) and its
 //! volume. Your own view: the others hear the song as it is.
 
-use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, rgb};
+use std::time::{Duration, Instant};
+
+use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb};
 use pf_core::{JamRack, JamStripVm, MixerCommand, MixerVm, Plugin, SlotAt, StripId};
 use serde_json::Value;
 
+use super::model::{volume_db, volume_op};
 use super::{INK, JamView, LIT, bar_well, btn, ibtn, lamp};
-use crate::mixer::look::glow;
+use crate::mixer::look::{self, glow};
+use crate::mixer::meter::Meter;
 use crate::palette::pal;
+use crate::widgets::fader::{FADER_H, fader, scale};
 
 /// Mix mode's state in the jam view.
 #[derive(Default)]
@@ -22,7 +27,14 @@ pub(super) struct Mix {
     plugins: Vec<Plugin>,
     /// The slot whose plug-in picker is open.
     picking: Option<(StripId, usize)>,
+    /// The engine's place of rack 0: right after the mixer's own strips.
+    first: usize,
+    /// A meter per rack, fed at 30 Hz while Mix is on.
+    meters: Vec<Meter>,
 }
+
+/// The Console's top: the room's volume reaches +6 dB (a gain of 2).
+const TOP_DB: f64 = 6.0;
 
 /// A track's gain (linear) in dB, the floor for silence.
 fn db(gain: f64) -> f32 {
@@ -61,10 +73,34 @@ impl JamView {
         .detach();
     }
 
+    /// Feeds the Console's meters at 30 Hz while it shows (each rack's strip, read from the engine).
+    pub(super) fn meter_loop(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(33)).await;
+                let gone = this.update(cx, |s, cx| {
+                    if s.mix.on && !s.mix.racks.is_empty() {
+                        let (now, calm) = (Instant::now(), cx.reduce_motion());
+                        for (k, m) in s.mix.meters.iter_mut().enumerate() {
+                            m.feed(s.player.peak(s.mix.first + k), now, calm);
+                        }
+                        cx.notify();
+                    }
+                });
+                if gone.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn mix_vm(&mut self, v: &MixerVm, cx: &mut Context<Self>) {
+        self.mix.first = v.strips.len();
         if v.jam != self.mix.racks || v.plugins != self.mix.plugins {
             self.mix.racks.clone_from(&v.jam);
             self.mix.plugins.clone_from(&v.plugins);
+            self.mix.meters.resize_with(v.jam.len(), Meter::default);
             let stems = (self.mix.racks.iter().enumerate())
                 .map(|(n, r)| (r.track.clone(), n))
                 .collect();
@@ -137,7 +173,7 @@ impl JamView {
     }
 
     /// The Console: a strip per track with a rack, under the tracks while Mix is on.
-    pub(super) fn render_console(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_console(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if !self.mix.on {
             return None;
         }
@@ -146,7 +182,7 @@ impl JamView {
             .flex()
             .gap(px(8.))
             .p_2()
-            .h(px(220.))
+            .h(px(FADER_H + 60.))
             .flex_none()
             .overflow_x_scroll()
             .bg(rgb(pal().panel))
@@ -161,34 +197,23 @@ impl JamView {
             row = row.child(div().text_color(rgb(pal().muted)).child(text));
         }
         for (n, r) in self.mix.racks.iter().enumerate() {
-            row = row.child(self.console_strip(n, r, cx));
+            row = row.child(self.console_strip(n, r, window, cx));
         }
         Some(row)
     }
 
-    fn console_strip(&self, n: usize, r: &JamStripVm, cx: &mut Context<Self>) -> impl IntoElement {
-        let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
-        let gain = (self.player.tracks().iter())
-            .find(|t| t.id == id)
-            .map_or(1.0, |t| t.mix.gain);
+    fn console_strip(&self, n: usize, r: &JamStripVm, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (level, text) = self.console_level(n, r, window, cx);
         let mut col = div()
             .id(("jam-strip", n))
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .w(px(150.))
-            .flex_none()
-            .p_1()
-            .rounded(px(6.))
-            .bg(rgb(pal().row))
+            .flex_1()
+            .min_w(px(0.))
             .child(div().text_size(px(12.)).truncate().child(r.name.clone()))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(pal().muted))
-                    .child(crate::views::ears::db_text(db(gain))),
-            );
+            .child(div().text_size(px(11.)).text_color(rgb(pal().muted)).child(text));
         for slot in r.slots.iter().take(r.slots_shown) {
             let at = SlotAt {
                 strip: r.id,
@@ -245,7 +270,69 @@ impl JamView {
                 col = col.child(self.picker(at, cx));
             }
         }
-        col
+        div()
+            .flex()
+            .gap(px(4.))
+            .w(px(230.))
+            .flex_none()
+            .p_1()
+            .rounded(px(6.))
+            .bg(rgb(pal().row))
+            .child(col)
+            .child(level)
+    }
+
+    /// A Console strip's fader (the track's volume for everyone), the dB scale and its meter; and the volume's text.
+    fn console_level(
+        &self,
+        n: usize,
+        r: &JamStripVm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (gpui::Div, String) {
+        let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
+        let track = (self.song.as_ref()).and_then(|s| s.tracks.iter().find(|t| t.id == id).cloned());
+        let vol = track.as_ref().map_or(0.0, volume_db).max(-60.0);
+        let text = crate::views::ears::db_text(vol as f32);
+        let me = cx.weak_entity();
+        let fader = fader(
+            ("jam-fader", n),
+            &format!("{} volume for everyone", r.name),
+            vol,
+            TOP_DB,
+            &text,
+            None,
+            LIT,
+            move |v, _, cx| {
+                me.update(cx, |s, _| {
+                    if let Some(t) = track.as_ref().filter(|_| !s.read_only()) {
+                        s.send(pf_core::jam::state::JamCmd::Op(volume_op(t, v)));
+                    }
+                })
+                .ok();
+            },
+            window,
+            cx,
+        );
+        let m = self.mix.meters.get(n).cloned().unwrap_or_default();
+        let bar = look::meter(
+            ("jam-meter", n),
+            format!("{} level", r.name),
+            m.now_db,
+            m.held_db,
+            m.clipping(Instant::now()),
+            TOP_DB,
+            look::METER_W,
+            FADER_H,
+        );
+        let level = div()
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .child(fader)
+            .child(scale(TOP_DB))
+            .child(bar);
+        (level, text)
     }
 
     fn slot_bypassed(&self, at: SlotAt) -> bool {
