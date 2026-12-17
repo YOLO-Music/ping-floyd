@@ -4,6 +4,7 @@
   import { send, me, setInputDevice, setOutputDevice } from './core.svelte.js';
   import { THEMES, ACCENTS, theme, accent, setTheme, setAccent } from './appearance.js';
   import { PRESENCE, COLORS, FONTS, presence, statusText, profile, setPresence, setStatusText, setProfile, avatar, avatarFrom, setAvatar } from './me.js';
+  import AudioQuality from './AudioQuality.svelte';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -157,6 +158,8 @@
   {#if !named}
     <div class="chips-row"><button class="chip" onclick={allowNames}><Icon name="mic" /> Allow the microphone to show device names</button></div>
   {/if}
+
+  <AudioQuality />
 
   <h3>Notifications</h3>
   <div class="rows"><button onclick={onnotify}><Icon name="bell" /> Notifications</button></div>

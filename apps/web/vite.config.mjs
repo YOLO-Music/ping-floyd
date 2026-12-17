@@ -23,6 +23,13 @@ export default {
       transformIndexHtml: (html) => (stamp ? html.replace('<meta name="build" content="dev">', `<meta name="build" content="${stamp.replace(/[^\w.-]/g, '')}">`) : html)
     },
     {
+      // the release notes the What's new pill shows (the desktop's own file: one list of releases)
+      name: 'whats-new',
+      closeBundle() {
+        fs.copyFileSync(path.join(here, '../../renderer/whats-new.json'), path.join(here, 'dist/whats-new.json'));
+      }
+    },
+    {
       // a .wasm-bindgen glue that's missing means build.mjs wasn't run
       name: 'need-pkg',
       buildStart() {

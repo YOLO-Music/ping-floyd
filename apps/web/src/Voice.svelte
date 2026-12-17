@@ -3,7 +3,13 @@
   // focused). In a call: who's in it and the controls.
   // A friend's tile opens their volume sheet (My ears): your own mix of them, kept by their name.
   import { tick } from 'svelte';
-  import { core, send, myVoice, camera, myCamera, cameraOf } from './core.svelte.js';
+  import { fade } from 'svelte/transition';
+  import { core, send, myVoice, camera, myCamera, cameraOf, switchCamera, phoneCamera } from './core.svelte.js';
+  import { colorOf } from './tint.js';
+  import Delay from './Delay.svelte';
+  import LiveTag from './LiveTag.svelte';
+  import ShareStage from './ShareStage.svelte';
+  import Icon from './Icon.svelte';
   import { ui, joinVoice } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
@@ -28,26 +34,33 @@
 
 <!-- plays a camera's MediaStream (ours muted and mirrored) -->
 {#snippet video(m)}
-  <video class="cam-video" class:mine={m.isMe} autoplay muted playsinline aria-label={`${m.name}'s camera`} {@attach (v) => { v.srcObject = (m.isMe ? myCamera() : cameraOf(m.id)) ?? null; }}></video>
+  <video class="cam-video" class:mine={m.isMe} autoplay muted playsinline aria-label={`${m.name}'s camera`} {@attach (v) => { camera.rev; v.srcObject = (m.isMe ? myCamera() : cameraOf(m.id)) ?? null; }}></video>
 {/snippet}
 
 {#snippet face(m)}
   {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.id)}{@render video(m)}{:else}
   <span class="avatar" class:speaking={core.room.call.speaking.includes(m.id)} aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
   {/if}
-  <span class="who">{m.name}</span>
+  <span class="who">{m.name}{#if m.isMe}<span class="you"> (you)</span>{/if}</span>
+  {#if !m.isMe}<Delay id={m.id} />{/if}
+  <LiveTag member={m} />
   {#if connecting(m)}<span class="state">Connecting…</span>{/if}
   {#if m.deafened}<span class="state">deafened</span>{:else if m.muted}<span class="state">muted</span>{/if}
   {#if !m.isMe && m.ears.muted}<span class="state">muted for you</span>{/if}
 {/snippet}
 
 {#if here}
-  <section class="call" aria-label={`In ${here}`}>
+  <section class="call" class:sharing={core.room.call.shares.length > 0} class:alone={!inChannel(here).some((m) => !m.isMe)} aria-label={`In ${here}`}>
+    <ShareStage />
+    {#if !inChannel(here).some((m) => !m.isMe)}<p class="empty waiting" role="status">Waiting for friends to join…</p>{/if}
     <ul class="grid">
       {#each inChannel(here) as m (m.id)}
-        <li class="tile" class:ghost={m.ghost || connecting(m)}>
+        <li class="tile" class:ghost={m.ghost || connecting(m)} style:--tc={colorOf(m)} transition:fade={{ duration: 200 }}>
           {#if m.isMe}
             <div class="tile-body">{@render face(m)}</div>
+            {#if camera.on && phoneCamera}
+              <button class="icon flip" aria-label="Flip camera" onclick={() => switchCamera({ facing: camera.facing === 'user' ? 'environment' : 'user', device: '' })}><Icon name="switch-camera" /></button>
+            {/if}
           {:else}
             <button class="tile-body" aria-haspopup="dialog" onclick={() => (ears = m.id)}>{@render face(m)}</button>
           {/if}

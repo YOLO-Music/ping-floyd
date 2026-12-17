@@ -35,6 +35,8 @@ const TICK: Duration = Duration::from_millis(200);
 const SPEAKING: f64 = 0.02;
 /// A share's sound bitrate, as today's and pf-rtc's.
 const SHARE_SOUND_BPS: u32 = 256_000;
+/// The delays are read every this many ticks (2 s).
+const DELAY_EVERY: u32 = 10;
 /// The ring stays this long after the last loud sample.
 const RING_HOLD_MS: f64 = 1000.0;
 
@@ -63,6 +65,8 @@ pub(crate) struct Media {
     trimmed: Option<(AudioContext, GainNode, MediaStreamTrack)>,
     /// The friends watching our share now (they said so), for the sharer's chips.
     watchers: Vec<u32>,
+    /// Each connected friend's delay: the selected pair's round trip in ms and whether it goes through a relay.
+    delays: HashMap<u32, (f64, bool)>,
 }
 
 /// `setSinkId` on an `<audio>` or an `AudioContext` where the browser has it (Chrome, Edge; not Safari or Firefox's
@@ -171,20 +175,15 @@ impl Handle {
         Ok(())
     }
 
-    /// Opens the camera (a refusal rejects, in the browser's words) and sends it on every call.
-    pub(crate) async fn open_camera(self) -> Result<(), JsValue> {
-        let constraints = js_sys::JSON::parse(
-            r#"{"video":{"facingMode":"user","width":{"ideal":640},"height":{"ideal":480},"frameRate":{"ideal":30}}}"#,
-        )?;
-        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
-        let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
-            .await?
-            .unchecked_into();
-        if let Some(old) = self.media.borrow_mut().cam.replace(stream) {
+    /// Sends this camera stream (the page opened it: the dialog's preview is the one sent, so the camera opens once).
+    /// One already on is swapped on every call (`replaceTrack`: no renegotiation, friends keep the tile).
+    pub(crate) fn set_camera(&self, stream: MediaStream) {
+        let old = self.media.borrow_mut().cam.replace(stream);
+        let swap = old.is_some();
+        if let Some(old) = old {
             stop(&old);
         }
-        let _ = self.tx.send(In::Camera);
-        Ok(())
+        let _ = self.tx.send(if swap { In::CameraSwap } else { In::Camera });
     }
 
     /// Turns the camera off: the browser's light goes out, friends see it stop.
@@ -195,11 +194,12 @@ impl Handle {
         let _ = self.tx.send(In::Camera);
     }
 
-    /// The mic's peak right now, 0 to 1 (0 with no mic): the mixer's meter. Made on the first ask, so it needs a tap.
-    pub(crate) fn mic_level(&self) -> f64 {
+    /// The mic's peak and RMS right now, 0 to 1 each (0 with no mic), after the Trim: the mixer's meter and the auto
+    /// level. Made on the first ask, so it needs a tap.
+    pub(crate) fn mic_levels(&self) -> (f64, f64) {
         let mut m = self.media.borrow_mut();
         let Some(mic) = m.mic.clone().filter(live) else {
-            return 0.0;
+            return (0.0, 0.0);
         };
         if m.meter.is_none() {
             m.meter = (|| {
@@ -218,13 +218,15 @@ impl Handle {
         } else {
             1.0
         };
-        let Some((ctx, an)) = &m.meter else { return 0.0 };
+        let Some((ctx, an)) = &m.meter else { return (0.0, 0.0) };
         if ctx.state() != web_sys::AudioContextState::Running {
             let _ = ctx.resume();
         }
         let mut buf = vec![0.0f32; an.fft_size() as usize];
         an.get_float_time_domain_data(&mut buf);
-        (f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs()))) * trim).min(1.0) // post-trim, as the strip's meter
+        let peak = f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs())));
+        let rms = (buf.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / buf.len().max(1) as f64).sqrt();
+        ((peak * trim).min(1.0), (rms * trim).min(1.0)) // post-trim, as the strip's meter
     }
 
     /// Asks the browser for a screen (`getDisplayMedia`; its picker and permission are the browser's), capped at `size`
@@ -305,6 +307,17 @@ impl Handle {
         let _ = self.tx.send(In::Watch(MemberId(id), on));
     }
 
+    /// Each connected friend's round trip in ms (read every 2 s) and whether it is relayed: JSON `{"id": [ms, relayed]}`.
+    pub(crate) fn delays(&self) -> String {
+        let m = self.media.borrow();
+        let body: Vec<String> = m
+            .delays
+            .iter()
+            .map(|(id, (ms, relayed))| format!("\"{id}\":[{ms:.1},{relayed}]"))
+            .collect();
+        format!("{{{}}}", body.join(","))
+    }
+
     /// The friends (ids) watching our share now.
     pub(crate) fn watchers(&self) -> Vec<u32> {
         self.media.borrow().watchers.clone()
@@ -358,6 +371,13 @@ impl Handle {
     /// A friend's camera, while it's on.
     pub(crate) fn camera(&self, id: u32) -> Option<MediaStream> {
         self.media.borrow().cams.get(&id).cloned()
+    }
+
+    /// The mixer is closed: the level meter's audio context sleeps until the mixer asks again.
+    pub(crate) fn sleep_meter(&self) {
+        if let Some((c, _)) = self.media.borrow_mut().meter.take() {
+            let _ = c.close();
+        }
     }
 
     /// Closes the mic (left voice): the browser's recording light goes out.
@@ -465,6 +485,7 @@ pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: Unbounde
         watching: HashSet::new(),
         cam_labels: HashMap::new(),
         loud: HashMap::new(),
+        ticks: 0,
     };
     spawn_local(async move {
         while let Some(input) = rx.recv().await {
@@ -488,6 +509,8 @@ enum In {
     Tick,
     /// Our camera came on or went off.
     Camera,
+    /// Our camera was swapped for another one.
+    CameraSwap,
     /// Our share started or ended.
     Share,
     /// The Trim changed: each call sends the mic direct or through the gain.
@@ -595,6 +618,8 @@ struct Calls {
     cam_labels: HashMap<MemberId, String>,
     /// When each friend was last loud (ms): the ring holds a second, as speech has gaps.
     loud: HashMap<MemberId, f64>,
+    /// Ticks so far: the delays are read every `DELAY_EVERY`.
+    ticks: u32,
 }
 
 impl Calls {
@@ -617,8 +642,15 @@ impl Calls {
                     self.negotiate(&id, false).await;
                 }
             }
-            In::Tick => self.report(),
+            In::Tick => {
+                self.report();
+                self.ticks += 1;
+                if self.ticks.is_multiple_of(DELAY_EVERY) {
+                    self.poll_delays();
+                }
+            }
             In::Camera => self.send_camera().await,
+            In::CameraSwap => self.swap_camera(),
             In::Share => self.send_share().await,
             In::Trim => {
                 let track = self.sent_track();
@@ -921,6 +953,79 @@ impl Calls {
         for id in ids {
             self.attach_camera(&id, cam.as_ref());
             self.offer(&id, false).await;
+        }
+    }
+
+    /// A new camera replaces the track on every sender, in place.
+    fn swap_camera(&self) {
+        let Some(track) = self
+            .media
+            .borrow()
+            .cam
+            .as_ref()
+            .and_then(|s| s.get_video_tracks().get(0).dyn_into::<MediaStreamTrack>().ok())
+        else {
+            return;
+        };
+        for peer in self.peers.values() {
+            if let Some(sender) = &peer.cam_out {
+                let swap = JsFuture::from(sender.replace_track(Some(&track)));
+                spawn_local(async move {
+                    let _ = swap.await;
+                });
+            }
+        }
+    }
+
+    /// Reads each connected friend's selected pair (its round trip, and whether a relay carries it) into `delays`.
+    fn poll_delays(&self) {
+        let up: HashSet<u32> = self
+            .peers
+            .iter()
+            .filter(|(_, p)| p.pc.connection_state() == RtcPeerConnectionState::Connected)
+            .map(|(id, _)| id.0)
+            .collect();
+        self.media.borrow_mut().delays.retain(|id, _| up.contains(id));
+        for (id, peer) in &self.peers {
+            if !up.contains(&id.0) {
+                continue;
+            }
+            let (media, stats, id) = (Rc::clone(&self.media), peer.pc.get_stats(), id.0);
+            spawn_local(async move {
+                let Ok(report) = JsFuture::from(stats).await else {
+                    return;
+                };
+                let report: js_sys::Map = report.unchecked_into();
+                let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &k.into()).ok();
+                let (mut rtt, mut local, mut types) = (None, None, HashMap::new());
+                report.for_each(&mut |v, _| {
+                    let kind = get(&v, "type").and_then(|t| t.as_string());
+                    match kind.as_deref() {
+                        Some("candidate-pair")
+                            if get(&v, "state").and_then(|s| s.as_string()).as_deref() == Some("succeeded")
+                                && get(&v, "nominated").and_then(|n| n.as_bool()) != Some(false) =>
+                        {
+                            if let Some(r) = get(&v, "currentRoundTripTime").and_then(|r| r.as_f64()) {
+                                rtt = Some(r);
+                                local = get(&v, "localCandidateId").and_then(|l| l.as_string());
+                            }
+                        }
+                        Some("local-candidate") => {
+                            if let (Some(i), Some(t)) = (
+                                get(&v, "id").and_then(|i| i.as_string()),
+                                get(&v, "candidateType").and_then(|t| t.as_string()),
+                            ) {
+                                types.insert(i, t);
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+                if let Some(rtt) = rtt {
+                    let relayed = local.and_then(|l| types.get(&l).cloned()).as_deref() == Some("relay");
+                    media.borrow_mut().delays.insert(id, (rtt * 1000.0, relayed));
+                }
+            });
         }
     }
 
