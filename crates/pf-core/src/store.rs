@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::pin::Pin;
 use std::time::Duration;
 
 use pf_proto::{
@@ -10,7 +9,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::Error;
 use crate::command::{Command, JoinRequest};
-use crate::platform::{Clock, Conn, Socket};
+use crate::platform::{BoxFuture, Clock, Conn, MaybeSend, Socket};
 use crate::vm::{
     ChannelVm, ChatVm, Delivery, Event, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase, Problem, Revised, RoomVm,
 };
@@ -20,7 +19,7 @@ const GHOST: Duration = Duration::from_secs(20);
 /// A quiet connection isn't dropped as idle.
 const PING: Duration = Duration::from_secs(30);
 
-type Sleep = Pin<Box<dyn Future<Output = ()> + Send>>;
+type Sleep = BoxFuture<()>;
 
 /// The UI's end: send commands, read the latest view models, drain events (ADR-026).
 pub struct Core {
@@ -33,7 +32,7 @@ pub struct Core {
 
 /// Makes the `Store` and its handle. Spawn the returned future on the runtime (`tokio::spawn`, or the browser's).
 /// It ends when `Core.commands` is dropped.
-pub fn spawn<S: Socket, C: Clock>(socket: S, clock: C) -> (Core, impl Future<Output = ()> + Send) {
+pub fn spawn<S: Socket, C: Clock>(socket: S, clock: C) -> (Core, impl Future<Output = ()> + MaybeSend) {
     let (commands, rx) = mpsc::unbounded_channel();
     let (room_tx, room) = watch::channel(RoomVm::default());
     let (chat_tx, chat) = watch::channel(ChatVm::default());
@@ -85,7 +84,7 @@ struct Out {
 
 enum Link {
     Down,
-    Connecting(Pin<Box<dyn Future<Output = Result<Conn, Error>> + Send>>),
+    Connecting(BoxFuture<Result<Conn, Error>>),
     Waiting(Sleep),
     Up { conn: Conn, ping: Sleep },
 }
