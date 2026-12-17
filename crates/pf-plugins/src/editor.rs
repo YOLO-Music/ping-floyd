@@ -1,16 +1,18 @@
-//! A plug-in's editor in a top-level window of our own, on the UI thread (ADR-025). Its × hides it; the app
-//! closes it. Windows only so far: the Mac's `NSView` editor is the Mac session's.
+//! A plug-in's editor in a top-level window of our own, on the UI thread (ADR-025): an `HWND` on Windows, an
+//! `NSWindow` on the Mac (the main thread). Its × hides it; the app closes it.
 
 #[cfg(windows)]
 pub(crate) use imp::Editor;
 #[cfg(all(windows, test))]
 pub(crate) use imp::pump;
+#[cfg(target_os = "macos")]
+pub(crate) use mac::Editor;
 
-/// Never made off Windows: `open` refuses.
-#[cfg(not(windows))]
+/// Never made elsewhere: `open` refuses.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) enum Editor {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Editor {
     pub(crate) fn open(
         _controller: &vst3::ComPtr<vst3::Steinberg::Vst::IEditController>,
@@ -20,6 +22,135 @@ impl Editor {
     }
     pub(crate) fn show(&self) {
         match *self {}
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    use objc2::rc::Retained;
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use vst3::Steinberg::Vst::{IEditController, IEditControllerTrait, ViewType};
+    use vst3::Steinberg::{
+        IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, ViewRect, kInternalError, kInvalidArgument,
+        kPlatformTypeNSView, tresult,
+    };
+    use vst3::{Class, ComPtr, ComWrapper};
+
+    use crate::error::{Error, check};
+    use crate::host::{guard, raw};
+
+    fn size(r: &ViewRect) -> NSSize {
+        NSSize::new(f64::from(r.right - r.left), f64::from(r.bottom - r.top))
+    }
+
+    /// The editor window's frame: the plug-in asks it to resize.
+    struct Frame {
+        window: Retained<NSWindow>,
+    }
+
+    impl Class for Frame {
+        type Interfaces = (IPlugFrame,);
+    }
+
+    impl IPlugFrameTrait for Frame {
+        unsafe fn resizeView(&self, view: *mut IPlugView, r: *mut ViewRect) -> tresult {
+            guard(kInternalError, || {
+                // SAFETY: the plug-in's own view pointer, valid through the call, or null.
+                let view = unsafe { vst3::ComRef::from_raw(view) };
+                let (Some(view), false) = (view, r.is_null()) else {
+                    return kInvalidArgument;
+                };
+                // SAFETY: the plug-in's rect, checked non-null, valid through the call.
+                let rect = unsafe { &mut *r };
+                self.window.setContentSize(size(rect));
+                // SAFETY: the plug-in's own view with its rect, on the main thread.
+                unsafe { view.onSize(rect) }
+            })
+        }
+    }
+
+    pub(crate) struct Editor {
+        view: Option<ComPtr<IPlugView>>,
+        _frame: ComWrapper<Frame>,
+        window: Retained<NSWindow>,
+    }
+
+    impl Editor {
+        pub(crate) fn open(controller: &ComPtr<IEditController>, title: &str) -> Result<Self, Error> {
+            let mtm = MainThreadMarker::new().ok_or(Error::Unsupported("plug-in editors off the main thread"))?;
+            // SAFETY: VST3 calls on the main thread with locals that outlive them; createView hands over one
+            // reference, which ComPtr owns.
+            let (view, rect) = unsafe {
+                let view = ComPtr::<IPlugView>::from_raw(controller.createView(ViewType::kEditor))
+                    .ok_or(Error::Missing("editor"))?;
+                check(
+                    view.isPlatformTypeSupported(kPlatformTypeNSView),
+                    "isPlatformTypeSupported(NSView)",
+                )?;
+                let mut r: ViewRect = std::mem::zeroed();
+                check(view.getSize(&raw mut r), "getSize")?;
+                (view, r)
+            };
+            // SAFETY: a fresh window on the main thread. We keep it, so AppKit must not free it on close: × only
+            // hides it.
+            let window = unsafe {
+                let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm),
+                    NSRect::new(NSPoint::new(0.0, 0.0), size(&rect)),
+                    NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable,
+                    NSBackingStoreType::Buffered,
+                    false,
+                );
+                w.setReleasedWhenClosed(false);
+                w
+            };
+            window.setTitle(&NSString::from_str(title));
+            let content = window.contentView().ok_or(Error::Missing("editor window"))?;
+            let frame = ComWrapper::new(Frame { window: window.clone() });
+            // SAFETY: the plug-in's view on the main thread; the parent is our window's content view, alive while
+            // the view is attached (Drop removes the view first).
+            unsafe {
+                view.setFrame(raw::<IPlugFrame, _>(&frame));
+                let parent = Retained::as_ptr(&content).cast_mut().cast::<c_void>();
+                if let Err(e) = check(view.attached(parent, kPlatformTypeNSView), "attached") {
+                    view.setFrame(ptr::null_mut());
+                    window.close();
+                    return Err(e);
+                }
+            }
+            window.center();
+            let editor = Self {
+                view: Some(view),
+                _frame: frame,
+                window,
+            };
+            editor.show();
+            Ok(editor)
+        }
+
+        /// To the front, even while the app (another process for pf-engine) is the active one.
+        pub(crate) fn show(&self) {
+            self.window.makeKeyAndOrderFront(None);
+            self.window.orderFrontRegardless();
+        }
+    }
+
+    impl Drop for Editor {
+        fn drop(&mut self) {
+            // SAFETY: the SDK's order: remove and release the view before its window goes.
+            unsafe {
+                if let Some(v) = self.view.take() {
+                    v.removed();
+                    v.setFrame(ptr::null_mut());
+                }
+            }
+            self.window.close();
+        }
     }
 }
 

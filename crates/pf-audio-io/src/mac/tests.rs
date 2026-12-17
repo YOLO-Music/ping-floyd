@@ -338,7 +338,7 @@ struct Tail {
     calls: Arc<AtomicU64>,
     /// Longest callback, in ns, before and after the tail goes below f32's normal range.
     worst_normal: Arc<AtomicU64>,
-    worst_tail: Arc<AtomicU64>,
+    worst_below: Arc<AtomicU64>,
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -361,7 +361,7 @@ impl AudioCallback for Tail {
         Self::ring(&mut self.state, output.frames());
         output.silence();
         let ns = start.elapsed().as_nanos() as u64;
-        let worst = if below { &self.worst_tail } else { &self.worst_normal };
+        let worst = if below { &self.worst_below } else { &self.worst_normal };
         worst.fetch_max(ns, Relaxed);
         self.calls.fetch_add(1, Relaxed);
     }
@@ -401,13 +401,13 @@ fn flush_to_zero_on_the_io_thread() {
         fpcr_inside: Arc::default(),
         calls: Arc::default(),
         worst_normal: Arc::default(),
-        worst_tail: Arc::default(),
+        worst_below: Arc::default(),
     };
     let (inside, calls, normal, below) = (
         Arc::clone(&tail.fpcr_inside),
         Arc::clone(&tail.calls),
         Arc::clone(&tail.worst_normal),
-        Arc::clone(&tail.worst_tail),
+        Arc::clone(&tail.worst_below),
     );
     let config = StreamConfig {
         sample_rate: SampleRate::ENGINE,
