@@ -24,7 +24,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "objc2-core-audio-types", "objc2-core-foundation"] }
 objc2-core-audio-kit = { version = "0.3.2", default-features = false, features = ["std", "AUGenericView", "objc2-app-kit", "objc2-audio-toolbox"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFBundle", "CFData", "CFPropertyList", "CFString", "CFURL"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFBundle", "CFData", "CFDictionary", "CFPropertyList", "CFString", "CFURL"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSGeometry", "NSObjCRuntime", "NSString", "NSURL"] }
 
 # AppKit windows need the main thread, which libtest's harness never gives a test

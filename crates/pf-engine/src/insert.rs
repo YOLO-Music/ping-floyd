@@ -59,8 +59,9 @@ impl Run for pf_plugins::mac::AuProcessor {
     }
 }
 
-/// Frames of dry input a plug-in insert keeps for its bypass: a latency the plug-in raises past this later (341 ms at
-/// 48 kHz) is bypassed with this much delay. 128 KiB per insert, allocated at load.
+/// Frames of dry input a plug-in insert keeps for its bypass (341 ms at 48 kHz; 128 KiB per insert, allocated at load).
+/// shortcut: a latency the plug-in raises past this after load is bypassed with this much delay while the
+/// compensation uses the full figure; upgrade (re-place the insert with a bigger ring) if a plug-in ever does.
 const RING: usize = 16_384;
 
 /// A plug-in's processor. `token` tells the engine when this is gone, so it can release the instance after it

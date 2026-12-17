@@ -450,8 +450,10 @@ impl Host {
 
     /// Acts on what plug-ins asked since the last tick: a new latency goes to their insert, which the engine
     /// reads each block for the compensation (ADR-030).
-    /// shortcut: a bus or setup change (`needs_reactivation` without a latency change) isn't acted on yet; it
-    /// needs the processor back before `activate`, as a device change does. Upgrade when a plug-in needs it.
+    /// shortcut: the latency is re-read without the deactivate/activate the VST3 SDK asks for after
+    /// `kLatencyChanged`, so a plug-in that reports its new figure only after reactivation keeps the old one until
+    /// the slot is rebuilt; and a bus or setup change (`kIoChanged`, `kReloadComponent`) is taken and dropped. Both
+    /// need the processor back before `activate`, as a device change does. Upgrade when a plug-in needs it.
     fn restarts(&mut self) {
         for hosted in self.live.iter_mut().flatten().flatten().flatten() {
             if hosted.instance.take_restart_flags().latency_changed() {

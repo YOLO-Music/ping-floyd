@@ -250,6 +250,9 @@ pub(crate) fn pump_windows() {
 /// Runs the main thread's `AppKit` events, so plug-in editors (VST3 and AU) draw and take input. Never blocks: at
 /// most `TICK`'s worth of events, so an editor that keeps posting can't stall the engine's requests. The first call
 /// makes the engine an accessory app: windows of its own, no Dock icon or menu bar.
+/// shortcut: a native Cocoa control (a slider in Apple's generic AU view) tracks a drag inside `sendEvent` until the
+/// mouse is released; meanwhile requests, meters and garbage wait (audio and the call ring don't). Upgrade to a
+/// run-loop timer in the tracking mode if a held drag ever shows in the app.
 #[cfg(target_os = "macos")]
 pub(crate) fn pump_windows() {
     use std::time::Instant;
