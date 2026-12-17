@@ -22,6 +22,9 @@ pub fn on_event(room: &mut Room, e: HttpEvent) {
     room.http_event(e);
 }
 
+/// The longest an upload may go without a byte.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn id_at_end(path: &str, prefix: &str) -> Option<String> {
     let tail = path.rsplit_once(prefix)?.1;
     ((1..=40).contains(&tail.len())
@@ -55,11 +58,15 @@ fn no(status: u16, error: &str) -> Response {
 struct Pending {
     tx: tokio::sync::mpsc::UnboundedSender<Event>,
     ticket: String,
+    file: Option<std::path::PathBuf>, // its partial audio, gone with it
     armed: bool,
 }
 impl Drop for Pending {
     fn drop(&mut self) {
         if self.armed {
+            if let Some(f) = &self.file {
+                let _ = std::fs::remove_file(f); // a cut-off upload leaves no orphan
+            }
             let _ = self.tx.send(Event::Http(HttpEvent::Failed {
                 ticket: std::mem::take(&mut self.ticket),
             }));
@@ -137,6 +144,7 @@ pub async fn handle(req: Request, shared: Shared) -> Response {
     let mut pending = Pending {
         tx: shared.tx.clone(),
         ticket: ticket.clone(),
+        file: None,
         armed: true,
     };
     let size = up.get("size").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
@@ -155,6 +163,7 @@ pub async fn handle(req: Request, shared: Shared) -> Response {
         .to_string();
     let blob = uuid::Uuid::new_v4().to_string(); // never reused
     let file = shared.jam_dir.join(&blob);
+    pending.file = Some(file.clone());
     let outcome = receive(req, &file, size, &ext).await;
     if let Err((s, e)) = outcome {
         let _ = tokio::fs::remove_file(&file).await;
@@ -198,7 +207,8 @@ async fn receive(req: Request, file: &std::path::Path, size: f64, ext: &str) -> 
     let mut got = 0f64;
     let mut first: Vec<u8> = Vec::new(); // its first 1 MB (as the room server's first row): audioOk
     let mut body = req.into_body().into_data_stream();
-    while let Some(chunk) = body.next().await {
+    // a stalled body (a sleeping phone, a half-open socket) must not hold its ticket "on its way" for ever
+    while let Ok(Some(chunk)) = tokio::time::timeout(IDLE, body.next()).await {
         let Ok(chunk) = chunk else {
             return Err((400, "The upload was cut short, or not the size announced.".into()));
         };

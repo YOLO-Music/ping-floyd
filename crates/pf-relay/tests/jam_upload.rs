@@ -68,7 +68,7 @@ async fn answer(mut s: TcpStream) -> (u16, Value) {
 
 async fn post(port: u16, ticket: &str, body: &[u8]) -> (u16, Value) {
     let mut s = open_post(port, ticket, body.len()).await;
-    s.write_all(body).await.unwrap();
+    let _ = s.write_all(body).await; // a refusal may close before the body is read
     answer(s).await
 }
 
@@ -85,68 +85,77 @@ async fn a_used_ticket_gets_its_blob_again_and_a_bad_one_is_refused() {
     .await
     .unwrap();
     let port = r.addr.port();
-    let mut a = connect_async(format!("ws://127.0.0.1:{port}/room/x")).await.unwrap().0;
-    send(&mut a, json!({"t": "join", "name": "alice", "password": "pw"})).await;
-    next_t(&mut a, "welcome").await;
+    let mut alice = connect_async(format!("ws://127.0.0.1:{port}/room/x")).await.unwrap().0;
+    send(&mut alice, json!({"t": "join", "name": "alice", "password": "pw"})).await;
+    next_t(&mut alice, "welcome").await;
 
     // not audio: refused, and since nothing landed the ticket is spent (a retry asks a new one)
-    let t_bad = ticket(&mut a, 1).await;
-    let (s, v) = post(port, &t_bad, &[7u8; 2000]).await;
-    assert_eq!((s, v["error"].as_str()), (415, Some("That file isn't mp3 audio.")));
-    let (s, v) = post(port, &t_bad, &mp3()).await;
+    let t_bad = ticket(&mut alice, 1).await;
+    let (status, body) = post(port, &t_bad, &[7u8; 2000]).await;
     assert_eq!(
-        (s, v["error"].as_str()),
+        (status, body["error"].as_str()),
+        (415, Some("That file isn't mp3 audio."))
+    );
+    let (status, body) = post(port, &t_bad, &mp3()).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
         (403, Some("That upload ticket was used, or is unknown."))
     );
 
     // an upload still under way: a retry meanwhile is told so, then gets the blob once it lands
-    let t = ticket(&mut a, 2).await;
-    let mut slow = open_post(port, &t, 2000).await;
+    let ticket_id = ticket(&mut alice, 2).await;
+    let mut slow = open_post(port, &ticket_id, 2000).await;
     slow.write_all(&mp3()[..1000]).await.unwrap();
-    let (s, v) = loop {
-        let (s, v) = post(port, &t, &mp3()).await;
-        if s != 403 {
-            break (s, v); // 403 only until the room has seen the first request
+    let mut tries = 0;
+    let (status, body) = loop {
+        tries += 1;
+        assert!(tries < 500, "the ticket never settled");
+        let (status, body) = post(port, &ticket_id, &mp3()).await;
+        if status != 403 {
+            break (status, body); // 403 only until the room has seen the first request
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(
-        (s, v["error"].as_str()),
+        (status, body["error"].as_str()),
         (409, Some("That upload is still on its way."))
     );
     slow.write_all(&mp3()[1000..]).await.unwrap();
-    let (s, v) = answer(slow).await;
-    assert_eq!(s, 200);
-    let blob = v["blob"].as_str().unwrap().to_string();
-    assert_eq!(next_t(&mut a, "chat").await["msg"]["riff"]["blob"], blob.as_str());
+    let (status, body) = answer(slow).await;
+    assert_eq!(status, 200);
+    let blob = body["blob"].as_str().unwrap().to_string();
+    assert_eq!(next_t(&mut alice, "chat").await["msg"]["riff"]["blob"], blob.as_str());
 
     // a retry whose answer was lost: the same blob, not a second riff
-    let (s, v) = post(port, &t, &mp3()).await;
-    assert_eq!((s, v["blob"].as_str()), (200, Some(blob.as_str())));
-    send(&mut a, json!({"t": "chat", "channel": "general", "text": "after"})).await;
-    assert_eq!(next_t(&mut a, "chat").await["msg"]["text"], "after");
+    let (status, body) = post(port, &ticket_id, &mp3()).await;
+    assert_eq!((status, body["blob"].as_str()), (200, Some(blob.as_str())));
+    send(&mut alice, json!({"t": "chat", "channel": "general", "text": "after"})).await;
+    assert_eq!(next_t(&mut alice, "chat").await["msg"]["text"], "after");
 
     // junk tickets: unknown, and too long to be one
-    let (s, _) = post(port, "nope", b"x").await;
-    assert_eq!(s, 403);
-    let (s, _) = post(port, &"x".repeat(41), b"x").await;
-    assert_eq!(s, 404);
+    let (status, _) = post(port, "nope", b"x").await;
+    assert_eq!(status, 403);
+    let (status, _) = post(port, &"x".repeat(41), b"x").await;
+    assert_eq!(status, 404);
 
     // an upload cut off mid-way frees its ticket's retry slot: it isn't "still on its way" forever
-    let t = ticket(&mut a, 3).await;
-    let mut cut = open_post(port, &t, 2000).await;
+    let ticket_id = ticket(&mut alice, 3).await;
+    let mut cut = open_post(port, &ticket_id, 2000).await;
     cut.write_all(&mp3()[..500]).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     drop(cut);
-    let (s, v) = loop {
-        let (s, v) = post(port, &t, &mp3()).await;
-        if s != 409 {
-            break (s, v);
+    let mut tries = 0;
+    let (status, body) = loop {
+        tries += 1;
+        assert!(tries < 500, "the ticket never settled");
+        let (status, body) = post(port, &ticket_id, &mp3()).await;
+        if status != 409 {
+            break (status, body);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(
-        (s, v["error"].as_str()),
+        (status, body["error"].as_str()),
         (403, Some("That upload ticket was used, or is unknown."))
     );
     r.close().await;

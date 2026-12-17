@@ -278,7 +278,9 @@ impl Room {
                         Ok(TicketAnswer::Fresh(up, self.jam_gen))
                     }
                 };
-                let _ = reply.send(r);
+                if reply.send(r).is_err() {
+                    self.forget_landed(&ticket); // the request is gone: nobody will say it failed
+                }
             }
             HttpEvent::Failed { ticket } => self.forget_landed(&ticket),
             HttpEvent::Landed {
@@ -345,5 +347,31 @@ impl Room {
         }
         self.dirty = true;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::room::Config;
+
+    #[test]
+    fn used_tickets_are_capped_oldest_first_and_forgotten_cleanly() {
+        let mut r = Room::new(
+            &Config {
+                password: "pw".into(),
+                data_file: std::env::temp_dir().join("pf-landed-unused").join("chat.json"),
+            },
+            None,
+        );
+        for i in 0..=LANDED_MAX {
+            r.mark_landed(&format!("t{i}"), "b");
+        }
+        assert_eq!((r.landed.len(), r.landed_order.len()), (LANDED_MAX, LANDED_MAX));
+        assert!(!r.landed.contains_key("t0"), "the oldest went");
+        r.mark_landed("t5", "again"); // marking twice keeps one entry
+        r.forget_landed("t5");
+        r.forget_landed("t5");
+        assert_eq!((r.landed.len(), r.landed_order.len()), (LANDED_MAX - 1, LANDED_MAX - 1));
     }
 }
