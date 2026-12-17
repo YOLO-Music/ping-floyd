@@ -64,6 +64,7 @@ fn container(
     selected: Option<usize>,
     on_select: &OnSelect,
     pick: &OnPick,
+    labels: Rc<Vec<SharedString>>,
 ) -> gpui::Stateful<gpui::Div> {
     let (on_select, pick) = (on_select.clone(), pick.clone());
     div()
@@ -82,6 +83,11 @@ fn container(
                 return;
             }
             if let Some(i) = step(e.keystroke.key.as_str(), selected, count) {
+                on_select(i, w, cx);
+                cx.stop_propagation();
+            } else if let Some(i) =
+                super::a11y::typeahead(e.keystroke.key_char.as_deref(), labels.iter().map(|l| &**l), selected)
+            {
                 on_select(i, w, cx);
                 cx.stop_propagation();
             }
@@ -126,7 +132,8 @@ pub fn list_picking(
         .enumerate()
         .map(|(i, l)| row(&id, i, items.len(), l.clone(), selected == Some(i), &on_select, &pick))
         .collect::<Vec<_>>();
-    container(id, label, items.len(), selected, &on_select, &pick).children(rows)
+    let labels = Rc::new(items.to_vec());
+    container(id, label, items.len(), selected, &on_select, &pick, labels).children(rows)
 }
 
 /// A scrolling list of `count` rows of which only the visible ones are built; `label_of` names row `i`.
@@ -165,7 +172,7 @@ pub fn virtual_list(
     )
     .track_scroll(scroll)
     .h_full();
-    container(id, label, count, selected, &on_select, &None)
+    container(id, label, count, selected, &on_select, &None, Rc::new(Vec::new()))
         .size_full()
         .child(rows)
 }

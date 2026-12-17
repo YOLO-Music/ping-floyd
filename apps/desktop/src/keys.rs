@@ -319,6 +319,9 @@ pub fn ptt_ignored_while_typing(acc: &str) -> bool {
         || acc.contains("Alt+"))
 }
 
+/// The pedal's actions, in the order the dialog lists them.
+pub const PEDAL: [(&str, &str); 2] = [("mute", "Mute (toggle)"), ("ptt", "Hold to talk")];
+
 /// The global hotkeys' actions, in the order the dialog lists them.
 pub const HOTKEYS: [(&str, &str); 3] = [("mute", "Mute"), ("deafen", "Deafen"), ("overlay", "Overlay controls")];
 
@@ -330,6 +333,10 @@ pub struct Keys {
     pub global: BTreeMap<String, String>,
     /// The push-to-talk key, when it is on.
     pub ptt: Option<String>,
+    /// The MIDI pedal's device (its port name), when one is chosen.
+    pub midi_device: Option<String>,
+    /// What the pedal does: action (`mute` toggles, `ptt` holds) → message id (see `midi_event`).
+    pub midi: BTreeMap<String, String>,
 }
 
 impl Keys {
@@ -352,6 +359,12 @@ impl Keys {
         let tmp = path.with_extension("tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
         fs::rename(&tmp, path)
+    }
+
+    /// Binds the pedal message `id` to `action`; one message does one thing, so another action that had it lets go.
+    pub fn bind_midi(&mut self, action: &str, id: String) {
+        self.midi.retain(|_, v| *v != id);
+        self.midi.insert(action.into(), id);
     }
 
     /// Binds `acc` to `action` (`None` clears it). A key that isn't fit to take from every app is refused with the
@@ -531,6 +544,11 @@ mod tests {
         assert_eq!(midi_text(Some("n0:64")), "Note 64");
         assert_eq!(midi_text(Some("c1:7")), "CC 7 (channel 2)");
         assert_eq!(midi_text(None), "None");
+        let mut k = Keys::default();
+        k.bind_midi("mute", "c0:64".into());
+        k.bind_midi("ptt", "c0:64".into());
+        assert_eq!(k.midi.len(), 1, "one message does one thing");
+        assert_eq!(k.midi["ptt"], "c0:64");
     }
 
     #[test]

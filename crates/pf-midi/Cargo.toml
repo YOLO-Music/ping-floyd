@@ -1,0 +1,13 @@
+[package]
+name = "pf-midi"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+# MIDI input on Windows (WinMM), macOS (CoreMIDI) and elsewhere (MIT)
+midir = "0.10"
+
+[lints]
+workspace = true

@@ -8,7 +8,8 @@ use gpui::{
 
 use super::{Shell, pal};
 use crate::keys::{
-    HOTKEYS, Mods, Ptt, Talker, chord_of, combo_text, ptt_ignored_while_typing, ptt_released, rank, step_channel,
+    HOTKEYS, Mods, PEDAL, Ptt, Talker, chord_of, combo_text, midi_action, midi_event, midi_text,
+    ptt_ignored_while_typing, ptt_released, rank, step_channel,
 };
 use crate::platform::hotkeys::{HotEvent, Hotkeys};
 use crate::widgets::TextInput;
@@ -65,6 +66,10 @@ pub(super) struct Hot {
     /// Actions whose key another app has.
     taken: std::collections::BTreeSet<String>,
     ptt: Ptt,
+    /// The open MIDI pedal, its message channel, and the inputs listed when the dialog last looked.
+    pedal: Option<pf_midi::Pedal>,
+    midi_tx: Option<tokio::sync::mpsc::UnboundedSender<pf_midi::Msg>>,
+    devices: Vec<String>,
     #[allow(dead_code)] // held so its observer lives
     blur: Option<gpui::Subscription>,
 }
@@ -97,6 +102,8 @@ pub(super) struct Switcher {
 enum Recording {
     Global(&'static str),
     Ptt,
+    /// A pedal message for this action (`mute` or `ptt`).
+    Midi(&'static str),
 }
 
 /// The open Keyboard shortcuts dialog.
@@ -221,6 +228,20 @@ impl Shell {
         let Some(f) = found.get(pick) else { return };
         let place = f.place.clone();
         self.close_dialog(cx);
+        // a take under way: no reload or voice move mid-take, so it only asks to stop recording first
+        if self
+            .jam_vm
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|o| o.locks.iter().any(|l| l.mine))
+        {
+            let ask = "Stop recording before leaving the song.";
+            self.notice = Some(ask.into());
+            self.announcer.say(ask);
+            cx.notify();
+            return;
+        }
         match place {
             Place::Channel(i) => self.go_channel(i, cx),
             Place::Voice(name) => {
@@ -261,6 +282,9 @@ impl Shell {
     fn record(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let Some(sc) = &mut self.shortcuts else { return };
         let Some(rec) = sc.recording.clone() else { return };
+        if matches!(rec, Recording::Midi(_)) {
+            return; // the pedal answers this one; Escape still cancels
+        }
         let k = &ev.keystroke;
         let m = Mods {
             ctrl: k.modifiers.control,
@@ -275,6 +299,7 @@ impl Shell {
         sc.status.clear();
         match rec {
             Recording::Ptt => self.keys.ptt = Some(acc),
+            Recording::Midi(_) => {}
             Recording::Global(action) => {
                 if let Err(why) = self.keys.set_global(action, Some(acc))
                     && let Some(sc) = &mut self.shortcuts
@@ -367,9 +392,21 @@ impl Shell {
             }
         })
         .detach();
+        let (mtx, mut mrx) = tokio::sync::mpsc::unbounded_channel();
+        let weak = shell.downgrade();
+        cx.spawn(async move |cx| {
+            while let Some(m) = mrx.recv().await {
+                if weak.update(cx, |s, cx| s.midi_msg(&m, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let follow = cx.observe(shell, |shell, cx| shell.update(cx, Self::sync_ingame));
         shell.update(cx, |s, cx| {
             s.hot.keys = Hotkeys::start(tx);
+            s.hot.midi_tx = Some(mtx);
+            s.sync_midi();
             s.hot.blur = Some(cx.observe_window_activation(window, |s, w, cx| {
                 if !w.is_window_active() {
                     s.ptt_release(cx);
@@ -387,6 +424,61 @@ impl Shell {
         .detach();
     }
 
+    /// Opens (or closes) the pedal the user chose, once the app can hear it.
+    fn sync_midi(&mut self) {
+        let want = self.keys.midi_device.clone();
+        if self.hot.pedal.is_none()
+            && let (Some(name), Some(tx)) = (want, self.hot.midi_tx.clone())
+        {
+            match pf_midi::Pedal::open(&name, move |m| {
+                let _ = tx.send(m);
+            }) {
+                Ok(p) => self.hot.pedal = Some(p),
+                Err(e) => self.say_midi(&e),
+            }
+        } else if self.keys.midi_device.is_none() {
+            self.hot.pedal = None;
+        }
+    }
+
+    /// A MIDI status line for the dialog and the screen reader.
+    fn say_midi(&mut self, what: &str) {
+        self.announcer.say(what);
+        if let Some(sc) = &mut self.shortcuts {
+            sc.status = what.into();
+        }
+    }
+
+    /// A message from the pedal: learn it, or do what it is bound to (Mute toggles, push-to-talk holds).
+    fn midi_msg(&mut self, m: &pf_midi::Msg, cx: &mut Context<Self>) {
+        let pf_midi::Msg::Data(data) = m else {
+            // unplugged: a held talk ends with it
+            self.hot.pedal = None;
+            self.let_go(Talker::Pedal, cx);
+            let name = self.keys.midi_device.clone().unwrap_or_default();
+            self.say_midi(&format!("MIDI pedal {name} was unplugged."));
+            cx.notify();
+            return;
+        };
+        if let Some(Recording::Midi(action)) = self.shortcuts.as_ref().and_then(|s| s.recording.clone()) {
+            if let Some((id, true)) = midi_event(data) {
+                self.keys.bind_midi(action, id);
+                if let Some(sc) = &mut self.shortcuts {
+                    sc.recording = None;
+                    sc.status.clear();
+                }
+                self.save_keys(cx);
+            }
+            return;
+        }
+        match midi_action(data, &self.keys.midi) {
+            Some(("mute", true)) => self.toggle_mic(false, cx),
+            Some(("ptt", true)) => self.talk(Talker::Pedal),
+            Some(("ptt", false)) => self.let_go(Talker::Pedal, cx),
+            _ => {}
+        }
+    }
+
     pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
         let Some(f) = window.focused(cx) else { return false };
         let fields = [
@@ -402,7 +494,6 @@ impl Shell {
     /// focus, and a plain key is ignored while typing.
     /// `typing`: a text field has the focus (the main window's or the mixer's).
     pub(crate) fn ptt_down(&mut self, e: &KeyDownEvent, typing: bool) {
-        use super::call_model::{my_channel, my_mic};
         let Some(acc) = self.keys.ptt.clone() else { return };
         let k = &e.keystroke;
         let m = Mods {
@@ -417,13 +508,19 @@ impl Shell {
         if typing && ptt_ignored_while_typing(&acc) {
             return;
         }
+        self.talk(Talker::Key);
+    }
+
+    /// Push-to-talk starts, held by the key or the pedal: while muted in a call, the microphone opens.
+    fn talk(&mut self, by: Talker) {
+        use super::call_model::{my_channel, my_mic};
         if my_channel(&self.people).is_none() {
             return;
         }
         let Some((muted, deafened)) = my_mic(&self.people, &self.voice_ui.feed) else {
             return;
         };
-        if self.hot.ptt.down(Talker::Key, muted, deafened, false) {
+        if self.hot.ptt.down(by, muted, deafened, false) {
             self.send_command(pf_core::Command::SetMic { muted: false, deafened });
         }
     }
@@ -444,7 +541,12 @@ impl Shell {
 
     /// Mutes again after a push-to-talk (the key came up, or the window lost the focus).
     pub(crate) fn ptt_release(&mut self, cx: &mut Context<Self>) {
-        if self.hot.ptt.up(Talker::Key) {
+        self.let_go(Talker::Key, cx);
+    }
+
+    /// Mutes again when whoever held the talk (the key or the pedal) lets go.
+    fn let_go(&mut self, by: Talker, cx: &mut Context<Self>) {
+        if self.hot.ptt.up(by) {
             let deafened = super::call_model::my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
             self.send_command(pf_core::Command::SetMic { muted: true, deafened });
             cx.notify();
@@ -629,13 +731,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let recording = self.shortcuts.as_ref().and_then(|s| s.recording.as_ref()) == Some(&rec);
+        let pedal = matches!(rec, Recording::Midi(_));
         let shown = if recording {
-            "Press keys… (Esc cancels)".to_string()
+            if pedal {
+                "Press the pedal… (Esc cancels)"
+            } else {
+                "Press keys… (Esc cancels)"
+            }
+            .to_string()
         } else {
             text.clone()
         };
         let name = if recording {
-            format!("{label}: press the new keys, Escape cancels")
+            format!(
+                "{label}: press {}, Escape cancels",
+                if pedal { "the pedal" } else { "the new keys" }
+            )
         } else {
             format!("{label}: {text}. Change")
         };
@@ -653,7 +764,9 @@ impl Shell {
             .child(shown)
             .on_click(move |_, w, cx| {
                 t.update(cx, |s, cx| {
-                    if let Some(sc) = &mut s.shortcuts {
+                    if pedal && s.keys.midi_device.is_none() {
+                        s.say_midi("Choose a MIDI input first.");
+                    } else if let Some(sc) = &mut s.shortcuts {
                         sc.recording = Some(rec2.clone());
                     }
                     cx.notify();
@@ -682,6 +795,9 @@ impl Shell {
                         t.update(cx, |s, cx| {
                             match &clear {
                                 Recording::Ptt => s.keys.ptt = None,
+                                Recording::Midi(a) => {
+                                    s.keys.midi.remove(*a);
+                                }
                                 Recording::Global(a) => {
                                     let _ = s.keys.set_global(a, None);
                                 }
@@ -696,6 +812,77 @@ impl Shell {
             );
         }
         row
+    }
+
+    /// The MIDI pedal's section: the input, and Learn for Mute and push-to-talk.
+    fn midi_rows(&self, body: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let dev = self.keys.midi_device.clone();
+        let t = cx.weak_entity();
+        let pick = div()
+            .id("midi-device")
+            .role(Role::Button)
+            .aria_label(format!("MIDI input: {}. Change", dev.as_deref().unwrap_or("none")))
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
+            .px_2()
+            .bg(rgb(pal().row))
+            .child(dev.clone().unwrap_or_else(|| "Choose an input".into()))
+            .on_click(move |e, w, cx| {
+                let at = e.position();
+                t.update(cx, |s, cx| s.midi_menu(at, w, cx)).ok();
+            });
+        let mut body = body.child("MIDI pedal (works with the app in the background)").child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().w(gpui::rems(160. / 16.)).child("Input"))
+                .child(pick),
+        );
+        for (action, label) in PEDAL {
+            let id = self.keys.midi.get(action).map(String::as_str);
+            let text = if id.is_some() { midi_text(id) } else { "Learn".into() };
+            let clear = id.map(|_| Recording::Midi(action));
+            body = body.child(self.key_row(
+                match action {
+                    "mute" => "midi-mute",
+                    _ => "midi-ptt",
+                },
+                label,
+                text,
+                Recording::Midi(action),
+                clear,
+                cx,
+            ));
+        }
+        body
+    }
+
+    /// The MIDI inputs on this computer as a menu under the button.
+    fn midi_menu(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::widgets::MenuItem;
+        self.hot.devices = pf_midi::inputs();
+        let current = self.keys.midi_device.clone();
+        let pick = |name: Option<String>| {
+            let t = cx.weak_entity();
+            move |_: &mut Window, cx: &mut App| {
+                t.update(cx, |s, cx| {
+                    s.keys.midi_device.clone_from(&name);
+                    s.hot.pedal = None;
+                    s.sync_midi();
+                    s.save_keys(cx);
+                })
+                .ok();
+            }
+        };
+        let mut items = vec![MenuItem::new("None", pick(None)).checked(current.is_none())];
+        items.extend(
+            self.hot
+                .devices
+                .iter()
+                .map(|n| MenuItem::new(n.clone(), pick(Some(n.clone()))).checked(current.as_deref() == Some(n))),
+        );
+        self.open_menu("MIDI input", at, items, window, cx);
     }
 
     fn render_shortcuts(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -768,8 +955,7 @@ impl Shell {
             ptt.map(|_| Recording::Ptt),
             cx,
         ));
-        // shortcut: the MIDI pedal's rows wait for pf-capture's MIDI input (#985); keys.rs already has the message logic.
-        body = body.child("MIDI pedal: needs MIDI input, which isn't in the app yet.");
+        body = self.midi_rows(body, cx);
         if !status.is_empty() {
             body = body.child(
                 div()

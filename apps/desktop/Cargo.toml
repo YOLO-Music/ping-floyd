@@ -33,6 +33,8 @@ pf-core = { path = "../../crates/pf-core" }
 pf-engine = { path = "../../crates/pf-engine" }
 pf-plugins = { path = "../../crates/pf-plugins" }
 pf-mac = { path = "../../crates/pf-mac" }
+# the MIDI pedal (#985)
+pf-midi = { path = "../../crates/pf-midi" }
 pf-proto = { path = "../../crates/pf-proto" }
 # hosting a server on this computer (#1179): the relay runs inside the app
 pf-relay = { path = "../../crates/pf-relay" }

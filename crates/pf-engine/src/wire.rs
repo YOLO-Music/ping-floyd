@@ -292,6 +292,9 @@ pub struct JamTrack {
     pub mute: bool,
     /// What it plays.
     pub pieces: Vec<JamPiece>,
+    /// Mix mode: played into stem `n` (an [`InputSpec::Jam`] strip's input, its rack) instead of the monitor pair.
+    #[serde(default)]
+    pub stem: Option<usize>,
 }
 
 /// A cached file's window on the timeline (pf-core's `Piece`); positions in samples at 48 kHz.
@@ -543,6 +546,9 @@ pub enum InputSpec {
     Stereo(usize),
     /// Aux slot `n`'s pair ([`Request::Aux`]): silence while it has no source.
     Aux(usize),
+    /// Jam stem `n`'s pair: the song's track with [`JamTrack::stem`] `n`, read ahead by this strip's latency (Mix
+    /// mode). Such a strip is a jam track's rack: never sent to friends, heard with the monitor off.
+    Jam(usize),
 }
 
 /// A strip's mix (pf-audio's [`Mix`], in dB).
@@ -670,10 +676,10 @@ impl InputSpec {
             // No interface has 65,536 channels: an absurd one saturates to a channel the device lacks (silence).
             Self::Mono(c) => InputRoute::Mono(u16::try_from(c).unwrap_or(u16::MAX)),
             Self::Stereo(c) => InputRoute::Stereo(u16::try_from(c).unwrap_or(u16::MAX - 1)),
-            // a slot past the last reads past the edge's channels: silence
-            Self::Aux(k) => InputRoute::Stereo(
-                u16::try_from(crate::edge::AUX_BASE + 2 * k.min(crate::edge::AUX)).unwrap_or(u16::MAX - 1),
-            ),
+            // a slot or stem past the last reads a channel nothing writes: silence
+            Self::Aux(k) if k < crate::edge::AUX => InputRoute::Stereo((crate::edge::AUX_BASE + 2 * k) as u16),
+            Self::Jam(k) if k < crate::jam::STEMS => InputRoute::Stereo((crate::jam::STEM_BASE + 2 * k) as u16),
+            Self::Aux(_) | Self::Jam(_) => InputRoute::Stereo(u16::MAX - 1),
         }
     }
 }
@@ -821,6 +827,7 @@ mod tests {
                     pan: -0.25,
                     mono: true,
                     mute: false,
+                    stem: None,
                     pieces: vec![super::JamPiece {
                         path: "jam/cache/b1.wav".into(),
                         start: 960.0,
@@ -938,10 +945,14 @@ mod tests {
         assert_eq!(super::InputSpec::Aux(0).to_route(), InputRoute::Stereo(base));
         assert_eq!(super::InputSpec::Aux(3).to_route(), InputRoute::Stereo(base + 6));
         assert_eq!(
-            super::InputSpec::Aux(9).to_route(),
-            InputRoute::Stereo(base + 8),
+            super::InputSpec::Aux(4).to_route(),
+            InputRoute::Stereo(u16::MAX - 1),
             "no slot: no channel"
         );
+        let stems = crate::jam::STEM_BASE as u16;
+        assert_eq!(stems, base + 8, "the stems follow the aux slots");
+        assert_eq!(super::InputSpec::Jam(1).to_route(), InputRoute::Stereo(stems + 2));
+        assert_eq!(super::InputSpec::Jam(16).to_route(), InputRoute::Stereo(u16::MAX - 1));
     }
 
     #[test]

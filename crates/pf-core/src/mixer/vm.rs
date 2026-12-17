@@ -97,6 +97,19 @@ pub struct StripVm {
     pub other_presets: usize,
 }
 
+/// A jam track's rack in Mix mode (the jam room's Console).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JamStripVm {
+    pub id: StripId,
+    /// The song's track id.
+    pub track: String,
+    pub name: String,
+    /// All 15, top to bottom.
+    pub slots: Vec<SlotVm>,
+    /// The filled ones and one empty below.
+    pub slots_shown: usize,
+}
+
 /// The device line on its strip, as today's Running on and red strip line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioDeviceVm {
@@ -128,6 +141,8 @@ pub struct MasterVm {
 pub struct MixerVm {
     pub revision: u64,
     pub strips: Vec<StripVm>,
+    /// The jam's Mix mode racks that run (the rest of the 16 strips), stem `n` the `n`th.
+    pub jam: Vec<JamStripVm>,
     pub master: MasterVm,
     /// The slot picker's plug-ins, by name.
     pub plugins: Vec<Plugin>,
@@ -139,6 +154,12 @@ pub struct MixerVm {
     pub devices_text: Option<String>,
     /// Where friends and Hear play: the device's output pairs, the one in use lit.
     pub outputs: Vec<InputChoiceVm>,
+    /// Where friends and Hear play, by device: the strips' own (id empty) and the others, the one in use lit.
+    pub output_devices: Vec<DeviceChoiceVm>,
+    /// Why friends can't play on the device picked (they play on the strips' own meanwhile).
+    pub output_problem: Option<String>,
+    /// Add app has room: fewer than four apps, and fewer than 16 strips.
+    pub can_add_app: bool,
     pub scenes: Vec<SavedVm>,
     pub presets: Vec<SavedVm>,
     /// Loading a scene asks first: the mix isn't a saved scene, or a Low latency strip is in it.
@@ -191,6 +212,14 @@ fn pan_text(pan: f32) -> String {
     }
 }
 
+/// How many slots to draw: the filled ones and one empty below, as Logic shows them.
+fn shown(s: &Strip) -> usize {
+    s.slots
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(1, |k| (k + 2).min(SLOTS))
+}
+
 impl Mixer {
     /// The view model for the mixer window.
     pub fn vm(&self) -> MixerVm {
@@ -223,6 +252,15 @@ impl Mixer {
                 },
             },
             strips,
+            jam: (self.jam_shown().iter().enumerate())
+                .map(|(k, s)| JamStripVm {
+                    id: s.id,
+                    track: s.input.id.clone(),
+                    name: s.input.name.clone().unwrap_or_default(),
+                    slots: (0..SLOTS).map(|n| self.slot_vm(s, count + k + 1, n)).collect(),
+                    slots_shown: shown(s),
+                })
+                .collect(),
             plugins: {
                 let mut p = self.plugins.clone();
                 p.sort_by_key(|p| p.name.to_lowercase());
@@ -232,6 +270,9 @@ impl Mixer {
             devices,
             devices_text,
             outputs: self.outputs_vm(),
+            output_devices: self.output_devices_vm(),
+            output_problem: self.output_problem.clone(),
+            can_add_app: count < super::MAX_STRIPS && self.aux_slots().iter().any(Option::is_none),
             scenes,
             presets,
             ask_before_load: self.ask_before_load(),
@@ -297,11 +338,7 @@ impl Mixer {
         let trim = s.input.trim.unwrap_or(0.0);
         let slots: Vec<SlotVm> = (0..SLOTS).map(|k| self.slot_vm(s, number, k)).collect();
         let (presets, other_presets) = self.presets_for(i);
-        let slots_shown = s
-            .slots
-            .iter()
-            .rposition(Option::is_some)
-            .map_or(1, |k| (k + 2).min(SLOTS));
+        let slots_shown = shown(s);
         StripVm {
             id: s.id,
             number,
@@ -347,13 +384,20 @@ impl Mixer {
             }),
             slots,
             slots_shown,
-            // the hint for a cut built-in: where its kind went
-            note: (s.slots.iter().flatten())
+            // why its app doesn't play, else the hint for a cut built-in: where its kind went
+            note: match self.aux_slot(s) {
+                k if k < super::AUX => self.app_problems[k].clone(),
+                _ if s.input.app.is_some() => Some("Four apps already play: remove one to hear this one".into()),
+                _ => None,
+            }
+            .or_else(|| {
+                (s.slots.iter().flatten())
                 .any(|x| super::CUT.iter().any(|(uid, _)| *uid == x.saved.uid))
-                .then(|| {
-                    "Built-in effects are gone: Remove them and add a free plug-in (Dragonfly Reverb, Surge XT Effects)"
-                        .into()
-                }),
+                    .then(|| {
+                        "Built-in effects are gone: Remove them and add a free plug-in (Dragonfly Reverb, Surge XT Effects)"
+                            .into()
+                    })
+            }),
             device: self.device_vm(i),
             removable: count > 1,
             channels: self.channels_vm(i),

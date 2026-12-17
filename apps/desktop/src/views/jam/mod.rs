@@ -7,6 +7,7 @@
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
 mod midi;
+mod mix;
 mod model;
 pub mod play;
 mod rec;
@@ -254,6 +255,7 @@ pub struct JamView {
     peaks: HashMap<String, Option<Arc<[i8]>>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     player: play::Player,
+    mix: mix::Mix,
     rec: rec::Rec,
     /// Your solo: track ids (as JSON text). Your own, never the song's.
     solo: BTreeSet<String>,
@@ -291,6 +293,7 @@ impl JamView {
             }
         })
         .detach();
+        Self::watch_mixer(player.mixer_vms(), cx);
         // regions dragged out (#1007's grip): its lines go to the status line
         let drag_out = dir.clone().map(|d| {
             let out = cx.new(|_| DragOut::new(d));
@@ -333,6 +336,7 @@ impl JamView {
             peaks: HashMap::new(),
             bounds: Rc::new(Cell::new(Bounds::default())),
             player,
+            mix: mix::Mix::default(),
             rec: rec::Rec::default(),
             solo: BTreeSet::new(),
             copied: Vec::new(),
@@ -434,6 +438,7 @@ impl JamView {
             self.rec_stopped();
             self.player.hold(id.is_some());
             self.song_id = id;
+            self.mix_sync();
             self.sel.clear();
             self.folders.clear();
             self.transport = Transport::default();
@@ -500,7 +505,10 @@ impl JamView {
                 })
                 .detach();
             }
-            JamEvent::Engine(c) => self.player.plan(c),
+            JamEvent::Engine(c) => {
+                self.player.plan(c);
+                self.mix_sync();
+            }
             JamEvent::Together(t) => self.together(t, cx),
             JamEvent::Layout(_) | JamEvent::Opened(_) => {}
         }
@@ -1937,7 +1945,7 @@ impl JamView {
         } else {
             sub = sub.child(zoom_well);
         }
-        row = row.child(files);
+        row = row.child(files).child(self.render_mix_switch(cx));
         if news > 0 {
             row = row.child(
                 btn(
@@ -2901,6 +2909,7 @@ impl Render for JamView {
         root.child(bar)
             .children(self.render_ask(cx))
             .child(div().flex_1().min_h(px(0.)).flex().child(heads).child(lanes))
+            .children(self.render_console(cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
             .children(self.render_region_bar(&shown, cx))
             .children(self.render_status())
