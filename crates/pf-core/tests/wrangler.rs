@@ -60,6 +60,13 @@ impl Drop for Wrangler {
         } else {
             // SIGTERM, not kill()'s SIGKILL: npx passes it on, so wrangler stops workerd instead of leaving it running
             let _ = Proc::new("kill").arg(self.0.id().to_string()).status();
+            for _ in 0..40 {
+                if !matches!(self.0.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let _ = self.0.kill(); // still up after 10 s: don't hang the test
             let _ = self.0.wait();
         }
     }
