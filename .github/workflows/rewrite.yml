@@ -1,10 +1,8 @@
 # Ping Floyd Next (Rust rewrite) CI: PRs into and pushes to `rewrite`. Separate from ci.yml, which is the old app's.
 name: Rewrite CI
 on:
-  pull_request:
-    # rw/** too: a PR stacked on another PR's branch gets CI from the start, and its checks (on the head commit)
-    # still count once GitHub retargets it to `rewrite`; a retarget alone is an `edited` event, which runs nothing
-    branches: [rewrite, 'rw/**']
+  # No CI on PRs into rewrite (owner, 2026-12-17: just merge). Builders run fmt, clippy and tests locally;
+  # this runs after each merge as a safety net and never blocks anything.
   push:
     branches: [rewrite]
   workflow_dispatch: # run the installer builds on demand, e.g. on a PR branch
