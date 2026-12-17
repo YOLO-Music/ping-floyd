@@ -3302,6 +3302,9 @@ name = "pf-audio"
 version = "0.0.0"
 dependencies = [
  "assert_no_alloc",
+ "rtrb",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3806,6 +3809,12 @@ checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "rtrb"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 
 [[package]]
 name = "rustc-demangle"
