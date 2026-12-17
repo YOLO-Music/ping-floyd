@@ -7,7 +7,7 @@ use gpui::{
 };
 use pf_core::{MixerCommand as C, SavedVm, SceneCommand as S, StripVm};
 
-use super::{BLUE, LIT, MixerWindow, chip, lamp, sends};
+use super::{BLUE, LIT, MixerWindow, chip, lamp, sends, x_chip};
 use crate::palette::pal;
 use crate::widgets::TextInput;
 
@@ -117,10 +117,9 @@ impl MixerWindow {
             .on_click(cx.listener(move |m, _, _, cx| m.rename_in_field(preset, &b, cx))),
         )
         .child(
-            chip(
+            x_chip(
                 ((if preset { "delete-preset" } else { "delete-scene" }), k),
                 format!("Delete {kind} {}", s.name),
-                "×".into(),
             )
             .on_click(sends(&this, C::Scene(gone))),
         )

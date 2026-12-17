@@ -19,7 +19,7 @@ pub struct Ringing {
 /// The ring dialog.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RingVm {
-    /// "bob is ringing you into 🔊 Lounge".
+    /// "bob is ringing you into Lounge".
     pub title: String,
     pub channel: String,
     /// The ringtone plays; not with Do Not Disturb, Deafen, or a caller we muted (the dialog still shows).
@@ -60,7 +60,7 @@ pub fn ring_vm(r: &Ringing, people: &PeopleVm, feed: &CallFeed, now_ms: u64) -> 
     let dnd = me.presence == Some(Presence::Dnd);
     let muted_caller = caller.ears.muted;
     Some(RingVm {
-        title: format!("{} is ringing you into 🔊 {}", caller.name, r.channel),
+        title: format!("{} is ringing you into {}", caller.name, r.channel),
         channel: r.channel.clone(),
         tone: !(deafened || dnd || muted_caller),
     })
@@ -93,7 +93,7 @@ mod tests {
         let feed = CallFeed::default();
         let mut r = roster();
         let vm = ring_vm(&ring, &r, &feed, 1_000).unwrap();
-        assert_eq!(vm.title, "cat is ringing you into 🔊 Studio");
+        assert_eq!(vm.title, "cat is ringing you into Studio");
         assert!(vm.tone);
         assert!(ring_vm(&ring, &r, &feed, 1_000 + RING_MS).is_none(), "20 s");
         r.members[2].voice = Voice::In("Lounge".into());

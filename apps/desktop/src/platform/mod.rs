@@ -249,12 +249,10 @@ pub fn launched_at_login() -> bool {
 }
 
 /// Set once at start by a test copy (`--mute-audio`): the OS settings stay untouched.
-#[cfg(not(target_os = "macos"))]
 pub static TEST_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A test copy (`--mute-audio`) never changes the OS's Start with the computer. Call once at start.
 pub fn mark_test_copy(on: bool) {
-    #[cfg(not(target_os = "macos"))]
     TEST_COPY.store(on, std::sync::atomic::Ordering::Relaxed);
     #[cfg(target_os = "macos")]
     let _ = on;

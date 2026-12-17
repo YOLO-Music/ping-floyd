@@ -87,6 +87,7 @@ pub struct Hotkeys {
 impl Hotkeys {
     /// Starts the thread; `None` in a test copy and where this OS has no half yet.
     #[must_use]
+    #[cfg_attr(not(windows), allow(clippy::needless_pass_by_value))] // only Windows consumes them
     pub fn start(events: UnboundedSender<HotEvent>) -> Option<Self> {
         if super::TEST_COPY.load(Ordering::Relaxed) {
             return None;
@@ -101,6 +102,7 @@ impl Hotkeys {
     }
 
     /// Makes `binds` (action, accelerator) the registered set; the ones the OS refuses come back as `Taken`.
+    #[cfg_attr(not(windows), allow(clippy::needless_pass_by_value))]
     pub fn set(&self, binds: Vec<(String, String)>) {
         #[cfg(windows)]
         self.win.set(binds);

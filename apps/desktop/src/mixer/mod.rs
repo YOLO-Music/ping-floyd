@@ -153,10 +153,10 @@ struct Place {
 }
 
 /// Where the window opens: its last size and place on the same screen, kept on that screen (smaller if it has to
-/// be); centred on the main screen at that size when that screen is gone; else centred at 940 × 670.
+/// be); centred on the main screen at that size when that screen is gone; else centred at 940 × 750.
 fn place(saved: &FileStorage, cx: &App) -> (WindowBounds, Option<gpui::DisplayId>) {
     use pf_core::Storage as _;
-    let first = size(px(940.), px(670.));
+    let first = size(px(940.), px(750.));
     let last = saved
         .get(PLACE)
         .and_then(|t| serde_json::from_str::<Place>(&t).ok())
@@ -531,6 +531,15 @@ pub(crate) fn lamp(
 
 /// A small labelled button.
 pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
+    chip_of(id, label).child(text)
+}
+
+/// A chip with the Lucide `x` (remove, delete).
+pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+    chip_of(id, label).child(crate::widgets::icon("x", 12., rgb(pal().muted)))
+}
+
+fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -543,7 +552,6 @@ pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) 
         .items_center()
         .text_size(gpui::rems(11. / 16.))
         .bg(rgb(pal().row))
-        .child(text)
 }
 
 pub(crate) fn readout_color(r: Readout) -> u32 {
