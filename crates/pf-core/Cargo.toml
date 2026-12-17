@@ -6,8 +6,15 @@ publish = false
 license = "MIT"
 
 [dependencies]
+# the account's sync key and sealed secrets, exactly as today's WebCrypto (accounts.md "Encrypted secrets")
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+base64 = "0.23"
+getrandom = "0.4"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 pf-proto = { path = "../pf-proto" }
-serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = { version = "0.11", default-features = false }
 thiserror = "2"
 # no net/rt-multi-thread here: this crate builds for wasm32 (pf-wasm)
 tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
@@ -17,7 +24,12 @@ tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 rustls = "0.23"
+ureq = "3"
 webpki-roots = "0.26"
+
+# the browser's crypto.getRandomValues for the IVs
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
 serde_json = "1"

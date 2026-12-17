@@ -1,0 +1,460 @@
+//! Accounts (optional) and settings sync (accounts.md, parity.md "Accounts and sync"): sign-in, sign-up, recovery,
+//! sessions and devices, Sign in with Discord, the synced settings with their secrets sealed on the device, and the
+//! signed identities rooms check. Its own task beside the `Store`, which it reaches only through [`AccountIdentity`]
+//! (the [`Identity`] the `Store` asks on every connect). Guests never need it.
+
+mod api;
+mod flows;
+mod person;
+mod seal;
+mod sync;
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use pf_proto::{IdentityAnswer, Ms};
+use serde_json::json;
+use tokio::sync::{mpsc, watch};
+
+use crate::platform::BoxFuture;
+use crate::vm::Revised;
+use crate::{Clock, Http, Identity, MaybeSend, RoomUrl, Storage};
+use api::Api;
+pub(crate) use person::one_per_person;
+use sync::Stamps;
+
+/// Every 2 s a scan stamps what changed; what waited goes up at the next one.
+const TICK: Duration = Duration::from_secs(2);
+/// A send that failed waits this long.
+const RETRY_MS: u64 = 30_000;
+/// The launch's sync: past this the app joins anyway and nothing is applied (the next launch brings it).
+const LAUNCH: Duration = Duration::from_secs(5);
+/// A join waits this long for an identity, then goes on as a guest.
+const IDENTITY_WAIT: Duration = Duration::from_secs(1);
+
+/// What the UI asks of the account (ADR-026). Questions the account asks come as [`AccountEvent`]s and are answered with
+/// the matching command.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccountCommand {
+    SignIn {
+        user: String,
+        password: String,
+    },
+    SignUp {
+        user: String,
+        password: String,
+    },
+    /// Forgot your password?: the recovery code sets a new password.
+    Recover {
+        user: String,
+        code: String,
+        password: String,
+    },
+    /// The answer to [`AccountEvent::AskAddRooms`].
+    AddRooms(bool),
+    /// Sign out here, or on every device.
+    SignOut {
+        everywhere: bool,
+    },
+    /// The answer to [`AccountEvent::AskRemoveSecrets`].
+    RemoveSecrets(bool),
+    /// Sign out one device from the list (this one: as [`AccountCommand::SignOut`]).
+    SignOutDevice(String),
+    /// Load the devices list, how the account signs in, and Server access.
+    Devices,
+    /// A new password (`current` empty for a Discord-only account's first one).
+    ChangePassword {
+        current: String,
+        next: String,
+    },
+    /// A new recovery code (the old one stops working).
+    NewRecoveryCode {
+        password: String,
+    },
+    /// A device without the sync key: the account's password, or a Discord-only account's passphrase.
+    Unlock(String),
+    /// Server access (private server): add or remove a Discord username.
+    AccessAdd(String),
+    AccessRemove(String),
+    /// Sign in with Discord, or link it (`link`) to this account. `web`: the page goes to Discord and back.
+    DiscordStart {
+        link: bool,
+        web: bool,
+    },
+    /// Desktop: the code the browser showed, typed or from the `pingfloyd://` link.
+    DiscordCode(String),
+    /// Web, back from Discord: the flow this page started (its proof is in the browser's cookie).
+    DiscordResume(String),
+    DiscordCancel,
+    DiscordUnlink,
+    /// Closing: scan and send what waits now.
+    Flush,
+}
+
+/// One-off things for the UI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccountEvent {
+    /// The form's error line.
+    Error(String),
+    /// "Add this device's rooms and admin keys to this account? If not, they stay on this device only."
+    AskAddRooms,
+    /// "Also remove your rooms, admin keys and jam key from this device?" `some_stay`: add "Rooms and admin keys only on
+    /// this device stay, so you don't lose admin."
+    AskRemoveSecrets { some_stay: bool },
+    /// The recovery code: show it once (monospace, Copy, I saved it).
+    Recovery(String),
+    /// Settings came from the account: read them again and rejoin (today's reload).
+    SettingsChanged,
+    /// A sign-out you asked for is done: the join screen, nothing auto-joins.
+    SignedOut,
+    /// Discord's page: desktop opens it in the browser and waits for the code; web goes there (keeping `flow` for
+    /// [`AccountCommand::DiscordResume`]).
+    OpenDiscord { url: String, flow: String },
+    /// "That code doesn't match. Check the one in your browser."
+    DiscordWrongCode,
+    /// A private server refused this Discord user: "You're not on this server's list. Ask an admin to add <name>".
+    NotListed(String),
+    /// "Signed in with Discord as <name>", "Discord linked: <name>", "Password saved. …".
+    Toast(String),
+}
+
+/// A signed-in device in the devices list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceVm {
+    pub id: String,
+    pub label: String,
+    pub current: bool,
+    pub last: Ms,
+}
+
+/// Server access (private server): the built-in names and the ones added in the app.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccessVm {
+    pub built_in: Vec<String>,
+    /// Name and who added it.
+    pub added: Vec<(String, Option<String>)>,
+}
+
+/// Signed in.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SignedInVm {
+    pub user: String,
+    /// Discord is linked (the mark by your name, Unlink).
+    pub discord: bool,
+    /// Has a password; `None` until the devices list says (Set a password, Unlink).
+    pub pass: Option<bool>,
+    /// No sync key here (signed in with Discord): rooms, admin keys and the jam key stay on this device until Unlock.
+    pub keyless: bool,
+    pub devices: Vec<DeviceVm>,
+    pub access: Option<AccessVm>,
+    /// A private server wants "Sign in with Discord again to confirm your access".
+    pub relink: bool,
+    /// Settings the account had no room for (skipped by the server).
+    pub full: Vec<String>,
+}
+
+/// The account as the UI draws it.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[allow(clippy::struct_excessive_bools)] // the account's flags, as the UI draws them
+pub struct AccountVm {
+    pub revision: u64,
+    /// The launch's sync is done (or gave up): the app may join now.
+    pub ready: bool,
+    pub signed_in: Option<SignedInVm>,
+    /// The server has Sign in with Discord (else every Discord button hides).
+    pub discord_on: bool,
+    /// A private server: the join card leads with Sign in with Discord.
+    pub private: bool,
+    /// Waiting for Discord in the browser: the calm card with Cancel.
+    pub discord_waiting: bool,
+    /// An action is running.
+    pub busy: bool,
+}
+
+impl Revised for AccountVm {
+    fn revision_mut(&mut self) -> &mut u64 {
+        &mut self.revision
+    }
+}
+
+/// The UI's end of the account task.
+pub struct AccountCore {
+    pub commands: mpsc::UnboundedSender<AccountCommand>,
+    pub vm: watch::Receiver<AccountVm>,
+    pub events: mpsc::UnboundedReceiver<AccountEvent>,
+}
+
+/// Makes the account task. `server`: the room server's origin (`wss://ping.shittydev.com`, or `http(s)`); `device`: this
+/// device's label in the devices list ("Mac app", "Windows browser"). Give the [`AccountIdentity`] to the `Store`
+/// (`spawn_with`) and spawn the future; the app joins once `AccountVm.ready`.
+pub fn spawn_account<H: Http, St: Storage, C: Clock>(
+    server: &str,
+    device: &str,
+    http: H,
+    storage: St,
+    clock: C,
+) -> (
+    AccountCore,
+    AccountIdentity<H, St, C>,
+    impl Future<Output = ()> + MaybeSend,
+) {
+    let base = format!("{}/account", server.trim_end_matches('/').replacen("ws", "http", 1));
+    let api = Api {
+        http,
+        st: storage,
+        base,
+    };
+    let (commands, cmds) = mpsc::unbounded_channel();
+    let (vm_tx, vm) = watch::channel(AccountVm::default());
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let (relink_tx, relink) = mpsc::unbounded_channel();
+    let identity = AccountIdentity {
+        api: api.clone(),
+        clock: clock.clone(),
+        relink: relink_tx,
+    };
+    let timer = Box::pin(clock.sleep(TICK));
+    let account = Account {
+        stamps: sync::stamps_of(api.st.get("accountSync").as_deref()),
+        api,
+        clock,
+        device: device.to_owned(),
+        cmds,
+        later: VecDeque::new(),
+        relink,
+        vm: AccountVm::default(),
+        vm_tx,
+        events: events_tx,
+        wait_until: 0,
+        flow: None,
+        timer,
+    };
+    (AccountCore { commands, vm, events }, identity, account.run())
+}
+
+/// A room's signed identity from the account (#541), for the `Store`: proves the account to that room's origin only,
+/// never sending the session token there. A guest, or no answer within 1 s, joins as a guest.
+/// shortcut: no per-origin cache (today keeps one until 5 minutes before it runs out); every connect asks once, rationed
+/// 60 a minute per address by the server. Cache it if reconnect storms ever hit that ration.
+#[derive(Clone)]
+pub struct AccountIdentity<H, St, C> {
+    api: Api<H, St>,
+    clock: C,
+    relink: mpsc::UnboundedSender<bool>,
+}
+
+impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
+    fn fresh(&self, url: RoomUrl) -> impl Future<Output = Option<String>> + MaybeSend + use<H, St, C> {
+        let (api, clock, relink) = (self.api.clone(), self.clock.clone(), self.relink.clone());
+        async move {
+            api.st.get("account")?;
+            let aud = origin(&url.0)?;
+            let out: IdentityAnswer = tokio::select! {
+                r = api.call("identity", json!({ "aud": aud })) => r.ok(),
+                () = clock.sleep(IDENTITY_WAIT) => None,
+            }?;
+            // the account task may have ended with the app: nothing to tell then
+            let _ = relink.send(out.relink == Some(true));
+            Some(out.identity)
+        }
+    }
+}
+
+/// A URL's origin as a browser gives it: scheme, host and a port that isn't the scheme's default.
+fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let host = auth.rsplit_once('@').map_or(auth, |(_, h)| h).to_ascii_lowercase();
+    let default = match scheme.as_str() {
+        "ws" | "http" => ":80",
+        "wss" | "https" => ":443",
+        _ => return None,
+    };
+    let host = host.strip_suffix(default).unwrap_or(&host);
+    (!host.is_empty()).then(|| format!("{scheme}://{host}"))
+}
+
+type Sleep = BoxFuture<()>;
+
+/// The one owner of the account's state.
+struct Account<H, St, C> {
+    api: Api<H, St>,
+    clock: C,
+    device: String,
+    cmds: mpsc::UnboundedReceiver<AccountCommand>,
+    /// Commands that came while an action waited for an answer: run next.
+    later: VecDeque<AccountCommand>,
+    relink: mpsc::UnboundedReceiver<bool>,
+    vm: AccountVm,
+    vm_tx: watch::Sender<AccountVm>,
+    events: mpsc::UnboundedSender<AccountEvent>,
+    stamps: Stamps,
+    /// A failed send: nothing goes up before this (ms).
+    wait_until: u64,
+    /// A Discord sign-in waiting for its code.
+    flow: Option<String>,
+    timer: Sleep,
+}
+
+impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
+    async fn run(mut self) {
+        self.paint();
+        let deadline = self.clock.sleep(LAUNCH);
+        // past 5 s the app is in use: the launch stops, and the newer values wait for the next one
+        tokio::select! {
+            () = self.launch() => {}
+            () = deadline => {}
+        }
+        self.paint();
+        self.vm.ready = true;
+        self.publish();
+        if let Some(on) = self.api.discord_on().await {
+            self.vm.discord_on = on.on;
+            self.vm.private = on.private;
+            self.publish();
+        }
+        loop {
+            let cmd = if let Some(c) = self.later.pop_front() {
+                c
+            } else {
+                tokio::select! {
+                    c = self.cmds.recv() => match c {
+                        Some(c) => c,
+                        None => break,
+                    },
+                    Some(r) = self.relink.recv() => {
+                        if let Some(s) = &mut self.vm.signed_in {
+                            s.relink = r;
+                        }
+                        self.publish();
+                        continue;
+                    }
+                    () = &mut self.timer => {
+                        self.timer = Box::pin(self.clock.sleep(TICK));
+                        self.tick().await;
+                        self.publish();
+                        continue;
+                    }
+                }
+            };
+            self.vm.busy = true;
+            self.publish();
+            self.command(cmd).await;
+            self.vm.busy = false;
+            self.paint();
+            self.publish();
+        }
+    }
+
+    fn publish(&self) {
+        let cur = &self.vm;
+        self.vm_tx.send_if_modified(|old| {
+            let mut next = cur.clone();
+            next.revision = old.revision;
+            if next == *old {
+                return false;
+            }
+            next.revision += 1;
+            *old = next;
+            true
+        });
+    }
+
+    fn event(&self, e: AccountEvent) {
+        // the UI may have dropped its end; nothing to tell then
+        let _ = self.events.send(e);
+    }
+
+    /// The parts of the view model that come from the device's own keys.
+    fn paint(&mut self) {
+        let signed = self.api.st.get("account").is_some();
+        if !signed {
+            self.vm.signed_in = None;
+            return;
+        }
+        let keyless = self.api.st.get("accountKey").is_none();
+        let s = self.vm.signed_in.get_or_insert_with(SignedInVm::default);
+        s.keyless = keyless;
+    }
+
+    fn save_stamps(&self) {
+        if self.api.st.get("account").is_some() {
+            self.api.st.set("accountSync", &sync::stamps_text(&self.stamps));
+        }
+    }
+
+    /// Every 2 s while signed in: send what waited since the last scan, then stamp what changed since.
+    async fn tick(&mut self) {
+        if self.api.st.get("account").is_none() {
+            return;
+        }
+        let waited = self.stamps.values().any(|s| s.up);
+        if waited && self.clock.now_ms() >= self.wait_until {
+            self.push().await;
+        }
+        if sync::scan(&self.api.st, &mut self.stamps, self.clock.now_ms()) {
+            self.save_stamps();
+        }
+    }
+
+    /// Waits for the UI's answer to a question; other commands meanwhile run after this action.
+    async fn ask(&mut self, q: AccountEvent) -> bool {
+        self.event(q);
+        self.publish();
+        loop {
+            match self.cmds.recv().await {
+                Some(AccountCommand::AddRooms(yes) | AccountCommand::RemoveSecrets(yes)) => return yes,
+                Some(c) => self.later.push_back(c),
+                None => return false,
+            }
+        }
+    }
+
+    /// Forgets the session here: a 401, a stale key, or a sign-out. Settings stay.
+    fn forget(&mut self) {
+        for k in ["account", "accountKey", "accountKsalt", "accountSync", "syncSkip"] {
+            self.api.st.remove(k);
+        }
+        self.stamps.clear();
+        self.flow = None;
+        self.vm.discord_waiting = false;
+        self.vm.signed_in = None;
+    }
+
+    /// A call; one that signs the device out forgets it here.
+    async fn call<T: serde::de::DeserializeOwned>(
+        &mut self,
+        what: &str,
+        body: serde_json::Value,
+    ) -> Result<T, api::Fail> {
+        let r = self.api.call(what, body).await;
+        if let Err(api::Fail::SignedOut(_)) = &r {
+            self.forget();
+        }
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin;
+
+    #[test]
+    fn an_origin_as_a_browser_gives_it() {
+        assert_eq!(
+            origin("wss://Ping.ShittyDev.com/room/jam").as_deref(),
+            Some("wss://ping.shittydev.com")
+        );
+        assert_eq!(
+            origin("wss://ping.shittydev.com:443/room/x").as_deref(),
+            Some("wss://ping.shittydev.com")
+        );
+        assert_eq!(
+            origin("ws://127.0.0.1:8787/room/x?y").as_deref(),
+            Some("ws://127.0.0.1:8787")
+        );
+        assert_eq!(origin("ws://u:p@host/room").as_deref(), Some("ws://host"));
+        assert_eq!(origin("file:///x"), None);
+    }
+}

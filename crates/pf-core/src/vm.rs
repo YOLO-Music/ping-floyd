@@ -110,6 +110,8 @@ pub struct PersonVm {
     pub activity: Option<String>,
     /// Gone from the roster after our reconnect, kept for up to 20 s in case they're back.
     pub ghost: bool,
+    /// One account is one person: its devices' labels ("Mac app", "Windows browser"), for the hover. Empty for a guest.
+    pub devices: Vec<String>,
 }
 
 /// A signed-in account that isn't here (worker only).
