@@ -1612,3 +1612,36 @@ fn a_rebounce_renders_a_file_through_the_strips_rack_into_a_new_one() {
     assert!(std::fs::read_to_string(&err).unwrap().contains("no-such"));
     assert!(!bad.exists());
 }
+
+#[test]
+fn a_rebounce_cut_off_by_a_dead_engine_says_so() {
+    let (client, notices, _reader) = start("rebounce-dies", &["--test-inserts"]);
+    let dir = state_dir("rebounce-dies");
+    let src = dir.join("dry.wav");
+    std::fs::write(
+        &src,
+        pf_files::wav_bytes(&[vec![0.5; 4_800]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    // its processor never returns: the render is under way when the engine goes
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("hang-audio", &[]))])],
+    });
+    let out = dir.join("rb.wav");
+    client.send(&Request::JamRender(pf_engine::JamRender {
+        strip: 0,
+        source: src,
+        from: 0,
+        length: 4_800,
+        tail: 0,
+        out: out.clone(),
+    }));
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        *n == Notice::Engine(EngineEvent::Ready)
+    });
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarting);
+    let why = std::fs::read_to_string(dir.join("rb.wav.err")).unwrap();
+    assert!(why.contains("engine stopped"), "{why}");
+    assert!(!out.exists());
+}

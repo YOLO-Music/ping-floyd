@@ -78,6 +78,11 @@ pub(crate) fn refuse(out: &Path, why: &str) {
     }
 }
 
+/// The render's end is on disk: `out` came, or why not.
+pub(crate) fn told(out: &Path) -> bool {
+    out.exists() || err_path(out).exists()
+}
+
 /// Where a render's failure is told.
 pub(crate) fn err_path(out: &Path) -> PathBuf {
     let mut p = out.as_os_str().to_owned();

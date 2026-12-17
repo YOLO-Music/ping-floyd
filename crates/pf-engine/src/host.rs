@@ -252,6 +252,9 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
             }),
         );
     }
+    // AppKit's launch (Mac) takes ~300 ms, seconds under load: here, before the first beat, it has the start-up's
+    // watchdog time, and no request waits through it with a device open (#1267: a hang kill lost a rebounce)
+    os::pump_windows();
     host.borrow_mut().emit(&EngineEvent::Ready);
     loop {
         let got = rx.recv_timeout(TICK);

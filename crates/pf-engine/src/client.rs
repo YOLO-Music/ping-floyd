@@ -123,6 +123,8 @@ struct Inner {
     broken: bool,
     /// Rebounces sent to no engine (before the first is up, between restarts): the next one gets them (#1267).
     renders: Vec<Request>,
+    /// Rebounces given to the running engine: one that dies with them says why on disk, or the app waits forever.
+    rendering: Vec<PathBuf>,
     /// Engines that ended by themselves (a crash, a hang) so far.
     ended: u32,
 }
@@ -208,8 +210,13 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
         .is_some_and(|stdin| wire::write_body(stdin, &body).is_ok());
     // a render's end is told only on disk, so a lost one is waited for forever: the next engine gets it (#1267:
     // on Windows the engine's pipe comes after a request sent right after `Client::start`)
-    if !sent && matches!(request, Request::JamRender(_)) {
-        g.renders.push(request.clone());
+    if let Request::JamRender(r) = request {
+        if sent {
+            g.rendering.retain(|out| !crate::render::told(out));
+            g.rendering.push(r.out.clone());
+        } else {
+            g.renders.push(request.clone());
+        }
     }
 }
 
@@ -284,6 +291,7 @@ impl Client {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            rendering: Vec::new(),
             ended: 0,
         }));
         let (tx, rx) = mpsc::channel();
@@ -805,6 +813,9 @@ impl Supervisor {
                     }
                     for request in std::mem::take(&mut g.renders) {
                         let _ = wire::write(pipe, &request);
+                        if let Request::JamRender(r) = request {
+                            g.rendering.push(r.out);
+                        }
                     }
                 }
                 g.stdin = stdin;
@@ -828,6 +839,12 @@ impl Supervisor {
             let takes = std::mem::take(&mut lock(&self.inner).state.jam_takes);
             for p in &takes {
                 crate::jam::recover(p);
+            }
+            // and its rebounces: a plug-in that crashed one would crash it again, so it isn't sent again
+            for out in std::mem::take(&mut lock(&self.inner).rendering) {
+                if !crate::render::told(&out) {
+                    crate::render::refuse(&out, "The engine stopped during the rebounce.");
+                }
             }
             lock(&self.inner).ended += 1;
 
@@ -1262,6 +1279,7 @@ mod tests {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            rendering: Vec::new(),
             ended: 0,
         });
         let (tx, _rx) = std::sync::mpsc::channel();
