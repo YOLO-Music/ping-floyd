@@ -177,6 +177,7 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
             input: pick(o, backend),
         },
         EngineChange::Close => Request::Close,
+        EngineChange::Direct(on) => Request::Direct { on: *on },
         EngineChange::Aux { slot, source } => Request::Aux {
             slot: *slot,
             source: source.clone().map(|s| match s {
@@ -250,9 +251,17 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
             Some(MixerCommand::DeviceProblem(reason))
         }
         Notice::Engine(EngineEvent::Ended { reason }) => Some(MixerCommand::DeviceProblem(reason)),
-        Notice::GaveUp => Some(MixerCommand::DeviceProblem(
-            "The audio engine kept crashing, so it stopped. Close and open the mixer to try again".into(),
-        )),
+        Notice::GaveUp => Some(MixerCommand::EngineDown(Some(
+            "The audio engine kept crashing, so it stopped".into(),
+        ))),
+        Notice::SpawnFailed(e) => Some(MixerCommand::EngineDown(Some(format!(
+            "The audio engine can't start ({e})"
+        )))),
+        Notice::Restarted => Some(MixerCommand::EngineDown(None)),
+        Notice::Engine(EngineEvent::Latency { strip, frames }) => Some(MixerCommand::StripLatency {
+            strip,
+            frames: u32::try_from(frames).unwrap_or(u32::MAX),
+        }),
         Notice::Engine(EngineEvent::Devices { devices, .. }) => Some(MixerCommand::Devices(
             devices
                 .into_iter()
@@ -283,6 +292,48 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
             None
         }
     }
+}
+
+/// More dropouts than this within a minute move the buffer up a size (today's Mac `safeHint`).
+const DROPOUTS_A_MINUTE: u64 = 5;
+
+/// Counts the device's dropouts; true once more than [`DROPOUTS_A_MINUTE`] came within a minute (then it starts
+/// over). `seen` is (when, the engine's count then); a reopened stream counts from 0 again.
+fn too_many_dropouts(
+    seen: &mut std::collections::VecDeque<(std::time::Instant, u64)>,
+    now: std::time::Instant,
+    count: u64,
+) -> bool {
+    if seen.back().is_some_and(|&(_, n)| count < n) {
+        seen.clear();
+    }
+    seen.push_back((now, count));
+    while seen
+        .front()
+        .is_some_and(|&(at, _)| now.duration_since(at) > Duration::from_secs(60))
+    {
+        seen.pop_front();
+    }
+    let rose = seen.front().map_or(0, |&(_, first)| count - first);
+    if rose > DROPOUTS_A_MINUTE {
+        seen.clear();
+        return true;
+    }
+    false
+}
+
+/// Mac: tries the smaller buffer and falls back once dropouts show (today's `latencyHint: 0` with its `safeHint`):
+/// the mixer moves the buffer up a size and says so. Polls once a second for the app's life.
+pub fn watch_dropouts(engine: Arc<Engine>, mixer: UnboundedSender<MixerCommand>) {
+    std::thread::spawn(move || {
+        let mut seen = std::collections::VecDeque::new();
+        while !mixer.is_closed() {
+            std::thread::sleep(Duration::from_secs(1));
+            if too_many_dropouts(&mut seen, std::time::Instant::now(), engine.dropouts()) {
+                let _ = mixer.send(MixerCommand::Dropouts);
+            }
+        }
+    });
 }
 
 /// Levels for one meter frame, linear (1.0 is full scale).
@@ -361,6 +412,10 @@ impl Engine {
             }
             Err(e) => {
                 tracing::error!("the audio engine didn't start: {e}");
+                // shortcut: Retry can't bring back an engine whose client never started; the app's next launch does
+                let _ = mixer.send(MixerCommand::EngineDown(Some(format!(
+                    "The audio engine can't start ({e}): quit and open Ping Floyd again"
+                ))));
                 (None, None)
             }
         };
@@ -697,6 +752,25 @@ mod tests {
         );
         let trip = Notice::Engine(EngineEvent::RoundTrip { frames: Some(300) });
         assert_eq!(to_command(trip), Some(MixerCommand::Measured(Ok(Some(300)))));
+    }
+
+    #[test]
+    fn six_dropouts_within_a_minute_are_too_many_but_spread_out_or_after_a_reopen_they_are_not() {
+        let t = std::time::Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut seen = std::collections::VecDeque::new();
+        assert!(!too_many_dropouts(&mut seen, at(0), 10));
+        assert!(!too_many_dropouts(&mut seen, at(30), 15), "5 is fine");
+        assert!(
+            !too_many_dropouts(&mut seen, at(90), 20),
+            "spread out: 5 in the last minute"
+        );
+        assert!(
+            !too_many_dropouts(&mut seen, at(91), 2),
+            "a reopened stream counts from 0"
+        );
+        assert!(too_many_dropouts(&mut seen, at(100), 8));
+        assert!(seen.is_empty(), "then it starts over");
     }
 
     #[test]

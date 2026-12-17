@@ -90,6 +90,10 @@ pub struct StripVm {
     pub slots_shown: usize,
     /// One line under the strip: the hint for a cut built-in it holds.
     pub note: Option<String>,
+    /// Its rack at a glance: `2 plug-ins · 3.1 ms` (the ones on, and the delay they add); `None` while empty.
+    pub status: Option<String>,
+    /// A lone plain mic: sent to friends as captured (the Direct chip).
+    pub direct: bool,
     /// The device the strips run on, on the strip whose input it is.
     pub device: Option<AudioDeviceVm>,
     /// More than one strip: its × and grip show.
@@ -129,8 +133,13 @@ pub struct AudioDeviceVm {
     pub can_measure: bool,
     /// The last round trip, or why there's none.
     pub round_trip: Option<String>,
-    /// `Driver latency 7.3 ms`, once the engine says what the driver reports.
+    /// `You hear yourself 7 ms late: feels instant`: the driver's in + out plus this strip's plug-ins, once the
+    /// engine says what the driver reports.
     pub latency: Option<String>,
+    /// The same, short, for its slot: `8 ms`.
+    pub late: Option<String>,
+    /// Why the buffer went up by itself (dropouts).
+    pub buffer_note: Option<String>,
     /// Frames per callback it runs with (the buffer chips).
     pub buffer: u32,
 }
@@ -181,6 +190,8 @@ pub struct MixerVm {
     pub ask_before_load: bool,
     /// The Scenes panel's last word.
     pub scene_status: Option<String>,
+    /// The audio engine can't run: why, over the console, with Retry.
+    pub engine_problem: Option<String>,
 }
 
 impl Revised for MixerVm {
@@ -199,6 +210,18 @@ impl Default for MasterVm {
             fader_note: String::new(),
         }
     }
+}
+
+/// How late you hear yourself, in today's words (native-strip's thresholds; the driver's figure, not a cable's).
+fn hear_text(frames: u32) -> String {
+    let ms = f64::from(frames) / 48.0;
+    let feel = match ms {
+        m if m < 10.0 => "feels instant",
+        m if m < 15.0 => "playable",
+        m if m < 25.0 => "OK",
+        _ => "laggy",
+    };
+    format!("You hear yourself {ms:.0} ms late: {feel}")
 }
 
 /// A volume as the fader pill says it: `−∞`, `0.0 dB`, `+3.5 dB`, `−6.0 dB` (fader.ts `dbText`).
@@ -295,12 +318,16 @@ impl Mixer {
             devices_text,
             outputs: self.outputs_vm(),
             output_devices: self.output_devices_vm(),
-            output_problem: self.output_problem.clone(),
+            output_problem: self.output_problem.clone().or_else(|| {
+                (self.current_device().is_some() && self.open_outputs() == 0 && self.output_device().is_none())
+                    .then(|| "No output to hear on: plug in headphones or speakers, then Rescan".into())
+            }),
             can_add_app: count < super::MAX_STRIPS && self.aux_slots().iter().any(Option::is_none),
             scenes,
             presets,
             ask_before_load: self.ask_before_load(),
             scene_status: self.scene_status.clone(),
+            engine_problem: self.engine_problem.clone(),
         }
     }
 
@@ -424,6 +451,17 @@ impl Mixer {
                             .into()
                     })
             }),
+            status: {
+                let on = (s.slots.iter().flatten()).filter(|x| !x.saved.bypass).count();
+                let ms = f64::from(s.latency) / 48.0;
+                (on > 0).then(|| match (on, s.latency) {
+                    (1, 0) => "1 plug-in".to_owned(),
+                    (n, 0) => format!("{n} plug-ins"),
+                    (1, _) => format!("1 plug-in · {ms:.1} ms"),
+                    (n, _) => format!("{n} plug-ins · {ms:.1} ms"),
+                })
+            },
+            direct: self.direct(),
             device: self.device_vm(i),
             removable: count > 1,
             channels: self.channels_vm(i),
@@ -449,7 +487,9 @@ impl Mixer {
             problem: d.problem.clone(),
             can_measure: d.running.is_some(),
             round_trip: d.round_trip.clone(),
-            latency: d.latency.clone(),
+            latency: d.reported.map(|f| hear_text(f + self.strips[i].latency)),
+            late: (d.reported).map(|f| format!("{:.0} ms", f64::from(f + self.strips[i].latency) / 48.0)),
+            buffer_note: self.buffer_note.clone(),
             buffer: self.buffer,
         })
     }

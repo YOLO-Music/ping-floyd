@@ -728,6 +728,15 @@ fn protect_and_the_soft_clip_finish_both_call_buses() {
     let over = soft_clip(10_f32.powf(12.0 / 20.0));
     assert!((call[call.len() - 1] - over).abs() < 1e-6, "off: only the clip");
     assert!(over > soft_clip(1.0));
+
+    send(&mut c, Command::Direct { on: true });
+    block(&mut engine, &mut input, 2);
+    let call = call_left(&mut c);
+    let raw = 10_f32.powf(12.0 / 20.0);
+    assert!(
+        (call[call.len() - 1] - raw).abs() < 1e-6,
+        "direct: the bus as it is, no clip"
+    );
 }
 
 /// A mic strip's gate (#992): with the threshold at the top silence arrives, off it passes, and it moves live.
