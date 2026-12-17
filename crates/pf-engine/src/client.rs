@@ -248,10 +248,10 @@ impl JamHandle {
         lock(&self.inner).ended
     }
 
-    /// A strip's levels, as [`Client::strip_level`]: for the jam Console's meters (its own strips, so the mixer's
-    /// meters keep their peaks).
+    /// A strip's levels, as [`Client::strip_level`], for the jam Console's meters: from peaks of their own, so the
+    /// Console and the mixer don't take each other's.
     pub fn strip_level(&self, strip: usize) -> Option<Level> {
-        self.shared.meters.strip(strip)
+        self.shared.meters.jam_strip(strip)
     }
 
     /// A strip's RMS after its fader, its peaks left to the meters (the jam room's No signal).

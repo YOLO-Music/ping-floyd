@@ -110,6 +110,9 @@ pub(crate) struct Ring<const N: usize = RING> {
 #[repr(C)]
 pub(crate) struct SharedMeters {
     strips: [[AtomicU32; 4]; MAX_STRIPS],
+    /// The same peak and input peak for the jam Console's meters: their own, as `call_view`, so the Console and the
+    /// mixer don't take each other's peaks.
+    jam_strips: [[AtomicU32; 2]; MAX_STRIPS],
     call_peak: AtomicU32,
     /// The same peak for the mixer's master meter: its own, because reading starts a peak over and the speaking
     /// rings (`call_peak`) would otherwise take what the meter should show, and the other way round.
@@ -213,6 +216,10 @@ impl SharedMeters {
             input.fetch_max(level.input_peak.to_bits(), Relaxed);
             auto.store(level.auto_db.to_bits(), Relaxed);
         }
+        if let Some([peak, input]) = self.jam_strips.get(strip) {
+            peak.fetch_max(level.peak.to_bits(), Relaxed);
+            input.fetch_max(level.input_peak.to_bits(), Relaxed);
+        }
     }
 
     pub(crate) fn put_buses(&self, call: f32, monitor: f32) {
@@ -226,9 +233,20 @@ impl SharedMeters {
         Some(f32::from_bits(self.strips.get(strip)?[1].load(Relaxed)))
     }
 
-    /// A strip's levels; reading starts its peaks over.
+    /// A strip's levels for the mixer; reading starts its peaks over.
     pub(crate) fn strip(&self, strip: usize) -> Option<Level> {
-        let [peak, rms, input, auto] = self.strips.get(strip)?;
+        let [peak, _, input, _] = self.strips.get(strip)?;
+        self.level(strip, peak, input)
+    }
+
+    /// [`Self::strip`] for the jam Console, from its own peaks.
+    pub(crate) fn jam_strip(&self, strip: usize) -> Option<Level> {
+        let [peak, input] = self.jam_strips.get(strip)?;
+        self.level(strip, peak, input)
+    }
+
+    fn level(&self, strip: usize, peak: &AtomicU32, input: &AtomicU32) -> Option<Level> {
+        let [_, rms, _, auto] = self.strips.get(strip)?;
         Some(Level {
             peak: f32::from_bits(peak.swap(0, Relaxed)),
             rms: f32::from_bits(rms.load(Relaxed)),
@@ -284,16 +302,41 @@ mod tests {
         })
     }
 
-    #[test]
-    fn the_call_peak_is_read_by_the_rings_and_the_meter_each_on_its_own() {
-        let m = SharedMeters {
+    fn meters() -> SharedMeters {
+        SharedMeters {
             strips: std::array::from_fn(|_| std::array::from_fn(|_| 0.into())),
+            jam_strips: std::array::from_fn(|_| std::array::from_fn(|_| 0.into())),
             call_peak: 0.into(),
             call_view: 0.into(),
             monitor_peak: 0.into(),
             protect_reduction: 0.into(),
             dropouts: 0.into(),
+        }
+    }
+
+    #[test]
+    fn a_strip_peak_is_read_by_the_mixer_and_the_jam_console_each_on_its_own() {
+        let m = meters();
+        let level = pf_audio::Level {
+            peak: 0.5,
+            rms: 0.2,
+            input_peak: 0.4,
+            auto_db: 0.0,
         };
+        m.put_strip(1, level);
+        assert_eq!(m.strip(1), Some(level), "the mixer reads it");
+        assert_eq!(m.jam_strip(1), Some(level), "and the Console still has it");
+        let (a, b) = (m.strip(1).unwrap(), m.jam_strip(1).unwrap());
+        assert!(
+            a.peak == 0.0 && a.input_peak == 0.0 && b.peak == 0.0 && b.input_peak == 0.0,
+            "each read starts its own over"
+        );
+        assert!((b.rms - 0.2).abs() < f32::EPSILON, "the RMS is shared, never taken");
+    }
+
+    #[test]
+    fn the_call_peak_is_read_by_the_rings_and_the_meter_each_on_its_own() {
+        let m = meters();
         m.put_buses(0.5, 0.0);
         assert!((m.call_peak() - 0.5).abs() < f32::EPSILON, "the speaking rings read it");
         assert!((m.call_view() - 0.5).abs() < f32::EPSILON, "and the meter still has it");
