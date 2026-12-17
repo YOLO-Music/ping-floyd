@@ -119,9 +119,15 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .msg-reacts { display: flex; flex-wrap: wrap; justify-content: space-around; padding: 4px 0; }
 .react { background: var(--bg-3); border-radius: 50%; width: 48px; height: 48px; padding: 0; font-size: 22px; }
 .sheet-title { font-size: 16px; padding: 8px; }
+.confirm { padding: 0 8px; margin: 4px 0 8px; }
 .found li { padding: 8px; overflow-wrap: anywhere; }
 .hit { background: none; text-align: left; width: 100%; }
 .search { display: flex; gap: 8px; padding: 8px; }
+.gif-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; padding: 4px 8px; }
+.gif-pick { padding: 0; overflow: hidden; aspect-ratio: 1; background: var(--bg-3); }
+.gif-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.more-gifs { width: 100%; margin-top: 8px; min-height: var(--tap); }
+.pic.gif { margin-top: 2px; }
 .person-card { display: grid; justify-items: center; gap: 8px; padding: 8px; text-align: center; }
 .about { white-space: pre-wrap; color: var(--muted); }
 .card-buttons { display: flex; gap: 8px; width: 100%; }

@@ -45,12 +45,10 @@ impl Shell {
         };
         let label = label.into();
         let menu = cx.new(|cx| Menu::new(label, items, close, cx));
+        // what had focus before the menu takes it, so closing gives it back
+        let back = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);
-        self.menu = Some(OpenMenu {
-            at,
-            menu,
-            back: window.focused(cx),
-        });
+        self.menu = Some(OpenMenu { at, menu, back });
         cx.notify();
     }
 

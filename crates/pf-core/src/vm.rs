@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use pf_proto::{
-    ErrorCode, FileRef, Fwd, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply, SearchHit, Voice,
+    ErrorCode, FileRef, Fwd, GifResult, Grant, Invites, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply,
+    SearchHit, Sound, Voice,
 };
 
 use crate::call::{CallVm, Ears};
@@ -59,13 +60,32 @@ pub struct RoomVm {
     /// A lite session: history and roster only.
     pub lite: bool,
     pub open: bool,
+    /// Babytalk is on.
+    pub babytalk: bool,
+    /// Who has remembered access (admins ask with `AdminReq::Access`).
+    pub grants: Vec<Grant>,
+    /// Who may invite, once the room has said.
+    pub invites: Option<Invites>,
     pub voice_channels: Vec<String>,
     /// The admin key the room gave us (keep it, join with it next time).
     pub key: Option<String>,
     /// Our voice channel, Mute and Deafen, and the call settings.
     pub call: CallVm,
+    /// The room's shared soundboard (at most 48), in the room's order.
+    pub board: Vec<Sound>,
+    /// The soundboard's last sound search (Add sounds) and its answer.
+    pub sounds: Option<SoundsVm>,
 }
 revised!(RoomVm);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundsVm {
+    pub q: String,
+    pub loading: bool,
+    pub results: Vec<Sound>,
+    pub error: Option<String>,
+}
 
 /// Whether the room has our message yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -298,4 +318,8 @@ pub enum Event {
     SessionReset,
     /// The jam room's: an engine command, the layout to keep, a song we made opened.
     Jam(crate::jam::state::JamEvent),
+    /// A board sound to play now (from us or a friend in our voice channel). Already skipped while we're out of voice
+    /// or deafened, and when it's from someone muted for us; never shown in chat. The player still skips friends' sounds
+    /// (`from` isn't `RoomVm.me`) while the "sounds from friends" switch (`soundBoard`) is off.
+    Sound { from: MemberId, name: String, url: String },
 }

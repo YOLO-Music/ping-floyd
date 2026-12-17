@@ -23,28 +23,7 @@ pub const JAM_TIP: &str = "Jamming? About 40 ms is the floor, even on one networ
      it: wired instead of Wi-Fi on both ends, pause other uploads (cloud sync, streams), and play with friends in your \
      region.";
 
-/// What we hear of one friend, only for us, kept by their name.
-/// shortcut: mirrors pf-core's `Ears` from #994; use that one once #994 lands.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Ears {
-    /// Their voice, 0 to 1 (no boost above 100%).
-    pub volume: f32,
-    /// Mute for me.
-    pub muted: bool,
-    pub instrument_volume: f32,
-    pub instrument_muted: bool,
-}
-
-impl Default for Ears {
-    fn default() -> Self {
-        Self {
-            volume: 1.0,
-            muted: false,
-            instrument_volume: 1.0,
-            instrument_muted: false,
-        }
-    }
-}
+pub use pf_core::Ears;
 
 /// A gain as a volume fader shows it: dB on 0.5 dB steps, from the floor up to 0 (today's `gainDb`).
 #[must_use]
@@ -236,7 +215,7 @@ fn friend_in_voice<'a>(people: &'a PeopleVm, id: &MemberId) -> Option<&'a Person
 #[must_use]
 pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -> Option<EarsVm> {
     let p = friend_in_voice(people, id)?;
-    let ears = feed.ears.get(&p.name).copied().unwrap_or_default();
+    let ears = p.ears;
     let mut faders = vec![fader(p, ears, Track::Voice, feed.instruments_off)];
     if feed.instruments.contains(id) {
         faders.push(fader(p, ears, Track::Instrument, feed.instruments_off));
@@ -257,7 +236,7 @@ pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -
 #[must_use]
 pub fn card_voice(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -> Option<CardVoiceVm> {
     let p = people.members.iter().find(|p| &p.id == id && !p.is_me)?;
-    let ears = feed.ears.get(&p.name).copied().unwrap_or_default();
+    let ears = p.ears;
     let graph = feed.delays.get(id).and_then(|log| delay_graph(log, now_ms, CARD_MS));
     Some(CardVoiceVm {
         delay: feed.links.get(id).map(|l| format!("{} ms", l.delay_ms())),
@@ -324,20 +303,14 @@ mod tests {
         assert_eq!(vm.faders[1].title, "Instrument");
         assert!(!vm.faders[1].off);
         // Mute for me silences their instrument anyway: said, not hidden
-        feed.ears.insert(
-            "bob".into(),
-            Ears {
-                muted: true,
-                ..Ears::default()
-            },
-        );
-        let vm = ears_vm(&roster(), &feed, &bob, 0).unwrap();
+        let mut r = roster();
+        r.members[1].ears.muted = true;
+        let vm = ears_vm(&r, &feed, &bob, 0).unwrap();
         assert!(vm.faders[1].off && vm.faders[0].muted);
         assert_eq!(
             vm.faders[0].mute_label, "Mute bob's voice",
             "one name; the state is the toggle's"
         );
-        feed.ears.clear();
         feed.instruments_off = true;
         assert!(ears_vm(&roster(), &feed, &bob, 0).unwrap().faders[1].off);
     }

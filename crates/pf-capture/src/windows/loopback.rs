@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Duration;
 
-use ::windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use ::windows::Win32::Foundation::{HANDLE, WAIT_EVENT, WAIT_OBJECT_0};
 use ::windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, AUDIOCLIENT_ACTIVATION_PARAMS,
@@ -25,7 +25,7 @@ use ::windows::Win32::System::Variant::VT_BLOB;
 use ::windows::core::{HRESULT, Interface};
 
 use super::graphics::{Target, own_pid, target, window_pid};
-use super::{Owned, com};
+use super::{Owned, com, tree};
 use crate::audio::audio_ring;
 use crate::{APP_AUDIO_CHANNELS, APP_AUDIO_RATE_HZ, AudioStream, CaptureError, Running, Source};
 
@@ -35,9 +35,10 @@ const BUFFER_100NS: i64 = 200_000;
 pub(crate) fn start_app_audio(source: &Source) -> Result<AudioStream, CaptureError> {
     match target(&source.id)? {
         Target::Window(w) => {
+            // the include mode takes the app's whole process tree: never one that holds ours
             let pid = window_pid(w);
-            if pid == own_pid() {
-                return Err(CaptureError::NotFound); // our own window: its sound is ours, never sent back
+            if let Some(why) = tree::carries_ours(pid) {
+                return Err(CaptureError::Unsupported(why));
             }
             start(pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE)
         }
@@ -91,7 +92,8 @@ fn run(
     let waits = [HANDLE(stop as _), event.0];
     loop {
         // SAFETY: both events live past the loop (stop until Running joins us, event until we return).
-        if unsafe { WaitForMultipleObjects(&waits, false, INFINITE) } == WAIT_OBJECT_0 {
+        // anything but our buffer event (stop, or a failed wait) ends it, rather than spin on a broken wait
+        if unsafe { WaitForMultipleObjects(&waits, false, INFINITE) } != WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
             break;
         }
         if drain(&capture, &mut ring).is_err() {
@@ -141,7 +143,7 @@ fn drain(capture: &IAudioCaptureClient, ring: &mut rtrb::Producer<f32>) -> ::win
             let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
             capture.GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None)?;
             let len = frames as usize * APP_AUDIO_CHANNELS;
-            let fit = len.min(ring.slots());
+            let fit = len.min(ring.slots()) & !1; // whole frames, so L and R never swap
             if let Ok(chunk) = ring.write_chunk_uninit(fit) {
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                     chunk.fill_from_iter(std::iter::repeat(0.0));

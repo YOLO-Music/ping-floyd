@@ -1,16 +1,18 @@
 // node apps/web/test/phone.mjs: the web app on pf-wasm at phone size, in headless Chrome (muted, fake mic) against local
-// wrangler dev (never a deploy). Tab A is a 390 px touch phone, tab B a computer. Ports: 8987, 8988 and 9581 plus
+// wrangler dev (never a deploy). Tab A is a 390 px touch phone, tab B a computer. Ports: 8987, 8988, 8989 (a fake KLIPY
+// for GIF search) and 9581 plus
 // PF_PORT_OFFSET. NO_BUILD=1 reuses apps/web/dist; CHROME: Chrome's path if it isn't in the usual place.
 // Ported checks (parity.md "The web app" and "Phones"): the names are today's web-e2e ones where there is one.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP] = [8987, 8988, 9581].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY] = [8987, 8988, 9581, 8989].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -45,9 +47,19 @@ const up = async (url, ms = 60000) => {
   return false;
 };
 const wrangler = () =>
-  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST], {
+  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`], {
     cwd: path.join(ROOT, 'server')
   });
+// a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
+const TINY_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+const klipy = http
+  .createServer((req, res) => {
+    const q = new URL(req.url, 'http://x').searchParams.get('q') ?? 'top';
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ results: Array.from({ length: 6 }, (_, i) => ({ content_description: `${q} ${i}`, media_formats: { tinygif: { url: TINY_GIF }, mediumgif: { url: `https://static.klipy.com/ii/${q}${i}.gif`, dims: [200, 150] } } })) }));
+  })
+  .listen(KLIPY, '127.0.0.1');
+process.on('exit', () => klipy.close());
 let wr = wrangler();
 if (!(await up(SITE))) throw new Error('wrangler dev did not start');
 start(CHROME, [
@@ -246,6 +258,41 @@ try {
   await sleep(800);
   check('Message on a person card opens a DM with them', await b.until(`return $('.top .title').textContent === 'ann' && /ann/.test($('.composer input').placeholder)`));
   await b.evaluate(`$$('.sidebar .chan')[0].click()`);
+
+  // GIFs: a bottom sheet; a pick is sent and drawn as the GIF
+  await a.tap('.gif-btn');
+  check('GIFs slide up from the bottom (trending first)', await a.until(`const s = $('dialog.sheet'); return s && $$('.gif-pick').length === 6 && Math.abs(s.getBoundingClientRect().bottom - innerHeight) < 2`));
+  await a.evaluate(`const i = $('.sheet input'); i.value = 'cats'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await a.until(`return $('.gif-pick')?.title === 'cats 0'`);
+  await a.tap('.gif-pick');
+  check('a picked GIF is sent and shows as the GIF', (await a.until(`return !$('.sheet')`)) && (await b.until(`return $$('img.gif').some((g) => g.alt === 'GIF: cats' && g.getAttribute('width') === '200')`)));
+  const evil = 'https://static.klipy.com.evil.example/ii/x.gif';
+  await b.evaluate(`const i = $('.composer input'); i.value = ${JSON.stringify(evil)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check("a look-alike of KLIPY's host stays text", await b.until(`return $$('.msg .text').some((p) => p.textContent === ${JSON.stringify(evil)}) && !$$('img.gif').some((g) => g.src.includes('evil'))`));
+
+  // a room's menu in the rail and a voice channel's in the drawer: a long press, a bottom sheet
+  await a.tap('.menu-btn');
+  await a.until(`return !!$('.drawer.open')`);
+  const hold = async (sel) => {
+    const [x, y] = await a.evaluate(`const r = $(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    await a.touch('touchStart', x, y);
+    await sleep(600);
+    await a.touch('touchEnd', x, y);
+  };
+  await sleep(400); // the drawer slides in (0.2 s)
+  await hold('.room-icon.here');
+  check('phone: a long press on a room opens its menu (Mark as read, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Leave room,Forget room'`));
+  await a.evaluate(`$$('.sheet .rows button').at(-1).click()`);
+  check('Forget room asks first', await a.until(`return /^Forget web/.test($('.sheet .confirm')?.textContent ?? '')`));
+  await a.evaluate(`$$('.sheet .rows button').at(-1).click()`); // Cancel
+  await a.until(`return !$('.sheet')`);
+  await hold('.voice-chan.here');
+  check('phone: a long press on a voice channel opens its menu', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice'`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  check("Escape closes a drawer menu's sheet, not the drawer", await a.evaluate(`return !!$('.drawer.open')`));
+  await a.key('Escape');
+  await a.until(`return !$('.drawer.open')`);
 
   // finger-sized controls
   const small = await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
