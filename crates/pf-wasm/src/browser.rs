@@ -299,7 +299,7 @@ impl App {
                 .iter()
                 .fold((0, 0), |(u, m), c| (u + c.unread, m + c.mentions));
             let unread = unread + chat.dms.iter().map(|d| d.unread).sum::<u32>();
-            serde_json::json!({ "unread": unread, "mentions": mentions, "refused": false })
+            serde_json::json!({ "unread": unread, "mentions": mentions, "channels": chat.channels.iter().filter(|c| c.unread > 0).count(), "refused": false })
         };
         let cb = on_update.clone();
         let unread_in = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));

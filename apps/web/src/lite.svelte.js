@@ -1,8 +1,9 @@
 // The other saved rooms stay live (#543, today's rooms-live.ts): each but the one on screen gets a lite session (no voice,
 // the newest history), and its unread and @mention counts feed the rail's pill. A room that refuses a lite join (a changed
 // password, a ban) goes back to being a plain saved room until the page reloads.
-import { openLite, core, me } from './core.svelte.js';
+import { openLite, core } from './core.svelte.js';
 import { show } from './notify.svelte.js';
+import { presence } from './me.js';
 import { wanted } from './lite-rules.js';
 
 export const lite = $state({ rooms: {} }); // address -> { unread, mentions }
@@ -15,7 +16,7 @@ const SETTLE = 4000;
 // Do Not Disturb or the notifications switch is off. shortcut: the per-room level and mute live in the shown room's
 // Notifier only, so a muted background room still toasts; wire them when pf-core's lite session reports them.
 function toast(address, v, was, since) {
-  if (!was || Date.now() - since < SETTLE || me()?.presence === 'dnd') return;
+  if (!was || Date.now() - since < SETTLE || presence() === 'dnd') return;
   if (!core.notifyVm.switches.find((x) => x.key === 'notifyToast')?.on) return;
   if (v.mentions > was.mentions) show({ title: address, body: 'You were mentioned', target: null });
   else if (v.unread > was.unread) show({ title: address, body: 'New message', target: null });
@@ -42,7 +43,7 @@ export function syncLite(here, rooms, name) {
           if (!open.has(address)) return;
           if (v.refused) return refused.add(address), dropLite(address);
           toast(address, v, lite.rooms[address], opened.get(address));
-          lite.rooms[address] = { unread: v.unread, mentions: v.mentions };
+          lite.rooms[address] = { unread: v.unread, mentions: v.mentions, channels: v.channels }; // channels: those Mark as read can clear (a DM clears when opened)
         })
       );
     } catch {
@@ -59,6 +60,7 @@ export function dropLite(address) {
   open.get(address)?.leave();
   open.get(address)?.free();
   open.delete(address);
+  opened.delete(address);
   delete lite.rooms[address];
 }
 

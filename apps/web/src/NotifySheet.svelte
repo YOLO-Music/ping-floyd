@@ -59,7 +59,7 @@
 
   <h3>On this device</h3>
   <button class="switch-row" role="switch" aria-checked={dnd} onclick={() => setPresence((dnd = !dnd) ? 'dnd' : 'online')}>
-    <span>Do Not Disturb<br /><small class="hint">No toasts, notifications or sounds, in any room.</small></span><i class="knob" aria-hidden="true"></i>
+    <span>Do Not Disturb<br /><small class="hint">No toasts or notifications from any room.</small></span><i class="knob" aria-hidden="true"></i>
   </button>
   {#each switches as s (s.key)}
     <button class="switch-row" role="switch" aria-checked={s.on} onclick={() => flip(s)}>

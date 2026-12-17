@@ -144,6 +144,7 @@
   // a room's menu in the rail (a long press or right-click; today's menu.ts roomItems, less what the web can't do yet)
   let roomMenu = $state(null); // { room, forgetting }
   let voiceMenu = $state(null); // a voice channel's menu in the drawer
+  const markOther = (address) => ((roomMenu = null), markRead(address));
   const markRoomRead = () => channels.forEach((c) => c.unread && send('markRead', { channel: c.name }));
   function forget(r) {
     roomMenu = null;
@@ -338,7 +339,7 @@
 {/if}
 
 {#if roomMenu}
-  {@const r = roomMenu.room}
+  {@const r = roomMenu?.room ?? { address: "" }} <!-- null while the sheet closes -->
   {@const current = r.address === session.address}
   <Sheet label={r.address} onclose={() => (roomMenu = null)}>
     <h2 class="sheet-title">{r.address}</h2>
@@ -355,7 +356,7 @@
           <button class="danger" onclick={() => ((roomMenu = null), leaveRoom())}>Leave room</button>
         {:else}
           <button onclick={() => ((roomMenu = null), switchRoom(r))}>Open</button>
-          {#if lite.rooms[r.address]?.unread}<button onclick={() => ((roomMenu = null), markRead(r.address))}>Mark as read</button>{/if}
+          {#if lite.rooms[r.address]?.channels}<button onclick={() => markOther(r.address)}>Mark as read</button>{/if}
         {/if}
         <button class="danger" onclick={() => (roomMenu.forgetting = true)}>Forget room</button>
       </div>
