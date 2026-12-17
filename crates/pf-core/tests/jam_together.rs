@@ -221,3 +221,53 @@ fn two_computers_with_different_clocks_beat_on_the_same_room_time() {
         "A {ra} and B {rb} within a millisecond of each other by room time"
     );
 }
+
+#[test]
+fn the_click_is_silent_while_deafened_and_comes_back() {
+    let mut jam = synced();
+    roster(&mut jam, &json!("lounge"), 2_000);
+    jam.frame(
+        &json!({ "t": "click", "id": 2, "bpm": 100, "beats": 4, "at": 3_000 }).to_string(),
+        2_100,
+    );
+    let fx = jam.command(JamCmd::Deafened(true), 2_200);
+    assert_eq!(together(&fx), vec![TogetherEvent::Click(None)]);
+    let fx = jam.command(JamCmd::Deafened(false), 2_300);
+    assert!(matches!(together(&fx)[..], [TogetherEvent::Click(Some(_))]));
+    // a click that starts while deafened stays silent too
+    jam.command(JamCmd::Deafened(true), 2_400);
+    let fx = jam.frame(
+        &json!({ "t": "click", "id": 2, "bpm": 90, "beats": 3, "at": 9_000 }).to_string(),
+        2_500,
+    );
+    assert_eq!(together(&fx), vec![TogetherEvent::Click(None)]);
+}
+
+#[test]
+fn our_click_in_a_songs_jam_voice_follows_the_songs_tempo() {
+    let mut jam = synced();
+    roster(&mut jam, &json!("jam:s1"), 2_000);
+    jam.command(JamCmd::Open("s1".into()), 2_000);
+    let song = |bpm: u32| json!({ "id": "s1", "name": "Tune", "bpm": bpm, "beats": 4, "by": "ann", "ts": 1, "changed": bpm, "next": 10, "tracks": [] });
+    jam.frame(&json!({ "t": "jamSong", "song": song(120) }).to_string(), 2_100);
+    let fx = jam.command(JamCmd::Click { bpm: None, beats: None }, 2_200);
+    assert_eq!(fx.send[0]["bpm"], 120.0, "the song's tempo");
+    jam.frame(
+        &json!({ "t": "click", "id": 1, "bpm": 120, "beats": 4, "at": 3_000 }).to_string(),
+        2_300,
+    );
+    let fx = jam.frame(&json!({ "t": "jamSong", "song": song(90) }).to_string(), 2_400);
+    let click = fx
+        .send
+        .iter()
+        .find(|m| m["t"] == "click")
+        .expect("the starter sends it again");
+    assert_eq!((click["bpm"].as_f64(), click["beats"].as_u64()), (Some(90.0), Some(4)));
+    // someone else's click is theirs to send
+    jam.frame(
+        &json!({ "t": "click", "id": 2, "bpm": 90, "beats": 4, "at": 8_000 }).to_string(),
+        2_500,
+    );
+    let fx = jam.frame(&json!({ "t": "jamSong", "song": song(100) }).to_string(), 2_600);
+    assert!(fx.send.iter().all(|m| m["t"] != "click"));
+}

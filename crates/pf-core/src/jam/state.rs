@@ -241,6 +241,8 @@ pub enum JamCmd {
     JoinPlay,
     /// The song stops for us alone (Plays for Just me, the song closed): the others play on.
     LeavePlay,
+    /// The call is deafened (or not): the click for everyone is silent while it is.
+    Deafened(bool),
 }
 
 /// What the app does for the jam room.
@@ -388,6 +390,8 @@ pub struct JamState {
     /// The voice channel we're in (`jam:<id>` for a song's), and the room's names by member id.
     voice: Option<String>,
     names: BTreeMap<u64, String>,
+    /// The tempo and meter our running click last followed the song to (a song's jam voice).
+    followed: Option<(f64, u32)>,
     /// Who is in each song's jam voice (`jam:<song id>`), by song id.
     voices: BTreeMap<String, Vec<String>>,
 }
@@ -838,6 +842,7 @@ impl JamState {
 
     // ---- commands ----
 
+    #[allow(clippy::too_many_lines)] // one arm a command
     pub fn command(&mut self, c: JamCmd, now: u64) -> Effects {
         let mut fx = Effects::default();
         match c {
@@ -935,6 +940,11 @@ impl JamState {
             JamCmd::LeavePlay => {
                 self.together.leave_play();
                 self.engine_click(&mut fx);
+            }
+            JamCmd::Deafened(on) => {
+                if self.together.set_deafened(on) && self.together.click().is_some() {
+                    self.engine_click(&mut fx);
+                }
             }
         }
         self.refresh(now, &mut fx);
@@ -1272,6 +1282,7 @@ impl JamState {
             let o = self.reshow(o, now, fx);
             self.open = Some(o);
         }
+        self.follow_tempo(now, fx);
         self.paint();
     }
 
@@ -1448,6 +1459,31 @@ impl JamState {
     fn engine_click(&self, fx: &mut Effects) {
         let grid = self.together.grid().filter(|_| !self.together.joined());
         fx.events.push(JamEvent::Together(TogetherEvent::Click(grid)));
+    }
+
+    /// In a song's jam voice our click is the song's tempo and meter: when they change, the starter sends it again.
+    fn follow_tempo(&mut self, now: u64, fx: &mut Effects) {
+        let (Some(o), Some(k), Some(me)) = (&self.open, self.together.click(), &self.me) else {
+            return;
+        };
+        if self.voice.as_deref() != Some(&format!("jam:{}", o.id)) || k.id != Some(u64::from(me.0)) {
+            return;
+        }
+        let Some(s) = o.shown.as_ref() else { return };
+        let bpm = s.get("bpm").and_then(Value::as_f64);
+        let beats = s
+            .get("beats")
+            .and_then(Value::as_u64)
+            .and_then(|b| u32::try_from(b).ok());
+        let (Some(bpm), Some(beats)) = (bpm, beats) else { return };
+        let want = (bpm.round(), beats);
+        if want == (k.bpm, k.beats) || self.followed == Some(want) {
+            return;
+        }
+        self.followed = Some(want);
+        if let Some(m) = self.together.send_click(bpm, beats, now) {
+            fx.send.push(m);
+        }
     }
 
     fn start_click(&mut self, bpm: Option<f64>, beats: Option<u32>, now: u64, fx: &mut Effects) {

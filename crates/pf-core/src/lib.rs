@@ -14,6 +14,7 @@ mod command;
 mod error;
 pub mod helpers;
 pub mod jam;
+mod loss;
 mod mixer;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -37,6 +38,7 @@ pub use call::{AudioQuality, CallEvent, CallVm, Ears, Gains, VoiceBuffer};
 pub use chat::files::FileEvent;
 pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
+pub use loss::{UpLoss, loss_hint};
 pub use mixer::{
     AudioDevice, AudioDeviceVm, AuxSource, BUFFERS, COLORS, DeviceChoiceVm, EngineChange, EngineInput, EngineMix,
     EngineOpen, EngineSlot, EngineStrip, FLOOR_DB, GATE_DB, GateVm, InputChoiceVm, JamRack, JamStripVm, MasterVm,

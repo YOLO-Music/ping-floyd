@@ -50,6 +50,9 @@
     else op({ do: 'marker', marker: mode.id, name: t });
     reset();
   }
+  // the song's lyrics / chords: plain text (rendered as text, line breaks kept), up to 4000 characters, anyone edits
+  let lyrics = $state(null); // the draft while editing, else null
+  const saveLyrics = () => (op({ do: 'edit', text: lyrics }), (lyrics = null));
   const addMarker = () => op({ do: 'marker', at: Math.max(0, Math.round((player.pos * RATE) / beat)), name: `Marker ${marks.length + 1}` });
   const share = (what, samples) => send('sendChat', { channel: `jam:${open.id}`, text: `📍 ${what} in “${song.name}” jam:${open.id}@${bar(samples)}` });
   const drop = () => {
@@ -59,6 +62,16 @@
 </script>
 
 <section class="notes" aria-label="Notes and markers">
+  <h3><Icon name="file-text" /> Lyrics <button class="icon" aria-label="Edit the lyrics" disabled={readOnly || lyrics !== null} onclick={() => (lyrics = song.text ?? '')}><Icon name="pencil" /></button></h3>
+  {#if lyrics !== null}
+    <div class="lyrics">
+      <textarea bind:value={lyrics} aria-label="Song lyrics" rows="8" maxlength="4000" placeholder="Lyrics, chords, structure"></textarea>
+      <div class="chips-row"><button class="chip" onclick={saveLyrics}><Icon name="check" /> Save</button><button class="chip" onclick={() => (lyrics = null)}>Cancel</button></div>
+    </div>
+  {:else if song.text}
+    <p class="lyrics-text">{song.text}</p>
+  {/if}
+
   <h3><Icon name="message-square" /> Notes <span class="hint">{notes.filter((n) => !n.done).length} open</span></h3>
   <div class="segment" role="group" aria-label="Which notes">
     {#each FILTERS as [k, words] (k)}<button aria-pressed={filter === k} onclick={() => (filter = k)}>{words}</button>{/each}
@@ -119,6 +132,9 @@
   .notes h3 { display: flex; align-items: center; gap: 6px; padding: 0 12px; }
   .note-list { list-style: none; margin: 0; padding: 0 8px; display: grid; gap: 8px; }
   .note { background: var(--bg-2); border-radius: 10px; padding: 8px; }
+  .lyrics, .lyrics-text { margin: 0 12px 8px; }
+  .lyrics textarea { width: 100%; box-sizing: border-box; }
+  .lyrics-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
   .note.done { opacity: 0.65; }
   .note p { margin: 0 0 4px; overflow-wrap: anywhere; }
   .reply { padding-left: 12px; border-left: 2px solid var(--bg-3); }

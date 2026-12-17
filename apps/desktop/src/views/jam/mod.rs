@@ -14,6 +14,7 @@ mod mix;
 mod model;
 mod notes;
 pub mod play;
+pub mod popout;
 mod rec;
 pub mod side;
 
@@ -45,8 +46,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use model::{
     CYCLE_H, Clip, CycleMode, Drag, Geo, Hit, LANE_H, MARK_H, NAME_H, PUNCH_H, Part, RATE, RULER_H, Row, Song,
     Transport, brace_after, clock, cycle_after, delete_ops, fade_ops, gain_ops, hit, join_ops, lane_op, marquee,
-    mute_op, nudge_ops, ops_of, pasted, peak_span, preview, row_at, rows, size_step, split_ops, ticks, volume_db,
-    volume_op,
+    mute_op, nudge_ops, ops_of, pan_op, pan_text, pasted, peak_span, preview, row_at, rows, size_step, split_ops,
+    ticks, volume_db, volume_op,
 };
 
 use crate::jam_export::drag::{self, DragNote, DragOut};
@@ -242,6 +243,8 @@ pub struct JamView {
     song: Option<Rc<Song>>,
     song_id: Option<String>,
     focus: FocusHandle,
+    /// It's in its own window (`popout`): that window's ← closes the song, and there's no ⧉ there.
+    pub(crate) popped: bool,
     geo: Geo,
     y0: f32,
     sel: BTreeSet<String>,
@@ -283,6 +286,9 @@ pub struct JamView {
     /// play we joined ends.
     plays_everyone: bool,
     plays_was: Option<bool>,
+    /// The click for everyone runs (it holds the device open), and the starter has sent the end of a song it played.
+    click_held: bool,
+    end_sent: bool,
     /// A song someone is playing for everyone that we open before joining.
     join_wait: Option<String>,
     /// Busy in another song: who is playing which song, with a Join button.
@@ -367,6 +373,7 @@ impl JamView {
             song: None,
             song_id: None,
             focus: cx.focus_handle(),
+            popped: false,
             geo: Geo::default(),
             y0: 0.,
             sel: BTreeSet::new(),
@@ -402,6 +409,8 @@ impl JamView {
             drag_out,
             plays_everyone: false,
             plays_was: None,
+            click_held: false,
+            end_sent: false,
             join_wait: None,
             join_offer: None,
             sc: side::SongChat::new(cx),
@@ -501,8 +510,8 @@ impl JamView {
             // another song: nothing of the last one's view carries over
             self.player.stop();
             self.rec_stopped();
-            self.player.hold(id.is_some());
             self.song_id = id;
+            self.hold_device();
             self.mix_sync(); // off for a song closed; a new one's racks follow its plan
             self.sel.clear();
             self.folders.clear();
@@ -602,8 +611,8 @@ impl JamView {
         match e {
             TogetherEvent::Click(g) => {
                 self.player.group_click(g);
-                // the device must be open for the click to sound: held while it runs, as an open song holds it
-                self.player.hold(g.is_some() || self.song_id.is_some());
+                self.click_held = g.is_some();
+                self.hold_device();
             }
             TogetherEvent::Played { song, by, mine } => self.played(&song, &by, mine),
             TogetherEvent::Start {
@@ -630,6 +639,11 @@ impl JamView {
             }
         }
         cx.notify();
+    }
+
+    /// The device must be open for the click to sound: held while it runs, as an open song holds it.
+    fn hold_device(&self) {
+        self.player.hold(self.click_held || self.song_id.is_some());
     }
 
     /// Someone started a song for everyone: join it, opening it first when nothing here is busy; busy in another
@@ -1451,6 +1465,22 @@ impl JamView {
         cx.notify();
     }
 
+    /// Leaves the open song: stops it here (the others play on) and closes it.
+    pub(super) fn close_song(&mut self) {
+        if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
+            self.send(JamCmd::LeavePlay);
+        }
+        self.transport.stop(Instant::now(), None);
+        self.player.stop();
+        self.rec_stopped();
+        self.send(JamCmd::Close);
+    }
+
+    /// A song is open (not the song list).
+    pub fn has_song(&self) -> bool {
+        self.vm.open.is_some()
+    }
+
     /// A trackpad's pinch (macOS) zooms around its centre.
     fn pinch(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (x, _) = self.local(e.position);
@@ -1861,6 +1891,38 @@ impl JamView {
             .into_any_element(),
         ];
         out.extend(self.voice_button(cx));
+        // Measure: the engine keeps what it finds per device and places takes by it (today's recording offset)
+        let device = self
+            .player
+            .mixer_vms()
+            .and_then(|v| v.borrow().strips.iter().find_map(|s| s.device.clone()));
+        if device.as_ref().is_some_and(|d| d.can_measure) {
+            out.push(
+                btn(
+                    "jam-measure",
+                    "Measure round trip",
+                    "Measure the round trip: a loud click out on Out 1, found again on your input through a cable; takes land by it",
+                )
+                .flex_none()
+                .on_click(cx.listener(|s, _, _, _| s.player.mixer(pf_core::MixerCommand::Measure)))
+                .into_any_element(),
+            );
+        }
+        if let Some(r) = device.and_then(|d| d.round_trip) {
+            out.push(
+                div()
+                    .id("jam-round-trip")
+                    .role(Role::Status)
+                    .flex_none()
+                    .max_w(u(200.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(u(11.))
+                    .text_color(rgb(pal().muted))
+                    .child(r)
+                    .into_any_element(),
+            );
+        }
         let line = [Some(sync), tempo, t.note.clone()]
             .into_iter()
             .flatten()
@@ -2098,16 +2160,21 @@ impl JamView {
         let mut row = strip()
             .bg(rgb(pal().panel))
             .child(
-                ibtn("jam-close", "arrow-left", "Back to the songs", false, LIT).on_click(cx.listener(|s, _, _, _| {
-                    if s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
-                        s.send(JamCmd::LeavePlay); // the others play on
-                    }
-                    s.transport.stop(Instant::now(), None);
-                    s.player.stop();
-                    s.rec_stopped();
-                    s.send(JamCmd::Close);
-                })),
+                ibtn("jam-close", "arrow-left", "Back to the songs", false, LIT)
+                    .on_click(cx.listener(|s, _, _, _| s.close_song())),
             )
+            .when(!self.popped, |d| {
+                d.child(
+                    ibtn(
+                        "jam-popout",
+                        "external-link",
+                        "Open the song in its own window",
+                        false,
+                        LIT,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(popout::PopOut))),
+                )
+            })
             .when(wide, |d| {
                 d.child(
                     div()
@@ -2397,6 +2464,56 @@ impl JamView {
             .h(u(10.))
             .rounded_sm()
             .when(ro, |d| d.opacity(0.5));
+            let pan = {
+                let (me, track) = (cx.weak_entity(), t.clone());
+                slider_tinted(
+                    ("jam-pan", i),
+                    &format!("{} pan for everyone (centre is 0)", t.name),
+                    t.pan,
+                    Slider {
+                        min: -1.0,
+                        max: 1.0,
+                        step: 0.05,
+                    },
+                    move |v, _, cx| {
+                        me.update(cx, |s, _| {
+                            // a hair either side of centre is centre
+                            let v = if v.abs() < 0.03 { 0.0 } else { v };
+                            if !s.read_only() {
+                                s.send(JamCmd::Op(pan_op(&track, v)));
+                            }
+                        })
+                        .ok();
+                    },
+                    window,
+                    cx,
+                    color_of(t, i),
+                )
+                .flex_none()
+                .w(u(44.))
+                .h(u(10.))
+                .rounded_sm()
+                .when(ro, |d| d.opacity(0.5))
+            };
+            let pan_label = {
+                let track = t.clone();
+                div()
+                    .id(("jam-pan-text", i))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!(
+                        "{} pan {}: back to centre",
+                        t.name,
+                        pan_text(t.pan)
+                    )))
+                    .w(u(26.))
+                    .text_size(u(11.))
+                    .text_color(rgb(pal().muted))
+                    .child(pan_text(t.pan))
+                    .when(!ro && t.pan != 0.0, |d| {
+                        d.cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |s, _, _, _| s.send(JamCmd::Op(pan_op(&track, 0.0)))))
+                    })
+            };
             let db_text = if db <= -59.9 {
                 "−∞".to_owned()
             } else {
@@ -2531,7 +2648,9 @@ impl JamView {
                                             .text_size(u(11.))
                                             .text_color(rgb(pal().muted))
                                             .child(db_text),
-                                    ),
+                                    )
+                                    .child(pan)
+                                    .child(pan_label),
                             ),
                     ),
             );
@@ -3098,6 +3217,18 @@ impl Render for JamView {
             self.geo.width = w;
         }
         let pos = self.now();
+        // a play for everyone that reaches the song's end ends for each app: its starter sends the stop
+        let ended = self.transport.playing()
+            && self.loop_span().is_none()
+            && song.end() > 0.0
+            && pos >= song.end()
+            && self.vm.together.play.as_ref().is_some_and(|p| p.joined && p.mine);
+        if ended && !self.end_sent {
+            self.end_sent = true;
+            self.send(JamCmd::StopPlay);
+        } else if !self.transport.playing() {
+            self.end_sent = false;
+        }
         if self.transport.playing() {
             if self.follow && self.drag.is_none() {
                 self.geo.follow(self.head_was, pos);
@@ -3309,6 +3440,7 @@ mod tests {
             mute: false,
             instrument: false,
             gain: 1.0,
+            pan: 0.0,
             clips: Vec::new(),
         };
         assert_eq!(color_of(&t(Some(2), "x"), 5), COLORS[2]);

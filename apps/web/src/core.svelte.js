@@ -306,6 +306,9 @@ export const shareWatchers = () => app?.watchers() ?? [];
 export const shareOf = (id) => app.share(id);
 /** The mic's peak now, 0 to 1 (the mixer's meter). */
 export const micLevel = () => app.micLevel();
+/** The packet-loss hint ('' while none) and each friend's [id, round trip ms, loss] from getStats (pf-wasm polls every 2 s). */
+export const lossHint = () => app?.lossHint() ?? '';
+export const linkStats = () => JSON.parse(app?.linkStats() || '[]');
 export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);
 

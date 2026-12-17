@@ -39,6 +39,7 @@ icons!(
     "chevron-up",
     "chevron-right",
     "copy",
+    "external-link",
     "crown",
     "download",
     "ellipsis",

@@ -680,6 +680,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Command::SetMic { muted, deafened } => {
                 self.mic = Some((muted, deafened));
                 self.send(&ClientMsg::Mic { muted, deafened });
+                // the click for everyone is silent while deafened
+                let fx = self
+                    .jam
+                    .command(crate::jam::state::JamCmd::Deafened(deafened), self.clock.now_ms());
+                self.jam_effects(fx);
             }
             c @ (Command::Signal { .. }
             | Command::Ring { .. }
