@@ -55,7 +55,7 @@ pub(crate) struct Player {
     audio: Option<Audio>,
     ctl: Arc<Ctl>,
     pos: u64,
-    /// The gain the last sample played at: a change glides over a block.
+    /// The gain the last sample played at (0 while paused): a change glides over a block.
     gain: f32,
 }
 
@@ -84,13 +84,22 @@ impl Player {
             return;
         };
         let len = audio.iter().map(Vec::len).min().unwrap_or(0) as u64;
-        let mut playing = self.ctl.playing.load(Relaxed) && len > 0;
-        if !playing {
+        let want = self.ctl.playing.load(Relaxed) && len > 0;
+        if !want && self.gain == 0.0 {
             self.publish(shared, false, 0.0);
             return;
         }
+        if want && self.pos >= len {
+            self.pos = 0; // Play at the end starts over, as a player's does
+        }
         let looped = self.ctl.looped.load(Relaxed);
-        let target = f32::from_bits(self.ctl.gain.load(Relaxed));
+        // Play and Pause glide in and out over a block too, so neither clicks
+        let target = if want {
+            f32::from_bits(self.ctl.gain.load(Relaxed))
+        } else {
+            0.0
+        };
+        let mut ended = false;
         let step = (target - self.gain) / n.max(1) as f32;
         let (left, right) = (&audio[0], audio.get(1).unwrap_or(&audio[0]));
         let mut peak = 0f32;
@@ -100,7 +109,7 @@ impl Player {
                     self.pos = 0;
                 } else {
                     self.ctl.playing.store(false, Relaxed);
-                    playing = false;
+                    ended = true;
                     break;
                 }
             }
@@ -116,8 +125,8 @@ impl Player {
             }
             self.pos += 1;
         }
-        self.gain = if playing { target } else { self.gain };
-        self.publish(shared, playing, peak);
+        self.gain = if ended { 0.0 } else { target };
+        self.publish(shared, want && !ended, peak);
     }
 
     fn publish(&self, shared: &Mapping, playing: bool, peak: f32) {
@@ -150,7 +159,10 @@ impl Control {
                     while let Ok(newer) = paths.try_recv() {
                         (n, path) = newer; // only the newest is worth decoding
                     }
-                    if done.send((n, decode(&path))).is_err() {
+                    // a decoder panic on a bad file fails that load, not every later one
+                    let got = std::panic::catch_unwind(|| decode(&path))
+                        .unwrap_or_else(|_| Err("the decoder failed on it".into()));
+                    if done.send((n, got)).is_err() {
                         return;
                     }
                 }
@@ -177,7 +189,7 @@ impl Control {
             audio: None,
             ctl: Arc::clone(&self.ctl),
             pos: shared.backing_pos.load(Relaxed),
-            gain: f32::from_bits(self.ctl.gain.load(Relaxed)),
+            gain: 0.0,
         }
     }
 
@@ -185,6 +197,7 @@ impl Control {
     pub(crate) fn load(&mut self, path: Option<PathBuf>, shared: &Mapping) {
         self.asked += 1;
         self.ctl.playing.store(false, Relaxed);
+        self.ctl.seek.store(0, Relaxed);
         self.audio = None;
         self.send(None);
         shared.backing_len.store(0, Relaxed);
@@ -197,14 +210,10 @@ impl Control {
     }
 
     /// `Request::BackingSet`.
-    pub(crate) fn set(&self, playing: bool, looped: bool, gain: f32, shared: &Mapping) {
-        // Play at the end starts over, as a player's does
-        let len = shared.backing_len.load(Relaxed);
-        if playing && !self.ctl.playing.load(Relaxed) && len > 0 && shared.backing_pos.load(Relaxed) >= len {
-            self.ctl.seek.store(0, Relaxed);
-        }
+    pub(crate) fn set(&self, playing: bool, looped: bool, gain: f32) {
         self.ctl.looped.store(looped, Relaxed);
-        self.ctl.gain.store(gain.clamp(0.0, 4.0).to_bits(), Relaxed);
+        let gain = if gain.is_finite() { gain.clamp(0.0, 4.0) } else { 1.0 }; // NaN would reach the monitor
+        self.ctl.gain.store(gain.to_bits(), Relaxed);
         self.ctl.playing.store(playing, Relaxed);
     }
 
@@ -292,21 +301,22 @@ mod tests {
     fn it_plays_paused_from_the_top_loops_and_stops_at_its_end() {
         let (c, mut p, shared) = loaded((1..=6).map(|i| i as f32 / 10.0).collect());
         assert_eq!(block(&mut p, &shared, 4).0, [0.0; 4], "loaded paused");
-        c.set(true, false, 1.0, &shared);
+        c.set(true, false, 1.0);
         let (l, r) = block(&mut p, &shared, 4);
-        assert_eq!(l, [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(l, [0.1 * 0.25, 0.2 * 0.5, 0.3 * 0.75, 0.4], "Play glides in");
         assert_eq!(r, l, "a mono file on both sides");
         assert_eq!(block(&mut p, &shared, 4).0, [0.5, 0.6, 0.0, 0.0], "its end stops it");
         assert_eq!(shared.backing_playing.load(Relaxed), 0);
-        c.set(true, true, 1.0, &shared); // Play at the end starts over
-        assert_eq!(
-            block(&mut p, &shared, 8).0,
-            [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.1, 0.2],
-            "looped"
-        );
+        c.set(true, true, 1.0); // Play at the end starts over
+        assert_eq!(block(&mut p, &shared, 8).0[7], 0.2, "looped, from the top");
+        assert_eq!(shared.backing_pos.load(Relaxed), 2);
         c.seek(5, &shared);
         assert_eq!(block(&mut p, &shared, 2).0, [0.6, 0.1]);
         assert_eq!(shared.backing_pos.load(Relaxed), 1);
+        c.set(false, false, f32::NAN);
+        c.seek(6, &shared); // to its end, then Play at once: from the top
+        c.set(true, false, f32::NAN);
+        assert_eq!(block(&mut p, &shared, 2).0, [0.1, 0.2], "a NaN level is unity");
     }
 
     /// Today's 2026-12-14 rule: the backing track plays on the monitor pair with every Hear off.
@@ -329,36 +339,49 @@ mod tests {
         c.asked = 1;
         let (tx, rx) = std::sync::mpsc::channel();
         c.loaded = rx;
-        tx.send((1, Ok(Arc::new(vec![vec![0.25; 64], vec![-0.25; 64]])))).unwrap();
+        tx.send((1, Ok(Arc::new(vec![vec![0.25; 64], vec![-0.25; 64]]))))
+            .unwrap();
         c.tick(&shared);
-        c.set(true, false, 1.0, &shared);
+        c.set(true, false, 1.0);
         let (mut input, mut output) = (vec![0.5_f32; 2 * 16], vec![0.0_f32; 2 * 16]);
-        assert_no_alloc(|| {
-            let input = Planar::try_new(&mut input, 16).unwrap();
-            let mut output = Planar::try_new(&mut output, 16).unwrap();
-            cb.process(&input, &mut output);
-        });
+        for _ in 0..2 {
+            output.fill(0.0);
+            assert_no_alloc(|| {
+                let input = Planar::try_new(&mut input, 16).unwrap();
+                let mut output = Planar::try_new(&mut output, 16).unwrap();
+                cb.process(&input, &mut output);
+            });
+        }
         assert!(output[..16].iter().all(|&s| s == 0.25), "{:?}", &output[..4]);
         assert!(output[16..].iter().all(|&s| s == -0.25), "{:?}", &output[16..20]);
-        assert_eq!(shared.backing_pos.load(Relaxed), 16);
+        assert_eq!(shared.backing_pos.load(Relaxed), 32);
     }
 
     #[test]
     fn a_new_level_glides_over_a_block_and_the_peak_is_kept() {
         let (c, mut p, shared) = loaded(vec![0.5; 64]);
-        c.set(true, false, 1.0, &shared);
+        c.set(true, false, 1.0);
         block(&mut p, &shared, 4);
         assert_eq!(f32::from_bits(shared.backing_peak.load(Relaxed)), 0.5);
-        c.set(true, false, 0.0, &shared);
+        c.set(true, false, 0.0);
         let (l, _) = block(&mut p, &shared, 4);
         assert_eq!(l, [0.375, 0.25, 0.125, 0.0]);
         assert_eq!(block(&mut p, &shared, 4).0, [0.0; 4]);
+        c.set(true, false, 1.0);
+        block(&mut p, &shared, 4);
+        c.set(false, false, 1.0);
+        assert_eq!(
+            block(&mut p, &shared, 4).0,
+            [0.375, 0.25, 0.125, 0.0],
+            "Pause glides out"
+        );
+        assert_eq!(shared.backing_playing.load(Relaxed), 0);
     }
 
     #[test]
     fn a_removed_track_goes_back_to_the_main_thread_and_a_stale_load_is_ignored() {
         let (mut c, mut p, shared) = loaded(vec![0.5; 64]);
-        c.set(true, false, 1.0, &shared);
+        c.set(true, false, 1.0);
         block(&mut p, &shared, 4);
         let held = Arc::clone(c.audio.as_ref().unwrap());
         c.load(None, &shared);

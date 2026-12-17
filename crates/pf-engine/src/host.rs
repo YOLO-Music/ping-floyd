@@ -161,12 +161,11 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     shared.loading.store(0, Release);
     shared.slow.store(0, Release);
     shared.jam_playing.store(0, Release);
-    for a in [&shared.backing_pos, &shared.backing_len] {
-        a.store(0, Release);
-    }
-    for a in [&shared.backing_playing, &shared.backing_status, &shared.backing_peak] {
-        a.store(0, Release);
-    }
+    shared.backing_pos.store(0, Release);
+    shared.backing_len.store(0, Release);
+    shared.backing_playing.store(0, Release);
+    shared.backing_status.store(0, Release);
+    shared.backing_peak.store(0, Release);
     // Ours from now: what a dead engine left in the rings goes, and friends' backlog isn't played late.
     shared.call.reset_writer();
     shared.instrument.reset_writer();
@@ -370,7 +369,7 @@ impl Host {
             | Request::JamClick { .. }
             | Request::JamRecord { .. } => self.jam.request(request),
             Request::Backing { path } => self.backing.load(path, &self.shared),
-            Request::BackingSet { playing, looped, gain } => self.backing.set(playing, looped, gain, &self.shared),
+            Request::BackingSet { playing, looped, gain } => self.backing.set(playing, looped, gain),
             Request::BackingSeek { to } => self.backing.seek(to, &self.shared),
             // its plug-ins load here: marked slow, so the watchdog gives a heavy one its time
             Request::JamRender(r) => self.slow(|h| h.render(r)),
