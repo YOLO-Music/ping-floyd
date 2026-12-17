@@ -3,6 +3,7 @@
 //! what changed since you were here (`news`), Export and drag out (`export`), the engine's jam commands as plain
 //! data (`engine`) and the view model (`vm`). The song format is today's JSON, both ways.
 
+pub mod alerts;
 pub mod db;
 mod disk;
 pub mod edit;

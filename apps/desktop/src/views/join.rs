@@ -548,7 +548,12 @@ impl Shell {
                 .ok();
             }));
         }
-        // shortcut: no "Or host a server on this computer" yet: Next has no hosting (pf-relay isn't in the app)
+        let t = this.clone();
+        row = row.child(
+            quiet("host", "Or host a server on this computer").on_click(move |_, w, cx| {
+                t.update(cx, |s, cx| s.open_host(w, cx)).ok();
+            }),
+        );
         let t = this.clone();
         row = row.child(quiet("settings", "Settings").on_click(move |_, _, cx| {
             t.update(cx, |s, cx| s.open_settings(Section::Appearance, cx)).ok();
@@ -654,7 +659,7 @@ fn field(name: &'static str, input: &Entity<TextInput>) -> impl IntoElement {
     div().flex().flex_col().gap_1().child(label(name)).child(input.clone())
 }
 
-fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
+pub(super) fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
     div()
         .id("account-error")
         .role(Role::Alert)

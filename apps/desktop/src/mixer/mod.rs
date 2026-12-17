@@ -94,6 +94,9 @@ impl Render for Ghost {
             .shadow(vec![look::shadow(10., 24., 0.5, false)])
             .text_color(rgb(pal().text))
             .font_weight(gpui::FontWeight::SEMIBOLD)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
             .child(self.0.clone())
     }
 }
@@ -434,6 +437,9 @@ impl MixerWindow {
             return;
         };
         let to = to.min(self.vm.strips.len().saturating_sub(1));
+        if self.vm.strips.get(to).is_some_and(|t| t.id == id) {
+            return; // dropped where it was
+        }
         self.moved = Some(format!(
             "{} moved to place {} of {}.",
             s.name,
@@ -646,6 +652,9 @@ impl Render for MixerWindow {
                                 .on_drag_move(cx.listener(|m, e: &gpui::DragMoveEvent<DragStrip>, _, cx| {
                                     // shortcut: scrolls on pointer moves only, not while it rests at the edge
                                     let (x, b) = (e.event.position.x, e.bounds);
+                                    if !b.contains(&e.event.position) {
+                                        return;
+                                    }
                                     let step = if x < b.left() + px(48.) {
                                         12.
                                     } else if x > b.right() - px(48.) {

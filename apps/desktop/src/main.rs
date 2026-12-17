@@ -188,6 +188,7 @@ fn main() -> anyhow::Result<()> {
         core.room.clone(),
         args.mute_audio,
     );
+    let host = pf_desktop::host::Host::new(runtime.handle().clone(), settings.join("host"), args.mute_audio);
     let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture, media);
     let (share, share_task) = pf_core::spawn_share(capture);
     runtime.spawn(share_task);
@@ -255,6 +256,7 @@ fn main() -> anyhow::Result<()> {
             account,
             account_store,
             server,
+            host,
             settings,
             started,
             bench_log: args.bench_log,
