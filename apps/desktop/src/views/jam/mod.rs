@@ -2349,12 +2349,15 @@ impl JamView {
     }
 
     /// The selection's tools on one row (Logic's region inspector): gain, fades, split, join, delete.
+    #[allow(clippy::too_many_lines)] // the selection's tools on one row
     fn render_region_bar(&self, s: &Song, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if self.read_only() {
             return None;
         }
         let picked = model::picked(s, &self.sel);
         let (first_t, first) = picked.first()?;
+        // a pane under ~1300 px (a side panel open): shorter labels, so the tools stay on one row (#1321)
+        let tight = un(self.bounds.get().size.width) + HEAD_W < 1300.;
         let step = |id: &'static str, label: &'static str, tip: &'static str, f: Step| {
             btn(id, label, tip).on_click(cx.listener(move |this, _, _, cx| this.with_song(f, cx)))
         };
@@ -2383,7 +2386,11 @@ impl JamView {
                 .py_1()
                 .bg(rgb(pal().panel))
                 .child(div().text_color(rgb(pal().muted)).child(if picked.len() == 1 {
-                    format!("Take by {}", first.by)
+                    if tight {
+                        first.by.clone()
+                    } else {
+                        format!("Take by {}", first.by)
+                    }
                 } else {
                     format!("{} takes", picked.len())
                 }))
@@ -2405,14 +2412,22 @@ impl JamView {
                 .child(step("jam-gain-0", "0 dB", "Gain back to 0 dB", |s, sel, _| {
                     gain_ops(s, sel, None)
                 }))
-                .child(div().text_color(rgb(pal().muted)).child("Fade in"))
+                .child(
+                    div()
+                        .text_color(rgb(pal().muted))
+                        .child(if tight { "In" } else { "Fade in" }),
+                )
                 .child(step("jam-fi-down", "−", "Shorter fade in", |s, sel, _| {
                     fade_ops(s, sel, false, -s.beat() / 4.0)
                 }))
                 .child(step("jam-fi-up", "+", "Longer fade in", |s, sel, _| {
                     fade_ops(s, sel, false, s.beat() / 4.0)
                 }))
-                .child(div().text_color(rgb(pal().muted)).child("Fade out"))
+                .child(
+                    div()
+                        .text_color(rgb(pal().muted))
+                        .child(if tight { "Out" } else { "Fade out" }),
+                )
                 .child(step("jam-fo-down", "−", "Shorter fade out", |s, sel, _| {
                     fade_ops(s, sel, true, -s.beat() / 4.0)
                 }))
