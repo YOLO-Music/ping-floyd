@@ -442,7 +442,7 @@ impl JamView {
                                 .on_click(cx.listener(move |s, _, _, _| s.player.mixer(MixerCommand::OpenEditor(at)))),
                         )
                         .when(slot.index > 0, |d| d.child(Self::move_insert(id, at, true, cx)))
-                        .when(r.slots.get(slot.index + 1).is_some_and(|x| x.name.is_some()), |d| {
+                        .when(slot.index + 1 < r.slots.len(), |d| {
                             d.child(Self::move_insert(id, at, false, cx))
                         })
                         .child(

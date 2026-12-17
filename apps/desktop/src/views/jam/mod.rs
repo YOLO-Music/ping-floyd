@@ -2179,9 +2179,8 @@ impl JamView {
             .flex_col()
             .flex_none()
             .bg(rgb(pal().panel))
-            .border_b_1()
-            .border_color(rgb(line()))
-            .when(self.mix.on, |d| d.border_b_3().border_color(rgb(pal().accent)))
+            .border_b_3() // one width either way, so the lanes don't jump on a toggle
+            .border_color(rgb(if self.mix.on { pal().accent } else { line() }))
             .child(row)
             .child(sub)
     }
