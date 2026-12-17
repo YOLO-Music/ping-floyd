@@ -1,5 +1,5 @@
 // Copied from zed-industries/gpui crates/gpui/examples/input.rs (Apache-2.0), trimmed.
-// Changes: label, placeholder and on_change; key bindings via `bind_keys`; IME logging removed; macOS secure keyboard entry while a secret field has focus. Themed colours (the example's white field made our light text unreadable).
+// Changes: label, placeholder and on_change; key bindings via `bind_keys`; IME logging removed; macOS secure keyboard entry while a secret field has focus.
 use std::ops::Range;
 
 use gpui::{
@@ -10,8 +10,6 @@ use gpui::{
 };
 
 use unicode_segmentation::*;
-
-use crate::theme::{MUTED, SURFACE, TEXT};
 
 actions!(
     text_input,
@@ -595,7 +593,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(MUTED).into())
+            (input.placeholder.clone(), rgb(crate::palette::current().muted).into())
         } else {
             (
                 if input.secret {
@@ -654,7 +652,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(TEXT),
+                    gpui::blue(),
                 )),
             )
         } else {
@@ -785,16 +783,15 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(SURFACE))
-            .text_color(rgb(TEXT))
-            .line_height(px(30.))
-            .text_size(px(24.))
+            .line_height(px(22.))
+            .text_size(px(15.))
             .child(
                 div()
-                    .h(px(30. + 4. * 2.))
+                    .h(px(22. + 4. * 2.))
+                    .rounded(px(6.))
                     .w_full()
                     .p(px(4.))
-                    .overflow_hidden()
+                    .bg(rgb(crate::palette::current().row))
                     .child(TextElement { input: cx.entity() }),
             )
     }

@@ -238,7 +238,7 @@ try {
     await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return [pc.localDescription.sdp, pc.remoteDescription.sdp].every((d) => ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=510000', 'cbr=1', 'a=ptime:10'].every((p) => d.includes(p)))`),
     await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.localDescription.sdp.split('\\r\\n').filter((l) => /fmtp|ptime/.test(l)).join(' | ')`)
   );
-  check('web call: one call each, started by the lower member id (no glare)', (await a.evaluate(`return __pcs.length`)) === 1 && (await b.evaluate(`return __pcs.length`)) === 1);
+  check('web call: one call each (no glare)', (await a.evaluate(`return __pcs.length`)) === 1 && (await b.evaluate(`return __pcs.length`)) === 1);
   check('iPhone: a friend plays through Web Audio (no <audio>), the Speaker button shows', await a.evaluate(`return $$('audio').length === 0 && $('.voice-bar .speaker')?.getAttribute('aria-pressed') === 'true'`));
   check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
   await a.tap('.voice-bar .speaker');
