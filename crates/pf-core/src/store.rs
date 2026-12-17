@@ -1188,7 +1188,12 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.profiles.insert(id, profile);
                 self.paint_people();
             }
-            ServerMsg::Moved => self.event(Event::Moved),
+            // our account joined voice on another device: out of voice here, still in the room
+            ServerMsg::Moved => {
+                self.voice = None;
+                self.send_voice();
+                self.event(Event::Moved);
+            }
             ServerMsg::Open { open } => self.room.open = open,
             ServerMsg::Channels { channels, topics } => self.set_channels(&channels, &topics),
             ServerMsg::VoiceChannels { voice_channels } => self.room.voice_channels = voice_channels,
@@ -1708,8 +1713,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             pic: self.pics.get(&m.id).cloned(),
             profile: self.profiles.get(&m.id).cloned(),
             guest: self.accounts && !m.who.as_deref().is_some_and(|w| w.starts_with("a:")),
+            devices: Vec::new(),
         };
-        self.people.members = self
+        let rows = self
             .raw
             .iter()
             // back in the room but not yet in voice again: still shown in the call, as before the drop
@@ -1728,6 +1734,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     .map(|g| person(g, true, g.voice.clone())),
             )
             .collect();
+        let known: Vec<&Member> = self.raw.iter().chain(&self.ghosts).collect();
+        self.people.members = crate::account::one_per_person(rows, &known);
         // a reconnecting friend still shown (a ghost) is never Offline too
         let here: BTreeSet<&String> = self
             .raw

@@ -11,11 +11,12 @@ use std::ptr::{NonNull, null};
 
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
-    kAudioDevicePermissionsError, kAudioDevicePropertyBufferFrameSizeRange, kAudioDevicePropertyDeviceUID,
-    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreamConfiguration, kAudioHardwareBadDeviceError,
-    kAudioHardwareBadObjectError, kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
-    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioDevicePermissionsError, kAudioDevicePropertyBufferFrameSizeRange,
+    kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyNominalSampleRate,
+    kAudioDevicePropertyStreamConfiguration, kAudioHardwareBadDeviceError, kAudioHardwareBadObjectError,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput,
+    kAudioObjectSystemObject,
 };
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioValueRange};
 use objc2_core_foundation::{CFRetained, CFString};
@@ -64,6 +65,18 @@ impl Backend for CoreAudio {
         }
         Ok(Box::new(stream::MacStream::open(id, config, callback)?))
     }
+}
+
+/// Whether any process (this one included) is running `device`'s IO now: another app on it shifts a loop's timing,
+/// and tests stay off a device someone is using.
+pub fn running_somewhere(device: &DeviceId) -> Result<bool, Error> {
+    let running = get(
+        find(device)?,
+        kAudioDevicePropertyDeviceIsRunningSomewhere,
+        kAudioObjectPropertyScopeGlobal,
+        0_u32,
+    )?;
+    Ok(running != 0)
 }
 
 /// Finds the device whose UID is `device`.
