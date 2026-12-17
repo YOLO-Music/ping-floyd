@@ -4412,6 +4412,7 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "unicode-normalization",
  "ureq",
+ "url",
  "webpki-roots 0.26.11",
 ]
 
@@ -4443,6 +4444,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
+ "ureq",
  "velopack",
  "windows-sys 0.61.2",
 ]

@@ -1153,3 +1153,18 @@ async fn read_times_are_kept_by_the_platform_and_a_new_launch_starts_from_them()
         "only what came after the saved read time"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn room_emoji_come_with_the_welcome_and_each_change() {
+    let (core, s) = joined(None).await;
+    assert_eq!(core.chat.borrow().emoji, Vec::new());
+    s.to_client
+        .send(json!({"t":"emoji","emoji":[{"name":"red_blob","pic":"data:image/png;base64,AA"}]}).to_string())
+        .unwrap();
+    let mut chat = core.chat.clone();
+    let c = chat.wait_for(|c| !c.emoji.is_empty()).await.unwrap();
+    assert_eq!(
+        (c.emoji[0].name.as_str(), c.emoji[0].pic.as_str()),
+        ("red_blob", "data:image/png;base64,AA")
+    );
+}
