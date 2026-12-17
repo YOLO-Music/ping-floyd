@@ -3030,6 +3030,7 @@ impl Render for JamView {
         if w > 0.0 {
             self.geo.width = w;
         }
+        self.engine_check();
         let pos = self.now();
         if self.transport.playing() {
             if self.follow && self.drag.is_none() {

@@ -16,6 +16,7 @@ use crate::jam::disk;
 use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, evict, part_file, peak_file, take_file, wanted};
 use crate::jam::js::{get, list, num, same, str_of};
 use crate::jam::pass::{FileRef, Pass, files_of, take_place};
+use crate::jam::record;
 use crate::jam::rules::EXTS;
 use crate::jam::take::{Refusal, Sidecar, classify, next_try, placement};
 use crate::jam::vm::{MovingVm, TransferVm};
@@ -94,10 +95,22 @@ impl JamState {
             }
         }
         let scan = disk::scan(&dir);
-        for (s, audio) in scan.takes {
-            if audio && !queued.contains(&s.id) {
-                self.enqueue(&s, now);
+        for (mut s, audio) in scan.takes {
+            if !audio || queued.contains(&s.id) {
+                continue;
             }
+            // cut off with the app (#1245's leftovers): placed by what the engine kept, as after its own restart
+            if !s.done
+                && let Some(path) = take_file(&dir, &s.id, &s.ext)
+                && let Some(k) = disk::kept_take(&path)
+            {
+                s.passes = record::passes(k.at, k.head, k.frames, k.latency, k.cycle);
+                s.done = true;
+                if disk::write_sidecar(&dir, &s).is_ok() {
+                    disk::drop_kept(&path);
+                }
+            }
+            self.enqueue(&s, now);
         }
         if scan.unreadable > 0 {
             self.status = Some(format!(

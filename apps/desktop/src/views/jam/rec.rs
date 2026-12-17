@@ -362,16 +362,22 @@ impl JamView {
         takes
     }
 
-    /// The offset field changed: kept for this device once it reads as a number (a lone "-" doesn't yet).
+    /// The offset field changed: kept for this device once it reads as a number (a lone "-" doesn't yet; empty is
+    /// none). Past ±1000 the field shows the limit it keeps.
     fn rec_offset(&mut self, text: &str) {
-        let (Some(dev), Ok(ms)) = (self.player.device(), text.trim().parse::<f64>()) else {
+        let text = text.trim();
+        let typed = if text.is_empty() { Ok(0.0) } else { text.parse::<f64>() };
+        let (Some(dev), Ok(typed)) = (self.player.device(), typed) else {
             return;
         };
-        let ms = if ms.is_finite() {
-            ms.clamp(-OFFSET_MAX, OFFSET_MAX)
+        let ms = if typed.is_finite() {
+            typed.clamp(-OFFSET_MAX, OFFSET_MAX)
         } else {
             0.0
         };
+        if ms != typed {
+            self.rec.offset_shown.take(); // the next render writes what's kept
+        }
         if ms == 0.0 {
             self.rec.offsets.remove(&dev);
         } else {
@@ -390,6 +396,25 @@ impl JamView {
         } else if let Phase::Locking(_) = self.rec.phase {
             self.send(JamCmd::Unlock);
             self.rec.phase = Phase::Idle;
+        }
+    }
+
+    /// The engine died and comes back stopped (#1245's leftovers): the transport stops where it was, as today's, and
+    /// a take under way ends with what reached the disk (the client wrote its `.done`) and lands.
+    pub(super) fn engine_check(&mut self) {
+        if !self.player.engine_died() {
+            return;
+        }
+        let recording = matches!(self.rec.phase, Phase::Recording { .. });
+        if self.transport.playing() {
+            let at = self.now();
+            self.transport.stop(Instant::now(), self.loop_span());
+            self.transport.pos = at;
+            self.status = Some("The audio engine stopped: press Play to go on.".into());
+        }
+        if recording {
+            self.status = Some("The audio engine stopped while you recorded: the take so far is kept.".into());
+            self.rec_stopped();
         }
     }
 
@@ -424,6 +449,7 @@ impl JamView {
 
     /// Every 50 ms while a take is under way; false once it's over.
     fn rec_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        self.engine_check();
         let phase = match std::mem::take(&mut self.rec.phase) {
             Phase::Idle => return false,
             Phase::Locking(since) if self.vm.open.as_ref().is_some_and(|o| o.locks.iter().any(|l| l.mine)) => {
@@ -606,7 +632,11 @@ impl JamView {
                 cx.new(|cx| {
                     TextInput::new("Recording offset in milliseconds: more moves takes earlier", "0", cx).on_change(
                         move |text, _, cx| {
-                            me.update(cx, |s, _| s.rec_offset(text)).ok();
+                            me.update(cx, |s, cx| {
+                                s.rec_offset(text);
+                                cx.notify();
+                            })
+                            .ok();
                         },
                     )
                 })
