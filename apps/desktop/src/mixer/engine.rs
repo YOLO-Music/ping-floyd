@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use pf_core::{EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, MixerCommand, Plugin};
+use pf_core::{
+    AudioDevice, EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, MixerCommand, Plugin,
+};
 use pf_engine::{
     BackendKind, Client, Config, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, MixSpec, Notice, Request,
     SlotSpec, StripSpec,
@@ -110,7 +112,7 @@ fn pick(o: &EngineOpen, backend: BackendKind) -> InputPick {
         sample_rate: 48_000,
         // shortcut: 128 frames; the buffer picker lands with device settings
         buffer: 128,
-        inputs: 2,
+        inputs: o.inputs,
         outputs: 2,
     }
 }
@@ -203,6 +205,21 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         Notice::GaveUp => Some(MixerCommand::DeviceProblem(
             "The audio engine kept crashing, so it stopped. Close and open the mixer to try again".into(),
         )),
+        Notice::Engine(EngineEvent::Devices { devices, .. }) => Some(MixerCommand::Devices(
+            devices
+                .into_iter()
+                // shortcut: Core Audio opens a device only with 2 outputs of its own (friends and Hear play there), so
+                // an input-only one (a built-in mic) isn't offered; offer it once the engine runs input-only devices (#979)
+                .filter(|d| !cfg!(target_os = "macos") || d.outputs >= 2)
+                .map(|d| AudioDevice {
+                    id: d.id,
+                    name: d.name,
+                    inputs: d.inputs,
+                    outputs: d.outputs,
+                })
+                .collect(),
+        )),
+        Notice::Engine(EngineEvent::Failed { what, .. }) if what == "devices" => Some(MixerCommand::Devices(vec![])),
         Notice::Engine(EngineEvent::RoundTrip { frames }) => Some(MixerCommand::Measured(Ok(frames))),
         Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
             Some(MixerCommand::Measured(Err(reason)))
@@ -238,6 +255,8 @@ pub struct Levels {
 pub struct Engine {
     client: Option<Arc<Client>>,
     found: Mutex<BTreeMap<String, Found>>,
+    /// Held while a scan runs: a Rescan during the first scan waits for it rather than scanning beside it.
+    scanning: Mutex<()>,
     mute_audio: bool,
 }
 
@@ -270,6 +289,7 @@ impl Engine {
         let engine = Self {
             client,
             found: Mutex::default(),
+            scanning: Mutex::default(),
             mute_audio,
         };
         (engine, taps)
@@ -281,15 +301,29 @@ impl Engine {
         self.client.clone()
     }
 
-    /// Sends one change, if an engine runs and the wire has a word for it.
-    pub fn apply(&self, change: &EngineChange) {
-        let backend = if self.mute_audio {
+    /// Where devices are listed and opened: the null backend for a test copy.
+    fn backend(&self) -> BackendKind {
+        if self.mute_audio {
             BackendKind::Null
         } else if cfg!(target_os = "macos") {
             BackendKind::CoreAudio
         } else {
             BackendKind::Wasapi // ASIO drivers are tried first
-        };
+        }
+    }
+
+    /// Asks the engine for its devices; they reach the mixer as `MixerCommand::Devices`. False with no engine.
+    pub fn list_devices(&self) -> bool {
+        let Some(c) = self.client() else { return false };
+        c.send(&Request::Devices {
+            backend: self.backend(),
+        });
+        true
+    }
+
+    /// Sends one change, if an engine runs and the wire has a word for it.
+    pub fn apply(&self, change: &EngineChange) {
+        let backend = self.backend();
         let request = self.found.lock().ok().and_then(|f| to_request(change, &f, backend));
         if let (Some(request), Some(c)) = (request, self.client()) {
             c.send(&request);
@@ -316,11 +350,13 @@ impl Engine {
     }
 
     /// Scans the installed VST3 plug-ins, each bundle in a child (this app with [`SCAN_ARG`]), and keeps them for
-    /// the slots; once per run of the app (later calls give the same list). Slow: run it off the UI thread.
-    // shortcut: no Rescan yet; a plug-in installed while the app runs shows after a restart.
-    pub fn scan(&self) -> Vec<Plugin> {
+    /// the slots; once per run of the app unless `again` (Rescan): later calls give the same list. Slow: run it off
+    /// the UI thread.
+    pub fn scan(&self, again: bool) -> Vec<Plugin> {
+        let _one = self.scanning.lock();
         if let Ok(f) = self.found.lock()
             && !f.is_empty()
+            && !again
         {
             return f.values().map(|f| f.plugin.clone()).collect();
         }
@@ -328,6 +364,7 @@ impl Engine {
             return Vec::new();
         };
         let mut found = BTreeMap::new();
+        let mut failed = Vec::new();
         for bundle in pf_plugins::find_bundles(&pf_plugins::vst3_dirs()) {
             let mut scanner = std::process::Command::new(&exe);
             scanner.arg(SCAN_ARG);
@@ -350,14 +387,23 @@ impl Engine {
                         );
                     }
                 }
-                Err(e) => tracing::info!("skipped a plug-in: {e}"),
+                Err(e) => {
+                    tracing::info!("skipped a plug-in: {e}");
+                    failed.push(bundle);
+                }
             }
         }
-        let list = found.values().map(|f| f.plugin.clone()).collect();
-        if let Ok(mut f) = self.found.lock() {
-            *f = found;
+        let Ok(mut f) = self.found.lock() else {
+            return Vec::new();
+        };
+        // a bundle that failed this time (busy, timed out) keeps what it gave before: a running slot keeps its plug-in
+        for (uid, old) in std::mem::take(&mut *f) {
+            if failed.contains(&old.bundle) {
+                found.entry(uid).or_insert(old);
+            }
         }
-        list
+        *f = found;
+        f.values().map(|f| f.plugin.clone()).collect()
     }
 }
 
@@ -473,13 +519,20 @@ mod tests {
             label: "Line (Focusrite USB Audio)".into(),
             others: vec!["Yeti".into()],
             shared: false,
+            inputs: 8,
         });
         let Some(Request::OpenInput { input }) = to_request(&open, &found(), BackendKind::Null) else {
             panic!()
         };
         assert_eq!(
-            (input.label.as_str(), input.backend, input.shared, input.sample_rate),
-            ("Line (Focusrite USB Audio)", BackendKind::Null, false, 48_000)
+            (
+                input.label.as_str(),
+                input.backend,
+                input.shared,
+                input.sample_rate,
+                input.inputs
+            ),
+            ("Line (Focusrite USB Audio)", BackendKind::Null, false, 48_000, 8)
         );
         assert_eq!(input.others, ["Yeti"]);
         assert_eq!(
@@ -492,6 +545,26 @@ mod tests {
         assert_eq!(
             to_command(ended),
             Some(MixerCommand::DeviceProblem("It was unplugged".into()))
+        );
+        let listed = Notice::Engine(EngineEvent::Devices {
+            backend: BackendKind::Null,
+            devices: vec![pf_engine::DeviceEntry {
+                id: "null".into(),
+                name: "Null".into(),
+                inputs: 2,
+                outputs: 2,
+                sample_rates: vec![48_000],
+                buffer_sizes: vec![128],
+            }],
+        });
+        assert_eq!(
+            to_command(listed),
+            Some(MixerCommand::Devices(vec![AudioDevice {
+                id: "null".into(),
+                name: "Null".into(),
+                inputs: 2,
+                outputs: 2
+            }]))
         );
         let trip = Notice::Engine(EngineEvent::RoundTrip { frames: Some(300) });
         assert_eq!(to_command(trip), Some(MixerCommand::Measured(Ok(Some(300)))));

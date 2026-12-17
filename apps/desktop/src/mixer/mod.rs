@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowOptions, div, px, rgb, size,
+    WindowOptions, div, point, px, rgb, size,
 };
 use pf_core::{MixerCommand, MixerVm, SlotAt, StripId};
 use tokio::sync::{mpsc, watch};
@@ -19,12 +19,9 @@ use tokio::sync::{mpsc, watch};
 use self::engine::Engine;
 use self::meter::{Meter, Readout};
 pub use self::saved::FileStorage;
+use crate::palette::pal;
 use crate::widgets::{TextInput, fader};
 
-const BG: u32 = 0x001e_1e2e;
-const PANEL: u32 = 0x0031_3244;
-const TEXT: u32 = 0x00cd_d6f4;
-const DIM: u32 = 0x00a6_adc8;
 const LIT: u32 = 0x00a6_e3a1;
 const AMBER: u32 = 0x00f9_e2af;
 const RED: u32 = 0x00f3_8ba8;
@@ -43,6 +40,8 @@ pub struct MixerWiring {
     pub engine: Arc<Engine>,
     /// `--mute-audio`: the null device, and no plug-in scan.
     pub mute_audio: bool,
+    /// Where the window's size and place are kept.
+    pub saved: FileStorage,
 }
 
 /// What's open under a strip or a slot (one at a time, like a popover).
@@ -72,7 +71,7 @@ impl Render for Ghost {
             .px_2()
             .py_1()
             .bg(rgb(BLUE))
-            .text_color(rgb(BG))
+            .text_color(rgb(pal().bg))
             .child(self.0.clone())
     }
 }
@@ -90,30 +89,88 @@ pub struct MixerWindow {
     pub(crate) open: Option<Open>,
     pub(crate) adding: bool,
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
+    /// Rescan is running.
+    scanning: bool,
+    mute_audio: bool,
 }
 
-/// Opens the mixer's window: its own, drag it anywhere, resize it (parity "The mixer opens in its own window").
-// shortcut: it opens centred at 940 × 670 each time; remembering its size and place is the window-state follow-up.
+/// The key the window's last size and place are saved under.
+const PLACE: &str = "mixerWindow";
+
+/// The window's last place: on which screen (its uuid), where on it, its size when not maximized, and maximized.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Place {
+    display: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    maximized: bool,
+}
+
+/// Where the window opens: its last size and place on the same screen, kept on that screen (smaller if it has to
+/// be); centred on the main screen at that size when that screen is gone; else centred at 940 × 670.
+fn place(saved: &FileStorage, cx: &App) -> (WindowBounds, Option<gpui::DisplayId>) {
+    use pf_core::Storage as _;
+    let first = size(px(940.), px(670.));
+    let last = saved
+        .get(PLACE)
+        .and_then(|t| serde_json::from_str::<Place>(&t).ok())
+        .filter(|p| [p.x, p.y, p.w, p.h].iter().all(|v| v.is_finite()) && p.w >= 300.0 && p.h >= 200.0);
+    let Some(last) = last else {
+        return (WindowBounds::Windowed(Bounds::centered(None, first, cx)), None);
+    };
+    let screen = cx
+        .displays()
+        .into_iter()
+        .find(|d| d.uuid().is_ok_and(|u| u.to_string() == last.display));
+    let (bounds, display) = match screen {
+        Some(screen) => {
+            // a screen's bounds start at 0, 0: the window's place is on its own screen
+            let room = screen.bounds().size;
+            let fit = size(px(last.w).min(room.width), px(last.h).min(room.height));
+            let at = point(
+                px(last.x).clamp(px(0.), room.width - fit.width),
+                px(last.y).clamp(px(0.), room.height - fit.height),
+            );
+            (Bounds::new(at, fit), Some(screen.id()))
+        }
+        None => (Bounds::centered(None, size(px(last.w), px(last.h)), cx), None),
+    };
+    let bounds = if last.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    (bounds, display)
+}
+
+/// Opens the mixer's window: its own, drag it anywhere, resize it, back at its last size and place (parity "The
+/// mixer opens in its own window").
 pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<MixerWindow>>> {
     // the window holds the device open: choosing an input or Low latency opens it, closing the window closes it
     let _ = w.commands.send(MixerCommand::Shown);
+    if !w.engine.list_devices() {
+        let _ = w.commands.send(MixerCommand::Devices(Vec::new())); // no engine: nothing to run on
+    }
     if !w.mute_audio {
         let (engine, commands) = (w.engine.clone(), w.commands.clone());
         std::thread::spawn(move || {
-            let _ = commands.send(MixerCommand::Plugins(engine.scan()));
+            let _ = commands.send(MixerCommand::Plugins(engine.scan(false)));
         });
     }
-    let bounds = Bounds::centered(None, size(px(940.), px(670.)), cx);
+    let (bounds, display_id) = place(&w.saved, cx);
     let opts = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(bounds),
+        display_id,
         titlebar: Some(crate::widgets::title_bar::options("Mixer")),
         ..Default::default()
     };
-    cx.open_window(opts, move |_, cx| cx.new(|cx| MixerWindow::new(w, cx)))
+    cx.open_window(opts, move |window, cx| cx.new(|cx| MixerWindow::new(w, window, cx)))
 }
 
 impl MixerWindow {
-    fn new(w: MixerWiring, cx: &mut Context<Self>) -> Self {
+    fn new(w: MixerWiring, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut vm = w.vm;
         let first = vm.borrow_and_update().clone();
         cx.spawn(async move |this, cx| {
@@ -131,6 +188,28 @@ impl MixerWindow {
                 if this.update(cx, MixerWindow::tick).is_err() {
                     break;
                 }
+            }
+        })
+        .detach();
+        // its size and place, for the next open (FileStorage writes once a drag settles)
+        let saved = w.saved.clone();
+        cx.observe_window_bounds(window, move |_, window, cx| {
+            use pf_core::Storage as _;
+            let wb = window.window_bounds();
+            let b = wb.get_bounds(); // maximized or full screen: the size it goes back to
+            let Some(display) = window.display(cx).and_then(|d| d.uuid().ok()) else {
+                return;
+            };
+            let p = Place {
+                display: display.to_string(),
+                x: b.origin.x.into(),
+                y: b.origin.y.into(),
+                w: b.size.width.into(),
+                h: b.size.height.into(),
+                maximized: matches!(wb, WindowBounds::Maximized(_)),
+            };
+            if let Ok(text) = serde_json::to_string(&p) {
+                saved.set(PLACE, &text);
             }
         })
         .detach();
@@ -152,7 +231,40 @@ impl MixerWindow {
             open: None,
             adding: false,
             name: None,
+            scanning: false,
+            mute_audio: w.mute_audio,
         }
+    }
+
+    /// Rescan: the engine's devices again, and every plug-in bundle again (a plug-in installed since shows).
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        if !self.engine.list_devices() {
+            self.send(MixerCommand::Devices(Vec::new()));
+        }
+        if self.mute_audio {
+            return; // a test copy scans nothing
+        }
+        self.scanning = true;
+        cx.notify();
+        let engine = self.engine.clone();
+        // a plain thread, as the first scan: it waits on child processes for up to 20 s a bundle
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(engine.scan(true));
+        });
+        cx.spawn(async move |this, cx| {
+            let list = rx.await.unwrap_or_default();
+            this.update(cx, |m, cx| {
+                m.send(MixerCommand::Plugins(list));
+                m.scanning = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn set_vm(&mut self, vm: MixerVm, cx: &mut Context<Self>) {
@@ -234,13 +346,13 @@ pub(crate) fn lamp(
         .focusable()
         .tab_stop(true)
         .flex_1()
-        .h(px(22.))
+        .h(gpui::rems(22. / 16.))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(11.))
-        .bg(rgb(if on { color } else { BG }))
-        .text_color(rgb(if on { BG } else { DIM }))
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(if on { color } else { pal().bg }))
+        .text_color(rgb(if on { pal().bg } else { pal().muted }))
         .child(text)
 }
 
@@ -253,17 +365,17 @@ pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) 
         .focusable()
         .tab_stop(true)
         .px_2()
-        .h(px(22.))
+        .h(gpui::rems(22. / 16.))
         .flex()
         .items_center()
-        .text_size(px(11.))
-        .bg(rgb(0x0045_475a))
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(pal().row))
         .child(text)
 }
 
 pub(crate) fn readout_color(r: Readout) -> u32 {
     match r {
-        Readout::Plain => DIM,
+        Readout::Plain => pal().muted,
         Readout::Amber => AMBER,
         Readout::Red => RED,
     }
@@ -273,7 +385,7 @@ pub(crate) fn readout_color(r: Readout) -> u32 {
 pub(crate) fn hex(c: &str) -> u32 {
     c.strip_prefix('#')
         .and_then(|h| u32::from_str_radix(h, 16).ok())
-        .unwrap_or(0x0058_5b70)
+        .unwrap_or(pal().row)
 }
 
 impl Render for MixerWindow {
@@ -288,9 +400,9 @@ impl Render for MixerWindow {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .w(px(140.))
+                .w(gpui::rems(140. / 16.))
                 .p_2()
-                .bg(rgb(PANEL))
+                .bg(rgb(pal().panel))
                 .child("What is it for?")
                 .child(chip("add-voice", "Add a voice input".into(), "Voice".into()).on_click(add_input(&this, false)))
                 .child(
@@ -319,9 +431,10 @@ impl Render for MixerWindow {
             .flex_1()
             .min_h(px(0.))
             .flex()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(12.))
+            .flex_col()
+            .bg(rgb(pal().bg))
+            .text_color(rgb(pal().text))
+            .text_size(gpui::rems(12. / 16.))
             .on_key_down(cx.listener(|m, e: &gpui::KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && (m.open.is_some() || m.adding) {
                     m.open = None;
@@ -330,26 +443,93 @@ impl Render for MixerWindow {
                     cx.notify();
                 }
             }))
+            .child(self.render_header(cx))
             .child(
                 div()
-                    .id("lane")
                     .flex_1()
-                    .min_w(px(0.))
-                    .overflow_x_scroll()
+                    .min_h(px(0.))
                     .flex()
-                    .gap_2()
-                    .p_2()
-                    .children(strips)
-                    .child(add),
-            )
-            .child(self.render_master(&this));
+                    .child(
+                        div()
+                            .id("lane")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_x_scroll()
+                            .flex()
+                            .gap_2()
+                            .p_2()
+                            .children(strips)
+                            .child(add),
+                    )
+                    .child(self.render_master(&this)),
+            );
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
+            .bg(rgb(pal().bg))
             .child(crate::widgets::title_bar::title_bar("Mixer", window))
             .child(mixer)
+    }
+}
+
+impl MixerWindow {
+    /// The header: the device the strips run on (every listed device a chip, the one in use lit) and Rescan.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let mut devices = div()
+            .id("devices")
+            .role(Role::RadioGroup)
+            .aria_label("Audio device")
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .flex_1();
+        if let Some(text) = &self.vm.devices_text {
+            devices = devices.child(div().text_color(rgb(pal().muted)).child(text.clone()));
+        }
+        for (k, d) in self.vm.devices.iter().enumerate() {
+            devices = devices.child(
+                div()
+                    .id(("device", k))
+                    .role(Role::RadioButton)
+                    .aria_label(d.label.clone())
+                    .aria_toggled(if d.picked {
+                        accesskit::Toggled::True
+                    } else {
+                        accesskit::Toggled::False
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .px_2()
+                    .h(px(22.))
+                    .bg(rgb(if d.picked { BLUE } else { pal().panel }))
+                    .text_color(rgb(if d.picked { pal().bg } else { pal().text }))
+                    .child(d.name.clone())
+                    .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone()))
+                    .on_click(sends(&this, MixerCommand::Device(d.id.clone()))),
+            );
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .pt_2()
+            .child(div().text_color(rgb(pal().muted)).child("Device"))
+            .child(devices)
+            .child(
+                chip(
+                    "rescan",
+                    "Rescan devices and plug-ins".into(),
+                    if self.scanning { "Scanning…" } else { "Rescan" }.into(),
+                )
+                .aria_disabled(self.scanning)
+                .on_click(cx.listener(|m, _, _, cx| m.rescan(cx))),
+            )
     }
 }
 
@@ -383,20 +563,20 @@ impl MixerWindow {
             .id("master")
             .role(Role::Group)
             .aria_label("To call")
-            .w(px(150.))
+            .w(gpui::rems(150. / 16.))
             .flex_none()
             .flex()
             .flex_col()
             .gap_1()
             .p_2()
-            .bg(rgb(PANEL))
-            .child(div().text_size(px(13.)).child("To call"))
+            .bg(rgb(pal().panel))
+            .child(div().text_size(gpui::rems(13. / 16.)).child("To call"))
             .child(div().text_color(rgb(readout_color(tone))).child(peak))
             .child(
                 div()
                     .flex()
                     .gap_1()
-                    .h(px(240.))
+                    .h(gpui::rems(240. / 16.))
                     .child(
                         div()
                             .id("master-meter")
@@ -405,10 +585,10 @@ impl MixerWindow {
                             .aria_numeric_value(self.master.now_db.max(fader::FLOOR_DB))
                             .aria_min_numeric_value(fader::FLOOR_DB)
                             .aria_max_numeric_value(6.0)
-                            .w(px(12.))
+                            .w(gpui::rems(12. / 16.))
                             .h_full()
                             .relative()
-                            .bg(rgb(BG))
+                            .bg(rgb(pal().bg))
                             .child(
                                 div()
                                     .absolute()
@@ -424,8 +604,8 @@ impl MixerWindow {
                                     .top_0()
                                     .left_0()
                                     .right_0()
-                                    .h(px(4.))
-                                    .bg(rgb(if self.master.clipping(now) { RED } else { BG })),
+                                    .h(gpui::rems(4. / 16.))
+                                    .bg(rgb(if self.master.clipping(now) { RED } else { pal().bg })),
                             ),
                     )
                     // Protect's gain reduction, hanging from the top: its full height is 24 dB
@@ -435,9 +615,9 @@ impl MixerWindow {
                             .role(Role::Meter)
                             .aria_label("Protect gain reduction")
                             .aria_numeric_value(f64::from(self.reduction))
-                            .w(px(4.))
+                            .w(gpui::rems(4. / 16.))
                             .h_full()
-                            .bg(rgb(BG))
+                            .bg(rgb(pal().bg))
                             .child(
                                 div()
                                     .w_full()
@@ -453,8 +633,8 @@ impl MixerWindow {
             )
             .child(
                 div()
-                    .text_color(rgb(DIM))
-                    .text_size(px(11.))
+                    .text_color(rgb(pal().muted))
+                    .text_size(gpui::rems(11. / 16.))
                     .child(m.protect_text.clone()),
             )
             .child(
@@ -467,8 +647,8 @@ impl MixerWindow {
             )
             .child(
                 div()
-                    .text_color(rgb(DIM))
-                    .text_size(px(11.))
+                    .text_color(rgb(pal().muted))
+                    .text_size(gpui::rems(11. / 16.))
                     .child(m.fader_note.clone()),
             )
     }
@@ -477,8 +657,8 @@ impl MixerWindow {
 fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {
     div()
         .px_1()
-        .text_size(px(11.))
-        .bg(rgb(if strips > 0 { 0x0045_475a } else { BG }))
-        .text_color(rgb(if strips > 0 { TEXT } else { DIM }))
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(if strips > 0 { pal().row } else { pal().bg }))
+        .text_color(rgb(if strips > 0 { pal().text } else { pal().muted }))
         .child(format!("{name} · {strips}"))
 }

@@ -1,6 +1,6 @@
 //! What the mixer window draws: every label, value text and lamp state, so the UI formats nothing (ADR-026).
 
-use super::{COLORS, FLOOR_DB, GATE_DB, Mixer, Plugin, SLOTS, Strip, StripId, to_db};
+use super::{COLORS, DeviceChoiceVm, FLOOR_DB, GATE_DB, InputChoiceVm, Mixer, Plugin, SLOTS, Strip, StripId, to_db};
 
 use crate::vm::Revised;
 
@@ -81,6 +81,8 @@ pub struct StripVm {
     pub device: Option<AudioDeviceVm>,
     /// More than one strip: its × and grip show.
     pub removable: bool,
+    /// Its input on the device, as chips; empty until the engine lists the device, and for an app.
+    pub channels: Vec<InputChoiceVm>,
 }
 
 /// The device line on its strip, as today's Running on and red strip line.
@@ -119,6 +121,10 @@ pub struct MixerVm {
     pub plugins: Vec<Plugin>,
     /// Add input is off at the engine's strip limit.
     pub can_add: bool,
+    /// The device picker: every input device the engine listed, the one the strips run on lit.
+    pub devices: Vec<DeviceChoiceVm>,
+    /// Instead of the chips: still looking, or none listed.
+    pub devices_text: Option<String>,
 }
 
 impl Revised for MixerVm {
@@ -177,6 +183,7 @@ impl Mixer {
             .map(|(i, s)| self.strip_vm(i, s, max, count))
             .collect();
         let instrument_strips = strips.iter().filter(|s| s.low_latency).count();
+        let (devices, devices_text) = self.devices_vm();
         MixerVm {
             revision: 0,
             master: MasterVm {
@@ -201,6 +208,8 @@ impl Mixer {
                 p
             },
             can_add: count < super::MAX_STRIPS,
+            devices,
+            devices_text,
         }
     }
 
@@ -304,6 +313,7 @@ impl Mixer {
             note: s.note.clone(),
             device: self.device_vm(i),
             removable: count > 1,
+            channels: self.channels_vm(i),
         }
     }
 }

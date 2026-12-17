@@ -10,11 +10,9 @@ use gpui::{
 use pf_core::{CameraRes, ShareCommand, ShareCore, ShareFps, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Thumb};
 use tokio::sync::mpsc;
 
-use super::{ERROR, PANEL, Shell, button};
+use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
 
-const ACCENT: u32 = 0x0058_65f2;
-const OFF: u32 = 0x0040_4249;
 const LIVE: u32 = 0x00fa_777c;
 
 /// What the shell keeps for screen share and camera.
@@ -84,8 +82,8 @@ fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, on: bool)
         .px_3()
         .py_1()
         .rounded_md()
-        .bg(rgb(if on { ACCENT } else { OFF }))
-        .text_color(rgb(if on { 0x001e_1e2e } else { super::TEXT }))
+        .bg(rgb(if on { pal().accent } else { pal().row }))
+        .text_color(rgb(if on { 0x001e_1e2e } else { pal().text }))
         .child(label)
 }
 
@@ -95,7 +93,7 @@ fn row(label: &'static str, items: impl IntoIterator<Item = gpui::Stateful<gpui:
         .flex()
         .items_center()
         .gap_2()
-        .child(div().w(px(90.)).child(label))
+        .child(div().w(gpui::rems(90. / 16.)).child(label))
         .child(
             div()
                 .id(label)
@@ -114,17 +112,23 @@ fn dialog(label: &'static str) -> gpui::Stateful<gpui::Div> {
         .id(label)
         .role(Role::Dialog)
         .aria_label(label)
-        .w(px(660.))
+        .w(gpui::rems(660. / 16.))
         .p_4()
         .flex()
         .flex_col()
         .gap_3()
-        .bg(rgb(PANEL))
+        .bg(rgb(pal().panel))
         .rounded_md()
 }
 
 fn error(id: &'static str, e: Option<&String>) -> Option<gpui::Stateful<gpui::Div>> {
-    e.map(|e| div().id(id).role(Role::Alert).text_color(rgb(ERROR)).child(e.clone()))
+    e.map(|e| {
+        div()
+            .id(id)
+            .role(Role::Alert)
+            .text_color(rgb(pal().error))
+            .child(e.clone())
+    })
 }
 
 /// A video picture, or what to say instead.
@@ -266,11 +270,11 @@ impl Shell {
                 .tab_stop(true)
                 .cursor_pointer()
                 .flex_1()
-                .h(px(32.))
+                .h(gpui::rems(32. / 16.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded(gpui::rems(6. / 16.))
                 .bg(rgb(if on { LIVE } else { super::pal().row }))
                 .child(crate::widgets::icon(
                     glyph,
@@ -315,7 +319,7 @@ impl Shell {
         if vm.screen.is_none() && vm.camera.is_none() {
             return None;
         }
-        let mut stage = div().id("stage").h(px(260.)).flex().gap_2();
+        let mut stage = div().id("stage").h(gpui::rems(260. / 16.)).flex().gap_2();
         if let Some(s) = &vm.screen {
             let pop = if s.popped {
                 button("put-back", "Put back").on_click(sends(cx, ShareCommand::PopOut(false)))
@@ -365,7 +369,7 @@ impl Shell {
                     .id("your-camera")
                     .role(Role::Group)
                     .aria_label(format!("Your camera: {}", c.camera.name))
-                    .w(px(300.))
+                    .w(gpui::rems(300. / 16.))
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -444,13 +448,13 @@ impl Shell {
             .items_center()
             .child(
                 div()
-                    .w(px(34.))
-                    .h(px(18.))
+                    .w(gpui::rems(34. / 16.))
+                    .h(gpui::rems(18. / 16.))
                     .rounded_full()
-                    .bg(rgb(if o.sound { ACCENT } else { OFF }))
+                    .bg(rgb(if o.sound { pal().accent } else { pal().row }))
                     .flex()
                     .when(o.sound, gpui::Styled::justify_end)
-                    .child(div().size(px(18.)).rounded_full().bg(rgb(super::TEXT))),
+                    .child(div().size(gpui::rems(18. / 16.)).rounded_full().bg(rgb(pal().text))),
             )
             .child(if o.sound {
                 "Include computer sound: on"
@@ -477,7 +481,7 @@ impl Shell {
                 .child(row("Resolution", res))
                 .child(row("Frame rate", fps))
                 .child(sound)
-                .child(div().text_size(px(12.)).child(
+                .child(div().text_size(gpui::rems(12. / 16.)).child(
                     "Sends what your computer plays, without Ping Floyd's own sound, so friends don't hear themselves.",
                 ))
                 .children(error("share-error", p.error.as_ref()))
@@ -508,18 +512,23 @@ impl Shell {
             .aria_selected(selected)
             .focusable()
             .tab_stop(true)
-            .w(px(196.))
+            .w(gpui::rems(196. / 16.))
             .p_1()
             .flex()
             .flex_col()
             .gap_1()
             .rounded_md()
             .border_2()
-            .border_color(rgb(if selected { ACCENT } else { PANEL }))
-            .bg(rgb(OFF))
-            .child(div().h(px(100.)).bg(rgb(0x0011_111b)).child(video(&thumb, "")))
+            .border_color(rgb(if selected { pal().accent } else { pal().panel }))
+            .bg(rgb(pal().row))
+            .child(
+                div()
+                    .h(gpui::rems(100. / 16.))
+                    .bg(rgb(0x0011_111b))
+                    .child(video(&thumb, "")),
+            )
             .child(div().truncate().child(s.title.clone()))
-            .child(div().text_size(px(12.)).truncate().child(kind))
+            .child(div().text_size(gpui::rems(12. / 16.)).truncate().child(kind))
             .on_click(sends(cx, ShareCommand::PickSource(s.id.clone())))
             .into_any_element()
     }
@@ -557,10 +566,10 @@ impl Shell {
                     ShareCommand::CloseCamera,
                     cx,
                 ))
-                .child(div().h(px(300.)).bg(rgb(0x0011_111b)).child(preview))
+                .child(div().h(gpui::rems(300. / 16.)).bg(rgb(0x0011_111b)).child(preview))
                 .child(row("Camera", cams))
                 .child(row("Quality", res))
-                .child(div().text_size(px(12.)).child(
+                .child(div().text_size(gpui::rems(12. / 16.)).child(
                     "A phone can be your camera too: on a Mac with an iPhone nearby it shows up here (Continuity \
                      Camera), or join the room from the phone's browser.",
                 ))
@@ -583,7 +592,7 @@ impl Shell {
         div()
             .flex()
             .items_center()
-            .child(div().flex_1().text_size(px(18.)).child(title))
+            .child(div().flex_1().text_size(gpui::rems(18. / 16.)).child(title))
             .child(
                 div()
                     .id(close_id)
@@ -609,8 +618,8 @@ impl Shell {
             .gap_2()
             .child(
                 button(cancel_id, "Cancel")
-                    .bg(rgb(OFF))
-                    .text_color(rgb(super::TEXT))
+                    .bg(rgb(pal().row))
+                    .text_color(rgb(pal().text))
                     .on_click(sends(cx, cancel)),
             )
             .child(primary)
@@ -632,7 +641,7 @@ impl Render for PopOut {
             .flex()
             .flex_col()
             .bg(rgb(0x0011_111b))
-            .text_color(rgb(super::TEXT))
+            .text_color(rgb(pal().text))
             .child(crate::widgets::title_bar::title_bar(self.title.clone(), window))
             .child(
                 div()
