@@ -1,4 +1,4 @@
-//! WASAPI, event-driven: exclusive mode, or IAudioClient3's low-latency shared mode.
+//! WASAPI, event-driven: exclusive mode, or `IAudioClient3`'s low-latency shared mode.
 //!
 //! A device is one endpoint, so it has inputs or outputs, never both (as pf-host shows them).
 
@@ -46,7 +46,7 @@ const EXCLUSIVE: [(SampleFormat, u16); 5] = [
 pub enum WasapiMode {
     /// The device is ours alone, at any period past its minimum; other apps lose it meanwhile.
     Exclusive,
-    /// Windows' mixer at its own rate, at the periods IAudioClient3 allows.
+    /// Windows' mixer at its own rate, at the periods `IAudioClient3` allows.
     Shared,
 }
 
@@ -73,10 +73,14 @@ impl Backend for Wasapi {
         for flow in [eCapture, eRender] {
             // SAFETY: plain COM calls on a live enumerator.
             let list = unsafe { all.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) }?;
-            for i in 0..unsafe { list.GetCount() }? {
+            // SAFETY: as above.
+            let count = unsafe { list.GetCount() }?;
+            for i in 0..count {
                 // A device unplugged while we list it just drops out of the list.
                 // SAFETY: i is below the collection's count.
-                if let Ok(info) = unsafe { list.Item(i) }.map_err(Error::from).and_then(|d| describe(&d, flow, self.mode))
+                if let Ok(info) = unsafe { list.Item(i) }
+                    .map_err(Error::from)
+                    .and_then(|d| describe(&d, flow, self.mode))
                 {
                     out.push(info);
                 }
@@ -111,7 +115,12 @@ impl Backend for Wasapi {
                 return Err(Error::Driver("the audio thread ended".into()));
             }
         };
-        Ok(Box::new(WasapiStream { stop, counters, latency, thread: Some(thread) }))
+        Ok(Box::new(WasapiStream {
+            stop,
+            counters,
+            latency,
+            thread: Some(thread),
+        }))
     }
 }
 
@@ -171,35 +180,66 @@ fn describe(device: &IMMDevice, flow: EDataFlow, mode: WasapiMode) -> Result<Dev
         let p = device.GetId()?;
         let id = p.to_string();
         CoTaskMemFree(Some(p.0.cast()));
-        let name = device.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?.to_string();
-        (id.map_err(|e| Error::Driver(e.to_string()))?, name, device.Activate::<IAudioClient>(CLSCTX_ALL, None)?)
+        let name = device
+            .OpenPropertyStore(STGM_READ)?
+            .GetValue(&PKEY_Device_FriendlyName)?
+            .to_string();
+        (
+            id.map_err(|e| Error::Driver(e.to_string()))?,
+            name,
+            device.Activate::<IAudioClient>(CLSCTX_ALL, None)?,
+        )
     };
     let mix = MixFormat::get(&client)?;
     let wave = mix.wave();
     let (sample_rates, buffer_sizes) = match mode {
         WasapiMode::Shared => (vec![SampleRate(wave.nSamplesPerSec)], shared_periods(&client, &mix)?),
         WasapiMode::Exclusive => {
-            let rates: Vec<u32> = RATES.into_iter().filter(|&r| exclusive_format(&client, &mix, r).is_some()).collect();
+            let rates: Vec<u32> = RATES
+                .into_iter()
+                .filter(|&r| exclusive_format(&client, &mix, r).is_some())
+                .collect();
             let mut min = 0;
             // SAFETY: a valid out pointer.
             unsafe { client.GetDevicePeriod(None, Some(&raw mut min)) }?;
-            let sizes = rates.first().map(|&r| exclusive_sizes(min, r)).unwrap_or_default();
+            let sizes = rates.first().map_or_else(Vec::new, |&r| exclusive_sizes(min, r));
             (rates.into_iter().map(SampleRate).collect(), sizes)
         }
     };
-    let (inputs, outputs) = if flow == eCapture { (wave.nChannels, 0) } else { (0, wave.nChannels) };
-    Ok(DeviceInfo { id: DeviceId(id), name, inputs, outputs, sample_rates, buffer_sizes })
+    let (inputs, outputs) = if flow == eCapture {
+        (wave.nChannels, 0)
+    } else {
+        (0, wave.nChannels)
+    };
+    Ok(DeviceInfo {
+        id: DeviceId(id),
+        name,
+        inputs,
+        outputs,
+        sample_rates,
+        buffer_sizes,
+    })
 }
 
-/// The periods IAudioClient3 runs this device's mix format at; none before Windows 10.
+/// The periods `IAudioClient3` runs this device's mix format at; none before Windows 10.
 fn shared_periods(client: &IAudioClient, mix: &MixFormat) -> Result<Vec<pf_audio::BufferSize>, Error> {
-    let Ok(c3) = client.cast::<IAudioClient3>() else { return Ok(Vec::new()) };
+    let Ok(c3) = client.cast::<IAudioClient3>() else {
+        return Ok(Vec::new());
+    };
     if mix.sample_format().is_none() {
         return Ok(Vec::new());
     }
     let (mut default, mut fundamental, mut min, mut max) = (0, 0, 0, 0);
     // SAFETY: the mix format pointer is live and the out pointers valid.
-    unsafe { c3.GetSharedModeEnginePeriod(mix.0, &mut default, &mut fundamental, &mut min, &mut max) }?;
+    unsafe {
+        c3.GetSharedModeEnginePeriod(
+            mix.0,
+            &raw mut default,
+            &raw mut fundamental,
+            &raw mut min,
+            &raw mut max,
+        )
+    }?;
     Ok(shared_sizes(fundamental, min, max))
 }
 
@@ -285,19 +325,29 @@ fn wave(channels: u16, mask: u32, rate: u32, format: SampleFormat, valid_bits: u
             wBitsPerSample: bits,
             cbSize: 22, // the extensible part's size
         },
-        Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: valid_bits },
+        Samples: WAVEFORMATEXTENSIBLE_0 {
+            wValidBitsPerSample: valid_bits,
+        },
         dwChannelMask: mask,
-        SubFormat: if format == SampleFormat::F32 { KSDATAFORMAT_SUBTYPE_IEEE_FLOAT } else { KSDATAFORMAT_SUBTYPE_PCM },
+        SubFormat: if format == SampleFormat::F32 {
+            KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+        } else {
+            KSDATAFORMAT_SUBTYPE_PCM
+        },
     }
 }
 
 /// The first exclusive format the device takes at `rate`, without opening it.
 fn exclusive_format(client: &IAudioClient, mix: &MixFormat, rate: u32) -> Option<(WAVEFORMATEXTENSIBLE, SampleFormat)> {
     let (channels, mask) = (mix.wave().nChannels, mix.mask());
-    EXCLUSIVE.into_iter().map(|(f, valid)| (wave(channels, mask, rate, f, valid), f)).find(|(w, _)| {
-        // SAFETY: a valid format pointer for the call's duration.
-        unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &raw const w.Format, None) } == S_OK
-    })
+    EXCLUSIVE
+        .into_iter()
+        .map(|(f, valid)| (wave(channels, mask, rate, f, valid), f))
+        .find(|(w, _)| {
+            // SAFETY: a valid format pointer for the call's duration.
+            let ok = unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &raw const w.Format, None) };
+            ok == S_OK
+        })
 }
 
 /// A Win32 event, closed on drop.
@@ -349,7 +399,9 @@ fn run(
         }
     };
     let io = (usize::from(config.inputs), usize::from(config.outputs));
-    let mut block = Block::new(callback, config.buffer.frames(), config.sample_rate.0, io, counters.clone());
+    // Shared mode has slack in its buffer: only Windows running dry counts there.
+    let late_at = (mode == WasapiMode::Exclusive).then_some(config.sample_rate.0);
+    let mut block = Block::new(callback, config.buffer.frames(), late_at, io, counters.clone());
     let _pro_audio = ProAudio::join();
     // SAFETY: an initialised client.
     if let Err(e) = unsafe { session.client.Start() } {
@@ -371,6 +423,7 @@ fn run(
 /// Whether the device is still here at a mix rate other than `rate`.
 fn rate_moved(id: &str, rate: u32) -> bool {
     let now = || -> Result<u32, Error> {
+        // SAFETY: a plain COM call on a live device.
         let client: IAudioClient = unsafe { find(id)?.Activate(CLSCTX_ALL, None) }?;
         Ok(MixFormat::get(&client)?.wave().nSamplesPerSec)
     };
@@ -391,7 +444,10 @@ impl Session {
         let device = find(id)?;
         // SAFETY: plain COM calls on a live device.
         let (flow, client) = unsafe {
-            (device.cast::<IMMEndpoint>()?.GetDataFlow()?, device.Activate::<IAudioClient>(CLSCTX_ALL, None)?)
+            (
+                device.cast::<IMMEndpoint>()?.GetDataFlow()?,
+                device.Activate::<IAudioClient>(CLSCTX_ALL, None)?,
+            )
         };
         let mix = MixFormat::get(&client)?;
         let channels = mix.wave().nChannels;
@@ -407,12 +463,18 @@ impl Session {
             WasapiMode::Shared => {
                 let mixed = mix.wave().nSamplesPerSec;
                 if mixed != rate {
-                    return Err(Error::Unsupported(format!("{rate} Hz; Windows mixes this device at {mixed} Hz")));
+                    return Err(Error::Unsupported(format!(
+                        "{rate} Hz; Windows mixes this device at {mixed} Hz"
+                    )));
                 }
                 if !shared_periods(&client, &mix)?.contains(&config.buffer) {
-                    return Err(Error::Unsupported(format!("{frames} frames in shared mode on this device")));
+                    return Err(Error::Unsupported(format!(
+                        "{frames} frames in shared mode on this device"
+                    )));
                 }
-                let format = mix.sample_format().ok_or_else(|| Error::Unsupported("its mix format".into()))?;
+                let format = mix
+                    .sample_format()
+                    .ok_or_else(|| Error::Unsupported("its mix format".into()))?;
                 // SAFETY: the mix format pointer is live for the call.
                 unsafe {
                     client.cast::<IAudioClient3>()?.InitializeSharedAudioStream(
@@ -466,7 +528,16 @@ impl Session {
             .ok()
             .map(|hns| (hns.max(0) as u64 * u64::from(rate) / 10_000_000) as u32 + frames as u32);
         let exclusive = mode == WasapiMode::Exclusive;
-        let session = Self { client, io, event, format, channels: usize::from(channels), buffer, rate, exclusive };
+        let session = Self {
+            client,
+            io,
+            event,
+            format,
+            channels: usize::from(channels),
+            buffer,
+            rate,
+            exclusive,
+        };
         Ok((session, latency))
     }
 
@@ -487,7 +558,12 @@ impl Session {
         Ok(())
     }
 
-    fn render(&self, render: &IAudioRenderClient, block: &mut Block, counters: &Counters) -> ::windows::core::Result<()> {
+    fn render(
+        &self,
+        render: &IAudioRenderClient,
+        block: &mut Block,
+        counters: &Counters,
+    ) -> ::windows::core::Result<()> {
         let frames = block.frames() as u32;
         let mut free = if self.exclusive {
             frames // each event wants the whole buffer, which is one period
@@ -574,8 +650,9 @@ mod tests {
     fn mix_formats_map_to_sample_formats() {
         let ext = |f, valid| wave(2, 3, 48_000, f, valid);
         for (f, valid) in EXCLUSIVE {
+            let w = ext(f, valid);
             // SAFETY: a full extensible struct on the stack.
-            assert_eq!(unsafe { sample_format(&raw const ext(f, valid).Format) }, Some(f));
+            assert_eq!(unsafe { sample_format(&raw const w.Format) }, Some(f));
         }
         let mut plain = ext(SampleFormat::I16, 16).Format;
         plain.wFormatTag = WAVE_FORMAT_PCM as u16;

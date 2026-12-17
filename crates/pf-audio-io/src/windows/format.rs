@@ -57,10 +57,10 @@ impl SampleFormat {
 
 /// `frames` at `rate` in WASAPI's 100 ns units, rounded.
 pub(crate) fn hns(frames: usize, rate: u32) -> i64 {
-    ((frames as i64) * 10_000_000 + i64::from(rate) / 2) / i64::from(rate)
+    (i64::from(frames as u32) * 10_000_000 + i64::from(rate) / 2) / i64::from(rate)
 }
 
-/// Sizes a WASAPI shared low-latency stream can run: IAudioClient3 takes a period from `min` to
+/// Sizes a WASAPI shared low-latency stream can run: `IAudioClient3` takes a period from `min` to
 /// `max` frames in steps of `fundamental` (M0a: a Focusrite offers only 480, so none fit).
 pub(crate) fn shared_sizes(fundamental: u32, min: u32, max: u32) -> Vec<BufferSize> {
     SIZES
@@ -74,16 +74,20 @@ pub(crate) fn shared_sizes(fundamental: u32, min: u32, max: u32) -> Vec<BufferSi
 
 /// Sizes a WASAPI exclusive stream can run at `rate`: any period at least the device's minimum.
 pub(crate) fn exclusive_sizes(min_period_hns: i64, rate: u32) -> Vec<BufferSize> {
-    SIZES.into_iter().filter(|b| hns(b.frames(), rate) >= min_period_hns).collect()
+    SIZES
+        .into_iter()
+        .filter(|b| hns(b.frames(), rate) >= min_period_hns)
+        .collect()
 }
 
 /// Sizes an ASIO driver offers: `granularity` -1 means powers of two from `min` to `max`, 0 only
 /// `preferred`, else steps of it from `min` (the ASIO SDK's `getBufferSize`).
+#[cfg_attr(not(feature = "asio"), allow(dead_code))]
 pub(crate) fn asio_sizes(min: i32, max: i32, preferred: i32, granularity: i32) -> Vec<BufferSize> {
     SIZES
         .into_iter()
         .filter(|b| {
-            let f = b.frames() as i32;
+            let f = i32::from(b.frames() as u16);
             match granularity {
                 0 => f == preferred,
                 -1 => (min..=max).contains(&f),
@@ -103,7 +107,12 @@ mod tests {
     #[test]
     fn every_format_round_trips_through_its_bytes() {
         let src = [0.0, 0.5, -0.5, 0.999, -1.0];
-        for f in [SampleFormat::F32, SampleFormat::I16, SampleFormat::I24, SampleFormat::I32] {
+        for f in [
+            SampleFormat::F32,
+            SampleFormat::I16,
+            SampleFormat::I24,
+            SampleFormat::I32,
+        ] {
             // two channels interleaved; ours is channel 1, channel 0 stays zero
             let mut bytes = vec![0u8; src.len() * 2 * f.bytes()];
             f.encode(&src, &mut bytes, 2, 1);

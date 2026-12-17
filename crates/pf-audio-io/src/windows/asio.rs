@@ -69,33 +69,54 @@ impl Backend for Asio {
         }
         if !info.buffer_sizes.contains(&config.buffer) {
             return Err(Error::Unsupported(format!(
-                "{} frames; set the buffer in the driver's own control panel",
-                config.buffer.frames()
+                "{} frames; the driver offers {:?} (its own control panel sets it)",
+                config.buffer.frames(),
+                info.buffer_sizes
             )));
         }
         let rate = f64::from(config.sample_rate.0);
-        if driver.sample_rate().map_err(|e| driver_error(&e))? != rate {
+        if (driver.sample_rate().map_err(|e| driver_error(&e))? - rate).abs() >= 1.0 {
             driver.set_sample_rate(rate).map_err(|e| driver_error(&e))?;
         }
         let ins = usize::from(config.inputs);
         let outs = usize::from(config.outputs);
-        let in_format = if ins > 0 { format(driver.input_data_type())? } else { SampleFormat::F32 };
-        let out_format = if outs > 0 { format(driver.output_data_type())? } else { SampleFormat::F32 };
+        let in_format = if ins > 0 {
+            format(driver.input_data_type())?
+        } else {
+            SampleFormat::F32
+        };
+        let out_format = if outs > 0 {
+            format(driver.output_data_type())?
+        } else {
+            SampleFormat::F32
+        };
         let frames = config.buffer.frames();
-        let mut streams = AsioStreams { input: None, output: None };
+        let mut streams = AsioStreams {
+            input: None,
+            output: None,
+        };
         if ins > 0 {
-            streams = driver.prepare_input_stream(None, ins, Some(frames as i32)).map_err(|e| driver_error(&e))?;
+            streams = driver
+                .prepare_input_stream(None, ins, Some(i32::from(frames as u16)))
+                .map_err(|e| driver_error(&e))?;
         }
         if outs > 0 {
-            streams =
-                driver.prepare_output_stream(streams.input, outs, Some(frames as i32)).map_err(|e| driver_error(&e))?;
+            streams = driver
+                .prepare_output_stream(streams.input, outs, Some(i32::from(frames as u16)))
+                .map_err(|e| driver_error(&e))?;
         }
         let halves = |s: &Option<asio_sys::AsioStream>| {
             Halves(s.iter().flat_map(|s| &s.buffer_infos).map(|b| b.buffers).collect())
         };
         let (inputs, outputs) = (halves(&streams.input), halves(&streams.output));
         let counters = Arc::new(Counters::default());
-        let mut block = Block::new(callback, frames, config.sample_rate.0, (ins, outs), counters.clone());
+        let mut block = Block::new(
+            callback,
+            frames,
+            Some(config.sample_rate.0),
+            (ins, outs),
+            counters.clone(),
+        );
         let faults = counters.clone();
         let mut joined = false;
         let callback = driver.add_callback(move |info: &CallbackInfo| {
@@ -123,8 +144,17 @@ impl Backend for Asio {
             }
         });
         let events = driver.add_event_callback(listener(counters.clone()));
-        let latency = driver.latencies().ok().map(|l| (l.input.max(0) + l.output.max(0)) as u32);
-        let stream = AsioStream { driver, callback, events, counters, latency };
+        let latency = driver
+            .latencies()
+            .ok()
+            .map(|l| (l.input.max(0) + l.output.max(0)) as u32);
+        let stream = AsioStream {
+            driver,
+            callback,
+            events,
+            counters,
+            latency,
+        };
         stream.driver.start().map_err(|e| driver_error(&e))?;
         Ok(Box::new(stream))
     }
@@ -145,9 +175,10 @@ fn listener(counters: Arc<Counters>) -> impl Fn(AsioDriverEvent) -> bool + Send 
             true
         }
         // asio-sys answers for the others; overloads are ours to say we take
-        AsioDriverEvent::Message { selector: AsioMessageSelectors::kAsioSelectorSupported, value } => {
-            value == AsioMessageSelectors::kAsioOverload as i32
-        }
+        AsioDriverEvent::Message {
+            selector: AsioMessageSelectors::kAsioSelectorSupported,
+            value,
+        } => value == AsioMessageSelectors::kAsioOverload as i32,
         AsioDriverEvent::Message { .. } => false,
     }
 }
@@ -210,11 +241,13 @@ fn describe(driver: &Driver) -> Result<DeviceInfo, Error> {
     let range = driver.buffersize_range().map_err(|e| driver_error(&e))?;
     // asio-sys reads ASIO's granularity -1 (powers of two) as `Only`, 0 (one size) as `Preferred`
     let (preferred, granularity) = match range.preferred {
-        BufferPreference::Only(p) => (p as i32, -1),
-        BufferPreference::Preferred(p) => (p as i32, 0),
-        BufferPreference::Stepped { preferred, step } => (preferred as i32, step as i32),
+        BufferPreference::Only(p) => (p.cast_signed(), -1),
+        BufferPreference::Preferred(p) => (p.cast_signed(), 0),
+        BufferPreference::Stepped { preferred, step } => (preferred.cast_signed(), step.cast_signed()),
     };
-    let rates = RATES.into_iter().filter(|&r| driver.can_sample_rate(f64::from(r)).unwrap_or(false));
+    let rates = RATES
+        .into_iter()
+        .filter(|&r| driver.can_sample_rate(f64::from(r)).unwrap_or(false));
     Ok(DeviceInfo {
         id: DeviceId(driver.name().to_owned()),
         name: driver.name().to_owned(),

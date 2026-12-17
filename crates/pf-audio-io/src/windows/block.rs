@@ -33,7 +33,8 @@ pub(crate) struct Block {
     frames: usize,
     input: Vec<f32>,
     output: Vec<f32>,
-    period: Duration,
+    /// Set where a period late by a whole period is a lost one (no slack in the buffer).
+    period: Option<Duration>,
     last: Option<Instant>,
     /// The callback panicked; it isn't called again (ADR-024: the supervisor restarts the engine).
     faulted: bool,
@@ -44,7 +45,7 @@ impl Block {
     pub(crate) fn new(
         callback: Box<dyn AudioCallback>,
         frames: usize,
-        rate: u32,
+        late_at: Option<u32>,
         (inputs, outputs): (usize, usize),
         counters: Arc<Counters>,
     ) -> Self {
@@ -53,7 +54,7 @@ impl Block {
             frames,
             input: vec![0.0; frames * inputs],
             output: vec![0.0; frames * outputs],
-            period: Duration::from_secs_f64(frames as f64 / f64::from(rate)),
+            period: late_at.map(|rate| Duration::from_secs_f64(frames as f64 / f64::from(rate))),
             last: None,
             faulted: false,
             counters,
@@ -88,8 +89,10 @@ impl Block {
     /// Calls back once; a late period counts a dropout and a panic outputs silence.
     pub(crate) fn run(&mut self) {
         let now = Instant::now();
-        // late: more than half a period past when this call was due
-        if self.last.replace(now).is_some_and(|t| now - t > self.period * 3 / 2) {
+        // late: a whole period past when this call was due
+        if let Some(period) = self.period
+            && self.last.replace(now).is_some_and(|t| now - t > period * 2)
+        {
             self.counters.dropouts.fetch_add(1, Relaxed);
         }
         if !self.faulted
@@ -141,7 +144,7 @@ mod tests {
     #[test]
     fn a_period_decodes_calls_back_and_encodes_without_allocating() {
         let counters = Arc::new(Counters::default());
-        let mut block = Block::new(Box::new(Double), 4, 48_000, (1, 2), counters.clone());
+        let mut block = Block::new(Box::new(Double), 4, Some(48_000), (1, 2), counters.clone());
         let fmt = SampleFormat::I16;
         let mut device_in = vec![0u8; 4 * 2 * fmt.bytes()]; // a stereo capture endpoint
         fmt.encode(&[0.25; 4], &mut device_in, 2, 0);
@@ -162,7 +165,7 @@ mod tests {
     #[test]
     fn a_panic_outputs_silence_counts_a_fault_and_stops_calling_back() {
         let counters = Arc::new(Counters::default());
-        let mut block = Block::new(Box::new(Panics), 8, 48_000, (0, 2), counters.clone());
+        let mut block = Block::new(Box::new(Panics), 8, None, (0, 2), counters.clone());
         block.run();
         block.run();
         assert_eq!(block.output(1), [0.0; 8]);
@@ -172,7 +175,7 @@ mod tests {
     #[test]
     fn a_late_period_counts_a_dropout() {
         let counters = Arc::new(Counters::default());
-        let mut block = Block::new(Box::new(Double), 480, 48_000, (1, 1), counters.clone()); // 10 ms
+        let mut block = Block::new(Box::new(Double), 480, Some(48_000), (1, 1), counters.clone()); // 10 ms
         block.run();
         block.run();
         assert_eq!(counters.stats().dropouts, 0);

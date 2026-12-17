@@ -49,7 +49,9 @@ impl ProAudio {
     pub(crate) fn join() -> Option<Self> {
         let mut task = 0;
         // SAFETY: a static wide string and a valid out pointer.
-        unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &raw mut task) }.ok().map(Self)
+        unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &raw mut task) }
+            .ok()
+            .map(Self)
     }
 }
 
