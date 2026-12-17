@@ -311,6 +311,10 @@ pub struct Shell {
     current_url: Option<String>,
     /// Set once the room accepted this join: until then a retrying launch join stays on the join screen.
     entered: bool,
+    /// This device had rooms or a name before this launch (a returning guest, not a fresh profile).
+    returning: bool,
+    /// The sign-in hint was answered or acted on this session.
+    signin_hint_seen: bool,
     notice: Option<String>,
     /// The update, drawn by every screen through `update_box`.
     update: UpdateState,
@@ -545,6 +549,7 @@ impl Shell {
 
         let share = share::ShareView::start(w.share, w.previews, cx);
         let launch = saved.launch().cloned();
+        let returning = !saved.rooms.is_empty() || !saved.name.is_empty();
         let mut shell = Self {
             commands: w.commands,
             server: w.server,
@@ -559,6 +564,8 @@ impl Shell {
             current: None,
             current_url: None,
             entered: false,
+            returning,
+            signin_hint_seen: false,
             notice: None,
             update: UpdateState::default(),
             updater: w.updater,
@@ -1020,6 +1027,7 @@ impl Render for Shell {
         Self::on_shortcut_actions(root, cx)
             .children(pill)
             .children(settings)
+            .children(self.render_signin_hint(cx))
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)

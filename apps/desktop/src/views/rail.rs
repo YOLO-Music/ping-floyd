@@ -184,6 +184,7 @@ impl Shell {
 
     pub(super) fn open_settings(&mut self, section: Section, cx: &mut Context<Self>) {
         self.settings_ui = Some(super::settings::SettingsUi::new(section, cx));
+        self.enter_section(section, cx);
         cx.notify();
     }
 

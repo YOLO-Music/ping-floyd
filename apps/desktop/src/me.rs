@@ -79,6 +79,40 @@ pub fn avatar_from(bytes: &[u8]) -> Result<String, image::ImageError> {
     ))
 }
 
+
+/// A room emoji from a picture: the whole picture, centred on a transparent square of 64, 48 or 32 px (the biggest whose
+/// PNG data URL fits the room's 8,192 characters). A GIF is its first frame, as today's app.
+#[must_use]
+pub fn emoji_from(bytes: &[u8]) -> Option<String> {
+    const PIC_MAX: usize = 8192;
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
+    for side in [64u32, 48, 32] {
+        let k = f64::from(side) / f64::from(img.width().max(img.height()));
+        // the sides are positive and under 64 here
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (w, h) = (
+            ((f64::from(img.width()) * k).round() as u32).max(1),
+            ((f64::from(img.height()) * k).round() as u32).max(1),
+        );
+        let small = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+        let mut square = image::RgbaImage::new(side, side);
+        image::imageops::overlay(&mut square, &small, i64::from((side - w) / 2), i64::from((side - h) / 2));
+        let mut out = Cursor::new(Vec::new());
+        square.write_to(&mut out, image::ImageFormat::Png).ok()?;
+        let url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+        );
+        if url.len() <= PIC_MAX {
+            return Some(url);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -153,5 +187,22 @@ mod tests {
         fs::write(dir.join("me.json"), "{torn").unwrap();
         assert_eq!(MeFile::load(&dir).me, Me::default());
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod emoji_tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_becomes_a_small_png_the_room_takes() {
+        let img = image::RgbaImage::from_fn(300, 100, |x, _| image::Rgba([x as u8, 0, 200, 255]));
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let url = emoji_from(png.get_ref()).unwrap();
+        assert!(url.starts_with("data:image/png;base64,iVBORw0KGgo"), "the room checks this start");
+        assert!(url.len() <= 8192);
+        assert!(emoji_from(b"nope").is_none());
     }
 }

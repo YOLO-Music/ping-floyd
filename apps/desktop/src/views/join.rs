@@ -1,6 +1,6 @@
 //! The join screen (web.md, "Your rooms"; accounts.md): your picture and name, Sign in with Discord (the browser's code
 //! typed back), Your rooms, room and password, Join, the launch join's quiet "Joining <room>…", and the update button.
-use gpui::{
+use gpui::{WeakEntity,
     AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, rgb,
 };
@@ -651,6 +651,146 @@ impl Shell {
             list = list.child(div().flex().items_center().gap_1().child(join).child(forget));
         }
         list
+    }
+}
+
+
+impl Shell {
+    /// User settings › Account: who is signed in (Sign out), or the way in with Discord and its code field while it waits.
+    pub(super) fn account_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let p = pal();
+        let vm = &self.acct.vm;
+        let mut col = div().flex().flex_col().gap_2();
+        if vm.discord_waiting {
+            let (t1, t2) = (this.clone(), this.clone());
+            col = col
+                .child(div().font_weight(FontWeight::BOLD).child("Finish signing in in your browser…"))
+                .child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child("Once you approve it in Discord, type the code your browser shows here."),
+                )
+                .child(field("Code from your browser", &self.acct.code))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("acct-code-go", "Sign in").on_click(move |_, _, cx| {
+                            t1.update(cx, Shell::send_code).ok();
+                        }))
+                        .child(quiet("acct-code-cancel", "Cancel").on_click(move |_, _, cx| {
+                            t2.update(cx, Shell::discord_cancel).ok();
+                        })),
+                );
+        } else if let Some(s) = &vm.signed_in {
+            let t = this.clone();
+            col = col
+                .child(
+                    div()
+                        .id("acct-signed-in")
+                        .flex()
+                        .gap_1()
+                        .child("Signed in as")
+                        .child(div().font_weight(FontWeight::BOLD).child(s.user.clone()))
+                        .when(s.discord, |d| d.child(div().text_color(rgb(p.muted)).child("(Discord)"))),
+                )
+                .child(quiet("acct-sign-out", "Sign out").on_click(move |_, _, cx| {
+                    t.update(cx, |s, cx| {
+                        s.acct.send(AccountCommand::SignOut { everywhere: false });
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+        } else if vm.discord_on {
+            let t = this.clone();
+            col = col
+                .child(div().text_color(rgb(p.muted)).child(
+                    "You're a guest. Signing in with Discord keeps your rooms, status and settings on every device you use.",
+                ))
+                .child(button("acct-discord", "Sign in with Discord").on_click(move |_, _, cx| {
+                    t.update(cx, |s, cx| s.sign_in_here(cx)).ok();
+                }));
+        } else {
+            col = col.child(div().text_color(rgb(p.muted)).child("You're a guest on this device."));
+        }
+        if let Some(e) = self.acct.error.clone() {
+            col = col.child(error_line(e));
+        }
+        col.into_any_element()
+    }
+
+    /// Sign in with Discord from inside a room (the hint, Settings › Account): the code comes back in Settings › Account.
+    pub(super) fn sign_in_here(&mut self, cx: &mut Context<Self>) {
+        self.acct.error = None;
+        self.acct.not_listed = None;
+        self.acct.rejoin = false;
+        self.acct.send(AccountCommand::DiscordStart { link: false, web: false });
+        cx.notify();
+    }
+
+    /// The one-time sign-in hint (parity row 417): a small corner card for a returning guest after joining, never modal
+    /// and never on a fresh profile. Sign in opens Settings › Account; Not now hides it for good.
+    pub(super) fn render_signin_hint(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let vm = &self.acct.vm;
+        let show = self.entered
+            && self.returning
+            && vm.ready
+            && vm.signed_in.is_none()
+            && vm.discord_on
+            && !vm.discord_waiting
+            && !self.prefs.signin_hint_off
+            && !self.signin_hint_seen
+            && self.settings_ui.is_none();
+        if !show {
+            return None;
+        }
+        let p = pal();
+        let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
+        Some(
+            div()
+                .id("signin-hint")
+                .role(Role::Group)
+                .aria_label("Sign in")
+                .absolute()
+                .bottom_4()
+                .right_4()
+                .w(gpui::rems(280. / 16.))
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded(gpui::rems(8. / 16.))
+                .bg(rgb(p.panel))
+                .border_1()
+                .border_color(rgb(p.row))
+                .child(div().font_weight(FontWeight::BOLD).child("Sign in to keep your rooms"))
+                .child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child("With Discord, your rooms, status and settings follow you to every device."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("hint-sign-in", "Sign in").on_click(move |_, _, cx| {
+                            t1.update(cx, |s, cx| {
+                                s.signin_hint_seen = true;
+                                s.open_settings(Section::Account, cx);
+                                s.sign_in_here(cx);
+                            })
+                            .ok();
+                        }))
+                        .child(quiet("hint-not-now", "Not now").on_click(move |_, _, cx| {
+                            t2.update(cx, |s, cx| {
+                                s.signin_hint_seen = true;
+                                s.set_prefs(|p| p.signin_hint_off = true, cx);
+                            })
+                            .ok();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 }
 
