@@ -1,7 +1,9 @@
 //! The OS calls pf-engine makes itself, and its only `unsafe`: mapping the shared block (a Windows file mapping;
-//! `shm_open` + `mmap` on Mac), and pumping the engine's plug-in editor windows on Windows.
+//! `shm_open` + `mmap` on Mac), the events pipe handed to the child, the Windows job that takes the engine down
+//! with the app, and the engine thread's window messages and timer on Windows.
 #![allow(unsafe_code)] // FFI (ADR-051): this module only
 
+use std::fs::File;
 use std::io;
 use std::ops::Deref;
 use std::ptr::NonNull;
@@ -32,12 +34,38 @@ impl Deref for Mapping {
     }
 }
 
-/// A name no other block on this computer has: this process and a count. Short, for macOS's 31 characters.
-pub(crate) fn unique_name() -> String {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+/// The next count [`unique_name`] uses.
+static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The block name for this process and count. Short, for macOS's 31 characters.
+pub(crate) fn name_for(pid: u32, n: u32) -> String {
     let prefix = if cfg!(windows) { "Local\\" } else { "/" };
-    format!("{prefix}pfe-{}-{n}", std::process::id())
+    format!("{prefix}pfe-{pid}-{n}")
+}
+
+/// A name no other block on this computer should have: this process and a count.
+pub(crate) fn unique_name() -> String {
+    name_for(std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Creates a block under a fresh name, trying the next names while one is taken (by a squatter, or left by a
+/// crashed app on Mac).
+pub(crate) fn create_fresh() -> io::Result<(String, Mapping)> {
+    let mut last = None;
+    for _ in 0..16 {
+        let name = unique_name();
+        match Mapping::create(&name) {
+            Ok(map) => return Ok((name, map)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no free shared memory name")))
+}
+
+/// The pid in a name [`name_for`] made.
+fn pid_in(name: &str) -> Option<u32> {
+    name.rsplit_once("pfe-")?.1.split_once('-')?.0.parse().ok()
 }
 
 impl Mapping {
@@ -233,6 +261,152 @@ mod imp {
     }
 }
 
+/// Removes a block a crashed app left (Mac keeps it until reboot), unless the app that made it still runs.
+#[cfg(unix)]
+pub(crate) fn unlink_stale(name: &str) {
+    let Some(pid) = pid_in(name).and_then(|p| libc::pid_t::try_from(p).ok()) else {
+        return;
+    };
+    // SAFETY: signal 0 only asks whether the process exists; nothing is sent.
+    let alive = unsafe { libc::kill(pid, 0) } == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    if alive {
+        return;
+    }
+    if let Ok(c) = std::ffi::CString::new(name) {
+        // SAFETY: a NUL-terminated name; removing a name that's gone just fails.
+        unsafe { libc::shm_unlink(c.as_ptr()) };
+    }
+}
+
+/// Windows removes a block with its last handle: nothing is ever left.
+#[cfg(not(unix))]
+pub(crate) fn unlink_stale(name: &str) {
+    let _ = pid_in(name);
+}
+
+/// The app's end of the events pipe, and the child's: its write end made inheritable, with the argument that
+/// names it in the child (a handle value on Windows, a descriptor number elsewhere). Drop the writer once the
+/// child is spawned, so the reader sees the end when the child goes.
+pub(crate) fn events_pipe() -> io::Result<(io::PipeReader, io::PipeWriter, String)> {
+    let (reader, writer) = io::pipe()?;
+    #[cfg(windows)]
+    let arg = {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+        let raw = writer.as_raw_handle();
+        // SAFETY: a live handle this function owns (in `writer`); only its inherit flag changes.
+        unsafe { SetHandleInformation(HANDLE(raw), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }?;
+        (raw as usize).to_string()
+    };
+    #[cfg(unix)]
+    let arg = {
+        use std::os::fd::AsRawFd;
+        let fd = writer.as_raw_fd();
+        // SAFETY: a live descriptor this function owns (in `writer`); only its close-on-exec flag goes.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        fd.to_string()
+    };
+    Ok((reader, writer, arg))
+}
+
+/// In the engine: the events pipe the app handed down, from its `--events` argument.
+pub(crate) fn events_from_arg(arg: &str) -> io::Result<File> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "--events takes the pipe the app made");
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+        let raw: usize = arg.parse().map_err(|_| bad())?;
+        if raw == 0 {
+            return Err(bad());
+        }
+        // SAFETY: the app made this handle inheritable for this process and passed its value; nothing else here
+        // owns it.
+        Ok(File::from(unsafe { OwnedHandle::from_raw_handle(raw as RawHandle) }))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let fd: libc::c_int = arg.parse().map_err(|_| bad())?;
+        // SAFETY: just asks whether the descriptor is open.
+        if fd < 3 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+            return Err(bad());
+        }
+        // SAFETY: the app left this descriptor open for this process and passed its number; nothing else here
+        // owns it.
+        Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+}
+
+/// On Windows, a job that kills the engine when the app's last handle to it closes, so an app that dies
+/// (killed, crashed) never leaves an engine holding the interface. Elsewhere the engine quits when its stdin
+/// ends, and its pipe thread exits the process if the main thread doesn't follow.
+pub(crate) struct Job {
+    #[cfg(windows)]
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+// SAFETY: a job handle may be used and closed from any thread.
+unsafe impl Send for Job {}
+// SAFETY: as above.
+unsafe impl Sync for Job {}
+
+impl Job {
+    #[cfg(windows)]
+    pub(crate) fn new() -> io::Result<Self> {
+        use windows::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        // SAFETY: an unnamed job with default security.
+        let handle = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }?;
+        let job = Self { handle };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the job just made, and a struct of the size given that outlives the call.
+        unsafe {
+            SetInformationJobObject(
+                job.handle,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        }?;
+        Ok(job)
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn new() -> io::Result<Self> {
+        Ok(Self {})
+    }
+
+    /// Puts a just-spawned engine in the job.
+    #[cfg(windows)]
+    pub(crate) fn assign(&self, child: &std::process::Child) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: the live job and the child's live process handle.
+        unsafe { AssignProcessToJobObject(self.handle, HANDLE(child.as_raw_handle())) }?;
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    #[allow(clippy::unused_self, clippy::unnecessary_wraps)] // the same call on every OS
+    pub(crate) fn assign(&self, _child: &std::process::Child) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the job this made, closed once; an engine still in it is killed, which is the point.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle) };
+    }
+}
+
 /// Runs the engine thread's window messages, so plug-in editors draw and take input. Never blocks.
 #[cfg(windows)]
 pub(crate) fn pump_windows() {
@@ -247,6 +421,96 @@ pub(crate) fn pump_windows() {
     }
 }
 
-/// Editors are Windows-only in pf-plugins so far: nothing to pump.
+/// Editors' windows on Mac are #968's: nothing to pump here.
 #[cfg(not(windows))]
 pub(crate) fn pump_windows() {}
+
+#[cfg(windows)]
+thread_local! {
+    /// What the engine thread's timer runs.
+    static TIMER: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    /// How long the test's modal loop runs.
+    static MODAL: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+/// Runs `f` on this thread every `ms` from its message loop, including the modal loops Windows runs while an
+/// editor window is dragged or a plug-in's file dialog is open, which hold up the engine's own loop.
+#[cfg(windows)]
+pub(crate) fn start_timer(ms: u32, f: Box<dyn FnMut()>) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+    unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
+        // a timer inside its own run (a modal loop started from `f`) skips that turn
+        TIMER.with(|t| {
+            if let Ok(mut t) = t.try_borrow_mut()
+                && let Some(f) = t.as_mut()
+            {
+                f();
+            }
+        });
+    }
+    TIMER.with(|t| *t.borrow_mut() = Some(f));
+    // SAFETY: a thread timer (no window) whose procedure lives for the program.
+    unsafe { SetTimer(None, 0, ms, Some(tick)) };
+}
+
+/// No editor windows to keep the engine's loop from: the loop itself is enough.
+#[cfg(not(windows))]
+pub(crate) fn start_timer(_ms: u32, _f: Box<dyn FnMut()>) {}
+
+/// Test-only: once this thread next pumps its messages, runs a modal loop for `time`, as dragging an editor
+/// window does.
+#[cfg(windows)]
+pub(crate) fn test_modal_loop_soon(time: std::time::Duration) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+    unsafe extern "system" fn modal(_: HWND, _: u32, id: usize, _: u32) {
+        // SAFETY: this thread's own timer, stopped once.
+        let _ = unsafe { KillTimer(None, id) };
+        let end = std::time::Instant::now() + MODAL.with(std::cell::Cell::get);
+        while std::time::Instant::now() < end {
+            pump_windows();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    MODAL.with(|m| m.set(time));
+    // SAFETY: a one-shot thread timer whose procedure lives for the program.
+    unsafe { SetTimer(None, 0, 1, Some(modal)) };
+}
+
+/// Test-only: no modal loops off Windows.
+#[cfg(not(windows))]
+pub(crate) fn test_modal_loop_soon(_time: std::time::Duration) {}
+
+#[cfg(test)]
+mod tests {
+    use super::{Mapping, create_fresh, name_for, pid_in};
+
+    #[test]
+    fn a_squatted_name_is_skipped_for_the_next() {
+        let next = super::NEXT.load(std::sync::atomic::Ordering::Relaxed);
+        let me = std::process::id();
+        let _squat: Vec<_> = (next..next + 3)
+            .filter_map(|n| Mapping::create(&name_for(me, n)).ok())
+            .collect();
+        let (name, _map) = create_fresh().unwrap();
+        assert_eq!(pid_in(&name), Some(me));
+        assert!(!(next..next + 3).any(|n| name == name_for(me, n)), "{name}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_block_left_by_a_dead_app_is_removed_and_a_live_apps_kept() {
+        let mut dead = std::process::Command::new("true").spawn().unwrap();
+        let pid = dead.id();
+        dead.wait().unwrap();
+        let stale = name_for(pid, 9_999);
+        std::mem::forget(Mapping::create(&stale).unwrap()); // as a crashed app leaves it
+        super::unlink_stale(&stale);
+        assert!(Mapping::open(&stale).is_err(), "still there");
+
+        let (live, _map) = create_fresh().unwrap();
+        super::unlink_stale(&live);
+        assert!(Mapping::open(&live).is_ok(), "ours is alive");
+    }
+}

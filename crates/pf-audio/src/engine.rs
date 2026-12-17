@@ -120,6 +120,8 @@ pub struct Engine {
     events: Producer<Event>,
     garbage: Producer<Garbage>,
     call: Producer<f32>,
+    /// The instrument track: the strips marked [`Strip::on_instrument_track`], a second call bus.
+    instrument: Producer<f32>,
     meters: Arc<Meters>,
     pending: Option<Edit>,
     monitor_on: bool,
@@ -129,6 +131,7 @@ pub struct Engine {
     monitor_peak: Hold,
     monitor_bus: [f32; 2 * MAX_BLOCK],
     call_bus: [f32; 2 * MAX_BLOCK],
+    instrument_bus: [f32; 2 * MAX_BLOCK],
 }
 
 /// The core's side of the engine, on a normal thread.
@@ -137,6 +140,7 @@ pub struct Controller {
     events: Consumer<Event>,
     garbage: Consumer<Garbage>,
     call: Consumer<f32>,
+    instrument: Consumer<f32>,
     meters: Arc<Meters>,
 }
 
@@ -148,6 +152,7 @@ impl Engine {
         let (events, events_out) = RingBuffer::new(EVENTS);
         let (garbage, garbage_out) = RingBuffer::new(GARBAGE);
         let (call, call_out) = RingBuffer::new(2 * CALL_FRAMES);
+        let (instrument, instrument_out) = RingBuffer::new(2 * CALL_FRAMES);
         let meters = Arc::new(Meters::default());
         let engine = Self {
             graph: Box::default(),
@@ -155,6 +160,7 @@ impl Engine {
             events,
             garbage,
             call,
+            instrument,
             meters: Arc::clone(&meters),
             pending: None,
             monitor_on: false,
@@ -164,12 +170,14 @@ impl Engine {
             monitor_peak: Hold::default(),
             monitor_bus: [0.0; 2 * MAX_BLOCK],
             call_bus: [0.0; 2 * MAX_BLOCK],
+            instrument_bus: [0.0; 2 * MAX_BLOCK],
         };
         let controller = Controller {
             commands: commands_in,
             events: events_out,
             garbage: garbage_out,
             call: call_out,
+            instrument: instrument_out,
             meters,
         };
         (engine, controller)
@@ -290,15 +298,27 @@ impl Engine {
             .min(MAX_COMPENSATION);
         let monitor = &mut self.monitor_bus[..2 * frames];
         let call = &mut self.call_bus[..2 * frames];
+        let instrument = &mut self.instrument_bus[..2 * frames];
         monitor.fill(0.0);
         call.fill(0.0);
+        instrument.fill(0.0);
         for (i, strip) in self.graph.strips.iter_mut().enumerate() {
             if let Some(meter) = self.meters.strip_meter(i) {
                 let delay = slowest.saturating_sub(strip.latency());
-                strip.process(input, offset, frames, any_solo, monitor, call, delay, meter);
+                let bus = if strip.instrument { &mut *instrument } else { &mut *call };
+                strip.process(input, offset, frames, any_solo, monitor, bus, delay, meter);
             }
         }
 
+        guard(instrument, GUARD);
+        // Nobody may read it (no strip on it, or a core without the track): a full ring drops quietly.
+        if self.instrument.slots() >= instrument.len() {
+            let (l, r) = instrument.split_at(frames);
+            for (a, b) in l.iter().zip(r) {
+                let _ = self.instrument.push(*a);
+                let _ = self.instrument.push(*b);
+            }
+        }
         guard(call, GUARD);
         if self.call.slots() >= call.len() {
             let (l, r) = call.split_at(frames);
@@ -318,7 +338,8 @@ impl Engine {
         }
         guard(monitor, 1.0); // the clamp: the monitor is the only output a speaker hears
         let (call_meter, monitor_meter) = self.meters.bus_peaks();
-        self.call_peak.update(peak(call), frames, call_meter);
+        // To call's meter: the louder of the two tracks friends get.
+        self.call_peak.update(peak(call).max(peak(instrument)), frames, call_meter);
         self.monitor_peak.update(peak(monitor), frames, monitor_meter);
         let (ml, mr) = monitor.split_at(frames);
         for ch in 0..output.channels() {
@@ -385,6 +406,12 @@ impl Controller {
     /// memory right after each block; [`Controller::call_out`] reads nothing after this.
     pub fn take_call_out(&mut self) -> Consumer<f32> {
         std::mem::replace(&mut self.call, RingBuffer::new(0).1) // capacity 0 allocates nothing
+    }
+
+    /// Hands the instrument track's reader (interleaved stereo at 48 kHz) to another thread, as
+    /// [`Controller::take_call_out`] does the call bus's.
+    pub fn take_instrument_out(&mut self) -> Consumer<f32> {
+        std::mem::replace(&mut self.instrument, RingBuffer::new(0).1)
     }
 }
 
