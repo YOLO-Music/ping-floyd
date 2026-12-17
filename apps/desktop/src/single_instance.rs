@@ -1,18 +1,34 @@
 //! The app opens once per computer, like Discord: a second launch shows the first window and exits. Test copies
 //! (`--mute-audio`) skip this, so several can run side by side (each with its own `--profile`).
 #![allow(unsafe_code)] // the Win32 mutex and window calls, each with its SAFETY note
+use std::path::Path;
+
+use tokio::sync::mpsc;
 
 /// Held for the life of the process.
-pub struct Guard(#[allow(dead_code)] usize);
+pub struct Guard {
+    #[allow(dead_code)] // held, never read
+    held: Held,
+    /// Mac: each later launch, asking this copy to show its window (on Windows that launch raises it itself).
+    pub shows: Option<mpsc::UnboundedReceiver<()>>,
+}
 
-/// Takes the lock, or (when another copy holds it) shows that copy's window and returns `None`.
-// shortcut: Windows only; the Mac half is the Mac session's (a lock the same way, then activate the first app).
+#[cfg(windows)]
+type Held = usize;
+#[cfg(target_os = "macos")]
+type Held = Option<std::fs::File>;
+#[cfg(not(any(windows, target_os = "macos")))]
+type Held = ();
+
+/// Takes the lock, or (when another copy holds it) shows that copy's window and returns `None`. `settings`: the Mac
+/// keeps its lock file there.
 #[must_use]
-pub fn acquire() -> Option<Guard> {
+pub fn acquire(settings: &Path) -> Option<Guard> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
         use windows_sys::Win32::System::Threading::CreateMutexW;
+        let _ = settings;
         let name: Vec<u16> = "Local\\PingFloydNext-SingleInstance\0".encode_utf16().collect();
         // an update restarts us while the old copy is still closing: give it a moment before giving up
         for _ in 0..20 {
@@ -21,16 +37,145 @@ pub fn acquire() -> Option<Guard> {
             // SAFETY: reads the thread's last error right after the call above.
             let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
             if !h.is_null() && !exists {
-                return Some(Guard(h as usize));
+                return Some(Guard {
+                    held: h as usize,
+                    shows: None,
+                });
             }
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
         show_first();
         None
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        Some(Guard(0))
+        let (tx, rx) = mpsc::unbounded_channel();
+        match mac::acquire(settings, tx) {
+            Ok(Some(file)) => Some(Guard {
+                held: Some(file),
+                shows: Some(rx),
+            }),
+            Ok(None) => None,
+            // an unreadable settings folder fails later with a clearer message; don't refuse to start here
+            Err(e) => {
+                eprintln!("single-instance lock: {e}");
+                Some(Guard {
+                    held: None,
+                    shows: None,
+                })
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = settings;
+        Some(Guard { held: (), shows: None })
+    }
+}
+
+/// The Mac's lock: `instance.lock` in the settings folder, `flock`ed while the first copy runs, holds the path of a
+/// socket it listens on. A second launch that finds it locked sends that socket "show" and exits. No Win32-style
+/// window search: the first copy may be hidden in the menu bar, and only it can bring itself back.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::OsStr;
+    use std::fs::{File, OpenOptions, TryLockError};
+    use std::hash::{Hash as _, Hasher as _};
+    use std::io::{self, Read as _, Write as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use tokio::sync::mpsc::UnboundedSender;
+
+    const SHOW: &[u8] = b"show\n";
+
+    /// The lock (`Some`, held while the file is open), or `None` once this launch was handed to the first copy.
+    pub fn acquire(dir: &Path, shows: UnboundedSender<()>) -> io::Result<Option<File>> {
+        let path = dir.join("instance.lock");
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        // an update restarts us while the old copy is still closing, and a first copy may not listen yet: retry a while
+        for _ in 0..20 {
+            match file.try_lock() {
+                Ok(()) => {
+                    let socket = listen(dir, shows)?;
+                    file.set_len(0)?;
+                    file.write_all(socket.as_os_str().as_bytes())?;
+                    return Ok(Some(file));
+                }
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
+            if hand_off(&path) {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Ok(None) // it holds the lock but doesn't answer: one copy still runs, so this one doesn't
+    }
+
+    /// Tells the copy holding the lock at `path` to show itself.
+    fn hand_off(path: &Path) -> bool {
+        let Ok(socket) = std::fs::read(path) else { return false };
+        UnixStream::connect(OsStr::from_bytes(&socket))
+            .and_then(|mut s| s.write_all(SHOW))
+            .is_ok()
+    }
+
+    /// Listens for later launches; each "show" goes to `shows`. The socket is named after `dir` (only one copy holds
+    /// its lock, so a file there is a dead copy's) and in the temp folder: a socket path must stay under 104 bytes.
+    fn listen(dir: &Path, shows: UnboundedSender<()>) -> io::Result<PathBuf> {
+        let mut h = std::hash::DefaultHasher::new();
+        dir.hash(&mut h);
+        let socket = std::env::temp_dir().join(format!("pf-next-{:016x}.sock", h.finish()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket)?;
+        std::thread::Builder::new()
+            .name("single-instance".into())
+            .spawn(move || {
+                for conn in listener.incoming() {
+                    let Ok(mut conn) = conn else { continue };
+                    let _ = conn.set_read_timeout(Some(Duration::from_secs(1)));
+                    let mut got = [0; SHOW.len()];
+                    if conn.read_exact(&mut got).is_ok() && got == SHOW && shows.send(()).is_err() {
+                        break; // the app is gone
+                    }
+                }
+            })?;
+        Ok(socket)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    mod tests {
+        use tokio::sync::mpsc::unbounded_channel;
+
+        use super::*;
+
+        #[test]
+        fn a_second_launch_hands_off_to_the_first_and_the_lock_frees_when_it_ends() {
+            let dir = std::env::temp_dir().join(format!("pf-single-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (tx, mut first_shows) = unbounded_channel();
+            let first = acquire(&dir, tx).unwrap().expect("the first copy takes the lock");
+            let (tx, _) = unbounded_channel();
+            assert!(acquire(&dir, tx).unwrap().is_none(), "the second hands off");
+            assert_eq!(
+                first_shows.blocking_recv(),
+                Some(()),
+                "and the first is asked to show itself"
+            );
+            drop(first);
+            let (tx, _) = unbounded_channel();
+            assert!(acquire(&dir, tx).unwrap().is_some(), "free again once the first ends");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
 
