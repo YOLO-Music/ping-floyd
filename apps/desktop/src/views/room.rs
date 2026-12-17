@@ -122,6 +122,7 @@ impl Shell {
             .child(channel_list)
             .child("People")
             .child(people_list)
+            .child(button("mixer", "Mixer").on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx))))
             .child(self.render_share_buttons(cx))
             .child(self.render_voice_list(cx))
             .child(leave);
