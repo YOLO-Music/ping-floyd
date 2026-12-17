@@ -3978,6 +3978,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "pf-capture",
  "pf-core",
  "serde",
  "serde_json",
