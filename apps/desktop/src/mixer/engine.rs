@@ -259,7 +259,7 @@ impl Engine {
                         }
                     }
                 });
-                let taps = Taps::take(&mut client);
+                let taps = Taps::take(&mut client, !mute_audio);
                 (Some(Arc::new(client)), Some(taps))
             }
             Err(e) => {

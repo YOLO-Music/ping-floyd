@@ -162,10 +162,12 @@ impl Peer {
         Ok(sdp)
     }
 
-    pub(crate) fn close(&mut self) {
-        for task in self.receiving.drain(..) {
+    /// Closes the connection; gives back its received tracks' tasks, aborted.
+    pub(crate) fn close(&mut self) -> Vec<JoinHandle<()>> {
+        for task in &self.receiving {
             task.abort();
         }
         self.pc.close();
+        std::mem::take(&mut self.receiving)
     }
 }

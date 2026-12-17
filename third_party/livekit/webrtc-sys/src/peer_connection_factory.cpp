@@ -14,11 +14,13 @@
  * limitations under the License.
  *
  * Modified by Ping Floyd (2026, ADR-014): set_field_trials, an arbitrary field-trials string.
+ * Modified by Ping Floyd (2026, #1068): set_loopback_only, ICE on 127.0.0.1 alone (tests: no firewall prompt).
  */
 
 #include "livekit/peer_connection_factory.h"
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -142,6 +144,9 @@ class CompositeFieldTrials final : public webrtc::FieldTrialsView {
 // "Name1/Value1/Name2/Value2/" format of webrtc::FieldTrials.
 std::mutex g_field_trials_mutex;
 std::string g_field_trials;
+// Set with set_loopback_only(): factories made afterwards gather on loopback
+// adapters alone.
+std::atomic<bool> g_loopback_only{false};
 
 // webrtc::FieldTrials is not part of the prebuilt libwebrtc, so the string is
 // parsed here.
@@ -205,6 +210,10 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
 }
 
 }  // namespace
+
+void set_loopback_only(bool on) {
+  g_loopback_only = on;
+}
 
 void set_field_trials(rust::Str field_trials) {
   std::lock_guard<std::mutex> lock(g_field_trials_mutex);
@@ -274,6 +283,13 @@ PeerConnectionFactory::PeerConnectionFactory(
   if (peer_factory_.get() == nullptr) {
     RTC_LOG_ERR(LS_ERROR) << "Failed to create PeerConnectionFactory";
     return;
+  }
+
+  if (g_loopback_only) {
+    // Every adapter type but loopback ignored (loopback is ignored by default).
+    webrtc::PeerConnectionFactoryInterface::Options options;
+    options.network_ignore_mask = ~webrtc::ADAPTER_TYPE_LOOPBACK;
+    peer_factory_->SetOptions(options);
   }
 }
 

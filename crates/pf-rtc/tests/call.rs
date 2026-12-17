@@ -104,6 +104,7 @@ fn side(
         }),
         mode: Mode::Music,
         field_trials: pf_rtc::FIELD_TRIALS.into(),
+        loopback: true,
     };
     Calls::start(config).unwrap()
 }
