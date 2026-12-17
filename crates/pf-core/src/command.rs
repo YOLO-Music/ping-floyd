@@ -212,6 +212,8 @@ pub enum Command {
     CallState {
         up: Vec<MemberId>,
         speaking: Vec<MemberId>,
+        /// Friends whose camera we're receiving.
+        cameras: Vec<MemberId>,
     },
     /// Scheduled jams: add, edit, answer, delete (the list is `RoomVm.schedule`).
     Schedule(crate::schedule::ScheduleCmd),

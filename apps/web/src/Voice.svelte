@@ -3,7 +3,7 @@
   // focused). In a call: who's in it and the controls.
   // A friend's tile opens their volume sheet (My ears): your own mix of them, kept by their name.
   import { tick } from 'svelte';
-  import { core, send, myVoice } from './core.svelte.js';
+  import { core, send, myVoice, camera, myCamera, cameraOf } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
@@ -26,8 +26,15 @@
 
 </script>
 
+<!-- plays a camera's MediaStream (ours muted and mirrored) -->
+{#snippet video(m)}
+  <video class="cam-video" class:mine={m.isMe} autoplay muted playsinline aria-label={`${m.name}'s camera`} {@attach (v) => { v.srcObject = (m.isMe ? myCamera() : cameraOf(m.id)) ?? null; }}></video>
+{/snippet}
+
 {#snippet face(m)}
+  {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.id)}{@render video(m)}{:else}
   <span class="avatar" class:speaking={core.room.call.speaking.includes(m.id)} aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
+  {/if}
   <span class="who">{m.name}</span>
   {#if connecting(m)}<span class="state">Connecting…</span>{/if}
   {#if m.deafened}<span class="state">deafened</span>{:else if m.muted}<span class="state">muted</span>{/if}

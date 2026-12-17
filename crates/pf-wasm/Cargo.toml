@@ -27,7 +27,7 @@ web-sys = { version = "0.3", features = [
     "MediaStreamTrack", "MediaStreamTrackState", "MessageEvent", "Navigator", "RtcConfiguration", "RtcDataChannel", "RtcDataChannelEvent", "RtcDataChannelState", "RtcDataChannelType",
     "RtcIceCandidate", "RtcIceGatheringState", "RtcSessionDescription", "RtcIceCandidateInit",
     "RtcOfferOptions", "RtcPeerConnection", "RtcPeerConnectionIceEvent", "RtcPeerConnectionState",
-    "RtcRtpEncodingParameters", "RtcRtpParameters", "RtcRtpReceiver", "RtcRtpSender", "RtcRtpTransceiver", "RtcSdpType",
+    "RtcRtpEncodingParameters", "RtcRtpParameters", "RtcRtpReceiver", "RtcRtpSender", "RtcRtpTransceiver", "RtcRtpTransceiverDirection", "RtcSdpType",
     "RtcSessionDescriptionInit", "RtcSignalingState", "RtcTrackEvent", "RequestInit", "Response", "Storage", "WebSocket", "Window",
 ] }
 
