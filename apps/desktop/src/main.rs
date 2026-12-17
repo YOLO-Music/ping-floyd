@@ -113,6 +113,7 @@ fn main() -> anyhow::Result<()> {
         bind_text_field_keys(cx);
         pf_desktop::views::bind_keys(cx);
         pf_desktop::views::bind_shortcut_keys(cx);
+        pf_desktop::platform::set_app_menu(cx);
         pf_desktop::widgets::a11y::apply_reduced_motion(cx);
         // macOS keeps an app alive with no window, and the Store would stay in the room: closing the window quits (Windows does
         // this already). shortcut: no tray yet; when one lands, closing hides the window and Quit is the tray's.
@@ -153,6 +154,7 @@ fn main() -> anyhow::Result<()> {
             room: core.room,
             chat: core.chat,
             people: core.people,
+            jam: core.jam,
             mixer,
             events: core.events,
             call,

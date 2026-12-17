@@ -178,7 +178,7 @@ iced is the fallback if spike M0c fails.
 - **ASIO SDK licence.** Steinberg's ASIO SDK (proprietary or GPLv3) isn't used: `pf-audio-io` binds the driver's COM interface itself, clean-room, from its ABI facts and public descriptions (#933; sources in `windows/asio/ffi.rs`).
 - **The bar to clear.** pf-host's protocol tests and today's latency numbers become the bar the engine must meet.
 
-**Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004).
+**Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004). Next measures it itself (#934): `Request::Measure` sends a −6 dBFS click on an output and finds it on an input, counted in frames on the device's own clock (driver hints play no part; VB-Cable reports 0), and `bench --round-trip --engine <exe> --device <backend>:<id>` prints the table. Only on a loopback cable, never speakers.
 
 ### ADR-014: Calls use LiveKit's `libwebrtc` crate, pinned, with two small patches
 **Decision.**
@@ -256,12 +256,12 @@ server/         TypeScript Worker, unchanged; imports the generated types
 **Dependency rule.** Arrows point the only way allowed:
 - `pf-desktop` → anything below it;
 - `pf-wasm` → `pf-core`, `pf-proto`;
-- `pf-core` → `pf-proto`, and the traits it defines;
+- `pf-core` → `pf-proto`, `pf-files`, and the traits it defines (Decided, #1007: the jam export mixes and encodes through `pf-files`, which is pure and builds for wasm);
 - `pf-rtc` → `pf-audio`, `pf-proto`;
 - `pf-audio` → `pf-dsp`, and `pf-plugins` (through a trait);
 - `pf-audio-io` → `pf-audio`, `pf-plugins` → nothing of ours;
 - `pf-engine` → `pf-audio`, `pf-audio-io`, `pf-plugins` (it's where they meet, in their own process);
-- `pf-proto`, `pf-dsp` → nothing of ours.
+- `pf-proto`, `pf-dsp`, `pf-files` → nothing of ours.
 
 No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It talks to them through traits that `pf-desktop` wires up, so the core compiles to wasm.
 
@@ -452,7 +452,7 @@ The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated
 - **The toolchain.** `rust-toolchain.toml` pins one stable Rust version, edition 2024. It's bumped by its own PR.
 - **Formatting:** `rustfmt` with defaults (`max_width = 120` is the only setting).
 - **Lints,** set once in the workspace `Cargo.toml` `[workspace.lints]`, which every crate inherits:
-  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture` override it to `allow`; `pf-engine` only in its `os` module: shared memory and the editor windows' messages), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
+  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture`, `pf-mac` (AppKit and ServiceManagement: the Dock, permissions, the login item) override it to `allow`; `pf-engine` only in its `os` module: shared memory and the editor windows' messages), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
   - `clippy`: `all = "deny"`, `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks`, `todo`, `dbg_macro`, `print_stdout` = deny, plus `pedantic = "warn"` with the noisy ones allowed in one list.
 - **`unsafe`.** Every `unsafe` block has a `// SAFETY:` comment saying why it holds. Each C/C++ library gets exactly one wrapper crate, which exposes a safe API; nothing else touches its raw pointers.
 

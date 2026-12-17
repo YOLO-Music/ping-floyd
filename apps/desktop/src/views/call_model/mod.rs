@@ -5,9 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pf_core::{Command, PeopleVm, PersonVm};
-use pf_proto::{MemberId, Voice};
+use pf_proto::{AdminReq, MemberId, Voice};
 
 use super::ears::{Ears, Track};
+
+mod ring;
+pub use ring::{RingVm, Ringing, can_ring, ring_vm};
 
 /// How a call reaches a friend: both ends on one network, through a NAT, or through the TURN relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +222,20 @@ pub enum CallAction {
     },
     /// Their person card (#998's), from the popover's Profile.
     OpenProfile(MemberId),
+    /// A voice channel's right-click (or Shift+F10) menu.
+    ChannelMenu(String),
+    /// Puts `pf:voice:<name>` on the clipboard.
+    CopyLink(String),
+    /// Admins: add or delete a voice channel (deleting takes its people out of voice).
+    AddVoice(String),
+    DeleteVoice(String),
+    /// The Add voice channel dialog (admins).
+    AskVoiceName,
+    /// Ring a friend into our voice channel.
+    Ring(MemberId),
+    /// Answer a ring: join the caller's channel, or not.
+    RingJoin(String),
+    RingDecline,
 }
 
 impl CallAction {
@@ -230,13 +247,23 @@ impl CallAction {
                 muted: *muted,
                 deafened: *deafened,
             }),
-            CallAction::JoinVoice(c) => Some(Command::SetVoice(Some(c.clone()))),
+            CallAction::JoinVoice(c) | CallAction::RingJoin(c) => Some(Command::SetVoice(Some(c.clone()))),
             CallAction::LeaveVoice => Some(Command::SetVoice(None)),
+            CallAction::AddVoice(name) => Some(Command::Admin(AdminReq::NewVoice {
+                name: name.trim().to_string(),
+            })),
+            CallAction::DeleteVoice(name) => Some(Command::Admin(AdminReq::DeleteVoice { name: name.clone() })),
             // shortcut: SetEars stays in the UI's feed until #994 adds `Command::SetEars`; send it then
+            // shortcut: Ring sends nothing until the Store has `Command::Ring` (asked on #978)
             CallAction::OpenEars(_)
             | CallAction::CloseEars
             | CallAction::SetEars { .. }
-            | CallAction::OpenProfile(_) => None,
+            | CallAction::OpenProfile(_)
+            | CallAction::ChannelMenu(_)
+            | CallAction::CopyLink(_)
+            | CallAction::AskVoiceName
+            | CallAction::Ring(_)
+            | CallAction::RingDecline => None,
         }
     }
 }
@@ -397,6 +424,51 @@ pub fn voice_list(channels: &[String], people: &PeopleVm, feed: &CallFeed) -> Ve
             }
         })
         .collect()
+}
+
+/// A room's most voice channels (today's `MAX_VOICE`).
+pub const MAX_VOICE: usize = 10;
+
+/// A voice channel's link, as a chat message or Copy link carries it.
+#[must_use]
+pub fn voice_link(name: &str) -> String {
+    format!("pf:voice:{name}")
+}
+
+/// One row of a voice channel's menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuRow {
+    pub label: &'static str,
+    pub danger: bool,
+    pub action: CallAction,
+}
+
+/// A voice channel's menu: Join voice (Leave voice on ours), Copy link, and for an admin Delete (never the last one).
+#[must_use]
+pub fn channel_menu(c: &VoiceChannelVm, admin: bool, count: usize) -> Vec<MenuRow> {
+    let row = |label, danger, action| MenuRow { label, danger, action };
+    let mut rows = vec![
+        if c.here {
+            row("Leave voice", false, CallAction::LeaveVoice)
+        } else {
+            row("Join voice", false, CallAction::JoinVoice(c.name.clone()))
+        },
+        row("Copy link", false, CallAction::CopyLink(c.name.clone())),
+    ];
+    if admin && count > 1 {
+        rows.push(row(
+            "Delete voice channel",
+            true,
+            CallAction::DeleteVoice(c.name.clone()),
+        ));
+    }
+    rows
+}
+
+/// Whether the voice list offers an admin "+": admins only, and only below the room's limit.
+#[must_use]
+pub fn can_add_voice(admin: bool, count: usize) -> bool {
+    admin && count < MAX_VOICE
 }
 
 /// The tiles' columns and width: the column count that gives the biggest tiles with all of them in view, never under
@@ -671,6 +743,39 @@ pub(super) mod tests {
             CallAction::JoinVoice("Studio".into()).command(),
             Some(Command::SetVoice(Some("Studio".into())))
         );
+    }
+
+    #[test]
+    fn the_channel_menu_joins_copies_and_lets_admins_delete() {
+        let list = voice_list(
+            &["Lounge".to_string(), "Studio".to_string()],
+            &roster(),
+            &CallFeed::default(),
+        );
+        let labels = |rows: Vec<MenuRow>| rows.iter().map(|r| (r.label, r.danger)).collect::<Vec<_>>();
+        assert_eq!(
+            labels(channel_menu(&list[0], false, 2)),
+            [("Leave voice", false), ("Copy link", false)]
+        );
+        assert_eq!(
+            labels(channel_menu(&list[1], true, 2)),
+            [
+                ("Join voice", false),
+                ("Copy link", false),
+                ("Delete voice channel", true)
+            ]
+        );
+        assert_eq!(channel_menu(&list[1], true, 1).len(), 2, "never the last voice channel");
+        assert_eq!(voice_link("Studio"), "pf:voice:Studio");
+        assert_eq!(
+            CallAction::DeleteVoice("Studio".into()).command(),
+            Some(Command::Admin(AdminReq::DeleteVoice { name: "Studio".into() }))
+        );
+        assert_eq!(
+            CallAction::AddVoice(" Late ".into()).command(),
+            Some(Command::Admin(AdminReq::NewVoice { name: "Late".into() }))
+        );
+        assert!(can_add_voice(true, 9) && !can_add_voice(true, MAX_VOICE) && !can_add_voice(false, 1));
     }
 
     #[test]

@@ -4,12 +4,12 @@
   // shortcut: voice is presence only (who's in which channel, mute and deafen as friends see them); the call's audio
   // needs pf-core's Calls trait on the web (#978), and the iPhone speaker path with it.
   import { tick } from 'svelte';
-  import { core, send, me } from './core.svelte.js';
+  import { core, send, myVoice } from './core.svelte.js';
   import { ui } from './page.svelte.js';
+  import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
 
-  const self = $derived(me());
-  const here = $derived(self && self.voice !== false ? self.voice : null);
+  const here = $derived(myVoice());
   const inChannel = (c) => core.people.members.filter((m) => m.voice === c);
   let menu = $state(null);
 
@@ -23,8 +23,6 @@
     send('setVoice', c);
     ui.preview = '';
   }
-  let pressTimer;
-  const longPress = (e, c) => e.pointerType === 'touch' && (pressTimer = setTimeout(() => (menu = c), 500));
 </script>
 
 {#if here}
@@ -46,10 +44,7 @@
       <li
         class="voice-card"
         class:picked={ui.preview === c}
-        onpointerdown={(e) => longPress(e, c)}
-        onpointerup={() => clearTimeout(pressTimer)}
-        onpointercancel={() => clearTimeout(pressTimer)}
-        oncontextmenu={(e) => (e.preventDefault(), (menu = c))}
+        use:longpress={() => (menu = c)}
       >
         <h3>🔊 {c}</h3>
         <p class="who-in">{inChannel(c).map((m) => m.name).join(', ') || 'Nobody yet'}</p>

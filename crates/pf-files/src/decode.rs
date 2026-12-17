@@ -41,13 +41,15 @@ pub fn decode(bytes: Vec<u8>, ext: Option<&str>) -> Result<Decoded, Error> {
         .format;
     let track = format.default_track().ok_or(Error::Decode("no audio in the file"))?;
     let (id, rate) = (track.id, track.codec_params.sample_rate);
+    // from the header: a valid file of 0 frames decodes to silence, not an error
+    let channels = track.codec_params.channels.map_or(0, |c| c.count() as u16);
     let mut dec = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|_| Error::Decode("an audio format this app can't decode"))?;
     let mut out = Decoded {
         samples: Vec::new(),
         rate: rate.unwrap_or(0),
-        channels: 0,
+        channels,
     };
     loop {
         let packet = match format.next_packet() {
@@ -122,6 +124,17 @@ mod tests {
         assert!((48_000..48_000 + 3 * 1152).contains(&n), "{n} frames");
         let energy: f32 = mp3.samples.iter().step_by(2).map(|x| x * x).sum::<f32>() / n as f32;
         assert!((energy - 0.125).abs() < 0.01, "{energy}"); // a 0.5 sine's mean square
+    }
+
+    #[test]
+    fn an_empty_file_is_silence() {
+        let none: [Vec<f32>; 2] = [vec![], vec![]];
+        let d = decode(
+            wav_bytes(&none, Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+            Some("wav"),
+        )
+        .unwrap();
+        assert_eq!((d.samples.len(), d.channels, d.rate), (0, 2, 48_000));
     }
 
     #[test]

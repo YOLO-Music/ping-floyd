@@ -3,13 +3,55 @@
 //! makes a syscall.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU64, AtomicUsize,
+    Ordering::{Acquire, Relaxed, Release},
+};
 
 use pf_audio::{AudioCallback, Engine, Planar};
 use rtrb::Consumer;
 
 use crate::os::Mapping;
 use crate::shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, Ring, STALL_FRAMES};
+
+/// The round trip's impulse: one sample at −6 dBFS.
+const IMPULSE: f32 = 0.5;
+/// What counts as it coming back on the input: half of it.
+const FOUND: f32 = IMPULSE / 2.0;
+/// No click back within this many frames (a second at 48 kHz): nothing's looped.
+const GIVE_UP: u64 = 48_000;
+/// [`Probe::answer`] while nothing's waiting to be read.
+pub(crate) const IDLE: u64 = u64::MAX;
+/// [`Probe::answer`] when no click came back.
+pub(crate) const NONE_BACK: u64 = u64::MAX - 1;
+
+/// The measured round trip (#934), shared by the host and the callback: an impulse out on one channel, found
+/// again on an input, counted in frames on the device's own clock, so driver hints play no part.
+pub(crate) struct Probe {
+    /// 0: nothing asked. Else the output channel + 1 in the high half, the input + 1 in the low half; the
+    /// callback takes it when it sends the impulse.
+    pub(crate) ask: AtomicU64,
+    /// The answer in frames, [`NONE_BACK`], or [`IDLE`].
+    pub(crate) answer: AtomicU64,
+}
+
+impl Default for Probe {
+    fn default() -> Self {
+        Self {
+            ask: AtomicU64::new(0),
+            answer: AtomicU64::new(IDLE),
+        }
+    }
+}
+
+impl Probe {
+    /// Asks for one measurement.
+    pub(crate) fn ask(&self, output: usize, input: usize) {
+        self.answer.store(IDLE, Relaxed);
+        let ask = ((output as u64 + 1) << 32) | (input as u64 + 1);
+        self.ask.store(ask, Release);
+    }
+}
 
 /// What the device backend runs.
 pub(crate) struct Callback {
@@ -21,6 +63,11 @@ pub(crate) struct Callback {
     first_output: Arc<AtomicUsize>,
     /// Per friend slot: playing, or waiting for its ring to fill again.
     primed: [bool; FRIENDS],
+    probe: Arc<Probe>,
+    /// Frames since the device opened: the round trip's clock.
+    clock: u64,
+    /// The impulse in flight: when it went out, and the input it's looked for on.
+    sent: Option<(u64, usize)>,
 }
 
 impl Callback {
@@ -29,6 +76,7 @@ impl Callback {
         [call, instrument]: [Consumer<f32>; 2],
         shared: Arc<Mapping>,
         first_output: Arc<AtomicUsize>,
+        probe: Arc<Probe>,
     ) -> Self {
         Self {
             engine,
@@ -37,6 +85,9 @@ impl Callback {
             shared,
             first_output,
             primed: [false; FRIENDS],
+            probe,
+            clock: 0,
+            sent: None,
         }
     }
 }
@@ -54,6 +105,7 @@ impl AudioCallback for Callback {
     fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
         self.shared.blocks.fetch_add(1, Relaxed);
         self.engine.process(input, output);
+        self.round_trip(input, output);
         forward(&mut self.call, &self.shared.call);
         forward(&mut self.instrument, &self.shared.instrument);
 
@@ -99,6 +151,33 @@ fn play(ring: &Ring<FRIEND_RING>, primed: &mut bool, n: usize, f: impl FnMut(usi
     }
 }
 
+impl Callback {
+    /// Sends an asked-for impulse, or looks for the one in flight on its input; then counts the block.
+    fn round_trip(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
+        let frames = output.frames() as u64;
+        if let Some((at, ch)) = self.sent {
+            let back = input.channel(ch).and_then(|c| c.iter().position(|x| x.abs() >= FOUND));
+            if let Some(i) = back {
+                self.probe.answer.store(self.clock + i as u64 - at, Release);
+                self.sent = None;
+            } else if self.clock + frames - at > GIVE_UP {
+                self.probe.answer.store(NONE_BACK, Release);
+                self.sent = None;
+            }
+        } else if self.probe.ask.load(Relaxed) != 0 {
+            let ask = self.probe.ask.swap(0, Acquire);
+            let (out, inp) = ((ask >> 32) as usize, (ask & 0xffff_ffff) as usize);
+            match output.channel_mut(out.wrapping_sub(1)).and_then(|c| c.first_mut()) {
+                Some(x) if inp > 0 => {
+                    *x = IMPULSE;
+                    self.sent = Some((self.clock, inp - 1));
+                }
+                _ => self.probe.answer.store(NONE_BACK, Release),
+            }
+        }
+        self.clock += frames;
+    }
+}
 #[cfg(test)]
 #[allow(clippy::float_cmp)] // exact values are the point
 mod tests {
@@ -108,7 +187,7 @@ mod tests {
     use assert_no_alloc::assert_no_alloc;
     use pf_audio::{AudioCallback, Command, Engine, Graph, InputRoute, Insert, Mix, Planar, Strip};
 
-    use super::Callback;
+    use super::{Callback, IDLE, NONE_BACK, Probe};
     use crate::insert::Marked;
     use crate::os::Mapping;
     use crate::shm::PRIME_FRAMES;
@@ -141,7 +220,13 @@ mod tests {
         let shared = Arc::new(shared);
         let (engine, mut controller) = Engine::new();
         let outs = [controller.take_call_out(), controller.take_instrument_out()];
-        let mut cb = Callback::new(engine, outs, Arc::clone(&shared), Arc::new(AtomicUsize::new(0)));
+        let mut cb = Callback::new(
+            engine,
+            outs,
+            Arc::clone(&shared),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::default(),
+        );
         let marked = Marked {
             inner: Box::new(Half(Arc::clone(&shared))),
             shared: Arc::clone(&shared),
@@ -235,5 +320,45 @@ mod tests {
         block(&mut cb, &mut output);
         assert_eq!(voice.ring.available(), 2 * (PRIME_FRAMES - N));
         assert!(output[..N].iter().all(|&s| s == 0.25));
+    }
+
+    /// Runs `blocks` blocks with output 0 fed back to input 1 `delay` frames later; the probe's answer.
+    fn measure(delay: usize, blocks: usize, input: usize) -> u64 {
+        let (_, shared) = crate::os::create_fresh().unwrap();
+        let (engine, mut controller) = Engine::new();
+        let outs = [controller.take_call_out(), controller.take_instrument_out()];
+        let probe = std::sync::Arc::new(Probe::default());
+        let mut cb = Callback::new(
+            engine,
+            outs,
+            Arc::new(shared),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::clone(&probe),
+        );
+        probe.ask(0, input);
+        let mut line = vec![0.0_f32; delay + blocks * N]; // what output 0 played, by frame
+        for k in 0..blocks {
+            let mut input = vec![0.0_f32; 2 * N];
+            for (i, x) in input[N..].iter_mut().enumerate() {
+                *x = (k * N + i).checked_sub(delay).map_or(0.0, |t| line[t]);
+            }
+            let mut output = vec![0.0_f32; 2 * N];
+            assert_no_alloc(|| {
+                let input = Planar::try_new(&mut input, N).unwrap();
+                let mut output = Planar::try_new(&mut output, N).unwrap();
+                cb.process(&input, &mut output);
+            });
+            line[k * N..(k + 1) * N].copy_from_slice(&output[..N]);
+        }
+        probe.answer.load(Acquire)
+    }
+
+    #[test]
+    fn the_round_trip_is_counted_in_frames_on_the_device_clock() {
+        assert_eq!(measure(N + 37, 4, 1), (N + 37) as u64);
+        assert_eq!(measure(3 * N, 5, 1), 3 * N as u64, "a block boundary");
+        assert_eq!(measure(N, 1, 1), IDLE, "still in flight");
+        // nothing looped to input 0: given up after a second
+        assert_eq!(measure(N, 48_000 / N + 2, 0), NONE_BACK);
     }
 }

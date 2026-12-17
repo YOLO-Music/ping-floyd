@@ -87,6 +87,8 @@ pub struct SongVm {
     pub meter: Meter,
     /// Your takes nothing plays ("Free up space").
     pub unused: Vec<Unused>,
+    /// Takes in the room's own storage that "Move N takes to Google Drive" would move (shown with a Drive linked).
+    pub movable: usize,
 }
 
 /// A file going up or down.
@@ -97,6 +99,8 @@ pub struct TransferVm {
     pub up: bool,
     /// Waiting to retry, with the room's words for why it didn't go.
     pub error: Option<String>,
+    /// The take's file on this computer, for Save to a file.
+    pub path: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -108,6 +112,18 @@ pub struct JamVm {
     pub transfers: Vec<TransferVm>,
     /// The one status line: a refusal, an edit someone's change undid, "Offline: …".
     pub status: Option<String>,
+    /// Moving takes to Google Drive: "Moving `at` of `total`…", and whether Cancel was pressed.
+    pub moving: Option<MovingVm>,
+}
+
+/// A move to Google Drive under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovingVm {
+    /// The take under way, from 1.
+    pub at: usize,
+    pub total: usize,
+    /// Cancel was pressed: it stops after this take ("Stopping after this take…").
+    pub cancel: bool,
 }
 
 impl crate::vm::Revised for JamVm {

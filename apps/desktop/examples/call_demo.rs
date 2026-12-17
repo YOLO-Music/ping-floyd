@@ -10,8 +10,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use pf_core::{PeopleVm, PersonVm};
-use pf_desktop::views::call_model::{CallAction, CallFeed, Link, Path, call_screen, voice_list};
-use pf_desktop::views::call_view::{self, Measured, OnAction};
+use pf_desktop::views::call_model::{CallAction, CallFeed, Link, Path, Ringing, call_screen, ring_vm, voice_list};
+use pf_desktop::views::call_view::{self, Measured, OnAction, RingPop};
 use pf_desktop::views::ears::{self, EarsPop, Track};
 use pf_proto::{MemberId, Voice};
 
@@ -55,6 +55,8 @@ struct Demo {
     measured: Measured,
     open: Option<(MemberId, Point<Pixels>)>,
     pop: Entity<EarsPop>,
+    ringing: Option<Ringing>,
+    ring_pop: Entity<RingPop>,
 }
 
 impl Demo {
@@ -69,6 +71,15 @@ impl Demo {
             CallAction::SetEars { name, ears } => {
                 self.feed.ears.insert(name, ears);
             }
+            CallAction::RingJoin(c) => {
+                me.voice = Voice::In(c);
+                self.ringing = None;
+            }
+            CallAction::RingDecline => self.ringing = None,
+            CallAction::AddVoice(c) => self.channels.push(c),
+            CallAction::DeleteVoice(c) => self.channels.retain(|x| *x != c),
+            // the shell's menus, dialog, clipboard and the room's ring: not in this demo
+            CallAction::ChannelMenu(_) | CallAction::CopyLink(_) | CallAction::AskVoiceName | CallAction::Ring(_) => {}
         }
     }
 }
@@ -97,19 +108,18 @@ impl Render for Demo {
         let vm = open
             .as_ref()
             .and_then(|(id, _)| ears::ears_vm(&self.people, &self.feed, id, NOW));
-        let feed = &self.feed;
-        let ears_of = |name: &str| feed.ears.get(name).copied().unwrap_or_default();
-        let popover = EarsPop {
-            ears: vm.as_ref().map_or_else(Default::default, |v| ears_of(&v.name)),
-            levels: vm.as_ref().map_or([None; 2], |v| {
-                [Track::Voice, Track::Instrument].map(|t| feed.levels.get(&(v.id.clone(), t)).copied())
-            }),
-            vm,
-            at: open.map_or_else(Point::default, |(_, at)| at),
-            on: Some(on.clone()),
-        };
+        let on2 = on.clone();
         self.pop.update(cx, |p, cx| {
-            *p = popover;
+            p.vm = vm;
+            p.at = open.map_or_else(Point::default, |(_, at)| at);
+            p.on = Some(on2);
+            cx.notify();
+        });
+        let ring = (self.ringing.as_ref()).and_then(|r| ring_vm(r, &self.people, &self.feed, NOW));
+        let on3 = on.clone();
+        self.ring_pop.update(cx, |p, cx| {
+            p.vm = ring;
+            p.on = Some(on3);
             cx.notify();
         });
         let card = ears::card_voice(&self.people, &self.feed, &bob, NOW).map(|c| {
@@ -121,7 +131,7 @@ impl Render for Demo {
                 .gap_2()
                 .bg(rgb(0x0031_3244))
                 .child("bob's card: the voice part")
-                .child(ears::draw_card_voice(&c, "bob", ears_of("bob"), &on, window, cx))
+                .child(ears::draw_card_voice(&c, &bob, "bob", &on, window, cx))
         });
         div()
             .size_full()
@@ -134,11 +144,12 @@ impl Render for Demo {
                     .w(px(240.))
                     .p_2()
                     .bg(rgb(0x0031_3244))
-                    .child(call_view::voice_list(&list, &on)),
+                    .child(call_view::voice_list(&list, true, &on)),
             )
             .child(div().flex_1().min_w(px(0.)).child(main))
             .children(card)
             .child(self.pop.clone())
+            .child(self.ring_pop.clone())
     }
 }
 
@@ -148,6 +159,12 @@ const NOW: u64 = 1_000_000;
 fn main() {
     let alone = std::env::args().any(|a| a == "--alone");
     let popover = std::env::args().any(|a| a == "--popover");
+    // eve rings us into Studio
+    let ringing = std::env::args().any(|a| a == "--ring").then(|| Ringing {
+        from: MemberId(5),
+        channel: "Studio".into(),
+        since_ms: NOW,
+    });
     let mut members = vec![person(1, "ann", Some("Lounge"))];
     if !alone {
         members.extend([
@@ -203,6 +220,7 @@ fn main() {
         };
         cx.open_window(opts, move |_, cx| {
             let pop = cx.new(|_| EarsPop::default());
+            let ring_pop = cx.new(|_| RingPop::default());
             cx.new(|_| Demo {
                 people: PeopleVm {
                     members,
@@ -213,6 +231,8 @@ fn main() {
                 measured: Measured::default(),
                 open: popover.then(|| (MemberId(2), point(px(760.), px(140.)))),
                 pop,
+                ringing,
+                ring_pop,
             })
         })
         .detach_and_log_err(cx);

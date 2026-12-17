@@ -457,7 +457,7 @@ impl State {
                     self.strips[from.0].slots[from.1] = b;
                 }
             }
-            Request::Devices { .. } | Request::OpenEditor { .. } => {}
+            Request::Devices { .. } | Request::OpenEditor { .. } | Request::Measure { .. } => {}
         }
     }
 
