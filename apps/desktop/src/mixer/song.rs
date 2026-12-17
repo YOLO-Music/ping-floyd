@@ -9,7 +9,7 @@ use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px,
     rgb,
 };
-use pf_core::Storage as _;
+use pf_core::{PlaysFor, Storage as _};
 use pf_engine::Request;
 
 use super::meter::Meter;
@@ -159,10 +159,11 @@ impl MixerWindow {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Song"),
             );
-        // today's track Send: the backing track and the jam song to friends, in time with you (#1171)
-        let on = self.vm.track_send;
-        let send = lamp("track-send", "Track to call".into(), "To call", on, LIT)
-            .on_click(cx.listener(move |m, _, _, _| m.send(pf_core::MixerCommand::TrackSend(!on))));
+        // Plays for: who hears the backing track and the jam song (main #733), not saved
+        let t = this.clone();
+        let send = plays_for_picker("song-plays-for", &self.vm, move |p, _, cx| {
+            t.update(cx, |m, _| m.send(pf_core::MixerCommand::PlaysFor(p))).ok();
+        });
         let Some(s) = self.song.saved.clone() else {
             return Some(
                 col.child(
@@ -317,6 +318,86 @@ impl MixerWindow {
                 .into_any_element(),
         )
     }
+}
+
+/// The Song's Plays for picker (today's `playsForPick`, main #733), the same in the Song strip and the jam bar: three
+/// icon choices, the picked one lit. Into the call needs a Low latency strip, Everyone a voice channel; `pick` is told
+/// only of one that can be.
+pub(crate) fn plays_for_picker(
+    id: &'static str,
+    vm: &pf_core::MixerVm,
+    pick: impl Fn(PlaysFor, &mut Window, &mut gpui::App) + Clone + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let choices = [
+        (PlaysFor::Me, "Just me", "headphones", true, "Only you hear the song"),
+        (
+            PlaysFor::Call,
+            "Into the call",
+            "audio-lines",
+            vm.can_play_call,
+            if vm.can_play_call {
+                "Friends hear your copy through the call, delayed by your interface's round trip (a few ms), in line with your playing"
+            } else {
+                "Needs a Low latency input"
+            },
+        ),
+        (
+            PlaysFor::Everyone,
+            "Everyone",
+            "users",
+            vm.can_play_all,
+            if vm.can_play_all {
+                "Each app in your voice channel plays its own copy, in sync: Play starts it for all"
+            } else {
+                "Join a voice channel first"
+            },
+        ),
+    ];
+    let mut row = div()
+        .id(id)
+        .role(Role::RadioGroup)
+        .aria_label("Song plays for")
+        .flex()
+        .gap_1();
+    for (i, (p, name, ic, ok, tip)) in choices.into_iter().enumerate() {
+        let on = vm.plays_for == p;
+        let pick = pick.clone();
+        row = row.child(
+            div()
+                .id((id, i))
+                .role(Role::RadioButton)
+                .aria_label(format!("{name}: {tip}"))
+                .aria_toggled(if on {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
+                .focusable()
+                .tab_stop(ok)
+                .flex_1()
+                .h(px(look::LAMP_H))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(if on {
+                    look::tint(LIT, 0.6)
+                } else {
+                    rgb(look::line()).into()
+                })
+                .when(on, |d| d.bg(look::tint(LIT, 0.28)))
+                .when(!ok, |d| d.opacity(0.4))
+                .focus_visible(|s| s.shadow(vec![look::ring()]))
+                .child(crate::widgets::icon(
+                    ic,
+                    14.,
+                    rgb(if on { look::lamp_text(LIT) } else { pal().muted }),
+                ))
+                .when(ok, |d| d.on_click(move |_, w, cx| pick(p, w, cx))),
+        );
+    }
+    row
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
   // Room settings for an admin (the computer app's Room settings, plus the room emoji and the room effects): a section
   // list, then one page with Back. Every change is an admin command to the room, which checks it and answers with the new
   // list; nothing here decides who may. Names come from other people: only ever shown as text.
-  import { core, send, session, notice } from './core.svelte.js';
+  import { core, send, session, notice, driveSignIn } from './core.svelte.js';
   import { STYLES, SOUNDS, BUILTIN } from './room-effects.js';
   import { emojiPic } from './emoji-pic.js';
   import Sheet from './Sheet.svelte';
@@ -13,6 +13,7 @@
     ['channels', 'Channels', 'hash'],
     ['people', 'People', 'users'],
     ['access', 'Access', 'lock'],
+    ['drive', 'Google Drive', 'cloud'],
     ['emoji', 'Emoji', 'smile'],
     ['effects', 'Room effects', 'sparkles'],
     ['danger', 'Delete room', 'trash-2']
@@ -29,9 +30,17 @@
     page = k;
     ask = null;
     if (k === 'access') admin({ do: 'access' });
+    if (k === 'drive') (driveSignIn.url = ''), send('drive', { do: 'status' });
     if (k === 'effects') admin({ do: 'magic', op: 'get' });
   };
 
+  // Link waits for the room's answer; a room with no Google set up only sends a notice, so the wait ends after 20 s
+  let asked = $state(false);
+  function askLink() {
+    asked = true;
+    send('drive', { do: 'link' });
+    setTimeout(() => (asked = false), 20000);
+  }
   let topic = $state(null); // { name, text }: a channel's topic being edited (the room keeps 200 characters, '' clears)
   const saveTopic = (e) => (e.preventDefault(), admin({ do: 'topic', name: topic.name, text: topic.text.trim() }), (topic = null));
   let textName = $state('');
@@ -111,6 +120,21 @@
         <button data-section={k} onclick={() => go(k)}><Icon name={icon} /> {words} <Icon name="chevron-right" /></button>
       {/each}
     </div>
+  {:else if page === 'drive'}
+    {@const d = room.drive}
+    <p class="hint">Keep chat files in the room's own Google Drive, so friends can still get them after you leave. The room only sees files it keeps.</p>
+    {#if d.linked}
+      <p class="drive-state" role="status"><Icon name="circle-check" /> <span>{d.email ? `Linked to ${d.email}` : 'Linked'}</span></p>
+      <button class="danger" onclick={() => confirm('Unlink the Drive? Files already kept stay in it, but friends can no longer download them from the room.', 'Unlink', () => send('drive', { do: 'unlink' }))}>Unlink</button>
+    {:else}
+      {#if d.error}<p class="drive-state err" role="alert"><Icon name="triangle-alert" /> {d.error}</p>{/if}
+      {#if driveSignIn.url && !d.error}
+        <a class="primary btn" href={driveSignIn.url} target="_blank" rel="noopener noreferrer">Continue to Google</a>
+        <p class="hint">Sign in there, then come back: this page updates when the room is linked.</p>
+      {:else}
+        <button class="primary" disabled={asked} onclick={askLink}>{asked ? 'Waiting for Google…' : d.error ? 'Link it again' : 'Link Google Drive'}</button>
+      {/if}
+    {/if}
   {:else if page === 'channels'}
     <h3>Text channels</h3>
     <ul class="rs-list">
@@ -221,6 +245,9 @@
 </Sheet>
 
 <style>
+  a.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; background: var(--accent); color: var(--on-accent, #fff); text-decoration: none; }
+  .drive-state { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+  .drive-state.err { color: var(--danger, #f87171); }
   .rs-head { display: flex; align-items: center; }
   .rs-list { list-style: none; margin: 0; padding: 0 8px; display: grid; gap: 4px; }
   .rs-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--tap); overflow-wrap: anywhere; }

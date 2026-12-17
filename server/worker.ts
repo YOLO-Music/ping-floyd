@@ -1151,17 +1151,46 @@ export class Room extends DurableObject {
         const auth = await accessToken(this);
         return auth.error ? no(502, auth.error) : streamFile(this.env, auth, blob, req.headers.get('Range'));
       }
+      // Range (a media element streams and seeks with it): rows are JAM.CHUNK each but the last, so a byte's row is a division
+      const tail = this.sql('SELECT n, length(data) AS len FROM jam_chunks WHERE blob = ? ORDER BY n DESC LIMIT 1', blob)[0]; // the last row only
+      const total = (tail.n as number) * JAM.CHUNK + (tail.len as number);
+      const ask = /^bytes=(\d+-\d*|-\d+)$/.test(req.headers.get('Range') ?? '') ? /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('Range')) : null;
+      let start = 0,
+        end = total - 1;
+      if (ask) {
+        start = ask[1] ? Number(ask[1]) : Math.max(0, total - Number(ask[2]));
+        end = ask[1] && ask[2] ? Math.min(Number(ask[2]), total - 1) : total - 1;
+        if (start > end) return new Response(null, { status: 416, headers: { ...cors, 'Content-Range': `bytes */${total}` } });
+      }
+      const first = Math.floor(start / JAM.CHUNK);
+      if (first) next = row(first);
+      n = first + 1;
+      let skip = start - first * JAM.CHUNK,
+        left = end - start + 1;
       const body = new ReadableStream({
         pull: (c) => {
           // one 1 MB row per pull
-          if (!next) return c.close();
-          c.enqueue(new Uint8Array(next.data));
+          if (!next || left <= 0) return c.close();
+          const part = new Uint8Array(next.data).subarray(skip, skip + left);
+          skip = 0;
+          left -= part.length;
+          c.enqueue(part);
           next = row(n++);
         }
       });
       // blob ids are never reused, so a stored copy never goes stale
       return new Response(body, {
-        headers: { ...cors, 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable', ETag: `"${blob}"` }
+        status: ask ? 206 : 200,
+        headers: {
+          ...cors,
+          'Content-Type': 'application/octet-stream',
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          ETag: `"${blob}"`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(end - start + 1),
+          ...(ask ? { 'Content-Range': `bytes ${start}-${end}/${total}` } : {})
+        }
       });
     }
     const kept = path.match(/^\/jam\/file\/(\d{1,15})$/)?.[1];

@@ -64,6 +64,9 @@ function playSound(from, url) {
 
 /** A friend's ring (`{from, channel}`), for Ring.svelte to take. */
 export const ringed = $state({ call: null });
+/** The room's Drive sign-in page an admin asked for (Link): only Google's own, shown as a link to tap (a tab opened after the
+ *  room's answer would be a popup the browser blocks). */
+export const driveSignIn = $state({ url: '' });
 function onEvent({ t, c }) {
   if (t === 'sound') playSound(c.from, c.url);
   else if (t === 'notice') notice(c);
@@ -74,6 +77,7 @@ function onEvent({ t, c }) {
   else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens
   else if (t === 'moved') notice('Your voice moved to your other device.');
   else if (t === 'ring') ringed.call = c; // Ring.svelte shows it
+  else if (t === 'driveSignIn') driveSignIn.url = typeof c === 'string' && c.startsWith('https://accounts.google.com/') ? c : '';
 }
 
 // Sign in with Discord (accounts.md): the join card's error line and "not on this server's list" card, and a sign-in

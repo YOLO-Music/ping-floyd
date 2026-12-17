@@ -65,6 +65,8 @@ pub struct Args {
     /// Test copies only: with `--open-jam`, `--jam-mode mix` shows the Console, `chat` the song chat, `notes` the Notes
     /// panel (`jam` is the plain room).
     pub jam_mode: Option<String>,
+    /// Test copies only: a JSON file of timed steps run once in a room (`views/demo.rs`).
+    pub smoke: Option<PathBuf>,
 }
 
 impl Args {
@@ -93,6 +95,7 @@ impl Args {
                 "--open-mixer" => out.open_mixer = true,
                 "--open-settings" => out.open_settings = Some(it.next().ok_or("--open-settings needs a section")?),
                 "--open-jam" => out.open_jam = Some(it.next().ok_or("--open-jam needs a folder")?.into()),
+                "--smoke" => out.smoke = Some(it.next().ok_or("--smoke needs a file")?.into()),
                 "--jam-mode" => match it.next() {
                     Some(m) if ["mix", "jam", "chat", "notes"].contains(&m.as_str()) => out.jam_mode = Some(m),
                     _ => return Err("--jam-mode takes mix, jam, chat or notes".into()),
