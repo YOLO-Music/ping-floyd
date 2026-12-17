@@ -562,6 +562,28 @@ impl MixerWindow {
                     .on_click(cx.listener(move |m, _, _, cx| m.toggle(Open::Picker(at), cx))),
             );
         };
+        if slot.unavailable {
+            // a cut built-in (#993): its name, and Remove; its uid stays saved until then
+            return row
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .px_1()
+                        .bg(rgb(0x0045_2a2f))
+                        .text_color(rgb(pal().muted))
+                        .child(format!("{name} (gone)")),
+                )
+                .child(
+                    chip(
+                        SharedId::menu(at),
+                        format!("Remove {name} from input {n} slot {}", at.slot + 1),
+                        "Remove".into(),
+                    )
+                    .flex_none()
+                    .on_click(sends(this, C::Place { at, uid: None })),
+                );
+        }
         let ghost: gpui::SharedString = name.clone().into();
         row.child(
             lamp(
