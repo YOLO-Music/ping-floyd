@@ -6,11 +6,13 @@ publish = false
 license = "MIT"
 
 [dependencies]
+fancy-regex = "0.21"
 pf-proto = { path = "../pf-proto" }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 # no net/rt-multi-thread here: this crate builds for wasm32 (pf-wasm)
 tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
+unicode-normalization = "0.1"
 
 # Desktop-only: the real socket (ADR-021). wasm32 gets the browser's from pf-wasm.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -20,7 +22,7 @@ rustls = "0.23"
 webpki-roots = "0.26"
 
 [dev-dependencies]
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 pf-proto = { path = "../pf-proto" }
 tokio = { version = "1", features = ["full", "test-util"] }
 

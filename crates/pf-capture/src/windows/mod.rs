@@ -1,35 +1,61 @@
-//! The windows backend (#985). Stubs until its half lands; the signatures are the contract with lib.rs.
+//! The Windows backend (#985): Windows.Graphics.Capture, WASAPI process loopback, Media Foundation, winmm MIDI.
 
-use crate::{
-    AudioStream, Camera, CameraId, CaptureError, Fps, MidiInput, MidiPort, MidiPortId, Res, Source, VideoStream,
-};
+mod camera;
+mod convert;
+mod graphics;
+mod loopback;
+mod midi;
+#[cfg(test)]
+mod tests;
 
-const WHY: &str = "the windows backend isn't built yet";
+use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
-pub(crate) fn list_sources() -> Result<Vec<Source>, CaptureError> {
-    Err(CaptureError::Unsupported(WHY))
+pub(crate) use camera::{cameras, start_camera};
+pub(crate) use graphics::{list_sources, start_video};
+pub(crate) use loopback::start_app_audio;
+pub(crate) use midi::{midi_inputs, open_midi};
+
+use crate::CaptureError;
+
+/// COM on this thread until it exits; a thread that already has COM keeps its apartment.
+struct Com(bool);
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: balances the successful CoInitializeEx on this same thread.
+            unsafe { CoUninitialize() }
+        }
+    }
 }
 
-pub(crate) fn start_video(_: &Source, _: Res, _: Fps) -> Result<VideoStream, CaptureError> {
-    Err(CaptureError::Unsupported(WHY))
+thread_local! {
+    // SAFETY: no reserved pointer; balanced by Drop only when it succeeded.
+    static COM: Com = Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
 }
 
-pub(crate) fn start_app_audio(_: &Source) -> Result<AudioStream, CaptureError> {
-    Err(CaptureError::Unsupported(WHY))
+/// Makes sure the calling thread has COM (`WinRT`, Media Foundation and WASAPI need it).
+fn com() {
+    COM.with(|_| ());
 }
 
-pub(crate) fn cameras() -> Result<Vec<Camera>, CaptureError> {
-    Err(CaptureError::Unsupported(WHY))
+impl From<::windows::core::Error> for CaptureError {
+    fn from(e: ::windows::core::Error) -> Self {
+        use ::windows::Win32::Foundation::{E_ACCESSDENIED, ERROR_FILE_NOT_FOUND};
+        match e.code() {
+            E_ACCESSDENIED => Self::PermissionDenied,
+            c if c == ERROR_FILE_NOT_FOUND.to_hresult() => Self::NotFound,
+            _ => Self::Os(e.to_string()),
+        }
+    }
 }
 
-pub(crate) fn start_camera(_: &CameraId, _: Res, _: Fps) -> Result<VideoStream, CaptureError> {
-    Err(CaptureError::Unsupported(WHY))
-}
+/// A kernel handle closed on drop.
+struct Owned(::windows::Win32::Foundation::HANDLE);
 
-pub(crate) fn midi_inputs() -> Result<Vec<MidiPort>, CaptureError> {
-    Err(CaptureError::Unsupported(WHY))
-}
-
-pub(crate) fn open_midi(_: &MidiPortId) -> Result<MidiInput, CaptureError> {
-    Err(CaptureError::Unsupported(WHY))
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: we own the handle and close it once.
+        let _ = unsafe { ::windows::Win32::Foundation::CloseHandle(self.0) };
+    }
 }

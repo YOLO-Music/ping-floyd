@@ -12,7 +12,9 @@ use objc2::runtime::ProtocolObject;
 use objc2::{AllocAnyThread, DefinedClass, available, define_class, msg_send};
 use objc2_core_audio_types::AudioBuffer;
 use objc2_core_foundation::{CFRetained, CGRect};
-use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
+use objc2_core_graphics::{
+    CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, kCGDisplayStreamYCbCrMatrix_ITU_R_601_4,
+};
 use objc2_core_media::{CMBlockBuffer, CMSampleBuffer, CMTime};
 use objc2_core_video::{kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange};
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
@@ -152,6 +154,7 @@ pub(crate) fn start_video(source: &Source, res: Res, fps: Fps) -> Result<VideoSt
         config.setHeight(h as usize);
         config.setMinimumFrameInterval(CMTime::new(1, fps.per_second().cast_signed()));
         config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        config.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_601_4); // the API's NV12: BT.601, limited range
         config.setShowsCursor(true);
     }
     let (sink, frames) = frame_channel();

@@ -79,7 +79,8 @@ impl Fps {
 pub enum PixelFormat {
     /// One plane, 4 bytes a pixel, B G R A.
     Bgra,
-    /// A Y plane (`stride * height`), then an interleaved UV plane (`stride * height / 2`), same stride.
+    /// A Y plane (`stride * height`), then an interleaved UV plane (`stride * height / 2`), same stride;
+    /// BT.601, limited range (16–235), what receivers assume for an untagged frame.
     Nv12,
 }
 
@@ -245,5 +246,20 @@ mod tests {
         assert!(sink.made <= POOL);
         drop(rx);
         assert!(!sink.send(info(), 8, |_| {}));
+    }
+
+    #[test]
+    fn a_warm_sink_never_allocates() {
+        let (mut sink, rx) = frame_channel();
+        for _ in 0..POOL {
+            assert!(sink.send(info(), 64, |b| b.fill(7)));
+            drop(rx.try_recv());
+        }
+        assert_no_alloc::assert_no_alloc(|| {
+            for _ in 0..10 {
+                assert!(sink.send(info(), 64, |b| b.fill(9)));
+                drop(rx.try_recv());
+            }
+        });
     }
 }

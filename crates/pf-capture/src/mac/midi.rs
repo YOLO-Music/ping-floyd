@@ -28,6 +28,7 @@ pub(crate) fn midi_inputs() -> Result<Vec<MidiPort>, CaptureError> {
 }
 
 /// MIDI outputs. shortcut: not in #987's API yet (proposed on #985); wire it into lib.rs once it is.
+#[allow(dead_code)] // until then only the tests use it
 #[allow(clippy::unnecessary_wraps)] // as above
 pub(crate) fn midi_outputs() -> Result<Vec<MidiPort>, CaptureError> {
     Ok(ports(false))
@@ -70,11 +71,13 @@ pub(crate) fn open_midi(id: &MidiPortId) -> Result<MidiInput, CaptureError> {
 }
 
 /// An open MIDI output. shortcut: Mac-only until #987's API has outputs (proposed on #985).
+#[allow(dead_code)] // as `midi_outputs`
 pub(crate) struct MidiOut {
     port: MIDIPortRef,
     dest: MIDIEndpointRef,
 }
 
+#[allow(dead_code)] // as `midi_outputs`
 pub(crate) fn open_midi_out(id: &MidiPortId) -> Result<MidiOut, CaptureError> {
     let dest = find(id, false)?;
     let mut port: MIDIPortRef = 0;
@@ -89,6 +92,7 @@ pub(crate) fn open_midi_out(id: &MidiPortId) -> Result<MidiOut, CaptureError> {
     Ok(MidiOut { port, dest })
 }
 
+#[allow(dead_code)] // as `midi_outputs`
 impl MidiOut {
     /// Sends one short message now.
     pub(crate) fn send(&self, message: &[u8]) -> Result<(), CaptureError> {
