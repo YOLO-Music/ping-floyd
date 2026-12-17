@@ -256,12 +256,12 @@ server/         TypeScript Worker, unchanged; imports the generated types
 **Dependency rule.** Arrows point the only way allowed:
 - `pf-desktop` → anything below it;
 - `pf-wasm` → `pf-core`, `pf-proto`;
-- `pf-core` → `pf-proto`, and the traits it defines;
+- `pf-core` → `pf-proto`, `pf-files`, and the traits it defines (Decided, #1007: the jam export mixes and encodes through `pf-files`, which is pure and builds for wasm);
 - `pf-rtc` → `pf-audio`, `pf-proto`;
 - `pf-audio` → `pf-dsp`, and `pf-plugins` (through a trait);
 - `pf-audio-io` → `pf-audio`, `pf-plugins` → nothing of ours;
 - `pf-engine` → `pf-audio`, `pf-audio-io`, `pf-plugins` (it's where they meet, in their own process);
-- `pf-proto`, `pf-dsp` → nothing of ours.
+- `pf-proto`, `pf-dsp`, `pf-files` → nothing of ours.
 
 No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It talks to them through traits that `pf-desktop` wires up, so the core compiles to wasm.
 
