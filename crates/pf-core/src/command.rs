@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use pf_proto::{MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src};
+use pf_proto::{AdminReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src};
 
 use crate::call::{AudioQuality, Ears, VoiceBuffer};
 
@@ -190,6 +190,8 @@ pub enum Command {
     SetAvatar(Option<String>),
     /// Our name colour and font, and about me. Kept across joins and sent after every welcome.
     SetProfile(Profile),
+    /// An admin request (or `/claim`, `/ee`): the room checks we may, and answers with a notice.
+    Admin(AdminReq),
     /// The jam room (jam-next.md).
     Jam(crate::jam::state::JamCmd),
 }

@@ -9,6 +9,7 @@
 mod account;
 mod alerts;
 mod call;
+pub mod chat;
 mod command;
 mod error;
 pub mod helpers;

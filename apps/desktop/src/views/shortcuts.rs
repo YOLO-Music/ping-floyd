@@ -149,6 +149,7 @@ impl Shell {
         let Some(s) = &self.switcher else { return Vec::new() };
         let mut all: Vec<Found> = self
             .chat
+            .channels
             .iter()
             .enumerate()
             .map(|(i, c)| Found {
@@ -191,16 +192,11 @@ impl Shell {
     }
 
     pub(super) fn go_channel(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.channel = i;
-        if let Some(c) = self.chat.get(i) {
+        if let Some(c) = self.chat.channels.get(i) {
             let said = format!("{}, {} unread", c.name, c.unread);
             self.announcer.say(if c.unread > 0 { &said } else { &c.name });
         }
-        self.selected_key = None;
-        if let Some(n) = self.chat.get(i).map(|c| c.keys.len()).filter(|n| *n > 0) {
-            self.scroll.scroll_to_item(n - 1, gpui::ScrollStrategy::Bottom);
-        }
-        cx.notify();
+        self.open_channel(i, cx);
     }
 
     /// Alt + ↑ ↓ (and with Shift, the next with unread): not under a dialog, and not while typing in a non-empty box.
@@ -209,7 +205,7 @@ impl Shell {
         if self.dialog_open() || typing || !self.entered {
             return;
         }
-        let unread: Vec<bool> = self.chat.iter().map(|c| c.unread > 0).collect();
+        let unread: Vec<bool> = self.chat.channels.iter().map(|c| c.unread > 0).collect();
         if let Some(i) = step_channel(&unread, self.channel, by, unread_only) {
             self.go_channel(i, cx);
         }
