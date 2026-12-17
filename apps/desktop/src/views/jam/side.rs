@@ -500,19 +500,6 @@ fn split_spots(text: &str) -> (String, Vec<(String, u32)>) {
     (kept.join(" ").trim().to_owned(), spots)
 }
 
-#[cfg(test)]
-mod spot_tests {
-    use super::split_spots;
-
-    #[test]
-    fn a_shared_spot_leaves_its_words_and_gives_its_bar() {
-        let (t, s) = split_spots("📍 Bar 3 in “Riff” jam:abc-1@3");
-        assert_eq!(t, "📍 Bar 3 in “Riff”");
-        assert_eq!(s, vec![("abc-1".to_owned(), 3)]);
-        assert_eq!(split_spots("jam:x@y").0, "jam:x@y");
-    }
-}
-
 /// The bell of the song chat and the notes was pressed: the shell opens the song's notification settings (#1194).
 pub struct SongBell;
 
@@ -536,5 +523,18 @@ impl JamView {
         ibtn("jam-bell", "bell", "Notifications for this song", false, LIT).on_click(cx.listener(|_, _, _, cx| {
             cx.emit(SongBell);
         }))
+    }
+}
+
+#[cfg(test)]
+mod spot_tests {
+    use super::split_spots;
+
+    #[test]
+    fn a_shared_spot_leaves_its_words_and_gives_its_bar() {
+        let (t, s) = split_spots("📍 Bar 3 in “Riff” jam:abc-1@3");
+        assert_eq!(t, "📍 Bar 3 in “Riff”");
+        assert_eq!(s, vec![("abc-1".to_owned(), 3)]);
+        assert_eq!(split_spots("jam:x@y").0, "jam:x@y");
     }
 }
