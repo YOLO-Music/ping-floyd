@@ -220,7 +220,7 @@ impl ExportPopover {
                                 .child("Show in folder")
                                 .on_click(move |_, _, cx| {
                                     if !crate::platform::TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
-                                        cx.reveal_path(&last)
+                                        cx.reveal_path(&last);
                                     }
                                 }),
                         ),

@@ -512,7 +512,7 @@ impl Shell {
                 // macOS may still show the app among the Dock's suggested and recent apps (#628)
                 c = c.child(
                     quiet("dock-settings", "Desktop & Dock settings").on_click(click(this, |_, cx| {
-                        crate::platform::open_url(crate::platform::DOCK_SETTINGS_URL, cx)
+                        crate::platform::open_url(crate::platform::DOCK_SETTINGS_URL, cx);
                     })),
                 );
             }

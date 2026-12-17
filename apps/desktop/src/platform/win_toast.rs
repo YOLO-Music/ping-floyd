@@ -38,7 +38,7 @@ fn escape(s: &str) -> String {
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// `Show` pumps window messages, so called on the UI thread it re-entered GPUI mid-update ("RefCell already
+/// `Show` pumps window messages, so called on the UI thread it re-entered GPUI mid-update ("`RefCell` already
 /// borrowed"): toasts are made and shown on this one worker thread instead, in a multithreaded apartment.
 #[allow(unsafe_code)] // one COM start call
 fn worker() -> &'static Sender<Job> {
@@ -56,7 +56,7 @@ fn worker() -> &'static Sender<Job> {
                     job();
                 }
             })
-            .expect("the toast thread");
+            .ok(); // no thread: every `show` then logs that it is gone
         tx
     })
 }
