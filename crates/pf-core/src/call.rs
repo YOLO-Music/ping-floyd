@@ -135,6 +135,11 @@ pub struct CallVm {
     pub instruments_off: bool,
     pub quality: AudioQuality,
     pub buffer: VoiceBuffer,
+    /// Friends whose call is up, as the platform's calls last said (`Command::CallState`); a friend in our channel
+    /// who isn't here is still connecting.
+    pub up: Vec<MemberId>,
+    /// Friends heard speaking now.
+    pub speaking: Vec<MemberId>,
 }
 
 #[cfg(test)]
