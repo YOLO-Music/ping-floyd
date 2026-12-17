@@ -19,13 +19,21 @@ use super::state::{JamCmd, JamEvent};
 /// Google's resumable upload takes pieces of a multiple of 256 KiB: 5 MiB, as today's.
 const PIECE: u64 = 5 << 20;
 
+/// How long an upload may move nothing: its answer too, once the last byte is in.
+const UPLOAD_IDLE: Duration = Duration::from_secs(180);
+
 fn agent(redirects: u32) -> Agent {
+    agent_for(redirects, Duration::from_secs(3600))
+}
+
+/// An agent whose whole call ends by `total`: the stalled-in-a-write case no reader sees.
+fn agent_for(redirects: u32, total: Duration) -> Agent {
     Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         // shortcut: ureq has no idle timeout per read, so a stalled transfer holds its thread up to this; add one if a
         // stalled download ever holds the prefetch queue
-        .timeout_global(Some(Duration::from_secs(3600)))
+        .timeout_global(Some(total))
         .http_status_as_error(false) // a refusal carries the room's {error}
         .max_redirects(redirects)
         .build()
@@ -52,7 +60,7 @@ pub fn answer(e: JamEvent, dir: &Path) -> Option<JamCmd> {
         } => {
             let p = path.clone();
             // the server may take a while to answer after the last byte (Google finishing a big file)
-            let result = idle::watch(idle::IDLE * 3, move || match drive {
+            let result = idle::watch(UPLOAD_IDLE, move || match drive {
                 Some(session) => drive_put(&session, &p),
                 None => post(&url, &p),
             });
@@ -132,12 +140,24 @@ pub fn fetch_bytes(url: &str, max: u64) -> Result<Vec<u8>, String> {
 fn post(url: &str, path: &Path) -> Result<String, String> {
     let f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
     let len = f.metadata().map_err(|e| format!("The file can't be read: {e}"))?.len();
-    post_reader(url, f, len, |_| {})
+    post_blob(url, f, len, |_| {})
 }
 
 /// POST `len` bytes read from `body` to the room's `jam/<ticket>` (a chat file's: the room posts its message when they
 /// land), calling `progress(bytes sent so far)` as they go; the room's blob, or its words.
-pub fn post_reader(url: &str, body: impl Read, len: u64, progress: impl FnMut(u64)) -> Result<String, String> {
+/// Gives up with [`idle::STALLED`] when nothing moves for 180 s (its own thread; ureq's own timeouts end that one).
+pub fn post_reader(
+    url: &str,
+    body: impl Read + Send + 'static,
+    len: u64,
+    progress: impl FnMut(u64) + Send + 'static,
+) -> Result<String, String> {
+    let url = url.to_owned();
+    idle::watch(UPLOAD_IDLE, move || post_blob(&url, body, len, progress))
+}
+
+/// [`post_reader`] on this thread (already watched, or a test).
+fn post_blob(url: &str, body: impl Read, len: u64, progress: impl FnMut(u64)) -> Result<String, String> {
     let (status, v) = send_body(url, body, len, progress)?;
     match v.get("blob").and_then(Value::as_str) {
         Some(blob) if status.is_success() => Ok(blob.to_owned()),
@@ -147,8 +167,9 @@ pub fn post_reader(url: &str, body: impl Read, len: u64, progress: impl FnMut(u6
 
 /// POST a file to the room to keep in its Drive (`jam/file/<message id>?key=`): the room streams it on to Google, and
 /// answers ok or its words.
-pub fn keep_reader(url: &str, body: impl Read, len: u64) -> Result<(), String> {
-    let (status, v) = send_body(url, body, len, |_| {})?;
+pub fn keep_reader(url: &str, body: impl Read + Send + 'static, len: u64) -> Result<(), String> {
+    let url = url.to_owned();
+    let (status, v) = idle::watch(UPLOAD_IDLE, move || send_body(&url, body, len, |_| {}))?;
     if status.is_success() {
         Ok(())
     } else {
@@ -176,7 +197,10 @@ fn send_body(
         sent += n as u64;
         progress(sent);
     });
-    let mut res = agent(0)
+    // shortcut: ureq has no idle timeout, so a write that stalls ends at this total (the idle watch frees the user
+    // sooner): 3 minutes plus the file at 16 KiB/s; a per-write idle timeout needs a ureq that has one
+    let total = UPLOAD_IDLE + Duration::from_secs(len / (16 << 10));
+    let mut res = agent_for(0, total)
         .post(url)
         .header("Content-Length", len.to_string())
         .send(ureq::SendBody::from_reader(&mut body))
@@ -511,13 +535,17 @@ mod tests {
 
     fn a_streamed_post_reports_progress_and_sets_the_length() {
         let (url, t) = serve("200 OK", "", br#"{"blob":"B1"}"#.to_vec());
-        let mut seen = Vec::new();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let data = vec![7u8; 100_000];
-        let r = post_reader(&format!("{url}/room/x/jam/tk"), &data[..], data.len() as u64, |n| {
-            seen.push(n);
-        });
+        let s = seen.clone();
+        let r = post_reader(
+            &format!("{url}/room/x/jam/tk"),
+            io::Cursor::new(data.clone()),
+            data.len() as u64,
+            move |n| s.lock().unwrap().push(n),
+        );
         assert_eq!(r, Ok("B1".into()));
-        assert_eq!(seen.last(), Some(&100_000));
+        assert_eq!(seen.lock().unwrap().last(), Some(&100_000));
         let got = t.join().unwrap();
         assert!(
             String::from_utf8_lossy(&got[..200])

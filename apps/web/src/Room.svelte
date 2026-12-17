@@ -2,7 +2,7 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera, stopSounds, share } from './core.svelte.js';
+  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import { copyLink } from './clip.js';
   import Chat from './Chat.svelte';
@@ -17,6 +17,16 @@
   import RoomSettings from './RoomSettings.svelte';
   import Jams from './Jams.svelte';
   import ShareSheet from './ShareSheet.svelte';
+  import Camera from './Camera.svelte';
+  import Cues from './Cues.svelte';
+  import AutoLevel from './AutoLevel.svelte';
+  import LiteRooms from './LiteRooms.svelte';
+  import WhatsNew from './WhatsNew.svelte';
+  import { lite, dropLite } from './lite.svelte.js';
+  import Ring from './Ring.svelte';
+  import Delay from './Delay.svelte';
+  import LiveTag from './LiveTag.svelte';
+  import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
   import { longpress } from './longpress.js';
 
@@ -29,9 +39,15 @@
   let jams = $state(false); // a computer's Jams, in a sheet (phones have the tab)
   let sharing = $state(false);
   let board = $state(false);
+  let cam = $state(false); // the camera dialog
+  // a reconnect drops us out of voice for a moment and the page puts us back: the sheets stay open through it
   $effect(() => {
-    if (!here) mixer = board = sharing = false;
+    if (here) return;
+    const t = setTimeout(() => (mixer = board = sharing = cam = false), 3000); // a moment out of voice is a reconnect, not a leave
+    return () => clearTimeout(t);
   });
+  // a friend in our channel whose call isn't up yet: the voice bar turns amber
+  const connecting = $derived(!!here && core.people.members.some((m) => !m.isMe && !m.ghost && m.voice === here && !core.room.call.up.includes(m.id)));
   const channels = $derived(core.chat.channels);
   const news = $derived(channels.some((c) => c.unread > 0) || core.chat.dms.some((d) => d.unread > 0));
   const nv = $derived(core.notifyVm);
@@ -114,6 +130,7 @@
   function switchRoom(r) {
     closeDrawer();
     if (r.address === session.address) return;
+    dropLite(r.address); // its background session must be gone before we join it ourselves
     try {
       join(r.address, localStorage.name ?? '', r.password ?? '');
     } catch {
@@ -188,17 +205,18 @@
         <button
           class="room-icon"
           class:here={r.address === session.address}
-          aria-label={r.address}
+          aria-label={r.address + (r.address !== session.address && lite.rooms[r.address]?.unread ? ', unread' : '')}
           title={r.address}
           use:longpress={() => (roomMenu = { room: r, forgetting: false })}
           onclick={() => switchRoom(r)}
-          >{r.address.slice(0, 2).toUpperCase()}</button
+          >{r.address.slice(0, 2).toUpperCase()}{#if r.address !== session.address && lite.rooms[r.address]?.unread}<i class="room-unread" aria-hidden="true"></i>{/if}{#if r.address !== session.address && lite.rooms[r.address]?.mentions}<span class="badge room-mentions">{lite.rooms[r.address].mentions}</span>{/if}</button
         >
       {/each}
       <button class="room-icon add" aria-label="Join another room" onclick={leaveRoom}>+</button>
     </nav>
     <aside class="sidebar">
       <h2 class="room-name">{session.address}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button></h2>
+      <WhatsNew />
       <h3>Text channels</h3>
       <ul>
         {#each channels as c (c.name)}
@@ -228,7 +246,7 @@
           <li>
             <button class="chan voice-chan" class:here={here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}>🔊 {c}</button>
             <ul class="in-voice-list">
-              {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}<li>{m.name}</li>{/each}
+              {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}<li>{m.name}{#if !m.isMe}<Delay id={m.id} />{/if}<LiveTag member={m} /></li>{/each}
             </ul>
           </li>
         {/each}
@@ -251,6 +269,7 @@
 
     <main class="main">
       <!-- one Chat per conversation: its scroll, reply and edit never carry over to another -->
+      {#if ui.phone && ui.tab === 'chat' && here}<ShareStage compact />{/if}
       {#if !ui.phone || ui.tab === 'chat'}{#key ui.view.kind === 'dm' ? `dm:${ui.view.with}` : `#${ui.view.name}`}<Chat />{/key}{/if}
       {#if ui.phone && ui.tab === 'voice'}<Voice />{/if}
       {#if !ui.phone && (here || ui.preview)}<div class="voice-pane"><Voice /></div>{/if}
@@ -262,12 +281,12 @@
     {#if !ui.phone}<aside class="members"><People /></aside>{/if}
 
     {#if here}
-      <div class="voice-bar" role="group" aria-label="Voice">
+      <div class="voice-bar" class:connecting role="group" aria-label={connecting ? 'Voice, connecting' : 'Voice'}>
         <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>
         <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}
           ><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button
         >
-        <button class="icon cam" aria-pressed={camera.on} aria-label={camera.on ? 'Turn camera off' : 'Turn camera on'} onclick={() => setCamera(!camera.on)}><Icon name={camera.on ? 'video' : 'video-off'} /></button>
+        <button class="icon cam" aria-haspopup="dialog" aria-pressed={camera.on} aria-label="Camera" onclick={() => (cam = true)}><Icon name={camera.on ? 'video' : 'video-off'} /></button>
         <button class="icon share-btn" class:live={share.on} class:dot={core.room.call.shares.length > 0} aria-haspopup="dialog" aria-pressed={share.on} aria-label="Screen share" onclick={() => (sharing = true)}
           ><Icon name={share.on ? 'monitor-up' : 'monitor'} /></button
         >
@@ -300,6 +319,15 @@
 {#if jams}
   <Sheet label="Jams" onclose={() => (jams = false)}><Jams /></Sheet>
 {/if}
+
+{#if cam}
+  <Camera onclose={() => (cam = false)} />
+{/if}
+
+<Cues />
+<AutoLevel />
+<LiteRooms />
+<Ring />
 
 {#if sharing}
   <ShareSheet onclose={() => (sharing = false)} />

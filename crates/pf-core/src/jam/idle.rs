@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 pub const IDLE: Duration = Duration::from_secs(60);
 
 /// What the user is told, with the Retry beside it.
-pub const STALLED: &str = "The transfer stalled: nothing moved for a minute. Retry when your connection is back.";
+pub const STALLED: &str = "The transfer stalled: nothing moved for a while. Retry when your connection is back.";
 
 #[derive(Default)]
 struct Pulse {
