@@ -100,7 +100,9 @@ mod tests {
         fn process(&mut self, audio: &mut Planar<'_>) {
             assert_eq!(self.0.running.load(Acquire), 7);
             for c in audio.channels_mut() {
-                c.iter_mut().for_each(|s| *s *= 0.5);
+                for s in c.iter_mut() {
+                    *s *= 0.5;
+                }
             }
         }
 
@@ -137,16 +139,28 @@ mod tests {
             });
         }
         controller.collect_garbage();
-        assert_eq!(shared.running.load(Acquire), 0, "the marker is cleared after the insert");
+        assert_eq!(
+            shared.running.load(Acquire),
+            0,
+            "the marker is cleared after the insert"
+        );
         assert_eq!(shared.blocks.load(Acquire), 4);
 
         // every block, stereo, each strip on its own track once its send has glided up
         let mut call = vec![0.0; 4 * 2 * N];
         assert_eq!(shared.call.pop(&mut call), call.len());
-        assert!(call[2 * N..].iter().all(|&s| s == 0.25), "{:?}", &call[2 * N..2 * N + 4]);
+        assert!(
+            call[2 * N..].iter().all(|&s| s == 0.25),
+            "{:?}",
+            &call[2 * N..2 * N + 4]
+        );
         let mut instrument = vec![0.0; 4 * 2 * N];
         assert_eq!(shared.instrument.pop(&mut instrument), instrument.len());
-        assert!(instrument[2 * N..].iter().all(|&s| s == 0.8), "{:?}", &instrument[2 * N..2 * N + 4]);
+        assert!(
+            instrument[2 * N..].iter().all(|&s| s == 0.8),
+            "{:?}",
+            &instrument[2 * N..2 * N + 4]
+        );
         // the monitor is off, so the output pair is friends' audio alone, left and right
         assert!(output[..N].iter().all(|&s| s == 0.25));
         assert!(output[N..].iter().all(|&s| s == -0.5));

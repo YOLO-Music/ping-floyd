@@ -339,7 +339,8 @@ impl Engine {
         guard(monitor, 1.0); // the clamp: the monitor is the only output a speaker hears
         let (call_meter, monitor_meter) = self.meters.bus_peaks();
         // To call's meter: the louder of the two tracks friends get.
-        self.call_peak.update(peak(call).max(peak(instrument)), frames, call_meter);
+        self.call_peak
+            .update(peak(call).max(peak(instrument)), frames, call_meter);
         self.monitor_peak.update(peak(monitor), frames, monitor_meter);
         let (ml, mr) = monitor.split_at(frames);
         for ch in 0..output.channels() {

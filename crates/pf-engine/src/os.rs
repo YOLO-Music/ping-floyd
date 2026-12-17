@@ -45,7 +45,10 @@ pub(crate) fn name_for(pid: u32, n: u32) -> String {
 
 /// A name no other block on this computer should have: this process and a count.
 pub(crate) fn unique_name() -> String {
-    name_for(std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    name_for(
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// Creates a block under a fresh name, trying the next names while one is taken (by a squatter, or left by a
@@ -287,6 +290,9 @@ pub(crate) fn unlink_stale(name: &str) {
 /// The app's end of the events pipe, and the child's: its write end made inheritable, with the argument that
 /// names it in the child (a handle value on Windows, a descriptor number elsewhere). Drop the writer once the
 /// child is spawned, so the reader sees the end when the child goes.
+/// shortcut: a process the app spawns on another thread meanwhile inherits a copy too (it outlives the engine:
+/// that engine's reader thread waits until it exits); use `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` if the app spawns
+/// often.
 pub(crate) fn events_pipe() -> io::Result<(io::PipeReader, io::PipeWriter, String)> {
     let (reader, writer) = io::pipe()?;
     #[cfg(windows)]
@@ -377,6 +383,7 @@ impl Job {
     }
 
     #[cfg(not(windows))]
+    #[allow(clippy::unnecessary_wraps)] // the same signature as Windows'
     pub(crate) fn new() -> io::Result<Self> {
         Ok(Self {})
     }
@@ -421,8 +428,46 @@ pub(crate) fn pump_windows() {
     }
 }
 
-/// Editors' windows on Mac are #968's: nothing to pump here.
-#[cfg(not(windows))]
+/// Runs the main thread's `AppKit` events, so plug-in editors (VST3 and AU) draw and take input. Never blocks: at
+/// most `TICK`'s worth of events, so an editor that keeps posting can't stall the engine's requests. The first call
+/// makes the engine an accessory app: windows of its own, no Dock icon or menu bar.
+/// shortcut: a native Cocoa control (a slider in Apple's generic AU view) tracks a drag inside `sendEvent` until the
+/// mouse is released; meanwhile requests, meters and garbage wait (audio and the call ring don't). Upgrade to a
+/// run-loop timer in the tracking mode if a held drag ever shows in the app.
+#[cfg(target_os = "macos")]
+pub(crate) fn pump_windows() {
+    use std::time::Instant;
+
+    use objc2::MainThreadMarker;
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
+    use objc2_foundation::NSDefaultRunLoopMode;
+
+    static LAUNCHED: std::sync::Once = std::sync::Once::new();
+    let Some(mtm) = MainThreadMarker::new() else {
+        return; // a test's engine on another thread: no editors there
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    LAUNCHED.call_once(|| {
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.finishLaunching();
+    });
+    let end = Instant::now() + crate::host::TICK;
+    // Our own pool, as `NSApp.run` would make per event: what AppKit and editors autorelease is freed each tick.
+    autoreleasepool(|_| {
+        while Instant::now() < end {
+            // SAFETY: on the main thread; a nil date returns at once; the mode is AppKit's own constant.
+            let event = unsafe {
+                app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, None, NSDefaultRunLoopMode, true)
+            };
+            let Some(event) = event else { break };
+            app.sendEvent(&event);
+        }
+    });
+}
+
+/// No editors elsewhere: nothing to pump.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn pump_windows() {}
 
 #[cfg(windows)]

@@ -3993,14 +3993,18 @@ name = "pf-engine"
 version = "0.0.0"
 dependencies = [
  "assert_no_alloc",
+ "base64 0.22.1",
  "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "pf-audio",
  "pf-audio-io",
  "pf-plugins",
  "rtrb",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "windows 0.62.2",
 ]
 
@@ -4008,6 +4012,7 @@ dependencies = [
 name = "pf-plugins"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "libloading",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
