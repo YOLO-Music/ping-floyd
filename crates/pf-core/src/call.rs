@@ -94,7 +94,7 @@ pub enum VoiceBuffer {
 }
 
 /// The call's own settings and state, as the UI draws them (the voice bar, User settings' Voice and audio).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct CallVm {
     /// The voice channel we joined, if any.
     pub voice: Option<String>,

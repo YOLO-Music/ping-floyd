@@ -55,6 +55,7 @@ pub fn start_engine(exe: PathBuf, state_dir: &Path, mute_audio: bool) -> Result<
             mix: MixSpec::default(),
             slots: Vec::new(),
             instrument: false, // the voice: the call bus
+            gate: None,
         }],
     });
     let device = if mute_audio {
