@@ -4154,6 +4154,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "jiff",
  "pf-core",
  "pf-proto",
  "serde",
