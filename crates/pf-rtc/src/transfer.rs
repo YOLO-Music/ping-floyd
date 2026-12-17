@@ -150,7 +150,10 @@ mod tests {
         assert!(meta_ok(r#"{"name":"photo.jpg.exe","size":3}"#, "photo.jpg").is_none());
         // the overrides are dropped on both sides: what shows is what's checked
         assert!(meta_ok("{\"name\":\"photo\u{202e}gpj.exe\",\"size\":3}", "photogpj.exe").is_some());
-        assert!(meta_ok(r#"{"name":"","size":3}"#, "").is_none(), "no 📎 line: no download");
+        assert!(
+            meta_ok(r#"{"name":"","size":3}"#, "").is_none(),
+            "no 📎 line: no download"
+        );
         assert!(meta_ok(r#"{"name":"a","size":-1}"#, "a").is_none());
         assert!(meta_ok(r#"{"name":"a","size":1073741825}"#, "a").is_none());
         assert!(meta_ok(r#"{"name":"a","size":1073741824}"#, "a").is_some());
@@ -187,7 +190,13 @@ mod tests {
     #[test]
     fn candidates_go_at_the_end_of_the_description() {
         let sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
-        let got = with_candidates(sdp, &["candidate:1 1 udp 1 127.0.0.1 5000 typ host".into(), "a=candidate:2".into()]);
+        let got = with_candidates(
+            sdp,
+            &[
+                "candidate:1 1 udp 1 127.0.0.1 5000 typ host".into(),
+                "a=candidate:2".into(),
+            ],
+        );
         assert_eq!(
             got,
             "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 1 127.0.0.1 5000 typ host\r\na=candidate:2\r\n"

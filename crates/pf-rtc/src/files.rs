@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use libwebrtc::data_channel::{DataChannel, DataChannelInit, DataChannelState};
 use libwebrtc::prelude::{
-    AnswerOptions, ContinualGatheringPolicy, IceGatheringState, OfferOptions, PeerConnection, PeerConnectionFactory, PeerConnectionState,
-    RtcConfiguration, SdpType, SessionDescription,
+    AnswerOptions, ContinualGatheringPolicy, IceGatheringState, OfferOptions, PeerConnection, PeerConnectionFactory,
+    PeerConnectionState, RtcConfiguration, SdpType, SessionDescription,
 };
 use pf_proto::{ClientMsg, FileError, FileSignal, MemberId, Signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -75,7 +75,12 @@ pub enum FileInput {
     /// Whether we're in a call: transfers then pace themselves.
     Voice(bool),
     /// Fetch file `id` from `from`; `name` is the chat's 📎 line's.
-    Download { id: String, from: MemberId, name: String, to: Dest },
+    Download {
+        id: String,
+        from: MemberId,
+        name: String,
+        to: Dest,
+    },
 }
 
 /// What the files task gives back; `id` is the file's.
@@ -234,9 +239,11 @@ struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
     fn take(n: &Arc<AtomicUsize>) -> Option<Self> {
-        n.try_update(Ordering::AcqRel, Ordering::Acquire, |v| (v < SERVE_MAX).then_some(v + 1))
-            .ok()
-            .map(|_| Self(Arc::clone(n)))
+        n.try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+            (v < SERVE_MAX).then_some(v + 1)
+        })
+        .ok()
+        .map(|_| Self(Arc::clone(n)))
     }
 }
 
@@ -282,7 +289,11 @@ enum Ev {
 }
 
 /// A connection's events (its sender, for a channel of our own), and its candidates (`None`: gathering is complete).
-type Wired = (UnboundedSender<Ev>, UnboundedReceiver<Ev>, UnboundedReceiver<Option<String>>);
+type Wired = (
+    UnboundedSender<Ev>,
+    UnboundedReceiver<Ev>,
+    UnboundedReceiver<Option<String>>,
+);
 
 /// Wires a connection's callbacks into one channel and its candidates into another.
 fn wire(pc: &PeerConnection) -> Wired {
@@ -450,7 +461,12 @@ async fn download(
 
 /// Where a download's bytes go: a `.part` file renamed when whole, or memory.
 enum Sink {
-    Disk { part: PathBuf, to: PathBuf, file: std::io::BufWriter<std::fs::File>, done: bool },
+    Disk {
+        part: PathBuf,
+        to: PathBuf,
+        file: std::io::BufWriter<std::fs::File>,
+        done: bool,
+    },
     Memory(Vec<u8>),
 }
 
@@ -495,7 +511,10 @@ impl Sink {
             }
             Self::Memory(v) => Some(std::mem::take(v)),
         };
-        let _ = out.send(FileOutput::Done { id: id.to_owned(), bytes });
+        let _ = out.send(FileOutput::Done {
+            id: id.to_owned(),
+            bytes,
+        });
         Ok(())
     }
 }

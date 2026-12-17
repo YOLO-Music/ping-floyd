@@ -120,6 +120,14 @@ fn main() -> anyhow::Result<()> {
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
     let (mixer, call) = start_audio(&runtime, &settings, args.mute_audio, core.calls, core.commands.clone());
+    // files in chat: test copies (--mute-audio) stay on loopback, as their calls do
+    let files = pf_desktop::files::spawn(
+        runtime.handle(),
+        core.files,
+        core.commands.clone(),
+        core.room.clone(),
+        args.mute_audio,
+    );
     let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
     let (share, share_task) = pf_core::spawn_share(capture);
     runtime.spawn(share_task);
@@ -175,6 +183,7 @@ fn main() -> anyhow::Result<()> {
             mixer,
             events: core.events,
             call,
+            files: Some(files),
             share,
             previews,
             server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),

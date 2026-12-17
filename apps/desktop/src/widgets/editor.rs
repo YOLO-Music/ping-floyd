@@ -136,7 +136,11 @@ pub struct Editor {
     on_change: Option<OnText>,
     on_submit: Option<OnText>,
     on_menu: Option<OnMenu>,
+    on_paste_files: Option<OnPasteFiles>,
 }
+
+/// A paste with no text: the clipboard's pictures or files (a screenshot, copied files).
+type OnPasteFiles = Box<dyn Fn(ClipboardItem, &mut Window, &mut App)>;
 
 impl Editor {
     /// The grey hint shown while the box is empty ("Message #general").
@@ -162,7 +166,16 @@ impl Editor {
             on_change: None,
             on_submit: None,
             on_menu: None,
+            on_paste_files: None,
         }
+    }
+
+    /// Calls `f` with the clipboard when a paste has no text (a picture or files); text pastes as usual. Excel and Word
+    /// copy a picture of the text alongside it, and the text is what's meant.
+    #[must_use]
+    pub fn on_paste_files(mut self, f: impl Fn(ClipboardItem, &mut Window, &mut App) + 'static) -> Self {
+        self.on_paste_files = Some(Box::new(f));
+        self
     }
 
     /// Calls `f` with the text and caret after every edit (not after `set_text`).
@@ -438,7 +451,14 @@ impl Editor {
                 }
             }
             "paste" => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                let Some(item) = cx.read_from_clipboard() else { return };
+                let text = item
+                    .entries()
+                    .iter()
+                    .any(|e| matches!(e, gpui::ClipboardEntry::String(_)));
+                if let (false, Some(f)) = (text, &self.on_paste_files) {
+                    f(item, window, cx);
+                } else if let Some(t) = item.text() {
                     self.insert(&t.replace("\r\n", "\n"), window, cx); // plain text only
                 }
             }

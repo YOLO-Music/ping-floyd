@@ -19,6 +19,7 @@ pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod dms;
 mod effects;
+mod files;
 mod notify;
 mod people;
 mod profile;
@@ -68,6 +69,8 @@ pub struct Wiring {
     pub events: mpsc::UnboundedReceiver<Event>,
     /// The calls' own state (who is talking); `None` when the audio engine didn't start.
     pub call: Option<crate::call::CallView>,
+    /// Files in chat; `None` sends and fetches nothing.
+    pub files: Option<crate::files::FilesView>,
     /// The mixer's task and the app's engine.
     pub mixer: MixerWiring,
     /// Screen share and camera.
@@ -359,6 +362,8 @@ pub struct Shell {
     notify_ui: notify::NotifyUi,
     /// The tray and the close button, once the window exists (#1082).
     tray_ui: Option<tray::TrayUi>,
+    /// Files in chat (#998).
+    files_ui: files::FilesUi,
 }
 
 impl Shell {
@@ -569,8 +574,10 @@ impl Shell {
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(&w.settings, cx),
             tray_ui: None,
+            files_ui: files::FilesUi::default(),
         };
         shell.voice_ui.cue_out = cue_out;
+        shell.start_files(w.files, cx);
         shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)

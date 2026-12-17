@@ -7,6 +7,7 @@
 
 pub mod compose;
 pub mod drafts;
+pub mod files;
 pub mod format;
 pub mod look;
 pub mod media;

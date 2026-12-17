@@ -43,9 +43,8 @@ fn pair() -> Pair {
     let (a, a_out) = Files::start(true);
     let (b, b_out) = Files::start(true);
     let (a, b) = (Arc::new(a), Arc::new(b));
-    let (a_rest, _a_rest) = unbounded_channel();
+    let (a_rest, _) = unbounded_channel(); // A's own outcomes aren't read
     let (b_rest, b_rest_rx) = unbounded_channel();
-    std::mem::forget(_a_rest); // keeps A's channel open
     relay(1, a_out, Arc::clone(&b), a_rest);
     relay(2, b_out, Arc::clone(&a), b_rest);
     Pair { a, b, b_out: b_rest_rx }
