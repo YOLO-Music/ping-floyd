@@ -259,6 +259,13 @@ async fn next_mic(s: &mut ServerEnd) -> (bool, bool) {
     }
 }
 
+/// Joins a voice channel and waits for the core's `voice` to the room: it has taken the command by then. The command and
+/// the room's frames are different channels the core picks between at random, so a roster sent right after would race it.
+async fn set_voice(core: &Core, s: &mut ServerEnd, channel: &str) {
+    core.commands.send(Command::SetVoice(Some(channel.into()))).unwrap();
+    while next_json(s).await["t"] != "voice" {}
+}
+
 fn mic(core: &Core, muted: bool, deafened: bool) {
     core.commands.send(Command::SetMic { muted, deafened }).unwrap();
 }
@@ -267,7 +274,7 @@ fn mic(core: &Core, muted: bool, deafened: bool) {
 async fn a_take_mutes_you_in_voice_but_not_in_its_songs_jam_voice_and_your_own_unmute_stands() {
     let (mut core, mut net) = start();
     let mut s = joined(&core, &mut net).await;
-    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    set_voice(&core, &mut s, "lounge").await;
     taking(&s, "lounge", None);
     // the room gives alice the lock: muted, and the song says so; the lock gone, unmuted
     taking(&s, "lounge", Some("s1"));
@@ -297,7 +304,7 @@ async fn a_take_mutes_you_in_voice_but_not_in_its_songs_jam_voice_and_your_own_u
     // in the song's own jam voice the take is heard live: no mute
     mic(&core, false, false);
     assert_eq!(next_mic(&mut s).await, (false, false));
-    core.commands.send(Command::SetVoice(Some("jam:s1".into()))).unwrap();
+    set_voice(&core, &mut s, "jam:s1").await;
     taking(&s, "jam:s1", Some("s1"));
     taking(&s, "jam:s1", None);
     mic(&core, false, true);
