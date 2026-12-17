@@ -80,7 +80,15 @@ pub fn slider(
         }
     };
     // A drag follows the pointer anywhere in the window until the button is released.
-    let dragging = Rc::new(Cell::new(false));
+    // kept across renders: the press re-renders the slider, and the drag goes on in the frames after it
+    let dragging = window
+        .use_keyed_state(
+            ElementId::NamedChild(std::sync::Arc::new(id.clone()), "drag".into()),
+            cx,
+            |_, _| Rc::new(Cell::new(false)),
+        )
+        .read(cx)
+        .clone();
     let (up, down, set, keys) = (cb.clone(), cb.clone(), cb.clone(), cb.clone());
     div()
         .id(id)
