@@ -1349,3 +1349,49 @@ fn a_stem_track_plays_through_its_jam_strip_only() {
     let n = played.read(&mut buf);
     assert!(buf[..n].iter().all(|&s| s == 0.0), "not on the pair as well");
 }
+
+/// Rebounce (#1134): a strip's rack renders a file offline into a new one, apart from the live strip (no device
+/// needed); a plug-in that won't load says so beside the file.
+#[test]
+fn a_rebounce_renders_a_file_through_the_strips_rack_into_a_new_one() {
+    let (client, _notices, _reader) = start("rebounce", &["--test-inserts"]);
+    let dir = state_dir("rebounce");
+    let src = dir.join("dry.wav");
+    let ramp: Vec<f32> = (0..9_600).map(|i| i as f32 / 9_600.0).collect();
+    std::fs::write(
+        &src,
+        pf_files::wav_bytes(std::slice::from_ref(&ramp), pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    client.send(&Request::Strips {
+        strips: vec![
+            strip(vec![Some(test_plugin("latency", &[])), None]),
+            strip(vec![Some(test_plugin("no-such", &[]))]),
+        ],
+    });
+    let render = |strip: usize, out: &std::path::Path| {
+        client.send(&Request::JamRender(pf_engine::JamRender {
+            strip,
+            source: src.clone(),
+            from: 480,
+            length: 4_800,
+            tail: 100,
+            out: out.to_owned(),
+        }));
+    };
+    let (good, bad) = (dir.join("rb.wav"), dir.join("rb2.wav"));
+    render(0, &good);
+    render(1, &bad);
+    let err = dir.join("rb2.wav.err");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !(good.exists() && err.exists()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let got = pf_files::decode_48k(std::fs::read(&good).unwrap(), Some("wav")).unwrap();
+    assert_eq!((got.len(), got[0].len()), (2, 4_900));
+    for k in [0, 2_000, 4_799] {
+        assert!((got[0][k] - ramp[480 + k]).abs() < 1e-4 && (got[1][k] - ramp[480 + k]).abs() < 1e-4);
+    }
+    assert!(std::fs::read_to_string(&err).unwrap().contains("no-such"));
+    assert!(!bad.exists());
+}

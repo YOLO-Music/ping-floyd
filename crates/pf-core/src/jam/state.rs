@@ -197,6 +197,15 @@ pub enum JamCmd {
         tail: f64,
         end: f64,
     },
+    /// Rebounce (#1134): a region's sound through its track's rack, rendered into `path` (WAV), goes up as a new take
+    /// in the region's folder (`into`), at `start` for `length` samples.
+    Rebounce {
+        path: PathBuf,
+        track: Value,
+        into: Value,
+        start: f64,
+        length: f64,
+    },
     /// Move N takes to Google Drive (the room has one linked): the open song's files in the room's own storage, one at a
     /// time through the outbox, skipping takes on someone else's locked track.
     MoveToDrive,
@@ -858,6 +867,13 @@ impl JamState {
                 self.touch();
                 self.prefetch.done(&blob);
             }
+            JamCmd::Rebounce {
+                path,
+                track,
+                into,
+                start,
+                length,
+            } => self.rebounce(&path, &track, &into, start, length),
             JamCmd::MoveToDrive => self.move_to_drive(),
             JamCmd::CancelMove => self.cancel_move(),
             JamCmd::Discard(out) => self.discard(out),

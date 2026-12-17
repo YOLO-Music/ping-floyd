@@ -538,6 +538,7 @@ impl State {
             Request::JamGroupClick { .. } => self.jam_group = Some(request.clone()),
             // a restart ends a take: it isn't armed again
             Request::JamArm { .. }
+            | Request::JamRender(_)
             | Request::JamRecord { .. }
             | Request::Devices { .. }
             | Request::OpenEditor { .. }

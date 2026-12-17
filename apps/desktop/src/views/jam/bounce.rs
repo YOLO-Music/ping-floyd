@@ -98,7 +98,10 @@ fn render(dir: &Path, job: &BounceJob) -> Result<(PathBuf, f64), String> {
     let path = folder.join(format!("{stem}.{}.wav", job.v));
     // written first, so a failed write leaves the region's older bounce in place; then the older ones go (the
     // room's copy is in the cache)
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| {
+        let _ = std::fs::remove_file(&path); // a half-written file
+        e.to_string()
+    })?;
     if let Ok(old) = std::fs::read_dir(&folder) {
         for f in old.flatten() {
             if f.file_name().to_string_lossy().starts_with(&format!("{stem}.")) && f.path() != path {

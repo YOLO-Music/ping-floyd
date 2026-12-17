@@ -31,7 +31,14 @@ pub(super) struct Mix {
     first: usize,
     /// A meter per rack, fed at 30 Hz while Mix is on.
     meters: Vec<Meter>,
+    /// A rebounce under way (its region).
+    pub(super) rebouncing: Option<Value>,
 }
+
+/// A rebounce's tail past the region, for the rack's echoes (trim the region out to hear it).
+const TAIL: u64 = 2 * 48_000;
+/// How long a rebounce may take.
+const RENDER_MAX: Duration = Duration::from_secs(600);
 
 /// The Console's top: the room's volume reaches +6 dB (a gain of 2).
 const TOP_DB: f64 = 6.0;
@@ -141,6 +148,7 @@ impl JamView {
 
     fn set_mix(&mut self, on: bool, cx: &mut Context<Self>) {
         self.mix.on = on;
+        self.mix.meters.fill_with(Meter::default); // no stale peak from the last time it showed
         self.mix.picking = None;
         self.mix_sync();
         cx.notify();
@@ -333,6 +341,120 @@ impl JamView {
             .child(scale(TOP_DB))
             .child(bar);
         (level, text)
+    }
+
+    /// Rebounce (today's #514): the region through its track's rack, offline, into a new take of its folder. It
+    /// plays one take's file as is; its gain and fades stay the region's, after the rack.
+    pub(super) fn rebounce(&mut self, track: &Value, clip: &Value, cx: &mut Context<Self>) {
+        if self.mix.rebouncing.is_some() {
+            return;
+        }
+        let (Some(dir), Some(song)) = (self.dir.clone(), self.song.as_ref()) else {
+            return;
+        };
+        let Some(c) = (song.tracks.iter())
+            .find(|t| t.id == *track)
+            .and_then(|t| t.clips.iter().find(|c| c.id == *clip))
+        else {
+            return;
+        };
+        let (start, end) = (c.start, c.end());
+        let key = track.to_string();
+        let Some(k) = self.mix.racks.iter().position(|r| r.track == key) else {
+            self.status = Some("That track has no rack yet: Mix gives it one once it has a region.".into());
+            return cx.notify();
+        };
+        let plan = self.player.tracks().iter().find(|t| t.id == *track);
+        let pieces: Vec<_> = plan
+            .into_iter()
+            .flat_map(|t| &t.pieces)
+            .filter(|p| p.start >= start && p.start < end)
+            .collect();
+        let [p] = pieces[..] else {
+            self.status = Some("A rebounce plays one take as is: pick a region with a single take, not a comp.".into());
+            return cx.notify();
+        };
+        let folder = dir.join("bounces");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let out = folder.join(format!("rb-{k}-{stamp}.wav"));
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            self.status = Some(format!("Couldn't rebounce: {e}"));
+            return cx.notify();
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // samples, whole and positive
+        self.player.render(pf_engine::JamRender {
+            strip: self.mix.first + k,
+            source: p.path.clone().into(),
+            from: p.at.max(0.0) as u64,
+            length: p.len.max(1.0) as u64,
+            tail: TAIL,
+            out: out.clone(),
+        });
+        let (track, into, start, length) = (track.clone(), clip.clone(), p.start, p.len);
+        self.mix.rebouncing = Some(into.clone());
+        self.status = Some("Rebouncing…".into());
+        cx.notify();
+        let err = {
+            let mut e = out.clone().into_os_string();
+            e.push(".err");
+            std::path::PathBuf::from(e)
+        };
+        cx.spawn(async move |this, cx| {
+            let until = Instant::now() + RENDER_MAX;
+            let said = loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                if out.exists() {
+                    break None;
+                }
+                if let Ok(why) = std::fs::read_to_string(&err) {
+                    let _ = std::fs::remove_file(&err);
+                    break Some(format!("Couldn't rebounce: {why}"));
+                }
+                if Instant::now() > until {
+                    break Some("Couldn't rebounce: the render took too long.".into());
+                }
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.mix.rebouncing = None;
+                if said.is_none() {
+                    s.send(pf_core::jam::state::JamCmd::Rebounce {
+                        path: out,
+                        track,
+                        into,
+                        start,
+                        length,
+                    });
+                }
+                s.status = said;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Rebounce on the region bar: one audio region, while Mix is on.
+    pub(super) fn rebounce_button(
+        &self,
+        t: &super::model::Track,
+        c: &super::model::Clip,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if !self.mix.on || c.midi {
+            return None;
+        }
+        let (t, c) = (t.id.clone(), c.id.clone());
+        Some(
+            ibtn(
+                "jam-rebounce",
+                "refresh-cw",
+                "Rebounce: this take through its track's rack, into a new take of its folder",
+                self.mix.rebouncing.is_some(),
+                LIT,
+            )
+            .on_click(cx.listener(move |s, _, _, cx| s.rebounce(&t, &c, cx))),
+        )
     }
 
     fn slot_bypassed(&self, at: SlotAt) -> bool {

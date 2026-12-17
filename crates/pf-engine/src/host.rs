@@ -119,6 +119,8 @@ struct Host {
     polled: Instant,
     /// The jam song and its transport.
     jam: jam::Control,
+    /// Rebounces under way.
+    renders: Vec<crate::render::Running>,
     /// What plays into each aux slot, and what runs for it while a device does.
     aux: [Option<AuxSource>; AUX],
     sides: [Option<Side>; AUX],
@@ -207,6 +209,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         rx: Rc::clone(&rx),
         polled: Instant::now(),
         jam: jam::Control::start()?,
+        renders: Vec::new(),
         aux: [const { None }; AUX],
         sides: [const { None }; AUX],
         output: None,
@@ -349,12 +352,47 @@ impl Host {
             | Request::JamLoop { .. }
             | Request::JamClick { .. }
             | Request::JamRecord { .. } => self.jam.request(request),
+            Request::JamRender(r) => self.render(r),
             Request::JamArm { takes, adjust } => {
                 let strips = &self.strips;
                 let mono = |i: usize| strips.get(i).is_some_and(|s| matches!(s.input, InputSpec::Mono(_)));
                 self.jam.arm(takes, adjust, mono);
             }
         }
+    }
+
+    /// A rebounce: a second instance of each plug-in on the strip, with the live one's state now, run apart.
+    fn render(&mut self, r: wire::JamRender) {
+        let Some(strip) = self.strips.get(r.strip) else {
+            return crate::render::refuse(&r.out, "That track has no rack.");
+        };
+        let token = Arc::new(());
+        let (mut instances, mut chain) = (Vec::new(), Vec::new());
+        for (k, spec) in strip.slots.iter().enumerate() {
+            let Some(spec) = spec.as_ref().filter(|s| !s.bypass) else {
+                continue;
+            };
+            let mut insert = spec.insert.clone();
+            let live = self.live.get(r.strip).and_then(|l| l.get(k)?.as_ref());
+            if let Some(state) = live.filter(|s| s.uid == spec.uid).and_then(|s| s.instance.state()) {
+                set_state(&mut insert, &state);
+            }
+            let made = self.load(&insert).and_then(|mut i| {
+                let p = i.activate(token.clone())?;
+                Ok((i, p))
+            });
+            match made {
+                Ok((i, p)) => {
+                    instances.push(i);
+                    chain.push(p);
+                }
+                Err(e) => {
+                    drop(chain); // the processors before their instances
+                    return crate::render::refuse(&r.out, &format!("{} won't load for a rebounce: {e}", spec.name));
+                }
+            }
+        }
+        self.renders.push(crate::render::start(r, instances, token, chain));
     }
 
     /// Runs `f` marked slow, so the watchdog gives a driver's open or close its time.
@@ -1084,6 +1122,7 @@ impl Host {
         self.shared.beat.fetch_add(1, Relaxed);
         self.flush();
         self.jam.tick();
+        self.renders.retain(|r| !r.done());
         let mut events = Vec::new();
         let mut stopped = None;
         if let Some(run) = &mut self.run {
