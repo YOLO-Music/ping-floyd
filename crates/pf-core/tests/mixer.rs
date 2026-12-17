@@ -2002,6 +2002,14 @@ fn use_shared_mode_is_kept_per_input_and_opens_the_device_shared_until_exclusive
 fn a_shared_switch_during_a_jam_take_waits_for_its_end() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
+    m.apply(
+        C::AddInput {
+            id: "mic".into(),
+            label: "Focusrite".into(),
+            low_latency: true,
+        },
+        &st,
+    );
     m.apply(C::Shown, &st);
     m.apply(
         C::Picked {
