@@ -126,7 +126,7 @@ pub fn is_refusal(text: &str) -> bool {
 }
 
 /// What the UI asks of the jam room.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum JamCmd {
     /// Where the jam room keeps its files (`None`: nothing on disk, as on the web), and the layout the app kept.
     Init {
@@ -191,7 +191,7 @@ pub enum JamCmd {
 }
 
 /// What the app does for the jam room.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum JamEvent {
     Engine(EngineCmd),
     /// Keep this for the user (`JamCmd::Init` gives it back).
