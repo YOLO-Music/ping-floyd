@@ -18,6 +18,9 @@ pub struct JoinRequest {
     pub owner_keys_old: Vec<String>,
     /// A signed identity (worker only).
     pub identity: Option<String>,
+    /// Signed in to an account: a private server's refusal asks once for a fresh identity
+    /// ([`crate::Event::IdentityNeeded`]) before the join fails.
+    pub signed_in: bool,
     pub lite: Option<BTreeMap<String, u64>>,
 }
 
@@ -51,4 +54,6 @@ pub enum Command {
     },
     /// Change our name.
     Rename(String),
+    /// The answer to [`crate::Event::IdentityNeeded`]: a fresh signed identity, or `None` when there is none.
+    Identity(Option<String>),
 }

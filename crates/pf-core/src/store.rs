@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use pf_proto::{
-    ChatMessage, ClientMsg, FullWelcome, Join, Lite, Member, MemberId, Ms, MsgId, Resume, ServerMsg, StoredMessage,
-    Welcome,
+    ChatMessage, ClientMsg, ErrorCode, FullWelcome, Join, Lite, Member, MemberId, Ms, MsgId, Resume, ServerMsg,
+    StoredMessage, Welcome,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -16,6 +16,8 @@ use crate::vm::{
 
 /// How long a friend missing after our reconnect stays on the roster (as `GHOST_MS` today).
 const GHOST: Duration = Duration::from_secs(20);
+/// How long the UI may take to fetch a fresh identity for a private server (as today's `identityFor(.., 5000, true)`).
+const IDENTITY_WAIT: Duration = Duration::from_secs(5);
 /// A quiet connection isn't dropped as idle.
 const PING: Duration = Duration::from_secs(30);
 
@@ -55,6 +57,7 @@ pub fn spawn<S: Socket, C: Clock>(socket: S, clock: C) -> (Core, impl Future<Out
         req: None,
         resume: None,
         reconnecting: 0,
+        private_retried: false,
         joined: false,
         raw: Vec::new(),
         ghosts: Vec::new(),
@@ -86,7 +89,15 @@ enum Link {
     Down,
     Connecting(BoxFuture<Result<Conn, Error>>),
     Waiting(Sleep),
-    Up { conn: Conn, ping: Sleep },
+    Up {
+        conn: Conn,
+        ping: Sleep,
+    },
+    /// Refused by a private server, waiting for `Command::Identity` until `late`.
+    Identity {
+        refused: Problem,
+        late: Sleep,
+    },
 }
 
 enum LinkEv {
@@ -94,6 +105,7 @@ enum LinkEv {
     RetryDue,
     Frame(Option<String>),
     Ping,
+    IdentityLate,
 }
 
 impl Link {
@@ -109,6 +121,10 @@ impl Link {
                 f = conn.rx.recv() => LinkEv::Frame(f),
                 () = ping => LinkEv::Ping,
             },
+            Link::Identity { late, .. } => {
+                late.await;
+                LinkEv::IdentityLate
+            }
         }
     }
 }
@@ -128,6 +144,8 @@ struct Store<S, C> {
     resume: Option<Resume>,
     /// Failed reconnect attempts in a row; 0 when not reconnecting.
     reconnecting: u32,
+    /// This join already asked for a fresh identity once.
+    private_retried: bool,
     /// Welcomed at least once in this session.
     joined: bool,
     /// The roster as the server last sent it.
@@ -227,6 +245,7 @@ impl<S: Socket, C: Clock> Store<S, C> {
                 });
             }
             Command::Rename(name) => self.send(&ClientMsg::Rename { name }),
+            Command::Identity(identity) => self.identity(identity),
         }
     }
 
@@ -301,6 +320,7 @@ impl<S: Socket, C: Clock> Store<S, C> {
         self.req = None;
         self.resume = None;
         self.reconnecting = 0;
+        self.private_retried = false;
         self.joined = false;
         self.raw.clear();
         self.ghosts.clear();
@@ -342,6 +362,7 @@ impl<S: Socket, C: Clock> Store<S, C> {
                 }
             }
             LinkEv::Frame(Some(text)) => self.frame(&text),
+            LinkEv::IdentityLate => self.identity(None),
             LinkEv::Ping => {
                 if let Link::Up { conn, ping } = &mut self.link {
                     let _ = conn.tx.send("ping".into());
@@ -446,6 +467,21 @@ impl<S: Socket, C: Clock> Store<S, C> {
     }
 
     fn refused(&mut self, p: Problem) {
+        // a private server: signed in, the identity may have been missing (the UI's wait ran out) or old, so once more
+        // with a fresh one before failing (as today)
+        if !self.joined
+            && !self.private_retried
+            && p.code == Some(ErrorCode::PrivateServer)
+            && let Some(url) = self.req.as_ref().filter(|r| r.signed_in).map(|r| r.url.clone())
+        {
+            self.private_retried = true;
+            self.link = Link::Identity {
+                refused: p,
+                late: Box::pin(self.clock.sleep(IDENTITY_WAIT)),
+            };
+            self.event(Event::IdentityNeeded(url));
+            return;
+        }
         let removed = self.joined;
         self.link = Link::Down;
         self.reconnecting = 0;
@@ -453,6 +489,27 @@ impl<S: Socket, C: Clock> Store<S, C> {
         // nothing rejoins: a deleted room would be made again (#772)
         self.req = None;
         self.joined = false;
+    }
+
+    /// The answer to `Event::IdentityNeeded` (`None` too when it came late): join again with it, or fail as refused.
+    fn identity(&mut self, identity: Option<String>) {
+        if !matches!(self.link, Link::Identity { .. }) {
+            return; // not asked, or a Join or Leave since
+        }
+        let Link::Identity { refused, .. } = std::mem::replace(&mut self.link, Link::Down) else {
+            return;
+        };
+        match (identity, self.req.take()) {
+            (Some(id), Some(mut req)) => {
+                req.identity = Some(id);
+                self.connect(&req);
+                self.req = Some(req);
+            }
+            (_, req) => {
+                self.req = req;
+                self.refused(refused);
+            }
+        }
     }
 
     fn welcome(&mut self, w: Welcome) {
