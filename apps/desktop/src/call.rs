@@ -3,7 +3,7 @@
 //! slots, played on its output (ASIO and exclusive mode too) at the gain pf-core worked out. Every slot's peak
 //! makes the speaking ring.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -208,6 +208,8 @@ impl Hold {
 pub struct Cues {
     voices: Voices,
     hold: Hold,
+    /// Sounds paused by `pause`: they let the device go until they play on.
+    paused: Arc<Mutex<HashSet<Sound>>>,
 }
 
 impl Cues {
@@ -223,6 +225,21 @@ impl Cues {
         }
         sound
     }
+
+    /// Pauses a sound where it is, or plays it on; paused, it doesn't hold the device open.
+    pub fn pause(&self, sound: Sound, paused: bool) {
+        let mut set = lock(&self.paused);
+        let changed = if paused {
+            self.voices.state(sound).is_some() && set.insert(sound)
+        } else {
+            set.remove(&sound)
+        };
+        if changed {
+            self.hold
+                .change(|h| h.cues = if paused { h.cues.saturating_sub(1) } else { h.cues + 1 });
+        }
+        self.voices.pause(sound, paused);
+    }
 }
 
 impl std::ops::Deref for Cues {
@@ -233,8 +250,9 @@ impl std::ops::Deref for Cues {
     }
 }
 
-/// Lets the device go [`CUE_LINGER`] after each sound ends (every play is held once, and ends once).
-fn release_after(ended: &Receiver<Sound>, hold: &Hold) {
+/// Lets the device go `linger` after each sound ends (every play is held once, and ends once; a paused one let go
+/// when it paused).
+fn release_after(ended: &Receiver<Sound>, hold: &Hold, paused: &Mutex<HashSet<Sound>>, linger: Duration) {
     let mut due = VecDeque::<Instant>::new();
     loop {
         let next = match due.front() {
@@ -242,7 +260,11 @@ fn release_after(ended: &Receiver<Sound>, hold: &Hold) {
             Some(&at) => ended.recv_timeout(at.saturating_duration_since(Instant::now())),
         };
         match next {
-            Ok(_) => due.push_back(Instant::now() + CUE_LINGER),
+            Ok(sound) => {
+                if !lock(paused).remove(&sound) {
+                    due.push_back(Instant::now() + linger);
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {
                 due.pop_front();
                 hold.change(|h| h.cues = h.cues.saturating_sub(1)); // a sound not played through this view
@@ -272,11 +294,12 @@ pub fn spawn(
     let cues = Cues {
         voices: engine.voices(),
         hold: hold.clone(),
+        paused: Arc::default(),
     };
-    let (ended, lets_go) = (cues.ended(), hold.clone());
+    let (ended, lets_go, paused) = (cues.ended(), hold.clone(), Arc::clone(&cues.paused));
     if let Err(e) = std::thread::Builder::new()
         .name("pf-cues-hold".into())
-        .spawn(move || release_after(&ended, &lets_go))
+        .spawn(move || release_after(&ended, &lets_go, &paused, CUE_LINGER))
     {
         tracing::warn!("cues: {e}"); // shortcut: without it, a sound keeps the device open until the app quits
     }
@@ -532,5 +555,44 @@ impl Bridge {
             *s = set;
             changed
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn the_device_is_let_go_once_after_the_last_sounds_linger_and_a_paused_one_lets_go_at_once() {
+        let (told_tx, told) = mpsc::channel();
+        let hold = Hold(Arc::new(Mutex::new(Held {
+            call: false,
+            cues: 0,
+            tell: Box::new(move |on| told_tx.send(on).unwrap()),
+        })));
+        let paused = Arc::new(Mutex::new(HashSet::new()));
+        let (ended_tx, ended) = mpsc::channel();
+        let (h, p) = (hold.clone(), Arc::clone(&paused));
+        let thread = std::thread::spawn(move || release_after(&ended, &h, &p, Duration::from_millis(20)));
+
+        hold.change(|h| h.cues += 2); // two sounds play
+        assert!(told.recv().unwrap());
+        ended_tx.send(Sound::default()).unwrap();
+        ended_tx.send(Sound::default()).unwrap();
+        let start = Instant::now();
+        assert!(!told.recv().unwrap(), "let go once both lingered");
+        assert!(start.elapsed() >= Duration::from_millis(15));
+        assert!(told.try_recv().is_err(), "once");
+
+        // a paused sound already let go: its end changes nothing
+        lock(&paused).insert(Sound::default());
+        ended_tx.send(Sound::default()).unwrap();
+        drop(ended_tx);
+        thread.join().unwrap();
+        assert!(told.try_recv().is_err());
+        assert!(lock(&paused).is_empty());
+        assert_eq!(lock(&hold.0).cues, 0);
     }
 }
