@@ -153,7 +153,9 @@ impl Handle {
             stop(&stream); // left the call while the browser asked
             return Ok(());
         }
-        m.meter = None; // it listened to the old mic: made again on the next ask
+        if let Some((c, _)) = m.meter.take() {
+            let _ = c.close(); // it listened to the old mic: made again on the next ask
+        }
         if let Some((ctx, ..)) = m.trimmed.take() {
             let _ = ctx.close();
         }
@@ -355,7 +357,9 @@ impl Handle {
         self.close_camera(); // the camera and a share are only for a call
         self.close_share();
         let mut m = self.media.borrow_mut();
-        m.meter = None; // it listened to this mic
+        if let Some((c, _)) = m.meter.take() {
+            let _ = c.close(); // it listened to this mic
+        }
         if let Some((ctx, ..)) = m.trimmed.take() {
             let _ = ctx.close();
         }

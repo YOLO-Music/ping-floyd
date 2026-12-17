@@ -66,7 +66,15 @@
     } catch {} // refused: they stay unnamed
     list();
   }
-  const pickMic = (id) => ((micId = id), id ? (localStorage.micId = id) : delete localStorage.micId, setInputDevice(id));
+  async function pickMic(id) {
+    const was = micId;
+    micId = id;
+    id ? (localStorage.micId = id) : delete localStorage.micId;
+    if (!(await setInputDevice(id))) {
+      micId = was; // refused: the old mic is still the one in use
+      was ? (localStorage.micId = was) : delete localStorage.micId;
+    }
+  }
   const pickOut = (id) => ((outId = id), id ? (localStorage.outId = id) : delete localStorage.outId, setOutputDevice(id));
   const label = (d, i, what) => d.label || `${what} ${i + 1}`;
 </script>

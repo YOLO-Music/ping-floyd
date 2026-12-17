@@ -31,7 +31,7 @@ export const pick = (t) => (dismiss(t.id), open(t.target));
 // muted channels, one a second) already decided `sound`; `cue.scheduled` counts the cues handed to the audio clock.
 export const cue = { scheduled: 0 };
 let actx;
-for (const e of ['pointerup', 'keydown'])
+for (const e of ['pointerup', 'touchend', 'click', 'keydown'])
   addEventListener(e, () => ((actx ??= new AudioContext()), actx.state !== 'running' && actx.resume().catch(() => {})), { capture: true });
 function ping() {
   if (actx?.state !== 'running') return;

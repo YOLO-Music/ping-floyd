@@ -55,7 +55,10 @@ export async function avatarFrom(file) {
     const s = Math.min(bmp.width, bmp.height);
     const c = document.createElement('canvas');
     c.width = c.height = 128;
-    c.getContext('2d').drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 128, 128);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; // a JPEG has no transparency
+    g.fillRect(0, 0, 128, 128);
+    g.drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 128, 128);
     return c.toDataURL('image/jpeg', 0.85); // ~10 KB; the rooms take up to 100,000 characters
   } finally {
     bmp.close();
