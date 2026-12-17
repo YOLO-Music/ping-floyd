@@ -1,0 +1,462 @@
+//! The mixer's state and view model (#957): commands in, engine changes and `MixerVm` out, saved as today's app saves.
+#![allow(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    clippy::too_many_lines,
+    clippy::assert_is_empty
+)]
+
+use pf_core::testing::MemStorage;
+use pf_core::{
+    EngineChange, EngineInput, Mixer, MixerCommand as C, Plugin, SlotAt, Storage, StripId, Track, spawn_mixer,
+};
+
+fn at(strip: u32, slot: usize) -> SlotAt {
+    SlotAt {
+        strip: StripId(strip),
+        slot,
+    }
+}
+
+fn strips(changes: &[EngineChange]) -> &[pf_core::EngineStrip] {
+    changes
+        .iter()
+        .find_map(|c| match c {
+            EngineChange::Strips(s) => Some(s.as_slice()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_first_launch_has_one_voice_strip_with_its_gate_off_and_protect_on() {
+    let st = MemStorage::default();
+    let m = Mixer::load(&st);
+    let start = m.start();
+    let s = &strips(&start)[0];
+    assert!(!s.instrument);
+    assert_eq!(s.gate, Some((false, -50.0)));
+    assert_eq!(s.input, EngineInput::Stereo(0));
+    assert!(start.contains(&EngineChange::Monitor { on: false }));
+    assert!(start.contains(&EngineChange::Protect { on: true }));
+    assert_eq!(
+        Mixer::load(&st).apply(C::Resync, &st),
+        start,
+        "a started engine gets it all again"
+    );
+    let vm = m.vm();
+    let v = &vm.strips[0];
+    assert_eq!(
+        (v.name.as_str(), v.track, v.fader_text.as_str()),
+        ("Voice", Track::Voice, "0.0 dB")
+    );
+    assert_eq!(v.gate.as_ref().unwrap().text, "Off");
+    assert_eq!(v.slots.len(), 15);
+    assert_eq!(v.slots_shown, 1, "one empty slot to drop a plug-in on");
+    assert!(!v.removable, "never the last strip");
+    assert!(vm.master.protect);
+}
+
+#[test]
+fn todays_saved_inputs_load_and_save_back_with_the_fields_next_does_not_use() {
+    let st = MemStorage::default();
+    st.set(
+        "inputs",
+        r#"[{"id":"mic1","label":"MacBook Mic","gain":0.5,"muted":false,"send":true,"ns":"strong","agc":false,"gate":true,"threshold":-40},
+            {"id":"scarlett","type":"guitar","key":"g1","gain":1,"muted":true,"send":false,"name":"Bass","color":"teal","channel":1}]"#,
+    );
+    st.set("protect", "off");
+    let mut m = Mixer::load(&st);
+    let vm = m.vm();
+    let (mic, bass) = (&vm.strips[0], &vm.strips[1]);
+    assert_eq!(mic.fader_text, "−6.0 dB");
+    assert_eq!(mic.source, "MacBook Mic");
+    let gate = mic.gate.as_ref().unwrap();
+    assert_eq!((gate.on, gate.text.as_str()), (true, "−40 dB"));
+    assert_eq!((bass.name.as_str(), bass.color.as_str()), ("Bass", "#2dbdb6"));
+    assert_eq!(
+        (bass.track, bass.track_text.as_str()),
+        (Track::Instrument, "Instrument track")
+    );
+    assert!(bass.gate.is_none(), "never on a Low latency strip");
+    assert_eq!((bass.mute, bass.send), (true, false));
+    assert!(!vm.master.protect);
+    assert_eq!(strips(&m.start())[1].input, EngineInput::Mono(1));
+
+    m.apply(
+        C::Name {
+            strip: StripId(0),
+            name: "  Ann's mic, a name far too long to keep  ".into(),
+        },
+        &st,
+    );
+    let saved: serde_json::Value = serde_json::from_str(&st.get("inputs").unwrap()).unwrap();
+    assert_eq!(saved[0]["ns"], "strong", "a field the mixer doesn't use yet survives");
+    assert_eq!(saved[0]["agc"], false);
+    assert_eq!(saved[0]["name"], "Ann's mic, a name far to");
+    assert_eq!(saved[1]["type"], "guitar", "today's app still reads Low latency");
+    assert!(saved[0].get("listen").is_none());
+}
+
+#[test]
+fn faders_reach_six_db_or_eighteen_with_a_low_latency_strip_and_the_bottom_is_silence() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    let out = m.apply(C::Fader { strip: s, db: 12.0 }, &st);
+    let EngineChange::Mix { strip: 0, mix } = out[0] else {
+        panic!("{out:?}")
+    };
+    assert!((mix.fader_db - 6.0).abs() < 1e-4);
+    assert_eq!(m.vm().strips[0].fader_text, "+6.0 dB");
+    m.apply(
+        C::AddInput {
+            id: "if".into(),
+            label: "Scarlett 2i2".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    m.apply(C::Fader { strip: s, db: 12.0 }, &st);
+    let vm = m.vm();
+    assert_eq!(
+        (vm.strips[0].fader_text.as_str(), vm.strips[0].fader_max_db),
+        ("+12.0 dB", 18.0)
+    );
+    assert!(vm.master.fader_note.contains("+18 dB"));
+    let out = m.apply(C::Fader { strip: s, db: -70.0 }, &st);
+    let EngineChange::Mix { mix, .. } = out[0] else {
+        panic!()
+    };
+    assert_eq!(mix.fader_db, -100.0, "−∞ is silence in the engine");
+    assert_eq!(m.vm().strips[0].fader_text, "−∞");
+    let out = m.apply(C::Fader { strip: s, db: f32::NAN }, &st);
+    let EngineChange::Mix { mix, .. } = out[0] else {
+        panic!()
+    };
+    assert_eq!(mix.fader_db, 0.0, "a NaN never reaches the engine");
+}
+
+#[test]
+fn listen_and_solo_drive_the_monitor_and_are_never_saved() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    let out = m.apply(C::Listen { strip: s, on: true }, &st);
+    assert!(out.contains(&EngineChange::Monitor { on: true }));
+    assert!(st.get("inputs").is_none(), "Listen alone saves nothing");
+    let out = m.apply(C::Listen { strip: s, on: false }, &st);
+    assert!(out.contains(&EngineChange::Monitor { on: false }));
+    m.apply(C::Solo { strip: s, on: true }, &st);
+    assert!(Mixer::load(&st).vm().strips.iter().all(|s| !s.listen && !s.solo));
+    let out = m.apply(C::Mute { strip: s, on: true }, &st);
+    assert!(matches!(out[0], EngineChange::Mix { mix, .. } if mix.mute && mix.send && mix.solo));
+    m.apply(C::Pan { strip: s, pan: -0.3 }, &st);
+    m.apply(C::Trim { strip: s, db: 30.0 }, &st);
+    let v = &m.vm().strips[0];
+    assert_eq!((v.pan_text.as_str(), v.trim_text.as_str()), ("L 30", "+24.0 dB"));
+}
+
+#[test]
+fn low_latency_moves_a_strip_to_the_instrument_track_unmuted_without_a_gate() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    m.apply(C::Mute { strip: s, on: true }, &st);
+    let out = m.apply(C::LowLatency { strip: s, on: true }, &st);
+    let e = &strips(&out)[0];
+    assert!(e.instrument && e.gate.is_none() && !e.mix.mute);
+    assert!(m.apply(C::Gate { strip: s, on: true }, &st).is_empty(), "no gate there");
+    assert_eq!(m.vm().strips[0].name, "Instrument");
+    assert_eq!(m.vm().master.instrument_strips, 1);
+}
+
+#[test]
+fn the_gate_and_its_threshold_go_live_and_are_saved() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    assert_eq!(
+        m.apply(C::Gate { strip: s, on: true }, &st),
+        [EngineChange::Gate {
+            strip: 0,
+            on: true,
+            threshold_db: -50.0
+        }]
+    );
+    assert_eq!(
+        m.apply(C::Threshold { strip: s, db: -120.0 }, &st),
+        [EngineChange::Gate {
+            strip: 0,
+            on: true,
+            threshold_db: -100.0
+        }]
+    );
+    let back = Mixer::load(&st);
+    assert_eq!(strips(&back.start())[0].gate, Some((true, -100.0)));
+    assert_eq!(back.vm().strips[0].gate.as_ref().unwrap().text, "−100 dB");
+}
+
+#[test]
+fn protect_is_saved_as_todays_on_or_off() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    assert_eq!(m.apply(C::Protect(false), &st), [EngineChange::Protect { on: false }]);
+    assert_eq!(st.get("protect").as_deref(), Some("off"));
+    assert!(!Mixer::load(&st).vm().master.protect);
+}
+
+fn fx(uid: &str, name: &str, vendor: &str) -> Plugin {
+    Plugin {
+        uid: uid.into(),
+        name: name.into(),
+        vendor: vendor.into(),
+    }
+}
+
+#[test]
+fn slots_take_any_plug_in_bypass_reorder_move_copy_and_are_saved() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme"), fx("VST3-t3k", "Amp", "TONE3000")]),
+        &st,
+    );
+    let out = m.apply(
+        C::Place {
+            at: at(0, 0),
+            uid: Some("VST3-fuzz".into()),
+        },
+        &st,
+    );
+    let EngineChange::Place {
+        strip: 0,
+        slot: 0,
+        insert: Some(i),
+    } = &out[0]
+    else {
+        panic!("{out:?}")
+    };
+    assert_eq!(i.name, "Fuzz");
+    m.apply(
+        C::Place {
+            at: at(0, 1),
+            uid: Some("VST3-t3k".into()),
+        },
+        &st,
+    );
+    assert_eq!(
+        m.apply(C::Bypass { at: at(0, 0), on: true }, &st),
+        [EngineChange::Bypass {
+            strip: 0,
+            slot: 0,
+            on: true
+        }]
+    );
+    let vm = m.vm();
+    let v = &vm.strips[0];
+    assert_eq!(v.slots_shown, 3);
+    assert_eq!(v.slots[0].label, "Input 1 slot 1: Fuzz, bypassed");
+    assert_eq!(v.slots[1].credit.as_deref(), Some("Powered by TONE3000"));
+    assert_eq!(v.slots[2].label, "Input 1 slot 3: empty");
+
+    // a drag within the strip: the ones between shift over
+    let out = m.apply(
+        C::MoveInsert {
+            from: at(0, 0),
+            to: at(0, 2),
+            copy: false,
+        },
+        &st,
+    );
+    let EngineChange::Reorder { strip: 0, order } = &out[0] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(order[..4], [1, 2, 0, 3], "the running plug-ins move; nothing reloads");
+    let names: Vec<_> = m.vm().strips[0].slots[..3].iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, [Some("Amp".into()), None, Some("Fuzz".into())]);
+    assert!(m.vm().strips[0].slots[2].bypass, "bypass moves with it");
+
+    // Alt-drag onto another strip: a copy, state and all
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: "USB mic".into(),
+            low_latency: false,
+        },
+        &st,
+    );
+    let out = m.apply(
+        C::MoveInsert {
+            from: at(0, 0),
+            to: at(1, 4),
+            copy: true,
+        },
+        &st,
+    );
+    assert!(matches!(&out[0], EngineChange::Place { strip: 1, slot: 4, insert: Some(i) } if i.uid == "VST3-t3k"));
+    assert_eq!(
+        m.vm().strips[0].slots[0].name.as_deref(),
+        Some("Amp"),
+        "the original stays"
+    );
+
+    // a plain drag onto another strip swaps the two slots, plug-ins and all
+    let out = m.apply(
+        C::MoveInsert {
+            from: at(0, 2),
+            to: at(1, 0),
+            copy: false,
+        },
+        &st,
+    );
+    assert_eq!(
+        out,
+        [EngineChange::Move {
+            from: (0, 2),
+            to: (1, 0)
+        }]
+    );
+    assert!(m.vm().strips[1].slots[0].bypass, "the bypassed Fuzz went over");
+    // a knob turned in its editor is kept with its slot, never onto a plug-in placed there since
+    for (slot, state) in [(0, "AAEC"), (4, "lost")] {
+        let uid = "VST3-fuzz".into();
+        m.apply(
+            C::SlotState {
+                strip: 1,
+                slot,
+                uid,
+                state: state.into(),
+            },
+            &st,
+        );
+    }
+    let out = m.apply(
+        C::MoveInsert {
+            from: at(1, 0),
+            to: at(0, 9),
+            copy: true,
+        },
+        &st,
+    );
+    assert!(matches!(&out[0], EngineChange::Place { insert: Some(i), .. } if i.state.as_deref() == Some("AAEC")));
+    assert_eq!(m.vm().strips[1].slots[4].uid.as_deref(), Some("VST3-t3k"));
+
+    // saved under each strip's rack key, and read back
+    let back = Mixer::load(&st).vm();
+    assert_eq!(
+        back.strips[1].slots[0].name.as_deref(),
+        Some("VST3-fuzz"),
+        "named by uid until a scan"
+    );
+    assert!(back.strips[1].slots[0].bypass);
+    assert_eq!(back.strips[1].slots[4].uid.as_deref(), Some("VST3-t3k"));
+
+    // removing the last insert drops the rack
+    m.apply(
+        C::Place {
+            at: at(1, 4),
+            uid: None,
+        },
+        &st,
+    );
+    assert_eq!(st.keys().iter().filter(|k| k.starts_with("rack:")).count(), 2);
+    assert!(
+        m.apply(C::OpenEditor(at(1, 4)), &st).is_empty(),
+        "an empty slot has no editor"
+    );
+    assert_eq!(
+        m.apply(C::OpenEditor(at(0, 0)), &st),
+        [EngineChange::OpenEditor { strip: 0, slot: 0 }]
+    );
+    m.apply(
+        C::InsertFailed {
+            strip: 0,
+            slot: 0,
+            reason: "no bundle".into(),
+        },
+        &st,
+    );
+    assert_eq!(m.vm().strips[0].slots[0].problem.as_deref(), Some("no bundle"));
+}
+
+#[test]
+fn a_saved_rack_drops_the_cut_built_ins_with_one_line() {
+    let st = MemStorage::default();
+    st.set("inputs", r#"[{"id":"x","type":"guitar","key":"k1","gain":1}]"#);
+    st.set(
+        "rack:k1",
+        r#"{"slots":[{"uid":"builtin:eq"},{"uid":"VST3-amp"},{"uid":"builtin:reverb","bypass":true},null,null,null,null,null,null,null,null,null,null,null,null],"dry":true}"#,
+    );
+    let mut m = Mixer::load(&st);
+    let v = &m.vm().strips[0];
+    assert_eq!(
+        v.note.as_deref(),
+        Some("EQ, Reverb were removed: add plug-ins for them")
+    );
+    assert_eq!(v.slots[1].uid.as_deref(), Some("VST3-amp"));
+    assert!(v.slots[0].name.is_none() && v.slots[2].name.is_none());
+    m.apply(C::Bypass { at: at(0, 1), on: true }, &st);
+    let saved: serde_json::Value = serde_json::from_str(&st.get("rack:k1").unwrap()).unwrap();
+    assert_eq!(saved["dry"], true, "the rest of the rack is kept");
+    assert!(saved["slots"][0].is_null());
+}
+
+#[test]
+fn strips_move_and_go_but_the_last_stays() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    for label in ["B", "C"] {
+        m.apply(
+            C::AddInput {
+                id: label.into(),
+                label: label.into(),
+                low_latency: false,
+            },
+            &st,
+        );
+    }
+    m.apply(
+        C::Move {
+            strip: StripId(2),
+            to: 0,
+        },
+        &st,
+    );
+    let ids: Vec<u32> = m.vm().strips.iter().map(|s| s.id.0).collect();
+    assert_eq!(ids, [2, 0, 1]);
+    assert_eq!(m.vm().strips[0].number, 1);
+    m.apply(C::Remove(StripId(0)), &st);
+    m.apply(C::Remove(StripId(1)), &st);
+    assert!(m.apply(C::Remove(StripId(2)), &st).is_empty());
+    assert_eq!(m.vm().strips.len(), 1);
+    assert_eq!(Mixer::load(&st).vm().strips[0].source, "C");
+}
+
+#[tokio::test]
+async fn the_task_starts_the_engine_then_follows_commands() {
+    let st = MemStorage::default();
+    let (mut core, task) = spawn_mixer(st.clone());
+    let task = tokio::spawn(task);
+    core.commands
+        .send(C::Send {
+            strip: StripId(0),
+            on: false,
+        })
+        .unwrap();
+    core.vm.changed().await.unwrap();
+    assert!(!core.vm.borrow().strips[0].send);
+    assert_eq!(core.vm.borrow().revision, 1);
+    assert!(matches!(core.engine.recv().await, Some(EngineChange::Strips(_))));
+    assert!(matches!(
+        core.engine.recv().await,
+        Some(EngineChange::Monitor { on: false })
+    ));
+    assert!(matches!(
+        core.engine.recv().await,
+        Some(EngineChange::Protect { on: true })
+    ));
+    assert!(matches!(core.engine.recv().await, Some(EngineChange::Mix { mix, .. }) if !mix.send));
+    drop(core.commands);
+    task.await.unwrap();
+}

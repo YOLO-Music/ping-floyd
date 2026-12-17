@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use pf_proto::{MemberId, MsgId, Presence, Profile, Reply, Search, Src};
+use pf_proto::{AdminReq, MemberId, MsgId, Presence, Profile, Reply, Search, Src};
 
 /// A room server's WebSocket address, e.g. `wss://ping.shittydev.com/room/jam` or `ws://127.0.0.1:8787/room/x`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -172,6 +172,8 @@ pub enum Command {
     SetAvatar(Option<String>),
     /// Our name colour and font, and about me. Kept across joins and sent after every welcome.
     SetProfile(Profile),
+    /// An admin request (or `/claim`, `/ee`): the room checks we may, and answers with a notice.
+    Admin(AdminReq),
     /// The jam room (jam-next.md).
     Jam(crate::jam::state::JamCmd),
 }
