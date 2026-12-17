@@ -32,8 +32,9 @@ pub use call::{AudioQuality, CallEvent, CallVm, Ears, Gains, VoiceBuffer};
 pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 pub use mixer::{
-    COLORS, EngineChange, EngineInput, EngineMix, EngineSlot, EngineStrip, FLOOR_DB, GATE_DB, GateVm, MasterVm, Mixer,
-    MixerCommand, MixerCore, MixerVm, Plugin, SLOTS, SlotAt, SlotVm, StripId, StripVm, Track, spawn_mixer,
+    AudioDeviceVm, COLORS, EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, FLOOR_DB,
+    GATE_DB, GateVm, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm, Plugin, SLOTS, SlotAt, SlotVm, StripId,
+    StripVm, Track, spawn_mixer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};
