@@ -122,7 +122,7 @@
     }
     const fit = () => {
       height = `${vv.height}px`;
-      scrollTo(0, 0);
+      if (vv.scale === 1) scrollTo(0, 0); // zoomed in, a pan is the user's own
     };
     fit();
     vv.addEventListener('resize', fit);
