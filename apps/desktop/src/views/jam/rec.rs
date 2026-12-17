@@ -63,8 +63,8 @@ pub(super) struct Rec {
     /// The Bluetooth hint was said (once ever).
     bt_said: bool,
     phase: Phase,
-    /// When each armed strip was last heard (No signal), and whether that's being listened for.
-    heard: RefCell<BTreeMap<String, Instant>>,
+    /// When each armed strip was last heard and whether it says No signal; whether that's being listened for.
+    heard: RefCell<BTreeMap<String, (Instant, bool)>>,
     listening: Cell<bool>,
 }
 
@@ -84,6 +84,16 @@ struct Kept {
 
 /// Today's offset field's range, in ms.
 const OFFSET_MAX: f64 = 1_000.0;
+
+/// One armed strip's tick: `h` is when it was last heard and whether it says No signal. True when that flips: compared
+/// with what it last showed, not now against now (that never flipped, so No signal waited for some other repaint).
+fn hear(h: &mut (Instant, bool), loud: bool, now: Instant) -> bool {
+    if loud {
+        h.0 = now;
+    }
+    let quiet = now - h.0 > QUIET;
+    std::mem::replace(&mut h.1, quiet) != quiet
+}
 
 fn kept(dir: &std::path::Path) -> Kept {
     std::fs::read(dir.join("rec.json"))
@@ -155,7 +165,7 @@ impl JamView {
             })
             .detach();
         }
-        (self.rec.heard.borrow().get(key)).is_some_and(|t| t.elapsed() > QUIET)
+        (self.rec.heard.borrow().get(key)).is_some_and(|h| h.1)
     }
 
     /// Each armed strip's level: heard now, or how long it's been; a repaint when one goes quiet or comes back.
@@ -177,11 +187,8 @@ impl JamView {
             let Some(i) = strips.iter().position(|s| s.0 == k) else {
                 continue;
             };
-            let was = heard.get(&k).is_some_and(|t| now - *t > QUIET);
-            if self.player.rms(i) > HEARD || !heard.contains_key(&k) {
-                heard.insert(k.clone(), now);
-            }
-            flipped |= was != heard.get(&k).is_some_and(|t| now - *t > QUIET);
+            let h = heard.entry(k).or_insert((now, false));
+            flipped |= hear(h, self.player.rms(i) > HEARD, now);
         }
         if flipped {
             cx.notify();
@@ -586,6 +593,11 @@ impl JamView {
             p @ Phase::Locking(_) => p,
         };
         let going = !matches!(phase, Phase::Idle);
+        // the mixer holds a Shared/exclusive switch (a device reopen) until the take ends
+        self.player.mixer(pf_core::MixerCommand::Taking(matches!(
+            phase,
+            Phase::Recording { .. } | Phase::Stopping { .. }
+        )));
         self.rec.phase = phase;
         cx.notify();
         going
@@ -831,6 +843,23 @@ impl JamView {
                 s.open_menu(format!("Record on {track}"), e.position(), items, w, cx);
             }));
         let bang = late.map(|(why, s)| late_bang(&t.name, i, why, &s, cx));
+        // today's tiny DRY tag (#639): armed here, and its strip also records a dry copy
+        let dry = (here.as_ref())
+            .and_then(|k| self.player.strip_vm(k))
+            .filter(|(_, v)| v.record_dry == Some(true))
+            .map(|(_, v)| {
+                let n = v.name;
+                div()
+                    .id(("jam-dry-tag", i))
+                    .aria_label(format!("{n} also records a dry copy"))
+                    .px(u(3.))
+                    .rounded(u(3.))
+                    .text_size(u(9.))
+                    .text_color(rgb(pal().positive))
+                    .border_1()
+                    .border_color(rgb(pal().positive))
+                    .child("DRY")
+            });
         let none = quiet.map(|n| {
             div()
                 .id(("jam-no-signal", i))
@@ -848,6 +877,7 @@ impl JamView {
                 .items_center()
                 .gap_1()
                 .child(r)
+                .children(dry)
                 .children(bang)
                 .children(none)
                 .into_any_element(),
@@ -929,6 +959,22 @@ fn late_why(s: &StripVm) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn no_signal_shows_after_3_s_of_silence_and_clears_on_signal() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut h = (t0, false);
+        assert!(!super::hear(&mut h, false, at(2_900)), "not yet");
+        assert!(
+            super::hear(&mut h, false, at(3_100)) && h.1,
+            "3 s of silence: it shows, a repaint"
+        );
+        assert!(!super::hear(&mut h, false, at(3_400)), "one repaint, not one a tick");
+        assert!(super::hear(&mut h, true, at(3_600)) && !h.1, "signal: it clears");
+    }
+
     #[test]
     fn bluetooth_looking_names() {
         for n in [
