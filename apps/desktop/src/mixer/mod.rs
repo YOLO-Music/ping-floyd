@@ -5,7 +5,6 @@ mod meter;
 mod saved;
 mod strip;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -42,9 +41,7 @@ pub struct MixerWiring {
     pub vm: watch::Receiver<MixerVm>,
     /// The app's one engine.
     pub engine: Arc<Engine>,
-    /// Where the engine keeps its state.
-    pub state_dir: PathBuf,
-    /// `--mute-audio`: no engine, so no device and no sound.
+    /// `--mute-audio`: the null device, and no plug-in scan.
     pub mute_audio: bool,
 }
 
@@ -98,9 +95,9 @@ pub struct MixerWindow {
 /// Opens the mixer's window: its own, drag it anywhere, resize it (parity "The mixer opens in its own window").
 // shortcut: it opens centred at 940 × 670 each time; remembering its size and place is the window-state follow-up.
 pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<MixerWindow>>> {
+    // the window holds the device open: choosing an input or Low latency opens it, closing the window closes it
+    let _ = w.commands.send(MixerCommand::Shown);
     if !w.mute_audio {
-        w.engine.start(&w.state_dir, w.commands.clone());
-        let _ = w.commands.send(MixerCommand::Resync);
         let (engine, commands) = (w.engine.clone(), w.commands.clone());
         std::thread::spawn(move || {
             let _ = commands.send(MixerCommand::Plugins(engine.scan()));
