@@ -517,6 +517,18 @@ impl Shell {
                     s.open_picker(None, w, cx);
                 }
             }));
+        // today: shown while you have commands of your own to run (an admin, or the room has none)
+        let cmds = (self.am_admin() || !self.people.members.iter().any(|p| p.admin)).then(|| {
+            box_btn("cmd-btn", "Commands", false)
+                .font_weight(gpui::FontWeight::BOLD)
+                .child("/")
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.message.update(cx, |e, cx| e.set_text("/", cx));
+                    w.focus(&s.message.focus_handle(cx), cx);
+                    s.suggest(cx);
+                    cx.notify();
+                }))
+        });
         let picker = self.render_emoji_picker(cx);
         let hint =
             (self.chat.channels.get(self.channel)).map_or_else(|| "Message".into(), |c| format!("Message #{}", c.name));
@@ -546,6 +558,7 @@ impl Shell {
                 .child(smiley)
                 .child(gif)
                 .child(clip)
+                .children(cmds)
                 .children(picker),
         )
     }

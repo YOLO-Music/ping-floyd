@@ -76,6 +76,8 @@ pub enum Notice {
         slot: usize,
         /// The plug-in's name.
         name: String,
+        /// Its uid, so a notice landing after the slot changed marks nothing.
+        uid: String,
     },
     /// It crashed more than 3 times in a minute; it stays stopped until the app sends [`Request::Open`] again.
     GaveUp,
@@ -101,6 +103,9 @@ struct State {
     jam_group: Option<Request>,
     /// Take files armed that may still be open (their `<file>.rec` there): a dead engine's get their `.done` here.
     jam_takes: Vec<PathBuf>,
+    /// The backing track's last `Backing` and `BackingSet` (sent paused after a restart).
+    backing: Option<Request>,
+    backing_set: Option<Request>,
 }
 
 struct Inner {
@@ -193,6 +198,23 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     if let Some(stdin) = &mut g.stdin {
         let _ = wire::write_body(stdin, &body); // a dead pipe: the restart sends the state
     }
+}
+
+/// The backing track as the engine plays it ([`Client::backing`]): samples at 48 kHz.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Backing {
+    /// The playhead.
+    pub pos: u64,
+    /// Its length; 0 until it's loaded.
+    pub len: u64,
+    /// Plays now (its end stops it unless it loops).
+    pub playing: bool,
+    /// Being decoded.
+    pub loading: bool,
+    /// Its file wouldn't decode.
+    pub failed: bool,
+    /// Its peak (linear) since the last look.
+    pub peak: f32,
 }
 
 impl JamHandle {
@@ -288,6 +310,20 @@ impl Client {
             inner: Arc::clone(&self.inner),
             shared: Arc::clone(&self.shared),
             notices: self.notices.clone(),
+        }
+    }
+
+    /// The backing track as the engine plays it; its peak since the last call (for one meter).
+    pub fn backing(&self) -> Backing {
+        let s = &self.shared;
+        let status = s.backing_status.load(Relaxed);
+        Backing {
+            pos: s.backing_pos.load(Relaxed),
+            len: s.backing_len.load(Relaxed),
+            playing: s.backing_playing.load(Relaxed) != 0,
+            loading: status == crate::backing::LOADING,
+            failed: status == crate::backing::FAILED,
+            peak: f32::from_bits(s.backing_peak.swap(0, Relaxed)),
         }
     }
 
@@ -538,6 +574,14 @@ impl State {
             }
             Request::Output { output } => self.output.clone_from(output),
             Request::JamGroupClick { .. } => self.jam_group = Some(request.clone()),
+            Request::Backing { .. } => self.backing = Some(request.clone()),
+            Request::BackingSet { looped, gain, .. } => {
+                self.backing_set = Some(Request::BackingSet {
+                    playing: false,
+                    looped: *looped,
+                    gain: *gain,
+                });
+            }
             // a restart ends a take: it isn't armed again, but its files are closed for it ([`crate::jam::recover`])
             Request::JamArm { takes, .. } => {
                 self.jam_takes.retain(|p| crate::jam::rec_file(p).exists());
@@ -551,7 +595,8 @@ impl State {
             | Request::JamPlay { .. }
             | Request::JamPlayAt { .. }
             | Request::JamStop
-            | Request::JamSeek { .. } => {}
+            | Request::JamSeek { .. }
+            | Request::BackingSeek { .. } => {}
         }
     }
 
@@ -586,6 +631,8 @@ impl State {
         all.extend(self.jam_loop.clone());
         all.extend(self.jam_click.clone());
         all.extend(self.jam_group.clone());
+        all.extend(self.backing.clone());
+        all.extend(self.backing_set.clone());
         all
     }
 
@@ -846,6 +893,7 @@ impl Supervisor {
             strip,
             slot,
             name: plugin.name,
+            uid: plugin.uid,
         });
     }
 

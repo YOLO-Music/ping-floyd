@@ -119,7 +119,7 @@ async function page(phone) {
   // the test reads each call's WebRTC stats (packets and levels), never its sound
   // a Notification stand-in: records what is shown and every ask for permission (headless has no real prompt)
   await send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `window.__notes = []; window.__asked = 0; window.Notification = class { static permission = 'default'; static requestPermission() { __asked++; Notification.permission = 'granted'; return Promise.resolve('granted'); } constructor(title, o) { __notes.push({ title, ...o }); } close() {} };`
+    source: `window.__notes = []; window.__asked = 0; window.Notification = class { static permission = 'default'; static requestPermission() { __asked++; Notification.permission = 'granted'; return Promise.resolve('granted'); } constructor(title, o) { __notes.push({ title, ...o }); } close() {} }; ServiceWorkerRegistration.prototype.showNotification = function (title, o) { __notes.push({ title, ...o, viaSW: true }); return Promise.resolve(); };`
   });
   // the message cue is two oscillators: the test counts what was scheduled, never hears it
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__osc = 0; const co = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { __osc++; return co.call(this); };` });
@@ -386,6 +386,10 @@ try {
   await a.evaluate(`$('[aria-label="Microphone"] .chip:nth-child(2)').click()`);
   check('picking a mic in a call swaps the sent track (replaceTrack) and the voice still flows', (await a.until(`${senderId} !== ${JSON.stringify(wasTrack)}`)) && (await flow(b)).recv > 50 && (await flow(a)).sent > 50);
   await a.evaluate(`$('[aria-label="Microphone"] .chip:nth-child(1)').click()`);
+  await a.evaluate(`$$('.sheet .switch-row').find((x) => /Max everything/.test(x.textContent)).click()`);
+  check('Max everything: a switch in Settings (off by default), kept per device, the voice sender goes to the music rate', await a.until(`const on = $$('.sheet .switch-row').find((x) => /Max everything/.test(x.textContent)).getAttribute('aria-checked') === 'true'; return on && localStorage.maxAll === 'on' && __pcs.some((p) => p.getSenders().some((s) => s.track?.kind === 'audio' && s.getParameters().encodings?.[0]?.maxBitrate === 510000))`, 10000), await a.evaluate(`return JSON.stringify(__pcs.map((p) => p.getSenders().map((s) => s.getParameters().encodings?.[0]?.maxBitrate)))`));
+  await a.evaluate(`$$('.sheet .switch-row').find((x) => /Max everything/.test(x.textContent)).click()`);
+  check('...and off again: back to the Audio quality rate', await a.until(`return localStorage.maxAll === 'off' && __pcs.some((p) => p.getSenders().some((s) => s.track?.kind === 'audio' && s.getParameters().encodings?.[0]?.maxBitrate === 128000))`, 10000));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
   await b.evaluate(`$('.voice-bar .leave').click()`);
@@ -488,7 +492,12 @@ try {
   await a.tap('.tab:nth-child(4)');
   await sleep(3200);
   await say('again');
+  check('the service worker is registered at / and shows it through registration.showNotification', await a.until(`return (await navigator.serviceWorker.getRegistration('/'))?.active?.scriptURL.endsWith('/sw.js') && __notes.some((n) => n.viaSW && n.data?.kind === 'channel' && n.tag === 'channel-general')`), await a.evaluate(`return JSON.stringify(__notes)`));
+  const swh = await a.evaluate(`const r = await fetch('/sw.js'); return r.headers.get('cache-control') + ' ' + (r.headers.get('content-type') ?? '')`);
+  check('/sw.js is served no-cache as JavaScript', /no-cache.*javascript/.test(swh), swh);
   check('away with permission: a browser notification (no toast)', await a.until(`return __notes.some((n) => /bob in #general/.test(n.title) && n.body === 'again') && !$('.toast-card')`), await a.evaluate(`return JSON.stringify(__notes)`));
+  await a.evaluate(`navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open', target: { kind: 'channel', to: 'general' } } }))`);
+  check('a click on a system notification (the worker message) opens its channel', await a.until(`return $('.tab[aria-current]').textContent === 'Chat'`));
   // mute the room for an hour: no more alerts, the title goes amber, Unmute puts it back
   await a.tap('.tab:nth-child(1)');
   await more('Notifications');
@@ -558,6 +567,39 @@ try {
   await fill(a, '.song-chat input', 'nice bass');
   await a.evaluate(`$('.song-chat button[type=submit]').click()`);
   check('song chat: a message about the song shows in the song', await a.until(`return /nice bass/.test($('.song-chat').textContent)`, 10000));
+  // song notes and markers (#1168): added at the playhead, replied to, resolved, shared; markers jump, rename, delete
+  const noteSend = async (text) => (await fill(a, '.notes form input', text), a.evaluate(`$('.notes form').requestSubmit()`));
+  await noteSend('check the @ann intro');
+  check('Notes: a note added at the playhead shows with its bar, under Open', await a.until(`return /check the @ann intro/.test($('.note-list').textContent) && /bar 1, 0:/.test($('.note').textContent) && /1 open/.test($('.notes h3').textContent)`, 10000), await a.evaluate(`return $('.notes')?.textContent.slice(0, 160)`));
+  await clickText(a, '.notes .chip', 'Reply');
+  await noteSend('on it');
+  check('Notes: a reply shows under the note', await a.until(`return /on it/.test($('.note .reply')?.textContent ?? '')`, 10000));
+  await clickText(a, '.notes .segment button', '@me');
+  check('Notes: @me lists the note that names you', await a.until(`return /check the @ann intro/.test($('.note-list').textContent)`));
+  await clickText(a, '.notes .segment button', 'Mine');
+  check('Notes: Mine lists your own, and Edit changes it', await a.until(`return !!$('.note')`) && (await clickText(a, '.notes .chip', 'Edit'), await noteSend('check the @ann intro, again'), await a.until(`return /again/.test($('.note-text')?.textContent ?? '') && /edited/.test($('.note')?.textContent ?? '')`, 10000)));
+  await clickText(a, '.note .chip', 'Resolve');
+  check('Notes: Resolve takes it off Open (0 open) and onto Resolved', await a.until(`return /0 open/.test($('.notes h3').textContent)`, 10000) && (await clickText(a, '.notes .segment button', 'Resolved'), await a.until(`return /again/.test($('.note.done')?.textContent ?? '') && /resolved by ann/.test($('.note.done').textContent)`)));
+  await clickText(a, '.note .chip', 'Reopen');
+  await clickText(a, '.notes .segment button', 'Open');
+  await a.until(`return !!$('.note')`);
+  await click(a, '.note [aria-label="Share this spot in the song\'s chat"]');
+  check('Share this spot: a 📍 jam:<song>@<bar> line goes to the song chat', await a.until(`return /📍.*jam:[^ ]+@1/.test($('.song-chat').textContent)`, 10000), await a.evaluate(`return $('.song-chat').textContent.slice(-120)`));
+  await click(a, '[aria-label="Add a marker at the playhead"]');
+  check('Markers: one at the playhead, named Marker 1, on a bar', await a.until(`return /Marker 1/.test($('.marker')?.textContent ?? '') && /bar 1/.test($('.marker').textContent)`, 10000));
+  await click(a, '[aria-label="Rename Marker 1"]');
+  await noteSend('Chorus');
+  check('Markers: rename', await a.until(`return /Chorus/.test($('.marker')?.textContent ?? '')`, 10000));
+  await a.evaluate(`const r = $('.playhead'); r.value = 0; r.dispatchEvent(new Event('change', { bubbles: true }))`);
+  await click(a, '.marker .chip');
+  check('Markers: tapping one moves the playhead to it', await a.until(`return parseFloat($('.playhead').value) > 0`));
+  await click(a, '[aria-label="Delete Chorus"]');
+  check('Markers: delete asks first', await a.evaluate(`return /Delete Chorus\?/.test($('.notes .confirm-bar')?.textContent ?? '')`));
+  await clickText(a, '.notes .confirm-bar button', 'Delete');
+  check('Markers: …and it goes', await a.until(`return !$('.marker') && /No markers/.test($('.notes').textContent)`, 10000));
+  await click(a, '.note .chips-row button:nth-last-child(1)');
+  await clickText(a, '.notes .confirm-bar button', 'Delete');
+  check('Notes: delete asks first, then it goes', await a.until(`return !$('.note') && /No open notes/.test($('.notes').textContent)`, 10000));
   await click(a, '.song-head button');
   check('Back again: Close, the list is back', await a.until(`return !!$('.songs') && !$('.song')`));
   // scheduled jams: a phone schedules, a computer answers
@@ -573,7 +615,12 @@ try {
   await clickText(b, 'dialog .event .segment button', 'Maybe');
   check('RSVP: Maybe is the answer shown on this device', await b.until(`return $('dialog .event .segment [aria-pressed=true]')?.textContent === 'Maybe'`, 10000));
   await b.key('Escape');
-  await click(a, '.event .chips-row button:nth-child(2)');
+  await a.evaluate(`const mk = URL.createObjectURL; URL.createObjectURL = (b) => ((window.__blob = b), mk.call(URL, b))`);
+  await a.evaluate(`window.__dl = []; const c = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) return void __dl.push({ name: this.download, href: this.href }); return c.call(this); }`);
+  await clickText(a, '.event .chip', 'Add to calendar');
+  const ics = await a.until(`const d = __dl[0]; return d && { name: d.name, blob: d.href.startsWith('blob:'), text: await __blob.text() }`);
+  check('Add to calendar: pf-core\'s .ics downloads as "<title>.ics" (UTC times, the room and place, CRLF)', ics?.name === 'Friday jam.ics' && ics.blob && ics.text.startsWith('BEGIN:VCALENDAR\r\nVERSION:2.0\r\n') && /SUMMARY:Friday jam\r\n/.test(ics.text) && ics.text.includes(`LOCATION:Ping Floyd: ${room}`) && /DTSTART:\d{8}T\d{6}Z\r\n/.test(ics.text) && ics.text.endsWith('END:VCALENDAR\r\n'), JSON.stringify(ics));
+  await clickText(a, '.event .chip', 'Delete');
   await clickText(a, '.rows button', 'Delete');
   check('Delete a jam: it goes from the list', await a.until(`return /No jams scheduled/.test($('.schedule').textContent)`, 10000));
   check('the Jams tab shows its dot while a song is new to you', await a.evaluate(`return $$('.tabs .tab')[2].classList.contains('dot') === ($$('.songs .new-dot').length > 0)`));
@@ -589,6 +636,14 @@ try {
   await fill(a, '[aria-label="New text channel"]', 'jamchan');
   await a.evaluate(`$('[aria-label="New text channel"]').form.requestSubmit()`);
   check('Channels: add a text channel; it shows in the room', await a.until(`return /# jamchan/.test($('.rs-list').textContent)`, 10000));
+  await click(a, '[aria-label="Edit the topic of jamchan"]');
+  await fill(a, '[aria-label="Topic of jamchan"]', 'Riffs only');
+  await a.evaluate(`$('[aria-label="Topic of jamchan"]').form.requestSubmit()`);
+  check('Topic editor: an admin sets a channel\'s topic; it shows under the channel once the room says it', await a.until(`return /Riffs only/.test($('.rs-list').textContent)`, 10000));
+  await click(a, '[aria-label="Edit the topic of jamchan"]');
+  check('Topic editor: the field starts with the current topic, Save becomes Clear when emptied', await a.evaluate(`const i = $('[aria-label="Topic of jamchan"]'); const was = i.value; i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); return was === 'Riffs only' && $('.search button.primary').textContent.trim() === 'Clear'`));
+  await a.evaluate(`$('[aria-label="Topic of jamchan"]').form.requestSubmit()`);
+  check('Topic editor: Clear removes it', await a.until(`return !/Riffs only/.test($('.rs-list').textContent)`, 10000));
   await fill(a, '[aria-label="New voice channel"]', 'booth');
   await a.evaluate(`$('[aria-label="New voice channel"]').form.requestSubmit()`);
   check('Channels: add a voice channel', await a.until(`return $$('.rs-list')[1]?.textContent.includes('booth')`, 10000));
@@ -771,7 +826,18 @@ try {
   await a.evaluate(`$$('.sheet .rows button').at(-1).click()`); // Cancel
   await a.until(`return !$('.sheet')`);
   await hold('.voice-chan.here');
-  check('phone: a long press on a voice channel opens its menu', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice'`));
+  check('phone: a long press on a voice channel opens its menu (Leave voice, Copy link)', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice' && /Copy link/.test($$('.sheet .rows button').at(-1).textContent)`));
+  const chan = (await a.evaluate(`return $('.voice-chan.here').textContent.replace('🔊', '').trim()`));
+  await a.evaluate(`window.__clip = null; navigator.clipboard.writeText = async (t) => void (__clip = t)`);
+  await clickText(a, '.sheet .rows button', 'Copy link');
+  check('Copy link: the Clipboard API gets pf:voice:<channel> and a toast says so', await a.until(`return __clip === ${JSON.stringify(`pf:voice:${chan}`)} && $('.toast')?.textContent === 'Link copied.'`), await a.evaluate(`return __clip + ' | ' + $('.toast')?.textContent`));
+  await a.evaluate(`document.execCommand = () => { window.__fb = document.querySelector('textarea[readonly]')?.value; return true; }; navigator.clipboard.writeText = async () => { throw new Error('no'); }`);
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await hold('.voice-chan.here');
+  await a.until(`return !!$('.sheet')`);
+  await clickText(a, '.sheet .rows button', 'Copy link');
+  check('Copy link: without the Clipboard API a hidden field and execCommand copy it', await a.until(`return __fb === ${JSON.stringify(`pf:voice:${chan}`)}`), await a.evaluate(`return String(window.__fb)`));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
   check("Escape closes a drawer menu's sheet, not the drawer", await a.evaluate(`return !!$('.drawer.open')`));
@@ -826,6 +892,62 @@ try {
   wr = wrangler();
   await up(SITE);
   check('…and the page rejoins by itself, still in voice', await a.until(`return !$('.pill') && !!$('.voice-bar')`, 70000));
+
+  // --- The account on the web (accounts.md): username and password, the recovery code, Manage, sign out, sign in again.
+  // The main test server is open (no private list), so a password account can be made. Secrets stay encrypted on the device. ---
+  const e = await page(false);
+  const user = `web${Date.now().toString(36)}`;
+  const PW = 'a long enough pw 1';
+  await e.go(SITE);
+  await e.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await e.shot('web-account-join');
+  await click(e, '#account-open');
+  check('the join card offers Sign in or create an account to a guest; the dialog has Sign in / Create account and Forgot your password?', await e.until(`return $$('.acct-form').length === 1 && $$('.sheet .segment button').map((x) => x.textContent).join() === 'Sign in,Create account' && /Forgot your password\\?/.test($('.acct-form').textContent)`));
+  await e.shot('web-account-in');
+  await clickText(e, '.sheet .segment button', 'Create account');
+  await fill(e, '[aria-label=Username]', user);
+  await fill(e, '[aria-label=Password]', 'short');
+  check('Create account waits for a password of 10 or more', await e.evaluate(`return $('.acct-form button.primary').disabled`));
+  await e.evaluate(`window.__clip = null; navigator.clipboard.writeText = async (t) => void (__clip = t)`);
+  await fill(e, '[aria-label=Password]', PW);
+  await e.evaluate(`$('.acct-form').requestSubmit()`);
+  check('sign-up: the recovery code is shown once (monospace) with Copy and I saved it', await e.until(`return /^\\S{20,}$/.test($('[data-recovery]')?.textContent.trim() ?? '')`, 20000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 120)`));
+  await e.shot('web-account-recovery');
+  const code = await e.evaluate(`return $('[data-recovery]').textContent.trim()`);
+  await clickText(e, '.sheet .chip', 'Copy');
+  check('Copy puts the code on the clipboard', await e.until(`return __clip === ${JSON.stringify(code)} && $('.toast')?.textContent === 'Recovery code copied.'`));
+  await clickText(e, '.sheet button', 'I saved it');
+  check('Manage opens signed in: the name, this device in the devices list, what syncs', await e.until(`const t = $('.sheet')?.textContent ?? ''; return t.includes(${JSON.stringify(user)}) && /\\(this one\\)/.test(t) && /encrypted on this device first/.test(t)`, 15000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 200)`));
+  await e.shot('web-account-manage');
+  await e.key('Escape');
+  await e.until(`return !$('.sheet')`);
+  check('the join card says Signed in as the account, with Manage and Sign out', await e.evaluate(`return $('.acct-line strong')?.textContent === ${JSON.stringify(user)} && $$('.acct-line .text-link').map((x) => x.textContent).join() === 'Manage,Sign out' && !!localStorage.account`));
+  await join(e, `${room}acct`, user);
+  check('the signed-in guest joins a room', await e.until(`return !!$('.sidebar')`, 20000));
+  await sleep(6000); // a scan every 2 s, the send 1.5 s later
+  const token = await e.evaluate(`return localStorage.account`);
+  const synced = await (await fetch(`${SITE}/account/settings`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ token, enc: 'v1' }) })).text();
+  const key = await e.evaluate(`return localStorage.accountKey`);
+  check('secrets rule: the account holds the rooms only as ciphertext (enc v1), never the password or the key', /\\"enc\\":\\"v1\\"/.test(synced) && /"rooms":\{"v":"\{\\"enc/.test(synced) && !synced.includes('pf-web-test-pw') && !!key && !synced.includes(key), synced.slice(0, 300));
+  await click(e, '[aria-label="Settings"]');
+  await e.until(`return !!$('[data-account]')`);
+  check('Settings has an Account row saying who is signed in', await e.evaluate(`return $('[data-account]').textContent.includes('Signed in as ${user}')`));
+  await click(e, '[data-account]');
+  await e.until(`return /\\(this one\\)/.test(document.body.textContent)`);
+  await clickText(e, '.rows button', 'Sign out');
+  check('Sign out asks about the rooms, admin keys and jam key on this device', await e.until(`return /Also remove your rooms, admin keys and jam key from this device\\?/.test(document.body.textContent)`, 15000), await e.evaluate(`return document.body.textContent.slice(-200)`));
+  await clickText(e, '.sheet button', 'Keep them');
+  check('...Keep them: signed out, the session gone, this device\'s rooms kept', await e.until(`return !localStorage.account && !!localStorage.rooms`, 15000), await e.evaluate(`return Object.keys(localStorage).join()`));
+  await e.go(SITE);
+  await e.until(`return !!$('#account-open')`, 15000);
+  await click(e, '#account-open');
+  await fill(e, '[aria-label=Username]', user);
+  await fill(e, '[aria-label=Password]', 'wrong password!!');
+  await e.evaluate(`$('.acct-form').requestSubmit()`);
+  check('a wrong password says so, in the account\'s words', await e.until(`return /Wrong username or password/.test($('.acct-form [role=alert]')?.textContent ?? '')`, 15000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 200)`));
+  await fill(e, '[aria-label=Password]', PW);
+  await e.evaluate(`$('.acct-form').requestSubmit()`);
+  check('signing in again: signed in (the account\'s settings come down and the page reloads), the key derived on this device', await e.until(`return $('.acct-line strong')?.textContent === ${JSON.stringify(user)} && !!localStorage.account && !!localStorage.accountKey`, 30000), await e.evaluate(`return document.body.textContent.slice(0, 200)`));
 
   // --- Sign in with Discord (#1094): the Next test site's Worker (wrangler.next.toml: private, the accounts in another
   // Worker) beside a stand-in for the real one, as server/next-test.test.js, with a fake Discord; only dev.one is listed ---
@@ -893,10 +1015,10 @@ try {
   await d.go(NSITE);
   check(
     'signed in: the join card says "Signed in as" the account with Sign out; no Discord choice',
-    await d.until(`return $('.acct-line strong')?.textContent === 'dev.one' && !!$('.acct-line .text-link') && !$('.discord-btn')`, 15000)
+    await d.until(`return $('.acct-line strong')?.textContent === 'dev.one' && $$('.acct-line .text-link').map((x) => x.textContent).join() === 'Manage,Sign out' && !$('.discord-btn')`, 15000)
   );
   await sleep(5000); // the account's sync sends the name the join saved (a scan every 2 s, sent at the next)
-  await d.evaluate(`$('.acct-line .text-link').click()`);
+  await d.evaluate(`$$('.acct-line .text-link').at(-1).click()`);
   check('Sign out: the join card again, the session gone, nothing joined', await d.until(`return !!$('.discord-btn') && !localStorage.account && !$('.tabs')`, 10000));
   await d.evaluate(`$('.join-card button.primary').click()`);
   check("a guest is refused on a private server, in the server's words (Host is in the desktop app)", await d.until(`return /^This server is private.*desktop app.$/.test($('.join-status').textContent)`, 10000), await d.evaluate(`return $('.join-status').textContent`));

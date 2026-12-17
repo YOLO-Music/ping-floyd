@@ -352,10 +352,9 @@ impl JamState {
         &mut self,
         song: &str,
         path: &std::path::Path,
-        track: &Value,
-        into: &Value,
-        start: f64,
-        length: f64,
+        (track, into): (&Value, &Value),
+        (start, length): (f64, f64),
+        dry: Option<String>,
     ) {
         let size = disk::size(path).unwrap_or(0);
         // rendered for a song no longer open (it took a while), or nothing came: no upload
@@ -363,10 +362,13 @@ impl JamState {
             disk::remove(path);
             return;
         }
-        let msg = json!({
+        let mut msg = json!({
             "track": track, "into": into, "ext": "wav", "size": size, "start": start.round(), "in": 0,
             "length": length.round(),
         });
+        if let Some(k) = dry {
+            msg["dry"] = json!({ "key": k });
+        }
         let payload = json!({ "import": true, "song": song, "ext": "wav", "path": path.to_string_lossy(), "msg": msg });
         let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "file", &payload, 0));
         self.db_ok(r);

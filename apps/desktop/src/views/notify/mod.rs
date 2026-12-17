@@ -48,7 +48,7 @@ pub(crate) struct NotifyUi {
 
 impl NotifyUi {
     /// Reads the settings, and starts the watchers: notification clicks, and the Saved reminders every 30 s.
-    pub fn new(settings: &std::path::Path, cx: &mut Context<Shell>) -> Self {
+    pub fn new(store: FileStorage, cx: &mut Context<Shell>) -> Self {
         let (clicks, mut rx) = mpsc::unbounded_channel::<Target>();
         cx.spawn(async move |this, cx| {
             while let Some(t) = rx.recv().await {
@@ -66,7 +66,7 @@ impl NotifyUi {
         })
         .detach();
         Self {
-            core: Notifier::new(FileStorage::open(settings.join("notify.json"))),
+            core: Notifier::new(store),
             fx: RoomFx::default(),
             custom: None,
             sound_error: None,
@@ -142,7 +142,7 @@ impl Shell {
     }
 
     /// Where the user looks now, and Do Not Disturb and Deafen, for the next feed.
-    fn notify_view(&mut self) {
+    pub(super) fn notify_view(&mut self) {
         let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         let view = View {
             away: self.notify_ui.core.view.away,
@@ -178,7 +178,7 @@ impl Shell {
     }
 
     /// The title count, the Dock badge and a bounce, on the window outside this update.
-    fn paint_unread(&mut self, attention: bool, cx: &mut Context<Self>) {
+    pub(super) fn paint_unread(&mut self, attention: bool, cx: &mut Context<Self>) {
         let vm = self.notify_ui.core.vm(now_ms());
         let badge = platform::Badge::from_unread(vm.badge.count, vm.badge.dot);
         if self.notify_ui.badge != Some(badge) {
@@ -202,6 +202,24 @@ impl Shell {
                 }
             }));
         });
+    }
+
+    /// A ring while the window is away: the Dock bounce or taskbar flash, and a notification whose click opens the
+    /// caller's DM. Not with Do Not Disturb or a silenced ring (`tone` is false then).
+    pub(super) fn ring_attention(&mut self, title: &str, from: pf_proto::MemberId, cx: &mut Context<Self>) {
+        if !self.notify_ui.away() {
+            return;
+        }
+        self.notify_ui
+            .remind(title, &format!("Open {} to answer", crate::APP_NAME), Target::Dm(from));
+        if let Some(handle) = self.notify_ui.window {
+            cx.defer(move |cx| {
+                drop(handle.update(cx, |_, w, _| {
+                    w.request_attention();
+                    platform::flash_taskbar();
+                }));
+            });
+        }
     }
 
     /// Every frame: the window's handle and its focus changes, once.
@@ -236,6 +254,7 @@ impl Shell {
                 self.voice_ui.show_chat = true;
                 self.open_dm(with, cx);
             }
+            Target::Room(a) => self.switch_to(a, cx),
             Target::Schedule => self.events_ui.want = true,
             Target::Song(id) => {
                 self.pane = super::Pane::Jam;

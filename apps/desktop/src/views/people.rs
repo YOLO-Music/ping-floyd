@@ -119,7 +119,7 @@ pub(crate) fn status_emoji_found(q: &str) -> Vec<&'static pf_core::helpers::emoj
 }
 
 /// A status's emoji must be one of Unicode's (or none).
-fn is_status_emoji(e: &str) -> bool {
+pub(super) fn is_status_emoji(e: &str) -> bool {
     e.is_empty() || pf_core::helpers::emoji::all().iter().any(|x| x.e == e)
 }
 

@@ -124,6 +124,8 @@ struct Host {
     polled: Instant,
     /// The jam song and its transport.
     jam: jam::Control,
+    /// The backing track (the Song strip).
+    backing: crate::backing::Control,
     /// Rebounces under way.
     renders: Vec<crate::render::Running>,
     /// What plays into each aux slot, and what runs for it while a device does.
@@ -159,6 +161,11 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     shared.loading.store(0, Release);
     shared.slow.store(0, Release);
     shared.jam_playing.store(0, Release);
+    shared.backing_pos.store(0, Release);
+    shared.backing_len.store(0, Release);
+    shared.backing_playing.store(0, Release);
+    shared.backing_status.store(0, Release);
+    shared.backing_peak.store(0, Release);
     // Ours from now: what a dead engine left in the rings goes, and friends' backlog isn't played late.
     shared.call.reset_writer();
     shared.instrument.reset_writer();
@@ -214,6 +221,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         rx: Rc::clone(&rx),
         polled: Instant::now(),
         jam: jam::Control::start()?,
+        backing: crate::backing::Control::start()?,
         renders: Vec::new(),
         aux: [const { None }; AUX],
         sides: [const { None }; AUX],
@@ -273,7 +281,10 @@ impl Host {
                     | Request::JamSeek { .. }
                     | Request::JamLoop { .. }
                     | Request::JamClick { .. }
-                    | Request::JamRecord { .. },
+                    | Request::JamRecord { .. }
+                    | Request::Backing { .. }
+                    | Request::BackingSet { .. }
+                    | Request::BackingSeek { .. },
                 )
                 | Err(_) => true,
                 Ok(Request::Gate { strip, .. }) => self.gates.get(*strip).is_some_and(Option::is_some),
@@ -357,6 +368,9 @@ impl Host {
             | Request::JamLoop { .. }
             | Request::JamClick { .. }
             | Request::JamRecord { .. } => self.jam.request(request),
+            Request::Backing { path } => self.backing.load(path, &self.shared),
+            Request::BackingSet { playing, looped, gain } => self.backing.set(playing, looped, gain),
+            Request::BackingSeek { to } => self.backing.seek(to, &self.shared),
             // its plug-ins load here: marked slow, so the watchdog gives a heavy one its time
             Request::JamRender(r) => self.slow(|h| h.render(r)),
             Request::JamArm { takes, adjust } => {
@@ -566,6 +580,7 @@ impl Host {
         let mut plugs = None;
         let opened = {
             let (shared, first_output, probe, jam) = (&self.shared, &self.first_output, &self.probe, &self.jam);
+            let backing = &mut self.backing;
             let mut make = || -> Box<dyn AudioCallback> {
                 let (engine, mut c) = Engine::new();
                 let outs = [c.take_call_out(), c.take_instrument_out()];
@@ -579,7 +594,8 @@ impl Host {
                     Arc::clone(first_output),
                     Arc::clone(probe),
                 )
-                .with_jam(player);
+                .with_jam(player)
+                .with_backing(backing.player(shared));
                 let (edge, p) = edge::edge(Box::new(callback));
                 plugs = Some(p);
                 Box::new(edge)
@@ -1141,6 +1157,7 @@ impl Host {
         self.shared.beat.fetch_add(1, Relaxed);
         self.flush();
         self.jam.tick();
+        self.backing.tick(&self.shared);
         self.renders.retain(|r| !r.done());
         let mut events = Vec::new();
         let mut stopped = None;

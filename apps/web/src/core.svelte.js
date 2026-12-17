@@ -8,7 +8,7 @@ export const core = $state({
   room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [], cameras: [], instruments: [], shares: [] } },
   chat: { channels: [], songs: [], dms: [], search: null, emoji: [] },
   // pf-core's JamVm: the song list, the open song as the room will have it, and where a take downloads from
-  jam: { songs: [], open: null, status: null, blobUrl: '', voices: {}, voice: null },
+  jam: { songs: [], open: null, status: null, blobUrl: '', voices: {}, voice: null, me: '' },
   people: { members: [], offline: [] },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
   account: { ready: false, signedIn: null, discordOn: false, private: false, discordWaiting: false, busy: false },
@@ -70,14 +70,21 @@ function onEvent({ t, c }) {
 
 // Sign in with Discord (accounts.md): the join card's error line and "not on this server's list" card, and a sign-in
 // on its way to Discord's page (the button stays busy while the page goes)
-export const signin = $state({ error: '', notListed: '', going: false });
+// `dialog` is the account dialog ('in' | 'manage' | null), `ask` the core's yes/no question ('addRooms' | 'removeSecrets',
+// with `someStay`), `recovery` the code to show once.
+export const signin = $state({ error: '', notListed: '', going: false, dialog: null, ask: null, someStay: false, recovery: null });
 // the account's settings came down: the page reloads once the account is idle (after its toast, which waits for the reload)
 let reloading = false;
 // back from Discord: the flow to finish once the account's launch is done (a launch that reloads carries it over)
 let resume = null;
+let acctVm = null;
+/** The dialog's question was answered or its recovery code saved: a reload that waited for it may go now. */
+export const settled = () => acctVm && onAccountVm(acctVm);
 function onAccountVm(v) {
+  acctVm = v;
   if (!v.ready) return;
   if (reloading && !v.busy) {
+    if (signin.ask || signin.recovery) return; // the settings are in; the reload waits for the person
     if (!resume) return location.reload();
     sessionStorage.discordFlow = resume;
     return location.replace(`${location.pathname}?discord=1`);
@@ -105,10 +112,10 @@ function onAccount({ t, c }) {
     if (sessionStorage.discordRejoin) sessionStorage.retry = sessionStorage.discordRejoin;
     delete sessionStorage.discordRejoin;
   }
-  // shortcut: the web signs in with Discord only, so it has no sync key and the account never asks these (no key, nothing
-  // sealed to add or remove); No keeps everything here. Ask on the page once password sign-in comes to the web.
-  else if (t === 'askAddRooms') account('addRooms', false);
-  else if (t === 'askRemoveSecrets') account('removeSecrets', false);
+  else if (t === 'askAddRooms') signin.ask = 'addRooms';
+  else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay);
+  else if (t === 'recovery') signin.recovery = c.code;
+  else if (t === 'signedOut') signin.dialog = null;
 }
 
 const deviceLabel = () => {
@@ -156,6 +163,7 @@ export async function start() {
   app.setOutputDevice(localStorage.outId ?? '');
   // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
   addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
+  if (maxAll.on) send('setMaxEverything', true); // per device, kept by the core across rooms
   core.ready = true;
 }
 
@@ -183,6 +191,13 @@ export function discordSignIn(link, address, password) {
 }
 
 // --- The call's media (pf-wasm's calls): the mic, and on an iPhone the loudspeaker or the earpiece (web.md) ---
+// Max everything (per device, off by default): speech at the music rate too (pf-core's `SetMaxEverything`)
+export const maxAll = $state({ on: localStorage.maxAll === 'on' });
+export function setMaxAll(on) {
+  maxAll.on = on;
+  put('maxAll', on ? 'on' : 'off');
+  send('setMaxEverything', on);
+}
 export const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 // WebKit plays <audio> from the earpiece while the mic is open (bug 230902), Web Audio from the loudspeaker
 export const speaker = $state({ on: localStorage.speaker !== 'off' });

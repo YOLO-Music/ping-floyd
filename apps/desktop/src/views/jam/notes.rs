@@ -5,7 +5,7 @@
 
 use gpui::{
     AppContext as _, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
+    StatefulInteractiveElement, Styled, Window, div, prelude::*, rgb,
 };
 use pf_core::Command;
 use pf_core::jam::state::JamCmd;
@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 
 use super::model::{Marker, Note, Song};
 use super::side::Side;
-use super::{CYCLE_H, JamView, LIT, PUNCH_H, RATE, RULER_H, btn, ibtn, u};
+use super::{JamView, LIT, MARK_H, RATE, RULER_H, btn, ibtn, u};
 use crate::palette::pal;
-use crate::widgets::TextInput;
+use crate::widgets::{MenuItem, TextInput};
 
 /// Which notes the panel lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -149,7 +149,13 @@ impl JamView {
 
     /// "Share this spot": a chat line that opens the song at this bar for whoever clicks it.
     pub(super) fn share_spot(&mut self, bar: u32, what: &str) {
-        let (Some(channel), Some(s)) = (self.chan_name(), self.song.clone()) else {
+        self.share_spot_to(self.chan_name(), bar, what);
+        self.status = Some("Shared in the song's chat.".to_owned());
+    }
+
+    /// The same line into `channel` (the song's chat, or the room's text channel).
+    pub(super) fn share_spot_to(&mut self, channel: Option<String>, bar: u32, what: &str) {
+        let (Some(channel), Some(s)) = (channel, self.song.clone()) else {
             return;
         };
         let text = format!("📍 {what} in “{}” jam:{}@{bar}", s.name, s.id);
@@ -158,7 +164,6 @@ impl JamView {
             text,
             reply: None,
         });
-        self.status = Some("Shared in the song's chat.".to_owned());
     }
 
     fn note_row(n: &Note, i: usize, s: &Song, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -176,22 +181,22 @@ impl JamView {
             .aria_label(SharedString::from(format!("{head}: {}", n.text)))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(u(2.))
             .px_2()
             .py_1()
             .rounded_sm()
             .hover(|d| d.bg(rgb(pal().hover)))
-            .child(div().text_size(px(11.)).text_color(rgb(pal().muted)).child(head))
+            .child(div().text_size(u(11.)).text_color(rgb(pal().muted)).child(head))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(u(13.))
                     .when(n.done.is_some(), |d| d.text_color(rgb(pal().muted)))
                     .child(n.text.clone()),
             );
         for (by, text) in &n.replies {
             row = row.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(u(12.))
                     .text_color(rgb(pal().muted))
                     .border_l_2()
                     .border_color(rgb(pal().muted))
@@ -337,7 +342,7 @@ impl JamView {
             .role(Role::List)
             .aria_label("Notes")
             .flex_1()
-            .min_h(px(0.))
+            .min_h(u(0.))
             .overflow_y_scroll();
         for (i, m) in s.marks.iter().enumerate() {
             list = list.child(self.marker_row(m, i, cx));
@@ -358,7 +363,7 @@ impl JamView {
             .id("jam-notes-panel")
             .role(Role::Group)
             .aria_label("Notes")
-            .w(px(300.))
+            .w(u(300.))
             .h_full()
             .flex_none()
             .flex()
@@ -372,7 +377,7 @@ impl JamView {
                     .items_center()
                     .justify_between()
                     .px_2()
-                    .h(px(34.))
+                    .h(u(34.))
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Notes"))
                     .child(
                         ibtn("jam-notes-x", "x", "Close the notes", false, LIT)
@@ -383,6 +388,7 @@ impl JamView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_1()
                     .px_2()
                     .pb_1()
@@ -401,7 +407,20 @@ impl JamView {
                             s.share_spot(bar, &format!("Bar {bar}"));
                             cx.notify();
                         })),
-                    ),
+                    )
+                    .children(self.text_channel.clone().map(|ch| {
+                        btn(
+                            "jam-share-channel",
+                            format!("Share to #{ch}"),
+                            "Share the playhead's bar in the text channel",
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            let bar = bar_of(&s.song.clone().unwrap_or_default(), s.now());
+                            s.share_spot_to(Some(ch.clone()), bar, &format!("Bar {bar}"));
+                            s.status = Some(format!("Shared in #{ch}."));
+                            cx.notify();
+                        }))
+                    })),
             )
             .child(list)
             .children(what.map(|w| {
@@ -410,7 +429,7 @@ impl JamView {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .text_size(px(11.))
+                    .text_size(u(11.))
                     .text_color(rgb(pal().muted))
                     .child(w)
                     .child(
@@ -444,11 +463,14 @@ impl JamView {
         let g = self.geo;
         let mut out = Vec::new();
         for (i, m) in s.marks.iter().enumerate() {
-            let x = g.x(f64::from(m.at) * s.beat()) as f32;
+            // a marker being dragged follows the pointer, a beat at a time
+            let shown = self.mark_drag.as_ref().filter(|d| d.0 == m.id).map_or(m.at, |d| d.1);
+            let x = g.x(f64::from(shown) * s.beat()) as f32;
             if x < -80.0 || f64::from(x) > g.width {
                 continue;
             }
             let at = f64::from(m.at) * s.beat();
+            let (mid, beat) = (m.id.clone(), m.at);
             out.push(
                 div()
                     .id(format!("jam-flag-m{i}"))
@@ -456,7 +478,7 @@ impl JamView {
                     .aria_label(SharedString::from(format!("Marker {}, bar {}", m.name, bar_of(s, at))))
                     .absolute()
                     .left(u(x))
-                    .top(u(RULER_H))
+                    .top(u(RULER_H - MARK_H))
                     .h(u(14.))
                     .px_1()
                     .text_size(u(10.))
@@ -469,6 +491,7 @@ impl JamView {
                         MouseButton::Left,
                         cx.listener(move |s, _, _, cx| {
                             s.seek(at);
+                            s.mark_drag = (!s.read_only()).then(|| (mid.clone(), beat));
                             cx.stop_propagation();
                             cx.notify();
                         }),
@@ -492,9 +515,9 @@ impl JamView {
                     )))
                     .absolute()
                     .left(u(x))
-                    .top(u(CYCLE_H + PUNCH_H + 20.))
+                    .top(u(RULER_H - 8.))
                     .w(u(7.))
-                    .h(u(9.))
+                    .h(u(8.))
                     .rounded_t_sm()
                     .bg(rgb(if n.done.is_some() { pal().muted } else { pal().link }))
                     .on_mouse_down(
@@ -519,5 +542,66 @@ impl JamView {
             .map(|n| (n.at, n.at + n.len))
             .filter(|(a, b)| b > a && b - a <= RATE * 3600.0)
             .collect()
+    }
+}
+
+impl JamView {
+    /// The ⋯ button of a narrow window: the right-hand controls as one menu (#1194).
+    pub(super) fn more_button(cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        ibtn(
+            "jam-more",
+            "ellipsis",
+            "More: undo, redo, follow, snap, files, chat, notes, mix",
+            false,
+            LIT,
+        )
+        .on_click(cx.listener(|s, e: &gpui::ClickEvent, window, cx| {
+            let me = cx.weak_entity();
+            let act = |f: fn(&mut JamView, &mut Window, &mut Context<JamView>)| {
+                let me = me.clone();
+                move |w: &mut Window, cx: &mut gpui::App| {
+                    me.update(cx, |s, cx| f(s, w, cx)).ok();
+                }
+            };
+            let on = |b: bool, label: &str| format!("{label}{}", if b { ": on" } else { "" });
+            let mut items = vec![
+                MenuItem::new("Undo", act(|s, _, _| s.send(pf_core::jam::state::JamCmd::Undo))).hint("Ctrl+Z"),
+                MenuItem::new("Redo", act(|s, _, _| s.send(pf_core::jam::state::JamCmd::Redo))),
+                MenuItem::new(
+                    on(s.follow, "Follow the playhead"),
+                    act(|s, _, cx| {
+                        s.follow = !s.follow;
+                        cx.notify();
+                    }),
+                ),
+                MenuItem::new(
+                    on(s.snap, "Snap to beats"),
+                    act(|s, _, cx| {
+                        s.snap = !s.snap;
+                        cx.notify();
+                    }),
+                ),
+            ];
+            if !s.read_only() {
+                items.push(MenuItem::new("Import audio…", act(|s, _, cx| s.import_picked(cx))));
+            }
+            if s.dir.is_some() {
+                items.push(MenuItem::new("Export the song…", act(|s, _, cx| s.toggle_export(cx))));
+            }
+            items.push(MenuItem::new("Song chat", act(JamView::toggle_chat)));
+            items.push(MenuItem::new("Notes and markers", act(JamView::toggle_notes)));
+            items.push(MenuItem::new(
+                if s.mix.on {
+                    "Back to Jam"
+                } else {
+                    "Mix: every track through its rack"
+                },
+                act(|s, _, cx| {
+                    let on = s.mix.on;
+                    s.set_mix(!on, cx);
+                }),
+            ));
+            s.open_menu("More", e.position(), items, window, cx);
+        }))
     }
 }

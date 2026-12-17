@@ -197,14 +197,10 @@ fn a_plugin_running_at_two_crashes_in_a_minute_is_bypassed_and_the_engine_runs_o
         1,
         "one plain restart before the bypass: {seen:?}"
     );
-    assert_eq!(
+    assert!(matches!(
         seen.last(),
-        Some(&Notice::Bypassed {
-            strip: 0,
-            slot: 3,
-            name: "Crasher".into()
-        })
-    );
+        Some(Notice::Bypassed { strip: 0, slot: 3, name, .. }) if name == "Crasher"
+    ));
     wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
     wait_for(&notices, Duration::from_secs(10), |n| {
         matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
@@ -536,14 +532,10 @@ fn a_plugin_hung_in_its_processing_is_killed_and_bypassed_on_its_second_hang() {
     let seen = wait_for(&notices, Duration::from_secs(20), |n| {
         matches!(n, Notice::Bypassed { .. })
     });
-    assert_eq!(
+    assert!(matches!(
         seen.last(),
-        Some(&Notice::Bypassed {
-            strip: 0,
-            slot: 1,
-            name: "hang-audio".into()
-        })
-    );
+        Some(Notice::Bypassed { strip: 0, slot: 1, name, .. }) if name == "hang-audio"
+    ));
     wait_for(&notices, Duration::from_secs(10), opened);
     assert!((call_peak(&mut reader, Duration::from_millis(400)) - TONE).abs() < 0.01);
 }
@@ -583,14 +575,10 @@ fn a_plugin_that_crashes_while_loading_is_bypassed_and_the_others_kept() {
     let seen = wait_for(&notices, Duration::from_secs(15), |n| {
         matches!(n, Notice::Bypassed { .. })
     });
-    assert_eq!(
+    assert!(matches!(
         seen.last(),
-        Some(&Notice::Bypassed {
-            strip: 0,
-            slot: 1,
-            name: "abort-load".into()
-        })
-    );
+        Some(Notice::Bypassed { strip: 0, slot: 1, name, .. }) if name == "abort-load"
+    ));
     wait_for(&notices, Duration::from_secs(10), |n| latency_of(n, 0, 32));
 }
 
