@@ -8,7 +8,8 @@
 
 use pf_core::testing::MemStorage;
 use pf_core::{
-    EngineChange, EngineInput, Mixer, MixerCommand as C, Plugin, SlotAt, Storage, StripId, Track, spawn_mixer,
+    AuxSource, EngineChange, EngineInput, Mixer, MixerCommand as C, Plugin, SlotAt, Storage, StripId, Track,
+    spawn_mixer,
 };
 
 fn at(strip: u32, slot: usize) -> SlotAt {
@@ -1313,7 +1314,7 @@ fn add_app_plays_an_app_in_an_aux_slot_and_its_slot_holds_while_others_come_and_
     assert_eq!(strips(&out)[1].input, EngineInput::Aux(0));
     assert!(out.contains(&EngineChange::Aux {
         slot: 0,
-        app: Some("Spotify".into())
+        source: Some(AuxSource::App("Spotify".into()))
     }));
     assert_eq!(m.vm().strips[1].name, "Spotify");
     assert!(m.vm().strips[1].gate.is_none(), "an app has no gate");
@@ -1323,7 +1324,7 @@ fn add_app_plays_an_app_in_an_aux_slot_and_its_slot_holds_while_others_come_and_
     let spotify = m.vm().strips[1].id;
     let out = m.apply(C::Remove(spotify), &st);
     assert_eq!(strips(&out)[1].input, EngineInput::Aux(1));
-    assert!(out.contains(&EngineChange::Aux { slot: 0, app: None }));
+    assert!(out.contains(&EngineChange::Aux { slot: 0, source: None }));
     assert!(!out.iter().any(|c| matches!(c, EngineChange::Aux { slot: 1, .. })));
     // a problem shows on its strip; a restarted engine hears the slots again
     m.apply(
@@ -1342,7 +1343,7 @@ fn add_app_plays_an_app_in_an_aux_slot_and_its_slot_holds_while_others_come_and_
     );
     assert!(out.contains(&EngineChange::Aux {
         slot: 0,
-        app: Some("Music".into())
+        source: Some(AuxSource::App("Music".into()))
     }));
     // four apps at most
     for a in ["A", "B", "C"] {
@@ -1396,6 +1397,39 @@ fn a_daw_strip_lands_on_the_devices_loopback_pair() {
 }
 
 #[test]
+fn a_daw_strip_without_a_loopback_plays_a_virtual_cable_in_an_aux_slot() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(C::Devices(vec![device("x", 2, 2, None)]), &st);
+    m.apply(C::Device("x".into()), &st);
+    assert!(m.vm().cable_links, "no cable, no Loopback: the help links them");
+    let cable = pf_core::AudioDevice {
+        name: "BlackHole 2ch".into(),
+        ..device("bh", 2, 2, None)
+    };
+    m.apply(C::Devices(vec![device("x", 2, 2, None), cable]), &st);
+    assert!(!m.vm().cable_links);
+    let out = m.apply(C::AddDaw, &st);
+    assert_eq!(strips(&out)[1].input, EngineInput::Aux(0));
+    assert!(out.contains(&EngineChange::Aux {
+        slot: 0,
+        source: Some(AuxSource::Device("bh".into()))
+    }));
+    let vm = m.vm();
+    assert!(vm.strips[1].cable && vm.strips[1].daw);
+    assert_eq!(vm.strips[1].source, "BlackHole 2ch");
+    assert!(
+        vm.strips[1].channels.is_empty(),
+        "no channel chips: it isn't on the device"
+    );
+    // the device stays the mic's, and a restart keeps the cable
+    let picked = vm.devices.iter().find(|d| d.picked).map(|d| d.id.clone());
+    assert_eq!(picked.as_deref(), Some("x"));
+    assert_eq!(strips(&Mixer::load(&st).start())[1].input, EngineInput::Aux(0));
+}
+
+#[test]
 fn an_insert_failure_marks_its_slot_only_while_that_plug_in_sits_there() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
@@ -1416,6 +1450,43 @@ fn an_insert_failure_marks_its_slot_only_while_that_plug_in_sits_there() {
     assert_eq!(m.vm().strips[0].slots[0].problem, None, "another plug-in failed there");
     m.apply(failed("a"), &st);
     assert_eq!(m.vm().strips[0].slots[0].problem.as_deref(), Some("no bundle"));
+}
+
+#[test]
+fn a_plug_in_that_crashed_the_engine_twice_is_kept_off_until_turned_back_on() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Place {
+            at: at(0, 0),
+            uid: Some("a".into()),
+        },
+        &st,
+    );
+    let crashed = C::Crashed {
+        strip: 0,
+        slot: 0,
+        name: "Fuzz".into(),
+    };
+    assert!(m.apply(crashed, &st).is_empty(), "the engine bypassed it already");
+    let slot = &m.vm().strips[0].slots[0];
+    assert!(slot.bypass);
+    assert_eq!(
+        slot.problem.as_deref(),
+        Some("Fuzz crashed the engine twice, so it's kept off")
+    );
+    assert!(
+        Mixer::load(&st).vm().strips[0].slots[0].bypass,
+        "kept off after a restart"
+    );
+    m.apply(
+        C::Bypass {
+            at: at(0, 0),
+            on: false,
+        },
+        &st,
+    );
+    assert_eq!(m.vm().strips[0].slots[0].problem, None, "turned back on: tried again");
 }
 
 #[test]
