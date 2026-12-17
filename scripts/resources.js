@@ -129,7 +129,7 @@ function assertionsOf(text, pids) {
   return all.filter((a) => pids.has(a.owner) || pids.has(a.for)).map((a) => `${a.type} "${a.name}" (${pids.has(a.owner) ? pids.get(a.owner) : `${a.by} for ${pids.get(a.for)}`})`);
 }
 
-module.exports = { cpuSecs, parsePs, treeOf, kindOf, mean, p95, slope, summarize, table, assertionsOf };
+module.exports = { cpuSecs, parsePs, treeOf, kindOf, mean, p95, slope, summarize, table, assertionsOf, snapshot, sample }; // snapshot, sample: hoisted from below, for bench.js
 if (require.main !== module) return;
 
 // ---------- sampling

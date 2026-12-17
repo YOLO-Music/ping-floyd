@@ -121,7 +121,7 @@ jobs:
         run: |
           app=true
           if [ -n "$PR" ]; then # push, merge_group and manual runs have no PR: everything runs
-            files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename') || files=unknown # an API error runs the e2e
+            files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)') || files=unknown # an API error runs the e2e; a rename counts its old path too
             app=$(node scripts/changed-app.js <<<"$files")
           fi
           echo "app=$app" | tee -a "$GITHUB_OUTPUT"

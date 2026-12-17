@@ -2131,6 +2131,32 @@ test('room emoji: a PNG or GIF ≤ 8 KB named a-z 0-9 _; admins add and remove t
   }
 });
 
+test('jam rules: a region moves to another track, and a copy shares its file (#1119, #1117)', () => {
+  const { jamChange } = require('../shared/rules.ts');
+  const me = { id: 1, name: 'alice' };
+  const song = {
+    id: 's1', name: 'T', bpm: 120, beats: 4, by: 'alice', next: 10,
+    tracks: [
+      { id: 1, name: 'Gtr', by: 'alice', clips: [{ id: 2, blob: 'b1', ext: 'wav', size: 100, by: 'alice', start: 0, in: 0, length: 96000 }] },
+      { id: 4, name: 'Bass', by: 'alice', clips: [] },
+      { id: 5, name: 'Keys', by: 'alice', sound: { kind: 'synth' }, clips: [] }
+    ]
+  };
+  const j = (m, locks = []) => jamChange([song], { song: 's1', ...m }, me, { locks });
+  const ids = (r) => r.song.tracks.map((t) => t.clips.map((c) => [c.id, c.start]));
+  assert.deepEqual(ids(j({ do: 'clip', track: 1, clip: 2, start: 48000, to: 4 })), [[], [[2, 48000]], []]);
+  assert.match(j({ do: 'clip', track: 1, clip: 2, to: 5 }).error, /plays an instrument/);
+  assert.equal(j({ do: 'clip', track: 1, clip: 2, to: 9 }).error, 'That track is gone.');
+  const other = [{ id: 2, name: 'bob', song: 's1', tracks: [4], takes: 1 }];
+  assert.match(j({ do: 'clip', track: 1, clip: 2, to: 4 }, other).error, /bob is recording on “Bass”/);
+  const c = j({ do: 'copy', track: 1, clip: 2, start: 200000, to: 4 });
+  assert.equal(c.song.next, 11);
+  assert.deepEqual(c.song.tracks[1].clips.map((x) => [x.id, x.blob, x.start]), [[10, 'b1', 200000]]);
+  assert.equal(c.song.tracks[0].clips.length, 1, 'the original stays');
+  assert.match(j({ do: 'copy', track: 1, clip: 2, start: -5 }).error, /before the song/);
+  assert.match(j({ do: 'copy', track: 1, clip: 2, start: 0, to: 5 }).error, /plays an instrument/);
+});
+
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
   const { JAM, jamChange, jamAdd, jamList, jamShown, jamSongFor, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice' },
@@ -2382,6 +2408,7 @@ test('jam rules: track locks (several recorders; their tracks, the tempo and the
   for (const msg of [
     { do: 'clip', track: A, clip: ca, start: 48000 },
     { do: 'clip', track: A, clip: ca, lane: 0 },
+    { do: 'copy', track: A, clip: ca, start: 48000 },
     { do: 'split', track: A, clip: ca, at: 48000 },
     { do: 'join', track: A, clip: ca, with: ca },
     { do: 'delclip', track: A, clip: ca },
@@ -2402,6 +2429,7 @@ test('jam rules: track locks (several recorders; their tracks, the tempo and the
     { do: 'edit', name: 'Renamed', bpm: s.bpm },
     { do: 'clip', track: B, clip: cb, start: 48000 },
     { do: 'split', track: B, clip: cb, at: 48000 },
+    { do: 'copy', track: B, clip: cb, start: 48000 },
     { do: 'addtrack' },
     { do: 'upload', track: B, ext: 'wav', size: 10, start: 0, in: 0, length: 10 },
     { do: 'upload', ext: 'wav', size: 10, start: 0, in: 0, length: 10 },
@@ -5721,4 +5749,111 @@ test('jam track heights (#745): clamps, the header layout per height, the saved 
   assert.equal(fitSize(6, 905), 'M');
   assert.equal(fitSize(9, 900), 'M');
   assert.equal(fitSize(40, 900), 'S');
+});
+
+test('jam rules: jamBatch is all or none, each op sees the one before, freed files once and only if nothing plays them', () => {
+  const { jamChange, jamAdd, jamBatch } = require('../shared/rules.ts');
+  const alice = { id: 1, name: 'alice', byKey: 'k-alice' };
+  let songs = [jamChange([], { do: 'new', name: 'B' }, alice, { now: 1 }).song];
+  const s = songs[0].id,
+    put = (c) => (songs = [c.song]);
+  put(jamChange(songs, { do: 'addtrack', song: s }, alice));
+  const t = songs[0].tracks[0].id,
+    take = { do: 'upload', song: s, track: t, ext: 'flac', size: 1000, start: 0, in: 0, length: 4800 };
+  put(jamAdd(songs, jamChange(songs, take, alice).upload, 'blob-1', alice));
+  const c = songs[0].tracks[0].clips[0];
+  const before = JSON.stringify(songs);
+  // ops see each other: a rename then a track named from the new state; delclip frees its blob once, even listed twice
+  const ok = jamBatch(
+    songs,
+    {
+      do: 'batch',
+      song: s,
+      ops: [
+        { do: 'edit', name: 'Two' },
+        { do: 'addtrack', song: s },
+        { do: 'delclip', track: t, clip: c.id }
+      ]
+    },
+    alice,
+    { now: 9 }
+  );
+  assert.deepEqual([ok.song.name, ok.song.tracks.length, ok.song.changed, ok.freed], ['Two', 2, 9, ['blob-1']]);
+  assert.equal(jamChange(songs, { do: 'batch', song: s, ops: [{ do: 'edit', name: 'Two' }] }, alice).song.name, 'Two', 'jamChange takes batch too');
+  // the first error refuses it all
+  const bad = jamBatch(
+    songs,
+    {
+      do: 'batch',
+      song: s,
+      ops: [
+        { do: 'edit', name: 'Three' },
+        { do: 'track', track: 999, name: 'x' }
+      ]
+    },
+    alice
+  );
+  assert.match(bad.error, /track is gone/);
+  assert.equal(JSON.stringify(songs), before, 'nothing changed');
+  // bounds and forbidden ops (also nested)
+  const tooMany = Array.from({ length: 17 }, () => ({ do: 'edit', name: 'n' }));
+  assert.match(jamBatch(songs, { do: 'batch', song: s, ops: tooMany }, alice).error, /1 to 16/);
+  assert.ok(jamBatch(songs, { do: 'batch', song: s, ops: tooMany.slice(1) }, alice).song, '16 is fine');
+  for (const op of ['batch', 'upload', 'lock', 'unlock', 'new', 'dupsong', 'delsong', 'open', 'riff', 'file', 'uploaded'])
+    assert.match(jamBatch(songs, { do: 'batch', song: s, ops: [{ do: op, ops: [] }] }, alice).error, /can't go in a batch/, op);
+  assert.match(jamBatch(songs, { do: 'batch', song: s, ops: [{ do: 'edit', song: 'other' }] }, alice).error, /can't go in a batch/);
+  assert.match(jamBatch(songs, { do: 'batch', song: s, ops: [] }, alice).error, /1 to 16/);
+  assert.match(jamBatch(songs, { do: 'batch', song: s }, alice).error, /1 to 16/);
+});
+
+test('jam req: echoed to the sender only (on the song and on a refusal), a batch is one broadcast; no req changes nothing', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
+  await host.ready;
+  const [a, b] = [client(), client()];
+  await a.join('host', 'pw');
+  await a.next('welcome');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'R' });
+  const song = (await a.next('jamSong')).song.id;
+  await b.next('jamSong');
+  a.send({ t: 'jam', do: 'addtrack', song, req: 7 });
+  const [ma, mb] = [await a.next('jamSong'), await b.next('jamSong')];
+  assert.deepEqual([ma.req, mb.req], [7, undefined], 'only the sender gets it');
+  a.send({ t: 'jam', do: 'addtrack', song });
+  assert.equal('req' in (await a.next('jamSong')), false, 'no req, none echoed');
+  await b.next('jamSong');
+  for (const req of [0, -1, 1.5, '3', 2 ** 31 + 1]) {
+    a.send({ t: 'jam', do: 'edit', song, name: 'x', req });
+    assert.equal('req' in (await a.next('jamSong')), false, String(req));
+    await b.next('jamSong');
+  }
+  a.send({ t: 'jam', do: 'edit', song: 'nope', req: 9 });
+  const n = await a.next('notice');
+  assert.deepEqual([n.text, n.req], ['That song is gone.', 9]);
+  // a batch: one jamSong each, req on the sender's; a bad one is refused whole with the op's text
+  a.send({ t: 'jam', do: 'batch', song, req: 11, ops: [{ do: 'edit', name: 'Y' }, { do: 'addtrack' }] });
+  const [ba, bb] = [await a.next('jamSong'), await b.next('jamSong')];
+  assert.deepEqual([ba.req, bb.req, ba.song.name, ba.song.tracks.length, bb.song.name], [11, undefined, 'Y', 3, 'Y']);
+  a.send({
+    t: 'jam',
+    do: 'batch',
+    song,
+    req: 12,
+    ops: [
+      { do: 'edit', name: 'Z' },
+      { do: 'track', track: 999 }
+    ]
+  });
+  const bad = await a.next('notice');
+  assert.deepEqual([bad.text, bad.req], ['That track is gone.', 12]);
+  a.send({ t: 'jam', do: 'batch', song, req: 13, ops: Array.from({ length: 17 }, () => ({ do: 'edit', name: 'Q' })) });
+  assert.match((await a.next('notice')).text, /1 to 16/);
+  a.send({ t: 'jam', do: 'batch', song, ops: [{ do: 'batch', ops: [] }] });
+  assert.match((await a.next('notice')).text, /can't go in a batch/);
+  a.send({ t: 'jam', do: 'open', song });
+  await a.next('jamChat');
+  assert.equal((await a.next('jamSong')).song.name, 'Y', 'refused batches changed nothing');
+  a.ws.close();
+  b.ws.close();
 });
