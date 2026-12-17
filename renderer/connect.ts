@@ -390,6 +390,8 @@ function handle(msg: any): unknown {
       signinHint(); // account-dialog.ts: once, for a guest who used the app before
       delete sessionStorage.left;
       state.joined = true;
+      window.pingFloyd?.benchLog?.('joined'); // --bench-log (main.ts), and the room view's first frame: main keeps only the first interactive (boot.js)
+      requestAnimationFrame(() => setTimeout(() => window.pingFloyd?.benchLog?.('interactive')));
       state.drive = null;
       state.open = msg.open === true;
       state.babytalk = msg.babytalk === true;
