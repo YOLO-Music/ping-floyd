@@ -851,6 +851,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "claxon"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bfbf56724aa9eca8afa4fcfadeb479e722935bb2a0900c2d37e0cc477af0688"
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4175,7 +4181,11 @@ name = "pf-engine"
 version = "0.0.0"
 dependencies = [
  "assert_no_alloc",
+ "base64 0.22.1",
  "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "pf-audio",
  "pf-audio-io",
  "pf-plugins",
@@ -4187,9 +4197,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-files"
+version = "0.0.0"
+dependencies = [
+ "claxon",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pf-plugins"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "libloading",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

@@ -318,6 +318,10 @@ impl AuPlugin {
         // SAFETY: CoreFoundation parses the (untrusted) bytes itself; no format or error out-parameters.
         let list = unsafe { CFPropertyListCreateWithData(None, Some(&data), 0, ptr::null_mut(), ptr::null_mut()) }
             .ok_or(Error::Missing("saved state it can read"))?;
+        // A ClassInfo is a dictionary; an AU may cast whatever it gets to one, so a string or array never reaches it.
+        if list.downcast_ref::<objc2_core_foundation::CFDictionary>().is_none() {
+            return Err(Error::Missing("saved state as a dictionary"));
+        }
         let raw: *const CFPropertyList = &raw const *list;
         check(
             // SAFETY: a live instance; the property's C type is a CFPropertyListRef, alive through the call.

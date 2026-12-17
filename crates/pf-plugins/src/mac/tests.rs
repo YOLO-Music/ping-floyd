@@ -188,3 +188,16 @@ fn listeners_flag_a_latency_or_format_change_until_taken() {
     };
     assert_eq!(flag.load(std::sync::atomic::Ordering::Relaxed), kLatencyChanged as i32);
 }
+
+#[test]
+fn a_saved_state_that_isnt_a_dictionary_is_refused_before_the_au_sees_it() {
+    let mut p = AuPlugin::new(au_delay()).unwrap();
+    let string = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><string>x</string></plist>"#;
+    let state = crate::PluginState {
+        component: string.to_vec(),
+        controller: Vec::new(),
+    };
+    assert!(p.set_state(&state).is_err());
+    let good = p.state().unwrap();
+    p.set_state(&good).unwrap();
+}

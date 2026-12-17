@@ -1,5 +1,9 @@
-//! What the app and the engine share in memory: the two audio rings, the meters and the crash marker. Only
-//! atomics, so both processes read and write it without `unsafe`; `os` maps it.
+//! What the app and the engine share in memory: the audio rings, the meters, the crash marker and the
+//! heartbeats. Only atomics, so both processes read and write it without `unsafe`; `os` maps it.
+//!
+//! Each side treats what the other wrote as untrusted: a buggy plug-in in the engine can scribble here. Every
+//! position is saturated to the ring and wraps instead of overflowing, so garbage gives garbage audio, never a
+//! panic or an out-of-range size.
 
 use std::sync::atomic::{
     AtomicU32, AtomicU64,
@@ -11,25 +15,35 @@ use pf_audio::{Level, MAX_STRIPS};
 /// Samples (interleaved stereo) each ring holds: 170 ms at 48 kHz, a power of two.
 pub(crate) const RING: usize = 1 << 14;
 /// Layout version and size, so an engine from another build refuses the mapping instead of misreading it.
-pub(crate) const MAGIC: u32 = 0x7066_0001 ^ (size_of::<Shared>() as u32);
+pub(crate) const MAGIC: u32 = 0x7066_0002 ^ (size_of::<Shared>() as u32);
 
 /// The shared block. All-zero is its valid empty state (a fresh mapping is zeroed).
 #[repr(C)]
 pub(crate) struct Shared {
     pub(crate) magic: AtomicU32,
-    /// The slot whose insert the audio thread is in, `tag(strip, slot)`, else 0: the crash marker.
+    /// The plug-in instance whose insert the audio thread is in (its id in `last-plugins.json`), else 0.
     pub(crate) running: AtomicU32,
-    /// The slot whose plug-in the engine is loading, else 0.
+    /// The plug-in instance the engine's main thread is loading, else 0.
     pub(crate) loading: AtomicU32,
-    /// Engine → app: the call bus.
+    /// Non-zero while the main thread does something slow on purpose: opening or closing a device, listing
+    /// devices. The watchdog waits longer then.
+    pub(crate) slow: AtomicU32,
+    /// The main thread's heartbeat: bumped every tick and from its timer inside modal loops.
+    pub(crate) beat: AtomicU64,
+    /// Device callbacks run: the audio thread's heartbeat.
+    pub(crate) blocks: AtomicU64,
+    /// Engine → app: the call bus (the voice track).
     pub(crate) call: Ring,
+    /// Engine → app: the instrument track (every Low latency strip).
+    pub(crate) instrument: Ring,
     /// App → engine: friends' received audio, played on the monitor pair.
     pub(crate) friends: Ring,
     pub(crate) meters: SharedMeters,
 }
 
-/// A single-producer, single-consumer ring of `f32` samples. Positions only grow; the writer owns `write`, the
-/// reader `read`. Samples go in as bits through relaxed atomics, published by the release store of `write`.
+/// A single-producer, single-consumer ring of `f32` samples. Positions only grow (wrapping); the writer owns
+/// `write`, the reader `read`. Samples go in as bits through relaxed atomics, published by the release store of
+/// `write`.
 #[repr(C)]
 pub(crate) struct Ring {
     write: AtomicU64,
@@ -47,20 +61,19 @@ pub(crate) struct SharedMeters {
     monitor_peak: AtomicU32,
 }
 
-/// The crash marker's value for a slot: never 0.
-pub(crate) fn tag(strip: usize, slot: usize) -> u32 {
-    ((strip as u32 + 1) << 8) | slot as u32
+/// `write - read`, whatever either holds: at most [`RING`].
+fn used(write: u64, read: u64) -> usize {
+    write.wrapping_sub(read).min(RING as u64) as usize
 }
 
-/// The slot a crash marker names, if any.
-pub(crate) fn untag(tag: u32) -> Option<(usize, usize)> {
-    (tag != 0).then(|| ((tag >> 8) as usize - 1, (tag & 0xff) as usize))
+fn at(position: u64, i: usize) -> usize {
+    (position.wrapping_add(i as u64) % RING as u64) as usize
 }
 
 impl Ring {
-    /// Samples waiting to be read.
+    /// Samples waiting to be read: never more than the ring holds.
     pub(crate) fn available(&self) -> usize {
-        (self.write.load(Acquire) - self.read.load(Acquire)) as usize
+        used(self.write.load(Acquire), self.read.load(Acquire))
     }
 
     /// Writes all of `samples`, or nothing when they don't fit (counted as dropped frames). Writer only.
@@ -72,15 +85,14 @@ impl Ring {
     pub(crate) fn push_parts(&self, parts: [&[f32]; 2]) -> bool {
         let len = parts[0].len() + parts[1].len();
         let write = self.write.load(Relaxed);
-        let used = (write - self.read.load(Acquire)) as usize;
-        if RING - used < len {
+        if RING - used(write, self.read.load(Acquire)) < len {
             self.dropped.fetch_add(len as u64 / 2, Relaxed);
             return false;
         }
         for (i, s) in parts.iter().copied().flatten().enumerate() {
-            self.data[(write as usize + i) % RING].store(s.to_bits(), Relaxed);
+            self.data[at(write, i)].store(s.to_bits(), Relaxed);
         }
-        self.write.store(write + len as u64, Release);
+        self.write.store(write.wrapping_add(len as u64), Release);
         true
     }
 
@@ -92,12 +104,31 @@ impl Ring {
     /// Hands up to `n` samples to `f` with their index; returns how many. Reader only.
     pub(crate) fn pop_with(&self, n: usize, mut f: impl FnMut(usize, f32)) -> usize {
         let read = self.read.load(Relaxed);
-        let n = n.min((self.write.load(Acquire) - read) as usize);
+        let n = n.min(used(self.write.load(Acquire), read));
         for i in 0..n {
-            f(i, f32::from_bits(self.data[(read as usize + i) % RING].load(Relaxed)));
+            f(i, f32::from_bits(self.data[at(read, i)].load(Relaxed)));
         }
-        self.read.store(read + n as u64, Release);
+        self.read.store(read.wrapping_add(n as u64), Release);
         n
+    }
+
+    /// Drops the oldest samples past `keep` (a whole number of frames). Reader only.
+    pub(crate) fn skip_to(&self, keep: usize) {
+        let read = self.read.load(Relaxed);
+        let extra = used(self.write.load(Acquire), read).saturating_sub(keep) & !1;
+        if extra > 0 {
+            self.read.store(read.wrapping_add(extra as u64), Release);
+        }
+    }
+
+    /// A new writer starts empty: what a dead engine left (or scribbled) is dropped.
+    pub(crate) fn reset_writer(&self) {
+        self.write.store(self.read.load(Acquire), Release);
+    }
+
+    /// A new reader starts empty: a backlog queued while no engine ran isn't played late.
+    pub(crate) fn reset_reader(&self) {
+        self.read.store(self.write.load(Acquire), Release);
     }
 
     /// Frames the writer dropped because the reader fell behind.
@@ -143,7 +174,9 @@ impl SharedMeters {
 
 #[cfg(test)]
 mod tests {
-    use super::{RING, Ring, tag, untag};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use super::{RING, Ring};
 
     fn ring() -> Box<Ring> {
         Box::new(Ring {
@@ -171,9 +204,47 @@ mod tests {
     }
 
     #[test]
-    fn a_crash_marker_names_its_slot() {
-        assert_eq!(untag(0), None);
-        assert_eq!(untag(tag(0, 0)), Some((0, 0)));
-        assert_eq!(untag(tag(15, 14)), Some((15, 14)));
+    fn positions_wrap_past_u64_max_in_order() {
+        let r = ring();
+        r.write.store(u64::MAX - 3, Relaxed);
+        r.read.store(u64::MAX - 3, Relaxed);
+        let block: Vec<f32> = (0..10).map(|i| i as f32).collect();
+        assert!(r.push(&block));
+        assert_eq!(r.available(), 10);
+        let mut out = [0.0; 10];
+        assert_eq!(r.pop(&mut out), 10);
+        assert_eq!(out.to_vec(), block);
+    }
+
+    #[test]
+    fn a_garbage_read_index_from_the_engine_doesnt_panic_the_apps_writer() {
+        let r = ring();
+        r.write.store(10, Relaxed);
+        r.read.store(1_000, Relaxed); // read past write: only a scribble does that
+        assert!(!r.push(&[0.5; 4]), "taken as full");
+        assert_eq!(r.available(), RING);
+    }
+
+    #[test]
+    fn a_garbage_write_index_from_the_engine_stays_bounded() {
+        let r = ring();
+        r.write.store(u64::MAX, Relaxed);
+        assert_eq!(r.available(), RING);
+        let mut out = vec![0.0; 2 * RING];
+        assert_eq!(r.pop(&mut out), RING);
+    }
+
+    #[test]
+    fn a_backlog_is_skipped_down_to_whole_frames_and_a_new_side_starts_empty() {
+        let r = ring();
+        assert!(r.push(&[0.0; 1_001 * 2]));
+        r.skip_to(101);
+        assert_eq!(r.available(), 102, "rounded to a whole frame");
+        r.reset_reader();
+        assert_eq!(r.available(), 0);
+        r.write.store(u64::MAX, Relaxed);
+        r.reset_writer();
+        assert_eq!(r.available(), 0);
+        assert!(r.push(&[1.0; 2]));
     }
 }
