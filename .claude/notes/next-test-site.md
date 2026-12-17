@@ -32,7 +32,10 @@ API Tokens, open the token, and look for Zone > Workers Routes: Edit and Zone > 
 Free plan only: SQLite Durable Objects, static files and a custom domain. The test site shares the account's free daily
 limits with the real site, so heavy testing could make both refuse requests until the next day; it can't make a bill.
 
-## Not yet
+## Signing in
 
-Next's web app has no Sign in with Discord screen yet, so until it does, the page loads but every room says the server
-is private (the follow-up issue is linked from the PR).
+The page's join card leads with Sign in with Discord (#1094: apps/web over pf-wasm's account task). Discord sends the
+browser back to `/auth/discord`, then `/?discord=1`, and the tab that started it finishes the sign-in; the session stays in
+`localStorage.account`, as on ping.shittydev.com. Each join carries a signed identity for the room's origin. A Discord name
+not on the list gets the "not on this server's list" card. Locally: `apps/web/test/phone.mjs` runs both Workers with a fake
+Discord (never the real one).
