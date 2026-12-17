@@ -30,12 +30,17 @@ The lead's session runs for days and gets compacted, so nothing it needs may exi
    - **Model:** Opus for audio, real-time code, FFI and C++, plug-ins, WebRTC and hard merges; Sonnet for the core, protocol, UI, web, tests and tooling.
    - Label the issue `rewrite:wip`.
 4. **While they run,** the lead doesn't poll. It writes the next wave's issues, answers builders' questions (SendMessage to that builder), and keeps the branch healthy (step 7).
-5. **When a builder reports** (the format is in the skill), the lead starts one `rewrite-reviewer` on the PR (Opus, background).
+5. **When a builder reports** (the format is in the skill), the lead sets auto-merge on the PR (`gh pr merge N --auto --merge`) and starts one `rewrite-reviewer` on it (Opus, background), in parallel. `rewrite` merges on green, without waiting for the review (owner, 2026-12-16: speed).
 6. **When the review is back:**
-   - Findings to fix go to **the same builder** through SendMessage, so it keeps its context. That's one fix round.
-   - Then the lead queues the merge (`gh pr merge N --auto`, or a plain merge if `rewrite` has no queue).
-   - It files the builder's follow-ups as `rewrite` issues, removes `rewrite:wip`, and deletes the worktree and branch.
+   - Findings to fix go to **the same builder** through SendMessage, so it keeps its context. That's one fix round, as a follow-up PR if the first has already merged.
+   - The lead files the builder's follow-ups as `rewrite` issues, removes `rewrite:wip`, closes the issue by hand (`Closes #N` only works on the default branch), and deletes the worktree and branch.
    - **No review loops:** a second round only for a real bug. Nits become issues.
+6a. **Monitor every open PR into `rewrite` and fix it** (owner, 2026-12-16). The lead owns getting every PR merged, the Mac session's too, not just launching them. Keep a background watcher running while any PR is open: `gh pr list --base rewrite` with each PR's mergeable state and red or pending required checks. Act on each red one at once, without waiting to be asked:
+   - **Conflict, or a check red from something `rewrite` changed** (e.g. `cannot update the lock file ... --locked` after two PRs both touched `Cargo.lock`): `gh pr update-branch N`. If that conflicts, the PR's builder merges `origin/rewrite`, or the lead does if the builder has finished.
+   - **Code failure:** send the failing job's log lines to the PR's builder (resume it with SendMessage). If it has finished and the fix is small, the lead fixes it on the branch.
+   - **Flaky runner:** `gh run rerun <run> --failed` once; a second failure is a real bug.
+   - **Green with auto-merge off:** turn auto-merge on.
+   - Report merges and anything stuck to the owner in a line or two; don't make them ask.
 7. **Keep `rewrite` healthy.**
    - Merge `main` into `rewrite` at least weekly, and whenever a server or protocol PR lands.
    - Fix a red `rewrite` before starting anything new.
