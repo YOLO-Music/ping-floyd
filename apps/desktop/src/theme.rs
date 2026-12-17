@@ -1,220 +1,43 @@
-#![allow(clippy::unreadable_literal, missing_docs)] // colours as 0xRRGGBB, a field per palette slot
-//! Themes and the accent colour (User settings > Appearance; today's renderer/theme.ts).
-//! The shell reads the palette in force with [`current`]; [`apply`] swaps it when the choice (or the OS) changes.
-use std::sync::Mutex;
+//! The app's colours as tokens, with the contrast each pair must reach (web.md "Contrast": text 4.5:1).
+//! Every view takes its colours from here so the check below covers them all.
 
-/// A theme the user can pick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Theme {
-    #[default]
-    Dark,
-    Slate,
-    Blurple,
-    Midnight,
-    Aubergine,
-    Light,
-    Contrast,
-    /// Dark or Light from the OS, live.
-    System,
-}
+/// The window's background.
+pub const BG: u32 = 0x001e_1e2e;
+/// Panels and dialogs.
+pub const PANEL: u32 = 0x0031_3244;
+/// Rows and idle buttons.
+pub const SURFACE: u32 = 0x0045_475a;
+/// Body text.
+pub const TEXT: u32 = 0x00cd_d6f4;
+/// Quieter text (hints, topics): still 4.5:1 on every surface.
+pub const MUTED: u32 = 0x00ba_c2de;
+/// Errors.
+pub const ERROR: u32 = 0x00f3_8ba8;
+/// The accent (primary buttons, the selected row).
+pub const ACCENT: u32 = 0x0089_b4fa;
+/// Text on the accent.
+pub const ON_ACCENT: u32 = 0x001e_1e2e;
+/// The focus ring: 3:1 or more against every surface, as the guidelines ask of a control's boundary.
+pub const FOCUS: u32 = 0x00f9_e2af;
 
-impl Theme {
-    /// Every theme, in the gallery's order.
-    pub const ALL: [Self; 8] = [
-        Self::Dark,
-        Self::Slate,
-        Self::Midnight,
-        Self::Aubergine,
-        Self::Light,
-        Self::Contrast,
-        Self::Blurple,
-        Self::System,
-    ];
-
-    /// The key kept in the settings file (today's `localStorage.theme`).
-    #[must_use]
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Dark => "dark",
-            Self::Slate => "slate",
-            Self::Blurple => "blurple",
-            Self::Midnight => "midnight",
-            Self::Aubergine => "aubergine",
-            Self::Light => "light",
-            Self::Contrast => "contrast",
-            Self::System => "system",
-        }
-    }
-
-    /// The name the gallery shows.
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Dark => "Ping Floyd Dark",
-            Self::Slate => "Slate",
-            Self::Blurple => "Blurple",
-            Self::Midnight => "Midnight",
-            Self::Aubergine => "Aubergine",
-            Self::Light => "Light",
-            Self::Contrast => "High contrast",
-            Self::System => "Follow system",
-        }
-    }
-
-    /// A saved key; none, or one we don't know, is Dark.
-    #[must_use]
-    pub fn from_key(k: &str) -> Self {
-        Self::ALL.into_iter().find(|t| t.key() == k).unwrap_or_default()
-    }
-
-    /// `System` becomes Dark or Light from the OS.
-    #[must_use]
-    pub fn resolve(self, os_dark: bool) -> Self {
-        match (self, os_dark) {
-            (Self::System, true) => Self::Dark,
-            (Self::System, false) => Self::Light,
-            (t, _) => t,
-        }
-    }
-
-    fn light(self) -> bool {
-        matches!(self, Self::Light | Self::Aubergine)
+fn channel(c: u32) -> f64 {
+    let c = f64::from(c) / 255.0;
+    if c <= 0.039_28 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
     }
 }
 
-/// The colours the shell draws with (`0xRRGGBB`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Palette {
-    pub bg: u32,
-    pub panel: u32,
-    pub row: u32,
-    pub text: u32,
-    /// Buttons, the selected row.
-    pub accent: u32,
-    /// Text on a button.
-    pub on_accent: u32,
-    /// Links and focus rings.
-    pub link: u32,
-    pub error: u32,
+fn luminance(rgb: u32) -> f64 {
+    0.2126 * channel((rgb >> 16) & 0xff) + 0.7152 * channel((rgb >> 8) & 0xff) + 0.0722 * channel(rgb & 0xff)
 }
 
-impl Palette {
-    /// The palette for a resolved theme (never `System`: resolve it first).
-    #[must_use]
-    pub fn of(t: Theme) -> Self {
-        let (bg, panel, row, text, accent, on_accent, error) = match t {
-            Theme::Dark | Theme::System => (0x1e1e2e, 0x313244, 0x45475a, 0xcdd6f4, 0x89b4fa, 0x1e1e2e, 0xf38ba8),
-            Theme::Slate => (0x1f2933, 0x2b3a47, 0x3e4c59, 0xe4e7eb, 0x7cc4fa, 0x1f2933, 0xf68e8e),
-            Theme::Midnight => (0x0b0d17, 0x151a2c, 0x232a45, 0xd5dbf5, 0x7b9cff, 0x0b0d17, 0xff8fa3),
-            Theme::Aubergine => (0xf6f0f8, 0xe8dbee, 0xd7c3e0, 0x2d1b33, 0x7b3f8f, 0xffffff, 0xb3261e),
-            Theme::Light => (0xffffff, 0xf0f1f4, 0xdfe2e8, 0x1f2328, 0x0b5cb5, 0xffffff, 0xb3261e),
-            Theme::Contrast => (0x000000, 0x0a0a0a, 0x262626, 0xffffff, 0xffff66, 0x000000, 0xff8a8a),
-            Theme::Blurple => (0x2b2d5b, 0x3a3d7a, 0x4a4e94, 0xeef0ff, 0x8f9bff, 0x1a1c3d, 0xffb3c1),
-        };
-        Self {
-            bg,
-            panel,
-            row,
-            text,
-            accent,
-            on_accent,
-            link: accent,
-            error,
-        }
-    }
-
-    /// This palette with an accent (`#rrggbb`) over it: buttons carry white text and links sit on the background, each
-    /// moved toward black or white until the text passes 4.5:1 (7:1 in High contrast), as renderer/theme.ts does.
-    #[must_use]
-    pub fn with_accent(mut self, theme: Theme, accent: u32) -> Self {
-        let min = if theme == Theme::Contrast { 7.0 } else { 4.5 };
-        self.accent = reach_contrast(accent, 0xff_ffff, min, 0x00_0000);
-        self.on_accent = 0xff_ffff;
-        self.link = reach_contrast(accent, self.bg, min, if theme.light() { 0x00_0000 } else { 0xff_ffff });
-        self
-    }
-}
-
-fn channels(c: u32) -> [f64; 3] {
-    [16, 8, 0].map(|s| f64::from((c >> s) & 0xff))
-}
-
-fn luminance(c: u32) -> f64 {
-    let [r, g, b] = channels(c).map(|v| {
-        let v = v / 255.0;
-        if v <= 0.039_28 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-/// WCAG contrast of two colours.
+/// WCAG's contrast ratio of two colours (1.0 … 21.0).
 #[must_use]
 pub fn contrast(a: u32, b: u32) -> f64 {
-    let (x, y) = (luminance(a), luminance(b));
-    (x.max(y) + 0.05) / (x.min(y) + 0.05)
-}
-
-/// `c` mixed toward `to` in 5% steps until it has `min` contrast on `on`; black or white when none does.
-#[must_use]
-pub fn reach_contrast(c: u32, on: u32, min: f64, to: u32) -> u32 {
-    let (from, dest) = (channels(c), channels(to));
-    for i in 0..=20 {
-        let k = f64::from(i) / 20.0;
-        let m = (0..3).fold(0u32, |acc, n| {
-            let v = (from[n] + (dest[n] - from[n]) * k).round() as u32;
-            (acc << 8) | v.min(255)
-        });
-        if contrast(m, on) >= min {
-            return m;
-        }
-    }
-    if to == 0 { 0x00_0000 } else { 0xff_ffff }
-}
-
-/// Parses `#rrggbb` (any case).
-#[must_use]
-pub fn parse_hex(s: &str) -> Option<u32> {
-    let h = s.strip_prefix('#')?;
-    (h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| u32::from_str_radix(h, 16).ok())
-        .flatten()
-}
-
-/// The accent swatches (renderer/theme.ts `ACCENTS`).
-pub const ACCENTS: [(&str, u32); 8] = [
-    ("Blue", 0x1d8cf8),
-    ("Teal", 0x14b8a6),
-    ("Green", 0x22c55e),
-    ("Amber", 0xf59e0b),
-    ("Orange", 0xf97316),
-    ("Rose", 0xf43f5e),
-    ("Pink", 0xec4899),
-    ("Purple", 0xa855f7),
-];
-
-static CURRENT: Mutex<Option<Palette>> = Mutex::new(None);
-
-/// The palette in force (Dark until [`apply`] says otherwise).
-#[must_use]
-pub fn current() -> Palette {
-    CURRENT
-        .lock()
-        .ok()
-        .and_then(|g| *g)
-        .unwrap_or_else(|| Palette::of(Theme::Dark))
-}
-
-/// Puts a theme (and accent) in force; the shell repaints after it.
-pub fn apply(theme: Theme, accent: Option<u32>, os_dark: bool) {
-    let t = theme.resolve(os_dark);
-    let p = accent.map_or_else(|| Palette::of(t), |a| Palette::of(t).with_accent(t, a));
-    if let Ok(mut g) = CURRENT.lock() {
-        *g = Some(p);
-    }
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 #[cfg(test)]
@@ -222,36 +45,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_or_missing_is_dark_and_system_follows_the_os() {
-        assert_eq!(Theme::from_key("nope"), Theme::Dark);
-        assert_eq!(Theme::from_key("midnight"), Theme::Midnight);
-        assert_eq!(Theme::System.resolve(false), Theme::Light);
-        assert_eq!(Theme::System.resolve(true), Theme::Dark);
-        assert!(Theme::ALL.iter().all(|t| Theme::from_key(t.key()) == *t));
+    fn known_ratios() {
+        assert!((contrast(0x00ff_ffff, 0) - 21.0).abs() < 0.01);
+        assert!((contrast(0x00ff_ffff, 0x00ff_ffff) - 1.0).abs() < 1e-9);
     }
 
     #[test]
-    fn an_accent_is_moved_until_its_text_is_readable() {
-        for t in Theme::ALL.into_iter().filter(|t| *t != Theme::System) {
-            let min = if t == Theme::Contrast { 7.0 } else { 4.5 };
-            for (_, a) in ACCENTS {
-                let p = Palette::of(t).with_accent(t, a);
-                assert!(contrast(p.accent, p.on_accent) >= min, "{t:?} {a:x} button");
-                assert!(contrast(p.link, p.bg) >= min, "{t:?} {a:x} link");
+    fn text_reaches_4_5_on_every_surface() {
+        for bg in [BG, PANEL, SURFACE] {
+            for fg in [TEXT, MUTED] {
+                assert!(contrast(fg, bg) >= 4.5, "{fg:06x} on {bg:06x} = {}", contrast(fg, bg));
             }
         }
-        assert_eq!(parse_hex("#1D8CF8"), Some(0x1d8cf8));
-        assert_eq!(parse_hex("1d8cf8"), None);
-        assert_eq!(parse_hex("#12345"), None);
+        for bg in [BG, PANEL] {
+            assert!(contrast(ERROR, bg) >= 4.5, "error on {bg:06x}");
+        }
+        assert!(contrast(ON_ACCENT, ACCENT) >= 4.5, "text on the accent");
     }
 
     #[test]
-    fn theme_text_is_readable_on_its_own_background() {
-        for t in Theme::ALL.into_iter().filter(|t| *t != Theme::System) {
-            let p = Palette::of(t);
-            assert!(contrast(p.text, p.bg) >= 7.0, "{t:?} text");
-            assert!(contrast(p.on_accent, p.accent) >= 4.5, "{t:?} button");
-            assert!(contrast(p.error, p.bg) >= 4.5, "{t:?} error");
+    fn the_focus_ring_stands_out_from_every_surface() {
+        // the ring is drawn at a control's edge, so what it must stand out from is what surrounds the control
+        for bg in [BG, PANEL, SURFACE] {
+            assert!(contrast(FOCUS, bg) >= 3.0, "ring on {bg:06x} = {}", contrast(FOCUS, bg));
         }
     }
 }

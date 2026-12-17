@@ -5,7 +5,7 @@ use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{Theme, parse_hex};
+use crate::palette::{Theme, parse_hex};
 
 /// The zoom steps the picker offers, in percent.
 pub const ZOOMS: [u32; 8] = [75, 90, 100, 110, 125, 150, 175, 200];

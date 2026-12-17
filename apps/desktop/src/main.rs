@@ -10,7 +10,8 @@ use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use pf_core::{TokioClock, WsSocket};
 use pf_desktop::rooms::DEFAULT_SERVER;
-use pf_desktop::update::FakeUpdater;
+use pf_desktop::update::velopack::VelopackUpdater;
+use pf_desktop::update::{FakeUpdater, Updater};
 use pf_desktop::views::{Shell, Wiring};
 use pf_desktop::widgets::bind_text_field_keys;
 use pf_desktop::{APP_NAME, Args, prepare_settings, settings_base};
@@ -31,8 +32,9 @@ fn init_logging(settings: &Path) -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
-    // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse.
-    velopack::VelopackApp::build().run();
+    // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse. No auto-apply:
+    // a downloaded package installs only through Restart to update, after the updater's signature check.
+    velopack::VelopackApp::build().set_auto_apply_on_startup(false).run();
     let args = Args::parse(std::env::args().skip(1)).map_err(|e| anyhow!(e))?;
     let base = settings_base().context("no settings folder")?;
     let settings = prepare_settings(&base).context("creating the settings folder")?;
@@ -52,6 +54,8 @@ fn main() -> anyhow::Result<()> {
     application().run(move |cx| {
         bind_text_field_keys(cx);
         pf_desktop::views::bind_keys(cx);
+        pf_desktop::views::bind_shortcut_keys(cx);
+        pf_desktop::widgets::a11y::apply_reduced_motion(cx);
         // macOS keeps an app alive with no window, and the Store would stay in the room: closing the window quits (Windows does
         // this already). shortcut: no tray yet; when one lands, closing hides the window and Quit is the tray's.
         cx.on_window_closed(|cx, _| {
@@ -69,14 +73,12 @@ fn main() -> anyhow::Result<()> {
             }),
             ..Default::default()
         };
-        let fake = args
-            .fake_update
-            .as_deref()
-            .and_then(FakeUpdater::parse)
-            .map_or_else(FakeUpdater::default, FakeUpdater::starting_in);
+        let updater: Box<dyn Updater> = match args.fake_update.as_deref().and_then(FakeUpdater::parse) {
+            Some(state) => Box::new(FakeUpdater::starting_in(state)),
+            None => Box::new(VelopackUpdater::start()),
+        };
         let wiring = Wiring {
-            // shortcut: the fake until the Velopack updater lands (#960)
-            updater: Box::new(fake),
+            updater,
             commands: core.commands,
             room: core.room,
             chat: core.chat,

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use assert_no_alloc::assert_no_alloc;
+use pf_dsp::soft_clip;
 
 use super::{Command, Controller, Edit, Engine, Event, Graph};
 use crate::strip::HALF_FADE;
@@ -212,8 +213,9 @@ fn the_nan_guard_holds_every_strip_within_64() {
     }
     let call = call_left(&mut c);
     let settled = &call[N..];
-    assert!(settled.iter().all(|x| x.is_finite() && x.abs() <= 64.0));
-    assert_eq!(settled[..6], [0.0, 0.0, 0.0, 64.0, -64.0, 0.5]);
+    // held to ±64, then Protect and the soft clip: never past the clip's −1 dBFS ceiling
+    assert!(settled.iter().all(|x| x.is_finite() && x.abs() <= 0.89));
+    assert_eq!(settled[..5], [0.0, 0.0, 0.0, soft_clip(1.0), -soft_clip(1.0)]);
     assert!(monitor.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
 }
 
@@ -230,12 +232,16 @@ fn only_the_monitor_is_clamped_to_full_scale() {
     }
     assert!(monitor.iter().all(|&x| x == 1.0));
     let call = call_left(&mut c);
-    let expected = 0.9 * 10_f32.powf(18.0 / 20.0);
-    assert!(
-        (call[call.len() - 1] - expected).abs() < 1e-5,
-        "the call bus goes on unclamped"
+    assert_eq!(
+        call[call.len() - 1],
+        soft_clip(1.0),
+        "Protect lands it on full scale, then the soft clip"
     );
-    assert!(c.meters().call_peak() > 1.0);
+    assert!(
+        c.meters().call_peak() > 1.0,
+        "the meter reads before Protect: an over shows"
+    );
+    assert!(c.take_protect_reduction_db() < -17.0, "≈ the 18 dB fader plus 0.9");
     assert_eq!(c.meters().monitor_peak(), 1.0);
     assert_eq!(c.meters().monitor_peak(), 1.0, "a second reader sees the same peak");
 }
@@ -268,7 +274,11 @@ fn latency_compensation_lines_up_the_call_path_but_not_the_monitor() {
             .collect::<Vec<_>>()
     };
     let at = 2 * N;
-    assert_eq!(hits(&call_left(&mut c)), [(at + 100, 1.0)], "both strips land together");
+    assert_eq!(
+        hits(&call_left(&mut c)),
+        [(at + 100, soft_clip(1.0))],
+        "both strips land together"
+    );
     assert_eq!(
         hits(&monitor),
         [(at, 0.5), (at + 100, 0.5)],
@@ -298,13 +308,13 @@ fn solo_is_monitor_only_and_mute_only_takes_a_strip_off_the_call() {
         (monitor, *call_left(c).last().unwrap())
     };
     let close = |(m, k): (f32, f32), (em, ek): (f32, f32)| (m - em).abs() < 1e-6 && (k - ek).abs() < 1e-6;
-    assert!(close(run(&mut c, &[]), (0.7, 0.7)));
+    assert!(close(run(&mut c, &[]), (0.7, soft_clip(0.7))));
     let solo = Mix {
         solo: true,
         ..listening()
     };
     assert!(
-        close(run(&mut c, &[(1, solo)]), (0.2, 0.7)),
+        close(run(&mut c, &[(1, solo)]), (0.2, soft_clip(0.7))),
         "solo: only it on the monitor, the call unchanged"
     );
     assert!(
@@ -492,7 +502,7 @@ fn a_bypassed_latent_insert_keeps_the_call_lined_up() {
         }
         assert_eq!(
             hits(&call_left(&mut c)),
-            [(100, 1.0)],
+            [(100, soft_clip(1.0))],
             "bypass {on}: both land together"
         );
     }
@@ -508,7 +518,7 @@ fn the_nan_guard_runs_between_inserts() {
     for _ in 0..4 {
         block(&mut engine, &mut [0.0; N], 1);
     }
-    assert!(call_left(&mut c)[N..].iter().all(|&x| x == 1.0));
+    assert!(call_left(&mut c)[N..].iter().all(|&x| x == soft_clip(1.0)));
 }
 
 /// Another strip's latency change moves this strip's call delay through a crossfade, never in one jump.
@@ -671,4 +681,85 @@ fn a_strip_on_the_instrument_track_reaches_its_own_ring_and_not_the_call_bus() {
     assert_eq!(left.len(), 4 * N);
     assert!(call[N..].iter().all(|&s| s == 0.25), "{:?}", &call[N..N + 4]);
     assert!(left[N..].iter().all(|&s| s == 0.5), "{:?}", &left[N..N + 4]);
+}
+
+/// Protect and the soft clip on both call buses (#992): a +12 dBFS strip reaches friends at the clip's −1 dBFS
+/// ceiling on either track; off, the soft clip alone shapes it. Quiet audio passes both bit-exact.
+#[test]
+fn protect_and_the_soft_clip_finish_both_call_buses() {
+    let hot = Mix {
+        fader: Db(12.0),
+        ..Mix::default()
+    };
+    let voice = Strip::new(InputRoute::Mono(0), hot);
+    let instrument = Strip::new(InputRoute::Mono(1), hot).on_instrument_track();
+    let (mut engine, mut c) = engine_with(vec![voice, instrument]);
+    let mut track = c.take_instrument_out();
+    let mut input = [vec![1.0; N], vec![0.1; N]].concat(); // the voice +12 dBFS, the instrument −8 dBFS
+    for _ in 0..3 {
+        block(&mut engine, &mut input, 2);
+    }
+    let call = call_left(&mut c);
+    assert_eq!(call[call.len() - 1], soft_clip(1.0), "Protect, then the clip");
+    let mut left = Vec::new();
+    while let (Ok(l), Ok(_)) = (track.pop(), track.pop()) {
+        left.push(l);
+    }
+    let quiet = 0.1 * 10_f32.powf(12.0 / 20.0);
+    assert!((left[left.len() - 1] - quiet).abs() < 1e-6, "under −6 dBFS: as it was");
+    assert!(c.take_protect_reduction_db() < -11.0);
+
+    // the instrument hot too: Protect holds it as well
+    let mut input = [vec![1.0; N], vec![1.0; N]].concat();
+    for _ in 0..3 {
+        block(&mut engine, &mut input, 2);
+    }
+    left.clear();
+    while let (Ok(l), Ok(_)) = (track.pop(), track.pop()) {
+        left.push(l);
+    }
+    assert_eq!(left[left.len() - 1], soft_clip(1.0));
+
+    send(&mut c, Command::Protect { on: false });
+    for _ in 0..8 {
+        block(&mut engine, &mut input, 2); // past the 5 ms crossfade
+    }
+    let call = call_left(&mut c);
+    let over = soft_clip(10_f32.powf(12.0 / 20.0));
+    assert!((call[call.len() - 1] - over).abs() < 1e-6, "off: only the clip");
+    assert!(over > soft_clip(1.0));
+}
+
+/// A mic strip's gate (#992): with the threshold at the top silence arrives, off it passes, and it moves live.
+#[test]
+fn a_mic_strips_gate_closes_at_the_top_and_opens_when_turned_off() {
+    let params = pf_dsp::GateParams::default();
+    params.threshold.set(0.0);
+    let mic = Strip::new(InputRoute::Mono(0), listening()).with_gate(params.clone(), true);
+    let (mut engine, mut c) = engine_with(vec![mic]);
+    let mut input = [0.1; N];
+    for _ in 0..8 {
+        block(&mut engine, &mut input, 1);
+    }
+    assert!(
+        call_left(&mut c).iter().all(|&x| x == 0.0),
+        "the threshold at the top: silence"
+    );
+    params.threshold.set(-50.0);
+    for _ in 0..8 {
+        block(&mut engine, &mut input, 1);
+    }
+    assert_eq!(*call_left(&mut c).last().unwrap(), 0.1, "lowered live: open");
+    params.threshold.set(0.0);
+    send(
+        &mut c,
+        Command::Gate {
+            strip: StripIndex(0),
+            on: false,
+        },
+    );
+    for _ in 0..8 {
+        block(&mut engine, &mut input, 1);
+    }
+    assert_eq!(*call_left(&mut c).last().unwrap(), 0.1, "off: the strip passes as is");
 }
