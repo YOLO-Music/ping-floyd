@@ -309,3 +309,22 @@ fn a_drop_after_the_rename_skips_that_take_and_a_restart_ends_the_move() {
     assert!(jam.vm().moving.is_none() && jam.vm().transfers.is_empty());
     let _ = std::fs::remove_dir_all(&d); // Windows refuses while the jam still holds a file open
 }
+
+#[test]
+fn a_download_that_stalled_says_so_with_a_retry_and_waits_for_it() {
+    let d = dir("fetch-fail");
+    let mut jam = open(&d, &song(stored()));
+    jam.command(
+        JamCmd::FetchFailed {
+            blob: "b9".into(),
+            why: "The transfer stalled: nothing moved for a minute. Retry when your connection is back.".into(),
+        },
+        5,
+    );
+    let t = jam.vm().transfers.clone();
+    assert_eq!((t.len(), t[0].id.as_str(), t[0].up), (1, "fetch:b9", false));
+    assert!(t[0].error.as_deref().is_some_and(|e| e.contains("stalled")));
+    jam.command(JamCmd::RetryFetch("b9".into()), 6);
+    assert!(jam.vm().transfers.is_empty(), "Retry clears it, and the download goes again");
+    let _ = std::fs::remove_dir_all(&d);
+}

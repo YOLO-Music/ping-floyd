@@ -13,6 +13,7 @@ pub mod files;
 pub(crate) mod js;
 pub mod midi_file;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod idle;
 pub mod net;
 pub mod news;
 pub mod pass;

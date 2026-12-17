@@ -31,8 +31,23 @@ pub fn decode(bytes: Vec<u8>, ext: Option<&str>) -> Result<Decoded, Error> {
     decode_max(bytes, ext, u32::MAX)
 }
 
-/// [`decode`], stopping with an error past `max_secs` (a long file is GBs decoded).
-fn decode_max(bytes: Vec<u8>, ext: Option<&str>, max_secs: u32) -> Result<Decoded, Error> {
+/// A file read from disk a packet at a time, so only the decoded audio is in memory, never the compressed file:
+/// `sink(rate, channels, interleaved)` gets each decoded chunk and stops the read by returning an error. A bad frame
+/// is skipped, as in [`decode`].
+pub fn decode_chunks(
+    path: &std::path::Path,
+    sink: impl FnMut(u32, u16, &[f32]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let f = std::fs::File::open(path).map_err(|_| Error::Decode("the file can't be read"))?;
+    let ext = path.extension().and_then(|e| e.to_str());
+    chunks(Box::new(f), ext, sink)
+}
+
+fn chunks(
+    src: Box<dyn symphonia::core::io::MediaSource>,
+    ext: Option<&str>,
+    mut sink: impl FnMut(u32, u16, &[f32]) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut hint = Hint::new();
     if let Some(e) = ext {
         hint.with_extension(e);
@@ -41,23 +56,22 @@ fn decode_max(bytes: Vec<u8>, ext: Option<&str>, max_secs: u32) -> Result<Decode
         enable_gapless: true,
         ..FormatOptions::default()
     };
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), MediaSourceStreamOptions::default());
+    let mss = MediaSourceStream::new(src, MediaSourceStreamOptions::default());
     let mut format = symphonia::default::get_probe()
         .format(&hint, mss, &fmt, &MetadataOptions::default())
         .map_err(|_| Error::Decode("not an audio file this app reads"))?
         .format;
     let track = format.default_track().ok_or(Error::Decode("no audio in the file"))?;
-    let (id, rate) = (track.id, track.codec_params.sample_rate);
-    // from the header: a valid file of 0 frames decodes to silence, not an error
-    let channels = track.codec_params.channels.map_or(0, |c| c.count() as u16);
+    let id = track.id;
+    // the header's own format first, as an empty chunk: a valid file of 0 frames is silence, not an error
+    let (hr, hc) = (track.codec_params.sample_rate, track.codec_params.channels.map(|c| c.count() as u16));
+    if let (Some(r), Some(c)) = (hr, hc) {
+        sink(r, c, &[])?;
+    }
     let mut dec = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|_| Error::Decode("an audio format this app can't decode"))?;
-    let mut out = Decoded {
-        samples: Vec::new(),
-        rate: rate.unwrap_or(0),
-        channels,
-    };
+    let mut sb: Option<SampleBuffer<f32>> = None;
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
@@ -74,19 +88,67 @@ fn decode_max(bytes: Vec<u8>, ext: Option<&str>, max_secs: u32) -> Result<Decode
             Err(_) => return Err(Error::Decode("the file is damaged")),
         };
         let spec = *buf.spec();
-        let mut sb = SampleBuffer::<f32>::new(buf.capacity() as u64, spec);
-        sb.copy_interleaved_ref(buf);
-        out.channels = spec.channels.count() as u16;
-        out.rate = spec.rate;
-        out.samples.extend_from_slice(sb.samples());
-        if out.samples.len() as u64 > u64::from(max_secs) * u64::from(spec.rate) * spec.channels.count() as u64 {
-            return Err(Error::Decode("too long to play here"));
+        if sb.as_ref().is_none_or(|s| s.capacity() < buf.capacity() * spec.channels.count()) {
+            sb = Some(SampleBuffer::<f32>::new(buf.capacity() as u64, spec));
         }
+        let Some(sb) = sb.as_mut() else { continue };
+        sb.copy_interleaved_ref(buf);
+        sink(spec.rate, spec.channels.count() as u16, sb.samples())?;
     }
+    Ok(())
+}
+
+/// [`decode`], stopping with an error past `max_secs` (a long file is GBs decoded).
+fn decode_max(bytes: Vec<u8>, ext: Option<&str>, max_secs: u32) -> Result<Decoded, Error> {
+    let mut out = Decoded {
+        samples: Vec::new(),
+        rate: 0,
+        channels: 0,
+    };
+    chunks(Box::new(Cursor::new(bytes)), ext, |rate, channels, s| collect(&mut out, rate, channels, s, max_secs))?;
+    finish(out)
+}
+
+fn collect(out: &mut Decoded, rate: u32, channels: u16, s: &[f32], max_secs: u32) -> Result<(), Error> {
+    out.channels = channels;
+    out.rate = rate;
+    out.samples.extend_from_slice(s);
+    if out.samples.len() as u64 > u64::from(max_secs) * u64::from(rate) * u64::from(channels) {
+        return Err(Error::Decode("too long to play here"));
+    }
+    Ok(())
+}
+
+fn finish(out: Decoded) -> Result<Decoded, Error> {
     if out.channels == 0 || out.rate == 0 {
         return Err(Error::Decode("no audio in the file"));
     }
     Ok(out)
+}
+
+/// [`decode_48k_max`] of a file on disk, read a packet at a time: the compressed file and an interleaved copy are
+/// never in memory, only the decoded planar audio (what the engine plays).
+pub fn decode_48k_file(path: &std::path::Path, max_secs: u32) -> Result<Vec<Vec<f32>>, Error> {
+    let mut ch: Vec<Vec<f32>> = Vec::new();
+    let mut rate = 0;
+    decode_chunks(path, |r, n, s| {
+        rate = r;
+        let n = usize::from(n.max(1));
+        if ch.is_empty() {
+            ch = vec![Vec::new(); n.min(2)];
+        }
+        for (c, v) in ch.iter_mut().enumerate() {
+            v.extend(s.iter().skip(c).step_by(n));
+        }
+        if ch[0].len() as u64 > u64::from(max_secs) * u64::from(r) {
+            return Err(Error::Decode("too long to play here"));
+        }
+        Ok(())
+    })?;
+    if ch.is_empty() || rate == 0 {
+        return Err(Error::Decode("no audio in the file"));
+    }
+    resample(ch, rate).map_err(|_| Error::Decode("the file's sample rate can't be converted"))
 }
 
 /// A whole file as the jam room plays it: planar at [`RATE`] (as today's `decodeAudioData` on a 48 kHz context gives
@@ -148,6 +210,26 @@ mod tests {
             let w = want[i % want.len()][i / want.len()];
             assert!((x - w).abs() < tol, "sample {i}: {x} vs {w}");
         }
+    }
+
+    #[test]
+    fn a_file_on_disk_decodes_in_chunks_like_its_bytes() {
+        let t = tone(4800);
+        let bytes = wav_bytes(&t, Depth::Int16, 44_100, &mut || 0.0).unwrap();
+        let path = std::env::temp_dir().join(format!("pf-files-chunks-{}.wav", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let want = decode_48k(bytes, Some("wav")).unwrap();
+        let got = decode_48k_file(&path, u32::MAX).unwrap();
+        assert_eq!(got, want);
+        assert!(decode_48k_file(&path, 0).is_err(), "past the length cap");
+        let mut n = 0;
+        decode_chunks(&path, |_, _, s| {
+            n += s.len();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(n, 2 * 4800);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

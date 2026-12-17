@@ -1707,6 +1707,27 @@ impl JamView {
             );
         }
         for t in &self.vm.transfers {
+            if let Some(blob) = t.id.strip_prefix("fetch:") {
+                // a download that stalled or failed: its words, and Retry
+                let blob = blob.to_owned();
+                rows.push(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().child(format!("{}: {}", t.name, t.error.clone().unwrap_or_default())))
+                        .child(
+                            btn(
+                                SharedString::from(format!("jam-retry-fetch-{blob}")),
+                                "Retry",
+                                "Download this file again",
+                            )
+                            .on_click(cx.listener(move |s, _, _, _| s.send(JamCmd::RetryFetch(blob.clone())))),
+                        )
+                        .into_any_element(),
+                );
+                continue;
+            }
             let Some(id) = t.id.parse::<i64>().ok() else { continue };
             let mut row = div().flex().gap_2().items_center().child(div().child(match &t.error {
                 Some(e) => format!("{}: {e}", t.name),
