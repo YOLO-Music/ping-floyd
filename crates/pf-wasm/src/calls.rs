@@ -755,7 +755,7 @@ impl Calls {
         (media.cams, media.shares) = (cams, shares);
         drop(media);
         if now != self.shown {
-            self.shown = now.clone();
+            self.shown.clone_from(&now);
             let [up, speaking, cameras, instruments, shares] = now;
             let _ = self.commands.send(Command::CallState {
                 up,

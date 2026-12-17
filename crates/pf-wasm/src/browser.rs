@@ -416,6 +416,7 @@ impl App {
 /// Saved mixer scenes as pf-core keeps them (`localStorage.scenes`, today's shapes): the good ones of `text`, as JSON.
 /// A scene that doesn't pass (no uuid, name or input, past 12) is left out, so a save that comes back unchanged failed.
 #[wasm_bindgen(js_name = scenesFrom)]
+#[allow(clippy::needless_pass_by_value)] // wasm-bindgen hands over an owned string
 #[must_use]
 pub fn scenes_from(text: Option<String>) -> String {
     pf_core::helpers::presets::Json::Arr(pf_core::helpers::presets::scenes_from(text.as_deref())).stringify()
