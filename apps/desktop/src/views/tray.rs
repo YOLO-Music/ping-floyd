@@ -206,11 +206,8 @@ impl Shell {
         }
         if let Some(t) = self.tray_ui.as_ref().and_then(|u| u.tray.as_ref()) {
             t.balloon(
-                crate::APP_NAME,
-                &format!(
-                    "{} is still running in the tray. Click its icon to open it.",
-                    crate::APP_NAME
-                ),
+                &format!("{} is still running in the tray", crate::APP_NAME),
+                "Right-click its icon to quit.",
             );
             self.set_prefs(|p| p.tray_hint_shown = true, cx);
         }

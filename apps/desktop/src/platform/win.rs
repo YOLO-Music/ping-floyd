@@ -59,6 +59,8 @@ struct OwnedRow {
 struct Shared {
     rows: Vec<OwnedRow>,
     tip: String,
+    /// Unread: the icon wears a red dot.
+    dot: bool,
     balloon: Option<(String, String)>,
     picks: Option<UnboundedSender<isize>>,
 }
@@ -66,6 +68,7 @@ struct Shared {
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
     rows: Vec::new(),
     tip: String::new(),
+    dot: false,
     balloon: None,
     picks: None,
 });
@@ -125,6 +128,7 @@ impl Tray {
                     },
                 })
                 .collect();
+            s.dot = !unread.is_empty();
             s.tip = if unread.is_empty() {
                 crate::APP_NAME.to_owned()
             } else {
@@ -213,9 +217,9 @@ fn add(hwnd: HWND) -> bool {
 
 /// Adds or updates the icon (`NIM_ADD` or `NIM_MODIFY`) with the current tooltip and balloon. `true` when it worked.
 fn icon(hwnd: HWND, op: windows::Win32::UI::Shell::NOTIFY_ICON_MESSAGE) -> bool {
-    let (tip, balloon) = {
+    let (tip, dot, balloon) = {
         let mut s = shared();
-        (s.tip.clone(), s.balloon.take())
+        (s.tip.clone(), s.dot, s.balloon.take())
     };
     let mut nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -223,7 +227,7 @@ fn icon(hwnd: HWND, op: windows::Win32::UI::Shell::NOTIFY_ICON_MESSAGE) -> bool 
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_ICON,
-        hIcon: app_icon(),
+        hIcon: app_icon(dot),
         ..Default::default()
     };
     put(&mut nid.szTip, if tip.is_empty() { crate::APP_NAME } else { &tip });
@@ -245,18 +249,32 @@ fn put(dst: &mut [u16], s: &str) {
     dst[units.len()] = 0;
 }
 
-/// The app's icon (the build's `icon.png` at 32 px), made once; a null handle (Windows' blank icon) if it can't be.
-fn app_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
-    static ICON: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
-    let h = *ICON.get_or_init(|| {
+/// The app's icon (the build's `icon.png` at 32 px), with a red dot at the corner when `dot` (unread); each made once. A
+/// null handle (Windows' blank icon) if it can't be.
+fn app_icon(dot: bool) -> windows::Win32::UI::WindowsAndMessaging::HICON {
+    static ICONS: [std::sync::OnceLock<isize>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    let h = *ICONS[usize::from(dot)].get_or_init(|| {
         let png = include_bytes!("../../../../build/icon.png");
         let Ok(img) = image::load_from_memory(png) else {
             return 0;
         };
-        let img = image::imageops::resize(&img.to_rgba8(), 32, 32, image::imageops::FilterType::Lanczos3);
+        let mut img = image::imageops::resize(&img.to_rgba8(), 32, 32, image::imageops::FilterType::Lanczos3);
+        if dot {
+            red_dot(&mut img);
+        }
         icon_from_rgba(32, 32, img.as_raw()).map_or(0, |i| i.0 as isize)
     });
     windows::Win32::UI::WindowsAndMessaging::HICON(h as _)
+}
+
+/// A red disc (today's unread dot) in the bottom right of a 32 px icon.
+fn red_dot(img: &mut image::RgbaImage) {
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (dx, dy) = (x as f32 - 24., y as f32 - 24.);
+        if dx * dx + dy * dy <= 7.5 * 7.5 {
+            *p = image::Rgba([0xe5, 0x30, 0x35, 0xff]);
+        }
+    }
 }
 
 /// An icon from `w`×`h` RGBA pixels.

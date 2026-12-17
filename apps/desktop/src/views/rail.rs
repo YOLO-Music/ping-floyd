@@ -265,9 +265,9 @@ impl Shell {
             items.push(MenuItem::new(
                 "Mark as read",
                 act(|s, _, cx| {
-                    let names: Vec<String> = s.chat.channels.iter().map(|c| c.name.clone()).collect();
-                    for channel in names {
-                        s.send_command(Command::MarkRead { channel });
+                    // today's markRoomRead: the channels, the song chats and the conversations
+                    for c in pf_core::notify::read_all(&s.chat) {
+                        s.send_command(c);
                     }
                     cx.notify();
                 }),
