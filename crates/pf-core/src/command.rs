@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use pf_proto::{AdminReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src};
+use pf_proto::{AdminReq, BoardReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src};
 
 use crate::call::{AudioQuality, Ears, VoiceBuffer};
 
@@ -194,4 +194,14 @@ pub enum Command {
     Admin(AdminReq),
     /// The jam room (jam-next.md).
     Jam(crate::jam::state::JamCmd),
+    /// Play a board sound for our voice channel (it must be on the board; the room relays it to everyone there, us too).
+    PlaySound {
+        url: String,
+    },
+    /// Search for sounds to add (the soundboard's Add sounds); the answer lands in `RoomVm.sounds`.
+    Sounds {
+        q: String,
+    },
+    /// Add a sound to the board or remove one (anyone may).
+    Board(BoardReq),
 }

@@ -527,7 +527,8 @@ impl Shell {
             }
             // the jam room's file transfers and engine commands: its view runs them
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
-            Event::Moved => {}
+            // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
+            Event::Moved | Event::Sound { .. } => {}
         }
         cx.notify();
     }
