@@ -118,7 +118,7 @@ pub struct MixerWindow {
     pub(crate) meters: Vec<Meter>,
     pub(crate) inputs: Vec<f64>,
     /// When each strip's input last clipped (before its trim), and when that was last said.
-    clips: Vec<Option<Instant>>,
+    clips: std::collections::HashMap<StripId, Instant>,
     clip_said: Option<Instant>,
     /// The gain each strip's Auto level applies now, dB.
     pub(crate) auto_db: Vec<f32>,
@@ -305,7 +305,7 @@ impl MixerWindow {
             engine: w.engine,
             meters: vec![Meter::default(); n],
             inputs: vec![meter::SILENT_DB; n],
-            clips: vec![None; n],
+            clips: std::collections::HashMap::new(),
             clip_said: None,
             auto_db: vec![0.0; n],
             master: Meter::default(),
@@ -508,18 +508,20 @@ impl MixerWindow {
             m.feed(*p, now, calm);
         }
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
-        self.clips.resize(levels.inputs.len(), None);
-        for (c, p) in self.clips.iter_mut().zip(&levels.inputs) {
-            if *p >= CLIP_RAW {
-                *c = Some(now);
+        // by strip, so a move or a removal never hands the warning to another; an app strip has no interface
+        let mut first = None;
+        for (s, p) in self.vm.strips.iter().zip(&levels.inputs) {
+            if *p >= CLIP_RAW && s.record_dry.is_some() {
+                self.clips.insert(s.id, now);
+                first = first.or(Some(s.number));
             }
         }
-        if let Some(i) = self.clips.iter().position(|c| *c == Some(now))
+        if let Some(n) = first
             && self.clip_said.is_none_or(|t| now - t >= CLIP_HOLD)
         {
             self.clip_said = Some(now);
             self.say(
-                format!("Input {} is clipping: turn your interface's gain knob down.", i + 1),
+                format!("Input {n} is clipping: turn your interface's gain knob down."),
                 cx,
             );
         }
@@ -553,9 +555,9 @@ impl MixerWindow {
         self.say(text, cx);
     }
 
-    /// Strip `i`'s input clipped before its trim within the hold: its Trim slot says Clipping.
-    pub(crate) fn clipping(&self, i: usize, now: Instant) -> bool {
-        (self.clips.get(i).copied().flatten()).is_some_and(|t| now.duration_since(t) < CLIP_HOLD)
+    /// Strip `id`'s input clipped before its trim within the hold: its Trim slot says Clipping.
+    pub(crate) fn clipping(&self, id: StripId, now: Instant) -> bool {
+        self.clips.get(&id).is_some_and(|t| now.duration_since(*t) < CLIP_HOLD)
     }
 
     /// A status line for a screen reader to catch once: it goes after a few seconds (unless a newer one replaced it).
