@@ -20,6 +20,15 @@ export const session = $state({ address: '', url: '', password: '' });
 
 let app;
 let noticeTimer;
+/** A localStorage write that never throws: a full or blocked storage (Safari private mode, quota) says so once, quietly. */
+let storageNoted = false;
+export function put(key, value) {
+  try {
+    localStorage.setItem(key, value); // (not the property: the e2e swaps setItem)
+  } catch {
+    if (!storageNoted) (storageNoted = true), notice("This browser won't keep your settings (its storage is full or off).");
+  }
+}
 export function notice(text) {
   core.notice = text;
   clearTimeout(noticeTimer);
@@ -31,7 +40,7 @@ export function notice(text) {
 export const boardSounds = $state({ on: localStorage.boardSounds !== 'off' });
 export function setBoardSounds(on) {
   boardSounds.on = on;
-  localStorage.boardSounds = on ? 'on' : 'off';
+  put('boardSounds', on ? 'on' : 'off');
 }
 const playing = [];
 export function stopSounds() {
@@ -52,7 +61,7 @@ function onEvent({ t, c }) {
   if (t === 'sound') playSound(c.from, c.url);
   else if (t === 'notice') notice(c);
   else if (t === 'key' && session.url)
-    localStorage[`adminKey:${session.url}`] = c; // the room's admin key: join with it next time
+    put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
   else if (t === 'moved') notice('Your voice moved to your other device.');
 }
 
@@ -176,7 +185,7 @@ export const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintos
 export const speaker = $state({ on: localStorage.speaker !== 'off' });
 export function setSpeaker(on) {
   speaker.on = on;
-  localStorage.speaker = on ? 'on' : 'off';
+  put('speaker', on ? 'on' : 'off');
   app.setSpeaker(iphone && on);
 }
 /** Settings: the microphone the next join opens, and where friends are heard (a device id; '' is the default). */
@@ -188,7 +197,7 @@ export const openMic = async () => (await app.openMic(), app.setTrim(mixer.trim)
 export const mixer = $state({ trim: Math.max(-24, Math.min(24, Number(localStorage.trim) || 0)) });
 export function setTrim(db) {
   mixer.trim = db;
-  localStorage.trim = db;
+  put('trim', db);
   app?.setTrim(db);
 }
 /** Saved scenes (pf-core's shapes, `localStorage.scenes`: a scene is the inputs and Protect, as on the computer). The web has
@@ -205,13 +214,14 @@ const keepScenes = (list) => {
   const kept = JSON.parse(scenesFrom(JSON.stringify(list)));
   if (kept.length !== list.length) return false;
   scenes.list = kept;
-  localStorage.scenes = JSON.stringify(kept);
+  put('scenes', JSON.stringify(kept));
   return true;
 };
 export const saveScene = (name) => {
   const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: true };
   return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input] }]);
 };
+export const renameScene = (id, name) => !!name.trim() && keepScenes(scenes.list.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
 export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
 export function loadScene(id) {
   const inputs = scenes.list.find((s) => s.id === id)?.inputs ?? [];
@@ -247,9 +257,9 @@ export const share = $state({
 });
 export function setShare(change) {
   Object.assign(share, change);
-  localStorage.shareRes = share.res;
-  localStorage.shareFps = share.fps;
-  localStorage.shareSound = share.include ? 'on' : 'off';
+  put('shareRes', share.res);
+  put('shareFps', share.fps);
+  put('shareSound', share.include ? 'on' : 'off');
 }
 /** Opens the browser's screen picker (in a tap) and sends the pick to the friends who watch; a refusal says so. */
 export async function startShare() {
@@ -273,6 +283,8 @@ export function watch(id, on) {
   watching.ids = on ? [...watching.ids, id] : watching.ids.filter((i) => i !== id);
 }
 export const myShare = () => app.myShare();
+/** The friends (ids) watching our share now. */
+export const shareWatchers = () => app?.watchers() ?? [];
 export const shareOf = (id) => app.share(id);
 /** The mic's peak now, 0 to 1 (the mixer's meter). */
 export const micLevel = () => app.micLevel();
@@ -280,17 +292,19 @@ export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);
 
 // who made what (jam songs and takes), per install, as today's connect.ts ownerKey
-const ownerKey = () =>
-  (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_'));
+const ownerKey = () => {
+  if (localStorage.ownerKey) return localStorage.ownerKey;
+  const k = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_');
+  put('ownerKey', k);
+  return k;
+};
 
 /** Joins `address` (a room name); throws the Room box's reason when it can't be joined from a browser. */
 export function join(address, name, password, retry = false) {
   const url = roomUrl(location.origin, address);
   Object.assign(session, { address: address.trim().toLowerCase(), url, password });
-  localStorage.name = name;
-  localStorage.address = session.address;
+  put('name', name);
+  put('address', session.address);
   send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, ownerKey: ownerKey(), retry });
 }
 
@@ -306,7 +320,7 @@ const stored = () => {
 export const saved = $state({ rooms: stored() });
 const keep = (rooms) => {
   saved.rooms = rooms;
-  localStorage.rooms = JSON.stringify(rooms);
+  put('rooms', JSON.stringify(rooms));
 };
 export const saveRoom = (address, password) => keep([{ address, password, t: Date.now() }, ...saved.rooms.filter((r) => r.address !== address)].slice(0, 10));
 export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));

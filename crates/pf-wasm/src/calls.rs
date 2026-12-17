@@ -61,6 +61,8 @@ pub(crate) struct Media {
     /// The To call strip's Trim in dB. Not 0: the mic goes through `trimmed` (a gain), else it is sent direct.
     trim_db: f64,
     trimmed: Option<(AudioContext, GainNode, MediaStreamTrack)>,
+    /// The friends watching our share now (they said so), for the sharer's chips.
+    watchers: Vec<u32>,
 }
 
 /// `setSinkId` on an `<audio>` or an `AudioContext` where the browser has it (Chrome, Edge; not Safari or Firefox's
@@ -260,6 +262,11 @@ impl Handle {
         let _ = self.tx.send(In::Watch(MemberId(id), on));
     }
 
+    /// The friends (ids) watching our share now.
+    pub(crate) fn watchers(&self) -> Vec<u32> {
+        self.media.borrow().watchers.clone()
+    }
+
     /// Sets the To call strip's Trim (dB, ±24): 0 sends the mic direct (no added delay), else through a gain.
     pub(crate) fn set_trim(&self, db: f64) {
         let mut m = self.media.borrow_mut();
@@ -267,7 +274,8 @@ impl Handle {
         m.trim_db = db.clamp(-24.0, 24.0);
         let gain = 10f32.powf(m.trim_db as f32 / 20.0);
         if let Some((ctx, g, _)) = &m.trimmed {
-            g.gain().set_value(gain);
+            // a short ramp, so dragging the fader doesn't click
+            let _ = g.gain().set_target_at_time(gain, ctx.current_time(), 0.015);
             let _ = ctx.resume();
         } else if m.trim_db != 0.0
             && let Some(mic) = m.mic.clone().filter(live)
@@ -830,6 +838,16 @@ impl Calls {
         }
     }
 
+    /// Tells the page who watches our share (those who said so while we send one).
+    fn publish_watchers(&self) {
+        let mut on: Vec<u32> = (self.peers.iter())
+            .filter(|(_, p)| p.watched == Some(true) && !p.share_out.is_empty())
+            .map(|(id, _)| id.0)
+            .collect();
+        on.sort_unstable();
+        self.media.borrow_mut().watchers = on;
+    }
+
     fn attach_share(&mut self, id: &MemberId, share: Option<&MediaStream>) {
         let Some(peer) = self.peers.get_mut(id) else { return };
         match (share, peer.share_out.is_empty()) {
@@ -846,6 +864,7 @@ impl Calls {
             }
             _ => {}
         }
+        self.publish_watchers();
     }
 
     /// Our camera came on or went off: every call sends it (labelled first) or stops sending it.
@@ -879,6 +898,7 @@ impl Calls {
 
     fn close(&mut self, id: &MemberId) {
         self.peers.remove(id);
+        self.publish_watchers();
         self.playing.retain(|p| p.from != *id);
         self.labels.remove(id); // a rebuilt call labels again before its offer
         self.cam_labels.remove(id);
@@ -926,6 +946,7 @@ impl Calls {
                 if let Some(peer) = self.peers.get_mut(&from) {
                     peer.watched = Some(watch);
                 }
+                self.publish_watchers();
                 if let Some(peer) = self.peers.get(&from) {
                     self.tune(peer);
                 }

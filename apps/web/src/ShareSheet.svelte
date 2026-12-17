@@ -2,7 +2,7 @@
   // The screen-share bar (#978), phone first. Watching: a chip per friend who shares (a tap watches that one, full screen
   // and the share sound's volume). Sharing: resolution and framerate chips, the share's sound and Stop share (the browser's
   // own picker chooses the screen; none on an iPhone). The mesh sends a share only to friends who watch it.
-  import { core, send, me, share, canShare, setShare, startShare, stopShare, watching, watch, myShare, shareOf } from './core.svelte.js';
+  import { core, send, me, share, canShare, setShare, startShare, stopShare, watching, watch, myShare, shareOf, shareWatchers } from './core.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -11,6 +11,19 @@
   const sharers = $derived(core.people.members.filter((m) => !m.isMe && m.voice === here && core.room.call.shares.includes(m.id)));
   const watched = $derived(sharers.find((m) => watching.ids.includes(m.id)));
   let video = $state();
+  // who watches our share (their chips): pf-wasm hears it from each friend's watch signal, so ask while we share
+  let watchers = $state([]);
+  $effect(() => {
+    if (!share.on) return void (watchers = []);
+    const poll = () => {
+      const next = shareWatchers();
+      if (next.join() !== watchers.join()) watchers = next;
+    };
+    poll();
+    const t = setInterval(poll, 1000);
+    return () => clearInterval(t);
+  });
+  const watchedBy = $derived(core.people.members.filter((m) => watchers.includes(m.id)));
 
   // one viewer at a time (a phone's bandwidth): picking a friend stops watching the last
   const pick = (m) => {
@@ -72,6 +85,13 @@
         {#if share.on}
           <video class="share-video mine" autoplay muted playsinline aria-label="Your screen" {@attach (v) => { v.srcObject = myShare() ?? null; }}></video>
           {#if share.include && !share.sound}<p class="empty">The browser gave no sound (pick a tab, or the whole screen, and allow it).</p>{/if}
+          <ul class="chips" aria-label="Watching you">
+            {#each watchedBy as m (m.id)}
+              <li><span class="chip"><Icon name="monitor" /> {m.name}</span></li>
+            {:else}
+              <li class="empty">Nobody is watching yet.</li>
+            {/each}
+          </ul>
           <button class="stop" onclick={stopShare}><Icon name="monitor-off" /> Stop share</button>
         {:else}
           <button class="primary" onclick={startShare}><Icon name="monitor-up" /> Share screen</button>
