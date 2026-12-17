@@ -139,6 +139,12 @@ pub struct MixerVm {
     pub devices_text: Option<String>,
     /// Where friends and Hear play: the device's output pairs, the one in use lit.
     pub outputs: Vec<InputChoiceVm>,
+    /// Where friends and Hear play, by device: the strips' own (id empty) and the others, the one in use lit.
+    pub output_devices: Vec<DeviceChoiceVm>,
+    /// Why friends can't play on the device picked (they play on the strips' own meanwhile).
+    pub output_problem: Option<String>,
+    /// Add app has room: fewer than four apps, and fewer than 16 strips.
+    pub can_add_app: bool,
     pub scenes: Vec<SavedVm>,
     pub presets: Vec<SavedVm>,
     /// Loading a scene asks first: the mix isn't a saved scene, or a Low latency strip is in it.
@@ -232,6 +238,9 @@ impl Mixer {
             devices,
             devices_text,
             outputs: self.outputs_vm(),
+            output_devices: self.output_devices_vm(),
+            output_problem: self.output_problem.clone(),
+            can_add_app: count < super::MAX_STRIPS && self.aux_slots().iter().any(Option::is_none),
             scenes,
             presets,
             ask_before_load: self.ask_before_load(),
@@ -347,13 +356,20 @@ impl Mixer {
             }),
             slots,
             slots_shown,
-            // the hint for a cut built-in: where its kind went
-            note: (s.slots.iter().flatten())
+            // why its app doesn't play, else the hint for a cut built-in: where its kind went
+            note: match self.aux_slot(s) {
+                k if k < super::AUX => self.app_problems[k].clone(),
+                _ if s.input.app.is_some() => Some("Four apps already play: remove one to hear this one".into()),
+                _ => None,
+            }
+            .or_else(|| {
+                (s.slots.iter().flatten())
                 .any(|x| super::CUT.iter().any(|(uid, _)| *uid == x.saved.uid))
-                .then(|| {
-                    "Built-in effects are gone: Remove them and add a free plug-in (Dragonfly Reverb, Surge XT Effects)"
-                        .into()
-                }),
+                    .then(|| {
+                        "Built-in effects are gone: Remove them and add a free plug-in (Dragonfly Reverb, Surge XT Effects)"
+                            .into()
+                    })
+            }),
             device: self.device_vm(i),
             removable: count > 1,
             channels: self.channels_vm(i),

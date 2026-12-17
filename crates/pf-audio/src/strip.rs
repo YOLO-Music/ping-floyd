@@ -179,6 +179,8 @@ pub struct Strip {
     pub(crate) carry: Option<StripIndex>,
     /// Sent on the instrument track instead of the call bus.
     pub(crate) instrument: bool,
+    /// A jam track's rack ([`Strip::on_jam_track`]).
+    pub(crate) jam: bool,
     /// A mic strip's noise gate, after the trim and before the slots (today's place for it).
     gate: Option<Fx<Gate>>,
     /// A mic strip's Strong noise suppression (`RNNoise`), after the trim and before the gate.
@@ -214,6 +216,7 @@ impl Strip {
             mix,
             carry: None,
             instrument: false,
+            jam: false,
             gate: None,
             denoise: None,
             run,
@@ -225,6 +228,14 @@ impl Strip {
     #[must_use]
     pub fn on_instrument_track(mut self) -> Self {
         self.instrument = true;
+        self
+    }
+
+    /// Makes this a jam track's rack (Mix mode): never sent to friends, heard with the monitor off, left out of
+    /// the call's latency compensation and of solo (the jam player reads its track ahead by its latency instead).
+    #[must_use]
+    pub fn on_jam_track(mut self) -> Self {
+        self.jam = true;
         self
     }
 
@@ -441,7 +452,7 @@ impl Strip {
         add(run.monitor[0].next(side[0] * heard, frames), l, ml);
         add(run.monitor[1].next(side[1] * heard, frames), r, mr);
 
-        let sent = on(mix.send && !mix.mute);
+        let sent = on(mix.send && !mix.mute && !self.jam);
         let (left, left_step) = run.call[0].next(side[0] * sent, frames);
         let (right, right_step) = run.call[1].next(side[1] * sent, frames);
         let (cl, cr) = call.split_at_mut(frames);

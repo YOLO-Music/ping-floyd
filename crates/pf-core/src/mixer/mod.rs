@@ -59,6 +59,8 @@ impl NoiseMode {
 pub const GATE_DB: f32 = -50.0;
 /// Most strips one engine runs (pf-audio's `MAX_STRIPS`).
 const MAX_STRIPS: usize = 16;
+/// The engine's aux slots (pf-engine's `AUX`): at most this many apps play at once (Add app).
+const AUX: usize = 4;
 /// Built-ins the owner cut (#869): a saved slot holding one shows unavailable, bypassed, until removed (#993).
 pub(crate) const CUT: &[(&str, &str)] = &[
     ("builtin:reverb", "Reverb"),
@@ -215,10 +217,12 @@ pub enum MixerCommand {
         uid: String,
         state: String,
     },
-    /// The engine couldn't load the insert at strip `strip` (its place), slot `slot`.
+    /// The engine couldn't load the insert at strip `strip` (its place), slot `slot`: the plug-in `uid` (`None`: the
+    /// slot's, whatever it holds).
     InsertFailed {
         strip: usize,
         slot: usize,
+        uid: Option<String>,
         reason: String,
     },
     /// Measure the round trip: a loud click out on Out 1, found again on the device strip's input (a cable).
@@ -246,6 +250,17 @@ pub enum MixerCommand {
     },
     /// Where friends and Hear play: the device's output pair from this channel (0: Out 1 + 2).
     Output(u16),
+    /// Where friends and Hear play: another device (its id, as listed), or `None` for the device the strips run on.
+    OutputDevice(Option<String>),
+    /// The engine plays there (`None`), or why it can't (it fell back to the device the strips run on).
+    OutputProblem(Option<String>),
+    /// Add app: a strip of an app's sound, by its process name (`pf_capture::Source.app`).
+    AddApp(String),
+    /// Aux slot `slot`'s app plays (`None`), or why it can't.
+    AppProblem {
+        slot: usize,
+        problem: Option<String>,
+    },
     /// Add input › DAW / Music: a stereo pair on the device for a DAW's output (an interface's Loopback, or a
     /// virtual cable), no gate, as today's music strip.
     AddDaw,
@@ -273,6 +288,8 @@ pub enum EngineInput {
     Mono(u16),
     /// This channel and the next.
     Stereo(u16),
+    /// Aux slot `n` (an app's sound); past the last, silence.
+    Aux(u16),
 }
 
 /// One slot's insert as the engine loads it.
@@ -352,6 +369,13 @@ pub enum EngineChange {
     Open(EngineOpen),
     /// Close the device.
     Close,
+    /// Aux slot `slot` plays this app's sound (by process name), or nothing.
+    Aux {
+        slot: usize,
+        app: Option<String>,
+    },
+    /// Friends and Hear play on another device (its id), or `None` for the device the strips run on.
+    Output(Option<String>),
     /// A round trip: a click out on `output`, found again on `input`.
     Measure {
         output: usize,
@@ -526,6 +550,13 @@ pub struct Mixer {
     device: Device,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
+    /// Where friends and Hear play: the device picked (its id), if not the one the strips run on. Saved.
+    output_pick: Option<String>,
+    output_problem: Option<String>,
+    /// Why each aux slot's app doesn't play.
+    app_problems: [Option<String>; AUX],
+    /// What the engine was last told of the aux slots and the output device: only changes are sent.
+    sent: Sent,
     /// The saved scenes and strip presets, checked.
     scenes: Vec<Json>,
     presets: Vec<Json>,
@@ -533,6 +564,13 @@ pub struct Mixer {
     last_scene: Option<String>,
     /// The Scenes panel's last word: saved, loaded, what was left out.
     scene_status: Option<String>,
+}
+
+/// The aux slots' apps and the output device, as the engine was told.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Sent {
+    aux: [Option<String>; AUX],
+    output: Option<String>,
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -581,6 +619,10 @@ impl Mixer {
             plugins: Vec::new(),
             devices: None,
             device: Device::default(),
+            output_pick: st.get("monitorDevice").filter(|d| !d.is_empty()),
+            output_problem: None,
+            app_problems: Default::default(),
+            sent: Sent::default(),
             held: (false, false, false),
             scenes: Vec::new(),
             presets: Vec::new(),
@@ -674,6 +716,7 @@ impl Mixer {
             // shortcut: In 1/In 2 of the engine's one device; picking a strip's device lands with device settings.
             // today's `music` strip holds a pair from its channel (mixer.js), kept in `rest`
             input: match (s.input.channel, s.input.rest.get("music").and_then(Value::as_bool)) {
+                _ if s.input.app.is_some() => EngineInput::Aux(self.aux_slot(s) as u16),
                 (None, _) => EngineInput::Stereo(0),
                 (Some(c), Some(true)) => EngineInput::Stereo(c as u16),
                 (Some(c), _) => EngineInput::Mono(c as u16),
@@ -713,8 +756,64 @@ impl Mixer {
     }
 
     /// Applies one command, saves what it changed, and gives what the engine must hear.
-    #[allow(clippy::too_many_lines)] // one arm per command
     pub fn apply(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
+        let mut out = self.apply_one(cmd, st);
+        out.extend(self.sync());
+        out
+    }
+
+    /// The aux slots' apps and the output device, where they changed since the engine was last told.
+    pub fn sync(&mut self) -> Vec<EngineChange> {
+        let mut out = Vec::new();
+        for (k, app) in self.aux_slots().into_iter().enumerate() {
+            if app != self.sent.aux[k] {
+                self.sent.aux[k].clone_from(&app);
+                self.app_problems[k] = None;
+                out.push(EngineChange::Aux { slot: k, app });
+            }
+        }
+        let output = self.output_device();
+        if output != self.sent.output {
+            self.sent.output.clone_from(&output);
+            self.output_problem = None;
+            out.push(EngineChange::Output(output));
+        }
+        out
+    }
+
+    /// Each aux slot's app: the ones told keep their slot (a running capture isn't restarted), new ones take a free
+    /// slot, in strip order.
+    fn aux_slots(&self) -> [Option<String>; AUX] {
+        let mut apps: Vec<&str> = Vec::new();
+        for a in self.strips.iter().filter_map(|s| s.input.app.as_deref()) {
+            if !apps.contains(&a) {
+                apps.push(a);
+            }
+        }
+        let mut slots: [Option<String>; AUX] = Default::default();
+        for (slot, sent) in slots.iter_mut().zip(&self.sent.aux) {
+            *slot = sent.clone().filter(|a| apps.contains(&a.as_str()));
+        }
+        for a in apps {
+            if !slots.iter().flatten().any(|x| x == a)
+                && let Some(free) = slots.iter_mut().find(|x| x.is_none())
+            {
+                *free = Some(a.to_owned());
+            }
+        }
+        slots
+    }
+
+    /// An app strip's aux slot; [`AUX`] (silence) for a fifth app.
+    fn aux_slot(&self, s: &Strip) -> usize {
+        self.aux_slots()
+            .iter()
+            .position(|x| x.is_some() && x.as_deref() == s.input.app.as_deref())
+            .unwrap_or(AUX)
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm per command
+    fn apply_one(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         use MixerCommand as C;
         let out = match cmd {
             C::Protect(on) => {
@@ -722,7 +821,10 @@ impl Mixer {
                 st.set("protect", if on { "on" } else { "off" });
                 return vec![EngineChange::Protect { on }];
             }
-            C::Resync => return self.start(),
+            C::Resync => {
+                self.sent = Sent::default(); // a new engine: nothing told yet
+                return self.start();
+            }
             C::Shown
             | C::Closed
             | C::InCall(_)
@@ -731,7 +833,15 @@ impl Mixer {
             | C::Picked { .. }
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
-            C::Devices(_) | C::Device(_) | C::Channel { .. } | C::Output(_) | C::AddDaw => {
+            C::Devices(_)
+            | C::Device(_)
+            | C::Channel { .. }
+            | C::Output(_)
+            | C::AddDaw
+            | C::OutputDevice(_)
+            | C::OutputProblem(_)
+            | C::AddApp(_)
+            | C::AppProblem { .. } => {
                 return self.picker_command(cmd, st);
             }
             C::Scene(c) => return self.scene_command(c, st),
@@ -756,10 +866,16 @@ impl Mixer {
                 }
                 return vec![];
             }
-            // shortcut: found by place only (the engine's Failed carries no uid), so a notice landing after a move can mark
-            // the slot that moved in; check the uid once the wire carries it.
-            C::InsertFailed { strip, slot, reason } => {
-                if let Some(Some(s)) = self.strips.get_mut(strip).and_then(|s| s.slots.get_mut(slot)) {
+            // by place, then by uid: a notice landing after a move never marks the plug-in that moved in
+            C::InsertFailed {
+                strip,
+                slot,
+                uid,
+                reason,
+            } => {
+                if let Some(Some(s)) = self.strips.get_mut(strip).and_then(|s| s.slots.get_mut(slot))
+                    && uid.as_ref().is_none_or(|u| *u == s.saved.uid)
+                {
                     s.failed = Some(reason);
                 }
                 return vec![];
@@ -864,7 +980,10 @@ impl Mixer {
                     return vec![];
                 };
                 let (EngineInput::Mono(input) | EngineInput::Stereo(input)) =
-                    self.engine_strip(&self.strips[lead]).input;
+                    self.engine_strip(&self.strips[lead]).input
+                else {
+                    return vec![]; // the lead is never an app
+                };
                 self.device.round_trip = Some("Measuring…".into());
                 // shortcut: the click goes out on Out 1 whatever pair the monitor plays on
                 vec![EngineChange::Measure {
@@ -1229,7 +1348,9 @@ pub fn spawn_mixer<St: Storage>(storage: St) -> (MixerCore, impl Future<Output =
     let mut mixer = Mixer::load(&storage);
     let (vm_tx, vm) = watch::channel(mixer.vm());
     let task = async move {
-        for c in mixer.start() {
+        let mut first = mixer.start();
+        first.extend(mixer.sync());
+        for c in first {
             let _ = engine_tx.send(c);
         }
         while let Some(cmd) = rx.recv().await {
