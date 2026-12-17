@@ -4,6 +4,8 @@
 mod address;
 #[cfg(target_arch = "wasm32")]
 mod browser;
+#[cfg(target_arch = "wasm32")]
+mod calls;
 
 pub use address::room_url;
 #[cfg(target_arch = "wasm32")]

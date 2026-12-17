@@ -35,6 +35,34 @@ pub fn peak_file(root: &Path, blob: &str) -> Option<PathBuf> {
     under(root, "peaks", blob, "pk")
 }
 
+/// A peak file holds one `(min, max)` pair per this many samples at 48 kHz.
+pub const PEAK_BLOCK: usize = 256;
+
+/// A peak file's bytes for a decoded file: `(min, max)` over every channel as `i8` (±127) per [`PEAK_BLOCK`] samples
+/// of the file at 48 kHz (a file at another rate is read in proportion, so it lines up with the timeline).
+pub fn peaks(d: &pf_files::Decoded) -> Vec<i8> {
+    let ch = usize::from(d.channels.max(1));
+    let frames = d.samples.len() / ch;
+    if d.rate == 0 || frames == 0 {
+        return Vec::new();
+    }
+    // the file's frames per timeline sample
+    let scale = f64::from(d.rate) / f64::from(pf_files::RATE);
+    let blocks = (frames as f64 / scale / PEAK_BLOCK as f64).ceil() as usize;
+    let q = |x: f32| (x.clamp(-1.0, 1.0) * 127.0).round() as i8;
+    let mut out = Vec::with_capacity(2 * blocks);
+    for i in 0..blocks {
+        let at = |i: usize| ((i * PEAK_BLOCK) as f64 * scale) as usize;
+        let a = at(i).min(frames - 1);
+        let b = at(i + 1).clamp(a + 1, frames);
+        let (lo, hi) = d.samples[a * ch..b * ch]
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        out.extend([q(lo), q(hi)]);
+    }
+    out
+}
+
 /// `takes/<uuid>.<ext>`: a take's audio.
 pub fn take_file(root: &Path, uuid: &str, ext: &str) -> Option<PathBuf> {
     under(root, "takes", uuid, ext)
@@ -128,6 +156,26 @@ impl Prefetch {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn peaks_are_min_and_max_per_256_samples_at_48k() {
+        let mut s = vec![0f32; 600];
+        (s[10], s[300], s[599]) = (0.5, -1.0, 2.0);
+        let d = pf_files::Decoded {
+            samples: s,
+            rate: 48_000,
+            channels: 1,
+        };
+        assert_eq!(peaks(&d), vec![0, 64, -127, 0, 0, 127]);
+        // stereo at 24 kHz: 300 frames are 600 timeline samples, 3 blocks; the right channel counts too
+        let st: Vec<f32> = (0..600).map(|i| if i == 1 { -0.5 } else { 0.0 }).collect();
+        let d = pf_files::Decoded {
+            samples: st,
+            rate: 24_000,
+            channels: 2,
+        };
+        assert_eq!(peaks(&d), vec![-64, 0, 0, 0, 0, 0]);
+    }
 
     #[test]
     fn paths_refuse_unsafe_names() {

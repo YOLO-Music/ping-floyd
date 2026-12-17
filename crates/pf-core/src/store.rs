@@ -275,7 +275,7 @@ struct Store<S, C, I, R> {
     profile_at: u64,
     profile_timer: Option<Sleep>,
     /// Our own mix of each friend, by lowercase name (names are unique in a room); the user's, so kept across joins.
-    // shortcut: kept for this run only, and not moved on a rename; save it with pf-core's settings (SQLite).
+    // shortcut: kept for this run only; save it with pf-core's settings (SQLite).
     ears: BTreeMap<String, Ears>,
     /// The room's TURN/STUN servers, from the last full welcome.
     ice_servers: Vec<IceServer>,
@@ -1446,6 +1446,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.chat.previews.insert(a.url, v);
             }
             ServerMsg::Jams { jams } => self.jam.list(jams),
+            ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
             ServerMsg::Board { sounds } => self.room.board = sounds,
             ServerMsg::Sounds(a) => {
                 if let Some(v) = self.room.sounds.as_mut().filter(|v| v.q == a.q) {
@@ -1590,6 +1591,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.ice_servers = f.ice_servers.clone().unwrap_or_default();
         let name = self.req.as_ref().map_or_else(String::new, |r| r.name.clone());
         let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
+        self.jam.set_key(f.jam_key.clone());
         let fx = self
             .jam
             .welcome(id.clone(), &name, &room, f.jams.clone(), self.clock.now_ms());
@@ -1603,6 +1605,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.mine.extend(f.mine.unwrap_or_default());
         self.set_channels(&f.channels, &f.topics);
         self.history(f.history, true);
+        self.chat.emoji = f.emoji;
         // ids are the welcome's keys; one that isn't a number is no member of ours
         let by_id = |k: String| k.parse().ok().map(MemberId);
         self.pics
@@ -1914,6 +1917,17 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         // here now: Online, and not Offline again unless the room says so
         for w in members.iter().filter_map(|m| m.who.as_ref()) {
             self.offline.remove(w);
+        }
+        // a rename keeps the mix we set for them (people.ts `rosterChanged`)
+        for old in &self.raw {
+            if let Some(m) = members.iter().find(|m| m.id == old.id && m.name != old.name) {
+                let to = m.name.to_lowercase();
+                if !self.ears.contains_key(&to)
+                    && let Some(e) = self.ears.remove(&old.name.to_lowercase())
+                {
+                    self.ears.insert(to, e);
+                }
+            }
         }
         self.raw = members;
         let fx = self.jam.roster(&self.raw, self.clock.now_ms());

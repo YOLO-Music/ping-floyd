@@ -317,4 +317,22 @@ const chance = (p) => rnd() < p;
     limits: { SCENES_MAX: P.SCENES_MAX, PRESETS_MAX: P.PRESETS_MAX, SCENES_CHARS: P.SCENES_CHARS, PRESETS_CHARS: P.PRESETS_CHARS, GONE_MAX: P.GONE_MAX }
   }));
 }
+// ---- pics (chat::media)
+{
+  const P = await load('pics.ts');
+  const hosts = ['x.io', 'www.Example.com', 'giphy.com', 'www.giphy.com', 'media2.giphy.com', 'i.giphy.com', 'i.imgur.com', 'imgur.com', 'tenor.com', 'www.tenor.com', 'media.tenor.com', 'c.tenor.com', 'static.klipy.com', 'preview.redd.it', 'i.redd.it', 'v.redd.it', 'cdn.discordapp.com', 'encrypted-tbn0.gstatic.com', 'lh3.googleusercontent.com', 'pbs.twimg.com', 'images.unsplash.com', 'www.youtube.com', 'youtu.be', 'open.spotify.com', 'artist.bandcamp.com', 'notgiphy.com', 'thing.gfycat.com', 'redgifs.com'];
+  const paths = ['/a.png', '/a.PNG', '/a.jpg', '/a.jpeg', '/a.gif', '/a.webp', '/a.avif', '/a.svg', '/page', '/', '/ii/abc/def.webp', '/gifs/cat-dance-AbCdEfGh12', '/stickers/AbCdEfGh12/', '/gifs/short', '/abc_1.gifv', '/a-b.gifv', '/x.mp4', '/x.webm', '/view/x-123.gif', '/images', '/media/Fx1', '/photo-1', '/watch'];
+  const queries = ['', '?ww=320&hh=200', '?ww=12.5&hh=0', '?ww=6000&hh=10', '?format=mp4', '?gq=%20party%20', '?ww=&hh=abc', '?q=tbn:x'];
+  const links = [];
+  for (let i = 0; i < 500; i++) links.push(`${pick(['https', 'https', 'https', 'http', 'HTTPS'])}://${chance(0.05) ? 'u:p@' : ''}${pick(hosts)}${pick(paths)}${pick(queries)}`);
+  links.push('nope', 'https://', 'https://x.io/' + 'a'.repeat(600) + '.gif', 'https://tenor.com/' + 'a'.repeat(600));
+  const seps = [' ', '\n', ', ', ' (see ', '). ', ' look '];
+  const texts = Array.from({ length: 150 }, () => Array.from({ length: int(0, 7) }, () => pick(seps) + pick(links) + pick(['', '.', ')', '!?', '"'])).join('') + pick(['', ' hello', '  ']));
+  const round = (p) => p && { ...p, w: Math.round(p.w), h: Math.round(p.h) }; // the port rounds a fractional size hint
+  save('pics', plain({
+    imageOf: links.map((l) => ({ in: l, out: round(P.imageOf(l)) })),
+    imagesIn: texts.map((t) => ({ in: t, out: P.imagesIn(t).map(round) })),
+    previewHost: hosts.map((h) => ({ in: h.toLowerCase(), out: P.PREVIEW_HOST.test(h.toLowerCase()) }))
+  }));
+}
 console.log('fixtures written to', out);

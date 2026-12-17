@@ -31,6 +31,7 @@ pub(crate) struct Sent {
     pub(crate) stream: String,
 }
 
+#[allow(clippy::struct_excessive_bools)] // the call's own flags, each read on its own
 pub(crate) struct Peer {
     pub(crate) pc: PeerConnection,
     pub(crate) generation: u64,
