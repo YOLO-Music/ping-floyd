@@ -183,7 +183,8 @@ pub enum Request {
     JamArm {
         /// The takes.
         takes: Vec<JamArmTake>,
-        /// Samples added to the latency each take lands by (the user's recording offset).
+        /// Samples added to the latency each take lands by (the user's recording offset), on top of what Measure
+        /// found on this device (kept per device in the state folder).
         #[serde(default)]
         adjust: f64,
     },
@@ -192,6 +193,10 @@ pub enum Request {
     JamRecord {
         /// Recording.
         on: bool,
+        /// The punch-out on the playhead (samples): the take ends by itself, on a block's edge, once every armed
+        /// strip has recorded what was played up to it (its latency past it). Then `<file>.done` comes unasked.
+        #[serde(default)]
+        until: Option<f64>,
     },
     /// A stereo source beside the device in aux slot `slot` (0 to [`crate::AUX`] − 1), which strips read as
     /// [`InputSpec::Aux`]: an app's sound (Add app) or another device's input (the DAW strip's virtual cable). It runs
@@ -256,6 +261,10 @@ pub struct JamArmTake {
     pub strip: usize,
     /// Its FLAC (a new file under the jam folder).
     pub path: PathBuf,
+    /// The strip's dry copy (its input after the trim, before the rack), delayed by the rack's latency so it lines
+    /// up with the take frame for frame; its `.done` says the take's latency.
+    #[serde(default)]
+    pub dry: bool,
 }
 
 /// What `<file>.done` says of a closed take: where its frames sat on the playhead, so the app places it

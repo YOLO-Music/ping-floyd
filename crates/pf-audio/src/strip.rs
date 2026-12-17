@@ -155,6 +155,8 @@ struct DelayLine {
 struct Running {
     slots: [Option<Box<dyn Insert>>; SLOTS],
     trim: Ramp,
+    /// The last block's trim ramp, for a dry tap ([`Strip::dry`]).
+    trimmed: (f32, f32),
     /// Fader × pan per side, for the post-fader meter.
     side: [Ramp; 2],
     /// Fader × pan × Listen per side: one ramp of the product, never a product of two ramps (pf-host #530).
@@ -195,6 +197,7 @@ impl Strip {
         let run = Running {
             slots: [const { None }; SLOTS],
             trim: Ramp::default(),
+            trimmed: (0.0, 0.0),
             side: Default::default(),
             monitor: Default::default(),
             call: Default::default(),
@@ -385,6 +388,29 @@ impl Strip {
         self.run.audio[..2 * frames].split_at(frames)
     }
 
+    /// Frame `i` of the last block as [`Strip::process`] read it from `input` (from frame `offset`), after the trim
+    /// and before everything else: a take's dry copy (today's: after the trim, before Noise, the gate and the rack).
+    pub(crate) fn dry(&self, input: &Planar<'_>, offset: usize, i: usize) -> [f32; 2] {
+        let (first, second) = self.channels();
+        let (start, step) = self.run.trimmed;
+        let gain = start + step * (i + 1) as f32;
+        let at = |c: usize| {
+            let x = input
+                .channel(c)
+                .and_then(|ch| ch.get(offset + i))
+                .map_or(0.0, |x| x * gain);
+            if x.is_finite() { x.clamp(-GUARD, GUARD) } else { 0.0 }
+        };
+        [at(first), at(second)]
+    }
+
+    fn channels(&self) -> (usize, usize) {
+        match self.input {
+            InputRoute::Mono(c) => (usize::from(c), usize::from(c)),
+            InputRoute::Stereo(c) => (usize::from(c), usize::from(c) + 1),
+        }
+    }
+
     /// Renders `frames` of this strip from `input` (from frame `offset`) and adds it to the monitor and call
     /// buses (planar stereo, `frames` each side). The call path is delayed by `call_delay` frames.
     #[allow(clippy::too_many_arguments)] // the one render call; a struct for it would only rename these
@@ -400,11 +426,8 @@ impl Strip {
         meter: &StripMeter,
     ) {
         let mix = self.mix;
+        let (first, second) = self.channels();
         let run = &mut self.run;
-        let (first, second) = match self.input {
-            InputRoute::Mono(c) => (usize::from(c), usize::from(c)),
-            InputRoute::Stereo(c) => (usize::from(c), usize::from(c) + 1),
-        };
         let audio = &mut run.audio[..2 * frames];
         {
             let (l, r) = audio.split_at_mut(frames);
@@ -412,6 +435,7 @@ impl Strip {
             read_input(input, second, offset, r);
             run.meter.input(peak(l).max(peak(r)), frames, meter);
             let trim = run.trim.next(Db(mix.trim.0.clamp(-24.0, 24.0)).to_gain(24.0), frames);
+            run.trimmed = trim;
             apply(trim, l);
             apply(trim, r);
         }

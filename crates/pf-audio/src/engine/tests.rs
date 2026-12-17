@@ -795,11 +795,21 @@ fn a_tap_copies_its_strip_after_the_inserts_and_before_the_fader_only_while_tapp
     ];
     let (mut engine, _c) = engine_with(strips);
     let (ring, mut out) = rtrb::RingBuffer::new(4 * N);
-    let mut taps = vec![Tap {
-        strip: 1,
-        ring,
-        dropped: 0,
-    }];
+    let (dry_ring, mut dry) = rtrb::RingBuffer::new(4 * N);
+    let mut taps = vec![
+        Tap {
+            strip: 1,
+            dry: false,
+            ring,
+            dropped: 0,
+        },
+        Tap {
+            strip: 1,
+            dry: true,
+            ring: dry_ring,
+            dropped: 0,
+        },
+    ];
     engine.swap_taps(&mut taps);
     assert!(taps.is_empty(), "the engine's empty set came back");
     for _ in 0..2 {
@@ -807,13 +817,22 @@ fn a_tap_copies_its_strip_after_the_inserts_and_before_the_fader_only_while_tapp
     }
     assert!(out.is_empty(), "not tapping: nothing copied");
     engine.set_tapping(true);
-    block(&mut engine, &mut [0.8; N], 1);
+    let ramp: Vec<f32> = (0..N).map(|i| i as f32 / N as f32).collect();
+    block(&mut engine, &mut ramp.clone(), 1);
     let got: Vec<f32> = std::iter::from_fn(|| out.pop().ok()).collect();
     assert_eq!(got.len(), 2 * N, "interleaved stereo");
     assert!(
-        got.iter().all(|&x| x == 0.4),
+        got.iter().enumerate().all(|(i, &x)| x == ramp[i / 2] * 0.5),
         "after the insert's half, not the fader's −60 dB"
     );
+    let raw: Vec<f32> = std::iter::from_fn(|| dry.pop().ok()).collect();
+    assert!(
+        raw.iter().enumerate().all(|(i, &x)| x == ramp[i / 2]),
+        "the dry copy: the input itself, before the insert"
+    );
+    block(&mut engine, &mut [0.8; N], 1);
+    while dry.pop().is_ok() {}
+    while out.pop().is_ok() {}
     for _ in 0..3 {
         block(&mut engine, &mut [0.8; N], 1);
     }
