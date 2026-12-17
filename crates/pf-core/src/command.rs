@@ -208,9 +208,15 @@ pub enum Command {
     Ring {
         to: MemberId,
     },
+<<<<<<< HEAD
     /// The platform's calls say who we're connected to and who is speaking, sorted (the tiles' "Connecting…" and ring).
     CallState {
         up: Vec<MemberId>,
         speaking: Vec<MemberId>,
     },
+||||||| 2957e7c8
+=======
+    /// Scheduled jams: add, edit, answer, delete (the list is `RoomVm.schedule`).
+    Schedule(crate::schedule::ScheduleCmd),
+>>>>>>> origin/rewrite
 }

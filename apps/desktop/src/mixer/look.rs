@@ -13,6 +13,17 @@ pub const LED_GREEN: u32 = P_GREEN;
 pub const LED_AMBER: u32 = P_AMBER;
 pub const LED_RED: u32 = P_RED;
 pub const LED_LISTEN: u32 = 0x4e_a1ff;
+/// A lamp's, and the name plate's, height.
+pub const LAMP_H: f32 = 26.0;
+/// The strip's rows share these heights so every strip, and the To call bus, lines up on the same rows.
+pub const PAN_H: f32 = 34.0;
+/// The peak and gain readouts.
+pub const READOUT_H: f32 = 16.0;
+/// The foot below the fader: a 4 px lead, the gain readout, two lamp rows, the name plate (4 px gaps).
+pub const FOOT_H: f32 = READOUT_H + LAMP_H * 3. + 4. * 4.;
+/// The meter's width and the gap between fader, scale and meter.
+pub const METER_W: f32 = 12.0;
+pub const FADER_GAP: f32 = 4.0;
 /// The meter's colour zones in dBFS: green to `GREEN_TO`, a blend to `AMBER_FROM`, amber to `RED_FROM`, red above.
 const GREEN_TO: f64 = -18.0;
 const AMBER_FROM: f64 = -6.0;
@@ -237,6 +248,17 @@ mod tests {
             let at = |db: f64| fraction(db, max);
             assert!(at(GREEN_TO) < at(AMBER_FROM) && at(AMBER_FROM) < at(RED_FROM) && at(RED_FROM) < 1.0);
         }
+    }
+
+    #[test]
+    fn fader_then_gap_then_meter_without_overlap() {
+        use crate::widgets::fader::{FADER_W, SCALE_W};
+        let fader = (0.0, FADER_W);
+        let scale = (fader.1 + FADER_GAP, fader.1 + FADER_GAP + SCALE_W);
+        let meter = (scale.1 + FADER_GAP, scale.1 + FADER_GAP + METER_W);
+        assert!(fader.1 < scale.0 && scale.1 < meter.0, "fader, gap, scale, gap, meter");
+        // the strip's inner width: 116 px less its padding and border
+        assert!(meter.1 <= crate::mixer::strip::WIDTH - 2.0 * 4.0 - 2.0);
     }
 
     #[test]

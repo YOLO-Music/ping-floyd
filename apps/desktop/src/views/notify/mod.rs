@@ -228,6 +228,7 @@ impl Shell {
                 self.voice_ui.show_chat = true;
                 self.open_dm(with, cx);
             }
+            Target::Schedule => self.events_ui.want = true,
         }
         self.show_main(cx); // from the tray too
         cx.notify();

@@ -38,6 +38,10 @@ impl Shell {
                 super::frame::icon_btn("pins-btn", "pin", "Pinned messages", None)
                     .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
             )
+            .children(self.room.schedule.known.then(|| {
+                super::frame::icon_btn("events-btn", "calendar-days", "Scheduled jams", None)
+                    .on_click(cx.listener(|s, _, w, cx| s.events_dialog(w, cx)))
+            }))
             .child(self.render_header_tools(cx));
         let messages = self.render_messages(cx);
         let mut chat = div()
@@ -70,6 +74,7 @@ impl Shell {
             .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w))
             .cloned();
         self.read_dm_if_seen(window);
+        self.events_if_wanted(window, cx);
         let chat = match dm {
             Some(d) => self.render_dm(&d, cx).into_any_element(),
             None => chat.into_any_element(),
