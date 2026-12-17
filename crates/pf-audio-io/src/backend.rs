@@ -66,6 +66,12 @@ pub trait Stream: Send {
         None
     }
 
+    /// The output's own share of [`Stream::reported_latency_frames`], where the driver reports it apart (ASIO,
+    /// Core Audio); `None` where it reports only the sum.
+    fn reported_output_latency_frames(&self) -> Option<u32> {
+        None
+    }
+
     /// Why the stream stopped by itself, once it has: `DeviceGone` (unplugged, invalidated) or
     /// `Driver` (e.g. an ASIO reset request). `None` while it runs. The supervisor polls it beside
     /// [`Stream::stats`] and reopens.

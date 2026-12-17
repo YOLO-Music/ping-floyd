@@ -21,7 +21,7 @@ body { margin: 0; height: 100dvh; overflow: hidden; }
 #app { height: 100%; }
 button { font: inherit; color: inherit; background: var(--bg-2); border: 0; border-radius: 6px; padding: 8px 12px; cursor: pointer; min-height: 32px; }
 button:focus-visible, input:focus-visible, li:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-button.primary { background: var(--accent); color: #fff; }
+button.primary { background: var(--accent); color: var(--on-accent, #fff); }
 button.danger { color: var(--red); }
 button.icon { background: none; min-width: 36px; padding: 6px; }
 button.link { background: none; color: #00a8fc; padding: 0 4px; text-decoration: underline; }
@@ -106,11 +106,12 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .voice-bar .speaker[aria-pressed='true'] { color: inherit; }
 .ghost { opacity: 0.5; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); display: inline-grid; place-items: center; font-weight: 600; flex: none; }
+.avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .avatar.speaking { box-shadow: 0 0 0 3px var(--bg-2), 0 0 0 5px var(--green, #23a55a); }
 .mixer { display: grid; gap: 12px; padding: 4px; }
 .mixer .seg { display: grid; grid-auto-flow: column; gap: 4px; background: var(--bg-2); border-radius: 10px; padding: 4px; }
 .mixer .seg button { min-height: var(--tap); border-radius: 8px; }
-.mixer [aria-pressed='true'] { background: var(--accent); color: #fff; }
+.mixer [aria-pressed='true'] { background: var(--accent); color: var(--on-accent, #fff); }
 .mixer .card { background: var(--bg-2); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
 .mixer .card h3 { margin: 0; }
 .mixer .row { display: flex; align-items: center; gap: 8px; }

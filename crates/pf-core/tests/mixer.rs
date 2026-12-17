@@ -660,6 +660,7 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
             shared,
             inputs: 2,
             outputs: 2,
+            buffer: 128,
         })
     };
     let add = |label: &str, low_latency| C::AddInput {
@@ -773,6 +774,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
         inputs,
         outputs: 2,
         loopback: None,
+        default_output: false,
     };
     m.apply(
         C::Devices(vec![
@@ -806,6 +808,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
             shared: true,
             inputs: 2,
             outputs: 2,
+            buffer: 128,
         }))
     );
     assert!(m.vm().devices[1].picked);
@@ -882,6 +885,7 @@ fn a_daw_strips_pair_stays_on_the_device() {
         inputs,
         outputs: 2,
         loopback: None,
+        default_output: false,
     };
     m.apply(C::Devices(vec![dev("Big", 4), dev("Three", 3)]), &st);
     m.apply(C::Device("Big".into()), &st);
@@ -1129,6 +1133,7 @@ fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_
         inputs: 2,
         outputs,
         loopback: None,
+        default_output: false,
     };
     m.apply(C::Devices(vec![dev("18i20", 10), dev("2i2", 2)]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1225,6 +1230,7 @@ fn a_daw_strip_is_a_stereo_pair_without_a_gate_on_the_device_in_use() {
         inputs: 4,
         outputs: 2,
         loopback: None,
+        default_output: false,
     };
     m.apply(C::Devices(vec![dev]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1262,6 +1268,7 @@ fn device(id: &str, inputs: u16, outputs: u16, loopback: Option<u16>) -> pf_core
         inputs,
         outputs,
         loopback,
+        default_output: false,
     }
 }
 
@@ -1379,6 +1386,35 @@ fn an_insert_failure_marks_its_slot_only_while_that_plug_in_sits_there() {
 }
 
 #[test]
+fn friends_follow_the_system_default_output_and_an_explicit_pick_wins() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let list = |default: &str| {
+        ["mic", "speakers", "airpods"]
+            .map(|id| pf_core::AudioDevice {
+                default_output: id == default,
+                ..device(id, u16::from(id == "mic"), u16::from(id != "mic") * 2, None)
+            })
+            .to_vec()
+    };
+    m.apply(C::Devices(list("airpods")), &st);
+    let out = m.apply(C::Device("mic".into()), &st);
+    assert!(out.contains(&EngineChange::Output(Some("airpods".into()))), "{out:?}");
+    // the user switches the Mac's output: the engine lists again, friends follow
+    let out = m.apply(C::Devices(list("speakers")), &st);
+    assert!(out.contains(&EngineChange::Output(Some("speakers".into()))), "{out:?}");
+    // an explicit pick wins over a later change
+    m.apply(C::OutputDevice(Some("airpods".into())), &st);
+    let out = m.apply(C::Devices(list("speakers")), &st);
+    assert!(!out.contains(&EngineChange::Output(Some("speakers".into()))), "{out:?}");
+    assert_eq!(
+        m.vm().output_devices.iter().find(|d| d.picked).map(|d| d.name.as_str()),
+        Some("airpods")
+    );
+}
+
+#[test]
 fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_track() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
@@ -1449,4 +1485,66 @@ fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_tr
         &st,
     );
     assert_eq!(strips(&out)[1].slots[0].as_ref().unwrap().uid, "VST3-fuzz");
+}
+
+#[test]
+fn jam_racks_past_sixteen_strips_neither_run_nor_take_slots_and_a_volume_is_a_mix_change() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme")]), &st);
+    let tracks: Vec<_> = (0..17)
+        .map(|i| pf_core::JamRack {
+            track: i.to_string(),
+            name: String::new(),
+            gain_db: 0.0,
+            pan: 0.0,
+        })
+        .collect();
+    let out = m.apply(
+        C::JamRacks {
+            song: "s".into(),
+            tracks: tracks.clone(),
+        },
+        &st,
+    );
+    assert_eq!(strips(&out).len(), 16, "the voice and 15 racks");
+    assert_eq!(m.vm().jam.len(), 15);
+    let mut quieter = tracks;
+    quieter[0].gain_db = -12.0;
+    let out = m.apply(
+        C::JamRacks {
+            song: "s".into(),
+            tracks: quieter,
+        },
+        &st,
+    );
+    assert!(out.iter().all(|c| matches!(c, EngineChange::Mix { .. })), "{out:?}");
+    assert!(matches!(&out[0], EngineChange::Mix { strip: 1, mix } if (mix.fader_db + 12.0).abs() < 0.01));
+}
+
+#[test]
+fn the_buffer_is_one_of_three_sizes_kept_and_reopens_the_device_with_it() {
+    use pf_core::EngineOpen;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    assert!(m.apply(C::Buffer(100), &st).is_empty(), "not a size on the chips");
+    let out = m.apply(C::Buffer(64), &st);
+    assert!(
+        out.iter()
+            .any(|c| matches!(c, EngineChange::Open(EngineOpen { buffer: 64, .. }))),
+        "the open runs again with 64"
+    );
+    assert_eq!(st.get("buffer").as_deref(), Some("64"));
+    assert_eq!(m.vm().strips[0].device.as_ref().map(|d| d.buffer), Some(64));
+    assert!(m.apply(C::Buffer(64), &st).is_empty(), "the same size does nothing");
+    m.apply(C::Reported(Some(480)), &st);
+    assert_eq!(
+        m.vm().strips[0]
+            .device
+            .as_ref()
+            .and_then(|d| d.latency.clone())
+            .as_deref(),
+        Some("Driver latency 10.0 ms")
+    );
 }

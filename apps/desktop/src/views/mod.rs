@@ -24,6 +24,7 @@ mod events;
 mod files;
 mod find;
 mod ingame;
+mod news;
 mod notify;
 mod people;
 mod player;
@@ -311,6 +312,12 @@ pub struct Shell {
     current_url: Option<String>,
     /// Set once the room accepted this join: until then a retrying launch join stays on the join screen.
     entered: bool,
+    /// This device had rooms or a name before this launch (a returning guest, not a fresh profile).
+    returning: bool,
+    /// The sign-in hint was answered or acted on this session.
+    signin_hint_seen: bool,
+    /// The What's new pill after an update, until dismissed.
+    whats_new: Option<crate::update::velopack::WhatsNew>,
     notice: Option<String>,
     /// The update, drawn by every screen through `update_box`.
     update: UpdateState,
@@ -451,6 +458,7 @@ impl Shell {
             layout: jam::load_layout(&w.settings),
         }));
         let (jam_tx, jam_vms, jam_dir) = (w.commands.clone(), w.jam, w.settings.join("jam"));
+        let jam_chat = w.chat.clone();
         let jam_vm = jam_vms.clone();
         let prefs = prefs::load(&w.settings);
         crate::palette::apply(prefs.theme(), prefs.accent_rgb(), false);
@@ -463,7 +471,7 @@ impl Shell {
         // the song plays on the app's one engine, and an open song holds its device open
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
         let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()), Some(w.mixer.vm.clone()));
-        let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, cx));
+        let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, jam_chat, cx));
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
         let mut room = w.room;
@@ -550,6 +558,7 @@ impl Shell {
 
         let share = share::ShareView::start(w.share, w.previews, cx);
         let launch = saved.launch().cloned();
+        let returning = !saved.rooms.is_empty() || !saved.name.is_empty();
         let mut shell = Self {
             commands: w.commands,
             server: w.server,
@@ -564,6 +573,9 @@ impl Shell {
             current: None,
             current_url: None,
             entered: false,
+            returning,
+            signin_hint_seen: false,
+            whats_new: None,
             notice: None,
             update: UpdateState::default(),
             updater: w.updater,
@@ -627,6 +639,7 @@ impl Shell {
             files_ui: files::FilesUi::default(),
         };
         shell.voice_ui.cue_out = cue_out;
+        shell.whats_new = shell.updater.whats_new(&shell.settings);
         shell.start_files(w.files, cx);
         shell.start_people(cx);
         // the launch join fills the form now (a failure shows over it) and starts once the account is ready (join.rs)
@@ -1030,6 +1043,8 @@ impl Render for Shell {
         Self::on_shortcut_actions(root, cx)
             .children(pill)
             .children(settings)
+            .children(self.render_signin_hint(cx))
+            .children(self.render_whats_new(cx))
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)

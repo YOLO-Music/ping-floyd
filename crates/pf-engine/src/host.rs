@@ -385,9 +385,11 @@ impl Host {
             }
             Err(e) => return Err(e.to_string()),
         };
+        let default = default_output(kind);
         let devices: Vec<DeviceEntry> = listed
             .into_iter()
             .map(|d| DeviceEntry {
+                default_output: default.as_deref() == Some(d.id.0.as_str()),
                 id: d.id.0,
                 name: d.name,
                 inputs: d.inputs,
@@ -554,12 +556,17 @@ impl Host {
             (Ok(opened), Some((controller, plugs))) => {
                 let reported_latency_frames = opened.stream.reported_latency_frames();
                 let rate = opened.config.sample_rate.0.max(1);
-                // the driver's input + output, at 48 kHz; taken as half each way (it reports only the sum)
-                let reported = reported_latency_frames.map_or(0.0, |f| f64::from(f) * 48_000.0 / f64::from(rate));
+                // the driver's input + output, at 48 kHz; the output its own where the driver says it, else half
+                let to_48k = |f: u32| f64::from(f) * 48_000.0 / f64::from(rate);
+                let reported = reported_latency_frames.map_or(0.0, to_48k);
+                let output = opened
+                    .stream
+                    .reported_output_latency_frames()
+                    .map_or(reported / 2.0, to_48k);
                 let (conv_in, conv_out) = convert::delays(opened.config);
                 let latency = jam::Latency {
                     take: reported + (conv_in + conv_out) as f64,
-                    output: (reported / 2.0) as u64 + conv_out,
+                    output: output as u64 + conv_out,
                 };
                 let path = if opened.config.sample_rate == SampleRate::ENGINE {
                     opened.path.to_owned()
@@ -580,8 +587,10 @@ impl Host {
                     path,
                     refused: opened.refused,
                 });
+                self.shared.meters.put_dropouts(0); // the new stream counts from 0
                 self.emit(&EngineEvent::Opened {
                     reported_latency_frames,
+                    sample_rate: rate,
                 });
                 self.build_all();
                 for k in 0..AUX {
@@ -1100,6 +1109,7 @@ impl Host {
             self.shared
                 .meters
                 .put_protect(if self.protect { reduction } else { 0.0 });
+            self.shared.meters.put_dropouts(run.stream.stats().dropouts);
             stopped = Stopped::of(&*run.stream).map(|s| (s, run.name.clone(), run.api));
         }
         for e in &events {
@@ -1418,6 +1428,20 @@ fn buffer(frames: u32) -> Result<BufferSize, String> {
         256 => Ok(BufferSize::F256),
         _ => Err(format!("a buffer of {frames} frames")),
     }
+}
+
+/// The system's default output device's id on Core Audio; `None` elsewhere (the Windows hook is #979's to add).
+fn default_output(kind: BackendKind) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if kind == BackendKind::CoreAudio {
+        return pf_audio_io::mac::default_output()
+            .inspect_err(|e| eprintln!("pf-engine: the default output isn't known: {e}"))
+            .ok()
+            .flatten()
+            .map(|d| d.0);
+    }
+    let _ = kind;
+    None
 }
 
 pub(crate) fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {

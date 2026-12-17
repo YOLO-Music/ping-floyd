@@ -175,11 +175,9 @@ impl Loader {
             }
             let stem = t.stem.filter(|&k| k < STEMS);
             song.stems |= stem.is_some();
-            // a stem's gain and pan are its strip's fader and pan, after the rack
-            let (gain, pan) = if stem.is_some() { (1.0, 0.0) } else { (t.gain, t.pan) };
             song.tracks.push(Track {
-                gain: gain as f32,
-                bal: [(1.0 - pan).min(1.0) as f32, (1.0 + pan).min(1.0) as f32],
+                gain: t.gain as f32,
+                bal: [(1.0 - t.pan).min(1.0) as f32, (1.0 + t.pan).min(1.0) as f32],
                 mono: t.mono,
                 pieces,
                 stem,
@@ -568,7 +566,16 @@ impl TakeOut {
         } else {
             flac.push(&[&self.l, &self.r])
         };
-        if let Err(e) = file.write_all(&bytes) {
+        // the length so far into STREAMINFO with each new frame: a crash leaves a file that knows its length
+        let wrote = file.write_all(&bytes).and_then(|()| {
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            file.seek(SeekFrom::Start(pf_files::FLAC_LENGTH_AT))?;
+            file.write_all(&flac.length())?;
+            file.seek(SeekFrom::End(0)).map(drop)
+        });
+        if let Err(e) = wrote {
             self.error = Some(e.to_string());
             self.file = None;
         }
@@ -907,7 +914,7 @@ impl Player {
                     }
                     m = m.min((b - at) as usize);
                 }
-                mix_track(track, at, m, offset + done, &mut left, &mut right);
+                mix_track(track, at, m, offset + done, &mut left, &mut right, true);
                 done += m;
             }
         }
@@ -1053,7 +1060,7 @@ fn mix(
 ) {
     // without stems (a block past STEM_FRAMES) a stem track plays on the pair, dry, rather than not at all
     for track in song.tracks.iter().filter(|t| !stems || t.stem.is_none()) {
-        mix_track(track, from, frames, offset, left, right);
+        mix_track(track, from, frames, offset, left, right, false);
     }
 }
 
@@ -1065,7 +1072,14 @@ fn mix_track(
     offset: usize,
     left: &mut Option<&mut [f32]>,
     right: &mut Option<&mut [f32]>,
+    stem: bool,
 ) {
+    // into a stem at unity: its gain and pan are its strip's fader and pan, after the rack
+    let (gain, bal) = if stem {
+        (1.0, [1.0, 1.0])
+    } else {
+        (track.gain, track.bal)
+    };
     {
         for piece in &track.pieces {
             let end = piece.start + piece.len;
@@ -1078,7 +1092,7 @@ fn mix_track(
                 if to_end < piece.fade_out {
                     level *= to_end as f64 / piece.fade_out as f64;
                 }
-                let (level, i) = (level as f32 * track.gain, (piece.at + into) as usize);
+                let (level, i) = (level as f32 * gain, (piece.at + into) as usize);
                 let first = piece.audio[0][i] * level;
                 let second = piece.audio.get(1).map(|ch| ch[i] * level);
                 let pair = if track.mono {
@@ -1089,10 +1103,10 @@ fn mix_track(
                 };
                 let frame = offset + (at - from) as usize;
                 if let Some(out) = left.as_deref_mut().and_then(|side| side.get_mut(frame)) {
-                    *out += pair[0] * track.bal[0];
+                    *out += pair[0] * bal[0];
                 }
                 if let Some(out) = right.as_deref_mut().and_then(|side| side.get_mut(frame)) {
-                    *out += pair[1] * track.bal[1];
+                    *out += pair[1] * bal[1];
                 }
             }
         }
@@ -1107,7 +1121,7 @@ mod tests {
 
     use assert_no_alloc::assert_no_alloc;
 
-    use super::{Click, Control, Msg, Piece, Song, Track, player};
+    use super::{Click, Control, Msg, Piece, Song, TakeOut, Track, player};
     use crate::wire::{JamArmTake, JamTakeDone, Request};
 
     fn piece(audio: Vec<Vec<f32>>, start: u64, at: u64, len: u64) -> Piece {
@@ -1200,6 +1214,20 @@ mod tests {
         assert_eq!(sl[32], ramp[0], "then from its start, as the playhead will be");
         assert_eq!(sr[39], ramp[7]);
         assert_eq!(sr[40], ramp[8], "the playhead wrapped: 8 ahead of 0");
+    }
+
+    #[test]
+    fn a_stem_is_read_ahead_by_its_strips_latency_which_follows_it_through_a_rebuild() {
+        use crate::wire::InputSpec;
+        let mut c = super::Control::start().unwrap();
+        c.stems([InputSpec::Mono(0), InputSpec::Jam(0)]);
+        c.chain(1, 64);
+        assert_eq!(c.ahead[0], 64);
+        c.remap(&[Some(1), None]); // the jam strip moved up; a new strip came in after it
+        c.stems([InputSpec::Jam(0), InputSpec::Mono(0)]);
+        assert_eq!(c.ahead[0], 64, "carried with its strip");
+        c.remap(&[None, Some(0)]);
+        assert_eq!(c.ahead[0], 0, "a new strip has none until it reports");
     }
 
     #[test]
@@ -1432,6 +1460,29 @@ mod tests {
         );
         assert!(!rec.on.load(Relaxed));
         assert_eq!(p.render(None, None, None, 128).0, 5_056, "the song plays on");
+    }
+
+    /// #1103: a take cut off (a crash) before it closes still has its length in STREAMINFO: every whole frame.
+    #[test]
+    fn a_take_cut_off_mid_way_knows_its_length() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.flac");
+        let _ = std::fs::remove_file(&path);
+        let (mut ring, from) = rtrb::RingBuffer::new(2 * 5_000);
+        for k in 0..2 * 5_000 {
+            ring.push((k as f32 / 10_000.0).sin() * 0.5).unwrap();
+        }
+        let mut out = TakeOut::open(from, path.clone(), true);
+        out.drain(); // 5 000 frames: one whole frame of 4 096 written, the rest held
+        let bytes = std::fs::read(&path).unwrap();
+        drop(out); // never closed
+        let _ = std::fs::remove_dir_all(&dir);
+        let at = pf_files::FLAC_LENGTH_AT as usize;
+        let info = u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap());
+        assert_eq!(info & ((1 << 36) - 1), 4_096, "the length in its header");
+        let audio = pf_files::decode(bytes, Some("flac")).unwrap();
+        assert_eq!(audio.samples.len(), 4_096);
     }
 
     /// #1206: a take stopped before it played once reported the last take's place and every frame of it dropped.

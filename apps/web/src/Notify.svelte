@@ -1,0 +1,53 @@
+<script>
+  // The page's side of notifications: tells the core where we look (it decides what is worth a notification), shows the
+  // in-app toasts, opens what one points at, and fires Saved reminders (every 30 s, and 5 s after launch for ones missed).
+  import { core, session, me, notifyView, dueSaved } from './core.svelte.js';
+  import { ui } from './page.svelte.js';
+  import { toasts, pick, onOpen, show } from './notify.svelte.js';
+
+  let focused = $state(document.hasFocus());
+  $effect(() => {
+    const f = () => (focused = document.hasFocus());
+    addEventListener('focus', f);
+    addEventListener('blur', f);
+    return () => (removeEventListener('focus', f), removeEventListener('blur', f));
+  });
+
+  $effect(() => {
+    const self = me();
+    const chat = !ui.phone || ui.tab === 'chat';
+    notifyView({
+      url: session.url,
+      away: !ui.visible || !focused,
+      channel: chat && ui.view.kind === 'channel' ? ui.view.name : null,
+      dm: chat && ui.view.kind === 'dm' ? ui.view.with : null,
+      dnd: self?.presence === 'dnd',
+      deafened: !!self?.deafened
+    });
+  });
+
+  onOpen((t) => {
+    if (!t) return;
+    ui.view = t.kind === 'dm' ? { kind: 'dm', with: t.to } : { kind: 'channel', name: t.to };
+    ui.tab = 'chat';
+  });
+
+  function remind() {
+    if (!core.ready) return;
+    for (const s of dueSaved()) {
+      // a reminder shows even with the notifications switch off (it was asked for); its click opens the channel when it's here
+      show({ title: `Reminder: ${s.name}`, body: s.snippet, target: s.room === session.url ? { kind: 'channel', to: s.channel } : null });
+    }
+  }
+  $effect(() => {
+    const t = setInterval(remind, 30000);
+    const first = setTimeout(remind, 5000);
+    return () => (clearInterval(t), clearTimeout(first));
+  });
+</script>
+
+<div class="toasts" aria-live="polite">
+  {#each toasts as t (t.id)}
+    <button class="toast-card" onclick={() => pick(t)}><b>{t.title}</b>{#if t.body}<span>{t.body}</span>{/if}</button>
+  {/each}
+</div>

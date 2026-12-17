@@ -116,6 +116,12 @@ pub struct JamVm {
     pub moving: Option<MovingVm>,
     /// The room clock, the click and the play for everyone.
     pub together: super::together::TogetherVm,
+    /// Who is in each song's jam voice, by song id.
+    pub voices: std::collections::BTreeMap<String, Vec<String>>,
+    /// The song whose jam voice we are in.
+    pub voice: Option<String>,
+    /// Our name in the room (an @mention of it is a note for us).
+    pub me: String,
 }
 
 /// A move to Google Drive under way.

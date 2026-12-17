@@ -35,6 +35,8 @@ pub struct Prefs {
     pub overlay: bool,
     /// Its corner of the main display (`ingame::Corner`'s key).
     pub overlay_corner: String,
+    /// "Not now" on the one-time sign-in hint: never shown again.
+    pub signin_hint_off: bool,
 }
 
 impl Default for Prefs {
@@ -50,6 +52,7 @@ impl Default for Prefs {
             tray_hint_shown: false,
             overlay: false,
             overlay_corner: crate::ingame::Corner::default().key().into(),
+            signin_hint_off: false,
         }
     }
 }

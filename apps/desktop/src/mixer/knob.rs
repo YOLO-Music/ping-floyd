@@ -51,6 +51,23 @@ pub fn knob(
         )
         .read(cx)
         .clone();
+    // the value last shown or emitted: steps (wheel, keys, a11y) start from it, so several before a re-render add up
+    let last = window
+        .use_keyed_state(
+            ElementId::NamedChild(std::sync::Arc::new(id.clone()), "last".into()),
+            cx,
+            |_, _| Rc::new(Cell::new(0.0_f64)),
+        )
+        .read(cx)
+        .clone();
+    last.set(value);
+    let on_change = {
+        let last = last.clone();
+        move |v: f64, w: &mut Window, cx: &mut App| {
+            last.set(v);
+            on_change(v, w, cx);
+        }
+    };
     let cb = Rc::new(on_change);
     let (up, down, set, keys, wheel, press, mv) = (
         cb.clone(),
@@ -67,6 +84,7 @@ pub fn knob(
     } else {
         (0x4a_4c_52, 0x2c_2e_33)
     };
+    let (l_up, l_down, l_keys, l_wheel) = (last.clone(), last.clone(), last.clone(), last);
     let (press_drag, move_drag) = (drag.clone(), drag.clone());
     div()
         .id(id)
@@ -79,10 +97,10 @@ pub fn knob(
         .focusable()
         .tab_stop(true)
         .on_a11y_action(AccessibleAction::Increment, move |_, w, cx| {
-            up(range.nudged(value, 1.0), w, cx);
+            up(range.nudged(l_up.get(), 1.0), w, cx);
         })
         .on_a11y_action(AccessibleAction::Decrement, move |_, w, cx| {
-            down(range.nudged(value, -1.0), w, cx);
+            down(range.nudged(l_down.get(), -1.0), w, cx);
         })
         .on_a11y_action(AccessibleAction::SetValue, move |data, w, cx| {
             if let Some(accesskit::ActionData::NumericValue(v)) = data {
@@ -91,10 +109,10 @@ pub fn knob(
         })
         .on_key_down(move |e, w, cx| {
             let v = match e.keystroke.key.as_str() {
-                "right" | "up" => range.nudged(value, 1.0),
-                "left" | "down" => range.nudged(value, -1.0),
-                "pageup" => range.nudged(value, 10.0),
-                "pagedown" => range.nudged(value, -10.0),
+                "right" | "up" => range.nudged(l_keys.get(), 1.0),
+                "left" | "down" => range.nudged(l_keys.get(), -1.0),
+                "pageup" => range.nudged(l_keys.get(), 10.0),
+                "pagedown" => range.nudged(l_keys.get(), -10.0),
                 "home" => 0.0,
                 _ => return,
             };
@@ -103,7 +121,11 @@ pub fn knob(
         })
         .on_scroll(move |e: &ScrollEvent, w, cx| {
             let dy = f32::from(e.delta.pixel_delta(px(16.)).y);
-            wheel(range.nudged(value, f64::from((dy / 4.0).clamp(-5.0, 5.0))), w, cx);
+            wheel(
+                range.nudged(l_wheel.get(), f64::from((dy / 4.0).clamp(-5.0, 5.0))),
+                w,
+                cx,
+            );
             cx.stop_propagation();
         })
         .on_mouse_down(MouseButton::Left, move |e, w, cx| {

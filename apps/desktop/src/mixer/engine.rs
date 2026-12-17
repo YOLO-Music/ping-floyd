@@ -116,8 +116,7 @@ fn pick(o: &EngineOpen, backend: BackendKind) -> InputPick {
         browser_mics: Vec::new(),
         friends_output: String::new(),
         sample_rate: 48_000,
-        // shortcut: 128 frames; the buffer picker lands with device settings
-        buffer: 128,
+        buffer: o.buffer,
         inputs: o.inputs,
         outputs: o.outputs,
     }
@@ -253,10 +252,17 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
                     name: d.name,
                     inputs: d.inputs,
                     outputs: d.outputs,
+                    default_output: d.default_output,
                 })
                 .collect(),
         )),
         Notice::Engine(EngineEvent::Failed { what, .. }) if what == "devices" => Some(MixerCommand::Devices(vec![])),
+        Notice::Engine(EngineEvent::Opened {
+            reported_latency_frames,
+            sample_rate,
+        }) => Some(MixerCommand::Reported(reported_latency_frames.filter(|f| *f > 0).map(
+            |f| u32::try_from(u64::from(f) * 48_000 / u64::from(sample_rate.max(1))).unwrap_or(u32::MAX),
+        ))),
         Notice::Engine(EngineEvent::RoundTrip { frames }) => Some(MixerCommand::Measured(Ok(frames))),
         Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
             Some(MixerCommand::Measured(Err(reason)))
@@ -296,6 +302,33 @@ pub struct Engine {
     /// Held while a scan runs: a Rescan during the first scan waits for it rather than scanning beside it.
     scanning: Mutex<()>,
     mute_audio: bool,
+    /// Re-lists the devices when the system's default output changes (kept for the app's life).
+    #[cfg(target_os = "macos")]
+    _default_output: Option<pf_engine::DefaultOutputWatch>,
+}
+
+/// Friends follow the Mac's default output: on a change, the engine lists its devices again (a test copy touches
+/// no system device).
+#[cfg(target_os = "macos")]
+fn watch_default_output(client: Option<&Arc<Client>>) -> Option<pf_engine::DefaultOutputWatch> {
+    // Core Audio's thread only pokes a channel; this thread asks the engine (a burst of changes is one listing), and
+    // holds the client weakly so the engine still shuts down with the app.
+    let client = Arc::downgrade(client?);
+    let (poke, pokes) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        while pokes.recv().is_ok() {
+            while pokes.try_recv().is_ok() {}
+            let Some(c) = client.upgrade() else { break };
+            c.send(&Request::Devices {
+                backend: BackendKind::CoreAudio,
+            });
+        }
+    });
+    pf_engine::watch_default_output(move || {
+        let _ = poke.send(());
+    })
+    .inspect_err(|e| tracing::warn!("not following the default output: {e}"))
+    .ok()
 }
 
 impl Engine {
@@ -325,10 +358,12 @@ impl Engine {
             }
         };
         let engine = Self {
-            client,
+            client: client.clone(),
             found: Mutex::default(),
             scanning: Mutex::default(),
             mute_audio,
+            #[cfg(target_os = "macos")]
+            _default_output: watch_default_output(client.as_ref().filter(|_| !mute_audio)),
         };
         (engine, taps)
     }
@@ -366,6 +401,11 @@ impl Engine {
         if let (Some(request), Some(c)) = (request, self.client()) {
             c.send(&request);
         }
+    }
+
+    /// Device callbacks missed since the stream opened (0 with no engine); a reopen starts it over.
+    pub fn dropouts(&self) -> u64 {
+        self.client().map_or(0, |c| c.dropouts())
     }
 
     /// The meters' levels for `strips` strips; silence with no engine.
@@ -576,6 +616,7 @@ mod tests {
             shared: false,
             inputs: 8,
             outputs: 2,
+            buffer: 128,
         });
         let Some(Request::OpenInput { input }) = to_request(&open, &found(), BackendKind::Null) else {
             panic!()
@@ -612,6 +653,7 @@ mod tests {
                 sample_rates: vec![48_000],
                 buffer_sizes: vec![128],
                 input_names: vec!["Mic".into(), "Loopback L".into(), "Loopback R".into()],
+                default_output: true,
             }],
         });
         assert_eq!(
@@ -622,6 +664,7 @@ mod tests {
                 inputs: 2,
                 outputs: 2,
                 loopback: Some(1),
+                default_output: true,
             }]))
         );
         let trip = Notice::Engine(EngineEvent::RoundTrip { frames: Some(300) });

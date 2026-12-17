@@ -6,11 +6,14 @@
 // timeline geometry: x, y, t(rack), c(lip), k (lane) read as the maths they are; positions are whole samples, so
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
+mod bounce;
 mod midi;
 mod mix;
 mod model;
+mod notes;
 pub mod play;
 mod rec;
+mod side;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -124,14 +127,15 @@ mod keys {
             Shorter,
             Record,
             Copy,
-            Paste
+            Paste,
+            AddMarker
         ]
     );
 }
 use keys::{
-    Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, Enter, Escape, Fit, Fwd, FwdBar, FwdFine, GainDown, GainUp,
-    Join, NextChange, Paste, PlayStop, Record, Redo, SelectAll, Shorter, Split, Taller, ToStart, ToggleCycle, Undo,
-    ZoomIn, ZoomOut,
+    AddMarker, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, Enter, Escape, Fit, Fwd, FwdBar, FwdFine,
+    GainDown, GainUp, Join, NextChange, Paste, PlayStop, Record, Redo, SelectAll, Shorter, Split, Taller, ToStart,
+    ToggleCycle, Undo, ZoomIn, ZoomOut,
 };
 
 /// The jam room's keys (Logic's where it has one; today's otherwise), only while the jam room has the keyboard.
@@ -189,6 +193,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-up", GainUp, c),
         KeyBinding::new("alt-down", GainDown, c),
         KeyBinding::new("n", NextChange, c),
+        KeyBinding::new("m", AddMarker, c),
         KeyBinding::new("alt-shift-up", Taller, c),
         KeyBinding::new("alt-shift-down", Shorter, c),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, Copy, c),
@@ -201,6 +206,7 @@ pub fn bind_keys(cx: &mut App) {
 enum Ask {
     Takes(Vec<Value>),
     Song(String),
+    Note(Value),
 }
 
 /// The keyboard's swipe on a take folder's lane (Shift + ← → from the playhead; Enter makes it the comp).
@@ -251,11 +257,13 @@ pub struct JamView {
     lane: Option<(usize, usize, usize)>,
     news_at: usize,
     hover: CursorStyle,
+    /// The jam folder: set once at the start and never changed, so the bounce thread keeps its copy.
     dir: Option<PathBuf>,
     peaks: HashMap<String, Option<Arc<[i8]>>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     player: play::Player,
     mix: mix::Mix,
+    bounces: bounce::Bounces,
     rec: rec::Rec,
     /// Your solo: track ids (as JSON text). Your own, never the song's.
     solo: BTreeSet<String>,
@@ -272,6 +280,13 @@ pub struct JamView {
     join_wait: Option<String>,
     /// Busy in another song: who is playing which song, with a Join button.
     join_offer: Option<(String, String)>,
+    /// The song chat beside the tracks, and whether it is shown.
+    sc: side::SongChat,
+    nt: notes::NotesState,
+    side: side::Side,
+    /// A bar to go to once the song opened by a link has its document.
+    go_bar: Option<u32>,
+    link_song: Option<String>,
 }
 
 impl JamView {
@@ -282,8 +297,18 @@ impl JamView {
         mut vms: watch::Receiver<JamVm>,
         dir: Option<PathBuf>,
         player: play::Player,
+        mut chats: watch::Receiver<pf_core::ChatVm>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.spawn(async move |this, cx| {
+            while chats.changed().await.is_ok() {
+                let c = chats.borrow_and_update().clone();
+                if this.update(cx, |s, cx| s.set_chat(c, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             while vms.changed().await.is_ok() {
                 let v = vms.borrow_and_update().clone();
@@ -311,6 +336,7 @@ impl JamView {
             })
             .detach();
         }
+        Self::meter_loop(cx);
         // regions dragged out (#1007's grip): its lines go to the status line
         let drag_out = dir.clone().map(|d| {
             let out = cx.new(|_| DragOut::new(d));
@@ -354,6 +380,7 @@ impl JamView {
             bounds: Rc::new(Cell::new(Bounds::default())),
             player,
             mix: mix::Mix::default(),
+            bounces: bounce::Bounces::default(),
             rec: rec::Rec::default(),
             solo: BTreeSet::new(),
             copied: Vec::new(),
@@ -364,6 +391,11 @@ impl JamView {
             plays_was: None,
             join_wait: None,
             join_offer: None,
+            sc: side::SongChat::new(cx),
+            nt: notes::NotesState::new(cx),
+            side: side::Side::None,
+            go_bar: None,
+            link_song: None,
         }
     }
 
@@ -455,7 +487,7 @@ impl JamView {
             self.rec_stopped();
             self.player.hold(id.is_some());
             self.song_id = id;
-            self.mix_sync();
+            self.mix_sync(); // off for a song closed; a new one's racks follow its plan
             self.sel.clear();
             self.folders.clear();
             self.transport = Transport::default();
@@ -467,6 +499,9 @@ impl JamView {
             self.mark = None;
             self.lane = None;
             self.news_at = 0;
+            self.sc.picked = None;
+            self.sc.compose = side::Compose::New;
+            self.sc.scrolled = None;
             self.solo.clear();
             self.player.solo(Vec::new());
             self.rec.range = None;
@@ -497,6 +532,13 @@ impl JamView {
                 self.sel.retain(|k| s.find(k).is_some());
             }
         }
+        if let (Some(n), Some(s)) = (self.go_bar, self.song.clone())
+            && self.vm_open_is(&v)
+        {
+            self.go_bar = None;
+            self.seek(f64::from(n.saturating_sub(1)) * s.bar());
+            self.geo.x0 = (self.geo.x0).min(0.0);
+        }
         self.vm = v;
         cx.notify();
     }
@@ -505,6 +547,7 @@ impl JamView {
     /// its answer goes back to the core, and the waveforms are looked for again: it wrote the peak file of what landed.
     pub fn event(&mut self, e: JamEvent, cx: &mut Context<Self>) {
         match e {
+            JamEvent::Bounce(jobs) => self.bounce_later(jobs, cx),
             JamEvent::Fetch { .. } | JamEvent::Upload { .. } => {
                 let Some(dir) = self.dir.clone() else { return };
                 let (tx, rx) = oneshot::channel();
@@ -1454,7 +1497,15 @@ impl JamView {
                 };
                 let new = if r.news { " · ● new" } else { "" };
                 let kept = if r.kept { " · on this device" } else { "" };
-                format!("{} — {} · {tracks}{new}{kept}", r.name, r.by).into()
+                let voice = match self.vm.voices.get(&r.id).map_or(0, Vec::len) {
+                    0 => String::new(),
+                    n => format!(" · {n} in jam voice"),
+                };
+                let chat = match self.sc.chat.songs.iter().find(|c| c.name == format!("jam:{}", r.id)) {
+                    Some(c) if c.unread > 0 => format!(" · {} new in chat", c.unread),
+                    _ => String::new(),
+                };
+                format!("{} — {} · {tracks}{new}{kept}{voice}{chat}", r.name, r.by).into()
             })
             .collect();
         let row = self.row.filter(|r| *r < labels.len());
@@ -1658,6 +1709,7 @@ impl JamView {
             Ask::Takes(ops) if ops.len() == 1 => "Delete this take for everyone?".to_owned(),
             Ask::Takes(ops) => format!("Delete these {} takes for everyone?", ops.len()),
             Ask::Song(_) => "Delete this song for everyone? Its takes and its chat go too.".to_owned(),
+            Ask::Note(_) => "Delete this note for everyone?".to_owned(),
         };
         Some(
             div()
@@ -1683,6 +1735,11 @@ impl JamView {
                                     s.ops(ops);
                                 }
                                 Some(Ask::Song(id)) => s.send(JamCmd::Delete(id)),
+                                Some(Ask::Note(id)) => {
+                                    s.send(JamCmd::Op(
+                                        serde_json::json!({ "do": "comment", "comment": id, "del": true }),
+                                    ));
+                                }
                                 None => {}
                             }
                             cx.notify();
@@ -1742,6 +1799,7 @@ impl JamView {
             }))
             .into_any_element(),
         ];
+        out.extend(self.voice_button(cx));
         let line = [Some(sync), tempo, t.note.clone()]
             .into_iter()
             .flatten()
@@ -2040,7 +2098,11 @@ impl JamView {
         } else {
             sub = sub.child(zoom_well);
         }
-        row = row.child(files).child(self.render_mix_switch(cx));
+        row = row
+            .child(files)
+            .child(self.chat_button(cx))
+            .child(self.notes_button(cx))
+            .child(self.render_mix_switch(cx));
         if news > 0 {
             row = row.child(
                 btn(
@@ -2408,7 +2470,7 @@ impl JamView {
     }
 
     /// Text over the canvas: bar numbers, region and lane names, tags. Each region is an accessible item.
-    fn render_labels(&self, s: &Song, rows: &[Row]) -> Vec<gpui::AnyElement> {
+    fn render_labels(&self, s: &Song, rows: &[Row], cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let g = self.geo;
         let mut out: Vec<gpui::AnyElement> = ticks(s, &g)
             .into_iter()
@@ -2435,6 +2497,7 @@ impl JamView {
                 )
             })
             .collect();
+        out.extend(self.render_flags(s, cx));
         let news = self.vm.open.as_ref().map_or(&[][..], |o| o.news.as_slice());
         let view_h = un(self.bounds.get().size.height);
         for (t, r) in s.tracks.iter().zip(rows) {
@@ -2547,7 +2610,7 @@ fn scale() -> f32 {
 }
 
 /// A length in design pixels, as the window draws it at this zoom.
-fn u(v: f32) -> Pixels {
+pub(super) fn u(v: f32) -> Pixels {
     px(v * scale())
 }
 
@@ -2594,6 +2657,11 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         } else {
             q(a.r(x, RULER_H - 6., 1., 6.), rgb(pal().row));
         }
+    }
+    for (n0, n1) in JamView::note_bands(&p.song) {
+        // a note over a range: shaded across the tracks
+        let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
+        q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(pal().link, 0.08));
     }
     if let Some((p0, p1)) = p.punch {
         // Punch's own brace under the cycle's, and its span tinted red across the tracks (Logic's)
@@ -2781,6 +2849,7 @@ impl JamView {
                 s.seek(0.0);
                 cx.notify();
             }))
+            .on_action(cx.listener(|s, _: &AddMarker, _, cx| s.add_marker(cx)))
             .on_action(cx.listener(|s, _: &ToggleCycle, _, cx| {
                 s.toggle_cycle();
                 cx.notify();
@@ -2981,7 +3050,7 @@ impl Render for JamView {
                     .absolute()
                     .size_full(),
             )
-            .children(self.render_labels(&shown, &rows));
+            .children(self.render_labels(&shown, &rows, cx));
         if shown.tracks.is_empty() {
             lanes = lanes.child(
                 div()
@@ -3027,8 +3096,16 @@ impl Render for JamView {
             .map(|m| deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone())).with_priority(2));
         root.child(bar)
             .children(self.render_ask(cx))
-            .child(div().flex_1().min_h(u(0.)).flex().child(heads).child(lanes))
-            .children(self.render_console(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(u(0.))
+                    .flex()
+                    .child(heads)
+                    .child(lanes)
+                    .children(self.render_side(cx)),
+            )
+            .children(self.render_console(window, cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
             .children(self.render_region_bar(&shown, cx))
             .children(self.render_transfers(cx))

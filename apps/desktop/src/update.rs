@@ -48,6 +48,12 @@ pub trait Updater: Send + 'static {
     fn restart_to_update(&self);
     /// Calls `on_change` with every new state (from any thread).
     fn subscribe(&self, on_change: Box<dyn Fn(UpdateState) + Send>);
+    /// After an update: the version now running and its notes, once (the What's new pill). None for a fake or dev build.
+    fn whats_new(&self, _settings: &std::path::Path) -> Option<velopack::WhatsNew> {
+        None
+    }
+    /// The pill was dismissed: stay quiet until the next update.
+    fn mark_seen(&self, _settings: &std::path::Path) {}
 }
 
 type Subscribers = Arc<Mutex<Vec<Box<dyn Fn(UpdateState) + Send>>>>;

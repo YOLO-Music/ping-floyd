@@ -28,6 +28,8 @@ pub struct Player {
     solo: Vec<serde_json::Value>,
     /// Mix mode: each track (its id as JSON text) with a rack plays into this stem.
     stems: Vec<(String, usize)>,
+    /// The song the plan is of (its id).
+    song: String,
 }
 
 impl Player {
@@ -47,6 +49,9 @@ impl Player {
 
     /// The core's plan changed: the song goes to the engine whole.
     pub fn plan(&mut self, cmd: EngineCmd) {
+        if let EngineCmd::SongLoad { key, .. } = &cmd {
+            self.song.clone_from(key);
+        }
         if apply(&mut self.plan, cmd) {
             self.send_song();
         }
@@ -81,6 +86,11 @@ impl Player {
             self.stems = stems;
             self.send_song();
         }
+    }
+
+    /// The id of the song the engine plays.
+    pub fn song(&self) -> &str {
+        &self.song
     }
 
     /// The song's tracks as the engine plays them.
@@ -194,6 +204,13 @@ impl Player {
     pub fn playing_at(&self) -> Option<f64> {
         let (at, on) = self.engine.as_ref()?.position();
         on.then_some(at)
+    }
+
+    /// Engine strip `strip`'s peak since the last read (silence with no engine).
+    pub fn peak(&self, strip: usize) -> f32 {
+        (self.engine.as_ref())
+            .and_then(|e| e.strip_level(strip))
+            .map_or(0.0, |l| l.peak)
     }
 
     fn send(&self, r: &Request) {

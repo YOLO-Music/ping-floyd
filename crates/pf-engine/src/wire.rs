@@ -333,6 +333,9 @@ pub enum EngineEvent {
     Opened {
         /// What its driver reports as input plus output latency, if anything.
         reported_latency_frames: Option<u32>,
+        /// The rate those frames are at, in hertz.
+        #[serde(default = "engine_rate")]
+        sample_rate: u32,
     },
     /// Which device an open picked and how it runs, for "Running on …"; `Opened` follows.
     Picked {
@@ -494,6 +497,9 @@ pub struct DeviceEntry {
     /// the name): [`loopback_pair`] finds an interface's Loopback in them.
     #[serde(default)]
     pub input_names: Vec<String>,
+    /// The system's default output device (Core Audio; Windows audio has no word for it yet).
+    #[serde(default)]
+    pub default_output: bool,
 }
 
 /// The first input of a device's Loopback pair by its inputs' names (an interface's "Loopback 1" and "Loopback 2",
@@ -760,6 +766,10 @@ pub(crate) fn read<T: for<'de> Deserialize<'de>>(input: &mut impl Read) -> io::R
     serde_json::from_slice(&body)
         .map(Some)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn engine_rate() -> u32 {
+    48_000
 }
 
 #[cfg(test)]
