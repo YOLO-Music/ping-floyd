@@ -280,32 +280,37 @@ impl AudioCallback for Callback {
                     _ => {}
                 }
             }
-            // the track bus (the song, the backing track) in its own pair: heard, and sent when its Send is on;
-            // the song's clicks only heard
+            // the track bus (the song, the backing track) in its own pair: heard, and sent when its Send is on. Only
+            // heard: the song's clicks, and in Mix the song itself (its racks are ours; today's `dryOut`)
             let (tl, tr) = self.track[..2 * n].split_at_mut(n);
-            let mut clicks = None;
+            tl.fill(0.0);
+            tr.fill(0.0);
+            let mut heard = [None, None];
             if early {
-                tl.copy_from_slice(&self.jam_pair[at..at + n]);
-                tr.copy_from_slice(&self.jam_pair[block + at..block + at + n]);
-                clicks = self.jam.as_ref().and_then(|j| j.clicks(block)).map(|(a, b)| (a, b, at));
-            } else {
-                tl.fill(0.0);
-                tr.fill(0.0);
-                if let Some(jam) = &mut self.jam {
-                    self.jam_played = jam.render(Some(&mut *tl), Some(&mut *tr), None, n);
-                    clicks = jam.clicks(n).map(|(a, b)| (a, b, 0));
+                let pair = (&self.jam_pair[at..at + n], &self.jam_pair[block + at..block + at + n]);
+                if self.jam.as_ref().is_some_and(Player::has_stems) {
+                    heard[0] = Some(pair);
+                } else {
+                    tl.copy_from_slice(pair.0);
+                    tr.copy_from_slice(pair.1);
                 }
+                let clicks = self.jam.as_ref().and_then(|j| j.clicks(block));
+                heard[1] = clicks.map(|(a, b)| (&a[at..at + n], &b[at..at + n]));
+            } else if let Some(jam) = &mut self.jam {
+                self.jam_played = jam.render(Some(&mut *tl), Some(&mut *tr), None, n);
+                heard[1] = jam.clicks(n);
             }
             if let Some(b) = &mut self.backing {
                 b.render(Some(&mut *tl), Some(&mut *tr), n, &self.shared);
             }
-            for (side, t, k) in [
-                (&mut pl, &*tl, clicks.map(|c| c.0)),
-                (&mut pr, &*tr, clicks.map(|c| c.1)),
-            ] {
-                let k = k.map(|k| &k[clicks.map_or(0, |c| c.2)..][..n]);
+            for (side, t, right) in [(&mut pl, &*tl, false), (&mut pr, &*tr, true)] {
                 for (i, x) in side.iter_mut().flat_map(|c| c.iter_mut()).enumerate() {
-                    *x = (*x + t[i] + k.map_or(0.0, |k| k[i])).clamp(-1.0, 1.0);
+                    let only: f32 = heard
+                        .iter()
+                        .flatten()
+                        .map(|h| if right { h.1[i] } else { h.0[i] })
+                        .sum();
+                    *x = (*x + t[i] + only).clamp(-1.0, 1.0);
                 }
             }
             // nobody reading it just fills it (dropped)
@@ -615,8 +620,8 @@ mod tests {
         let ramp: Vec<f32> = (1..48_000).map(|i| i as f32 / 4_800_000.0).collect();
         let (backing, player) = crate::backing::loaded_player(ramp, &shared);
         backing.set(true, true, 1.0);
-        let send = Arc::new(TrackSend::default());
-        send.delay.store(3, Relaxed);
+        let track = Arc::new(TrackSend::default());
+        track.delay.store(3, Relaxed);
         let mut cb = Callback::new(
             engine,
             outs,
@@ -625,7 +630,7 @@ mod tests {
             Arc::default(),
         )
         .with_backing(player)
-        .with_track_send(Arc::clone(&send));
+        .with_track_send(Arc::clone(&track));
         let guitar = Strip::new(InputRoute::Mono(0), Mix::default()).on_instrument_track();
         let graph = Graph::try_new(vec![guitar]).unwrap();
         assert!(controller.send(Command::Graph(Box::new(graph))).is_ok());
@@ -645,7 +650,7 @@ mod tests {
         }
         assert!(sent.iter().all(|&s| s == 0.4), "off: the guitar alone {:?}", &sent[..4]);
         assert!(output[..N].iter().all(|&s| s > 0.0), "heard anyway");
-        send.on.store(true, Relaxed);
+        track.on.store(true, Relaxed);
         block(&mut cb, &mut output, &mut sent); // gliding up
         block(&mut cb, &mut output, &mut sent);
         for i in 3..N {
@@ -657,7 +662,7 @@ mod tests {
             );
             assert!((sent[2 * i + 1] - sent[2 * i]).abs() < 1e-7, "both sides");
         }
-        send.on.store(false, Relaxed);
+        track.on.store(false, Relaxed);
         block(&mut cb, &mut output, &mut sent); // gliding down
         block(&mut cb, &mut output, &mut sent);
         assert!(
