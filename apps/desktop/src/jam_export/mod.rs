@@ -26,11 +26,8 @@ use tokio::sync::mpsc;
 
 use run::{Ask, Dest, Note, done_text, downloads};
 
-const TEXT: u32 = 0x00cd_d6f4;
-const PANEL: u32 = 0x0031_3244;
-const ERROR: u32 = 0x00f3_8ba8;
-const ACCENT: u32 = 0x0089_b4fa;
-const OFF: u32 = 0x0045_475a;
+use crate::theme::{ACCENT, ERROR, ON_ACCENT, PANEL, SURFACE as OFF, TEXT};
+use crate::widgets::a11y::focus_ring;
 
 /// What the popover exports from.
 pub struct ExportFor {
@@ -66,6 +63,7 @@ enum Status {
 }
 
 /// The Export popover.
+#[allow(clippy::struct_excessive_bools, reason = "independent choices, each on the surface")]
 pub struct ExportPopover {
     of: ExportFor,
     stems: bool,
@@ -74,6 +72,8 @@ pub struct ExportPopover {
     normalize: bool,
     status: Status,
     focus: FocusHandle,
+    /// Not drawn yet: it takes focus on the first draw.
+    opened: bool,
 }
 
 impl EventEmitter<DismissEvent> for ExportPopover {}
@@ -95,6 +95,7 @@ impl ExportPopover {
             normalize: false,
             status: Status::Idle,
             focus: cx.focus_handle(),
+            opened: true,
         }
     }
 
@@ -151,19 +152,15 @@ impl ExportPopover {
                     prompt: Some("Export stems to".into()),
                 };
                 let rx = cx.update(|cx| cx.prompt_for_paths(opts));
-                rx.await
-                    .ok()
-                    .and_then(Result::ok)
-                    .flatten()
-                    .and_then(|mut v| v.pop())
-                    .map(Dest::Folder)
+                picked(rx.await).map(|d| d.and_then(|mut v| v.pop()).map(Dest::Folder))
             } else {
                 let rx = cx.update(|cx| cx.prompt_for_new_path(&downloads(), Some(&name)));
-                rx.await.ok().and_then(Result::ok).flatten().map(Dest::File)
+                picked(rx.await).map(|d| d.map(Dest::File))
             };
-            let Some(dest) = dest else {
-                this.update(cx, |p, cx| p.say(Status::Idle, cx)).ok(); // canceled
-                return;
+            let dest = match dest {
+                Ok(Some(d)) => d,
+                Ok(None) => return this.update(cx, |p, cx| p.say(Status::Idle, cx)).unwrap_or(()), // canceled
+                Err(e) => return this.update(cx, |p, cx| p.say(Status::Failed(e), cx)).unwrap_or(()),
             };
             let (tx, mut notes) = mpsc::unbounded_channel();
             run::start(ask, dest, tx);
@@ -180,6 +177,13 @@ impl ExportPopover {
                     break;
                 }
             }
+            // the work died without a word (a panic): never left on "Exporting…"
+            this.update(cx, |p, cx| {
+                if p.busy() {
+                    p.say(Status::Failed("Export failed.".into()), cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -206,8 +210,7 @@ impl ExportPopover {
                         .gap_2()
                         .child(SharedString::from(text.clone()))
                         .child(
-                            div()
-                                .id("export-reveal")
+                            focus_ring(div().id("export-reveal"))
                                 .role(Role::Link)
                                 .aria_label("Show in folder")
                                 .focusable()
@@ -221,6 +224,13 @@ impl ExportPopover {
         }
     }
 
+    /// Escape or ×: not while exporting, whose result (where it went, whether it clipped) must be seen.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if !self.busy() {
+            cx.emit(DismissEvent);
+        }
+    }
+
     fn say(&mut self, s: Status, cx: &mut Context<Self>) {
         self.status = s;
         cx.notify();
@@ -228,24 +238,26 @@ impl ExportPopover {
 
     /// A segment of one of the popover's choices.
     fn choice(
+        &self,
         id: &'static str,
         label: &'static str,
         on: bool,
         pick: impl Fn(&mut Self) + 'static,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(ElementId::Name(id.into()))
+        let busy = self.busy();
+        focus_ring(div().id(ElementId::Name(id.into())))
             .role(Role::RadioButton)
             .aria_label(label)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .aria_disabled(busy)
             .focusable()
             .tab_stop(true)
             .px_3()
             .py_1()
             .rounded_md()
             .bg(rgb(if on { ACCENT } else { OFF }))
-            .text_color(rgb(if on { 0x001e_1e2e } else { TEXT }))
+            .text_color(rgb(if on { ON_ACCENT } else { TEXT }))
             .child(label)
             .on_click(cx.listener(move |p, _, _, cx| {
                 if !p.busy() {
@@ -254,6 +266,29 @@ impl ExportPopover {
                 }
             }))
     }
+}
+
+/// A dialog's answer: the pick, `None` if canceled, or why the dialog couldn't open (no portal on Linux).
+fn picked<T>(r: Result<anyhow::Result<Option<T>>, impl std::fmt::Debug>) -> Result<Option<T>, String> {
+    match r {
+        Ok(Ok(p)) => Ok(p),
+        Ok(Err(e)) => Err(format!("The save dialog couldn't open: {e}")),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Save to a file (a take the room won't take, or whose song is gone): a copy of `from` where the save dialog says,
+/// by default `Downloads/<name>.<its ext>`. The file saved; `None` if canceled. Then `JamCmd::Discard` drops the take
+/// if the user wants it gone from the outbox.
+pub async fn save_file(from: PathBuf, name: &str, cx: &mut gpui::AsyncApp) -> Result<Option<PathBuf>, String> {
+    let ext = from.extension().map_or_default(|e| e.to_string_lossy().into_owned());
+    let suggested = format!("{}.{ext}", file_name(name));
+    let rx = cx.update(|cx| cx.prompt_for_new_path(&downloads(), Some(&suggested)));
+    let Some(to) = picked(rx.await)? else { return Ok(None) };
+    let copy = move || run::replace(&to, &ext, |part| std::fs::copy(&from, part).map(drop));
+    // a take is up to 1 GB: copied off the UI thread
+    let done = cx.background_executor().spawn(async move { copy() }).await;
+    done.map(Some).map_err(|e| format!("Couldn't save the take: {e}"))
 }
 
 /// A labelled row of segments.
@@ -276,21 +311,23 @@ fn row(label: &'static str, items: Vec<gpui::Stateful<gpui::Div>>) -> gpui::Div 
 }
 
 impl Render for ExportPopover {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.opened) {
+            window.focus(&self.focus, cx); // Escape and Tab reach it at once, wherever the host draws it
+        }
         let what = vec![
-            Self::choice("export-mixdown", "Mixdown", !self.stems, |p| p.stems = false, cx),
-            Self::choice("export-stems", "Stems", self.stems, |p| p.stems = true, cx),
+            self.choice("export-mixdown", "Mixdown", !self.stems, |p| p.stems = false, cx),
+            self.choice("export-stems", "Stems", self.stems, |p| p.stems = true, cx),
         ];
         let range = vec![
-            Self::choice("export-song", "Song", !self.use_cycle, |p| p.use_cycle = false, cx),
-            Self::choice("export-cycle", "Cycle", self.use_cycle, |p| p.use_cycle = true, cx),
+            self.choice("export-song", "Song", !self.use_cycle, |p| p.use_cycle = false, cx),
+            self.choice("export-cycle", "Cycle", self.use_cycle, |p| p.use_cycle = true, cx),
         ];
         let formats = FORMATS
             .iter()
-            .map(|&(f, label)| Self::choice(label, label, self.format == f, move |p| p.format = f, cx))
+            .map(|&(f, label)| self.choice(label, label, self.format == f, move |p| p.format = f, cx))
             .collect();
-        let norm = div()
-            .id("export-normalize")
+        let norm = focus_ring(div().id("export-normalize"))
             .role(Role::Switch)
             .aria_label("Normalize to −1 dBFS")
             .aria_toggled(if self.normalize { Toggled::True } else { Toggled::False })
@@ -308,11 +345,12 @@ impl Render for ExportPopover {
             )
             .child("Normalize to −1 dBFS")
             .on_click(cx.listener(|p, _, _, cx| {
-                p.normalize = !p.normalize;
-                cx.notify();
+                if !p.busy() {
+                    p.normalize = !p.normalize;
+                    cx.notify();
+                }
             }));
-        let go = div()
-            .id("export-go")
+        let go = focus_ring(div().id("export-go"))
             .role(Role::Button)
             .aria_label("Export")
             .aria_disabled(self.busy())
@@ -322,27 +360,26 @@ impl Render for ExportPopover {
             .py_1()
             .rounded_md()
             .bg(rgb(if self.busy() { OFF } else { ACCENT }))
-            .text_color(rgb(0x001e_1e2e))
+            .text_color(rgb(ON_ACCENT))
             .child(if self.stems { "Export stems…" } else { "Export…" })
             .on_click(cx.listener(|p, _, _, cx| p.go(cx)));
-        let close = div()
-            .id("export-close")
+        let close = focus_ring(div().id("export-close"))
             .role(Role::Button)
             .aria_label("Close")
             .focusable()
             .tab_stop(true)
             .px_2()
             .child("×")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
+            .on_click(cx.listener(|p, _, _, cx| p.dismiss(cx)));
         let status = self.status_line();
         div()
             .id("export-pop")
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label("Export")
-            .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|p, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {
-                    cx.emit(DismissEvent);
+                    p.dismiss(cx);
                 }
             }))
             .w(px(420.))

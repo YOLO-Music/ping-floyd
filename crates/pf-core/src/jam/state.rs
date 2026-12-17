@@ -188,6 +188,16 @@ pub enum JamCmd {
         length: f64,
         track: Option<Value>,
     },
+    /// Move N takes to Google Drive (the room has one linked): the open song's files in the room's own storage, one at a
+    /// time through the outbox, skipping takes on someone else's locked track.
+    MoveToDrive,
+    /// Stop moving after the file under way.
+    CancelMove,
+    /// A take the room won't take (its song is gone, over a cap): its file and row go, once the user saved it or chose
+    /// Discard. The id is its `TransferVm::id`.
+    Discard(i64),
+    /// Upload again a take the room refused (a Drive was linked since).
+    Retry(i64),
 }
 
 /// What the app does for the jam room.
@@ -315,6 +325,8 @@ pub struct JamState {
     /// Outbox entries the room won't take as they are, with its words.
     stuck: BTreeMap<i64, String>,
     retry_at: Option<u64>,
+    /// Takes being moved to the room's Google Drive.
+    moving: Option<transfer::Moving>,
 }
 
 #[derive(Deserialize)]
@@ -734,6 +746,12 @@ impl JamState {
                 }
                 self.touch();
                 self.prefetch.done(&blob);
+            }
+            JamCmd::MoveToDrive => self.move_to_drive(),
+            JamCmd::CancelMove => self.cancel_move(),
+            JamCmd::Discard(out) => self.discard(out),
+            JamCmd::Retry(out) => {
+                self.stuck.remove(&out);
             }
         }
         self.refresh(now, &mut fx);
@@ -1173,6 +1191,7 @@ impl JamState {
                 news: o.news.changes.clone(),
                 meter,
                 unused,
+                movable: self.movable().len(),
             }
         });
         let revision = self.vm.revision;
@@ -1183,6 +1202,7 @@ impl JamState {
             layout: self.layout.clone(),
             transfers: self.transfers(),
             status: self.status.clone(),
+            moving: self.moving_vm(),
         };
     }
 }

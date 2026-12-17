@@ -14,11 +14,11 @@ use super::{Db, Effects, JamEvent, JamState, Open};
 use crate::jam::db::JamDb;
 use crate::jam::disk;
 use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, evict, part_file, take_file, wanted};
-use crate::jam::js::{get, num, str_of};
-use crate::jam::pass::{Pass, take_place};
+use crate::jam::js::{get, list, num, same, str_of};
+use crate::jam::pass::{FileRef, Pass, files_of, take_place};
 use crate::jam::rules::EXTS;
 use crate::jam::take::{Refusal, Sidecar, classify, next_try, placement};
-use crate::jam::vm::TransferVm;
+use crate::jam::vm::{MovingVm, TransferVm};
 
 /// A take shorter than this (samples at 48 kHz: 0.1 s) was stopped during the count-in.
 const TAKE_MIN: f64 = 4_800.0;
@@ -32,6 +32,25 @@ pub(super) struct Up {
     ticket: Option<String>,
     drive: bool,
     confirming: bool,
+    /// A move's cached file renamed to its Drive id before the room confirmed it: (from, to), renamed back on a refusal.
+    renamed: Option<(PathBuf, PathBuf)>,
+}
+
+/// Takes being moved to the room's Google Drive (today's `jam.moving`).
+#[derive(Debug, Default)]
+pub(super) struct Moving {
+    total: usize,
+    /// Moved or skipped so far.
+    done: usize,
+    cancel: bool,
+}
+
+/// The room's words for a take a move skips: deleted or moved by someone else meanwhile, or on a track someone is
+/// recording on (moved next time).
+fn skipped(text: &str) -> bool {
+    ["moved already", "is gone", "on the Drive already", "is recording"]
+        .iter()
+        .any(|w| text.contains(w))
 }
 
 impl JamState {
@@ -324,6 +343,7 @@ impl JamState {
             ticket: None,
             drive: false,
             confirming: false,
+            renamed: None,
         });
     }
 
@@ -353,6 +373,7 @@ impl JamState {
                 .as_ref()
                 .and_then(|r| get(&r.payload["msg"], "size"))
                 .and_then(Value::as_u64)
+                .or_else(|| disk::size(&path)) // a move's: the cached file's
                 .unwrap_or(0);
             fx.events.push(JamEvent::Upload {
                 out,
@@ -367,12 +388,20 @@ impl JamState {
     }
 
     pub(super) fn uploaded(&mut self, out: i64, result: Result<String, String>, now: u64, fx: &mut Effects) {
-        let Some(up) = self.up.as_mut().filter(|u| u.out == out && u.ticket.is_some()) else {
+        let Some(drive) = self
+            .up
+            .as_ref()
+            .filter(|u| u.out == out && u.ticket.is_some())
+            .map(|u| u.drive)
+        else {
             return;
         };
         match result {
             // the Drive's file id: the room checks it and answers the blob
-            Ok(file) if up.drive => {
+            Ok(file) if drive => {
+                let renamed = self.rename_moved(out, &file);
+                let Some(up) = self.up.as_mut() else { return };
+                up.renamed = renamed;
                 self.req = self.req.wrapping_add(1).max(1);
                 up.req = self.req;
                 up.confirming = true;
@@ -385,11 +414,41 @@ impl JamState {
         }
     }
 
+    fn row(&self, out: i64) -> Option<crate::jam::db::OutRow> {
+        let rows = self.db.0.as_ref().map(JamDb::outbox)?.ok()?;
+        rows.into_iter().find(|r| r.id == out)
+    }
+
+    /// A move's cached file takes its Drive id before the room confirms it, as today: the room's jamSong (playing that
+    /// id) comes before its answer. A file that won't rename (the engine holds it, on Windows) is forgotten here and
+    /// downloaded again. The rename, to undo on a refusal.
+    fn rename_moved(&mut self, out: i64, file: &str) -> Option<(PathBuf, PathBuf)> {
+        let dir = self.dir.clone()?;
+        let r = self.row(out).filter(|r| r.kind == "move")?;
+        let ext = str_of(&r.payload, "ext").unwrap_or("wav");
+        let old = str_of(&r.payload["msg"], "blob").unwrap_or("").to_owned();
+        let (from, to) = (cache_file(&dir, &old, ext)?, cache_file(&dir, file, ext)?);
+        self.have.remove(&old);
+        if !disk::rename(&from, &to) {
+            return None;
+        }
+        self.have.insert(file.to_owned());
+        Some((from, to))
+    }
+
     /// In the room: the file moves into the cache under its blob, the sidecar and the row go.
     fn landed(&mut self, blob: &str) {
         let Some(up) = self.up.take() else { return };
         let row = self.db.0.as_ref().map(JamDb::outbox);
         let row = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == up.out);
+        if row.as_ref().is_some_and(|r| r.kind == "move") {
+            // the room plays the Drive copy now; the cached file was renamed to it already
+            let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
+            self.db_ok(d);
+            self.moving.iter_mut().for_each(|m| m.done += 1);
+            self.moved();
+            return;
+        }
         if let Some(r) = row.as_ref().filter(|r| r.payload["import"] == true) {
             // the user's own file stays theirs: the row goes first (a crash then never sends it twice), a copy is cached
             let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
@@ -429,6 +488,17 @@ impl JamState {
         let Some(mut r) = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == up.out) else {
             return;
         };
+        if r.kind == "move" {
+            if let Some((from, to)) = up.renamed {
+                if disk::rename(&to, &from) {
+                    self.have
+                        .insert(str_of(&r.payload["msg"], "blob").unwrap_or("").to_owned());
+                }
+                self.have
+                    .retain(|b| to.file_stem().is_none_or(|s| s.to_string_lossy() != *b));
+            }
+            return self.move_failed(&r, text, now);
+        }
         let d = match classify(text) {
             Refusal::Retry => self
                 .db
@@ -463,10 +533,181 @@ impl JamState {
             .filter(|r| r.room == self.room)
             .map(|r| TransferVm {
                 id: r.id.to_string(),
-                name: str_of(&r.payload, "take").unwrap_or("").to_owned(),
+                name: str_of(&r.payload, "take")
+                    .or_else(|| str_of(&r.payload["msg"], "name"))
+                    .unwrap_or("")
+                    .to_owned(),
                 up: true,
                 error: self.stuck.get(&r.id).cloned(),
+                path: str_of(&r.payload, "path").map(PathBuf::from),
             })
             .collect()
+    }
+
+    // ---- Move to Google Drive ----
+
+    /// The open song's files in the room's own storage a move takes, one per blob (a take folder's retakes are files of
+    /// their own): (track, clip, file), none on a track someone else holds a record lock on.
+    pub(super) fn movable(&self) -> Vec<(Value, Value, FileRef)> {
+        let Some(song) = self.open.as_ref().and_then(|o| o.shown.clone()) else {
+            return Vec::new();
+        };
+        let me = self.me.as_ref().and_then(|m| serde_json::to_value(m).ok());
+        let locked = |t: &Value| {
+            self.locks.iter().any(|l| {
+                l.song == song["id"]
+                    && !same(Some(&l.id), me.as_ref())
+                    && l.tracks
+                        .as_ref()
+                        .is_none_or(|ts| ts.iter().any(|x| same(Some(x), get(t, "id"))))
+            })
+        };
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for t in list(&song, "tracks").iter().filter(|t| !locked(t)) {
+            for c in list(t, "clips") {
+                for f in files_of(c) {
+                    if !f.drive && seen.insert(f.blob.clone()) {
+                        out.push((t["id"].clone(), c["id"].clone(), f));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Move N takes: an outbox row per movable file this computer has (the open song fetches them all first).
+    // shortcut: a file not cached yet is left for the next Move (today downloads it first); fetch it here if people hit it.
+    pub(super) fn move_to_drive(&mut self) {
+        let (Some(dir), Some(song)) = (self.dir.clone(), self.open.as_ref().map(|o| o.id.clone())) else {
+            return;
+        };
+        if self.moving.is_some() {
+            return;
+        }
+        let shown = self.open.as_ref().and_then(|o| o.shown.clone());
+        let name_of = |track: &Value| {
+            shown.as_deref().map_or("", |s| {
+                list(s, "tracks")
+                    .iter()
+                    .find(|t| same(get(t, "id"), Some(track)))
+                    .and_then(|t| str_of(t, "name"))
+                    .unwrap_or("")
+            })
+        };
+        let mut n = 0;
+        for (track, clip, f) in self.movable() {
+            let ext = f.ext.clone().unwrap_or_else(|| "wav".into());
+            let Some(path) = cache_file(&dir, &f.blob, &ext).filter(|p| disk::exists(p)) else {
+                continue;
+            };
+            let msg = json!({ "track": track, "clip": clip, "blob": f.blob, "name": name_of(&track) });
+            let payload = json!({ "song": song, "ext": ext, "path": path.to_string_lossy(), "msg": msg });
+            let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "move", &payload, 0));
+            n += usize::from(self.db_ok(r).is_some());
+        }
+        if n > 0 {
+            self.moving = Some(Moving {
+                total: n,
+                done: 0,
+                cancel: false,
+            });
+            self.status = None;
+        }
+    }
+
+    fn move_rows(&self) -> Vec<crate::jam::db::OutRow> {
+        let rows = self.db.0.as_ref().map(JamDb::outbox).and_then(Result::ok);
+        rows.unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.room == self.room && r.kind == "move")
+            .collect()
+    }
+
+    /// Cancel: the moves not under way go; the one under way finishes.
+    pub(super) fn cancel_move(&mut self) {
+        let Some(m) = self.moving.as_mut() else { return };
+        m.cancel = true;
+        let busy = self.up.as_ref().map(|u| u.out);
+        for r in self.move_rows().into_iter().filter(|r| Some(r.id) != busy) {
+            let d = self.db.0.as_ref().map(|d| d.drop_out(r.id));
+            self.db_ok(d);
+        }
+        self.moved();
+    }
+
+    /// A move landed or went: once none is left, it's over.
+    fn moved(&mut self) {
+        if self.moving.is_some() && self.move_rows().is_empty() {
+            let m = self.moving.take();
+            if m.is_some_and(|m| m.cancel) {
+                self.status = Some("Stopped: the other takes stay in the room.".into());
+            }
+        }
+    }
+
+    /// A move the room refused: later (its rations, or the network), skipped (gone, moved or being recorded on meanwhile), or the
+    /// whole move stops with its words.
+    fn move_failed(&mut self, r: &crate::jam::db::OutRow, text: &str, now: u64) {
+        // the network's words or the room's rations: later; any other refusal of the room's stops the move
+        if !skipped(text) && (text.starts_with("Slow down") || !super::is_refusal(text)) {
+            let d = self
+                .db
+                .0
+                .as_ref()
+                .map(|d| d.retry_out(r.id, r.tries + 1, next_try(r.tries, now)));
+            self.db_ok(d);
+            return;
+        }
+        let stop: Vec<i64> = if skipped(text) {
+            self.moving.iter_mut().for_each(|m| m.done += 1);
+            vec![r.id]
+        } else {
+            self.status = Some(format!("Moving takes to Google Drive stopped: {text}"));
+            self.move_rows().iter().map(|r| r.id).collect()
+        };
+        for id in stop {
+            let d = self.db.0.as_ref().map(|d| d.drop_out(id));
+            self.db_ok(d);
+        }
+        if !skipped(text) {
+            self.moving = None;
+        }
+        self.moved();
+    }
+
+    pub(super) fn moving_vm(&self) -> Option<MovingVm> {
+        let m = self.moving.as_ref()?;
+        Some(MovingVm {
+            at: (m.done + 1).min(m.total),
+            total: m.total,
+            cancel: m.cancel,
+        })
+    }
+
+    // ---- takes the room won't take ----
+
+    /// Discard (or saved to a file, then dropped): the take's row, file and sidecar go.
+    pub(super) fn discard(&mut self, out: i64) {
+        if self.up.as_ref().is_some_and(|u| u.out == out) {
+            return; // under way: the room's answer decides
+        }
+        let Some(r) = self.row(out).filter(|r| r.room == self.room && r.kind != "move") else {
+            return;
+        };
+        let d = self.db.0.as_ref().map(|d| d.drop_out(out));
+        if self.db_ok(d).is_none() {
+            return;
+        }
+        self.stuck.remove(&out);
+        if r.payload["import"] != true {
+            // the user's own imported file stays theirs
+            if let Some(p) = str_of(&r.payload, "path") {
+                disk::remove(p.as_ref());
+            }
+            if let (Some(dir), Some(take)) = (self.dir.clone(), str_of(&r.payload, "take")) {
+                disk::drop_sidecar(&dir, take);
+            }
+        }
     }
 }
