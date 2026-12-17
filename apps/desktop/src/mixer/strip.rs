@@ -1245,6 +1245,17 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
                 "Low latency sends an instrument straight from your interface so you hear it with almost no delay. A smaller buffer (64) is faster but needs a quicker computer; 128 is a safe start.".into(),
             ))
         })
+        // Windows audio only: exclusive that clicks, or the choice back (today's native-strip.ts)
+        .when_some(d.shared_choice, |c, shared| {
+            c.child(
+                chip(
+                    ("shared-mode", n),
+                    format!("Input {n} {}", if shared { "try exclusive mode" } else { "use shared mode" }),
+                    if shared { "Try exclusive mode" } else { "Use shared mode" }.into(),
+                )
+                .on_click(sends(this, C::Shared(!shared))),
+            )
+        })
         .when(d.can_measure, |c| {
             c.child(
                 chip(

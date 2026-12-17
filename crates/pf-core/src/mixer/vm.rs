@@ -142,6 +142,9 @@ pub struct AudioDeviceVm {
     pub buffer_note: Option<String>,
     /// Frames per callback it runs with (the buffer chips).
     pub buffer: u32,
+    /// Windows audio: `Some(false)` runs exclusive (offer Use shared mode), `Some(true)` runs shared by the user's choice
+    /// (offer Try exclusive mode).
+    pub shared_choice: Option<bool>,
 }
 
 /// To call, the master strip: what friends get.
@@ -504,6 +507,13 @@ impl Mixer {
             late: late.map(|f| format!("{:.0} ms", f64::from(f) / 48.0)),
             buffer_note: self.buffer_note.clone(),
             buffer: self.buffer,
+            shared_choice: match (d.exclusive, d.asked.as_ref()) {
+                (true, _) => Some(false),
+                (false, Some(o)) if o.shared && self.shared_inputs.contains(&o.label) && d.running.is_some() => {
+                    Some(true)
+                }
+                _ => None,
+            },
         })
     }
 }
