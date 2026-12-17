@@ -989,6 +989,17 @@ impl JamView {
         cx.notify();
     }
 
+    /// Test copies only (`--open-jam`): these files on new tracks, and the mode asked for.
+    pub(super) fn demo_load(&mut self, files: &[PathBuf], mode: Option<&str>, cx: &mut Context<Self>) {
+        self.import(files, 0.0, None, cx);
+        match mode {
+            Some("mix") => self.set_mix(true, cx),
+            Some("chat") => self.side = side::Side::Chat,
+            Some("notes") => self.side = side::Side::Notes,
+            _ => {}
+        }
+    }
+
     /// Audio files onto the song at `start`: onto `track`, or each onto a new track named after it.
     fn import(&mut self, paths: &[PathBuf], start: f64, track: Option<&Value>, cx: &mut Context<Self>) {
         if self.read_only() {
