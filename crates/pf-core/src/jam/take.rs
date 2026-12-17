@@ -94,6 +94,7 @@ mod disk {
 
     /// A sidecar found by [`scan`].
     #[derive(Debug, Clone, PartialEq)]
+    #[allow(clippy::large_enum_variant)] // a handful per launch scan: boxing buys nothing
     pub enum Found {
         /// `audio`: its take file exists.
         Take { sidecar: Sidecar, audio: bool },

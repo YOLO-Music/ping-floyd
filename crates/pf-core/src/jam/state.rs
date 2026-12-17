@@ -1,6 +1,7 @@
 //! `JamState`: the jam room as the one Store holds it (ADR-025; jam-next.md §1.2). Edits are today's ops, shown at once
 //! through the ported rules on `confirmed ⊕ pending`, sent one at a time (2–3 once the room echoes `req`), coalesced
 //! while they wait, and rebased on every `jamSong`. The room stays the authority: a refusal drops the op with its words.
+//! The queue is the store's, not the open song's: edits made before a close or a switch still go.
 //!
 //! It does no I/O: each call returns `Effects` (frames to send, events for the app), and `wake_at` says when it wants
 //! `tick` again. The Store forwards them.
@@ -17,19 +18,24 @@ use super::db::{DbError, JamDb};
 use super::edit::{Dir, Edit, EditKind, PartRef, Whole, clip_edit, edit_step, remap_part, step_sent};
 use super::engine::{EngineCmd, TrackPlan, patch, plan};
 use super::files::{Prefetch, cache_file};
-use super::js::{get, list, nan, same, str_of};
+use super::js::{deep_eq, get, list, nan, same, str_of};
 use super::news::{self, News};
 use super::pass::{FileRef, Pass};
-use super::rules::{Caps, Lock, Me, Opts, error_of, jam_batch, jam_change};
+use super::rules::{Caps, Lock, Me, Opts, clips_of, error_of, jam_batch, jam_change, over_limits};
 use super::storage::{self, Unused};
 use super::take::Sidecar;
 use super::vm::{JamVm, Layout, LockVm, SongRowVm, SongVm};
 
 mod transfer;
 
-/// The room's edit ration (rules.ts `LIMITS.jamEdit`): 20 per 10 s.
+/// The room's edit ration (rules.ts `LIMITS.jamEdit`): 20 per 10 s, every jam frame but `open` and uploads. Counted
+/// over 11 s: a frame's transit can differ from the one 20 before it by that much.
 const RATION: usize = 20;
-const RATION_MS: u64 = 10_000;
+const RATION_MS: u64 = 11_000;
+/// The room's words when the ration is spent anyway (another app behind the same address): the op waits and goes again.
+const SLOW: &str = "Slow down: too many jam changes at once.";
+/// The first wait after a "Slow down", doubling up to `RATION_MS`.
+const SLOW_MS: u64 = 1_000;
 /// Ops in flight at once: 1 until the room echoes `req` (an older room's acks are only "a song from me came").
 const PIPELINE: usize = 3;
 /// A batch's most ops (the room's).
@@ -41,8 +47,86 @@ const COALESCE: [&str; 13] = [
     "start", "in", "length", "gain", "fadeIn", "fadeOut", "pan", "mute", "stereo", "color", "name", "bpm", "beats",
 ];
 
+/// How the room's refusals of a jam change begin (rules.ts jamChange and jamBatch, `LIMITS.jamEdit`, the worker's write
+/// budget; each up to its first variable part). Before the room echoes `req`, only a notice saying one of these is an
+/// op's refusal. `tests/jam_rules.rs` checks every refusal in the fixtures is one.
+const REFUSALS: &[&str] = &[
+    "A bar has 1 to 12 beats.",
+    "A batch holds 1 to 16 changes.",
+    "A bounce is FLAC or WAV.",
+    "A comp has ",
+    "A comp needs passes to pick from",
+    "A fade is a whole number of samples.",
+    "A file can be up to ",
+    "A marker sits on a whole beat of the song.",
+    "A note holds ",
+    "A note is text up to ",
+    "A region holds up to ",
+    "A room holds ",
+    "A song holds ",
+    "A song needs a name.",
+    "A song plays ",
+    "A take can't play past the end of its recording.",
+    "A take can't start before the song.",
+    "A take folder holds ",
+    "A track's EQ is ",
+    "An instrument track takes MIDI, not a recording",
+    "Audio goes on an audio track",
+    "Bad tracks to record.",
+    "Give both parts the same gain first.",
+    "Link a Google Drive first",
+    "MIDI goes on an instrument track.",
+    "No such pass.",
+    "Notes go on an instrument track.",
+    "Only an admin can delete a track with someone else's takes.",
+    "Only takes split from one recording",
+    "Only whoever made the song (or an admin) can delete it.",
+    "Only whoever recorded it (or an admin) can delete a take.",
+    "Only whoever wrote it (or an admin) can change a note.",
+    "Pick another take first.",
+    "Slow down: too many jam changes at once.",
+    "Slow down: too many uploads this minute.",
+    "Slow down: your connection has saved a lot in this room today.",
+    "Song notes are text up to ",
+    "Split inside the take.",
+    "That bounce has no place on the timeline.",
+    "That change can't go in a batch.",
+    "That marker is gone.",
+    "That note has no place on the timeline.",
+    "That note is gone.",
+    "That pass has nothing there.",
+    "That region has no place on the timeline.",
+    "That region is gone.",
+    "That song is gone.",
+    "That take has no place on the timeline.",
+    "That take is gone",
+    "That take is on the Drive already.",
+    "That take's dry copy has a bad name.",
+    "That track is gone.",
+    "That track plays audio, not an instrument.",
+    "The fades are longer than the take.",
+    "The room is full (",
+    "The room's Google Drive is full (",
+    "The tempo goes from 30 to 300 BPM.",
+    "The tracks changed meanwhile: try again.",
+    "These parts have different takes in their folders",
+    "This song's notes are full",
+    "Unknown color.",
+    "Unknown jam change.",
+    "Unknown note change.",
+    "Unknown sound.",
+    "WAV, AIFF, FLAC, Ogg or MP3 only.",
+    "You have ",
+];
+
+/// The room's words refusing a jam change (a record lock's: "<name> is recording …: wait for the take.").
+pub fn is_refusal(text: &str) -> bool {
+    REFUSALS.iter().any(|r| text.starts_with(r))
+        || (text.contains(" is recording") && text.ends_with("wait for the take."))
+}
+
 /// What the UI asks of the jam room.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum JamCmd {
     /// Where the jam room keeps its files (`None`: nothing on disk, as on the web), and the layout the app kept.
     Init {
@@ -107,7 +191,7 @@ pub enum JamCmd {
 }
 
 /// What the app does for the jam room.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum JamEvent {
     Engine(EngineCmd),
     /// Keep this for the user (`JamCmd::Init` gives it back).
@@ -140,7 +224,9 @@ pub struct Effects {
 
 #[derive(Debug, Clone)]
 struct Pending {
-    /// The frame without `t` and `req`.
+    /// The song it edits: it goes even once another is open.
+    song: String,
+    /// The frame without `t`, `song` and `req`.
     msg: Value,
     req: u32,
     sent: bool,
@@ -160,7 +246,10 @@ struct Open {
     confirmed: Option<Value>,
     /// `confirmed` with the pending ops applied.
     shown: Option<Arc<Value>>,
-    pending: VecDeque<Pending>,
+    /// Ids my pending ops made (a split's new part, a note): mine before the room's `mine` says so.
+    made: Vec<Value>,
+    /// Something `shown` or the plan depends on changed: `reshow` runs again only then.
+    dirty: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// Splits sent by undo/redo whose new part's id the room gives.
@@ -196,7 +285,19 @@ pub struct JamState {
     req: u32,
     /// The room echoes `req`: exact acks, a few ops in flight, and batches.
     req_ok: bool,
+    /// Edits on their way, every song's, in order.
+    pending: VecDeque<Pending>,
+    /// When each counted jam frame went, for the ration.
     sent_at: VecDeque<u64>,
+    /// The room said "Slow down" anyway: nothing goes before this, and how many times in a row.
+    slow_until: u64,
+    slow_n: u32,
+    /// The cache's bytes as this device counts them, and its cap (`files::DEFAULT_CAP` unless set).
+    cache_bytes: u64,
+    cache_cap: u64,
+    /// `reshow` runs, for the test that it runs only when something changed.
+    #[cfg(test)]
+    reshows: u32,
     status: Option<String>,
     layout: Layout,
     vm: JamVm,
@@ -237,7 +338,8 @@ fn op_of(msg: &Value) -> &str {
     str_of(msg, "do").unwrap_or("")
 }
 
-/// The later queued op replaces the earlier: the same target, plain fields only, and every field the earlier set.
+/// The later queued op replaces the earlier: the same target and the same plain fields (a `clip` with `start` alone is
+/// a move, with `in`/`length` a window edit: merged, one would mean the other).
 fn coalesces(a: &Value, b: &Value) -> bool {
     let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
         return false;
@@ -250,7 +352,40 @@ fn coalesces(a: &Value, b: &Value) -> bool {
     matches!(a.get("do").and_then(Value::as_str), Some("clip" | "track" | "edit"))
         && target.iter().all(|k| a.get(*k) == b.get(*k))
         && fa.iter().chain(&fb).all(|k| COALESCE.contains(&k.as_str()))
+        && fa.len() == fb.len()
         && fa.iter().all(|k| fb.contains(k))
+}
+
+/// The same song but for what the room's clock and the member decide (times, `mine`): an older room's ack of my op is
+/// the op's own change, not just any song from me (my take landing is one too).
+fn same_change(a: &Value, b: &Value) -> bool {
+    fn strip(v: &Value) -> Value {
+        match v {
+            Value::Object(o) => Value::Object(
+                o.iter()
+                    .filter(|(k, _)| !matches!(k.as_str(), "ts" | "changed" | "since" | "mine"))
+                    .map(|(k, v)| (k.clone(), strip(v)))
+                    .collect(),
+            ),
+            Value::Array(a) => Value::Array(a.iter().map(strip).collect()),
+            v => v.clone(),
+        }
+    }
+    deep_eq(&strip(a), &strip(b))
+}
+
+/// What a song's `mine` lists (rules.ts jamSongFor): the song, its tracks, clips and notes by id, take folders' takes by
+/// file.
+fn own_ids(song: &Value) -> impl Iterator<Item = &Value> {
+    let lanes = clips_of(song)
+        .flat_map(|c| list(c, "lanes"))
+        .filter_map(|l| get(l, "blob"));
+    let ids = std::iter::once(song)
+        .chain(list(song, "tracks"))
+        .chain(clips_of(song))
+        .chain(list(song, "comments"))
+        .filter_map(|x| get(x, "id"));
+    ids.chain(lanes)
 }
 
 impl JamState {
@@ -258,13 +393,27 @@ impl JamState {
         &self.vm
     }
 
-    /// When `tick` is next wanted (ms on the Store's clock): the ration's window opening again.
+    /// When `tick` is next wanted (ms on the Store's clock): the ration's window opening again, a "Slow down" waited
+    /// out, an upload's retry.
     pub fn wake_at(&self) -> Option<u64> {
-        let waiting = self.open.as_ref().is_some_and(|o| o.pending.iter().any(|p| !p.sent));
+        let waiting = self.online && self.pending.iter().any(|p| !p.sent);
         let ration =
             (waiting && self.sent_at.len() >= RATION).then(|| self.sent_at.front().map_or(0, |t| t + RATION_MS));
+        let slow = (waiting && self.slow_until > 0).then_some(self.slow_until);
         let retry = self.retry_at.filter(|_| self.online && self.up.is_none());
-        ration.into_iter().chain(retry).min()
+        ration.into_iter().chain(slow).chain(retry).min()
+    }
+
+    /// The cache's cap in bytes (`files::DEFAULT_CAP` unless set: tests set a small one).
+    pub fn set_cache_cap(&mut self, bytes: u64) {
+        self.cache_cap = bytes;
+    }
+
+    /// Something `shown` or the plan depend on changed.
+    fn touch(&mut self) {
+        if let Some(o) = &mut self.open {
+            o.dirty = true;
+        }
     }
 
     pub fn tick(&mut self, now: u64) -> Effects {
@@ -291,14 +440,16 @@ impl JamState {
         name.clone_into(&mut self.name);
         self.list = jams;
         self.online = true;
+        // an op sent before the drop may or may not have landed: the song that comes says which; never sent twice. The
+        // unsent ones, every song's, go now.
+        let lost = self.pending.iter().filter(|p| p.sent).count();
+        self.pending.retain(|p| !p.sent);
+        if lost > 0 {
+            self.status = Some("Reconnected: check your last edit.".into());
+        }
         if let Some(o) = &mut self.open {
-            // an op sent before the drop may or may not have landed: the song that comes says which; never sent twice
-            let lost = o.pending.iter().filter(|p| p.sent).count();
-            o.pending.retain(|p| !p.sent);
-            if lost > 0 {
-                self.status = Some("Reconnected: check your last edit.".into());
-            }
             o.fresh = false;
+            o.dirty = true;
             fx.send.push(json!({ "t": "jam", "do": "open", "song": o.id }));
         }
         self.refresh(now, &mut fx);
@@ -335,7 +486,7 @@ impl JamState {
 
     /// The roster: whose record locks hold what, and whether we're an admin.
     pub fn roster(&mut self, members: &[Member], now: u64) -> Effects {
-        self.locks = members
+        let locks: Vec<Lock> = members
             .iter()
             .filter_map(|m| {
                 Some(Lock {
@@ -350,7 +501,12 @@ impl JamState {
                 })
             })
             .collect();
-        self.admin = members.iter().any(|m| Some(&m.id) == self.me.as_ref() && m.admin);
+        let admin = members.iter().any(|m| Some(&m.id) == self.me.as_ref() && m.admin);
+        if locks != self.locks || admin != self.admin {
+            self.touch();
+        }
+        self.locks = locks;
+        self.admin = admin;
         let mut fx = Effects::default();
         self.refresh(now, &mut fx);
         fx
@@ -371,7 +527,14 @@ impl JamState {
         let req = get(&v, "req")
             .and_then(Value::as_u64)
             .and_then(|r| u32::try_from(r).ok());
-        if head.t == "jamTicket" {
+        // the room refuses an edit with a req as a ticket when the address's write budget is spent
+        let edit = req.is_some_and(|r| self.pending.iter().any(|p| p.req == r));
+        if head.t == "jamTicket" && edit {
+            let e = str_of(&v, "error")
+                .unwrap_or("The room refused that change.")
+                .to_owned();
+            self.refused(req, &e, now, &mut fx);
+        } else if head.t == "jamTicket" {
             self.ticket(&v, req, now, &mut fx);
         } else if head.t == "notice" {
             self.refused(req, str_of(&v, "text").unwrap_or(""), now, &mut fx);
@@ -393,32 +556,52 @@ impl JamState {
         if req.is_some() {
             self.req_ok = true;
         }
+        // the ack, whichever song is open: exact by req; from an older room, a song from us that is my op's own change
+        let acked = match req {
+            Some(r) => self.pending.iter().position(|p| p.req == r),
+            None if from_me && !self.req_ok => self
+                .pending
+                .iter()
+                .position(|p| p.sent && p.song == id)
+                .filter(|&i| self.own_change(&self.pending[i], song, now)),
+            None => None,
+        };
+        if let Some(i) = acked {
+            self.pending.remove(i);
+            self.slow_n = 0;
+            self.touch();
+        }
         if get(v, "created") == Some(&Value::Bool(true)) && from_me {
             // ours: the app that made it opens it, as today
             self.open_song(&id, fx);
             fx.events.push(JamEvent::Opened(id.clone()));
         }
+        if get(song, "deleted") == Some(&Value::Bool(true)) {
+            self.pending.retain(|p| p.song != id);
+            if self.open.as_ref().is_some_and(|o| o.id == id) {
+                let r = self.db.0.as_ref().map(|d| d.drop_song(&self.room, &id));
+                self.db_ok(r);
+                self.kept.remove(&id);
+                self.open = None;
+                self.status = Some("This song was deleted.".into());
+            }
+            self.refresh(now, fx);
+            return;
+        }
+        if self.open.as_ref().is_none_or(|o| o.id != id) {
+            self.refresh(now, fx);
+            return;
+        }
+        // a relayed song can be anything: one no room allows isn't taken (it would freeze the app)
+        if let Some(e) = over_limits(song) {
+            self.status = Some(e);
+            self.refresh(now, fx);
+            return;
+        }
         let Some(o) = self.open.as_mut().filter(|o| o.id == id) else {
             return;
         };
-        if get(song, "deleted") == Some(&Value::Bool(true)) {
-            let r = self.db.0.as_ref().map(|d| d.drop_song(&self.room, &id));
-            self.db_ok(r);
-            self.kept.remove(&id);
-            self.open = None;
-            self.status = Some("This song was deleted.".into());
-            self.paint();
-            return;
-        }
-        // the ack: exact by req; from an older room, a song from us while one is in flight
-        let acked = match req {
-            Some(r) => o.pending.iter().position(|p| p.req == r),
-            None if from_me && !self.req_ok => o.pending.iter().position(|p| p.sent),
-            None => None,
-        };
-        if let Some(i) = acked {
-            o.pending.remove(i);
-        }
+        o.dirty = true;
         let first = !o.fresh;
         o.fresh = true;
         o.confirmed = Some(song.clone());
@@ -446,21 +629,52 @@ impl JamState {
         self.refresh(now, fx);
     }
 
+    /// An older room's song from me is the in-flight op's ack only if it is that op's change on the song we had (a song
+    /// we don't hold: taken as it, today's assumption).
+    fn own_change(&self, p: &Pending, song: &Value, now: u64) -> bool {
+        let Some(had) = self
+            .open
+            .as_ref()
+            .filter(|o| o.id == p.song)
+            .and_then(|o| o.confirmed.as_ref())
+        else {
+            return true;
+        };
+        let made = self.open.as_ref().map_or(&[][..], |o| o.made.as_slice());
+        self.apply(had, &p.msg, now, made)
+            .is_ok_and(|want| same_change(&want, song))
+    }
+
     fn refused(&mut self, req: Option<u32>, text: &str, now: u64, fx: &mut Effects) {
-        let req_ok = self.req_ok;
-        let Some(o) = &mut self.open else { return };
-        // shortcut: an older room's refusal carries no req; a notice while an op is in flight is taken as its refusal
-        // (today's assumption), until that room echoes req
+        // an older room's refusal carries no req: a notice in the room's refusal words while an op is in flight is its
         let i = match req {
-            Some(r) => o.pending.iter().position(|p| p.req == r),
-            None if !req_ok => o.pending.iter().position(|p| p.sent),
+            Some(r) => self.pending.iter().position(|p| p.req == r),
+            None if !self.req_ok && is_refusal(text) => self.pending.iter().position(|p| p.sent),
             None => None,
         };
-        if let Some(i) = i {
-            o.pending.remove(i);
-            self.status = Some(text.to_owned());
-            self.refresh(now, fx);
+        match i {
+            // the ration spent anyway (another app at the same address): the op waits and goes again
+            Some(i) if text == SLOW => {
+                if let Some(p) = self.pending.get_mut(i) {
+                    p.sent = false;
+                }
+                self.slow_until = now + (SLOW_MS << self.slow_n.min(4)).min(RATION_MS);
+                self.slow_n += 1;
+            }
+            Some(i) => {
+                if let Some(p) = self.pending.remove(i)
+                    && let Some(o) = self.open.as_mut().filter(|o| o.id == p.song)
+                {
+                    forget(o, p.req);
+                }
+                self.status = Some(text.to_owned());
+                self.touch();
+            }
+            // our req on something not queued (a lock, a new song): its words
+            None if req.is_some_and(|r| r > 0 && r <= self.req) => self.status = Some(text.to_owned()),
+            None => return,
         }
+        self.refresh(now, fx);
     }
 
     // ---- commands ----
@@ -476,10 +690,10 @@ impl JamState {
             JamCmd::Close => self.close(now),
             JamCmd::New { name, bpm, beats } => {
                 let m = json!({ "t": "jam", "do": "new", "name": name, "bpm": bpm, "beats": beats });
-                self.direct(m, &mut fx);
+                self.direct(m, now, &mut fx);
             }
-            JamCmd::Dup(song) => self.direct(json!({ "t": "jam", "do": "dupsong", "song": song }), &mut fx),
-            JamCmd::Delete(song) => self.direct(json!({ "t": "jam", "do": "delsong", "song": song }), &mut fx),
+            JamCmd::Dup(song) => self.direct(json!({ "t": "jam", "do": "dupsong", "song": song }), now, &mut fx),
+            JamCmd::Delete(song) => self.direct(json!({ "t": "jam", "do": "delsong", "song": song }), now, &mut fx),
             JamCmd::Op(op) => self.edit(&[op], now),
             JamCmd::Ops(ops) => self.edit(&ops, now),
             JamCmd::FreeUp(picked) => self.edit(&storage::delete_ops(&picked), now),
@@ -488,10 +702,10 @@ impl JamState {
             JamCmd::Lock { tracks, takes } => {
                 if let Some(o) = &self.open {
                     let m = json!({ "t": "jam", "do": "lock", "song": o.id, "tracks": tracks, "takes": takes.max(1) });
-                    self.direct(m, &mut fx);
+                    self.direct(m, now, &mut fx);
                 }
             }
-            JamCmd::Unlock => self.direct(json!({ "t": "jam", "do": "unlock" }), &mut fx),
+            JamCmd::Unlock => self.direct(json!({ "t": "jam", "do": "unlock" }), now, &mut fx),
             JamCmd::Layout(l) => {
                 self.layout = l.clone();
                 fx.events.push(JamEvent::Layout(l));
@@ -516,8 +730,9 @@ impl JamState {
             }
             JamCmd::Fetched { blob, ok } => {
                 if ok {
-                    self.have.insert(blob.clone());
+                    self.cached(&blob);
                 }
+                self.touch();
                 self.prefetch.done(&blob);
             }
         }
@@ -525,16 +740,20 @@ impl JamState {
         fx
     }
 
-    /// Not an edit of the open song (the list's, the lock): sent as is, the room's answer is the truth.
-    fn direct(&mut self, mut m: Value, fx: &mut Effects) {
+    /// Not an edit of the open song (the list's, the lock): sent as is (with a req, so a refusal finds its words), the
+    /// room's answer is the truth. It spends the ration like an edit.
+    fn direct(&mut self, mut m: Value, now: u64, fx: &mut Effects) {
         if !self.online {
             self.status = Some("Offline: that waits for the room.".into());
             return;
         }
         // the name/bpm/beats of a new song are optional: absent, not null
+        self.req = self.req.wrapping_add(1).max(1);
         if let Some(o) = m.as_object_mut() {
             o.retain(|_, v| !v.is_null());
+            o.insert("req".into(), json!(self.req));
         }
+        self.sent_at.push_back(now);
         fx.send.push(m);
     }
 
@@ -542,6 +761,7 @@ impl JamState {
         if self.open.as_ref().is_some_and(|o| o.id == id) {
             return;
         }
+        // the one open is closed; its unsent edits stay queued and still go
         if let Some(o) = self.open.take() {
             self.keep_seen(&o, 0);
         }
@@ -549,7 +769,10 @@ impl JamState {
         let row = self.db.0.as_ref().map(|d| d.song(&self.room, id));
         let row = self.db_ok(row).flatten();
         let parse = |s: &str| serde_json::from_str::<Value>(s).ok();
-        let confirmed = row.as_ref().and_then(|r| parse(&r.json));
+        let confirmed = row
+            .as_ref()
+            .and_then(|r| parse(&r.json))
+            .filter(|c| over_limits(c).is_none());
         let seen = row.as_ref().and_then(|r| r.seen.as_deref()).and_then(parse);
         let news = confirmed
             .as_ref()
@@ -559,6 +782,7 @@ impl JamState {
             confirmed,
             seen,
             news,
+            dirty: true,
             ..Open::default()
         });
         self.status =
@@ -584,7 +808,8 @@ impl JamState {
         }
     }
 
-    fn me_for(&self, confirmed: &Value) -> Me {
+    /// Me as the room sees me: what I made is the song's `mine`, and what my pending ops made (`made`).
+    fn me_for(&self, song: &Value, made: &[Value]) -> Me {
         Me {
             id: self
                 .me
@@ -595,7 +820,7 @@ impl JamState {
             admin: self.admin,
             by_key: None,
             by_keys: Vec::new(),
-            mine: Some(list(confirmed, "mine").to_vec()),
+            mine: Some(list(song, "mine").iter().chain(made).cloned().collect()),
         }
     }
 
@@ -610,7 +835,7 @@ impl JamState {
     }
 
     /// `msg` on `song` as the room will make it: the new song, or the room's words.
-    fn apply(&self, song: &Value, msg: &Value, now: u64) -> Result<Value, String> {
+    fn apply(&self, song: &Value, msg: &Value, now: u64, made: &[Value]) -> Result<Value, String> {
         let msg = {
             let mut m = msg.clone();
             if let Some(o) = m.as_object_mut() {
@@ -618,7 +843,7 @@ impl JamState {
             }
             m
         };
-        let me = self.me_for(song);
+        let me = self.me_for(song, made);
         let r = if op_of(&msg) == "batch" {
             jam_batch(std::slice::from_ref(song), &msg, &me, &self.opts(now))
         } else {
@@ -632,6 +857,20 @@ impl JamState {
             .ok_or_else(|| "That change can't be shown.".to_owned())
     }
 
+    /// `apply` of one of my ops, adding what it made to `made`.
+    fn apply_mine(&self, song: &Value, msg: &Value, now: u64, made: &mut Vec<Value>) -> Result<Value, String> {
+        let after = self.apply(song, msg, now, made)?;
+        let had: std::collections::HashSet<String> = own_ids(song).map(Value::to_string).collect();
+        made.extend(own_ids(&after).filter(|v| !had.contains(&v.to_string())).cloned());
+        Ok(after)
+    }
+
+    /// Bodies applied in turn, as the room will.
+    fn fold(&self, song: &Value, msgs: &[Value], now: u64, made: &mut Vec<Value>) -> Result<Value, String> {
+        msgs.iter()
+            .try_fold(song.clone(), |s, m| self.apply_mine(&s, m, now, made))
+    }
+
     /// The user's edits: undo entries made, checked on what's shown, queued (one batch when the room has batches).
     fn edit(&mut self, ops: &[Value], now: u64) {
         if ops.is_empty() {
@@ -641,17 +880,21 @@ impl JamState {
             self.status = Some("Offline: edits wait for the room.".into());
             return;
         }
-        let Some(shown) = self.open.as_ref().and_then(|o| o.shown.clone()) else {
+        let Some((id, shown, mut made)) = self
+            .open
+            .as_ref()
+            .and_then(|o| Some((o.id.clone(), o.shown.clone()?, o.made.clone())))
+        else {
             return;
         };
         // refused here as the room would: nothing queued, its words shown
         let whole = self.group(ops.to_vec());
-        if let Err(e) = whole.iter().try_fold((*shown).clone(), |s, m| self.apply(&s, m, now)) {
+        if let Err(e) = self.fold(&shown, &whole, now, &mut made) {
             self.status = Some(e);
             return;
         }
         let edits: Vec<Edit> = ops.iter().filter_map(|m| edit_of(&shown, m)).collect();
-        let reqs = self.queue(whole);
+        let reqs = self.queue(whole, &id);
         if let Some(o) = &mut self.open {
             if !edits.is_empty() {
                 o.undo.push(Step { edits, reqs });
@@ -660,6 +903,7 @@ impl JamState {
                 }
             }
             o.redo.clear();
+            o.dirty = true;
         }
         self.status = None;
     }
@@ -674,22 +918,25 @@ impl JamState {
             .collect()
     }
 
-    /// Queues bodies behind the pending ones (an unsent op on the same target takes the new one's place), and gives
-    /// their reqs.
-    fn queue(&mut self, bodies: Vec<Value>) -> Vec<u32> {
+    /// Queues bodies for `song` behind the pending ones (an unsent op on the same target and fields takes the new one's
+    /// place), and gives their reqs.
+    fn queue(&mut self, bodies: Vec<Value>, song: &str) -> Vec<u32> {
         let mut reqs = Vec::new();
         for msg in bodies {
-            self.req = self.req.wrapping_add(1).max(1);
-            let req = self.req;
-            let Some(o) = &mut self.open else { break };
-            match o.pending.back_mut() {
-                Some(last) if !last.sent && coalesces(&last.msg, &msg) => {
+            match self.pending.back_mut() {
+                Some(last) if !last.sent && last.song == song && coalesces(&last.msg, &msg) => {
                     last.msg = msg;
                     reqs.push(last.req);
                 }
                 _ => {
-                    o.pending.push_back(Pending { msg, req, sent: false });
-                    reqs.push(req);
+                    self.req = self.req.wrapping_add(1).max(1);
+                    self.pending.push_back(Pending {
+                        song: song.to_owned(),
+                        msg,
+                        req: self.req,
+                        sent: false,
+                    });
+                    reqs.push(self.req);
                 }
             }
         }
@@ -705,25 +952,30 @@ impl JamState {
         let Some(mut s) = (if dir == Dir::Undo { o.undo.pop() } else { o.redo.pop() }) else {
             return;
         };
-        // not sent yet: just take it back
-        if dir == Dir::Undo && s.reqs.iter().all(|r| o.pending.iter().any(|p| p.req == *r && !p.sent)) {
-            o.pending.retain(|p| !s.reqs.contains(&p.req));
+        // not sent yet, and no other step's (a coalesced op holds several): just take it back
+        let shared = o
+            .undo
+            .iter()
+            .chain(&o.redo)
+            .any(|t| t.reqs.iter().any(|r| s.reqs.contains(r)));
+        let unsent = |r: &u32| self.pending.iter().any(|p| p.req == *r && !p.sent);
+        if dir == Dir::Undo && !shared && !s.reqs.is_empty() && s.reqs.iter().all(unsent) {
+            self.pending.retain(|p| !s.reqs.contains(&p.req));
             o.redo.push(s);
+            o.dirty = true;
             return;
         }
-        let Some(shown) = o.shown.clone() else { return };
+        let (Some(shown), id, mut made) = (o.shown.clone(), o.id.clone(), o.made.clone()) else {
+            return;
+        };
         let msgs: Option<Vec<Value>> = s.edits.iter().map(|e| edit_step(&shown, e, dir)).collect();
         let Some(msgs) = msgs else {
             self.status = Some("Someone changed that take since: nothing to undo there.".into());
             return;
         };
-        for (e, m) in s.edits.iter_mut().zip(&msgs) {
-            if let Some(r) = step_sent(e, m) {
-                o.parts.push(r);
-            }
-        }
         let bodies: Vec<Value> = msgs
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|mut m| {
                 if let Some(x) = m.as_object_mut() {
                     x.remove("song");
@@ -732,12 +984,28 @@ impl JamState {
             })
             .collect();
         let whole = self.group(bodies);
-        if let Err(e) = whole.iter().try_fold((*shown).clone(), |sg, m| self.apply(&sg, m, now)) {
+        if let Err(e) = self.fold(&shown, &whole, now, &mut made) {
+            // refused here (a friend's record lock, say): the step stays, to try once that's over
             self.status = Some(e);
+            if let Some(o) = &mut self.open {
+                if dir == Dir::Undo {
+                    o.undo.push(s);
+                } else {
+                    o.redo.push(s);
+                }
+            }
             return;
         }
-        s.reqs = self.queue(whole);
         if let Some(o) = &mut self.open {
+            for (e, m) in s.edits.iter_mut().zip(&msgs) {
+                if let Some(r) = step_sent(e, m) {
+                    o.parts.push(r);
+                }
+            }
+        }
+        s.reqs = self.queue(whole, &id);
+        if let Some(o) = &mut self.open {
+            o.dirty = true;
             if dir == Dir::Undo {
                 o.redo.push(s);
             } else {
@@ -752,22 +1020,22 @@ impl JamState {
         while self.sent_at.front().is_some_and(|t| now >= t + RATION_MS) {
             self.sent_at.pop_front();
         }
-        if !self.online {
+        if !self.online || now < self.slow_until {
             return;
         }
+        self.slow_until = 0;
         let room = if self.req_ok { PIPELINE } else { 1 };
-        let Some(o) = &mut self.open else { return };
         loop {
-            let flying = o.pending.iter().filter(|p| p.sent).count();
-            let Some(p) = o.pending.iter_mut().find(|p| !p.sent) else {
-                break;
-            };
+            let flying = self.pending.iter().filter(|p| p.sent).count();
             if flying >= room || self.sent_at.len() >= RATION {
                 break;
             }
+            let Some(p) = self.pending.iter_mut().find(|p| !p.sent) else {
+                break;
+            };
             p.sent = true;
             self.sent_at.push_back(now);
-            fx.send.push(frame_of(&p.msg, &o.id, p.req));
+            fx.send.push(frame_of(&p.msg, &p.song, p.req));
         }
     }
 
@@ -783,25 +1051,43 @@ impl JamState {
         self.paint();
     }
 
+    /// `confirmed ⊕ pending` and the plan again, only when something they depend on changed (`dirty`).
     fn reshow(&mut self, mut o: Open, now: u64, fx: &mut Effects) -> Open {
+        if !o.dirty {
+            return o;
+        }
+        o.dirty = false;
+        #[cfg(test)]
+        {
+            self.reshows += 1;
+        }
         let Some(mut song) = o.confirmed.clone() else { return o };
-        let mut dropped = None;
-        o.pending.retain(|p| match self.apply(&song, &p.msg, now) {
-            Ok(s) => {
-                song = s;
-                true
+        let (mut made, mut dropped) = (Vec::new(), None);
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.retain(|p| {
+            if p.song != o.id {
+                return true;
             }
-            // a sent one is the room's to answer; an unsent one won't apply now: someone's edit got there first
-            Err(e) => {
-                if !p.sent {
-                    dropped = Some(e);
+            match self.apply_mine(&song, &p.msg, now, &mut made) {
+                Ok(s) => {
+                    song = s;
+                    true
                 }
-                p.sent
+                // a sent one is the room's to answer; an unsent one won't apply now: someone's edit got there first
+                Err(e) => {
+                    if !p.sent {
+                        dropped = Some((e, p.req));
+                    }
+                    p.sent
+                }
             }
         });
-        if let Some(e) = dropped {
+        self.pending = pending;
+        if let Some((e, req)) = dropped {
+            forget(&mut o, req);
             self.status = Some(format!("Your edit was dropped: {e}"));
         }
+        o.made = made;
         // a file not cached yet isn't loaded: the plan patches it in once the download lands
         let next = plan(&song, &[], |p| {
             let ext = p.ext.as_deref().unwrap_or("wav");
@@ -880,7 +1166,7 @@ impl JamState {
                 id: o.id.clone(),
                 song: o.shown.clone(),
                 offline: !self.online,
-                pending: o.pending.len(),
+                pending: self.pending.iter().filter(|p| p.song == o.id).count(),
                 can_undo: !o.undo.is_empty(),
                 can_redo: !o.redo.is_empty(),
                 locks,
@@ -899,6 +1185,16 @@ impl JamState {
             status: self.status.clone(),
         };
     }
+}
+
+/// The room refused op `req` (or it was dropped): the steps that made it never happened (an undo's goes back to undo).
+fn forget(o: &mut Open, req: u32) {
+    o.undo.retain(|s| !s.reqs.contains(&req));
+    let (back, keep): (Vec<Step>, Vec<Step>) = std::mem::take(&mut o.redo)
+        .into_iter()
+        .partition(|s| s.reqs.contains(&req));
+    o.redo = keep;
+    o.undo.extend(back);
 }
 
 /// The undo entry for an op the user made, from the song as shown (clip edits, splits and joins: today's undo).
@@ -950,5 +1246,31 @@ fn edit_of(shown: &Value, msg: &Value) -> Option<Edit> {
             })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pending ops are applied again only when the song, the queue, the locks or the cache changed: not on every
+    /// frame, tick or command (a big song's re-apply is the costly part).
+    #[test]
+    fn reshow_runs_only_when_something_changed() {
+        let mut jam = JamState::default();
+        jam.welcome(MemberId(1), "ann", "ws://room", Vec::new(), 0);
+        jam.command(JamCmd::Open("s1".into()), 0);
+        let song = json!({ "t": "jamSong", "song": { "id": "s1", "next": 5, "tracks": [{ "id": 1, "clips": [] }], "mine": [] } });
+        jam.frame(&song.to_string(), 10);
+        let after = jam.reshows;
+        jam.tick(20);
+        jam.frame(r#"{"t":"notice","text":"bob joined"}"#, 30);
+        jam.roster(&[], 40);
+        jam.command(JamCmd::Seen { clip: json!(1) }, 50);
+        assert_eq!(jam.reshows, after, "nothing it depends on changed");
+        jam.command(JamCmd::Op(json!({ "do": "track", "track": 1, "gain": 0.5 })), 60);
+        assert_eq!(jam.reshows, after + 1, "a local op");
+        jam.frame(&song.to_string(), 70);
+        assert_eq!(jam.reshows, after + 2, "a jamSong");
     }
 }

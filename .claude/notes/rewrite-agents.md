@@ -51,7 +51,7 @@ The lead's session runs for days and gets compacted, so nothing it needs may exi
 
 ## 3. Builds on one machine
 - **Separate build folders, shared compiles.** Each worktree has its own `target/`, and `sccache` (a build-only tool) shares compiled dependencies between them: set `RUSTC_WRAPPER=sccache` once in the user's environment. Never point two worktrees at one `CARGO_TARGET_DIR`, because cargo's lock would make them wait on each other.
-- **Big downloads once.** The libwebrtc prebuilt and the ASIO SDK are downloaded once per machine, outside the repo (rewrite-adr.md ADR-013 and ADR-014).
+- **Big downloads once.** The libwebrtc prebuilt is downloaded once per machine, outside the repo (rewrite-adr.md ADR-014).
 - **Local checks stay small.** Builders run fmt, clippy and the tests of the crates they touched. Full CI (every target, the web e2e, the installers) is CI's job.
 - **Test copies run with `--mute-audio`.** Nothing plays through speakers, ever.
 

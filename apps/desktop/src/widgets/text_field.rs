@@ -1,12 +1,12 @@
 // Copied from zed-industries/gpui crates/gpui/examples/input.rs (Apache-2.0), trimmed.
-// Changes: label, placeholder and on_change; key bindings via `bind_keys`; IME logging removed.
+// Changes: label, placeholder and on_change; key bindings via `bind_keys`; IME logging removed; macOS secure keyboard entry while a secret field has focus.
 use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
-    Window, actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba, size, white,
+    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, Subscription, TextRun, UTF16Selection,
+    UnderlineStyle, Window, actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba, size, white,
 };
 
 use unicode_segmentation::*;
@@ -76,6 +76,10 @@ pub struct TextInput {
     on_change: Option<OnChange>,
     on_submit: Option<OnSubmit>,
     secret: bool,
+    /// A secret field's focus, blur and window-activation listeners, made on its first render (they need the window).
+    secure_watch: Vec<Subscription>,
+    /// Whether this field turned on macOS secure keyboard entry.
+    secure_on: bool,
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
@@ -95,6 +99,8 @@ impl TextInput {
             on_change: None,
             on_submit: None,
             secret: false,
+            secure_watch: Vec::new(),
+            secure_on: false,
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: placeholder.into(),
@@ -713,8 +719,36 @@ impl Element for TextElement {
     }
 }
 
+impl TextInput {
+    /// Secure keyboard entry is on exactly while this secret field has focus in the active window.
+    fn sync_secure_input(&mut self, window: &Window) {
+        let on = self.focus_handle.is_focused(window) && window.is_window_active();
+        if on != self.secure_on {
+            self.secure_on = on;
+            pf_capture::secure_input(on);
+        }
+    }
+}
+
+impl Drop for TextInput {
+    fn drop(&mut self) {
+        if self.secure_on {
+            pf_capture::secure_input(false);
+        }
+    }
+}
+
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.secret && self.secure_watch.is_empty() {
+            let focus = self.focus_handle.clone();
+            self.secure_watch = vec![
+                cx.on_focus(&focus, window, |this, window, _| this.sync_secure_input(window)),
+                cx.on_blur(&focus, window, |this, window, _| this.sync_secure_input(window)),
+                cx.observe_window_activation(window, |this, window, _| this.sync_secure_input(window)),
+            ];
+            self.sync_secure_input(window); // it may have had focus before these listeners existed
+        }
         div()
             .flex()
             .id(ElementId::NamedChild(
