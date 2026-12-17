@@ -51,6 +51,17 @@ pub enum Command {
         w: Option<u32>,
         h: Option<u32>,
     },
+    /// Ask the room to store a chat file up to its `file_max` (jam `file`): the answer is `Event::FileTicket` or
+    /// `Event::FileRefused`. `text` is the message's `📎` line and `[file:id]` tag; `id` names the upload.
+    StoreFile {
+        id: String,
+        channel: String,
+        size: u64,
+        text: String,
+        image: Option<String>,
+        w: Option<u32>,
+        h: Option<u32>,
+    },
     /// Post a poll: 2 to 10 options; `hours` closes it after that long.
     SendPoll {
         channel: String,
