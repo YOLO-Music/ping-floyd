@@ -26,6 +26,8 @@ pub(super) struct ShareView {
     /// The picker's thumbnails, by source.
     thumbs: Vec<(SourceId, Arc<RenderImage>)>,
     popout: Option<WindowHandle<PopOut>>,
+    /// The pop-out window is on its way (opening is async).
+    opening: bool,
 }
 
 impl ShareView {
@@ -59,6 +61,7 @@ impl ShareView {
             camera: None,
             thumbs: Vec::new(),
             popout: None,
+            opening: false,
         }
     }
 }
@@ -155,7 +158,9 @@ impl Shell {
     }
 
     fn set_share(&mut self, v: ShareVm, cx: &mut Context<Self>) {
-        let sources = |vm: &ShareVm| vm.picker.as_ref().and_then(|p| p.sources.clone());
+        fn sources(vm: &ShareVm) -> Option<&Vec<SourceVm>> {
+            vm.picker.as_ref()?.sources.as_ref()
+        }
         if sources(&v) != sources(&self.share.vm) {
             for (_, old) in self.share.thumbs.drain(..) {
                 cx.drop_image(old, None);
@@ -170,7 +175,7 @@ impl Shell {
             self.notice = Some(n.clone());
         }
         let popped = v.screen.as_ref().is_some_and(|s| s.popped);
-        match (popped, self.share.popout.is_some()) {
+        match (popped, self.share.popout.is_some() || self.share.opening) {
             (true, false) => self.open_popout(v.screen.as_ref().map(|s| s.title.clone()), cx),
             (false, true) => {
                 if let Some(h) = self.share.popout.take() {
@@ -225,11 +230,21 @@ impl Shell {
             });
             cx.new(|_| PopOut { picture, tx })
         });
-        cx.spawn(async move |this, cx| match opening.await {
-            Ok(h) => {
-                this.update(cx, |s, _| s.share.popout = Some(h)).ok();
-            }
-            Err(e) => tracing::warn!("opening the share's window: {e:#}"),
+        self.share.opening = true;
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |s, cx| {
+                s.share.opening = false;
+                match opened {
+                    // Put back (or the share ending) came while it opened
+                    Ok(h) if !s.share.vm.screen.as_ref().is_some_and(|s| s.popped) => {
+                        h.update(cx, |_, w, _| w.remove_window()).ok();
+                    }
+                    Ok(h) => s.share.popout = Some(h),
+                    Err(e) => tracing::warn!("opening the share's window: {e:#}"),
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -363,6 +378,8 @@ impl Shell {
         };
         Some(
             div()
+                .id("share-overlay")
+                .occlude() // the room under it takes no clicks
                 .absolute()
                 .inset_0()
                 .flex()
@@ -496,13 +513,10 @@ impl Shell {
 
     fn render_camera_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let d = self.share.vm.camera_dialog.as_ref()?;
-        let preview = if d.open {
-            video(&self.share.camera, "Starting camera…")
-        } else if d.error.is_none() {
-            video(&None, "Starting camera…")
-        } else {
-            video(&None, "")
-        };
+        let preview = video(
+            if d.open { &self.share.camera } else { &None },
+            if d.error.is_none() { "Starting camera…" } else { "" },
+        );
         let cams = d
             .cameras
             .iter()
