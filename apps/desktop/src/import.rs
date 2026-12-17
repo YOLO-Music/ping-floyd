@@ -374,6 +374,7 @@ fn sidecar(id: &str, ext: &str, meta: &Value, audio: &Path) -> Option<Sidecar> {
         }],
         done: false,
         offline: false,
+        join: None,
     })
 }
 

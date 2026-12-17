@@ -10,6 +10,7 @@ pub(crate) mod meter;
 pub mod racks;
 mod saved;
 mod scenes;
+mod song;
 mod strip;
 
 use std::sync::Arc;
@@ -75,7 +76,7 @@ pub(crate) struct DragStrip(pub StripId, pub SharedString, pub usize, pub u32);
 pub(crate) struct DragSlot(pub SlotAt, pub SharedString);
 
 /// What follows the pointer while dragging.
-pub(crate) struct Ghost(SharedString, u32);
+pub(crate) struct Ghost(pub(crate) SharedString, pub(crate) u32);
 
 impl Render for Ghost {
     /// A strip lifted off the lane: its name plate in its colour, a deep shadow.
@@ -149,6 +150,8 @@ pub struct MixerWindow {
     /// The lane's scroll, so a drag at its edge can move it.
     lane: gpui::ScrollHandle,
     mute_audio: bool,
+    /// The Song strip: the backing track.
+    song: song::Song,
 }
 
 /// The key the window's last size and place are saved under.
@@ -288,7 +291,7 @@ impl MixerWindow {
         Self::follow_friends(&w.friends, cx);
         Self::find_daw(cx);
         let n = first.strips.len();
-        Self {
+        let mut m = Self {
             commands: w.commands,
             vm: first,
             engine: w.engine,
@@ -318,7 +321,10 @@ impl MixerWindow {
             loss: None,
             lane: gpui::ScrollHandle::new(),
             mute_audio: w.mute_audio,
-        }
+            song: song::Song::default(),
+        };
+        m.song_open();
+        m
     }
 
     /// Add app's chooser: the apps with a window, by name, looked for off the UI thread (a test copy lists none).
@@ -489,6 +495,7 @@ impl MixerWindow {
         self.auto_db = levels.auto_db;
         self.master.feed(levels.call, now, calm);
         self.reduction = levels.protect_db;
+        self.song_tick(now, calm);
         self.loss = (self.ptt.as_ref().and_then(WeakEntity::upgrade)).and_then(|s| s.read(cx).loss_hint());
         let raw = self.engine.dropouts();
         // a reopened stream counts from 0 again: what it has now is all new
@@ -659,6 +666,7 @@ impl Render for MixerWindow {
         let strips: Vec<_> = (0..self.vm.strips.len())
             .map(|i| self.render_strip(i, &this, window, cx))
             .collect();
+        let song = self.render_song(window, cx);
         let t = this.clone();
         let add = if self.adding {
             div()
@@ -776,6 +784,7 @@ impl Render for MixerWindow {
                                 .gap_2()
                                 .p_2()
                                 .children(strips)
+                                .children(song)
                                 .child(add),
                         )
                         .child(self.render_master(&this)),

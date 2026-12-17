@@ -3,10 +3,12 @@
 //! counts in or pre-rolls, records, and writes `<file>.done`, which lands it (`JamCmd::TakeDone`) and frees the lock.
 //! Where and how it starts and lands is pf-core's `jam::record`.
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, IntoElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, rgb};
+use gpui::{Context, Entity, IntoElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, rgb};
 use pf_core::jam::files::{dry_file, take_file};
 use pf_core::jam::pass::Span;
 use pf_core::jam::record::{self, Transport};
@@ -17,7 +19,7 @@ use serde_json::Value;
 
 use super::model::Track;
 use super::{INK as BG, JamView, btn, ibtn};
-use crate::widgets::MenuItem;
+use crate::widgets::{MenuItem, TextInput};
 
 const REC: u32 = 0x00f3_8ba8;
 /// How long the room has to give the lock, and the engine to close a take's files.
@@ -40,23 +42,35 @@ pub(super) struct Rec {
     /// Strip keys that keep a dry copy of their takes (today's Record a dry copy, #1121): the input before the rack,
     /// on this computer only, to re-amp later.
     dry: Vec<String>,
+    /// The recording offset per device (ms; + places takes earlier): today's `jamOffset:<device>`, for delay the
+    /// driver doesn't report and Measure didn't find.
+    offsets: BTreeMap<String, f64>,
+    /// Its field, made on first show, and the device whose offset it shows.
+    offset_field: OnceCell<Entity<TextInput>>,
+    offset_shown: RefCell<Option<String>>,
     /// The Bluetooth hint was said (once ever).
     bt_said: bool,
     phase: Phase,
 }
 
-/// What `rec.json` in the jam folder keeps across launches: Click, Count-in, each song's arms and the dry copies.
+/// What `rec.json` in the jam folder keeps across launches: Click, Count-in, each song's arms, the dry copies and
+/// each device's recording offset.
 #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Kept {
     click: bool,
     count_in: u32,
     /// Song id → its arms (strip key, the track's id or none for a new track).
-    songs: std::collections::BTreeMap<String, Vec<(String, Option<Value>)>>,
+    songs: BTreeMap<String, Vec<(String, Option<Value>)>>,
     #[serde(default)]
     dry: Vec<String>,
     #[serde(default)]
+    offsets: BTreeMap<String, f64>,
+    #[serde(default)]
     bt_said: bool,
 }
+
+/// Today's offset field's range, in ms.
+const OFFSET_MAX: f64 = 1_000.0;
 
 fn kept(dir: &std::path::Path) -> Kept {
     std::fs::read(dir.join("rec.json"))
@@ -72,8 +86,10 @@ enum Phase {
     Locking(Instant),
     Recording {
         takes: Vec<Take>,
-        /// The engine ends it at the punch-out by itself.
-        punched: bool,
+        /// The punch-out, where the engine ends it by itself.
+        until: Option<f64>,
+        /// The record point and punch the takes are cut to.
+        cut: Option<Span>,
     },
     Stopping {
         takes: Vec<Take>,
@@ -83,6 +99,8 @@ enum Phase {
 
 struct Take {
     id: String,
+    /// The strip it records.
+    key: String,
     path: PathBuf,
     done: bool,
     /// Its dry copy (it lands with the take, by the take's id).
@@ -104,6 +122,8 @@ impl JamView {
         self.rec.count_in = k.count_in.min(2);
         self.rec.arms = song.and_then(|s| k.songs.get(s).cloned()).unwrap_or_default();
         self.rec.dry = k.dry;
+        self.rec.offsets = k.offsets;
+        self.rec.offset_shown.take(); // the field shows what was kept
         self.rec.bt_said = k.bt_said;
     }
 
@@ -116,6 +136,7 @@ impl JamView {
         k.click = self.rec.click;
         k.count_in = self.rec.count_in;
         k.dry.clone_from(&self.rec.dry);
+        k.offsets.clone_from(&self.rec.offsets);
         k.bt_said = self.rec.bt_said;
         if self.rec.arms.is_empty() {
             k.songs.remove(song);
@@ -176,6 +197,9 @@ impl JamView {
         let (Some(src), Some(_)) = (self.src.clone(), &self.dir) else {
             return;
         };
+        if self.mix.on {
+            self.set_mix(false, cx); // a take is recorded against the song as everyone hears it: back to Jam
+        }
         if self.armed().is_empty() {
             // nothing armed: the first strip, onto a new track (today's default arm)
             let Some((key, _)) = self.player.strips().into_iter().next() else {
@@ -253,7 +277,7 @@ impl JamView {
         }
         #[allow(clippy::cast_possible_truncation)] // samples
         let start = st.cut.map_or(t.now, |c| c.start).round() as i64;
-        let takes = self.rec_arm(&song.id, &dir, start, st.cut);
+        let takes = self.rec_arm(&song.id, &dir, start, st.cut, &[]);
         // the engine ends a punch by itself, its strips' latency past the punch-out (#1120)
         let until = record::punch_out(t.punch, t.cycle);
         self.player.record(true, until);
@@ -266,14 +290,26 @@ impl JamView {
         }
         Phase::Recording {
             takes,
-            punched: until.is_some(),
+            until,
+            cut: st.cut,
         }
     }
 
-    /// Arms the armed strips, each into a new take (and its dry copy where that's on), whose sidecars go to the room.
-    fn rec_arm(&mut self, song: &str, dir: &std::path::Path, start: i64, cut: Option<Span>) -> Vec<Take> {
+    /// Arms the armed strips, each into a new take (and its dry copy where that's on), whose sidecars go to the room;
+    /// `after`: each strip's take before these (a device reopen cut it), whose new track they join.
+    fn rec_arm(
+        &mut self,
+        song: &str,
+        dir: &std::path::Path,
+        start: i64,
+        cut: Option<Span>,
+        after: &[(String, String)],
+    ) -> Vec<Take> {
         let (mut takes, mut arm) = (Vec::new(), Vec::new());
         for (strip, key, track) in self.armed() {
+            let join = (track.is_none())
+                .then(|| after.iter().find(|a| a.0 == key).map(|a| a.1.clone()))
+                .flatten();
             let id = record::take_id();
             let Some(path) = take_file(dir, &id, "flac") else {
                 continue;
@@ -289,12 +325,13 @@ impl JamView {
                 track: track.unwrap_or(Value::Null),
                 start,
                 punch: cut,
-                strip: key,
+                strip: key.clone(),
                 ext: "flac".into(),
                 dry: dry.as_ref().map(|_| id.clone()),
                 passes: Vec::new(),
                 done: false,
                 offline: false,
+                join,
             }));
             arm.push(JamArmTake {
                 strip,
@@ -309,6 +346,7 @@ impl JamView {
                 });
                 takes.push(Take {
                     id: id.clone(),
+                    key: key.clone(),
                     path: d,
                     done: false,
                     dry: true,
@@ -316,13 +354,33 @@ impl JamView {
             }
             takes.push(Take {
                 id,
+                key,
                 path,
                 done: false,
                 dry: false,
             });
         }
-        self.player.arm(arm);
+        let ms = self.player.device().and_then(|d| self.rec.offsets.get(&d).copied());
+        self.player.arm(arm, ms.unwrap_or(0.0) * 48.0);
         takes
+    }
+
+    /// The offset field changed: kept for this device once it reads as a number (a lone "-" doesn't yet).
+    fn rec_offset(&mut self, text: &str) {
+        let (Some(dev), Ok(ms)) = (self.player.device(), text.trim().parse::<f64>()) else {
+            return;
+        };
+        let ms = if ms.is_finite() {
+            ms.clamp(-OFFSET_MAX, OFFSET_MAX)
+        } else {
+            0.0
+        };
+        if ms == 0.0 {
+            self.rec.offsets.remove(&dev);
+        } else {
+            self.rec.offsets.insert(dev, ms);
+        }
+        self.rec_save();
     }
 
     /// Stop was pressed while recording: the engine's stop ends the take, its files close.
@@ -383,30 +441,32 @@ impl JamView {
                 Phase::Idle
             }
             // the engine ended the take by itself: at the punch-out (it lands, playing goes on), or at a device close
-            Phase::Recording { mut takes, punched } => {
+            // or an engine restart before it
+            Phase::Recording { mut takes, until, cut } => {
                 self.rec_landed(&mut takes);
                 let ended = !takes.is_empty() && takes.iter().all(|t| t.done);
-                match (ended, punched) {
-                    (true, true) => {
+                // cut short (#1227, #1245): the song plays on, so the take goes on into new files, held by the engine
+                // until the device is back; each piece lands where it was played, a punch's up to its punch-out
+                let cut_short = self.transport.playing() && until.is_none_or(|u| self.now() < u);
+                match (ended, cut_short, self.song.clone(), self.dir.clone()) {
+                    (true, true, Some(song), Some(dir)) => {
+                        // a strip's pieces onto a new track all land on the one its first made
+                        let after: Vec<(String, String)> = takes
+                            .iter()
+                            .filter(|t| !t.dry)
+                            .map(|t| (t.key.clone(), t.id.clone()))
+                            .collect();
+                        #[allow(clippy::cast_possible_truncation)] // samples
+                        let start = self.now().round() as i64;
+                        let takes = self.rec_arm(&song.id, &dir, start, until.and(cut), &after);
+                        self.player.record(true, until);
+                        Phase::Recording { takes, until, cut }
+                    }
+                    (true, false, ..) if until.is_some() => {
                         self.send(JamCmd::Unlock);
                         Phase::Idle
                     }
-                    // a device reopen mid-take (#1227): the song plays on, so the take goes on into new files, held by
-                    // the engine until the device is back; each piece lands where it was played.
-                    // shortcut: a piece onto a new track lands on a new track of its own; join them by hand
-                    (true, false) if self.player.playing_at().is_some() => {
-                        match (self.song.clone(), self.dir.clone()) {
-                            (Some(song), Some(dir)) => {
-                                #[allow(clippy::cast_possible_truncation)] // samples
-                                let start = self.now().round() as i64;
-                                let takes = self.rec_arm(&song.id, &dir, start, None);
-                                self.player.record(true, None);
-                                Phase::Recording { takes, punched }
-                            }
-                            _ => Phase::Recording { takes, punched },
-                        }
-                    }
-                    _ => Phase::Recording { takes, punched }, // still going, or stopped meanwhile: Stop ends it
+                    _ => Phase::Recording { takes, until, cut }, // still going, or stopped meanwhile: Stop ends it
                 }
             }
             Phase::Stopping { mut takes, since } => {
@@ -536,7 +596,42 @@ impl JamView {
                     .into_any_element(),
             );
         }
+        out.extend(self.render_offset(cx));
         out
+    }
+
+    /// The recording offset of the device the strips run on (today's ⚙ field), after the arms.
+    fn render_offset(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let dev = self.player.device()?;
+        let field = (self.rec.offset_field)
+            .get_or_init(|| {
+                let me = cx.weak_entity();
+                cx.new(|cx| {
+                    TextInput::new("Recording offset in milliseconds: more moves takes earlier", "0", cx).on_change(
+                        move |text, _, cx| {
+                            me.update(cx, |s, _| s.rec_offset(text)).ok();
+                        },
+                    )
+                })
+            })
+            .clone();
+        if self.rec.offset_shown.borrow().as_deref() != Some(&dev) {
+            let ms = self.rec.offsets.get(&dev).copied().unwrap_or(0.0);
+            field.update(cx, |f, cx| f.set_text(&ms.to_string(), cx));
+            self.rec.offset_shown.replace(Some(dev));
+        }
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .text_size(gpui::px(11.))
+                .child("Offset")
+                .child(div().w(gpui::px(44.)).child(field))
+                .child("ms")
+                .into_any_element(),
+        )
     }
 
     /// A track's R (#1102, today's menu): "Record <strip> here" for each of the mixer's strips, ticked on the one
