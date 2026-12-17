@@ -26,6 +26,12 @@ pub fn show_about_panel() {
     NSApplication::sharedApplication(mtm).orderFrontStandardAboutPanel(None);
 }
 
+/// Unhides the app after `hide` (the window's close button, a hidden start). Does nothing off the main thread.
+pub fn unhide_app() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    NSApplication::sharedApplication(mtm).unhide(None);
+}
+
 /// Closes the key window the way its close button does, so the app's should-close hooks run (GPUI's
 /// `remove_window` skips them). Does nothing off the main thread or with no key window.
 pub fn close_key_window() {
