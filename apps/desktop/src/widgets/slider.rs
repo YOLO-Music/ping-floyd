@@ -1,0 +1,163 @@
+//! A horizontal slider. Mouse, arrow keys, and the screen-reader actions Increment, Decrement and
+//! `SetValue` all call the same `on_change`.
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{
+    AccessibleAction, App, Bounds, ElementId, InteractiveElement, MouseButton, ParentElement, Pixels, Role,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb,
+};
+
+/// A slider's range and step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slider {
+    /// Smallest value.
+    pub min: f64,
+    /// Largest value.
+    pub max: f64,
+    /// Arrow-key and Increment/Decrement step.
+    pub step: f64,
+}
+
+impl Slider {
+    /// `value` moved by `steps` steps, kept in range.
+    #[must_use]
+    pub fn nudged(&self, value: f64, steps: f64) -> f64 {
+        self.clamp(value + steps * self.step)
+    }
+
+    /// `v` kept in range; NaN becomes `min`.
+    #[must_use]
+    pub fn clamp(&self, v: f64) -> f64 {
+        if v.is_nan() {
+            self.min
+        } else {
+            v.clamp(self.min, self.max)
+        }
+    }
+
+    /// The value at `x` pixels along a track `width` pixels wide.
+    #[must_use]
+    pub fn at(&self, x: f32, width: f32) -> f64 {
+        if width <= 0.0 {
+            return self.min;
+        }
+        self.clamp(self.min + f64::from((x / width).clamp(0.0, 1.0)) * (self.max - self.min))
+    }
+}
+
+/// A slider named `label` showing `value`; `on_change` gets each new value.
+pub fn slider(
+    id: impl Into<ElementId>,
+    label: &str,
+    value: f64,
+    range: Slider,
+    on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    let id: ElementId = id.into();
+    // The track's bounds: written by the canvas in prepaint, read by mouse events.
+    let track = window
+        .use_keyed_state(
+            ElementId::NamedChild(std::sync::Arc::new(id.clone()), "track".into()),
+            cx,
+            |_, _| Rc::new(Cell::new(Bounds::<Pixels>::default())),
+        )
+        .read(cx)
+        .clone();
+    let cb = Rc::new(on_change);
+    let frac = if range.max > range.min {
+        ((value - range.min) / (range.max - range.min)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let at_mouse = {
+        let (track, cb) = (track.clone(), cb.clone());
+        move |x: Pixels, w: &mut Window, cx: &mut App| {
+            let b = track.get();
+            cb(range.at(f32::from(x - b.left()), f32::from(b.size.width)), w, cx);
+        }
+    };
+    let (up, down, set, keys) = (cb.clone(), cb.clone(), cb.clone(), cb.clone());
+    div()
+        .id(id)
+        .role(Role::Slider)
+        .aria_label(label.to_string())
+        .aria_numeric_value(value)
+        .aria_min_numeric_value(range.min)
+        .aria_max_numeric_value(range.max)
+        .aria_numeric_value_step(range.step)
+        .focusable()
+        .tab_stop(true)
+        .on_a11y_action(AccessibleAction::Increment, move |_, w, cx| {
+            up(range.nudged(value, 1.0), w, cx);
+        })
+        .on_a11y_action(AccessibleAction::Decrement, move |_, w, cx| {
+            down(range.nudged(value, -1.0), w, cx);
+        })
+        // UIA RangeValue.SetValue and VoiceOver's set-value both arrive as SetValue with a number
+        .on_a11y_action(AccessibleAction::SetValue, move |data, w, cx| {
+            if let Some(accesskit::ActionData::NumericValue(v)) = data {
+                set(range.clamp(*v), w, cx);
+            }
+        })
+        .on_key_down(move |e, w, cx| {
+            let steps = match e.keystroke.key.as_str() {
+                "right" | "up" => 1.0,
+                "left" | "down" => -1.0,
+                "pageup" => 10.0,
+                "pagedown" => -10.0,
+                _ => return,
+            };
+            keys(range.nudged(value, steps), w, cx);
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Left, {
+            let at = at_mouse.clone();
+            move |e, w, cx| at(e.position.x, w, cx)
+        })
+        // shortcut: dragging works only while the pointer stays over the slider; upgrade to window-level capture.
+        .on_mouse_move(move |e, w, cx| {
+            if e.dragging() {
+                at_mouse(e.position.x, w, cx);
+            }
+        })
+        .w(px(200.))
+        .h(px(24.))
+        .bg(rgb(0x0058_5b70))
+        .child(
+            canvas(move |b, _, _| track.set(b), |_, (), _, _| {})
+                .size_full()
+                .absolute(),
+        )
+        .child(div().h_full().w(gpui::relative(frac as f32)).bg(rgb(0x0089_b4fa)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: Slider = Slider {
+        min: 0.0,
+        max: 100.0,
+        step: 5.0,
+    };
+
+    #[test]
+    fn nudges_and_clamps() {
+        assert_eq!(S.nudged(50.0, 1.0), 55.0);
+        assert_eq!(S.nudged(98.0, 1.0), 100.0);
+        assert_eq!(S.nudged(2.0, -1.0), 0.0);
+        assert_eq!(S.clamp(f64::NAN), 0.0);
+        assert_eq!(S.clamp(80.0), 80.0);
+    }
+
+    #[test]
+    fn maps_pixels_to_values() {
+        assert_eq!(S.at(100.0, 200.0), 50.0);
+        assert_eq!(S.at(-10.0, 200.0), 0.0);
+        assert_eq!(S.at(500.0, 200.0), 100.0);
+        assert_eq!(S.at(10.0, 0.0), 0.0);
+    }
+}

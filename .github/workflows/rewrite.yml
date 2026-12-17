@@ -22,10 +22,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: rustfmt, clippy
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       # pf-desktop (GPUI) is linted and tested on Windows and Mac below; Linux has no GPUI target here
@@ -33,19 +30,29 @@ jobs:
       - run: cargo test --workspace --exclude pf-desktop
       - run: cargo run -p depcheck
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans licenses sources
+
+  # advisories: a new RustSec entry must not turn a required check red with no code change
+  rust-advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
 
   rust-windows:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: clippy
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p pf-desktop --all-targets -- -D warnings
-      - run: cargo test -p pf-desktop
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
       - run: cargo build -p pf-desktop
 
   rust-mac:
@@ -53,16 +60,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: clippy
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p pf-desktop --all-targets -- -D warnings
-      - run: cargo test -p pf-desktop
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
       - run: cargo build -p pf-desktop
 
-  rust-wasm:
+  # pf-proto (ADR-011): the generated TypeScript types are checked in under server/gen; fail when they drift from the Rust types
+  proto-types:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -70,7 +75,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
-          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # the export runs as part of the tests, into server/gen (.cargo/config.toml)
+      - run: rm -rf server/gen
+      - run: cargo test -p pf-proto
+      - name: Generated types match the committed ones
+        run: |
+          git add --intent-to-add server/gen
+          git diff --exit-code -- server/gen || { echo "::error::server/gen is out of date: run cargo test -p pf-proto and commit it"; exit 1; }
+      - name: Generated types type-check
+        run: npx --yes -p typescript@5 tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler server/gen/*.ts
+
+  rust-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
 

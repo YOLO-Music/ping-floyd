@@ -1,0 +1,12 @@
+[
+  {"t":"jamSong","from":1,"created":true,"song":{"id":"song-1","name":"Blues","bpm":90,"beats":4,"by":"alice","ts":1700000000000,"changed":1700000003000,"next":9,"mine":["song-1",1,4,"b-1"],"text":"verse","markers":[{"id":6,"at":4,"name":"Chorus"}],
+    "comments":[{"id":8,"by":"bob","ts":1700000002000,"at":48000,"len":96000,"track":1,"clip":4,"text":"nice take","color":2,"edited":true,"done":{"by":"alice","ts":1700000003000},"replies":[{"by":"alice","ts":1700000002500,"text":"agreed"}]}],
+    "tracks":[
+      {"id":1,"name":"Bass","by":"alice","gain":1.0,"pan":0.0,"stereo":true,"mute":false,"color":3,"eq":{"low":1.5,"mid":0.0,"freq":1000.0,"high":-2.0,"hp":80.0},
+       "clips":[{"id":4,"blob":"b-1","ext":"flac","by":"alice","size":1048576,"ts":1700000001000,"start":96000,"in":0,"length":192000,"lanes":[{"start":96000,"in":0,"length":96000,"blob":"b-1","ext":"flac","size":1048576,"by":"alice","drive":false,"dry":{"key":"0f8fad5b"}},{"start":192000,"in":96000,"length":96000}],"lane":1,"gain":1.5,"fadeIn":480,"fadeOut":960,"comp":[{"lane":0,"from":0},{"lane":1,"from":48000}],"end":288000,"drive":true,"dry":{"key":"0f8fad5b"}}]},
+      {"id":2,"name":"Keys","by":"bob","gain":0.8,"pan":-0.25,"stereo":false,"mute":true,"sound":{"kind":"plugin","name":"Synth","vendor":"Acme","cid":"ABCD1234","rt":true},
+       "clips":[{"id":5,"blob":"b-3","ext":"flac","size":2048,"start":0,"in":0,"length":96000,"notes":[0,480,60,100],"v":2,"stale":true,"name":"Chords"}]},
+      {"id":3,"name":"Drums","by":"bob","gain":1.0,"pan":0.0,"stereo":true,"mute":false,"sound":{"kind":"drums"},"clips":[]}
+    ]}},
+  {"t":"jamSong","from":1,"song":{"id":"song-1","deleted":true}}
+]

@@ -1,0 +1,5 @@
+[
+  {"t":"dm","to":4,"text":"psst","nonce":"d-1"},
+  {"t":"dm","to":4,"src":{"channel":"general","id":12}},
+  {"t":"dm","to":4,"text":"pic","image":"data:image/jpeg;base64,AAAA","w":10,"h":10}
+]

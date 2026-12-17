@@ -43,6 +43,7 @@ impl Counters {
         StreamStats {
             dropouts: self.dropouts.load(Relaxed),
             faults: self.faults.load(Relaxed),
+            ..StreamStats::default()
         }
     }
 }
