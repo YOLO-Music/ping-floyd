@@ -11,6 +11,7 @@
   let timer;
 
   send('gifs', { q: '', pos: null });
+  $effect(() => () => clearTimeout(timer)); // closed mid-typing: no search (they're rationed)
   function oninput() {
     clearTimeout(timer);
     timer = setTimeout(() => send('gifs', { q: q.trim(), pos: null }), 400);
@@ -37,7 +38,7 @@
   {#if gifs?.error}<p class="empty" role="status">{gifs.error}</p>{/if}
   {#if gifs && !gifs.loading && !gifs.error && !gifs.results.length}<p class="empty">No GIFs found.</p>{/if}
   <div class="gif-grid">
-    {#each gifs?.results ?? [] as r, i (i)}
+    {#each gifs?.results ?? [] as r}
       <button class="gif-pick" aria-label={r.title || 'GIF'} title={r.title || 'GIF'} onclick={() => pick(r)}>
         <img src={r.preview} alt="" loading="lazy" referrerpolicy="no-referrer" />
       </button>

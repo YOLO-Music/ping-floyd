@@ -1,6 +1,6 @@
 // What the page itself shows (not the room's state): the tab, the open conversation, the drawer, and the browser's
 // own jobs: the phone layout, keeping the screen on in a call, and staying on the deployed version.
-import { core, session, me, myVoice } from './core.svelte.js';
+import { core, session, send, me, myVoice } from './core.svelte.js';
 
 // web.md: phones are ≤700 px wide, or a touch screen ≤500 px tall (on its side)
 const PHONE = '(max-width: 700px), (pointer: coarse) and (max-height: 500px)';
@@ -81,3 +81,9 @@ document.addEventListener('visibilitychange', () => {
 });
 addEventListener('pageshow', (e) => e.persisted && checkBuild());
 setInterval(checkBuild, 5 * 60 * 1000);
+
+// joining a voice channel (the Voice tab and the drawer's menu): the preview card is done with
+export function joinVoice(c) {
+  send('setVoice', c);
+  ui.preview = '';
+}
