@@ -16,7 +16,7 @@ use crate::helpers::presets::{Json, input_of};
 use crate::platform::{MaybeSend, Storage};
 use crate::vm::Revised;
 
-pub use vm::{GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
+pub use vm::{AudioDeviceVm, GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
 /// Insert slots per strip (ADR-030, Logic's count).
 pub const SLOTS: usize = 15;
@@ -161,8 +161,13 @@ pub enum MixerCommand {
     Plugins(Vec<Plugin>),
     /// Send the whole state again: the engine just started.
     Resync,
-    /// The mixer's window closed: Hear and Solo go off, as nothing shows them (today's close stops its mix).
+    /// The mixer's window opened: it holds the device open.
+    Shown,
+    /// The mixer's window closed: Hear and Solo go off, as nothing shows them (today's close stops its mix), and
+    /// it lets go of the device.
     Closed,
+    /// A call started (or ended): it holds the device open too.
+    InCall(bool),
     /// A plug-in's state changed in the engine (a knob in its editor): kept with its slot, if `uid` still sits there.
     SlotState {
         strip: usize,
@@ -176,6 +181,20 @@ pub enum MixerCommand {
         slot: usize,
         reason: String,
     },
+    /// Measure the round trip: a loud click out on Out 1, found again on the device strip's input (a cable).
+    Measure,
+    /// The engine opened the device: its name, its API's, and why exclusive mode was passed over.
+    Picked {
+        device: String,
+        path: String,
+        refused: Option<String>,
+    },
+    /// The device couldn't open, or stopped by itself (in the user's words): closed until an input changes.
+    DeviceProblem(String),
+    /// A round trip in frames (`None`: no click came back), or why it couldn't be measured.
+    Measured(Result<Option<u32>, String>),
+    /// A song is open in the jam room (or none is): it holds the device open too, so the song plays.
+    Jam(bool),
 }
 
 /// A strip's mix as the engine takes it.
@@ -267,6 +286,36 @@ pub enum EngineChange {
         on: bool,
         threshold_db: f32,
     },
+    /// Open the device the strips run on (replacing the one open), picked as today's app picks it.
+    Open(EngineOpen),
+    /// Close the device.
+    Close,
+    /// A round trip: a click out on `output`, found again on `input`.
+    Measure {
+        output: usize,
+        input: usize,
+    },
+}
+
+/// The device the strips run on: the first Low latency strip's input, else the first device strip's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineOpen {
+    /// That strip's input as listed (empty: the system's).
+    pub label: String,
+    /// The other strips' inputs, for when no driver matches `label`.
+    pub others: Vec<String>,
+    /// Never exclusive: no Low latency strip needs it, and a mic is shared with other apps.
+    pub shared: bool,
+}
+
+/// What the engine said of the device, for its strip.
+#[derive(Clone, Debug, Default)]
+struct Device {
+    /// The open asked last; `None` once closed, failed or ended, so the next input change opens it again.
+    asked: Option<EngineOpen>,
+    running: Option<String>,
+    problem: Option<String>,
+    round_trip: Option<String>,
 }
 
 /// A saved input, mixer.js's fields; the ones the mixer doesn't use yet ride along in `rest`.
@@ -380,6 +429,9 @@ pub struct Mixer {
     next: u32,
     protect: bool,
     plugins: Vec<Plugin>,
+    device: Device,
+    /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
+    held: (bool, bool, bool),
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -425,6 +477,8 @@ impl Mixer {
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
             plugins: Vec::new(),
+            device: Device::default(),
+            held: (false, false, false),
         };
         for input in inputs {
             m.push(input, st);
@@ -563,7 +617,14 @@ impl Mixer {
                 return vec![EngineChange::Protect { on }];
             }
             C::Resync => return self.start(),
-            C::Closed => return self.closed(),
+            C::Shown
+            | C::Closed
+            | C::InCall(_)
+            | C::Jam(_)
+            | C::Measure
+            | C::Picked { .. }
+            | C::DeviceProblem(_)
+            | C::Measured(_) => return self.device_command(cmd),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
@@ -644,7 +705,111 @@ impl Mixer {
             mix => return self.mix(&mix, st),
         };
         self.save_inputs(st);
+        // an input added, removed, moved or made Low latency may move the device
+        let mut out = out;
+        out.extend(self.reopen());
         out
+    }
+
+    /// The window and calls holding the device, Measure, and what the engine says of the device.
+    fn device_command(&mut self, cmd: MixerCommand) -> Vec<EngineChange> {
+        use MixerCommand as C;
+        match cmd {
+            C::Shown => {
+                self.held.0 = true;
+                self.reopen().into_iter().collect()
+            }
+            C::Closed => {
+                self.held.0 = false;
+                let mut out = self.closed();
+                out.extend(self.reopen());
+                out
+            }
+            C::InCall(on) => {
+                self.held.1 = on;
+                self.reopen().into_iter().collect()
+            }
+            C::Jam(on) => {
+                self.held.2 = on;
+                self.reopen().into_iter().collect()
+            }
+            C::Measure => {
+                let (Some(_), Some((lead, _))) = (&self.device.running, self.wanted()) else {
+                    return vec![];
+                };
+                let (EngineInput::Mono(input) | EngineInput::Stereo(input)) =
+                    self.engine_strip(&self.strips[lead]).input;
+                self.device.round_trip = Some("Measuring…".into());
+                // shortcut: Out 1, where the monitor plays; an output picker lands with device settings
+                vec![EngineChange::Measure {
+                    output: 0,
+                    input: usize::from(input),
+                }]
+            }
+            C::Picked { device, path, refused } => {
+                self.device.running = Some(format!("Running on {device} · {path}"));
+                self.device.problem =
+                    refused.map(|r| format!("Exclusive mode didn't work ({r}), so it runs shared: a little later"));
+                vec![]
+            }
+            C::DeviceProblem(reason) => {
+                self.device = Device {
+                    problem: Some(reason),
+                    ..Device::default()
+                };
+                vec![]
+            }
+            C::Measured(r) => {
+                self.device.round_trip = Some(match r {
+                    // the engine runs at 48 kHz (ADR-013)
+                    Ok(Some(frames)) => format!("Round trip {:.1} ms ({frames} frames)", f64::from(frames) / 48.0),
+                    Ok(None) => "No click came back: connect a cable from Out 1 to this input".into(),
+                    Err(reason) => reason,
+                });
+                vec![]
+            }
+            _ => vec![],
+        }
+    }
+
+    /// The strip whose input the device is, and how to open it.
+    fn wanted(&self) -> Option<(usize, EngineOpen)> {
+        let device = |s: &Strip| s.input.app.is_none();
+        let lead = self
+            .strips
+            .iter()
+            .position(Strip::low_latency)
+            .or_else(|| self.strips.iter().position(device))?;
+        let label = |s: &Strip| s.input.label.clone().unwrap_or_default();
+        let others = (self.strips.iter().enumerate())
+            .filter(|&(i, s)| i != lead && device(s))
+            .map(|(_, s)| label(s))
+            .filter(|l| !l.is_empty())
+            .collect();
+        let open = EngineOpen {
+            label: label(&self.strips[lead]),
+            others,
+            shared: !self.strips[lead].low_latency(),
+        };
+        Some((lead, open))
+    }
+
+    /// Opens the device the strips want, if it isn't the one asked; closes it once nothing holds it (the window, a
+    /// call, the jam room) or no strip wants one.
+    fn reopen(&mut self) -> Option<EngineChange> {
+        let want = self
+            .wanted()
+            .map(|(_, o)| o)
+            .filter(|_| self.held.0 || self.held.1 || self.held.2);
+        if want == self.device.asked {
+            return None;
+        }
+        let was = std::mem::take(&mut self.device).asked;
+        self.device.asked.clone_from(&want);
+        match want {
+            Some(o) => Some(EngineChange::Open(o)),
+            None => was.map(|_| EngineChange::Close),
+        }
     }
 
     /// Fader, pan, trim and the lamps: one strip's mix, plus the monitor when Listen or Solo moved.

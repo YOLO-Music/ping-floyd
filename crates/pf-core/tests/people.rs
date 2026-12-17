@@ -272,3 +272,36 @@ async fn our_profile_shows_at_once_and_goes_out_at_most_once_per_2_1_s() {
         assert_eq!(t, "ping");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_rename_keeps_the_volume_we_set_for_them() {
+    let (mut core, mut net, _) = start();
+    let s = joined(&core, &mut net, welcome(false, &json!({}))).await;
+    s.to_client
+        .send(members(&[member(5, "alice", "g:x"), member(7, "robert", "g:y")]))
+        .unwrap();
+    people(&mut core, |p| p.members.len() == 2).await;
+    let ears = pf_core::Ears {
+        volume: 0.5,
+        ..pf_core::Ears::default()
+    };
+    core.commands
+        .send(Command::SetEars {
+            name: "Robert".into(),
+            ears,
+        })
+        .unwrap();
+    people(&mut core, |p| {
+        p.members.iter().any(|m| (m.ears.volume - 0.5).abs() < f32::EPSILON)
+    })
+    .await;
+    s.to_client
+        .send(members(&[member(5, "alice", "g:x"), member(7, "bobby", "g:y")]))
+        .unwrap();
+    let p = people(&mut core, |p| p.members.iter().any(|m| m.name == "bobby")).await;
+    let bobby = p.members.iter().find(|m| m.name == "bobby").unwrap();
+    assert!(
+        (bobby.ears.volume - 0.5).abs() < f32::EPSILON,
+        "the volume follows the new name"
+    );
+}

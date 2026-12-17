@@ -5,13 +5,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::f32::consts::TAU;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use pf_proto::{ClientMsg, MemberId, ServerMsg, SessionDescription, Signal};
-use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Mode, Output, TrackKind, ring};
+use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Link, Mode, Output, Path, TrackKind, ring};
 use rtrb::{Producer, RingBuffer};
 
 /// Pushes `hz` into the ring 10 ms at a time, in real time, like the engine's callback would.
@@ -74,6 +74,13 @@ fn median_level(x: &[f32], hz: f32) -> f32 {
     levels[levels.len() / 2]
 }
 
+/// One test's calls at a time, as the app runs one `Calls` per process: four tests making seven factories at once
+/// segfaulted the macOS runner within half a second (run 49967703041), where one test alone had passed.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner) // a failed test mustn't fail the rest
+}
+
 type Heard = mpsc::Sender<(u32, MemberId, TrackKind, Incoming)>;
 
 fn side(
@@ -103,6 +110,7 @@ fn side(
 
 #[test]
 fn next_calls_next_both_ways_with_an_instrument_track() {
+    let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));
@@ -153,6 +161,7 @@ enum Seen {
     Signal(Signal),
     Connected,
     Track(TrackKind),
+    Stats(Link),
 }
 
 /// The room's relay: what `out`'s side sends `to` the other arrives at `other` `from` it. While `open` is off it
@@ -177,6 +186,7 @@ fn relay(
                         Output::Send(ClientMsg::Signal { data, .. }) => Some(Seen::Signal(data.clone())),
                         Output::Connected(_) => Some(Seen::Connected),
                         Output::Track { kind, .. } => Some(Seen::Track(*kind)),
+                        Output::Stats { link, .. } => Some(Seen::Stats(*link)),
                         _ => None,
                     };
                     if let (Some(seen), Some(copy)) = (&seen, copy) {
@@ -221,6 +231,7 @@ fn next(seen: &mpsc::Receiver<Seen>, secs: u64, what: &str, f: impl Fn(&Seen) ->
 /// The starter's 10 s watchdog: a friend that never answers gets `{reset}` and a fresh offer.
 #[test]
 fn the_starter_rebuilds_a_call_that_never_connects() {
+    let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));
@@ -252,6 +263,7 @@ fn the_starter_rebuilds_a_call_that_never_connects() {
 /// Only an offer from a member of our voice channel opens our end; a stray answer does nothing.
 #[test]
 fn a_non_member_offer_and_a_stray_answer_are_refused() {
+    let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));
@@ -284,6 +296,7 @@ fn a_non_member_offer_and_a_stray_answer_are_refused() {
 /// its offer back and answers, and both instrument tracks still arrive.
 #[test]
 fn an_offer_collision_rolls_back_the_polite_side() {
+    let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));
@@ -300,6 +313,13 @@ fn an_offer_collision_rolls_back_the_polite_side() {
     b.send(Input::Members(vec![MemberId(1)])).unwrap();
     next(&a_seen, 20, "a connected", |s| matches!(s, Seen::Connected));
     next(&b_seen, 20, "b connected", |s| matches!(s, Seen::Connected));
+    // the real report fills what the link needs: a loopback call is host to host
+    next(
+        &a_seen,
+        5,
+        "a's link",
+        |s| matches!(s, Seen::Stats(l) if l.connected && l.path == Some(Path::DirectHost)),
+    );
 
     open.store(false, Ordering::Relaxed); // hold both offers so each lands while the other's is out
     for side in [&a, &b] {
