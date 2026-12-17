@@ -6,22 +6,37 @@
 // Field names are the product's own words (parity.md); a doc line per field would only repeat them.
 #![allow(missing_docs)]
 
+mod account;
 mod alerts;
 mod command;
 mod error;
+pub mod helpers;
+pub mod jam;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod platform;
+mod share;
 mod store;
 pub mod testing;
 mod vm;
 
+pub use account::{
+    AccessVm, AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, DeviceVm, SignedInVm,
+    spawn_account,
+};
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
 pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{TokioClock, WsSocket};
-pub use platform::{Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
+pub use native::{TokioClock, UreqHttp, WsSocket};
+pub use platform::{
+    Clock, Conn, Http, HttpAnswer, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
+};
+pub use share::{
+    CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm, PickerVm,
+    ShareCommand, ShareCore, ShareFps, ShareOptions, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Started, Thumb,
+    spawn_share,
+};
 pub use store::{Core, spawn, spawn_with, spawn_with_reads};
 pub use vm::{
     ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,

@@ -1,8 +1,10 @@
 //! A channel strip (ADR-030): input → trim → 15 insert slots → fader → pan, then Send (the call) and Listen
 //! (the monitor), Solo and Mute.
 
+use pf_dsp::{Fx, Gate, GateParams};
+
 use crate::meter::{StripMeter, Window};
-use crate::{Insert, Planar};
+use crate::{Insert, Planar, SampleRate};
 
 /// Insert slots per strip, Logic's count.
 pub const SLOTS: usize = 15;
@@ -175,6 +177,10 @@ pub struct Strip {
     input: InputRoute,
     pub(crate) mix: Mix,
     pub(crate) carry: Option<StripIndex>,
+    /// Sent on the instrument track instead of the call bus.
+    pub(crate) instrument: bool,
+    /// A mic strip's noise gate, after the trim and before the slots (today's place for it).
+    gate: Option<Fx<Gate>>,
     run: Running,
 }
 
@@ -205,7 +211,33 @@ impl Strip {
             input,
             mix,
             carry: None,
+            instrument: false,
+            gate: None,
             run,
+        }
+    }
+
+    /// Sends this strip to friends on the instrument track (its own WebRTC track, with each listener's own
+    /// volume) instead of the call bus: every Low latency strip does.
+    #[must_use]
+    pub fn on_instrument_track(mut self) -> Self {
+        self.instrument = true;
+        self
+    }
+
+    /// Gives a mic strip its noise gate, after the trim and before the slots (it never takes one of the 15). Its
+    /// threshold moves live through `params`; off it crossfades out over 5 ms ([`crate::Command::Gate`]).
+    #[must_use]
+    pub fn with_gate(mut self, params: GateParams, on: bool) -> Self {
+        let mut gate = Fx::new(Gate::new(SampleRate::ENGINE.0 as f32, params));
+        gate.set_bypass(!on);
+        self.gate = Some(gate);
+        self
+    }
+
+    pub(crate) fn gate_on(&mut self, on: bool) {
+        if let Some(g) = &mut self.gate {
+            g.set_bypass(!on);
         }
     }
 
@@ -321,6 +353,10 @@ impl Strip {
             apply(trim, r);
         }
         guard(audio, GUARD);
+        if let Some(gate) = &mut self.gate {
+            let (l, r) = audio.split_at_mut(frames);
+            gate.process(l, Some(r));
+        }
         // Every insert runs, bypassed ones too (soft bypass), and the guard follows each, so one plug-in's NaN
         // never reaches the next one's state.
         for insert in run.slots.iter_mut().flatten() {

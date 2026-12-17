@@ -4,9 +4,10 @@
 #[allow(clippy::pedantic, missing_docs)] // copied from GPUI's example, kept close to the original
 pub mod text_field;
 
+pub mod a11y;
 mod list;
 mod slider;
 
-pub use list::{list, virtual_list};
+pub use list::{list, list_picking, virtual_list};
 pub use slider::{Slider, slider};
 pub use text_field::{TextInput, bind_keys as bind_text_field_keys};

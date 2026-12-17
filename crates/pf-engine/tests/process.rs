@@ -1,5 +1,5 @@
 //! The engine as a real process on the null device: no hardware, no sound (#947's "done when").
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp, clippy::print_stdout)]
 
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -28,14 +28,20 @@ fn strip(slots: Vec<Option<SlotSpec>>) -> StripSpec {
         input: InputSpec::Mono(0),
         mix: MixSpec::default(),
         slots,
+        instrument: false,
+        gate: None,
     }
 }
 
 fn open_null(client: &Client) {
+    open(client, "null");
+}
+
+fn open(client: &Client, id: &str) {
     client.send(&Request::Open {
         device: DeviceSpec {
             backend: BackendKind::Null,
-            id: "null".into(),
+            id: id.into(),
             sample_rate: 48_000,
             buffer: 128,
             inputs: 2,
@@ -180,4 +186,606 @@ fn a_plugin_running_at_two_crashes_in_a_minute_is_bypassed_and_the_engine_runs_o
     });
     let peak = call_peak(&mut reader, Duration::from_millis(400));
     assert!((peak - TONE).abs() < 0.01, "the strip runs on without it: {peak}");
+}
+
+/// A VST3 (`NeuralAmpModeler`, MIT) and an Audio Unit (Apple's `AUDelay`) in the engine on the null device, each
+/// editor opened by the engine as its own window on its main thread. Nothing plays: the null device discards its
+/// output. Run alone: `cargo test -p pf-engine --test process -- --ignored editors_open`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opens windows; needs NeuralAmpModeler.vst3 installed"]
+fn editors_open_in_the_engine_process_for_a_vst3_and_an_audio_unit() {
+    let bundle = std::path::Path::new("/Library/Audio/Plug-Ins/VST3/NeuralAmpModeler.vst3");
+    let class = pf_plugins::Module::load(bundle).unwrap().plugins()[0].class.to_string();
+    let vst3 = SlotSpec {
+        uid: "vst3:nam".into(),
+        name: "NeuralAmpModeler".into(),
+        insert: InsertSpec::Vst3 {
+            bundle: bundle.into(),
+            class,
+            component: Vec::new(),
+            controller: Vec::new(),
+        },
+        bypass: false,
+    };
+    let code = |s: &[u8; 4]| u32::from_be_bytes(*s);
+    let au = SlotSpec {
+        uid: "au:dely".into(),
+        name: "AUDelay".into(),
+        insert: InsertSpec::Au {
+            component_type: code(b"aufx"),
+            sub_type: code(b"dely"),
+            manufacturer: code(b"appl"),
+            state: Vec::new(),
+        },
+        bypass: false,
+    };
+    let (client, notices, _reader) = start("editors", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(vst3), Some(au), None])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(20), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    for slot in 0..3 {
+        client.send(&Request::OpenEditor { strip: 0, slot });
+    }
+    // The empty slot's refusal comes after both editors were opened (one thread, in order): any failure is seen.
+    let seen = wait_for(&notices, Duration::from_secs(20), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Failed { at: Some((0, 2)), .. }))
+    });
+    let failed: Vec<_> = seen
+        .iter()
+        .filter(|n| matches!(n, Notice::Engine(EngineEvent::Failed { .. })))
+        .collect();
+    assert_eq!(failed.len(), 1, "only the empty slot fails: {failed:?}");
+    // No sound check here: NeuralAmpModeler with no model loaded is silent.
+    if let Ok(shot) = std::env::var("PF_EDITOR_SHOT") {
+        let _ = std::process::Command::new("screencapture").args(["-x", &shot]).status();
+    }
+}
+
+/// macOS asks for the mic on behalf of the *responsible* process: the engine must inherit the app's (no disclaim),
+/// so the prompt and the grant are the app's own, through its `NSMicrophoneUsageDescription`, as for pf-host.
+/// Here the test binary stands in for the app. Nothing is opened: TCC is never asked.
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(unsafe_code)] // dlsym and a call through it
+fn the_engine_answers_to_the_app_for_the_mic_permission() {
+    // SAFETY: a NUL-terminated name looked up in the loaded images; libsystem has exported it since macOS 10.14.
+    let found = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"responsibility_get_pid_responsible_for_pid".as_ptr(),
+        )
+    };
+    assert!(!found.is_null(), "macOS's responsibility lookup is missing");
+    // SAFETY: its signature, `pid_t (pid_t)`.
+    let responsible: extern "C" fn(libc::pid_t) -> libc::pid_t = unsafe { std::mem::transmute(found) };
+    let (client, notices, _reader) = start("tcc", &[]);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        *n == Notice::Engine(EngineEvent::Ready)
+    });
+    let engine = libc::pid_t::try_from(client.engine_pid().unwrap()).unwrap();
+    let app = responsible(libc::pid_t::try_from(std::process::id()).unwrap());
+    assert!(app > 0);
+    assert_eq!(
+        responsible(engine),
+        app,
+        "the engine disclaimed the app's responsibility"
+    );
+}
+
+/// The engine on real Core Audio through #967's shared memory, VB-Cable only: a friend's 0.25 tone goes out on
+/// VB-Cable's pair, back in on its input 1, through a strip onto the call ring. Then the engine is killed: the
+/// restart reopens VB-Cable and the call ring resumes. Nothing reaches speakers. Refuses while another app runs
+/// VB-Cable unless `PF_VB_SHARED=1`. Run alone: `cargo test -p pf-engine --test process -- --ignored core_audio`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs VB-Cable, idle, at 48 kHz"]
+fn core_audio_through_shared_memory_on_vb_cable_survives_an_engine_restart() {
+    use pf_audio_io::Backend;
+    let vb = pf_audio_io::mac::CoreAudio
+        .devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name.contains("VB-Cable"))
+        .expect("VB-Cable installed"); // never any other device: speakers and headphones stay closed
+    // PF_VB_SHARED=1 runs it anyway: the control at the end (silence once the tone stops) shows the audio was ours.
+    assert!(
+        std::env::var_os("PF_VB_SHARED").is_some() || !pf_audio_io::mac::running_somewhere(&vb.id).unwrap(),
+        "another app is running VB-Cable; close it first (or PF_VB_SHARED=1)"
+    );
+    assert_eq!(
+        vb.sample_rates,
+        [pf_audio::SampleRate::ENGINE],
+        "VB-Cable must already run at 48 kHz"
+    );
+
+    let (mut client, notices, mut reader) = start("coreaudio", &[]);
+    let mut friends = client.friends_writer().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let feeding = {
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let chunk = vec![TONE; 2 * 240]; // 5 ms of stereo, a DC "tone": exact through VB-Cable
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                while friends.queued() < 2 * 2_400 && friends.write(&chunk) {}
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    client.send(&Request::Open {
+        device: DeviceSpec {
+            backend: BackendKind::CoreAudio,
+            id: vb.id.0.clone(),
+            sample_rate: 48_000,
+            buffer: 128,
+            inputs: 2,
+            outputs: 2,
+        },
+    });
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    let before = call_peak(&mut reader, Duration::from_millis(600));
+    assert!(
+        before > 0.15,
+        "the friend's tone back through VB-Cable reaches the call ring: {before}"
+    );
+
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    let after = call_peak(&mut reader, Duration::from_millis(600));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    feeding.join().unwrap();
+    call_peak(&mut reader, Duration::from_millis(300)); // drains what was queued: the friends ring, VB-Cable's loop
+    let control = call_peak(&mut reader, Duration::from_millis(400));
+    eprintln!("Core Audio on VB-Cable: call ring {before} before the kill, {after} after, {control} with the tone off");
+    assert!(after > 0.15, "the call ring resumes after the restart: {after}");
+    assert!(
+        control < 0.01,
+        "with the tone off the call ring is quiet, so the audio was ours: {control}"
+    );
+}
+
+// ---- #967's review and #979 ----
+
+fn state_dir(test: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("pf-engine-test-{}-{test}", std::process::id()))
+}
+
+/// A test stand-in for a plug-in (`--test-inserts`), misbehaving as its class says; `state` is its saved state.
+fn test_plugin(class: &str, state: &[u8]) -> SlotSpec {
+    SlotSpec {
+        uid: format!("test:{class}"),
+        name: class.into(),
+        insert: InsertSpec::Vst3 {
+            bundle: "pf-engine:test".into(),
+            class: class.into(),
+            component: state.to_vec(),
+            controller: Vec::new(),
+        },
+        bypass: false,
+    }
+}
+
+fn opened(n: &Notice) -> bool {
+    matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+}
+
+fn latency_of(n: &Notice, strip: usize, frames: usize) -> bool {
+    *n == Notice::Engine(EngineEvent::Latency { strip, frames })
+}
+
+/// Review finding 1: plug-ins print, and the engine's stdout once carried the events. Now they go to a capped
+/// log, read all the while, and the events keep coming on their own pipe.
+#[test]
+fn a_plugins_stdout_line_doesnt_end_the_apps_event_stream() {
+    let (client, notices, mut reader) = start("stdout", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("print", &[]))])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    for _ in 0..3 {
+        client.send(&Request::Devices {
+            backend: BackendKind::Null,
+        });
+        wait_for(&notices, Duration::from_secs(5), |n| {
+            matches!(n, Notice::Engine(EngineEvent::Devices { .. }))
+        });
+    }
+    assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
+    let log = std::fs::read_to_string(state_dir("stdout").join("engine.log")).unwrap();
+    assert!(log.contains("plug-in says"), "the log has what it printed");
+    assert!(log.len() as u64 <= (1 << 20) + 100, "capped: {} bytes", log.len());
+    assert!(client.engine_pid().is_some());
+}
+
+/// Review findings 2 and 6, and #968's ask: a knob turned in a plug-in's editor (lookahead on) re-activates it
+/// with its new latency, which reaches the strip's compensation; its state is read on the engine's main thread
+/// (a stand-in that answers only there, as JUCE plug-ins do), reaches the app, and a restart brings it back.
+#[test]
+fn a_plugins_state_and_latency_round_trip_through_the_main_thread_and_a_restart() {
+    let (client, notices, _reader) = start("state", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("latency", &0_u32.to_le_bytes()))])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    client.send(&Request::OpenEditor { strip: 0, slot: 0 });
+    wait_for(&notices, Duration::from_secs(5), |n| latency_of(n, 0, 64));
+    let seen = wait_for(&notices, Duration::from_secs(5), |n| {
+        matches!(n, Notice::Engine(EngineEvent::State { .. }))
+    });
+    assert_eq!(
+        seen.last(),
+        Some(&Notice::Engine(EngineEvent::State {
+            strip: 0,
+            slot: 0,
+            uid: "test:latency".into(),
+            component: 64_u32.to_le_bytes().to_vec(),
+            controller: Vec::new(),
+        }))
+    );
+
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    wait_for(&notices, Duration::from_secs(5), |n| latency_of(n, 0, 64));
+}
+
+/// Review finding 2 (#979): adding a strip above keeps the others' plug-ins running, state and all, instead of
+/// reloading them from what the app last sent.
+#[test]
+fn a_strips_change_carries_the_running_plugins_instead_of_reloading_them() {
+    let (client, notices, _reader) = start("carry", &["--test-inserts"]);
+    let amp = || strip(vec![Some(test_plugin("latency", &0_u32.to_le_bytes()))]);
+    client.send(&Request::Strips { strips: vec![amp()] });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    client.send(&Request::OpenEditor { strip: 0, slot: 0 });
+    wait_for(&notices, Duration::from_secs(5), |n| latency_of(n, 0, 64));
+    // the app's own copy of the strip, as it had it: the plug-in's state from before the knob
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![]), amp()],
+    });
+    let seen = wait_for(&notices, Duration::from_secs(5), |n| {
+        matches!(n, Notice::Engine(EngineEvent::State { strip: 1, .. }))
+    });
+    assert!(
+        seen.contains(&Notice::Engine(EngineEvent::State {
+            strip: 1,
+            slot: 0,
+            uid: "test:latency".into(),
+            component: 64_u32.to_le_bytes().to_vec(),
+            controller: Vec::new(),
+        })),
+        "the running plug-in moved to strip 2 with its own state: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|n| latency_of(n, 1, 0)),
+        "not reloaded at its old state: {seen:?}"
+    );
+}
+
+/// #979: a slot moved to another strip takes its plug-in, and its latency, along.
+#[test]
+fn a_moved_slot_takes_its_running_plugin_and_latency_to_the_other_strip() {
+    let (client, notices, _reader) = start("move", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![
+            strip(vec![Some(test_plugin("latency", &96_u32.to_le_bytes()))]),
+            strip(vec![]),
+        ],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), |n| latency_of(n, 0, 96));
+    client.send(&Request::Move {
+        from: (0, 0),
+        to: (1, 4),
+    });
+    let seen = wait_for(&notices, Duration::from_secs(5), |n| latency_of(n, 1, 96));
+    assert!(seen.iter().any(|n| latency_of(n, 0, 0)), "{seen:?}");
+}
+
+/// #968's ask: a device that goes (unplugged) is closed and opened again from the client's state, with no
+/// restart of the engine and no strike.
+#[test]
+fn a_device_that_goes_is_opened_again_without_restarting_the_engine() {
+    let (client, notices, mut reader) = start("ended", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-ends-once");
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let pid = client.engine_pid();
+    let seen = wait_for(&notices, Duration::from_secs(5), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Ended { .. }))
+    });
+    assert!(!seen.contains(&Notice::Restarting), "{seen:?}");
+    let seen = wait_for(&notices, Duration::from_secs(5), opened);
+    assert!(!seen.contains(&Notice::Restarting), "{seen:?}");
+    assert_eq!(client.engine_pid(), pid, "the same engine");
+    assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
+}
+
+/// Review finding 8: a plug-in deadlocked in its processing is found (the audio thread stops while the marker
+/// names it), killed and blamed like a crash: twice in a minute and it's bypassed.
+#[test]
+fn a_plugin_hung_in_its_processing_is_killed_and_bypassed_on_its_second_hang() {
+    let (client, notices, mut reader) = start("hang-audio", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![None, Some(test_plugin("hang-audio", &[]))])],
+    });
+    open_null(&client);
+    let seen = wait_for(&notices, Duration::from_secs(20), |n| {
+        matches!(n, Notice::Bypassed { .. })
+    });
+    assert_eq!(
+        seen.last(),
+        Some(&Notice::Bypassed {
+            strip: 0,
+            slot: 1,
+            name: "hang-audio".into()
+        })
+    );
+    wait_for(&notices, Duration::from_secs(10), opened);
+    assert!((call_peak(&mut reader, Duration::from_millis(400)) - TONE).abs() < 0.01);
+}
+
+/// Review finding 8: a main thread stuck in a plug-in (its editor deadlocked) stops beating and is restarted.
+#[test]
+fn an_engine_whose_main_thread_hangs_is_restarted() {
+    let (client, notices, mut reader) = start("hang-editor", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("hang-editor", &[]))])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let pid = client.engine_pid();
+    client.send(&Request::OpenEditor { strip: 0, slot: 0 });
+    wait_for(&notices, Duration::from_secs(6), |n| *n == Notice::Restarting);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    assert_ne!(client.engine_pid(), pid);
+    assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
+}
+
+/// Review finding 4: a plug-in that crashes in its load is the one blamed (not the one running meanwhile), and
+/// the strip keeps its other plug-in.
+#[test]
+fn a_plugin_that_crashes_while_loading_is_bypassed_and_the_others_kept() {
+    let (client, notices, _reader) = start("abort-load", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("latency", &32_u32.to_le_bytes()))])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), |n| latency_of(n, 0, 32));
+    client.send(&Request::Place {
+        strip: 0,
+        slot: 1,
+        insert: Some(test_plugin("abort-load", &[])),
+    });
+    let seen = wait_for(&notices, Duration::from_secs(15), |n| {
+        matches!(n, Notice::Bypassed { .. })
+    });
+    assert_eq!(
+        seen.last(),
+        Some(&Notice::Bypassed {
+            strip: 0,
+            slot: 1,
+            name: "abort-load".into()
+        })
+    );
+    wait_for(&notices, Duration::from_secs(10), |n| latency_of(n, 0, 32));
+}
+
+/// Review finding 5: a request too big for the pipe is refused with a `Failed`, not sent into a crash loop.
+#[test]
+fn an_oversized_plugin_state_is_refused_with_a_failed_and_the_engine_runs_on() {
+    let (client, notices, mut reader) = start("oversized", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    client.send(&Request::Place {
+        strip: 0,
+        slot: 0,
+        insert: Some(test_plugin("latency", &vec![0; 50 << 20])),
+    });
+    wait_for(
+        &notices,
+        Duration::from_secs(5),
+        |n| matches!(n, Notice::Engine(EngineEvent::Failed { what, at: Some((0, 0)), .. }) if what == "request"),
+    );
+    let pid = client.engine_pid();
+    assert!((call_peak(&mut reader, Duration::from_millis(500)) - TONE).abs() < 0.01);
+    assert_eq!(client.engine_pid(), pid, "no restart");
+}
+
+/// #979: a Low latency strip goes to friends on the instrument track, the voice track keeps the rest.
+#[test]
+fn a_low_latency_strip_reaches_the_instrument_track_and_not_the_voice_track() {
+    let (mut client, notices, mut voice) = start("instrument", &[]);
+    let mut instrument = client.instrument_reader().unwrap();
+    let mut guitar = strip(vec![]);
+    guitar.instrument = true;
+    client.send(&Request::Strips { strips: vec![guitar] });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    std::thread::sleep(Duration::from_millis(100));
+    let mut buf = vec![0.0; 1 << 15];
+    let _ = (voice.read(&mut buf), instrument.read(&mut buf));
+    assert!((call_peak(&mut instrument, Duration::from_millis(300)) - TONE).abs() < 0.01);
+    assert_eq!(call_peak(&mut voice, Duration::from_millis(100)), 0.0);
+}
+
+/// Review finding 7 (Windows): an editor's modal loop (a window drag, a file dialog) doesn't hold up the mix.
+#[cfg(windows)]
+#[test]
+fn a_mute_lands_while_an_editor_runs_a_modal_loop() {
+    let (client, notices, mut reader) = start("modal", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("modal", &[]))])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    assert!(call_peak(&mut reader, Duration::from_millis(200)) > 0.2);
+    client.send(&Request::OpenEditor { strip: 0, slot: 0 }); // a 1.5 s modal loop starts on its next pump
+    std::thread::sleep(Duration::from_millis(200));
+    client.send(&Request::Mix {
+        strip: 0,
+        mix: MixSpec {
+            send: false,
+            ..MixSpec::default()
+        },
+    });
+    let sent = Instant::now();
+    let mut buf = vec![0.0; 4_096];
+    let mut quiet_at = None;
+    while sent.elapsed() < Duration::from_millis(1_200) {
+        let n = reader.read(&mut buf);
+        if n > 0 && buf[..n].iter().all(|s| s.abs() < 1e-4) {
+            quiet_at = Some(sent.elapsed());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let quiet = quiet_at.expect("Send off never landed during the modal loop");
+    assert!(quiet < Duration::from_millis(400), "Send off took {quiet:?}");
+}
+
+/// The app's side of the orphan test, run by it in its own process.
+#[test]
+#[ignore = "run by an_engine_goes_with_its_app"]
+fn orphan_app() {
+    if std::env::var_os("PF_ORPHAN_APP").is_none() {
+        return;
+    }
+    let (client, notices, _reader) = start("orphan", &[]);
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    println!("ENGINE {}", client.engine_pid().unwrap());
+    for _ in 0..30 {
+        // never outlives a failed test by long
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn alive(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains("pf-engine")
+    } else {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+}
+
+/// Review finding 8: an app killed outright never leaves its engine holding the interface (a job on Windows,
+/// the stdin pipe's end elsewhere).
+#[test]
+fn an_engine_goes_with_its_app() {
+    use std::io::BufRead;
+    let mut app = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "orphan_app", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("PF_ORPHAN_APP", "1")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = std::io::BufReader::new(app.stdout.take().unwrap()).lines();
+    let engine: u32 = lines
+        .map_while(Result::ok)
+        .find_map(|l| l.split("ENGINE ").nth(1).and_then(|p| p.trim().parse().ok())) // after libtest's "test … "
+        .expect("the app said its engine");
+    assert!(alive(engine));
+    app.kill().unwrap();
+    app.wait().unwrap();
+    let end = Instant::now() + Duration::from_secs(6);
+    while alive(engine) {
+        assert!(Instant::now() < end, "the engine outlived its app");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+// ---- the mixer's asks (#979, #996) ----
+
+/// The call bus's loudest sample once whatever came before has played out.
+fn settled_peak(reader: &mut CallReader) -> f32 {
+    let _ = call_peak(reader, Duration::from_millis(450)); // the gate's hold and release
+    call_peak(reader, Duration::from_millis(300))
+}
+
+fn gate(strip: usize, on: bool, threshold_db: f32) -> Request {
+    Request::Gate {
+        strip,
+        gate: pf_engine::GateSpec { on, threshold_db },
+    }
+}
+
+/// A mic strip's gate: a strip given one live (no `Strips`), closed by a threshold over the tone, opened by one
+/// under it, and passing everything when off, each live.
+#[test]
+fn a_strips_gate_follows_its_threshold_live() {
+    let (client, notices, mut reader) = start("gate", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    assert!((settled_peak(&mut reader) - TONE).abs() < 0.01, "no gate yet");
+    client.send(&gate(0, true, 0.0)); // the tone is at −12 dBFS
+    assert!(settled_peak(&mut reader) < 0.01, "closed");
+    client.send(&gate(0, true, -100.0));
+    assert!((settled_peak(&mut reader) - TONE).abs() < 0.01, "open");
+    client.send(&gate(0, false, 0.0));
+    assert!((settled_peak(&mut reader) - TONE).abs() < 0.01, "off passes it");
+    client.send(&gate(0, true, 0.0));
+    assert!(settled_peak(&mut reader) < 0.01, "closed again");
+
+    // a restart brings the gate back from the client's state
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    assert!(settled_peak(&mut reader) < 0.01, "closed after a restart");
+}
+
+/// Protect: a strip trimmed 24 dB over full scale shows its gain reduction in the meters; turned off, none.
+#[test]
+fn protect_reports_its_gain_reduction_and_turns_off() {
+    let (client, notices, _reader) = start("protect", &[]);
+    let mut hot = strip(vec![]);
+    hot.mix.trim_db = 24.0;
+    client.send(&Request::Strips { strips: vec![hot] });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    std::thread::sleep(Duration::from_millis(300));
+    let reduction = client.protect_reduction_db();
+    assert!(reduction < -6.0, "reduction {reduction} dB");
+    client.send(&Request::Protect { on: false });
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = client.protect_reduction_db();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(client.protect_reduction_db(), 0.0, "off: nothing turned down");
+    client.send(&Request::Protect { on: true });
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = client.protect_reduction_db();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(client.protect_reduction_db() < -6.0, "on again");
 }

@@ -6,7 +6,6 @@ publish = false
 license = "MIT"
 
 [dependencies]
-libloading = "0.8"
 rtrb = "0.3"
 thiserror = "2"
 tracing = "0.1"
@@ -14,16 +13,18 @@ tracing = "0.1"
 vst3 = "0.3.0"
 
 [target.'cfg(windows)'.dependencies]
+libloading = "0.8"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging"] }
 
-# Audio Units (spike M0f, Mac half): the AUv2 C API and AppKit for the editor
+# Audio Units and Mac VST3 (spike M0f, Mac half): the AUv2 C API, CFBundle, AppKit for editors, libmalloc's logger
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.191"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
 objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "objc2-core-audio-types", "objc2-core-foundation"] }
 objc2-core-audio-kit = { version = "0.3.2", default-features = false, features = ["std", "AUGenericView", "objc2-app-kit", "objc2-audio-toolbox"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFData", "CFPropertyList", "CFString", "CFURL"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFBundle", "CFData", "CFDictionary", "CFPropertyList", "CFString", "CFURL"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSGeometry", "NSObjCRuntime", "NSString", "NSURL"] }
 
 # AppKit windows need the main thread, which libtest's harness never gives a test

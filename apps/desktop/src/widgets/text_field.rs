@@ -1,12 +1,12 @@
 // Copied from zed-industries/gpui crates/gpui/examples/input.rs (Apache-2.0), trimmed.
-// Changes: label, placeholder and on_change; key bindings via `bind_keys`; IME logging removed.
+// Changes: label, placeholder and on_change; key bindings via `bind_keys`; IME logging removed; macOS secure keyboard entry while a secret field has focus.
 use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
-    Window, actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba, size, white,
+    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, Subscription, TextRun, UTF16Selection,
+    UnderlineStyle, Window, actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba, size, white,
 };
 
 use unicode_segmentation::*;
@@ -76,6 +76,10 @@ pub struct TextInput {
     on_change: Option<OnChange>,
     on_submit: Option<OnSubmit>,
     secret: bool,
+    /// A secret field's focus, blur and window-activation listeners, made on its first render (they need the window).
+    secure_watch: Vec<Subscription>,
+    /// Whether this field turned on macOS secure keyboard entry.
+    secure_on: bool,
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
@@ -95,7 +99,9 @@ impl TextInput {
             on_change: None,
             on_submit: None,
             secret: false,
-            focus_handle: cx.focus_handle(),
+            secure_watch: Vec::new(),
+            secure_on: false,
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: placeholder.into(),
             selected_range: 0..0,
@@ -290,7 +296,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        self.content_index(line.closest_index_for_x(position.x - bounds.left()))
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -305,6 +311,24 @@ impl TextInput {
         }
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify()
+    }
+
+    /// Where `byte` sits in what is drawn: a password draws one star per character, so byte offsets differ.
+    fn display_index(&self, byte: usize) -> usize {
+        if self.secret {
+            display_index(&self.content, byte)
+        } else {
+            byte
+        }
+    }
+
+    /// The byte offset in the text of an index in what is drawn (always a character boundary).
+    fn content_index(&self, shown: usize) -> usize {
+        if self.secret {
+            content_index(&self.content, shown)
+        } else {
+            shown
+        }
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -371,6 +395,10 @@ impl EntityInputHandler for TextInput {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
+        // a password never reaches the OS's text services (IMEs, dictation): they get dots, one per character
+        if self.secret {
+            return Some("*".repeat(self.content[range].chars().count()));
+        }
         Some(self.content[range].to_string())
     }
 
@@ -569,12 +597,12 @@ impl Element for TextElement {
         } else {
             (
                 if input.secret {
-                    "*".repeat(content.len()).into()
+                    "*".repeat(content.chars().count()).into()
                 } else {
                     content
                 },
                 style.color,
-            ) // one star per byte keeps the offsets
+            ) // one star per character; `display_index` maps offsets
         };
 
         let run = TextRun {
@@ -585,7 +613,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if let Some(marked_range) = input.marked_range.as_ref().filter(|_| !input.secret) {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -615,7 +643,7 @@ impl Element for TextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(display_text, font_size, &runs, None);
 
-        let cursor_pos = line.x_for_index(cursor);
+        let cursor_pos = line.x_for_index(input.display_index(cursor));
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -631,8 +659,14 @@ impl Element for TextElement {
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(bounds.left() + line.x_for_index(selected_range.start), bounds.top()),
-                        point(bounds.left() + line.x_for_index(selected_range.end), bounds.bottom()),
+                        point(
+                            bounds.left() + line.x_for_index(input.display_index(selected_range.start)),
+                            bounds.top(),
+                        ),
+                        point(
+                            bounds.left() + line.x_for_index(input.display_index(selected_range.end)),
+                            bounds.bottom(),
+                        ),
                     ),
                     rgba(0x3311ff30),
                 )),
@@ -685,8 +719,36 @@ impl Element for TextElement {
     }
 }
 
+impl TextInput {
+    /// Secure keyboard entry is on exactly while this secret field has focus in the active window.
+    fn sync_secure_input(&mut self, window: &Window) {
+        let on = self.focus_handle.is_focused(window) && window.is_window_active();
+        if on != self.secure_on {
+            self.secure_on = on;
+            pf_capture::secure_input(on);
+        }
+    }
+}
+
+impl Drop for TextInput {
+    fn drop(&mut self) {
+        if self.secure_on {
+            pf_capture::secure_input(false);
+        }
+    }
+}
+
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.secret && self.secure_watch.is_empty() {
+            let focus = self.focus_handle.clone();
+            self.secure_watch = vec![
+                cx.on_focus(&focus, window, |this, window, _| this.sync_secure_input(window)),
+                cx.on_blur(&focus, window, |this, window, _| this.sync_secure_input(window)),
+                cx.observe_window_activation(window, |this, window, _| this.sync_secure_input(window)),
+            ];
+            self.sync_secure_input(window); // it may have had focus before these listeners existed
+        }
         div()
             .flex()
             .id(ElementId::NamedChild(
@@ -738,5 +800,34 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// The drawn index (characters) of a byte offset into `s`.
+fn display_index(s: &str, byte: usize) -> usize {
+    s.get(..byte).map_or_else(|| s.chars().count(), |p| p.chars().count())
+}
+
+/// The byte offset of the `shown`th character of `s` (its length past the end).
+fn content_index(s: &str, shown: usize) -> usize {
+    s.char_indices().nth(shown).map_or(s.len(), |(i, _)| i)
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_between_dots_is_a_character_boundary() {
+        let s = "pä!";
+        assert_eq!(content_index(s, 0), 0);
+        assert_eq!(content_index(s, 1), 1);
+        assert_eq!(content_index(s, 2), 3, "after ä, not inside it");
+        assert_eq!(content_index(s, 9), s.len());
+        for shown in 0..6 {
+            assert!(s.is_char_boundary(content_index(s, shown)));
+        }
+        assert_eq!(display_index(s, 3), 2);
+        assert_eq!(display_index(s, s.len()), 3);
     }
 }

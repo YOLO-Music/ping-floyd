@@ -3,7 +3,7 @@ use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
     rgb,
 };
-use pf_core::{Command, Delivery, Phase};
+use pf_core::{Command, Phase};
 
 use super::{ERROR, PANEL, Shell, button};
 use crate::update::update_box;
@@ -14,12 +14,7 @@ impl Shell {
     pub(super) fn render_room(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let reconnecting = matches!(self.room.phase, Phase::Reconnecting { .. });
-        let channels: Vec<SharedString> = self
-            .chat
-            .channels
-            .iter()
-            .map(|c| format!("# {}", c.name).into())
-            .collect();
+        let channels: Vec<SharedString> = self.chat.iter().map(|c| format!("# {}", c.name).into()).collect();
         let people: Vec<SharedString> = self
             .people
             .members
@@ -30,12 +25,10 @@ impl Shell {
                 format!("{}{you}{away}", p.name).into()
             })
             .collect();
-        let (topic, count) = self
-            .chat
-            .channels
-            .get(self.channel)
-            .map_or((String::new(), 0), |c| (c.topic.clone(), c.messages.len()));
-        let labels = self.labels.get(self.channel).cloned().unwrap_or_default();
+        let open = self.chat.get(self.channel);
+        let (topic, count) = open.map_or((String::new(), 0), |c| (c.topic.clone(), c.keys.len()));
+        let labels = open.map_or_default(|c| c.labels.clone());
+        let selected = self.selected();
 
         let t = this.clone();
         let channel_list = list(
@@ -45,9 +38,10 @@ impl Shell {
             Some(self.channel),
             move |i, _, cx| {
                 t.update(cx, |s, cx| {
+                    s.voice_ui.show_chat = true;
                     s.channel = i;
-                    s.selected = None;
-                    if let Some(n) = s.labels.get(i).map(|l| l.len()).filter(|n| *n > 0) {
+                    s.selected_key = None;
+                    if let Some(n) = s.chat.get(i).map(|c| c.keys.len()).filter(|n| *n > 0) {
                         s.scroll.scroll_to_item(n - 1, gpui::ScrollStrategy::Bottom);
                     }
                     cx.notify();
@@ -62,22 +56,21 @@ impl Shell {
             "Messages",
             count,
             &self.scroll,
-            self.selected,
+            selected,
             move |i| labels.get(i).cloned().unwrap_or_default(),
             move |i, _, cx| {
                 t.update(cx, |s, cx| {
-                    s.selected = Some(i);
+                    s.selected_key = s.chat.get(s.channel).and_then(|c| c.keys.get(i).cloned());
                     cx.notify();
                 })
                 .ok();
             },
         );
 
-        let failed = self
-            .selected
-            .and_then(|i| self.chat.channels.get(self.channel)?.messages.get(i))
-            .filter(|m| m.delivery == Delivery::Failed)
-            .map(|m| (self.chat.channels[self.channel].name.clone(), m.key.clone()));
+        let failed = open
+            .zip(selected)
+            .filter(|(c, i)| c.failed.get(*i).copied().unwrap_or(false))
+            .map(|(c, i)| (c.name.clone(), c.keys[i].clone()));
 
         let t = this.clone();
         let leave = button("leave", "Leave this room").on_click(move |_, _, cx| {
@@ -97,9 +90,14 @@ impl Shell {
             .p_2()
             .child(div().child(format!(
                 "{}{}",
-                self.chat.channels.get(self.channel).map_or(String::new(), |c| format!("# {}", c.name)),
-                if topic.is_empty() { String::new() } else { format!(" — {topic}") }
+                open.map_or(String::new(), |c| format!("# {}", c.name)),
+                if topic.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {topic}")
+                }
             )))
+            .children(self.render_stage(cx))
             .child(div().flex_1().min_h(px(0.)).child(messages));
         if let Some((channel, key)) = failed {
             let t = this.clone();
@@ -123,6 +121,7 @@ impl Shell {
             );
         }
         main = main.child(self.message.clone());
+        let main = self.render_call(cx).map_or(main, |c| c.flex_1().min_w(px(0.)));
 
         let mut side = div()
             .w(px(200.))
@@ -135,6 +134,8 @@ impl Shell {
             .child(channel_list)
             .child("People")
             .child(people_list)
+            .child(self.render_share_buttons(cx))
+            .child(self.render_voice_list(cx))
             .child(leave);
         let t = this.clone();
         side = side.child(update_box(&self.update, move |_, cx| {
@@ -143,6 +144,13 @@ impl Shell {
         if reconnecting {
             side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
         }
-        div().size_full().flex().child(side).child(main)
+        let dialogs = self.render_share_dialogs(cx);
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .child(side)
+            .child(main)
+            .children(dialogs)
     }
 }
