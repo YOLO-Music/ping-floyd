@@ -6,6 +6,8 @@
 name: CI
 on:
   pull_request:
+    # not PRs into the Rust rewrite: Rewrite CI checks those, and this suite on them only took runners (never required there)
+    branches-ignore: [rewrite, 'rw/**']
   merge_group: # the merge queue tests the PR on top of main; every required check runs here too
   push:
     branches: [main] # cd.yml waits for this run (workflow_run): green deploys and releases, red blocks both
