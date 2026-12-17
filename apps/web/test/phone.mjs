@@ -121,6 +121,8 @@ async function page(phone) {
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__notes = []; window.__asked = 0; window.Notification = class { static permission = 'default'; static requestPermission() { __asked++; Notification.permission = 'granted'; return Promise.resolve('granted'); } constructor(title, o) { __notes.push({ title, ...o }); } close() {} };`
   });
+  // the message cue is two oscillators: the test counts what was scheduled, never hears it
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__osc = 0; const co = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { __osc++; return co.call(this); };` });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
   if (phone) {
     // an iPhone: friends play through Web Audio (the loudspeaker), the Speaker button switches to the earpiece
@@ -373,6 +375,19 @@ try {
   check('Deafen silences every friend', await b.until(`return $('audio').muted && $('audio').volume === 0 && $$('.voice-bar button')[1].ariaPressed === 'true'`));
   await b.evaluate(`$$('.voice-bar button')[1].click()`);
   check('Undeafen brings them back at your volume', await b.until(`return !$('audio').muted && Math.abs($('audio').volume - 0.4) < 1e-6`));
+  // Settings > Microphone while in the call: the sent track is swapped live (replaceTrack), the voice keeps flowing
+  const senderId = `const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.getSenders().find((x) => x.track?.kind === 'audio').track.id`;
+  const wasTrack = await a.evaluate(senderId);
+  await a.tap('.tab:nth-child(1)');
+  await a.tap('.top [aria-label="More"]');
+  await a.until(`return !!$('.sheet')`);
+  await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
+  await a.until(`return !!$('[aria-label="Microphone"] .chip:nth-child(2)')`);
+  await a.evaluate(`$('[aria-label="Microphone"] .chip:nth-child(2)').click()`);
+  check('picking a mic in a call swaps the sent track (replaceTrack) and the voice still flows', (await a.until(`${senderId} !== ${JSON.stringify(wasTrack)}`)) && (await flow(b)).recv > 50 && (await flow(a)).sent > 50);
+  await a.evaluate(`$('[aria-label="Microphone"] .chip:nth-child(1)').click()`);
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
   await b.evaluate(`$('.voice-bar .leave').click()`);
   check('Leave voice hangs up on both ends', (await b.until(`return __pcs.every((p) => p.connectionState === 'closed') && $$('audio').length === 0`)) && (await a.until(`return __pcs.every((p) => p.connectionState === 'closed')`)));
 
@@ -457,8 +472,10 @@ try {
   await a.evaluate(`document.hasFocus = () => false; dispatchEvent(new Event('blur'))`);
   await a.tap('.tab:nth-child(4)'); // People: the chat isn't on screen
   await sleep(3200);
+  const osc0 = await a.evaluate(`return __osc`);
   await say('toast me');
   check('away, no permission yet: an in-app toast names who and where', await a.until(`return /bob in #general/.test($('.toast-card')?.textContent ?? '') && /toast me/.test($('.toast-card').textContent)`), await a.evaluate(`return $('.toasts').textContent`));
+  check('the message sound: scheduled once on Web Audio (two soft blips), after a tap had started the context', await a.until(`return __osc === ${osc0} + 2`), await a.evaluate(`return __osc`));
   check('the tab title carries the unread count', await a.until(`return /^\\(\\d+\\) Ping Floyd$/.test(document.title)`), await a.evaluate(`return document.title`));
   await a.evaluate(`$('.toast-card').click()`);
   check('a toast opens its channel', await a.until(`return !$('.toast-card') && $('.tab[aria-current]').textContent === 'Chat'`));
@@ -507,9 +524,14 @@ try {
   check('Dark again and the theme\'s own accent: the stylesheet\'s colours are back', await a.until(`return localStorage.theme === 'dark' && !localStorage.accent && document.documentElement.style.getPropertyValue('--bg') === ''`));
   await a.evaluate(`const i = $('[aria-label="About me"]'); i.value = 'plays bass'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit()`);
   await a.evaluate(`$('[aria-label="Name colour #23a55a"]').click()`);
+  await a.evaluate(`$$('[aria-label="Name font"] .chip').find((x) => x.textContent === 'Mono').click()`);
+  check('a name font is a chip (Mono), kept and sent in the profile', await a.until(`return JSON.parse(localStorage.profile ?? '{}').font === 'mono' && $$('[aria-label="Name font"] .chip').length === 6 && !$('.sheet select')`));
+  await a.evaluate(`const c = document.createElement('canvas'); c.width = 300; c.height = 200; const g = c.getContext('2d'); g.fillStyle = '#c33'; g.fillRect(0, 0, 300, 200); const blob = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([blob], 'me.png', { type: 'image/png' })); const i = $('.pic-row input[type=file]'); i.files = dt.files; i.dispatchEvent(new Event('change', { bubbles: true }))`);
+  check('a picture is cropped square, scaled to 128 px, a JPEG data URL kept (localStorage.pic)', await a.until(`if (!localStorage.pic?.startsWith('data:image/jpeg;base64,')) return false; const im = new Image(); im.src = localStorage.pic; await im.decode(); return im.naturalWidth === 128 && im.naturalHeight === 128 && localStorage.pic.length < 100000`));
   check('About me and a name colour are kept (localStorage.profile) and sent', await a.until(`const p = JSON.parse(localStorage.profile ?? '{}'); return p.about === 'plays bass' && p.color === '#23a55a'`));
   await sleep(1500); // the card is a snapshot: the profile must have arrived
   await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  check("a friend's people list shows your picture", await b.until(`return $$('.members .person').some((p) => p.textContent.includes('ann') && p.querySelector('img')?.src.startsWith('data:image/jpeg'))`));
   check("a friend's card for you shows About me", await b.until(`return /plays bass/.test($('.person-card .about')?.textContent ?? '')`));
   await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Close').click()`);
   // the audio pickers
@@ -517,7 +539,7 @@ try {
   const mics = await a.evaluate(`return $$('[aria-label="Microphone"] .chip').length`);
   if (mics > 1) {
     await a.evaluate(`$$('[aria-label="Microphone"] .chip')[1].click()`);
-    check('a microphone chip is kept (localStorage.micId) for the next join', await a.until(`return !!localStorage.micId`));
+    check('a microphone chip is kept (localStorage.micId)', await a.until(`return !!localStorage.micId`));
   }
   const sinks = await a.evaluate(`return 'setSinkId' in HTMLMediaElement.prototype`);
   check('speakers can be picked where setSinkId exists', !sinks || (await a.evaluate(`return !!$('[aria-label="Speakers"]')`)));
@@ -529,8 +551,10 @@ try {
   await a.tap('.tab:nth-child(4)');
   await sleep(3200);
   const before = await a.evaluate(`return __notes.length`);
+  const oscDnd = await a.evaluate(`return __osc`);
   await say('dnd quiet');
   await sleep(1500);
+  check('Do Not Disturb: no message sound scheduled', (await a.evaluate(`return __osc`)) === oscDnd);
   check('Do Not Disturb: no notification or toast while away', (await a.evaluate(`return __notes.length`)) === before && (await a.evaluate(`return !$('.toast-card')`)));
   await a.evaluate(`document.hasFocus = () => true; dispatchEvent(new Event('focus'))`);
   await a.tap('.tab:nth-child(1)');
