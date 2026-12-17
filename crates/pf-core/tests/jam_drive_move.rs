@@ -178,7 +178,7 @@ fn moves_the_stored_takes_one_at_a_time_skipping_a_locked_track() {
     assert!(move_asks(&fx).is_empty());
     assert!(jam.vm().moving.is_none() && jam.vm().transfers.is_empty());
     assert_eq!(jam.vm().status, None);
-    std::fs::remove_dir_all(&d).unwrap();
+    let _ = std::fs::remove_dir_all(&d); // Windows refuses while the jam still holds a file open
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn a_file_that_wont_rename_is_downloaded_again() {
     t1[0] = moved;
     let fx = jam.frame(&json!({ "t": "jamSong", "song": song(t1) }).to_string(), 5);
     assert!(fetches(&fx).contains(&"D1".to_owned()), "the Drive copy comes down");
-    std::fs::remove_dir_all(&d).unwrap();
+    let _ = std::fs::remove_dir_all(&d); // Windows refuses while the jam still holds a file open
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn cancel_stops_after_the_take_under_way() {
         2,
         "the song still says b1 until the room's change comes"
     );
-    std::fs::remove_dir_all(&d).unwrap();
+    let _ = std::fs::remove_dir_all(&d); // Windows refuses while the jam still holds a file open
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn a_refusal_stops_the_move_and_puts_the_file_back() {
         jam.vm().status.as_deref(),
         Some(&*format!("Moving takes to Google Drive stopped: {text}"))
     );
-    std::fs::remove_dir_all(&d).unwrap();
+    let _ = std::fs::remove_dir_all(&d); // Windows refuses while the jam still holds a file open
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn a_refused_take_offers_its_file_then_goes_on_discard() {
     jam.command(JamCmd::Discard(t.id.parse().unwrap()), 4);
     assert!(jam.vm().transfers.is_empty());
     assert!(take.exists(), "an imported file stays the user's");
-    std::fs::remove_dir_all(&d).unwrap();
+    let _ = std::fs::remove_dir_all(&d); // Windows refuses while the jam still holds a file open
 }
 
 #[test]
@@ -307,5 +307,5 @@ fn a_drop_after_the_rename_skips_that_take_and_a_restart_ends_the_move() {
     drop(jam);
     let jam = open(&d, &song(stored()));
     assert!(jam.vm().moving.is_none() && jam.vm().transfers.is_empty());
-    std::fs::remove_dir_all(&d).unwrap();
+    let _ = std::fs::remove_dir_all(&d); // Windows refuses while the jam still holds a file open
 }
