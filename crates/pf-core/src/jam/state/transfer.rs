@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::{Db, Effects, JamEvent, JamState, Open};
 use crate::jam::db::JamDb;
 use crate::jam::disk;
-use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, evict, part_file, take_file, wanted};
+use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, evict, part_file, peak_file, take_file, wanted};
 use crate::jam::js::{get, list, num, same, str_of};
 use crate::jam::pass::{FileRef, Pass, files_of, take_place};
 use crate::jam::rules::EXTS;
@@ -208,6 +208,9 @@ impl JamState {
             {
                 disk::remove(&p);
             }
+            if let Some(p) = peak_file(&dir, &blob) {
+                disk::remove(&p);
+            }
             self.have.remove(&blob);
         }
     }
@@ -224,7 +227,8 @@ impl JamState {
                 self.prefetch.done(&file.blob);
                 continue;
             };
-            fx.events.push(JamEvent::Fetch { file, part, to });
+            let url = self.http(&format!("jam/blob/{}?key={}", file.blob, esc(&self.key)));
+            fx.events.push(JamEvent::Fetch { file, part, to, url });
         }
     }
 
@@ -387,12 +391,14 @@ impl JamState {
                 .and_then(Value::as_u64)
                 .or_else(|| disk::size(&path)) // a move's: the cached file's
                 .unwrap_or(0);
+            let url = self.http(&format!("jam/{}", esc(t)));
             fx.events.push(JamEvent::Upload {
                 out,
                 ticket: t.to_owned(),
                 drive,
                 path,
                 size,
+                url,
             });
         }
         self.pump_out(now, fx);
@@ -726,4 +732,14 @@ impl JamState {
         }
         self.stuck.remove(&out);
     }
+}
+
+/// `s` percent-encoded for a URL's path or query (the room's tickets and keys are its own: never trusted as safe).
+fn esc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(b).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }

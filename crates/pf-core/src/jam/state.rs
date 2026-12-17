@@ -208,20 +208,23 @@ pub enum JamEvent {
     Layout(Layout),
     /// A song we made was opened.
     Opened(String),
-    /// POST `size` bytes of `path` to the room's `jam/<ticket>` (with `drive`: PUT them to that Drive session), then
-    /// say `JamCmd::Uploaded`.
+    /// POST `size` bytes of `path` to `url` (the room's `jam/<ticket>`; with `drive`: PUT them to that Drive session
+    /// instead), then say `JamCmd::Uploaded`.
     Upload {
         out: i64,
         ticket: String,
         drive: Option<String>,
         path: PathBuf,
         size: u64,
+        url: String,
     },
-    /// GET the room's `jam/blob/<blob>` into `part`, rename it to `to`, then say `JamCmd::Fetched`.
+    /// GET `url` (the room's `jam/blob/<blob>?key=<jam key>`) into `part`, rename it to `to`, then say
+    /// `JamCmd::Fetched`.
     Fetch {
         file: FileRef,
         part: PathBuf,
         to: PathBuf,
+        url: String,
     },
 }
 
@@ -313,6 +316,8 @@ pub struct JamState {
     vm: JamVm,
     /// The room's address: the db's key.
     room: String,
+    /// This member's jam key, which the room's downloads ask for (the welcome's `jamKey`).
+    key: String,
     db: Db,
     /// The jam folder (native): the cache, the takes.
     dir: Option<PathBuf>,
@@ -467,6 +472,20 @@ impl JamState {
         }
         self.refresh(now, &mut fx);
         fx
+    }
+
+    /// This member's jam key from the welcome, for the room's downloads.
+    pub fn set_key(&mut self, key: Option<String>) {
+        self.key = key.unwrap_or_default();
+    }
+
+    /// The room's HTTP address for `path`: `wss://h/room/x` → `https://h/room/x/<path>` (today's `httpBase`).
+    pub(super) fn http(&self, path: &str) -> String {
+        let base = self
+            .room
+            .strip_prefix("ws")
+            .map_or_else(|| self.room.clone(), |r| format!("http{r}"));
+        format!("{base}/{path}")
     }
 
     /// The socket closed: the open song stays, read-only.
