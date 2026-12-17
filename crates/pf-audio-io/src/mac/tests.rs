@@ -12,9 +12,9 @@ use objc2_core_audio::{
     kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeGlobal,
 };
 
-use super::stream::{Counters, Rt, on_property};
+use super::stream::{Counters, MacStream, Rt, ended, on_property};
 use super::{CoreAudio, Workgroup, address, find, get};
-use crate::{Backend, DeviceInfo, StreamStats};
+use crate::{Backend, DeviceInfo, Error, Stream, StreamStats};
 
 /// Copies input channel `c` to output channel `c`, or panics when told to.
 struct Through(bool);
@@ -111,6 +111,12 @@ fn the_listener_counts_overloads_and_rate_changes_only() {
 }
 
 #[test]
+fn a_device_that_is_gone_ends_the_stream() {
+    // No device has object id 0 (kAudioObjectUnknown), as none has once unplugged: the HAL answers "bad object".
+    assert!(matches!(ended(0, std::ptr::null_mut()), Some(Error::DeviceGone)));
+}
+
+#[test]
 fn devices_list_without_error() {
     // CI's Mac runners may have no audio devices at all; listing must still succeed.
     CoreAudio.devices().unwrap();
@@ -160,7 +166,8 @@ impl AudioCallback for Clicker {
     }
 }
 
-fn vb_cable() -> DeviceInfo {
+/// VB-Cable at 48 kHz, to write zeros to while other apps may hold it too.
+fn vb_cable_shared() -> DeviceInfo {
     let vb = CoreAudio
         .devices()
         .unwrap()
@@ -172,6 +179,12 @@ fn vb_cable() -> DeviceInfo {
         [SampleRate::ENGINE],
         "VB-Cable must already run at 48 kHz"
     );
+    vb
+}
+
+/// VB-Cable with no other client, for the loop measurements.
+fn vb_cable() -> DeviceInfo {
+    let vb = vb_cable_shared();
     let busy = get(
         find(&vb.id).unwrap(),
         kAudioDevicePropertyDeviceIsRunningSomewhere,
@@ -286,4 +299,142 @@ fn a_device_rate_change_is_counted() {
     drop(restore);
     eprintln!("VB-Cable rate change: {stats:?}");
     assert!(stats.rate_changes > 0);
+}
+
+/// A stream on VB-Cable runs until its AUHAL stops without being asked, then says so. Zeros out, no input.
+/// Run alone: `cargo test -p pf-audio-io -- --ignored --exact mac::tests::a_stopped_device_ends_the_stream`.
+#[test]
+#[ignore = "needs VB-Cable"]
+fn a_stopped_device_ends_the_stream() {
+    let vb = vb_cable_shared();
+    let config = StreamConfig {
+        sample_rate: SampleRate::ENGINE,
+        buffer: BufferSize::F128,
+        inputs: 0,
+        outputs: 2,
+    };
+    let stream = MacStream::open(find(&vb.id).unwrap(), config, Box::new(Through(false))).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(stream.ended().is_none(), "a running stream hasn't ended");
+    // SAFETY: the stream's own unit, stopped off the IO thread as the HAL would on a driver failure.
+    unsafe { objc2_audio_toolbox::AudioOutputUnitStop(stream.unit()) };
+    assert!(matches!(stream.ended(), Some(Error::Driver(_))));
+}
+
+/// Reads this thread's floating-point control register.
+#[cfg(target_arch = "aarch64")]
+fn fpcr() -> u64 {
+    let v: u64;
+    // SAFETY: reading FPCR touches no memory.
+    unsafe { std::arch::asm!("mrs {}, fpcr", out(reg) v, options(nomem, nostack, preserves_flags)) };
+    v
+}
+
+/// A bank of one-pole filters ringing out with no input, the way a reverb tail decays into subnormals.
+#[cfg(target_arch = "aarch64")]
+struct Tail {
+    state: [f32; 64],
+    fpcr_inside: Arc<AtomicU64>,
+    calls: Arc<AtomicU64>,
+    /// Longest callback, in ns, before and after the tail goes below f32's normal range.
+    worst_normal: Arc<AtomicU64>,
+    worst_tail: Arc<AtomicU64>,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl Tail {
+    fn ring(state: &mut [f32; 64], frames: usize) {
+        for _ in 0..frames {
+            for y in state.iter_mut() {
+                *y = std::hint::black_box(*y * 0.999);
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+impl AudioCallback for Tail {
+    fn process(&mut self, _input: &Planar<'_>, output: &mut Planar<'_>) {
+        let start = Instant::now();
+        self.fpcr_inside.store(fpcr(), Relaxed);
+        let below = self.state[0] < f32::MIN_POSITIVE;
+        Self::ring(&mut self.state, output.frames());
+        output.silence();
+        let ns = start.elapsed().as_nanos() as u64;
+        let worst = if below { &self.worst_tail } else { &self.worst_normal };
+        worst.fetch_max(ns, Relaxed);
+        self.calls.fetch_add(1, Relaxed);
+    }
+}
+
+/// #955's flush-to-zero on the HAL's real IO thread: inside the callback FPCR is the thread's own with only FZ
+/// added, a decaying tail reaches exact zero instead of sticking in subnormals, the callback's time doesn't spike
+/// once the tail is that small, and the thread's mode is back after. Zeros out to VB-Cable. Run alone:
+/// `cargo test -p pf-audio-io -- --ignored --exact --nocapture mac::tests::flush_to_zero_on_the_io_thread`.
+#[test]
+#[ignore = "needs VB-Cable"]
+#[cfg(target_arch = "aarch64")]
+fn flush_to_zero_on_the_io_thread() {
+    const FZ: u64 = 1 << 24;
+    // What subnormals cost this CPU without the flush: the same tail, once flushed and once not, off the HAL.
+    let cost = |flush: bool| {
+        let mut state = [f32::MIN_POSITIVE * 0.5; 64];
+        let start = Instant::now();
+        if flush {
+            crate::denormals::flushed(|| Tail::ring(&mut state, 48_000));
+        } else {
+            Tail::ring(&mut state, 48_000);
+        }
+        (start.elapsed(), state[0])
+    };
+    let before = fpcr();
+    let ((plain, stuck), (fast, zero)) = (cost(false), cost(true));
+    assert_eq!(fpcr(), before, "flushed() puts this thread's mode back");
+    assert!(
+        stuck > 0.0 && zero == 0.0,
+        "subnormals stick unflushed and flush to zero inside"
+    );
+
+    let vb = vb_cable_shared();
+    let tail = Tail {
+        state: [1e-30; 64], // normal, and below f32's normal range about 0.4 s in
+        fpcr_inside: Arc::default(),
+        calls: Arc::default(),
+        worst_normal: Arc::default(),
+        worst_tail: Arc::default(),
+    };
+    let (inside, calls, normal, below) = (
+        Arc::clone(&tail.fpcr_inside),
+        Arc::clone(&tail.calls),
+        Arc::clone(&tail.worst_normal),
+        Arc::clone(&tail.worst_tail),
+    );
+    let config = StreamConfig {
+        sample_rate: SampleRate::ENGINE,
+        buffer: BufferSize::F128,
+        inputs: 0,
+        outputs: 2,
+    };
+    let stream = CoreAudio.open(&vb.id, config, Box::new(tail)).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let stats = stream.stats();
+    drop(stream);
+    let (inside, normal, below) = (inside.load(Relaxed), normal.load(Relaxed), below.load(Relaxed));
+    eprintln!(
+        "FTZ on {} callbacks: FPCR inside {inside:#x}; worst callback {normal} ns normal, {below} ns in the tail; \
+         off the HAL 48k frames x 64 subnormal filters take {plain:?} plain, {fast:?} flushed; {stats:?}",
+        calls.load(Relaxed)
+    );
+    assert!(inside & FZ != 0, "FZ is set in the callback");
+    assert_eq!(
+        inside & !FZ,
+        before & !FZ,
+        "nothing but FZ differs from a plain thread's FPCR"
+    );
+    assert!(below > 0, "the tail went below the normal range during the run");
+    assert!(
+        below < 3 * normal.max(20_000),
+        "no spike once the tail is subnormal-sized"
+    );
+    assert_eq!(stats, StreamStats::default());
 }
