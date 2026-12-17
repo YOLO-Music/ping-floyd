@@ -24,6 +24,7 @@ pub struct RingVm {
     pub channel: String,
     /// The ringtone plays; not with Do Not Disturb, Deafen, or a caller we muted (the dialog still shows).
     /// shortcut: a jam take recording should silence it too; add that when the jam recorder reports it.
+    /// shortcut: so should a muted room (today's `muteOn(roomMuteKey)`, `pf_core::mute_on`); add it when the shell reads room mute.
     pub tone: bool,
 }
 

@@ -205,6 +205,7 @@ fn main() {
             ((MemberId(2), Track::Instrument), -20.0),
         ]
         .into(),
+        clip: [MemberId(4)].into(),
         ..CallFeed::default()
     };
     application().run(move |cx| {
