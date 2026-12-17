@@ -7,6 +7,7 @@
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
 mod model;
 pub mod play;
+mod rec;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -104,13 +105,14 @@ mod keys {
             GainDown,
             NextChange,
             Taller,
-            Shorter
+            Shorter,
+            Record
         ]
     );
 }
 use keys::{
     Back, BackBar, BackFine, BarBack, BarFwd, Delete, Enter, Escape, Fit, Fwd, FwdBar, FwdFine, GainDown, GainUp, Join,
-    NextChange, PlayStop, Redo, SelectAll, Shorter, Split, Taller, ToStart, ToggleCycle, Undo, ZoomIn, ZoomOut,
+    NextChange, PlayStop, Record, Redo, SelectAll, Shorter, Split, Taller, ToStart, ToggleCycle, Undo, ZoomIn, ZoomOut,
 };
 
 /// The jam room's keys (Logic's where it has one; today's otherwise), only while the jam room has the keyboard.
@@ -140,6 +142,7 @@ pub fn bind_keys(cx: &mut App) {
     };
     cx.bind_keys([
         KeyBinding::new("space", PlayStop, c),
+        KeyBinding::new("r", Record, c),
         KeyBinding::new("enter", Enter, c),
         KeyBinding::new("home", ToStart, c),
         KeyBinding::new("c", ToggleCycle, c),
@@ -226,6 +229,7 @@ pub struct JamView {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     on_export: Option<OnExport>,
     player: play::Player,
+    rec: rec::Rec,
 }
 
 impl JamView {
@@ -279,6 +283,7 @@ impl JamView {
             bounds: Rc::new(Cell::new(Bounds::default())),
             on_export: None,
             player,
+            rec: rec::Rec::default(),
         }
     }
 
@@ -292,6 +297,7 @@ impl JamView {
         if id != self.song_id {
             // another song: nothing of the last one's view carries over
             self.player.stop();
+            self.rec_stopped();
             self.player.hold(id.is_some());
             self.song_id = id;
             self.sel.clear();
@@ -419,7 +425,8 @@ impl JamView {
             let at = self.now();
             self.transport.stop(Instant::now(), self.loop_span());
             self.transport.pos = at; // where the engine stopped
-            self.player.stop();
+            self.player.stop(); // and ends a take
+            self.rec_stopped();
         } else {
             self.transport.play(Instant::now(), end);
             self.player.cycle(self.loop_span());
@@ -1021,6 +1028,7 @@ impl JamView {
                 btn("jam-close", "‹ Songs", "Back to the songs").on_click(cx.listener(|s, _, _, _| {
                     s.transport.stop(Instant::now(), None);
                     s.player.stop();
+                    s.rec_stopped();
                     s.send(JamCmd::Close);
                 })),
             )
@@ -1040,6 +1048,7 @@ impl JamView {
                 .aria_toggled(if playing { Toggled::True } else { Toggled::False })
                 .on_click(cx.listener(|s, _, _, cx| s.play_stop(cx))),
             )
+            .children(self.render_rec(cx))
             .child(lcd)
             .child(
                 lamp("jam-cycle", "Cycle", "Cycle (C)", self.cycle_on, CYCLE).on_click(cx.listener(|s, _, _, cx| {
@@ -1228,9 +1237,16 @@ impl JamView {
                                     .child(div().child(t.name.clone()))
                                     .child(div().text_color(rgb(MUTED)).child(who)),
                             )
-                            .child(div().flex().gap_1().child(mute).when(t.instrument, |d| {
-                                d.child(div().text_color(rgb(MUTED)).child("instrument"))
-                            })),
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(mute)
+                                    .children(self.track_arm(t, i, cx))
+                                    .when(t.instrument, |d| {
+                                        d.child(div().text_color(rgb(MUTED)).child("instrument"))
+                                    }),
+                            ),
                     ),
             );
         }
@@ -1515,6 +1531,7 @@ impl JamView {
     /// Every key's action, on the jam room's root.
     fn keyed(root: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         root.on_action(cx.listener(|s, _: &PlayStop, _, cx| s.play_stop(cx)))
+            .on_action(cx.listener(|s, _: &Record, _, cx| s.record(cx)))
             .on_action(cx.listener(|s, _: &Enter, _, cx| s.enter(cx)))
             .on_action(cx.listener(|s, _: &ToStart, _, cx| {
                 s.seek(0.0);
@@ -1586,6 +1603,7 @@ impl Render for JamView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // the cycle moves from many places (its brace, C, a drag): the engine hears each change once, from here
         self.player.cycle(self.loop_span());
+        self.sync_click();
         let root = div()
             .id("jam")
             .key_context("Jam")

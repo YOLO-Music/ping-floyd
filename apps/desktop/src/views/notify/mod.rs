@@ -20,6 +20,7 @@ use crate::mixer::FileStorage;
 use crate::platform;
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::{focus_ring, toggle};
+use crate::widgets::icon;
 
 /// How often due Saved reminders are looked for (as today).
 const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
@@ -28,6 +29,10 @@ const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) struct NotifyUi {
     pub core: Notifier<FileStorage>,
     pub fx: RoomFx,
+    /// The message sound's file of our own, decoded once it's first played.
+    pub custom: Option<Vec<f32>>,
+    /// Why the last picked file was refused.
+    pub sound_error: Option<String>,
     clicks: mpsc::UnboundedSender<Target>,
     window: Option<AnyWindowHandle>,
     activation: Option<Subscription>,
@@ -59,6 +64,8 @@ impl NotifyUi {
         Self {
             core: Notifier::new(FileStorage::open(settings.join("notify.json"))),
             fx: RoomFx::default(),
+            custom: None,
+            sound_error: None,
             clicks,
             window: None,
             activation: None,
@@ -66,6 +73,11 @@ impl NotifyUi {
             badge: None,
             inbox_since: None,
         }
+    }
+
+    /// The unread mark last put on the Dock (the tray shows it too).
+    pub fn badge(&self) -> Option<platform::Badge> {
+        self.badge
     }
 
     /// The window is in the background (or hidden): chat on screen doesn't count as read.
@@ -83,7 +95,7 @@ impl NotifyUi {
 fn segment(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
     toggle(id, label, on)
         .py_1()
-        .rounded(px(6.))
+        .rounded(gpui::rems(6. / 16.))
         .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
 }
 
@@ -143,8 +155,7 @@ impl Shell {
         let url = self.here_url().unwrap_or_default();
         let a = self.notify_ui.core.feed(&url, &self.chat, now_ms());
         if a.sound {
-            // shortcut: the message sound waits for the engine's one-shot output (#994), as the voice cues do
-            tracing::debug!("message sound");
+            self.message_sound();
         }
         for t in a.toasts {
             os::show(&t.title, &t.body, &self.notify_ui.clicks, t.target);
@@ -207,9 +218,7 @@ impl Shell {
                 self.open_dm(with, cx);
             }
         }
-        if let Some(h) = self.notify_ui.window {
-            cx.defer(move |cx| drop(h.update(cx, |_, w, _| w.activate_window())));
-        }
+        self.show_main(cx); // from the tray too
         cx.notify();
     }
 
@@ -258,7 +267,7 @@ impl Shell {
             };
             let label = format!("# {}{state}{}", c.name, if muted { ", muted" } else { "" });
             let name = c.name.clone();
-            let pencil = if self.has_draft(&c.name) { " ✎" } else { "" };
+            let draft = self.has_draft(&c.name);
             div()
                 .id(("channel", i))
                 .role(Role::ListBoxOption)
@@ -267,38 +276,37 @@ impl Shell {
                 .aria_size_of_set(count)
                 .aria_selected(i == selected)
                 .relative()
-                .h(px(24.))
+                .py(gpui::rems(5. / 16.))
+                .rounded(gpui::rems(4. / 16.))
                 .px_2()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(gpui::rems(6. / 16.))
+                .hover(|s| s.bg(rgb(pal().row)))
                 .when(i == selected, |d| d.bg(rgb(pal().row)))
-                .text_color(rgb(if unread { pal().text } else { pal().muted }))
+                .text_color(rgb(if unread || i == selected {
+                    pal().text
+                } else {
+                    pal().muted
+                }))
                 .when(muted, |d| d.opacity(0.6))
                 .when(unread, |d| {
                     d.font_weight(gpui::FontWeight::BOLD).child(
                         div()
                             .absolute()
-                            .left_0()
-                            .top(px(8.))
-                            .w(px(4.))
-                            .h(px(8.))
-                            .rounded_r(px(4.))
+                            .left(gpui::rems(-8. / 16.))
+                            .top(gpui::rems(12. / 16.))
+                            .w(gpui::rems(4. / 16.))
+                            .h(gpui::rems(8. / 16.))
+                            .rounded_r(gpui::rems(4. / 16.))
                             .bg(rgb(pal().text)),
                     )
                 })
-                .child(div().flex_1().truncate().child(format!("# {}{pencil}", c.name)))
-                .when(muted, |d| d.child("🔕"))
-                .when(mentions > 0, |d| {
-                    d.child(
-                        div()
-                            .px_1()
-                            .rounded(px(8.))
-                            .bg(rgb(pal().error))
-                            .text_color(rgb(pal().on_accent))
-                            .child(mentions.to_string()),
-                    )
-                })
+                .child(icon("hash", 18., rgb(pal().muted)))
+                .child(div().flex_1().min_w(px(0.)).truncate().child(c.name.clone()))
+                .when(draft, |d| d.child(icon("pencil", 14., rgb(pal().muted))))
+                .when(muted, |d| d.child(icon("bell-off", 14., rgb(pal().muted))))
+                .when(mentions > 0, |d| d.child(super::frame::badge(mentions)))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.show_channel(i, cx);
                 }))
@@ -461,7 +469,7 @@ impl Shell {
                         .id("babytalk-chip")
                         .role(Role::Status)
                         .px_2()
-                        .rounded(px(10.))
+                        .rounded(gpui::rems(10. / 16.))
                         .bg(rgb(pal().row))
                         .aria_label("Baby talk is on")
                         .child("🍼 Baby talk"),
@@ -484,9 +492,9 @@ impl Shell {
                             .absolute()
                             .right_0()
                             .top_0()
-                            .size(px(7.))
+                            .size(gpui::rems(7. / 16.))
                             .rounded_full()
-                            .bg(rgb(0x00f2_3f43)),
+                            .bg(rgb(crate::palette::DND)),
                     )
                 })
                 .on_click(cx.listener(|s, _, w, cx| s.bell_dialog(w, cx))),
@@ -626,7 +634,7 @@ impl Shell {
                     .tab_stop(true),
             )
             .px_2()
-            .rounded(px(10.))
+            .rounded(gpui::rems(10. / 16.))
             .bg(rgb(pal().row))
             .child(label)
             .on_click(cx.listener(set(Some(ms))))
@@ -660,8 +668,8 @@ impl Shell {
                     .text_color(rgb(pal().muted))
                     .child("No notifications, sounds or flashes; the badge stays."),
             );
-        // shortcut: the sound switches and the jam ones are stored (today's keys, synced) but nothing reads them until the
-        // engine's one-shot output (#994) and the jam notifications land; wire them there
+        // shortcut: the join and soundboard switches and the jam ones are stored (today's keys, synced) but nothing reads
+        // them until the voice cues' rules, the desktop soundboard and the jam notifications take them
         for (i, &sw) in Switch::ALL.iter().enumerate() {
             let head = match sw {
                 Switch::MessageSound => Some("Sounds"),
@@ -679,6 +687,9 @@ impl Shell {
                     cx.notify();
                 })),
             );
+            if sw == Switch::MessageSound {
+                col = col.child(self.msg_sound_row(cx));
+            }
             if sw == Switch::Toast {
                 col = col.child(
                     super::button("notify-test", "Send a test notification").on_click(cx.listener(|s, _, _, _| {
@@ -694,6 +705,59 @@ impl Shell {
             }
         }
         col.into_any_element()
+    }
+
+    /// The message sound's choice as segments (Uh-oh, Classic, Custom file), Choose file… and ▶, and why a file was
+    /// refused.
+    fn msg_sound_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        use super::sounds::Kind;
+        let kind = self.msg_kind();
+        let file = self.msg_file_name();
+        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        for (i, k) in Kind::ALL.into_iter().enumerate() {
+            let has = file.is_some();
+            row = row.child(segment(("msg-sound", i), k.label(), k == kind).on_click(cx.listener(
+                move |s, _, _, cx| {
+                    s.notify_ui.sound_error = None;
+                    if k == Kind::Custom && !has {
+                        return Shell::pick_msg_file(cx);
+                    }
+                    s.set_msg_kind(k);
+                    cx.notify();
+                },
+            )));
+        }
+        if kind == Kind::Custom {
+            row = row.child(
+                super::button("msg-sound-pick", "Choose file…")
+                    .on_click(cx.listener(|_, _, _, cx| Shell::pick_msg_file(cx))),
+            );
+        }
+        row = row.child(
+            super::button("msg-sound-play", "▶")
+                .aria_label("Play the message sound")
+                .on_click(cx.listener(|s, _, _, _| s.message_sound())),
+        );
+        let note = match (&file, kind) {
+            (Some(n), Kind::Custom) => format!("Using {n}. It stays on this device only."),
+            _ => "Your own file stays on this device only (up to 200 KB, 3 seconds).".into(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(row)
+            .child(div().text_color(rgb(pal().muted)).child(note))
+            .when_some(self.notify_ui.sound_error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .id("msg-sound-error")
+                        .role(Role::Alert)
+                        .text_color(rgb(pal().error))
+                        .child(e),
+                )
+            })
+            .into_any_element()
     }
 
     /// The mentions inbox: a search for @you, every message that mentioned you, the new ones lit; a click opens its
@@ -747,7 +811,7 @@ impl Shell {
                             .tab_stop(true),
                     )
                     .p_1()
-                    .rounded(px(6.))
+                    .rounded(gpui::rems(6. / 16.))
                     .when(r.new, |d| d.bg(rgb(pal().row)).font_weight(gpui::FontWeight::BOLD))
                     .child(label)
                     .on_click(cx.listener(move |s, _, w, cx| {

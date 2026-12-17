@@ -132,6 +132,9 @@ pub struct Config {
     pub mode: Mode,
     /// WebRTC field trials, `"Name/Value/…"`; [`FIELD_TRIALS`] unless a test compares others.
     pub field_trials: String,
+    /// ICE on loopback adapters alone: tests and test copies on one computer, which then never bind a public
+    /// address (no Windows Firewall prompt). Off in a real call.
+    pub loopback: bool,
 }
 
 /// What the calls task takes.
@@ -184,10 +187,12 @@ pub enum Output {
     },
 }
 
-/// The handle to the running calls; dropping it hangs up everyone and stops the call thread.
+/// The handle to the running calls; dropping it hangs up everyone and stops the call thread. [`Calls::close`] also
+/// waits until all of it is gone.
 pub struct Calls {
     inputs: UnboundedSender<Input>,
     stop: Arc<AtomicBool>,
+    done: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for Calls {
@@ -202,6 +207,7 @@ impl Calls {
     pub fn start(config: Config) -> Result<(Self, UnboundedReceiver<Output>), Error> {
         // read when a factory is made, so set first (it applies to every factory in this process)
         webrtc_sys::peer_connection_factory::ffi::set_field_trials(&config.field_trials);
+        webrtc_sys::peer_connection_factory::ffi::set_loopback_only(config.loopback);
         let factory = PeerConnectionFactory::default();
         let voice_source = source();
         let voice = Sent {
@@ -246,18 +252,38 @@ impl Calls {
             events,
         };
         let stopped = Arc::clone(&stop);
-        tokio::spawn(async move {
+        let done = tokio::spawn(async move {
+            let mut task = task;
             task.run(inputs_rx, events_rx).await;
             stopped.store(true, Ordering::Relaxed);
             // the thread ends within a tick; joining it doesn't hold a runtime worker
             let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+            // the factory last: the call thread fed its sources until now (#1074)
+            drop(task);
         });
-        Ok((Self { inputs, stop }, out_rx))
+        Ok((
+            Self {
+                inputs,
+                stop,
+                done: Some(done),
+            },
+            out_rx,
+        ))
     }
 
     /// Hands the calls task something to act on.
     pub fn send(&self, input: Input) -> Result<(), Error> {
         self.inputs.send(input).map_err(|_| Error::Stopped)
+    }
+
+    /// Hangs up and waits until the peers, the call thread and the factory are gone, so a new `Calls` never comes up
+    /// beside a factory still tearing down (#1074: overlapping factories crashed the Mac test binary).
+    pub async fn close(mut self) {
+        let done = self.done.take();
+        drop(self); // closes the inputs: the task ends its loop
+        if let Some(done) = done {
+            let _ = done.await;
+        }
     }
 }
 
@@ -313,7 +339,7 @@ struct Task {
 }
 
 impl Task {
-    async fn run(mut self, mut inputs: UnboundedReceiver<Input>, mut events: UnboundedReceiver<Event>) {
+    async fn run(&mut self, mut inputs: UnboundedReceiver<Input>, mut events: UnboundedReceiver<Event>) {
         let mut poll = tokio::time::interval(stats::POLL);
         loop {
             tokio::select! {
@@ -331,7 +357,10 @@ impl Task {
         }
         let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
         for id in ids {
-            self.close(&id);
+            // their received tracks' tasks are gone before the factory goes
+            for receiving in self.close(&id) {
+                let _ = receiving.await;
+            }
         }
     }
 
@@ -459,12 +488,15 @@ impl Task {
         );
     }
 
-    fn close(&mut self, id: &MemberId) {
-        if let Some(mut peer) = self.peers.remove(id) {
-            peer.close();
-            let _ = self.out.send(Output::Closed(id.clone()));
-        }
+    /// Hangs up on one friend; gives back the aborted tasks of their received tracks.
+    fn close(&mut self, id: &MemberId) -> Vec<tokio::task::JoinHandle<()>> {
         self.labels.remove(id); // a rebuilt call labels again before its offer
+        let Some(mut peer) = self.peers.remove(id) else {
+            return Vec::new();
+        };
+        let receiving = peer.close();
+        let _ = self.out.send(Output::Closed(id.clone()));
+        receiving
     }
 
     fn send(&self, to: &MemberId, data: Signal) {
@@ -473,7 +505,8 @@ impl Task {
 
     async fn signal(&mut self, from: MemberId, data: Signal) {
         match data {
-            Signal::Reset { reset: true } => self.close(&from), // the starter rebuilds; we wait for its new offer
+            // the starter rebuilds; we wait for its new offer
+            Signal::Reset { reset: true } => drop(self.close(&from)),
             // the wire's `guitar` is the instrument track (today's app's word); a camera's label waits for video
             Signal::Label { label } => {
                 if label.kind == StreamKind::Guitar && self.members.contains(&from) {

@@ -7,46 +7,71 @@ use gpui::{
 use pf_core::Command;
 
 use super::{Shell, pal};
+use crate::palette::{AMBER, GREEN, RED};
 use crate::settings_nav::Section;
+use crate::widgets::icon;
 
-/// A small round icon button (a glyph; its label is the name a screen reader reads).
-fn icon_btn(
+/// A small square icon button (a Lucide icon; its label is the name a screen reader reads). Pressed (Mute, Deafen) draws
+/// it red, as today's `.call-btn[aria-pressed]`.
+pub(super) fn icon_btn(
     id: &'static str,
-    glyph: &'static str,
+    name: &'static str,
     label: &'static str,
     pressed: Option<bool>,
 ) -> gpui::Stateful<gpui::Div> {
     let p = pal();
+    let color = if pressed == Some(true) { RED } else { p.muted };
     let mut b = crate::widgets::a11y::focus_ring(div().id(id))
         .role(Role::Button)
         .aria_label(label)
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
-        .size(px(32.))
+        .size(gpui::rems(32. / 16.))
         .flex_none()
-        .rounded(px(6.))
+        .rounded(gpui::rems(6. / 16.))
         .flex()
         .items_center()
         .justify_center()
-        .text_color(rgb(if pressed == Some(true) { p.error } else { p.muted }))
-        .hover(move |s| s.bg(rgb(p.row)).text_color(rgb(p.text)))
-        .child(glyph);
+        .hover(move |s| s.bg(rgb(p.row)))
+        .child(icon(name, 20., rgb(color)));
     if let Some(on) = pressed {
         b = b.aria_toggled(on.into());
     }
     b
 }
 
+/// A sidebar section's caps heading (today's `h2`: 12 px, bold, muted).
 fn heading(text: &'static str) -> gpui::Div {
     div()
+        .flex()
+        .items_center()
+        .gap_1()
         .px_2()
-        .pt_3()
+        .pt_4()
         .pb_1()
-        .text_size(px(12.))
+        .text_size(gpui::rems(12. / 16.))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
         .child(text.to_uppercase())
+}
+
+/// A red count pill (unread mentions), as today's `.badge`.
+pub(super) fn badge(n: u32) -> gpui::Div {
+    div()
+        .flex_none()
+        .min_w(gpui::rems(1.))
+        .h(gpui::rems(1.))
+        .px(gpui::rems(4. / 16.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(RED))
+        .text_color(rgb(0x00ff_ffff))
+        .text_size(gpui::rems(11. / 16.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .child(n.to_string())
 }
 
 impl Shell {
@@ -57,6 +82,18 @@ impl Shell {
 
     fn set_mic(&mut self, muted: bool, deafened: bool) {
         self.send_command(Command::SetMic { muted, deafened });
+    }
+
+    /// Mute or Unmute (here and in the tray); unmuting also undeafens, as today.
+    pub(super) fn toggle_mute(&mut self) {
+        let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
+        self.set_mic(!muted, deafened && !muted);
+    }
+
+    /// Deafen or Undeafen (here and in the tray).
+    pub(super) fn toggle_deafen(&mut self) {
+        let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
+        self.set_mic(muted, !deafened);
     }
 
     /// The sidebar: room name and its buttons, channels, voice channels, then the voice panel and your row.
@@ -72,7 +109,7 @@ impl Shell {
             .gap_1()
             .pl_4()
             .pr_2()
-            .h(px(48.))
+            .h(gpui::rems(48. / 16.))
             .border_b_1()
             .border_color(rgb(p.deep))
             .child(
@@ -87,13 +124,13 @@ impl Shell {
             .child({
                 let t = t(cx);
                 let r = room.clone();
-                icon_btn("invite", "🔗", "Copy invite link", None).on_click(move |_, _, cx| {
+                icon_btn("invite", "link", "Copy invite link", None).on_click(move |_, _, cx| {
                     t.update(cx, |s, cx| s.copy_invite(&r, cx)).ok();
                 })
             })
             .child({
                 let t = t(cx);
-                icon_btn("room-settings", "⚙", "Room settings", None).on_click(move |_, _, cx| {
+                icon_btn("room-settings", "settings", "Room settings", None).on_click(move |_, _, cx| {
                     t.update(cx, |s, cx| {
                         let to = if s.am_admin() {
                             Section::Channels
@@ -107,7 +144,7 @@ impl Shell {
             })
             .child({
                 let t = t(cx);
-                icon_btn("leave-room", "⎋", "Leave this room", None).on_click(move |_, _, cx| {
+                icon_btn("leave-room", "log-out", "Leave this room", None).on_click(move |_, _, cx| {
                     t.update(cx, Shell::leave_room).ok();
                 })
             });
@@ -121,13 +158,17 @@ impl Shell {
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
-            .mx_2()
+            .flex()
+            .items_center()
+            .gap(gpui::rems(6. / 16.))
             .px_2()
-            .py_1()
-            .rounded(px(4.))
+            .py(gpui::rems(5. / 16.))
+            .rounded(gpui::rems(4. / 16.))
             .when(jam_on, |d| d.bg(rgb(p.row)))
+            .hover(move |s| s.bg(rgb(p.row)))
             .text_color(rgb(if jam_on { p.text } else { p.muted }))
-            .child(if jam_on { "← Back to chat" } else { "🎸 Jam room" })
+            .child(icon(if jam_on { "arrow-left" } else { "guitar" }, 18., rgb(p.muted)))
+            .child(if jam_on { "Back to chat" } else { "Jam room" })
             .on_click(cx.listener(|s, _, window, cx| {
                 s.pane = if s.pane == super::Pane::Jam {
                     super::Pane::Chat
@@ -150,8 +191,8 @@ impl Shell {
             .child(heading("Text channels"))
             .child(channel_list)
             .children(self.render_dm_rows(cx))
-            .child(div().mt_3().child(voice_list))
-            .child(heading("Jams"))
+            .child(voice_list)
+            .child(heading("Jams").child(icon("flask-conical", 14., rgb(AMBER))))
             .child(jam_row);
         if self.room.phase != pf_core::Phase::Joined {
             scroll = scroll.child(div().id("reconnecting").role(Role::Status).p_2().child("Reconnecting…"));
@@ -167,9 +208,9 @@ impl Shell {
 
         let mut me_panel = div().flex().flex_col().bg(rgb(p.deep));
         if let Some(channel) = self.me_in_voice() {
-            let mixer_btn =
-                icon_btn("mixer", "🎚", "Mixer", None).on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx)));
-            let leave_btn = icon_btn("leave-voice", "📞", "Leave voice", Some(true))
+            let mixer_btn = icon_btn("mixer", "sliders-vertical", "Mixer", None)
+                .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx)));
+            let leave_btn = icon_btn("leave-voice", "phone-off", "Leave voice", Some(true))
                 .on_click(cx.listener(|s, _, _, _| s.send_command(Command::SetVoice(None))));
             let share = self.render_share_buttons(cx);
             me_panel = me_panel.child(
@@ -185,7 +226,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(div().text_color(rgb(0x0023_a55a)).child("📶"))
+                            .child(icon("signal", 18., rgb(GREEN)))
                             .child(
                                 div()
                                     .flex_1()
@@ -196,13 +237,13 @@ impl Shell {
                                         div()
                                             .id("voice-state")
                                             .role(Role::Status)
-                                            .text_color(rgb(0x0023_a55a))
+                                            .text_color(rgb(GREEN))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .child("Voice connected"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(gpui::rems(12. / 16.))
                                             .text_color(rgb(p.muted))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
@@ -225,27 +266,31 @@ impl Shell {
         if self.room.call.voice.is_some() {
             row = row
                 .child(
-                    icon_btn("mute", "🎙", if muted { "Unmute" } else { "Mute" }, Some(muted)).on_click(cx.listener(
-                        move |s, _, _, _| s.set_mic(!muted, deafened && !muted), // unmuting also undeafens, as today
-                    )),
+                    icon_btn(
+                        "mute",
+                        if muted { "mic-off" } else { "mic" },
+                        if muted { "Unmute" } else { "Mute" },
+                        Some(muted),
+                    )
+                    .on_click(cx.listener(|s, _, _, _| s.toggle_mute())),
                 )
                 .child(
                     icon_btn(
                         "deafen",
-                        "🎧",
+                        if deafened { "headphone-off" } else { "headphones" },
                         if deafened { "Undeafen" } else { "Deafen" },
                         Some(deafened),
                     )
-                    .on_click(cx.listener(move |s, _, _, _| s.set_mic(muted, !deafened))),
+                    .on_click(cx.listener(|s, _, _, _| s.toggle_deafen())),
                 );
         }
         row = row.child(
-            icon_btn("user-settings", "⚙", "User settings", None)
+            icon_btn("user-settings", "settings", "User settings", None)
                 .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Appearance, cx))),
         );
         me_panel = me_panel.child(row);
         div()
-            .w(px(260.))
+            .w(gpui::rems(260. / 16.))
             .flex_none()
             .h_full()
             .flex()
@@ -260,7 +305,7 @@ impl Shell {
     /// The member list (the right column): theirs groups Online, Guests and Offline (people.rs).
     pub(super) fn render_member_column(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
-            .w(px(240.))
+            .w(gpui::rems(220. / 16.))
             .flex_none()
             .h_full()
             .flex()

@@ -123,6 +123,8 @@ pub struct MixerVm {
     pub can_add: bool,
     /// The device picker: every input device the engine listed, the one the strips run on lit.
     pub devices: Vec<DeviceChoiceVm>,
+    /// Instead of the chips: still looking, or none listed.
+    pub devices_text: Option<String>,
 }
 
 impl Revised for MixerVm {
@@ -181,6 +183,7 @@ impl Mixer {
             .map(|(i, s)| self.strip_vm(i, s, max, count))
             .collect();
         let instrument_strips = strips.iter().filter(|s| s.low_latency).count();
+        let (devices, devices_text) = self.devices_vm();
         MixerVm {
             revision: 0,
             master: MasterVm {
@@ -205,7 +208,8 @@ impl Mixer {
                 p
             },
             can_add: count < super::MAX_STRIPS,
-            devices: self.devices_vm(),
+            devices,
+            devices_text,
         }
     }
 

@@ -554,6 +554,7 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
             label: label.into(),
             others: others.iter().map(|o| (*o).into()).collect(),
             shared,
+            inputs: 2,
         })
     };
     let add = |label: &str, low_latency| C::AddInput {
@@ -647,6 +648,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
     let mut m = Mixer::load(&st);
     m.apply(C::Shown, &st);
     assert!(m.vm().devices.is_empty(), "nothing listed yet");
+    assert_eq!(m.vm().devices_text.as_deref(), Some("Looking for audio devices…"));
     assert!(m.vm().strips[0].channels.is_empty());
     let dev = |id: &str, name: &str, inputs| AudioDevice {
         id: id.into(),
@@ -656,19 +658,27 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
     };
     m.apply(
         C::Devices(vec![
-            dev("mic", "MacBook Pro Microphone", 1),
+            dev("headset", "USB Headset", 1),
             dev("speakers", "MacBook Pro Speakers", 0),
             dev("2i2", "Scarlett 2i2 USB", 2),
+            dev("18i20", "Scarlett 18i20 USB", 18),
         ]),
         &st,
     );
     let vm = m.vm();
     let names: Vec<_> = vm.devices.iter().map(|d| d.name.as_str()).collect();
-    assert_eq!(names, ["MacBook Pro Microphone", "Scarlett 2i2 USB"], "inputs only");
+    assert_eq!(
+        names,
+        ["USB Headset", "Scarlett 2i2 USB", "Scarlett 18i20 USB"],
+        "inputs only"
+    );
     assert!(vm.devices.iter().all(|d| !d.picked), "the system's: none named yet");
-    assert_eq!(vm.devices[1].detail, "2 in · 2 out");
+    assert_eq!(
+        (vm.devices[1].detail.as_str(), vm.devices_text.clone()),
+        ("2 in · 2 out", None)
+    );
 
-    let out = m.apply(C::Device("Scarlett 2i2 USB".into()), &st);
+    let out = m.apply(C::Device("2i2".into()), &st);
     assert!(matches!(out[0], EngineChange::Strips(_)));
     assert_eq!(
         out.last(),
@@ -676,6 +686,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
             label: "Scarlett 2i2 USB".into(),
             others: vec![],
             shared: true,
+            inputs: 2,
         }))
     );
     assert!(m.vm().devices[1].picked);
@@ -697,22 +708,81 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
     );
     assert_eq!(strips(&out)[0].input, EngineInput::Mono(1), "In 2");
     assert!(m.vm().strips[0].channels[2].picked);
-    // a one-input device: In 2 isn't there, so the strip goes back to In 1 + 2 (its first input)
-    m.apply(C::Device("MacBook Pro Microphone".into()), &st);
-    let texts: Vec<_> = m.vm().strips[0].channels.iter().map(|c| c.text.clone()).collect();
-    assert_eq!(texts, ["In 1"]);
-    assert_eq!(strips(&m.start())[0].input, EngineInput::Stereo(0));
-    // the engine opened another device than the one asked: the chip follows the engine
+    // a new strip comes onto the device in use, so adding one never moves the device
+    let out = m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: true,
+        },
+        &st,
+    );
+    assert!(
+        matches!(out.last(), Some(EngineChange::Open(o)) if o.label == "Scarlett 2i2 USB" && !o.shared),
+        "{out:?}"
+    );
+    // a big interface: up to In 8 opened and offered
+    let out = m.apply(C::Device("18i20".into()), &st);
+    assert!(matches!(out.last(), Some(EngineChange::Open(o)) if o.inputs == 8));
+    assert_eq!(m.vm().strips[0].channels.len(), 9);
+    // a one-input device: In 1, lit
+    let out = m.apply(C::Device("headset".into()), &st);
+    assert!(matches!(out.last(), Some(EngineChange::Open(o)) if o.inputs == 1));
+    let ch = &m.vm().strips[0].channels;
+    assert_eq!((ch.len(), ch[0].text.as_str(), ch[0].picked), (1, "In 1", true));
+    assert_eq!(strips(&m.start())[0].input, EngineInput::Mono(0));
+    // the engine opened another API's device for it (an ASIO driver): the chip stays on the one picked
     m.apply(
         C::Picked {
-            device: "Scarlett 2i2 USB".into(),
-            path: "Core Audio".into(),
+            device: "Focusrite USB ASIO".into(),
+            path: "ASIO".into(),
             refused: None,
         },
         &st,
     );
-    assert!(m.vm().devices[1].picked);
-    assert!(m.apply(C::Device("Nope".into()), &st).is_empty(), "only a listed one");
+    assert!(m.vm().devices[0].picked);
+    assert!(!m.vm().strips[0].channels.is_empty());
+    assert!(m.apply(C::Device("nope".into()), &st).is_empty(), "only a listed one");
+    m.apply(C::Devices(vec![]), &st);
+    assert_eq!(
+        m.vm().devices_text.as_deref(),
+        Some("No audio device the mixer can run on: plug one in, then Rescan")
+    );
+}
+
+#[test]
+fn a_daw_strips_pair_stays_on_the_device() {
+    use pf_core::AudioDevice;
+    let st = MemStorage::default();
+    st.set("inputs", r#"[{"id":"x","label":"Big","music":true,"channel":2}]"#);
+    let mut m = Mixer::load(&st);
+    let dev = |id: &str, inputs| AudioDevice {
+        id: id.into(),
+        name: id.into(),
+        inputs,
+        outputs: 2,
+    };
+    m.apply(C::Devices(vec![dev("Big", 4), dev("Three", 3)]), &st);
+    m.apply(C::Device("Big".into()), &st);
+    let texts: Vec<_> = m.vm().strips[0]
+        .channels
+        .iter()
+        .map(|c| (c.text.clone(), c.picked))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("In 1 + 2".into(), false),
+            ("In 2 + 3".into(), false),
+            ("In 3 + 4".into(), true)
+        ]
+    );
+    m.apply(C::Device("Three".into()), &st);
+    assert_eq!(
+        strips(&m.start())[0].input,
+        EngineInput::Stereo(0),
+        "In 3 + 4 isn't there: In 1 + 2"
+    );
 }
 
 #[test]

@@ -112,7 +112,7 @@ fn pick(o: &EngineOpen, backend: BackendKind) -> InputPick {
         sample_rate: 48_000,
         // shortcut: 128 frames; the buffer picker lands with device settings
         buffer: 128,
-        inputs: 2,
+        inputs: o.inputs,
         outputs: 2,
     }
 }
@@ -208,6 +208,9 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         Notice::Engine(EngineEvent::Devices { devices, .. }) => Some(MixerCommand::Devices(
             devices
                 .into_iter()
+                // shortcut: Core Audio opens a device only with 2 outputs of its own (friends and Hear play there), so
+                // an input-only one (a built-in mic) isn't offered; offer it once the engine runs input-only devices (#979)
+                .filter(|d| !cfg!(target_os = "macos") || d.outputs >= 2)
                 .map(|d| AudioDevice {
                     id: d.id,
                     name: d.name,
@@ -216,6 +219,7 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
                 })
                 .collect(),
         )),
+        Notice::Engine(EngineEvent::Failed { what, .. }) if what == "devices" => Some(MixerCommand::Devices(vec![])),
         Notice::Engine(EngineEvent::RoundTrip { frames }) => Some(MixerCommand::Measured(Ok(frames))),
         Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
             Some(MixerCommand::Measured(Err(reason)))
@@ -251,6 +255,8 @@ pub struct Levels {
 pub struct Engine {
     client: Option<Arc<Client>>,
     found: Mutex<BTreeMap<String, Found>>,
+    /// Held while a scan runs: a Rescan during the first scan waits for it rather than scanning beside it.
+    scanning: Mutex<()>,
     mute_audio: bool,
 }
 
@@ -272,7 +278,7 @@ impl Engine {
                         }
                     }
                 });
-                let taps = Taps::take(&mut client);
+                let taps = Taps::take(&mut client, !mute_audio);
                 (Some(Arc::new(client)), Some(taps))
             }
             Err(e) => {
@@ -283,6 +289,7 @@ impl Engine {
         let engine = Self {
             client,
             found: Mutex::default(),
+            scanning: Mutex::default(),
             mute_audio,
         };
         (engine, taps)
@@ -305,13 +312,13 @@ impl Engine {
         }
     }
 
-    /// Asks the engine for its devices; they reach the mixer as `MixerCommand::Devices`.
-    pub fn list_devices(&self) {
-        if let Some(c) = self.client() {
-            c.send(&Request::Devices {
-                backend: self.backend(),
-            });
-        }
+    /// Asks the engine for its devices; they reach the mixer as `MixerCommand::Devices`. False with no engine.
+    pub fn list_devices(&self) -> bool {
+        let Some(c) = self.client() else { return false };
+        c.send(&Request::Devices {
+            backend: self.backend(),
+        });
+        true
     }
 
     /// Sends one change, if an engine runs and the wire has a word for it.
@@ -346,6 +353,7 @@ impl Engine {
     /// the slots; once per run of the app unless `again` (Rescan): later calls give the same list. Slow: run it off
     /// the UI thread.
     pub fn scan(&self, again: bool) -> Vec<Plugin> {
+        let _one = self.scanning.lock();
         if let Ok(f) = self.found.lock()
             && !f.is_empty()
             && !again
@@ -357,6 +365,7 @@ impl Engine {
         };
         let mut found = BTreeMap::new();
         let today = crate::settings_base().map(|b| super::racks::today_dir(&b));
+        let mut failed = Vec::new();
         for bundle in pf_plugins::find_bundles(&pf_plugins::vst3_dirs()) {
             let mut scanner = std::process::Command::new(&exe);
             scanner.arg(SCAN_ARG);
@@ -382,14 +391,23 @@ impl Engine {
                         );
                     }
                 }
-                Err(e) => tracing::info!("skipped a plug-in: {e}"),
+                Err(e) => {
+                    tracing::info!("skipped a plug-in: {e}");
+                    failed.push(bundle);
+                }
             }
         }
-        let list = found.values().map(|f| f.plugin.clone()).collect();
-        if let Ok(mut f) = self.found.lock() {
-            *f = found;
+        let Ok(mut f) = self.found.lock() else {
+            return Vec::new();
+        };
+        // a bundle that failed this time (busy, timed out) keeps what it gave before: a running slot keeps its plug-in
+        for (uid, old) in std::mem::take(&mut *f) {
+            if failed.contains(&old.bundle) {
+                found.entry(uid).or_insert(old);
+            }
         }
-        list
+        *f = found;
+        f.values().map(|f| f.plugin.clone()).collect()
     }
 }
 
@@ -506,13 +524,20 @@ mod tests {
             label: "Line (Focusrite USB Audio)".into(),
             others: vec!["Yeti".into()],
             shared: false,
+            inputs: 8,
         });
         let Some(Request::OpenInput { input }) = to_request(&open, &found(), BackendKind::Null) else {
             panic!()
         };
         assert_eq!(
-            (input.label.as_str(), input.backend, input.shared, input.sample_rate),
-            ("Line (Focusrite USB Audio)", BackendKind::Null, false, 48_000)
+            (
+                input.label.as_str(),
+                input.backend,
+                input.shared,
+                input.sample_rate,
+                input.inputs
+            ),
+            ("Line (Focusrite USB Audio)", BackendKind::Null, false, 48_000, 8)
         );
         assert_eq!(input.others, ["Yeti"]);
         assert_eq!(

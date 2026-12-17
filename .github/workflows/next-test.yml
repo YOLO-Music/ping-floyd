@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: next-test
-  cancel-in-progress: true # the newest push wins
+  cancel-in-progress: false # a running deploy finishes; only the newest waiting push runs next (busy rewrite kept cancelling every run)
 
 jobs:
   deploy:
