@@ -47,6 +47,8 @@ enum Target {
     Message(String, u64),
     Channel(String),
     Voice(String),
+    /// A jam song at a bar (`jam:<id>@<bar>`).
+    Song(String, u32),
 }
 
 /// The state message bodies share: loaded pictures, shown spoilers, asked links, a Copy that just copied, the viewer.
@@ -745,6 +747,13 @@ fn follow(to: &Target, shell: Option<WeakEntity<Shell>>, window: &mut Window, cx
                 s.update(cx, |s, cx| s.voice_link_clicked(c, window, cx)).ok();
             }
         }
+        Target::Song(id, bar) => {
+            if let Some(s) = shell {
+                let id = id.clone();
+                let bar = *bar;
+                s.update(cx, |s, cx| s.open_song_link(&id, bar, window, cx)).ok();
+            }
+        }
     }
 }
 
@@ -869,6 +878,11 @@ fn flatten(spans: &[Span], look: Look, f: &mut Flat, spoilers: &mut usize, env: 
                 f.emoji.push((f.text.len(), format!(":{name}:")));
             }
             // an unknown :name: and a jam song's link (the jam room's, #1000): the text as written
+            Span::Jam { song, bar } => {
+                let r = f.push(&format!("♫ Open at bar {bar}"), Look { link: true, ..look });
+                f.links.push((r, Target::Song(song.clone(), *bar)));
+            }
+            // an unknown :name: as written
             other => {
                 f.push(&other.plain(), look);
             }
@@ -888,6 +902,15 @@ impl Shell {
         if self.open_channel_link(c, cx) {
             self.jump_to(id, cx);
         }
+    }
+
+    /// A `jam:<song>@<bar>` link (Share this spot): the jam room opens that song at the bar.
+    pub(super) fn open_song_link(&mut self, id: &str, bar: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane = super::Pane::Jam;
+        let id = id.to_owned();
+        self.jam.update(cx, |j, cx| j.open_at(&id, bar, cx));
+        window.focus(&gpui::Focusable::focus_handle(&self.jam, cx), cx);
+        cx.notify();
     }
 
     /// A `pf:<name>` link opens that channel; false (with a notice) when the room has none.

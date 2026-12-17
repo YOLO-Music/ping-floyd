@@ -58,6 +58,8 @@ icons!(
     "pencil",
     "phone-off",
     "pin",
+    "message-square",
+    "flag",
     "play",
     "plus",
     "reply",

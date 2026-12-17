@@ -434,6 +434,7 @@ impl Shell {
             layout: jam::load_layout(&w.settings),
         }));
         let (jam_tx, jam_vms, jam_dir) = (w.commands.clone(), w.jam, w.settings.join("jam"));
+        let jam_chat = w.chat.clone();
         let prefs = prefs::load(&w.settings);
         crate::palette::apply(prefs.theme(), prefs.accent_rgb(), false);
         let admin_in = AdminInputs {
@@ -445,7 +446,7 @@ impl Shell {
         // the song plays on the app's one engine, and an open song holds its device open
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
         let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()), Some(w.mixer.vm.clone()));
-        let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, cx));
+        let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, jam_chat, cx));
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
         let mut room = w.room;
