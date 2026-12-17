@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pf_proto::{Presence, Reply};
+use pf_proto::{MemberId, MsgId, Presence, Profile, Reply, Search, Src};
 
 /// A room server's WebSocket address, e.g. `wss://ping.shittydev.com/room/jam` or `ws://127.0.0.1:8787/room/x`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -36,14 +36,123 @@ pub enum Command {
         text: String,
         reply: Option<Reply>,
     },
+    /// Send a picture (a `data:image/jpeg;base64,` or GIF data URL under 100,000 characters) with optional text.
+    SendImage {
+        channel: String,
+        text: String,
+        image: String,
+        w: Option<u32>,
+        h: Option<u32>,
+    },
+    /// Post a poll: 2 to 10 options; `hours` closes it after that long.
+    SendPoll {
+        channel: String,
+        question: String,
+        options: Vec<String>,
+        hours: Option<f64>,
+    },
     /// Send a message that failed again.
-    Retry { channel: String, key: String },
+    Retry {
+        channel: String,
+        key: String,
+    },
+    /// Message one person (live only: the room stores nothing). It shows at once as pending.
+    SendDm {
+        to: MemberId,
+        text: String,
+        image: Option<String>,
+        w: Option<u32>,
+        h: Option<u32>,
+    },
+    /// Send a direct message that failed again.
+    RetryDm {
+        to: MemberId,
+        key: String,
+    },
+    /// Mark a conversation read (opening one nobody wrote in yet starts it).
+    ReadDm {
+        with: MemberId,
+    },
+    /// Close a conversation (its ×): it and any unsent messages in it are dropped.
+    CloseDm {
+        with: MemberId,
+    },
+    /// Change your own message.
+    Edit {
+        channel: String,
+        id: MsgId,
+        text: String,
+    },
+    /// Delete your own message (or any as an admin).
+    Delete {
+        channel: String,
+        id: MsgId,
+    },
+    /// React with an emoji; the same again takes it back.
+    React {
+        channel: String,
+        id: MsgId,
+        emoji: String,
+    },
+    Pin {
+        channel: String,
+        id: MsgId,
+        pinned: bool,
+    },
+    /// Ask for a channel's pins (they arrive in `ChannelVm.pins`).
+    Pins {
+        channel: String,
+    },
+    /// Vote in a poll; `None` takes the vote back.
+    Vote {
+        channel: String,
+        id: MsgId,
+        option: Option<u32>,
+    },
+    /// Copy a message into another channel (the room makes the copy and says who wrote it first).
+    Forward {
+        channel: String,
+        src: Src,
+    },
+    /// Forward a message to one person.
+    ForwardDm {
+        to: MemberId,
+        src: Src,
+    },
+    /// Search the room's channels; the answer lands in `ChatVm.search`.
+    Search(Search),
+    /// The GIF picker: search (or trending with an empty `q`); `pos` is `GifsVm.next` for More GIFs.
+    Gifs {
+        q: String,
+        pos: Option<String>,
+    },
+    /// Ask for a link's preview card, once per URL per session.
+    Preview {
+        url: String,
+    },
+    /// Mark a channel unread from this message on, on this device only.
+    MarkUnread {
+        channel: String,
+        id: MsgId,
+    },
+    /// Send the read times waiting out the 30 s throttle now (the page is hiding or closing).
+    FlushReads,
+    /// Mark a channel read up to its newest message. Sent to the room only when signed in (guests keep read state
+    /// per device).
+    MarkRead {
+        channel: String,
+    },
     /// Tell the room we're typing.
-    Typing { channel: String },
+    Typing {
+        channel: String,
+    },
     /// Join a voice channel, or leave voice with `None`. (The calls themselves are a later issue.)
     SetVoice(Option<String>),
     /// Our mute and deafen, as friends see them.
-    SetMic { muted: bool, deafened: bool },
+    SetMic {
+        muted: bool,
+        deafened: bool,
+    },
     /// Our status line, emoji, presence and activity.
     SetStatus {
         status: Option<String>,
@@ -53,4 +162,9 @@ pub enum Command {
     },
     /// Change our name.
     Rename(String),
+    /// Our profile picture (a JPEG data URL, the UI crops it to 128 px), or `None` to remove it. Kept across joins and
+    /// sent after every welcome.
+    SetAvatar(Option<String>),
+    /// Our name colour and font, and about me. Kept across joins and sent after every welcome.
+    SetProfile(Profile),
 }

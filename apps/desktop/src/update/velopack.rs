@@ -36,11 +36,14 @@ struct Inner {
 }
 
 impl VelopackUpdater {
-    /// Checks `PF_NEXT_UPDATE_FEED`, or [`DEFAULT_FEED`], now and every 30 minutes.
+    /// Checks `PF_NEXT_UPDATE_FEED`, or [`DEFAULT_FEED`], now and every 30 minutes (installed copies only).
     #[must_use]
     pub fn start() -> Self {
         let feed = std::env::var("PF_NEXT_UPDATE_FEED").unwrap_or_else(|_| DEFAULT_FEED.into());
         let updater = Self(Arc::new(Inner::new(&feed, None)));
+        if updater.0.app.is_err() {
+            return updater; // a build that isn't installed (cargo run) says why only when asked
+        }
         let weak = Arc::downgrade(&updater.0);
         std::thread::spawn(move || {
             while let Some(inner) = weak.upgrade() {
@@ -80,7 +83,7 @@ impl Updater for VelopackUpdater {
     fn subscribe(&self, on_change: Listener) {
         let mut state = lock(&self.0.state);
         // the launch check may already have run: start the listener from where things are
-        on_change(dup(&state.0));
+        on_change(state.0.clone());
         state.1.push(on_change);
     }
 }
@@ -229,7 +232,7 @@ impl Inner {
     fn emit(&self, now: UpdateState) {
         let mut state = lock(&self.state);
         for on_change in &state.1 {
-            on_change(dup(&now));
+            on_change(now.clone());
         }
         state.0 = now;
     }
@@ -280,20 +283,6 @@ fn failed(reason: &str) -> UpdateState {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The contract's state derives nothing, so each listener gets its own copy this way.
-fn dup(s: &UpdateState) -> UpdateState {
-    match s {
-        UpdateState::Idle => UpdateState::Idle,
-        UpdateState::Checking => UpdateState::Checking,
-        UpdateState::UpToDate => UpdateState::UpToDate,
-        UpdateState::Downloading { percent } => UpdateState::Downloading { percent: *percent },
-        UpdateState::Ready { version } => UpdateState::Ready {
-            version: version.clone(),
-        },
-        UpdateState::Failed { reason } => UpdateState::Failed { reason: reason.clone() },
-    }
 }
 
 #[cfg(test)]
