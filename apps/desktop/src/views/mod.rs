@@ -1,5 +1,7 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
+pub mod call_model;
+pub mod call_view;
 mod join;
 mod room;
 mod shortcuts;
@@ -185,6 +187,7 @@ pub struct Shell {
     room: RoomVm,
     chat: Vec<ChannelView>,
     people: PeopleVm,
+    voice_ui: call_view::VoiceUi,
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
     current: Option<String>,
@@ -308,6 +311,7 @@ impl Shell {
             room: RoomVm::default(),
             chat: Vec::new(),
             people: PeopleVm::default(),
+            voice_ui: call_view::VoiceUi::default(),
             joining: None,
             current: None,
             current_url: None,
