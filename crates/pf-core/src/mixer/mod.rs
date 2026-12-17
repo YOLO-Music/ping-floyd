@@ -192,6 +192,12 @@ pub enum MixerCommand {
         strip: StripId,
         db: f32,
     },
+    /// Record a dry copy (the strip's DRY chip): its jam takes also keep the input before the rack. Off unless
+    /// turned on, saved with the input as today's `recordDry`.
+    RecordDry {
+        strip: StripId,
+        on: bool,
+    },
     /// Up to 24 characters; empty goes back to the default name.
     Name {
         strip: StripId,
@@ -994,6 +1000,31 @@ impl Mixer {
         }
     }
 
+    /// Today's amp None (a hardware amp you already hear): strip `i`'s amp was taken out, so an instrument strip
+    /// left with none turns its Hear off; a vocal's (a mic strip) keeps it.
+    fn amp_none(&mut self, i: usize) -> Vec<EngineChange> {
+        let Some(s) = self.strips.get(i).filter(|s| s.low_latency() && s.listen) else {
+            return vec![];
+        };
+        if (s.slots.iter().flatten()).any(|x| self.is_amp(&x.saved.uid)) {
+            return vec![];
+        }
+        self.strips[i].listen = false;
+        vec![
+            EngineChange::Mix {
+                strip: i,
+                mix: self.engine_mix(&self.strips[i]),
+            },
+            self.monitor_change(),
+        ]
+    }
+
+    /// An amp: today's amp slot, or TONE3000's plug-in (by its name or maker, as its credit).
+    fn is_amp(&self, uid: &str) -> bool {
+        let t3000 = |t: &str| t.to_ascii_uppercase().contains("TONE3000");
+        uid == "amp" || (self.plugins.iter()).any(|p| p.uid == uid && (t3000(&p.name) || t3000(&p.vendor)))
+    }
+
     fn plugin_name(&self, uid: &str) -> String {
         self.plugins
             .iter()
@@ -1327,6 +1358,15 @@ impl Mixer {
                 return self.slot_command(cmd, st);
             }
             C::Name { strip, name } => return self.looks(strip, st, |i| i.name = clean_name(&name)),
+            C::RecordDry { strip, on } => {
+                return self.looks(strip, st, |i| {
+                    if on {
+                        i.rest.insert("recordDry".into(), Value::Bool(true));
+                    } else {
+                        i.rest.remove("recordDry");
+                    }
+                });
+            }
             C::Color { strip, color } => {
                 let color = color.filter(|c| COLORS.iter().any(|(n, _)| n == c));
                 return self.looks(strip, st, |i| i.color = color);
@@ -1584,13 +1624,18 @@ impl Mixer {
                     failed: None,
                 });
                 let insert = slot.as_ref().map(|s| self.engine_slot(&s.saved));
-                self.st(i).slots[at.slot] = slot;
+                let emptied = slot.is_none();
+                let old = std::mem::replace(&mut self.st(i).slots[at.slot], slot);
                 self.save_rack(i, st);
-                vec![EngineChange::Place {
+                let mut out = vec![EngineChange::Place {
                     strip: i,
                     slot: at.slot,
                     insert,
-                }]
+                }];
+                if emptied && old.is_some_and(|x| self.is_amp(&x.saved.uid)) {
+                    out.extend(self.amp_none(i));
+                }
+                out
             }
             C::Bypass { at, on } => {
                 let Some(i) = find(self, at) else { return vec![] };

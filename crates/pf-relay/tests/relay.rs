@@ -221,3 +221,43 @@ async fn a_chat_db_that_cannot_be_opened_refuses_to_host() {
     .await;
     assert!(matches!(e, Err(pf_relay::StartError::Busy(_))));
 }
+
+/// Row 346 across a restart: a chat.db whose last join is over 90 days old opens as an empty room, saved over by the
+/// normal save (the file stays chat.db; nothing is set aside as .bad-, which only a corrupt one is).
+#[tokio::test]
+async fn a_room_nobody_joined_for_90_days_starts_empty() {
+    let data = dir("idle").join("chat.json");
+    let r = start(&data).await;
+    let mut a = open(&r).await;
+    join(&mut a, "alice", "pw").await;
+    next_t(&mut a, "welcome").await.unwrap();
+    a.send(Message::text(
+        json!({"t": "chat", "channel": "general", "text": "old news"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    next_t(&mut a, "chat").await.unwrap();
+    r.close().await;
+    let db = rusqlite::Connection::open(data.with_extension("db")).unwrap();
+    let last: String = db
+        .query_row("SELECT value FROM meta WHERE key = '!lastJoin'", [], |r| r.get(0))
+        .unwrap();
+    let ago = last.parse::<u64>().unwrap() - pf_relay::room::ROOM_IDLE_MS - 1;
+    db.execute("UPDATE meta SET value = ? WHERE key = '!lastJoin'", [ago.to_string()])
+        .unwrap();
+    drop(db);
+    let r = start(&data).await;
+    let mut b = open(&r).await;
+    join(&mut b, "bob", "pw").await;
+    let w = next_t(&mut b, "welcome").await.unwrap();
+    assert_eq!(w["history"]["general"], json!([]));
+    r.close().await;
+    let db = rusqlite::Connection::open(data.with_extension("db")).unwrap();
+    let rows: i64 = db.query_row("SELECT count(*) FROM chat", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 0, "the deleted chat is gone from disk too");
+    let set_aside = std::fs::read_dir(data.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains(".bad-"));
+    assert!(!set_aside);
+}

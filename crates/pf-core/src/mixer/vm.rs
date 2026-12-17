@@ -94,6 +94,8 @@ pub struct StripVm {
     pub status: Option<String>,
     /// A lone plain mic: sent to friends as captured (the Direct chip).
     pub direct: bool,
+    /// Its jam takes also keep a dry copy (today's Record a dry copy, `recordDry`); `None` for an app strip.
+    pub record_dry: Option<bool>,
     /// The device the strips run on, on the strip whose input it is.
     pub device: Option<AudioDeviceVm>,
     /// More than one strip: its × and grip show.
@@ -477,6 +479,7 @@ impl Mixer {
                 })
             },
             direct: self.direct(),
+            record_dry: s.input.app.is_none().then(|| s.input.rest.get("recordDry") == Some(&serde_json::Value::Bool(true))),
             device: self.device_vm(i),
             removable: count > 1,
             channels: self.channels_vm(i),
