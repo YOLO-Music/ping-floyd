@@ -6,6 +6,7 @@
 // timeline geometry: x, y, t(rack), c(lip), k (lane) read as the maths they are; positions are whole samples, so
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
+mod midi;
 mod model;
 pub mod play;
 mod rec;
@@ -948,9 +949,13 @@ impl JamView {
                 .and_then(|e| e.to_str())
                 .map_or_else(String::new, str::to_ascii_lowercase);
             let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("Import").to_owned();
+            if matches!(ext.as_str(), "mid" | "midi") {
+                self.import_midi(&path, &name, start);
+                continue;
+            }
             if !EXTS.contains(&ext.as_str()) {
                 self.status = Some(format!(
-                    "{name}: only audio files go on a song (WAV, FLAC, MP3, Ogg, AIFF)."
+                    "{name}: only audio files go on a song (WAV, FLAC, MP3, Ogg, AIFF) or MIDI (.mid)."
                 ));
                 continue;
             }
