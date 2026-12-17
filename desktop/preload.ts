@@ -44,7 +44,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   onDiscordProof: (cb: Cb) => ipcRenderer.on('discord-proof', (_e, proof) => cb(proof)), // the sign-in page's pingfloyd:// link (6 digits, checked in main.js)
   menuBar: (changes: unknown) => call('menu-bar', changes), // mac: { noMenuBar, noDock } (main.js placeApp); none only asks. Resolves with dockNote too
   openDockSettings: () => ipcRenderer.send('open-dock-settings'), // mac: System Settings > Desktop & Dock
-  benchLog: (event: string) => ipcRenderer.send('bench-log', event), // 'interactive' | 'joined' | 'in-call': main writes them only with --bench-log
+  benchLog: (event: string) => ipcRenderer.send('bench-log', event), // 'interactive' | 'joined' | 'in-call': main writes each once, only with --bench-log
   showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
   // Unread: badge({count, dot, image}) for the taskbar overlay (image: a PNG data: URL), Dock and tray; attention() flashes
   // the taskbar button / bounces the Dock. alertTest() answers only in test copies (--mute-audio): the last of both.

@@ -72,6 +72,7 @@ const { startHost } = require('../desktop/host.ts');
 const { launch, stop, page, sleep, connected } = require('./e2e');
 const { connect, ports } = require('./e2e-lib');
 const { snapshot, sample, summarize, treeOf } = require('./resources');
+const { BENCH_EVENTS } = require('../desktop/bench-log.ts');
 
 const ROOT = path.join(__dirname, '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-bench-')); // the copies' --bench-log files, the host's chat
@@ -85,8 +86,16 @@ const RUNS = num('RUNS', 20),
 const SKIP = new Set((process.env.SKIP || '').split(','));
 const git = (...a) => spawnSync('git', a, { cwd: ROOT }).stdout?.toString().trim() || null;
 
-// Private memory (MB) of these pids together: macOS footprint, Windows private bytes; elsewhere RSS (not private)
+// Private memory (MB) of these pids together: macOS footprint, Windows private bytes; elsewhere RSS (not private).
+// null when it fails (a helper exited since the listing): one lost sample, not the run
 function privateMB(pids, rows) {
+  try {
+    return readPrivateMB(pids, rows);
+  } catch {
+    return null;
+  }
+}
+function readPrivateMB(pids, rows) {
   if (process.platform === 'darwin') {
     const out = execFileSync('footprint', ['--noCategories', '-f', 'bytes', ...pids.map(String)], { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
     return +(out.match(/Summary Footprint: (\d+) B/) ?? out.match(/Footprint: (\d+) B/))[1] / 2 ** 20;
@@ -121,7 +130,7 @@ async function phase(roots, secs) {
   return Object.fromEntries(
     Object.keys(roots).map((c) => {
       const s = summarize(ticks[c]).total;
-      return [c, { processes: s.n, cpuPct: s.cpu, rssMB: s.rss, privateMB: stats(priv[c]) }];
+      return [c, { processes: s.n, cpuPct: s.cpu, rssMB: s.rss, privateMB: stats(priv[c].filter((x) => x !== null)) }];
     })
   );
 }
@@ -148,16 +157,17 @@ async function trace(port, categories, during) {
   return events;
 }
 
-// The first line of a copy's --bench-log (desktop/main.ts) for this event: its epoch ms
+// A copy's --bench-log line for this event (desktop/bench-log.ts): its Unix epoch ms
 async function logged(file, event, ms = 30000) {
+  const head = `${BENCH_EVENTS[event]} unix_ms=`;
   for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(20)) {
     const line =
       fs.existsSync(file) &&
       fs
         .readFileSync(file, 'utf8')
         .split('\n')
-        .find((l) => l.includes(`"${event}"`));
-    if (line) return JSON.parse(line).t;
+        .find((l) => l.startsWith(head));
+    if (line) return Number(line.slice(head.length));
   }
   throw new Error(`no ${event} in ${file}`);
 }
@@ -245,9 +255,9 @@ async function chat(A, out) {
   const typed = await A(`const n = $('chat-input').value.length; $('chat-input').value = ''; return n`);
   // the scrolling element around the list; rAF intervals while flings scroll it to the top and back
   const box = await A(`let el = $('messages'); while (el && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
-    el.scrollTop = el.scrollHeight; const r = el.getBoundingClientRect(); window.benchBox = el;
+    el.scrollTop = el.scrollHeight; const r = el.getBoundingClientRect();
     window.benchFrames = []; const f = (t) => { benchFrames.push(t); if (window.benchFrames) requestAnimationFrame(f); }; requestAnimationFrame(f);
-    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), height: el.scrollHeight }`);
+    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }`);
   for (const dir of [1, -1, 1, -1]) await A.cdp('Input.synthesizeScrollGesture', { x: box.x, y: box.y, yDistance: dir * 4000, speed: 4000, repeatCount: 1 });
   const frames = await A(`const t = benchFrames; window.benchFrames = null; return t.slice(1).map((x, i) => x - t[i])`);
   const ink = eventLatencies(keys, 'KEY_PRESSED');
