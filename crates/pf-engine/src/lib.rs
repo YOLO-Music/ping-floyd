@@ -16,6 +16,7 @@ mod null;
 mod os;
 mod render;
 mod shm;
+mod stream;
 mod voices;
 mod wire;
 
