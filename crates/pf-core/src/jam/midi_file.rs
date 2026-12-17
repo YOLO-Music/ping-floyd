@@ -60,11 +60,23 @@ pub fn parts(bytes: &[u8]) -> Result<Vec<Part>, String> {
             match message {
                 MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
                     end(key.as_int(), &mut held); // a retrigger ends the old one
-                    held.insert((ch, key.as_int()), (at, vel.as_int().max(1)));
+                    held.insert((ch, key.as_int()), (at, vel.as_int()));
                 }
                 MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => end(key.as_int(), &mut held),
                 MidiMessage::ProgramChange { program } => chans.entry(ch).or_default().1 = program.as_int(),
                 _ => {}
+            }
+        }
+        // a note still on at the track's end stops there
+        for (ch, key) in held.keys().copied().collect::<Vec<_>>() {
+            if let Some((from, vel)) = held.remove(&(ch, key)) {
+                #[allow(clippy::cast_precision_loss)] // ticks
+                chans.entry(ch).or_default().0.extend([
+                    (from as f64 * scale).round(),
+                    ((at - from) as f64 * scale).round().max(1.0),
+                    f64::from(key),
+                    f64::from(vel),
+                ]);
             }
         }
         let (n_ch, mut k) = (chans.values().filter(|c| !c.0.is_empty()).count(), 0);
@@ -83,6 +95,7 @@ pub fn parts(bytes: &[u8]) -> Result<Vec<Part>, String> {
                 (_, true) if title.is_empty() => "Drums".to_owned(),
                 (false, _) if n_ch == 1 => title.clone(),
                 (false, _) => format!("{title} {k}"),
+                _ if n_ch > 1 => format!("Part {}.{k}", ti + 1),
                 _ => format!("Part {}", ti + 1),
             };
             let kind = match (drums, program) {
@@ -143,6 +156,21 @@ mod tests {
         assert_eq!(p[0].end, 720.0);
         assert_eq!((p[1].name.as_str(), p[1].kind, p[1].drums), ("Drums", "drums", true));
         assert_eq!(p[1].notes, [480.0, 120.0, 36.0, 127.0]);
+    }
+
+    #[test]
+    fn a_note_left_on_ends_with_the_track_and_channels_of_one_track_are_named_apart() {
+        let mut b = b"MThd\0\0\0\x06\0\0\0\x01\x01\xe0".to_vec(); // format 0, 480 PPQ
+        let t = [0x00, 0x90, 60, 100, 0x00, 0x91, 62, 100, 0x83, 0x60, 0x80, 60, 0]; // ch 2's note never ends
+        b.extend(b"MTrk");
+        b.extend((t.len() as u32).to_be_bytes());
+        b.extend(t);
+        let p = parts(&b).unwrap();
+        assert_eq!(
+            p.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["Part 1.1", "Part 1.2"]
+        );
+        assert_eq!(p[1].notes, [0.0, 480.0, 62.0, 100.0]);
     }
 
     #[test]
