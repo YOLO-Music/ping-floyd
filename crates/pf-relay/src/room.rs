@@ -153,6 +153,8 @@ pub struct Room {
     fails: HashMap<String, (u32, u64)>,
     times: HashMap<&'static str, HashMap<String, Vec<u64>>>,
     pub(crate) tickets: HashMap<String, Value>,
+    landed: HashMap<String, String>,
+    landed_order: std::collections::VecDeque<String>,
     pending_sounds: Vec<(u32, String)>,
     unlinks: Vec<String>,
     jam_dir_gone: bool,
@@ -198,6 +200,8 @@ impl Room {
             fails: HashMap::new(),
             times: HashMap::new(),
             tickets: HashMap::new(),
+            landed: HashMap::new(),
+            landed_order: std::collections::VecDeque::new(),
             pending_sounds: vec![],
             unlinks: vec![],
             jam_dir_gone: false,
@@ -1844,6 +1848,8 @@ impl Room {
     /// Everything the room keeps goes; it starts again from nothing (its password is the host's setting).
     fn erase(&mut self) {
         self.tickets.clear();
+        self.landed.clear();
+        self.landed_order.clear();
         self.history = CHANNELS.iter().map(|c| ((*c).to_string(), vec![])).collect();
         self.jams.clear();
         self.voice_channels = VOICE_CHANNELS.iter().map(|c| (*c).to_string()).collect();
@@ -1883,7 +1889,7 @@ fn history_obj(h: Vec<(String, Vec<Value>)>) -> Value {
 }
 
 mod jamroom;
-pub use jamroom::HttpEvent;
+pub use jamroom::{HttpEvent, TicketAnswer};
 
 impl Room {
     /// Quitting: sockets closed.
