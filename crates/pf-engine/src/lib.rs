@@ -1,0 +1,25 @@
+//! The audio engine as its own process, as pf-host was (#947): `pf-engine` owns the device, the strips, their
+//! plug-ins and editors, so a plug-in or driver crash restarts only it while the app's call stays up. The app
+//! drives it through [`Client`]: requests over a pipe, audio and meters in shared memory, and a supervisor that
+//! restarts it with the full state (ADR-024, ADR-030, ADR-032).
+
+mod callback;
+mod client;
+mod error;
+mod host;
+mod insert;
+mod null;
+mod os;
+mod shm;
+mod wire;
+
+pub use client::{CallReader, Client, Config, FriendsWriter, Notice};
+pub use error::Error;
+pub use host::serve;
+pub use wire::{
+    BackendKind, DeviceEntry, DeviceSpec, EngineEvent, InputSpec, InsertSpec, MixSpec, Request, SlotSpec, StripSpec,
+};
+
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;

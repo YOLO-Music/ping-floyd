@@ -1,4 +1,8 @@
-use pf_proto::{ErrorCode, MemberId, Ms, MsgId, Presence, Voice};
+use std::collections::BTreeMap;
+
+use pf_proto::{
+    ErrorCode, FileRef, Fwd, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply, SearchHit, Voice,
+};
 
 /// A view model whose revision goes up each time it changes.
 pub(crate) trait Revised {
@@ -65,6 +69,7 @@ pub enum Delivery {
 
 /// One message in a channel. `key` is stable while a pending message becomes the room's copy.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // a row's flags, as the UI draws them
 pub struct MessageVm {
     pub key: String,
     pub id: Option<MsgId>,
@@ -75,6 +80,63 @@ pub struct MessageVm {
     pub mine: bool,
     pub edited: bool,
     pub delivery: Delivery,
+    pub pinned: bool,
+    pub reply: Option<Reply>,
+    pub image: Option<ImageVm>,
+    pub poll: Option<PollVm>,
+    /// Emoji in the order the room keeps them.
+    pub reactions: Vec<ReactionVm>,
+    /// A forward says who wrote it first and where.
+    pub fwd: Option<Fwd>,
+    /// It @mentions us or @everyone (never our own, never a forward, which would ping the original's mentions again).
+    pub mentions_me: bool,
+    /// A file shared in chat: its card's data (the transfer itself is the data channel's).
+    pub file: Option<FileVm>,
+}
+
+/// A file card's data, from the message's `📎 name (size)` line and `[file:id]` tag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileVm {
+    pub id: String,
+    pub name: String,
+    /// The size as the sender wrote it ("3.2 MB").
+    pub size: String,
+    /// Set when the room keeps the bytes, so anyone downloads them with the sender gone.
+    pub stored: Option<FileRef>,
+}
+
+/// A picture's preview (a JPEG or GIF data URL) and its size, so the UI reserves room before it loads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageVm {
+    pub src: String,
+    pub w: Option<u32>,
+    pub h: Option<u32>,
+}
+
+/// One reaction chip: who reacted (names, as the room keeps them) and whether we did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReactionVm {
+    pub emoji: String,
+    pub who: Vec<String>,
+    pub mine: bool,
+}
+
+/// A poll card. `ends` is when it closes, if it does (the UI compares it with its clock).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PollVm {
+    pub question: String,
+    pub options: Vec<PollOptionVm>,
+    pub ends: Option<Ms>,
+    /// The option we voted for.
+    pub my_vote: Option<u32>,
+    /// `ends` has passed: the card stops taking votes.
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PollOptionVm {
+    pub text: String,
+    pub who: Vec<String>,
 }
 
 /// A text channel with its topic and messages, oldest first.
@@ -83,6 +145,28 @@ pub struct ChannelVm {
     pub name: String,
     pub topic: String,
     pub messages: Vec<MessageVm>,
+    /// When we last read it (the newest time we or another device marked).
+    pub read: Ms,
+    /// Messages from others newer than `read`.
+    pub unread: u32,
+    /// Of those, the ones that @mention us.
+    pub mentions: u32,
+    /// Names typing here now, never ours.
+    pub typing: Vec<String>,
+    /// The channel's pins, as the room last listed them (ask with `Command::Pins`).
+    pub pins: Vec<MessageVm>,
+}
+
+/// A direct-message conversation. Live only: the room stores nothing, and it ends with the session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmVm {
+    pub with: MemberId,
+    pub name: String,
+    pub messages: Vec<MessageVm>,
+    /// Messages from them since it was last read.
+    pub unread: u32,
+    /// They left the room: the box is off.
+    pub gone: bool,
 }
 
 /// All text channels.
@@ -90,8 +174,42 @@ pub struct ChannelVm {
 pub struct ChatVm {
     pub revision: u64,
     pub channels: Vec<ChannelVm>,
+    /// Open conversations, in the order they began.
+    pub dms: Vec<DmVm>,
+    /// The last search and its answer.
+    pub search: Option<SearchVm>,
+    /// The GIF picker's last search and its answer (More GIFs adds to `results`).
+    pub gifs: Option<GifsVm>,
+    /// Link previews by URL, each asked for once per session.
+    pub previews: BTreeMap<String, PreviewVm>,
 }
 revised!(ChatVm);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchVm {
+    pub q: String,
+    pub loading: bool,
+    pub hits: Vec<SearchHit>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GifsVm {
+    pub q: String,
+    pub loading: bool,
+    pub results: Vec<GifResult>,
+    /// Pass it back as `pos` for the next 50.
+    pub next: Option<String>,
+    pub error: Option<String>,
+}
+
+/// A link's card: asked, answered with none (stay a plain link), or a card.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PreviewVm {
+    Loading,
+    Unavailable,
+    Card(LinkPreview),
+}
 
 /// A member of the room, from the roster.
 #[derive(Debug, Clone, PartialEq)]
@@ -110,6 +228,12 @@ pub struct PersonVm {
     pub activity: Option<String>,
     /// Gone from the roster after our reconnect, kept for up to 20 s in case they're back.
     pub ghost: bool,
+    /// Their profile picture (a JPEG data URL); `None`: a letter avatar.
+    pub pic: Option<String>,
+    /// Their name colour and font, and about me.
+    pub profile: Option<Profile>,
+    /// No signed identity, on a room server (listed under Guests). Always false on a host, which checks none.
+    pub guest: bool,
 }
 
 /// A signed-in account that isn't here (worker only).
@@ -117,6 +241,7 @@ pub struct PersonVm {
 pub struct OfflineVm {
     pub who: String,
     pub name: String,
+    pub pic: Option<String>,
     pub seen: Ms,
 }
 
@@ -125,6 +250,7 @@ pub struct OfflineVm {
 pub struct PeopleVm {
     pub revision: u64,
     pub members: Vec<PersonVm>,
+    /// Accounts seen before and not here now, last seen first, at most 100.
     pub offline: Vec<OfflineVm>,
 }
 revised!(PeopleVm);
