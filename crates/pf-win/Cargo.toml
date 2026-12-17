@@ -1,0 +1,14 @@
+[package]
+name = "pf-win"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Windows' own spell checker (MIT OR Apache-2.0; already in the tree through gpui)
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com"]
+
+[lints]
+workspace = true
