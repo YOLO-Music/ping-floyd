@@ -47,7 +47,6 @@ impl Slider {
 }
 
 /// A slider named `label` showing `value`; `on_change` gets each new value.
-#[allow(clippy::too_many_lines)] // one control: track, thumb, keys, drag
 pub fn slider(
     id: impl Into<ElementId>,
     label: &str,
@@ -56,6 +55,30 @@ pub fn slider(
     on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    slider_tinted(
+        id,
+        label,
+        value,
+        range,
+        on_change,
+        window,
+        cx,
+        crate::palette::pal().accent,
+    )
+}
+
+/// `slider` with its fill in `fill` (a jam track's colour).
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // one control: track, thumb, keys, drag
+pub fn slider_tinted(
+    id: impl Into<ElementId>,
+    label: &str,
+    value: f64,
+    range: Slider,
+    on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+    fill: u32,
 ) -> gpui::Stateful<gpui::Div> {
     let id: ElementId = id.into();
     // The track's bounds: written by the canvas in prepaint, read by mouse events.
@@ -147,12 +170,7 @@ pub fn slider(
                 .rounded_full()
                 .overflow_hidden()
                 .bg(rgb(crate::mixer::look::well_color()))
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(frac as f32))
-                        .bg(rgb(crate::palette::pal().accent)),
-                ),
+                .child(div().h_full().w(gpui::relative(frac as f32)).bg(rgb(fill))),
         )
         .child(
             canvas(

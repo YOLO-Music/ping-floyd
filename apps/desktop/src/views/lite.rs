@@ -298,7 +298,7 @@ impl Shell {
         tag: &str,
         cx: &mut Context<Self>,
     ) {
-        self.notify_view();
+        self.notify_view(cx);
         let now = now_ms();
         let url = crate::rooms::room_url(&self.server, key).0;
         let n = &self.notify_ui.core;

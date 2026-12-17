@@ -7,13 +7,15 @@
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
 mod bounce;
+mod lcd;
+mod members;
 mod midi;
 mod mix;
 mod model;
 mod notes;
 pub mod play;
 mod rec;
-mod side;
+pub mod side;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -53,7 +55,7 @@ use crate::mixer::look::{glow, lamp_text, light, line, mix, shadow, tint, well_c
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::icons::icon;
-use crate::widgets::{Menu, MenuItem, Slider, slider};
+use crate::widgets::{Menu, MenuItem, Slider, slider_tinted};
 
 const HEAD_W: f32 = 236.;
 /// Text on a lit lamp and the waveforms' shade: dark on the light lamp and track colours in every theme.
@@ -288,6 +290,8 @@ pub struct JamView {
     /// The song chat beside the tracks, and whether it is shown.
     sc: side::SongChat,
     nt: notes::NotesState,
+    /// The LCD's tempo and meter: scrub and click-to-type (#1194).
+    lcd: lcd::Lcd,
     side: side::Side,
     /// A bar to go to once the song opened by a link has its document.
     go_bar: Option<u32>,
@@ -402,6 +406,7 @@ impl JamView {
             join_offer: None,
             sc: side::SongChat::new(cx),
             nt: notes::NotesState::new(cx),
+            lcd: lcd::Lcd::new(cx),
             side: side::Side::None,
             go_bar: None,
             link_song: None,
@@ -1274,6 +1279,9 @@ impl JamView {
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.lcd_move(e, cx) {
+            return;
+        }
         if self.mark_drag.is_some() {
             let (x, beat) = (self.local(e.position).0, self.song.as_ref().map(|s| s.beat()));
             let at = self.geo.at(x);
@@ -1343,7 +1351,10 @@ impl JamView {
         cx.notify();
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lcd_up(window, cx) {
+            return;
+        }
         if let Some((id, beat)) = self.mark_drag.take() {
             let moved = self
                 .song
@@ -1981,7 +1992,11 @@ impl JamView {
                     .flex()
                     .items_center()
                     .child(edit("jam-bpm-down", "−", "Tempo down (Shift: 10)", "bpm", -1.0))
-                    .child(field(format!("{}", s.bpm), "BPM").px_0())
+                    .child(self.lcd_field(
+                        lcd::Field::Bpm,
+                        field(format!("{}", self.lcd_value(lcd::Field::Bpm, s)), "BPM").px_0(),
+                        cx,
+                    ))
                     .child(edit("jam-bpm-up", "+", "Tempo up (Shift: 10)", "bpm", 1.0)),
             )
             .child(hair())
@@ -1990,7 +2005,11 @@ impl JamView {
                     .flex()
                     .items_center()
                     .child(edit("jam-beats-down", "−", "Fewer beats in a bar", "beats", -1.0))
-                    .child(field(format!("{}/4", s.beats), "METER").px_0())
+                    .child(self.lcd_field(
+                        lcd::Field::Beats,
+                        field(format!("{}/4", self.lcd_value(lcd::Field::Beats, s)), "METER").px_0(),
+                        cx,
+                    ))
                     .child(edit("jam-beats-up", "+", "More beats in a bar", "beats", 1.0)),
             );
         let mut rec = self.render_rec(cx).into_iter();
@@ -2110,6 +2129,7 @@ impl JamView {
             sub = sub.child(click_well);
         }
         row = row.child(lcd).child(div().flex_1().min_w(u(0.)));
+        let stack = self.avatar_stack(s, cx);
         let history = bar_well()
             .child(
                 ibtn("jam-undo", "undo-2", "Undo (Ctrl/⌘ + Z)", false, LIT)
@@ -2148,6 +2168,7 @@ impl JamView {
         if compact {
             row = row.child(Self::more_button(cx));
         } else {
+            row = row.children(stack);
             if roomy {
                 row = row.child(history).child(lamps).child(files);
             } else {
@@ -2300,26 +2321,10 @@ impl JamView {
         let ro = self.read_only();
         // a lifted header follows the pointer while the others slide into the places they would take
         let lifted = self.reorder.filter(|(f, ..)| *f < rows.len());
-        let slots: Vec<f32> = match lifted {
-            None => rows.iter().map(|r| r.y).collect(),
-            Some((f, py, _)) => {
-                let mut order: Vec<usize> = (0..rows.len()).filter(|k| *k != f).collect();
-                order.insert(drop_index(rows, f, py), f);
-                let mut y = 0.;
-                let mut out = vec![0.; rows.len()];
-                for k in order {
-                    out[k] = y;
-                    y += rows[k].h;
-                }
-                out
-            }
-        };
+        let slots = slots(rows, lifted);
         for (i, (t, r)) in s.tracks.iter().zip(rows).enumerate() {
             let up = matches!(lifted, Some((f, ..)) if f == i);
-            let top = match lifted {
-                Some((f, py, g)) if f == i => py - g,
-                _ => slots[i],
-            } - self.y0;
+            let top = slots[i] - self.y0;
             let ry = r.y;
             if top + r.h < 0. || top > view_h {
                 continue;
@@ -2366,7 +2371,7 @@ impl JamView {
             let db = volume_db(t);
             let me = cx.weak_entity();
             let track = t.clone();
-            let volume = slider(
+            let volume = slider_tinted(
                 ("jam-volume", i),
                 &format!("{} volume for everyone", t.name),
                 db.max(-60.0),
@@ -2385,6 +2390,7 @@ impl JamView {
                 },
                 window,
                 cx,
+                color_of(t, i),
             )
             .flex_1()
             .min_w(u(40.))
@@ -2566,8 +2572,9 @@ impl JamView {
         out.extend(self.render_flags(s, cx));
         let news = self.vm.open.as_ref().map_or(&[][..], |o| o.news.as_slice());
         let view_h = un(self.bounds.get().size.height);
-        for (t, r) in s.tracks.iter().zip(rows) {
-            let top = RULER_H + r.y - self.y0;
+        let slots = slots(rows, self.reorder);
+        for ((t, r), y) in s.tracks.iter().zip(rows).zip(slots) {
+            let top = RULER_H + y - self.y0;
             if top + r.h < RULER_H || top > view_h {
                 continue;
             }
@@ -2635,6 +2642,23 @@ impl JamView {
     }
 }
 
+/// Each row's y in the tracks: a lifted row follows the pointer while the others slide into the places they would take.
+fn slots(rows: &[Row], lifted: Option<(usize, f32, f32)>) -> Vec<f32> {
+    let Some((f, py, g)) = lifted.filter(|(f, ..)| *f < rows.len()) else {
+        return rows.iter().map(|r| r.y).collect();
+    };
+    let mut order: Vec<usize> = (0..rows.len()).filter(|k| *k != f).collect();
+    order.insert(drop_index(rows, f, py), f);
+    let mut y = 0.;
+    let mut out = vec![0.; rows.len()];
+    for k in order {
+        out[k] = y;
+        y += rows[k].h;
+    }
+    out[f] = py - g;
+    out
+}
+
 /// Where a lifted header lands: the number of other rows whose middle is above the pointer.
 fn drop_index(rows: &[Row], from: usize, y: f32) -> usize {
     rows.iter()
@@ -2649,6 +2673,8 @@ struct Paint {
     song: Rc<Song>,
     geo: Geo,
     rows: Vec<Row>,
+    /// Each row's y (a lifted track's regions travel with its header).
+    tops: Vec<f32>,
     y0: f32,
     sel: BTreeSet<String>,
     folders: BTreeSet<String>,
@@ -2697,7 +2723,17 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     let a = Area(b.origin);
     let (w, h) = (un(b.size.width), un(b.size.height));
     let g = p.geo;
-    let mut q = |r: Bounds<Pixels>, c: Rgba| window.paint_quad(fill(r, c));
+    // (corner radius, border width) in design pixels: set around a region's own quads, else square fills
+    let st = Cell::new((0f32, 0f32));
+    let mut q = |r: Bounds<Pixels>, c: Rgba| {
+        let (rad, bw) = st.get();
+        let pq = if bw > 0. {
+            fill(r, gpui::transparent_black()).border_widths(u(bw)).border_color(c)
+        } else {
+            fill(r, c)
+        };
+        window.paint_quad(pq.corner_radii(u(rad)));
+    };
     q(a.r(0., 0., w, h), rgb(if light() { pal().bg } else { pal().deep }));
     q(a.r(0., 0., w, CYCLE_H + PUNCH_H), rgb(pal().panel));
     q(
@@ -2745,8 +2781,8 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(CYCLE, 0.06));
         }
     }
-    for (ti, (t, r)) in p.song.tracks.iter().zip(&p.rows).enumerate() {
-        let top = RULER_H + r.y - p.y0;
+    for (ti, ((t, r), y)) in p.song.tracks.iter().zip(&p.rows).zip(&p.tops).enumerate() {
+        let top = RULER_H + y - p.y0;
         if top + r.h < RULER_H || top > h {
             continue;
         }
@@ -2761,14 +2797,29 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             let span = (x0.max(0.0) as f32, x1.min(g.width) as f32);
             let (l, rr) = span;
             let bh = r.base - 3.;
-            region_fill(&mut q, a.r(l, top + 1., rr - l, bh), hue, t.mute);
+            // rounded like Logic's: the gradient's end colour as the base, the gradient between the corners, a rounded tab
+            let rad = REGION_R.min((rr - l) / 2.);
+            st.set((rad, 0.));
+            q(a.r(l, top + 1., rr - l, bh), rgb(region_base(hue, t.mute)));
             q(a.r(l, top + 1., rr - l, NAME_H), rgb(tab));
-            outline(&mut q, a.r(l, top + 1., rr - l, bh), alpha(hue, 0.85), 1.);
+            st.set((0., 0.));
+            region_fill(
+                &mut q,
+                a.r(l, top + 1. + NAME_H / 2., rr - l, bh - NAME_H / 2. - rad),
+                hue,
+                t.mute,
+            );
+            q(a.r(l, top + 1. + NAME_H / 2., rr - l, NAME_H / 2.), rgb(tab));
+            st.set((rad, 1.));
+            q(a.r(l, top + 1., rr - l, bh), alpha(hue, 0.85));
+            st.set((0., 0.));
             let body = (top + 1. + NAME_H, bh - NAME_H);
             wave(&mut q, a, p, c, None, span, body);
             fades(&mut q, a, &g, c, span, body);
             if p.sel.contains(&c.key) {
-                frame(&mut q, a.r(l, top + 1., rr - l, bh));
+                st.set((rad, 2.));
+                q(a.r(l, top + 1., rr - l, bh), rgb(0x00ff_ffff));
+                st.set((0., 0.));
             }
             if !p.folders.contains(&c.key) || c.lanes.len() < 2 {
                 continue;
@@ -2814,6 +2865,19 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     }
 }
 
+/// The corner radius of a region (design pixels).
+const REGION_R: f32 = 5.;
+
+/// The gradient's bottom colour: what a region's rounded base is filled with.
+fn region_base(hue: u32, muted: bool) -> u32 {
+    let hue = if muted { mix(hue, 0x0080_8080, 0.6) } else { hue };
+    if light() {
+        mix(hue, 0x00ff_ffff, 0.7)
+    } else {
+        mix(hue, 0x0000_0000, 0.58)
+    }
+}
+
 /// A region's body: a vertical gradient of its track colour (toward black in the dark themes, white in the light
 /// ones), drawn as 2 px bands; a muted track's at 40% of its colour.
 fn region_fill(q: &mut impl FnMut(Bounds<Pixels>, Rgba), r: Bounds<Pixels>, hue: u32, muted: bool) {
@@ -2831,10 +2895,6 @@ fn region_fill(q: &mut impl FnMut(Bounds<Pixels>, Rgba), r: Bounds<Pixels>, hue:
         let band = Bounds::new(point(r.origin.x, px(top + y)), size(r.size.width, px((h - y).min(2.))));
         q(band, rgb(c));
     }
-}
-
-fn frame(q: &mut impl FnMut(Bounds<Pixels>, Rgba), r: Bounds<Pixels>) {
-    outline(q, r, rgb(0x00ff_ffff), 2.);
 }
 
 /// A rectangle's edges, `t` pixels thick.
@@ -3095,6 +3155,7 @@ impl Render for JamView {
         let p = Paint {
             song: shown.clone(),
             geo: self.geo,
+            tops: slots(&rows, self.reorder),
             rows: rows.clone(),
             y0: self.y0,
             sel: self.sel.clone(),
