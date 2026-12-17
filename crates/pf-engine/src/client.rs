@@ -94,6 +94,7 @@ struct State {
     monitor: Option<(bool, usize)>,
     protect: Option<bool>,
     direct: Option<bool>,
+    track_send: Option<bool>,
     /// The jam room's last `JamSong` and `JamLoop` (the transport itself isn't resent: a restart stops it).
     jam_song: Option<Request>,
     jam_loop: Option<Request>,
@@ -541,6 +542,7 @@ impl State {
             Request::Monitor { on, first_output } => self.monitor = Some((*on, *first_output)),
             Request::Protect { on } => self.protect = Some(*on),
             Request::Direct { on } => self.direct = Some(*on),
+            Request::TrackSend { on } => self.track_send = Some(*on),
             Request::Gate { strip, gate } => {
                 if let Some(s) = self.strips.get_mut(*strip) {
                     s.gate = Some(*gate);
@@ -638,6 +640,9 @@ impl State {
         }
         if let Some(on) = self.direct {
             all.push(Request::Direct { on });
+        }
+        if let Some(on) = self.track_send {
+            all.push(Request::TrackSend { on });
         }
         for (slot, source) in self.aux.iter().enumerate().filter(|(_, s)| s.is_some()) {
             all.push(Request::Aux {

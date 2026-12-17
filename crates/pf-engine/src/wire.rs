@@ -68,6 +68,12 @@ pub enum Request {
         /// On.
         on: bool,
     },
+    /// The track bus (the backing track and the jam song, never its click) onto the instrument track to friends,
+    /// the device's round trip later so it reaches them in time with what you play to it (off by default).
+    TrackSend {
+        /// On.
+        on: bool,
+    },
     /// A lone plain mic goes to friends as it is: no Protect, no soft clip on the voice track (off by default).
     Direct {
         /// On.
@@ -872,6 +878,7 @@ mod tests {
                 },
             },
             Request::Protect { on: false },
+            Request::TrackSend { on: true },
             Request::OpenInput {
                 input: super::InputPick {
                     label: "Default - Microphone (Yeti)".into(),

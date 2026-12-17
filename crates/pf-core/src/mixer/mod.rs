@@ -192,6 +192,12 @@ pub enum MixerCommand {
     },
     /// Protect from clipping, on the master (To call).
     Protect(bool),
+    /// The Song strip's Track send lamp: the backing track and the jam song to friends on the instrument track.
+    /// Saved once pressed; until then it follows the Low latency strips' Send (today's `trackSend`).
+    TrackSend(bool),
+    /// A play for everyone runs (or ended): friends play their own copy, so the track bus's Send is off meanwhile,
+    /// and back as it was after, unless it was turned on meanwhile.
+    Together(bool),
     /// Put a scanned plug-in in a slot (empty, or replace), or empty it with `None`.
     Place {
         at: SlotAt,
@@ -420,6 +426,10 @@ pub enum EngineChange {
         to: (usize, usize),
     },
     Protect {
+        on: bool,
+    },
+    /// The track bus (the backing track and the jam song) onto the instrument track to friends.
+    TrackSend {
         on: bool,
     },
     Gate {
@@ -677,6 +687,11 @@ pub struct Mixer {
     last_scene: Option<String>,
     /// The Scenes panel's last word: saved, loaded, what was left out.
     scene_status: Option<String>,
+    /// The track bus's Send once its lamp was pressed (saved under `trackSend`); `None` follows the guitars.
+    track_send: Option<bool>,
+    /// A play for everyone runs, and the track Send it turned off, to put back after.
+    together: bool,
+    track_was: Option<bool>,
 }
 
 /// The aux slots' apps and the output device, as the engine was told.
@@ -685,6 +700,7 @@ struct Sent {
     aux: [Option<AuxSource>; AUX],
     output: Option<String>,
     direct: bool,
+    track_send: bool,
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -752,6 +768,9 @@ impl Mixer {
             presets: Vec::new(),
             last_scene: None,
             scene_status: None,
+            track_send: st.get("trackSend").and_then(|t| t.parse().ok()),
+            together: false,
+            track_was: None,
         };
         m.reread(st);
         for input in inputs {
@@ -1000,7 +1019,30 @@ impl Mixer {
             self.sent.direct = direct;
             out.push(EngineChange::Direct(direct));
         }
+        let track = self.track_sends();
+        if track != self.sent.track_send {
+            self.sent.track_send = track;
+            out.push(EngineChange::TrackSend { on: track });
+        }
         out
+    }
+
+    /// The track bus goes to friends: its lamp as pressed, else while any Low latency strip sends.
+    pub(crate) fn track_sends(&self) -> bool {
+        self.track_send.unwrap_or_else(|| {
+            self.strips
+                .iter()
+                .any(|s| s.low_latency() && s.input.send && !s.input.muted)
+        })
+    }
+
+    /// The instrument track carries something: a Low latency strip sends, or the track bus does.
+    pub(crate) fn instrument_sends(&self) -> bool {
+        self.track_sends()
+            || self
+                .strips
+                .iter()
+                .any(|s| s.low_latency() && s.input.send && !s.input.muted)
     }
 
     /// A lone plain mic, nothing on it that adds gain: it goes to friends as captured (today's direct mic, whose
@@ -1099,6 +1141,24 @@ impl Mixer {
                 self.protect = on;
                 st.set("protect", if on { "on" } else { "off" });
                 return vec![EngineChange::Protect { on }];
+            }
+            C::TrackSend(on) => {
+                self.track_send = Some(on);
+                st.set("trackSend", if on { "true" } else { "false" });
+                return vec![];
+            }
+            C::Together(true) => {
+                if !std::mem::replace(&mut self.together, true) {
+                    self.track_was = self.track_send;
+                }
+                self.track_send = Some(false);
+                return vec![];
+            }
+            C::Together(false) => {
+                if std::mem::take(&mut self.together) && self.track_send == Some(false) {
+                    self.track_send = self.track_was;
+                }
+                return vec![];
             }
             C::Resync => {
                 self.sent = Sent::default(); // a new engine: nothing told yet
