@@ -6,6 +6,8 @@
 // timeline geometry: x, y, t(rack), c(lip), k (lane) read as the maths they are; positions are whole samples, so
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
+mod midi;
+mod mix;
 mod model;
 pub mod play;
 mod rec;
@@ -254,6 +256,7 @@ pub struct JamView {
     peaks: HashMap<String, Option<Arc<[i8]>>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     player: play::Player,
+    mix: mix::Mix,
     rec: rec::Rec,
     /// Your solo: track ids (as JSON text). Your own, never the song's.
     solo: BTreeSet<String>,
@@ -307,6 +310,7 @@ impl JamView {
             }
         })
         .detach();
+        Self::watch_mixer(player.mixer_vms(), cx);
         // regions dragged out (#1007's grip): its lines go to the status line
         let drag_out = dir.clone().map(|d| {
             let out = cx.new(|_| DragOut::new(d));
@@ -349,6 +353,7 @@ impl JamView {
             peaks: HashMap::new(),
             bounds: Rc::new(Cell::new(Bounds::default())),
             player,
+            mix: mix::Mix::default(),
             rec: rec::Rec::default(),
             solo: BTreeSet::new(),
             copied: Vec::new(),
@@ -454,6 +459,7 @@ impl JamView {
             self.rec_stopped();
             self.player.hold(id.is_some());
             self.song_id = id;
+            self.mix_sync(); // off for a song closed; a new one's racks follow its plan
             self.sel.clear();
             self.folders.clear();
             self.transport = Transport::default();
@@ -530,7 +536,10 @@ impl JamView {
                 })
                 .detach();
             }
-            JamEvent::Engine(c) => self.player.plan(c),
+            JamEvent::Engine(c) => {
+                self.player.plan(c);
+                self.mix_sync();
+            }
             JamEvent::Together(t) => self.together(t, cx),
             JamEvent::Layout(_) | JamEvent::Opened(_) => {}
         }
@@ -979,9 +988,13 @@ impl JamView {
                 .and_then(|e| e.to_str())
                 .map_or_else(String::new, str::to_ascii_lowercase);
             let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("Import").to_owned();
+            if matches!(ext.as_str(), "mid" | "midi") {
+                self.import_midi(&path, &name, start);
+                continue;
+            }
             if !EXTS.contains(&ext.as_str()) {
                 self.status = Some(format!(
-                    "{name}: only audio files go on a song (WAV, FLAC, MP3, Ogg, AIFF)."
+                    "{name}: only audio files go on a song (WAV, FLAC, MP3, Ogg, AIFF) or MIDI (.mid)."
                 ));
                 continue;
             }
@@ -1972,8 +1985,10 @@ impl JamView {
         } else {
             sub = sub.child(zoom_well);
         }
-        row = row.child(files);
-        row = row.child(self.chat_button(cx));
+        row = row
+            .child(files)
+            .child(self.chat_button(cx))
+            .child(self.render_mix_switch(cx));
         if news > 0 {
             row = row.child(
                 btn(
@@ -2938,7 +2953,6 @@ impl Render for JamView {
             .children(self.render_ask(cx))
             .child(
                 div()
-                    .id("jam-tracks-row")
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
@@ -2946,6 +2960,7 @@ impl Render for JamView {
                     .child(lanes)
                     .children(self.render_side(cx)),
             )
+            .children(self.render_console(cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
             .children(self.render_region_bar(&shown, cx))
             .children(self.render_status())

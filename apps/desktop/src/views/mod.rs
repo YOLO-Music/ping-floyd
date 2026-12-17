@@ -23,6 +23,7 @@ mod effects;
 mod events;
 mod files;
 mod find;
+mod ingame;
 mod notify;
 mod people;
 mod player;
@@ -213,6 +214,8 @@ pub fn bind_keys(cx: &mut App) {
     jam::bind_keys(cx);
 }
 
+use crate::palette::away_from;
+
 /// A labelled button a screen reader can find and press.
 fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     crate::widgets::a11y::focus_ring(
@@ -225,10 +228,13 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
             .px_3()
             .py_1()
             .rounded(gpui::rems(6. / 16.))
-            .bg(rgb(pal().accent))
             .text_color(rgb(pal().on_accent)),
     )
     .child(label)
+    .cursor_pointer()
+    .bg(rgb(pal().accent))
+    .hover(|s| s.bg(rgb(away_from(pal().accent, pal().on_accent, 0.12))))
+    .active(|s| s.bg(rgb(away_from(pal().accent, pal().on_accent, 0.22))))
 }
 
 /// The colours in force (the user's theme and accent).
@@ -249,10 +255,13 @@ fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -
             .px_3()
             .py_1()
             .rounded(gpui::rems(6. / 16.))
-            .bg(rgb(pal().row))
             .text_color(rgb(pal().text)),
     )
     .child(label)
+    .cursor_pointer()
+    .bg(rgb(pal().row))
+    .hover(|s| s.bg(rgb(away_from(pal().row, pal().text, 0.1))))
+    .active(|s| s.bg(rgb(away_from(pal().row, pal().text, 0.2))))
 }
 
 type Then = Box<dyn FnOnce(&mut Shell, &mut Context<Shell>)>;
@@ -329,6 +338,8 @@ pub struct Shell {
     react_use: BTreeMap<String, u32>,
     saved_msgs: Vec<saved::SavedMsg>,
     menu: Option<overlay::OpenMenu>,
+    /// The menu being opened came from Shift+F10 or the Menu key: light its first row.
+    menu_by_key: bool,
     modal: Option<overlay::Modal>,
     host_ui: host::HostUi,
     name: Entity<TextInput>,
@@ -338,10 +349,16 @@ pub struct Shell {
     focus: Option<Focus>,
     /// The jam room, and what fills the room view: the chat or it.
     jam: Entity<jam::JamView>,
+    /// The jam room's view model, read for whether a take is under way (the switcher won't leave it).
+    jam_vm: watch::Receiver<JamVm>,
     pane: Pane,
     started: Instant,
     bench_log: Option<PathBuf>,
     keys: crate::keys::Keys,
+    /// The global hotkeys and push-to-talk (shortcuts.rs).
+    hot: shortcuts::Hot,
+    /// The in-game overlay (ingame.rs).
+    ingame: ingame::IngameUi,
     settings: PathBuf,
     switcher: Option<shortcuts::Switcher>,
     shortcuts: Option<shortcuts::Shortcuts>,
@@ -435,6 +452,7 @@ impl Shell {
         }));
         let (jam_tx, jam_vms, jam_dir) = (w.commands.clone(), w.jam, w.settings.join("jam"));
         let jam_chat = w.chat.clone();
+        let jam_vm = jam_vms.clone();
         let prefs = prefs::load(&w.settings);
         crate::palette::apply(prefs.theme(), prefs.accent_rgb(), false);
         let admin_in = AdminInputs {
@@ -567,6 +585,7 @@ impl Shell {
             react_use: Self::load_react_use(&w.settings),
             saved_msgs: Self::load_saved(&w.settings),
             menu: None,
+            menu_by_key: false,
             modal: None,
             name,
             address,
@@ -574,10 +593,13 @@ impl Shell {
             message,
             focus: Some(Focus::Join),
             jam,
+            jam_vm,
             pane: Pane::Chat,
             started: w.started,
             bench_log: w.bench_log,
             keys: crate::keys::Keys::load(&w.settings),
+            hot: shortcuts::Hot::default(),
+            ingame: ingame::IngameUi::default(),
             settings: w.settings.clone(),
             switcher: None,
             shortcuts: None,
@@ -734,7 +756,13 @@ impl Shell {
             Event::Reminder(r) => self.reminded(&r.text, cx),
             Event::JamAlert(a) => self.jam_alert(&a),
             // the jam room's file transfers and engine commands: its view runs them
-            Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
+            Event::Jam(e) => {
+                // the dock's Click is lit while the shared metronome runs
+                if let JamEvent::Together(pf_core::jam::together::TogetherEvent::Click(g)) = &e {
+                    self.voice_ui.feed.click = g.is_some();
+                }
+                self.jam.update(cx, |j, cx| j.event(e, cx));
+            }
             Event::Sound { url, .. } => self.board_play(url, cx),
             Event::Moved => {}
             Event::Effects(_) if self.notify_ui.hidden => {}
@@ -881,10 +909,15 @@ impl Shell {
         let opening = crate::mixer::open(self.mixer.clone(), cx);
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
-            this.update(cx, |s, _| {
+            this.update(cx, |s, scx| {
                 s.mixer_opening = false;
                 match opened {
-                    Ok(h) => s.mixer_window = Some(h),
+                    Ok(h) => {
+                        // push-to-talk works with the mixer focused too
+                        let shell = scx.weak_entity();
+                        h.update(scx, |m, _, _| m.ptt = Some(shell)).ok();
+                        s.mixer_window = Some(h);
+                    }
                     Err(e) => tracing::warn!("opening the mixer: {e:#}"),
                 }
             })
@@ -895,8 +928,12 @@ impl Shell {
 }
 
 impl Render for Shell {
+    #[allow(clippy::too_many_lines)] // the window's element tree
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.baby_frame();
+        if let Some(said) = self.announcer.take_unsaid() {
+            crate::platform::announce(window, &said);
+        }
         if let Some(file) = self.bench_log.take() {
             // the first render is the first interactive frame
             if let Err(e) = write_bench_line(&file, self.started) {
@@ -980,7 +1017,12 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
             // any input ends auto idle
-            .capture_key_down(cx.listener(|s, _, _, _| s.people_input()))
+            .capture_key_down(cx.listener(|s, e, w, cx| {
+                s.people_input();
+                let typing = s.typing(w, cx);
+                s.ptt_down(e, typing);
+            }))
+            .capture_key_up(cx.listener(|s, e, _, cx| s.ptt_up(e, cx)))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
             .flex()
             .flex_col()

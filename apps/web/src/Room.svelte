@@ -2,19 +2,38 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker } from './core.svelte.js';
+  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera, stopSounds, share } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
   import People from './People.svelte';
   import Sheet from './Sheet.svelte';
+  import Mixer from './Mixer.svelte';
+  import Soundboard from './Soundboard.svelte';
+  import Saved from './Saved.svelte';
+  import NotifySheet from './NotifySheet.svelte';
+  import Settings from './Settings.svelte';
+  import ShareSheet from './ShareSheet.svelte';
   import Icon from './Icon.svelte';
   import { longpress } from './longpress.js';
 
   const self = $derived(me());
   const here = $derived(myVoice());
+  $effect(() => {
+    if (self?.deafened) stopSounds(); // Deafen stops the soundboard
+  });
+  let mixer = $state(false);
+  let sharing = $state(false);
+  let board = $state(false);
+  $effect(() => {
+    if (!here) mixer = board = sharing = false;
+  });
   const channels = $derived(core.chat.channels);
   const news = $derived(channels.some((c) => c.unread > 0) || core.chat.dms.some((d) => d.unread > 0));
+  const nv = $derived(core.notifyVm);
+  // amber while the channel (or the room) is muted (#998); a muted channel never looks unread
+  const muted = (name) => nv.muted != null || nv.channels[name]?.muted != null;
+  const roomMuted = $derived(ui.view.kind === 'channel' && muted(ui.view.name));
   const dm = $derived(ui.view.kind === 'dm' ? core.chat.dms.find((d) => d.with === ui.view.with) : null);
 
   // a channel that's gone (or none picked yet): the first one
@@ -175,12 +194,12 @@
       <button class="room-icon add" aria-label="Join another room" onclick={leaveRoom}>+</button>
     </nav>
     <aside class="sidebar">
-      <h2 class="room-name">{session.address}</h2>
+      <h2 class="room-name">{session.address}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button></h2>
       <h3>Text channels</h3>
       <ul>
         {#each channels as c (c.name)}
           <li>
-            <button class="chan" class:here={ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0} onclick={() => pickChannel(c.name)}>
+            <button class="chan" class:here={ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} onclick={() => pickChannel(c.name)}>
               # {c.name}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
             </button>
           </li>
@@ -217,7 +236,7 @@
       {#if ui.phone}
         <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}>☰</button>
       {/if}
-      <h1 class="title">{title}</h1>
+      <h1 class="title" class:muted={roomMuted}>{title}</h1>
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
       {#if !ui.phone || ui.tab === 'chat'}
         <button class="icon" aria-label="Search" onclick={() => (searching = true)}>🔍</button>
@@ -243,6 +262,12 @@
         <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}
           ><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button
         >
+        <button class="icon cam" aria-pressed={camera.on} aria-label={camera.on ? 'Turn camera off' : 'Turn camera on'} onclick={() => setCamera(!camera.on)}><Icon name={camera.on ? 'video' : 'video-off'} /></button>
+        <button class="icon share-btn" class:live={share.on} class:dot={core.room.call.shares.length > 0} aria-haspopup="dialog" aria-pressed={share.on} aria-label="Screen share" onclick={() => (sharing = true)}
+          ><Icon name={share.on ? 'monitor-up' : 'monitor'} /></button
+        >
+        <button class="icon mixer-btn" aria-haspopup="dialog" aria-label="Mixer" onclick={() => (mixer = true)}><Icon name="sliders-horizontal" /></button>
+        <button class="icon board-btn" aria-haspopup="dialog" aria-label="Soundboard" onclick={() => (board = true)}><Icon name="audio-lines" /></button>
         {#if iphone}
           <!-- iPhone: the loudspeaker (pressed, the default) or the earpiece -->
           <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
@@ -262,6 +287,18 @@
     {/if}
   </div>
 </div>
+
+{#if mixer}
+  <Mixer onclose={() => (mixer = false)} />
+{/if}
+
+{#if sharing}
+  <ShareSheet onclose={() => (sharing = false)} />
+{/if}
+
+{#if board}
+  <Soundboard onclose={() => (board = false)} />
+{/if}
 
 {#if roomMenu}
   {@const r = roomMenu.room}
@@ -305,8 +342,17 @@
     <div class="rows">
       <button onclick={showPins}>Pinned messages</button>
       <button onclick={() => (more = 'mentions')}>Mentions</button>
+      <button onclick={() => (more = 'saved')}>Saved messages</button>
+      <button onclick={() => (more = 'notify')}>Notifications</button>
+      <button onclick={() => (more = 'settings')}>Settings</button>
     </div>
   </Sheet>
+{:else if more === 'saved'}
+  <Saved onclose={() => (more = null)} />
+{:else if more === 'settings'}
+  <Settings onclose={() => (more = null)} onnotify={() => (more = 'notify')} />
+{:else if more === 'notify'}
+  <NotifySheet onclose={() => (more = null)} />
 {:else if more === 'pins' || more === 'mentions'}
   <Sheet label={more === 'pins' ? 'Pinned messages' : 'Mentions'} onclose={() => (more = null)}>
     <h2 class="sheet-title">{more === 'pins' ? 'Pinned messages' : 'Mentions'}</h2>

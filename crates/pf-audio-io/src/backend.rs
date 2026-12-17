@@ -24,6 +24,9 @@ pub struct DeviceInfo {
     /// Buffer sizes the device can really deliver, with [`BufferSize::Device`] for a device fixed at
     /// its own period (shared WASAPI, a one-size ASIO driver); the picker offers only these.
     pub buffer_sizes: Vec<BufferSize>,
+    /// Each input's name where the driver gives one (ASIO, Core Audio), else empty: an interface's
+    /// "Loopback 1" and "Loopback 2" are found by it.
+    pub input_names: Vec<String>,
 }
 
 /// A device driver API on this OS.
@@ -60,6 +63,12 @@ pub trait Stream: Send {
     /// Virtual devices often report 0, so the engine treats this as a hint and prefers a measured
     /// round trip when it has one (ADR-013).
     fn reported_latency_frames(&self) -> Option<u32> {
+        None
+    }
+
+    /// The output's own share of [`Stream::reported_latency_frames`], where the driver reports it apart (ASIO,
+    /// Core Audio); `None` where it reports only the sum.
+    fn reported_output_latency_frames(&self) -> Option<u32> {
         None
     }
 

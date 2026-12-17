@@ -222,6 +222,8 @@ fn describe(device: &IMMDevice, flow: EDataFlow, mode: WasapiMode) -> Result<Dev
         outputs,
         sample_rates,
         buffer_sizes,
+        // an endpoint's channels have no names: the endpoint is the name
+        input_names: Vec::new(),
     })
 }
 

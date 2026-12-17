@@ -29,6 +29,13 @@ pub fn toggle(
     .child(name)
 }
 
+/// Shift+F10 or the Menu key: the keyboard's right-click.
+#[must_use]
+pub fn is_menu_key(e: &gpui::KeyDownEvent) -> bool {
+    let k = &e.keystroke;
+    k.key == "menu" || (k.key == "f10" && k.modifiers.shift)
+}
+
 /// Draws the focus ring (keyboard focus only) on a focusable element. Every focusable control uses it.
 pub fn focus_ring<E: StatefulInteractiveElement + Styled>(e: E) -> E {
     e.focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
@@ -40,17 +47,24 @@ pub fn focus_ring<E: StatefulInteractiveElement + Styled>(e: E) -> E {
 pub struct Announcer {
     text: String,
     flip: bool,
+    unsaid: Option<String>,
 }
 
 impl Announcer {
     /// Says `what`. The same words twice are said twice: a zero-width mark changes the text each time.
     pub fn say(&mut self, what: &str) {
+        self.unsaid = Some(what.into());
         self.flip = !self.flip;
         self.text = if self.flip {
             what.into()
         } else {
             format!("{what}\u{200b}")
         };
+    }
+
+    /// What was said since the last call, for the OS to speak (Windows: a UIA notification).
+    pub fn take_unsaid(&mut self) -> Option<String> {
+        self.unsaid.take()
     }
 
     /// The last thing said (without the mark).
@@ -118,6 +132,52 @@ impl FocusRule {
     }
 }
 
+/// Type-ahead for menus and lists: letters typed within a second add up to a prefix; one letter repeated cycles
+/// through the rows that start with it.
+#[derive(Default)]
+struct Typed {
+    at: Option<std::time::Instant>,
+    text: String,
+}
+
+thread_local!(static TYPED: std::cell::RefCell<Typed> = std::cell::RefCell::new(Typed::default()));
+
+/// The row a typed `key` (a character, `None` for a named key) moves to: the next label from `from` that starts with
+/// what was typed in the last second.
+pub fn typeahead<'a>(key: Option<&str>, labels: impl Iterator<Item = &'a str>, from: Option<usize>) -> Option<usize> {
+    let ch = key.filter(|k| k.chars().count() == 1 && !k.trim().is_empty())?;
+    let labels: Vec<&str> = labels.collect();
+    TYPED.with(|t| {
+        let mut t = t.borrow_mut();
+        let now = std::time::Instant::now();
+        if t.at
+            .is_none_or(|a| now.duration_since(a) > std::time::Duration::from_secs(1))
+        {
+            t.text.clear();
+        }
+        t.at = Some(now);
+        t.text.push_str(ch);
+        pick_typed(&t.text, &labels, from)
+    })
+}
+
+fn pick_typed(typed: &str, labels: &[&str], from: Option<usize>) -> Option<usize> {
+    let lower = typed.to_lowercase();
+    let first = lower.chars().next()?;
+    let same = lower.chars().all(|c| c == first);
+    // one letter again and again steps on; a longer word searches from where we are
+    let (needle, skip) = if same {
+        (first.to_string(), usize::from(lower.chars().count() > 1))
+    } else {
+        (lower, 0)
+    };
+    let n = labels.len();
+    let start = from.map_or(0, |f| f + skip);
+    (0..n)
+        .map(|i| (start + i) % n)
+        .find(|&i| labels[i].to_lowercase().starts_with(&needle))
+}
+
 /// Is the OS asking for less motion? Windows: "Show animations" off. Mac: Reduce motion on. Elsewhere: no.
 #[must_use]
 pub fn reduced_motion() -> bool {
@@ -165,6 +225,16 @@ pub fn apply_reduced_motion(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_finds_a_row_and_repeating_a_letter_steps_on() {
+        let rows = ["Reply", "Remind me", "Delete", "Pin"];
+        assert_eq!(pick_typed("d", &rows, None), Some(2));
+        assert_eq!(pick_typed("r", &rows, Some(0)), Some(0));
+        assert_eq!(pick_typed("rr", &rows, Some(0)), Some(1));
+        assert_eq!(pick_typed("rem", &rows, Some(0)), Some(1));
+        assert_eq!(pick_typed("x", &rows, None), None);
+    }
 
     #[test]
     fn the_same_words_twice_are_two_announcements() {

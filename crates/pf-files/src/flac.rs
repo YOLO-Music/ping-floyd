@@ -49,7 +49,7 @@ fn info(rate: u32, channels: usize, n: u64) -> [u8; 8] {
 pub const FLAC_LENGTH_AT: u64 = 18;
 
 /// A 24-bit FLAC written as it records (a take): frames as their samples come, so a crash keeps all but the last
-/// frame (its STREAMINFO says the length isn't known), and the length written over [`FLAC_LENGTH_AT`] at the end.
+/// frame, and the length written over [`FLAC_LENGTH_AT`] as it grows ([`FlacStream::length`]) and at the end.
 pub struct FlacStream {
     rate: u32,
     held: Vec<Vec<f32>>,
@@ -102,7 +102,12 @@ impl FlacStream {
         if !self.held[0].is_empty() {
             self.frame(&mut w);
         }
-        (w.out, info(self.rate, self.held.len(), self.total))
+        (w.out, self.length())
+    }
+
+    /// The 8 bytes to write at [`FLAC_LENGTH_AT`] for the frames given so far.
+    pub fn length(&self) -> [u8; 8] {
+        info(self.rate, self.held.len(), self.total)
     }
 
     fn frame(&mut self, w: &mut Bits) {

@@ -11,7 +11,7 @@ use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotV
 
 use super::look;
 use super::{
-    AMBER, BLUE, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, RED, chip, hex, lamp, readout_color, sends,
+    AMBER, BLUE, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, RED, chip, hex, lamp, readout_color, sends, x_chip,
 };
 use crate::palette::pal;
 use crate::widgets::fader::{fader, scale};
@@ -91,9 +91,8 @@ impl MixerWindow {
                 .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
         );
         if s.removable {
-            head = head.child(
-                chip(("remove", id.0), format!("Remove input {n}"), "×".into()).on_click(sends(this, C::Remove(id))),
-            );
+            head =
+                head.child(x_chip(("remove", id.0), format!("Remove input {n}")).on_click(sends(this, C::Remove(id))));
         }
 
         let mut col = div()

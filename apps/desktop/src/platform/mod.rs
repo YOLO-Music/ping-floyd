@@ -13,9 +13,12 @@ pub use mac::{
     set_start_with_computer, start_with_computer,
 };
 
+pub mod hotkeys;
 mod overlay;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_overlay;
 #[cfg(windows)]
 mod win_taskbar;
 #[cfg(windows)]
@@ -24,6 +27,60 @@ pub mod win_toast;
 pub use win::{Tray, hide_app, tray_icon_added};
 #[cfg(windows)]
 pub use win_taskbar::{flash as flash_taskbar, reapply as reapply_badge, set_badge};
+
+/// Turns `window` into the in-game overlay: on top of everything, off the taskbar, click-through. On the Mac it is a
+/// panel on every Space, over full-screen apps, that stays when the app isn't active.
+pub fn overlay_setup(window: &Window) {
+    #[cfg(windows)]
+    win_overlay::setup(window);
+    #[cfg(target_os = "macos")]
+    overlay_live(window, false);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = window;
+}
+
+/// The overlay takes clicks and the focus (`live`), or hands them back to the game.
+pub fn overlay_live(window: &Window, live: bool) {
+    #[cfg(windows)]
+    win_overlay::style(window, live);
+    #[cfg(target_os = "macos")]
+    if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(window) {
+        pf_mac::overlay_style(h, live);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (window, live);
+}
+
+/// The main display's work area in logical pixels (`x, y, width, height`), where the overlay's corner is.
+#[must_use]
+pub fn work_area(window: &Window, cx: &App) -> Option<(f32, f32, f32, f32)> {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        win_overlay::work_area(window)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        pf_mac::work_area().or_else(|| screen_bounds(cx))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = window;
+        screen_bounds(cx)
+    }
+}
+
+#[cfg(not(windows))]
+fn screen_bounds(cx: &App) -> Option<(f32, f32, f32, f32)> {
+    let b = cx.primary_display()?.bounds();
+    Some((
+        b.origin.x.into(),
+        b.origin.y.into(),
+        b.size.width.into(),
+        b.size.height.into(),
+    ))
+}
 
 /// The window's close button hides the app to a tray icon instead of quitting (#1082).
 pub const HAS_TRAY: bool = cfg!(any(target_os = "macos", windows));
@@ -207,16 +264,32 @@ pub fn launched_at_login() -> bool {
     cfg!(windows) && std::env::args().any(|a| a == crate::autostart::HIDDEN)
 }
 
-/// Set once at start by a test copy (`--mute-audio`): the OS settings stay untouched.
-#[cfg(not(target_os = "macos"))]
+/// Set once at start by a test copy (`--mute-audio`): the OS settings and global hotkeys stay untouched.
 pub static TEST_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A test copy (`--mute-audio`) never changes the OS's Start with the computer. Call once at start.
 pub fn mark_test_copy(on: bool) {
-    #[cfg(not(target_os = "macos"))]
     TEST_COPY.store(on, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(target_os = "macos")]
-    let _ = on;
+}
+
+/// Has the screen reader say `text` (the announcer's words): a UI Automation notification on Windows, where GPUI's
+/// status region isn't live. The Mac reads the status region itself.
+pub fn announce(window: &Window, text: &str) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        thread_local!(static SAY: std::cell::RefCell<Option<pf_win::Announcer>> = const { std::cell::RefCell::new(None) });
+        let Ok(RawWindowHandle::Win32(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) else {
+            return;
+        };
+        SAY.with(|s| {
+            s.borrow_mut()
+                .get_or_insert_with(|| pf_win::Announcer::new(h.hwnd.get()))
+                .say(text);
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (window, text);
 }
 
 #[cfg(test)]

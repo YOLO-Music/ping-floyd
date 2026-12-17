@@ -29,13 +29,14 @@ use pf_plugins::{ClassId, Module, Plugin, PluginState};
 use crate::Error;
 use crate::callback::{Callback, IDLE, NONE_BACK, Probe};
 use crate::convert::{self, Converted};
+use crate::edge::{self, AUX, Plug, Plugs, Side};
 use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
 use crate::jam;
 use crate::null::Null;
 use crate::os::{self, Mapping};
 use crate::wire::{
-    self, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, LIVE_PLUGINS,
-    LivePlugin, LivePlugins, Request, SlotSpec, StripSpec,
+    self, AuxSource, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec,
+    LIVE_PLUGINS, LivePlugin, LivePlugins, OutputSpec, Request, SlotSpec, StripSpec,
 };
 
 /// How often the main thread drops garbage, copies meters and pumps editor windows when no request comes.
@@ -49,6 +50,8 @@ const STATE_POLL: Duration = Duration::from_secs(2);
 /// After the app's pipe ends, how long the main thread gets to close the device before the process exits anyway
 /// (a hung plug-in mustn't keep an orphaned engine holding the interface).
 const ORPHAN_GRACE: Duration = Duration::from_secs(3);
+/// A side that started while the device took no plugs (it stalled): the side is stopped again.
+const STALLED: &str = "The audio device isn't running now: pick it again.";
 
 /// A built slot: its plug-in instance, with the token its processor holds.
 struct Slot {
@@ -74,6 +77,10 @@ struct Running {
     /// Its name and API, for what the strip says when it stops.
     name: String,
     api: Api,
+    /// Hands the callback its aux readers and the output elsewhere.
+    plugs: Plugs,
+    /// Its block in 48 kHz frames: what a side ring's reader steers around.
+    block: usize,
 }
 
 /// The engine process's state, owned by its main thread.
@@ -112,6 +119,12 @@ struct Host {
     polled: Instant,
     /// The jam song and its transport.
     jam: jam::Control,
+    /// What plays into each aux slot, and what runs for it while a device does.
+    aux: [Option<AuxSource>; AUX],
+    sides: [Option<Side>; AUX],
+    /// Where the monitor pair plays when not on the device, and what runs for it.
+    output: Option<OutputSpec>,
+    out_side: Option<Side>,
 }
 
 /// Runs the engine process until the app closes its stdin. Arguments: `--shm <name>` (made by the client),
@@ -194,6 +207,10 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         rx: Rc::clone(&rx),
         polled: Instant::now(),
         jam: jam::Control::start()?,
+        aux: [const { None }; AUX],
+        sides: [const { None }; AUX],
+        output: None,
+        out_side: None,
     }));
     {
         let (host, shared) = (Rc::clone(&host), Arc::clone(&shared));
@@ -305,8 +322,18 @@ impl Host {
             }
             Request::Monitor { on, first_output } => {
                 self.monitor = (on, first_output);
-                self.first_output.store(first_output, Release);
-                self.send(Command::Monitor { on, first_output });
+                self.send_monitor();
+            }
+            Request::Aux { slot, source } => {
+                if slot >= AUX {
+                    return self.fail("aux", None, format!("aux slots are 0 to {}", AUX - 1));
+                }
+                self.aux[slot] = source;
+                self.slow(|h| h.start_aux(slot));
+            }
+            Request::Output { output } => {
+                self.output = output;
+                self.slow(Self::start_output);
             }
             Request::Place { strip, slot, insert } => self.place(strip, slot, insert),
             Request::Bypass { strip, slot, on } => self.bypass(strip, slot, on),
@@ -358,15 +385,18 @@ impl Host {
             }
             Err(e) => return Err(e.to_string()),
         };
+        let default = default_output(kind);
         let devices: Vec<DeviceEntry> = listed
             .into_iter()
             .map(|d| DeviceEntry {
+                default_output: default.as_deref() == Some(d.id.0.as_str()),
                 id: d.id.0,
                 name: d.name,
                 inputs: d.inputs,
                 outputs: d.outputs,
                 sample_rates: d.sample_rates.iter().map(|r| r.0).collect(),
                 buffer_sizes: d.buffer_sizes.iter().map(|b| b.frames() as u32).collect(),
+                input_names: d.input_names,
             })
             .collect();
         self.listed.retain(|(k, _)| *k != kind);
@@ -489,6 +519,7 @@ impl Host {
     ) {
         let mut controller = None;
         let mut jam_ends = None;
+        let mut plugs = None;
         let opened = {
             let (shared, first_output, probe, jam) = (&self.shared, &self.first_output, &self.probe, &self.jam);
             let mut make = || -> Box<dyn AudioCallback> {
@@ -497,16 +528,17 @@ impl Host {
                 controller = Some(c);
                 let (ends, player) = jam.player();
                 jam_ends = Some(ends);
-                Box::new(
-                    Callback::new(
-                        engine,
-                        outs,
-                        Arc::clone(shared),
-                        Arc::clone(first_output),
-                        Arc::clone(probe),
-                    )
-                    .with_jam(player),
+                let callback = Callback::new(
+                    engine,
+                    outs,
+                    Arc::clone(shared),
+                    Arc::clone(first_output),
+                    Arc::clone(probe),
                 )
+                .with_jam(player);
+                let (edge, p) = edge::edge(Box::new(callback));
+                plugs = Some(p);
+                Box::new(edge)
             };
             open(&mut make)
         };
@@ -520,27 +552,35 @@ impl Host {
         if superseded {
             return; // dropping it closes it; the next one runs next
         }
-        match (opened, controller) {
-            (Ok(opened), Some(controller)) => {
+        match (opened, controller.zip(plugs)) {
+            (Ok(opened), Some((controller, plugs))) => {
                 let reported_latency_frames = opened.stream.reported_latency_frames();
                 let rate = opened.config.sample_rate.0.max(1);
-                // the driver's input + output, at 48 kHz; taken as half each way (it reports only the sum)
-                let reported = reported_latency_frames.map_or(0.0, |f| f64::from(f) * 48_000.0 / f64::from(rate));
+                // the driver's input + output, at 48 kHz; the output its own where the driver says it, else half
+                let to_48k = |f: u32| f64::from(f) * 48_000.0 / f64::from(rate);
+                let reported = reported_latency_frames.map_or(0.0, to_48k);
+                let output = opened
+                    .stream
+                    .reported_output_latency_frames()
+                    .map_or(reported / 2.0, to_48k);
                 let (conv_in, conv_out) = convert::delays(opened.config);
                 let latency = jam::Latency {
                     take: reported + (conv_in + conv_out) as f64,
-                    output: (reported / 2.0) as u64 + conv_out,
+                    output: output as u64 + conv_out,
                 };
                 let path = if opened.config.sample_rate == SampleRate::ENGINE {
                     opened.path.to_owned()
                 } else {
                     format!("{} · {} kHz (converted to 48)", opened.path, f64::from(rate) / 1000.0)
                 };
+                let block = edge::block(&opened);
                 self.run = Some(Running {
                     controller,
                     stream: opened.stream,
                     name: name.clone(),
                     api,
+                    plugs,
+                    block,
                 });
                 self.emit(&EngineEvent::Picked {
                     device: name,
@@ -551,8 +591,10 @@ impl Host {
                     reported_latency_frames,
                 });
                 self.build_all();
-                let (on, first_output) = self.monitor;
-                self.send(Command::Monitor { on, first_output });
+                for k in 0..AUX {
+                    self.start_aux(k);
+                }
+                self.start_output(); // and the monitor, on whichever pair
                 self.send(Command::Protect { on: self.protect });
                 if let Some(ends) = jam_ends {
                     self.jam.opened(ends, self.shared.jam_pos.load(Relaxed), latency);
@@ -566,6 +608,9 @@ impl Host {
     /// Stops the device; its engine and inserts go with it, and the plug-ins behind them once they're gone.
     fn close(&mut self) {
         self.run = None;
+        // after the device: its callback held their readers and writer
+        self.sides = [const { None }; AUX];
+        self.out_side = None;
         self.jam.closed();
         self.probe.ask.store(0, Relaxed);
         if std::mem::take(&mut self.measuring) {
@@ -576,6 +621,85 @@ impl Host {
         self.retired.extend(live.into_iter().flatten().flatten());
         self.retire();
         self.write_live(None);
+    }
+
+    /// Starts aux slot `k`'s source again on the running device (its old one stopped first: a device opens once),
+    /// or empties the slot.
+    fn start_aux(&mut self, k: usize) {
+        if self.run.is_none() || (self.aux[k].is_none() && self.sides[k].is_none()) {
+            return;
+        }
+        self.sides[k] = None;
+        let (steer, started) = match self.aux[k].as_ref().map(edge::start_in) {
+            Some(Ok((side, steer))) => (Some(steer), Some(Ok(side))),
+            Some(Err(reason)) => (None, Some(Err(reason))),
+            None => (None, None),
+        };
+        let plugged = self.run.as_mut().is_some_and(|r| r.plugs.plug(Plug::In(k, steer)));
+        match started {
+            Some(Ok(side)) if plugged => {
+                let name = side.name.clone();
+                self.sides[k] = Some(side);
+                self.emit(&EngineEvent::AuxRunning { slot: k, name });
+            }
+            Some(Ok(_)) => self.fail("aux", Some((k, 0)), STALLED.into()),
+            Some(Err(reason)) => self.fail("aux", Some((k, 0)), reason),
+            None => {}
+        }
+    }
+
+    /// Starts the output elsewhere again on the running device, or puts the monitor pair back on the device.
+    fn start_output(&mut self) {
+        let Some(block) = self.run.as_ref().map(|r| r.block) else {
+            return;
+        };
+        let was = self.out_side.take().is_some();
+        let (ring, started) = match self.output.as_ref().map(|o| edge::start_out(o, block)) {
+            Some(Ok((side, ring))) => (Some(ring), Some(Ok(side))),
+            Some(Err(reason)) => (None, Some(Err(reason))),
+            None => (None, None),
+        };
+        let plugged = (!was && ring.is_none()) || self.run.as_mut().is_some_and(|r| r.plugs.plug(Plug::Out(ring)));
+        match started {
+            Some(Ok(side)) if plugged => {
+                let name = side.name.clone();
+                self.out_side = Some(side);
+                self.emit(&EngineEvent::OutputRunning { name });
+            }
+            Some(Ok(_)) => self.fail("output", None, STALLED.into()),
+            Some(Err(reason)) => self.fail("output", None, reason),
+            None => {}
+        }
+        self.send_monitor();
+    }
+
+    /// The monitor to the engine, on the device's pair, or on the pair the output elsewhere takes.
+    fn send_monitor(&mut self) {
+        let (on, pair) = self.monitor;
+        let first_output = if self.out_side.is_some() { 0 } else { pair };
+        self.first_output.store(first_output, Release);
+        self.send(Command::Monitor { on, first_output });
+    }
+
+    /// Drops a side whose device stopped by itself, and says so.
+    fn check_sides(&mut self) {
+        for k in 0..AUX {
+            if let Some(why) = self.sides[k].as_ref().and_then(Side::stopped) {
+                self.sides[k] = None;
+                if let Some(r) = &mut self.run {
+                    r.plugs.plug(Plug::In(k, None));
+                }
+                self.fail("aux", Some((k, 0)), why);
+            }
+        }
+        if let Some(why) = self.out_side.as_ref().and_then(Side::stopped) {
+            self.out_side = None;
+            if let Some(r) = &mut self.run {
+                r.plugs.plug(Plug::Out(None));
+            }
+            self.send_monitor();
+            self.fail("output", None, why);
+        }
     }
 
     /// Builds every strip from its spec (a new device: nothing to carry).
@@ -591,6 +715,7 @@ impl Host {
         if new.len() > MAX_STRIPS {
             return self.fail("strips", None, format!("more than {MAX_STRIPS} strips"));
         }
+        self.jam.stems(new.iter().map(|s| s.input));
         if self.run.is_none() {
             self.strips = new;
             return;
@@ -653,12 +778,16 @@ impl Host {
             self.strips.push(spec);
         }
         self.write_live(None);
+        self.jam.remap(&from);
         let mut strips = Vec::with_capacity(from.len());
         for (i, from) in from.into_iter().enumerate() {
             let spec = self.strips[i].clone();
             let mut strip = Strip::new(spec.input.to_route(), spec.mix.to_mix());
             if spec.instrument {
                 strip = strip.on_instrument_track();
+            }
+            if matches!(spec.input, InputSpec::Jam(_)) {
+                strip = strip.on_jam_track();
             }
             let mut kept = None;
             if let Some(gate) = spec.gate {
@@ -696,7 +825,8 @@ impl Host {
 
     fn place(&mut self, strip: usize, slot: usize, insert: Option<SlotSpec>) {
         let Some(spec) = self.strips.get_mut(strip).filter(|_| slot < SLOTS) else {
-            return self.fail("insert", Some((strip, slot)), "no such slot".into());
+            let uid = insert.map(|s| s.uid);
+            return self.fail_insert(strip, slot, uid, "no such slot".into());
         };
         if spec.slots.len() <= slot {
             spec.slots.resize(slot + 1, None);
@@ -875,7 +1005,7 @@ impl Host {
                 Some((Box::new(marked), built))
             }
             Err(reason) => {
-                self.fail("insert", Some((strip, slot)), reason);
+                self.fail_insert(strip, slot, Some(spec.uid.clone()), reason);
                 None
             }
         }
@@ -956,6 +1086,7 @@ impl Host {
         let mut stopped = None;
         if let Some(run) = &mut self.run {
             run.controller.collect_garbage();
+            run.plugs.collect();
             while let Some(event) = run.controller.event() {
                 match event {
                     Event::Latency { strip, frames } => {
@@ -1007,6 +1138,7 @@ impl Host {
             let frames = (answer != NONE_BACK).then(|| u32::try_from(answer).unwrap_or(u32::MAX));
             self.emit(&EngineEvent::RoundTrip { frames });
         }
+        self.check_sides();
         self.reactivate();
         if self.polled.elapsed() >= STATE_POLL {
             self.polled = Instant::now();
@@ -1053,7 +1185,7 @@ impl Host {
                             }
                         }
                         Err(reason) => {
-                            failed.push((i, k, reason));
+                            failed.push((i, k, s.uid.clone(), reason));
                             edits.push(Edit::Place {
                                 at: at(i, k),
                                 insert: None,
@@ -1066,9 +1198,9 @@ impl Host {
         for edit in edits {
             self.send(Command::Edit(edit));
         }
-        for (i, k, reason) in failed {
+        for (i, k, uid, reason) in failed {
             self.unbuild(i, k);
-            self.fail("insert", Some((i, k)), reason);
+            self.fail_insert(i, k, Some(uid), reason);
         }
     }
 
@@ -1159,6 +1291,17 @@ impl Host {
             what: what.into(),
             at,
             reason,
+            uid: None,
+        });
+    }
+
+    /// An insert that couldn't load, with the uid of the plug-in that was asked for.
+    fn fail_insert(&mut self, strip: usize, slot: usize, uid: Option<String>, reason: String) {
+        self.emit(&EngineEvent::Failed {
+            what: "insert".into(),
+            at: Some((strip, slot)),
+            reason,
+            uid,
         });
     }
 }
@@ -1284,7 +1427,21 @@ fn buffer(frames: u32) -> Result<BufferSize, String> {
     }
 }
 
-fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {
+/// The system's default output device's id on Core Audio; `None` elsewhere (the Windows hook is #979's to add).
+fn default_output(kind: BackendKind) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if kind == BackendKind::CoreAudio {
+        return pf_audio_io::mac::default_output()
+            .inspect_err(|e| eprintln!("pf-engine: the default output isn't known: {e}"))
+            .ok()
+            .flatten()
+            .map(|d| d.0);
+    }
+    let _ = kind;
+    None
+}
+
+pub(crate) fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {
     match kind {
         BackendKind::Null => Ok(Box::new(Null)),
         #[cfg(windows)]
@@ -1306,7 +1463,7 @@ fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {
 
 /// Opens at 48 kHz; a device running at another rate now (a driver held there, a 96 kHz interface) opens at its
 /// own, the engine converted at its edge (#1078).
-fn at_48k(
+pub(crate) fn at_48k(
     config: StreamConfig,
     make: &mut dyn FnMut() -> Box<dyn AudioCallback>,
     open: impl Fn(StreamConfig, &mut dyn FnMut() -> Box<dyn AudioCallback>) -> Result<Opened, pf_audio_io::Error>,

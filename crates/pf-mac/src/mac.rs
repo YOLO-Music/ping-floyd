@@ -44,6 +44,14 @@ pub fn close_key_window() {
     }
 }
 
+/// Brings every window of the app in front of other apps' (Window > Bring All to Front). Does nothing off the main
+/// thread.
+pub fn bring_all_to_front() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).arrangeInFront(None);
+    }
+}
+
 /// The microphone's (`camera` false) or the camera's status. Only reads it: never asks.
 pub fn media_access(camera: bool) -> Access {
     // SAFETY: framework constants.

@@ -152,7 +152,7 @@ pub(crate) fn pic_image(url: &str) -> Option<Arc<Image>> {
     Some(image)
 }
 
-fn dot_color(s: Shown) -> u32 {
+pub(crate) fn dot_color(s: Shown) -> u32 {
     match s {
         Shown::Online => ONLINE,
         Shown::Idle => IDLE,
@@ -498,6 +498,19 @@ impl Shell {
             let (id, pos) = (id2.clone(), e.position);
             t2.update(cx, |s, cx| s.person_menu(&id, pos, w, cx)).ok();
         })
+        .on_key_down({
+            let (id, t) = (p.id.clone(), cx.weak_entity());
+            move |e, w, cx| {
+                if crate::widgets::a11y::is_menu_key(e) {
+                    let pos = w.mouse_position();
+                    t.update(cx, |s, cx| {
+                        s.menu_by_key = true;
+                        s.person_menu(&id, pos, w, cx);
+                    })
+                    .ok();
+                }
+            }
+        })
         .child(avatar(&p.name, p.pic.as_deref(), Some(shown), 32.))
         .child(who.flex_1())
         .child(tags)
@@ -545,6 +558,8 @@ impl Shell {
         let g = people::groups(&self.people);
         let mut out = div()
             .id("members")
+            .role(Role::List)
+            .aria_label("People")
             .flex()
             .flex_col()
             .overflow_y_scroll()

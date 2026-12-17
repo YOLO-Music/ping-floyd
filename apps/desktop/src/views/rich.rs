@@ -303,10 +303,14 @@ impl Rich {
                 row.push(Self::piece(part, hid, key, n, this));
             }
             if let Some(k) = emoji {
-                row.push(
+                row.push(if k == VOICE_ICON {
+                    crate::widgets::icon("volume-2", 14., gpui::rgb(super::pal().muted))
+                        .mr_1()
+                        .into_any_element()
+                } else {
                     self.emoji(&k, &chat.emoji, 22., cx)
-                        .unwrap_or_else(|| div().child(k).into_any_element()),
-                );
+                        .unwrap_or_else(|| div().child(k).into_any_element())
+                });
             }
             from = at;
         }
@@ -654,6 +658,9 @@ struct Look {
 }
 
 /// Inline spans flattened to one string with its runs.
+/// `Flat::emoji`'s key for a voice channel's speaker icon (not a `:name:`).
+const VOICE_ICON: &str = "icon:volume-2";
+
 #[derive(Default)]
 struct Flat {
     text: String,
@@ -868,10 +875,8 @@ fn flatten(spans: &[Span], look: Look, f: &mut Flat, spoilers: &mut usize, env: 
                 f.links.push((r, Target::Channel(name.clone())));
             }
             Span::Channel { name, voice: true } => {
-                let r = f.push(
-                    &format!("🔊 {}", pf_core::people::voice_title(name)),
-                    Look { link: true, ..look },
-                );
+                f.emoji.push((f.text.len(), VOICE_ICON.into())); // drawn as a Lucide icon
+                let r = f.push(&pf_core::people::voice_title(name), Look { link: true, ..look });
                 f.links.push((r, Target::Voice(name.clone())));
             }
             Span::Emoji(name) if !look.hidden && (env.emoji)(name) => {
@@ -975,7 +980,8 @@ mod tests {
         assert_eq!(head.links.len(), 2, "both links before the picture");
         assert_eq!(shift(&[(2..8, 0)], 4..10), vec![(0..4, 0)]);
         let v = flat_of("join pf:voice:band_room", &|_| false);
-        assert_eq!(v.text, "join 🔊 Band room");
+        assert_eq!(v.text, "join Band room");
+        assert_eq!(v.emoji, vec![(5, VOICE_ICON.to_string())], "the speaker is an icon");
         assert_eq!(
             v.links,
             vec![(5..v.text.len(), Target::Voice("band_room".into()))],

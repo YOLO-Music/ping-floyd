@@ -114,6 +114,8 @@ pub struct MixerWindow {
     reduction: f32,
     pub(crate) open: Option<Open>,
     pub(crate) adding: bool,
+    /// Add app's chooser, while open: the running apps (empty while looking), or why there are none.
+    apps: Option<Result<Vec<String>, String>>,
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
     /// Rescan is running.
     scanning: bool,
@@ -133,6 +135,8 @@ pub struct MixerWindow {
     pub(crate) looks: bool,
     /// What the last strip move said, for screen readers.
     moved: Option<String>,
+    /// The shell, so push-to-talk works while this window has the focus.
+    pub(crate) ptt: Option<WeakEntity<crate::views::Shell>>,
     /// The lane's scroll, so a drag at its edge can move it.
     lane: gpui::ScrollHandle,
     mute_audio: bool,
@@ -153,10 +157,10 @@ struct Place {
 }
 
 /// Where the window opens: its last size and place on the same screen, kept on that screen (smaller if it has to
-/// be); centred on the main screen at that size when that screen is gone; else centred at 940 × 670.
+/// be); centred on the main screen at that size when that screen is gone; else centred at 940 × 750.
 fn place(saved: &FileStorage, cx: &App) -> (WindowBounds, Option<gpui::DisplayId>) {
     use pf_core::Storage as _;
-    let first = size(px(940.), px(670.));
+    let first = size(px(940.), px(750.));
     let last = saved
         .get(PLACE)
         .and_then(|t| serde_json::from_str::<Place>(&t).ok())
@@ -263,6 +267,15 @@ impl MixerWindow {
             let _ = closed.send(MixerCommand::Closed);
         })
         .detach();
+        // a held push-to-talk key lets go when this window loses the focus (its key-up would never come)
+        cx.observe_window_activation(window, |m, w, cx| {
+            if !w.is_window_active()
+                && let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade)
+            {
+                s.update(cx, crate::views::Shell::ptt_release);
+            }
+        })
+        .detach();
         Self::follow_friends(&w.friends, cx);
         Self::find_daw(cx);
         let n = first.strips.len();
@@ -276,6 +289,7 @@ impl MixerWindow {
             reduction: 0.0,
             open: None,
             adding: false,
+            apps: None,
             name: None,
             scanning: false,
             fx_status: None,
@@ -288,9 +302,46 @@ impl MixerWindow {
             scenes: None,
             looks: false,
             moved: None,
+            ptt: None,
             lane: gpui::ScrollHandle::new(),
             mute_audio: w.mute_audio,
         }
+    }
+
+    /// Add app's chooser: the apps with a window, by name, looked for off the UI thread (a test copy lists none).
+    fn find_apps(&mut self, cx: &mut Context<Self>) {
+        self.apps = Some(Ok(Vec::new()));
+        let mute = self.mute_audio;
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    if mute {
+                        return Err("No apps in a test copy".to_owned());
+                    }
+                    let list = pf_capture::list_sources().map_err(|e| format!("Apps can't be listed ({e})"))?;
+                    let mut apps: Vec<String> = (list.into_iter())
+                        .filter(|s| s.kind == pf_capture::SourceKind::Window && !s.app.is_empty())
+                        .map(|s| s.app)
+                        .filter(|a| a != "Ping Floyd")
+                        .collect();
+                    apps.sort_by_key(|a| a.to_lowercase());
+                    apps.dedup_by_key(|a| a.to_lowercase()); // the engine finds an app by name, case aside
+                    if apps.is_empty() {
+                        return Err("No app with a window is open: start one, then try again".to_owned());
+                    }
+                    Ok(apps)
+                })
+                .await;
+            this.update(cx, |m, cx| {
+                if m.apps.is_some() {
+                    m.apps = Some(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Looks for a running DAW off the UI thread, for a DAW strip's steps.
@@ -531,6 +582,15 @@ pub(crate) fn lamp(
 
 /// A small labelled button.
 pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
+    chip_of(id, label).child(text)
+}
+
+/// A chip with the Lucide `x` (remove, delete).
+pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+    chip_of(id, label).child(crate::widgets::icon("x", 12., rgb(pal().muted)))
+}
+
+fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -543,7 +603,6 @@ pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) 
         .items_center()
         .text_size(gpui::rems(11. / 16.))
         .bg(rgb(pal().row))
-        .child(text)
 }
 
 pub(crate) fn readout_color(r: Readout) -> u32 {
@@ -599,6 +658,14 @@ impl Render for MixerWindow {
                         Self::find_daw(cx);
                     })),
                 )
+                // hidden while looking or listing; after a failed look, tap again to retry
+                .when(self.vm.can_add_app && !matches!(self.apps, Some(Ok(_))), |d| {
+                    d.child(
+                        chip("add-app", "Add an app's sound".into(), "App".into())
+                            .on_click(cx.listener(|m, _, _, cx| m.find_apps(cx))),
+                    )
+                })
+                .children(self.render_apps(cx))
         } else {
             div().child(
                 chip("add", "Add input".into(), "＋ Add input".into())
@@ -606,6 +673,7 @@ impl Render for MixerWindow {
                     .on_click(move |_, _, cx| {
                         t.update(cx, |m, cx| {
                             m.adding = m.vm.can_add;
+                            m.apps = None;
                             cx.notify();
                         })
                         .ok();
@@ -629,6 +697,7 @@ impl Render for MixerWindow {
                     m.open = None;
                     m.scenes = None;
                     m.adding = false;
+                    m.apps = None;
                     m.name = None;
                     cx.notify();
                 }
@@ -686,6 +755,18 @@ impl Render for MixerWindow {
             .flex()
             .flex_col()
             .bg(rgb(pal().bg))
+            // push-to-talk, as in the main window; a plain key is ignored while a name is being typed
+            .capture_key_down(cx.listener(|m, e, _, cx| {
+                let typing = m.name.is_some() || m.scenes.is_some();
+                if let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade) {
+                    s.update(cx, |s, _| s.ptt_down(e, typing));
+                }
+            }))
+            .capture_key_up(cx.listener(|m, e, _, cx| {
+                if let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade) {
+                    s.update(cx, |s, cx| s.ptt_up(e, cx));
+                }
+            }))
             .child(crate::widgets::title_bar::title_bar("Mixer", window))
             .child(mixer)
     }
@@ -763,6 +844,29 @@ impl MixerWindow {
                 .aria_disabled(self.scanning)
                 .on_click(cx.listener(|m, _, _, cx| m.rescan(cx))),
             )
+    }
+}
+
+impl MixerWindow {
+    /// Add app's chooser: one chip per running app.
+    fn render_apps(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let apps = self.apps.as_ref()?;
+        let list = div().flex().flex_col().gap_1().child("Which app?");
+        Some(match apps {
+            Ok(a) if a.is_empty() => list.child(div().text_color(rgb(pal().muted)).child("Looking for apps…")),
+            Ok(a) => list.children(a.iter().enumerate().map(|(i, name)| {
+                let pick = name.clone();
+                chip(("app", i), format!("Add {name}'s sound"), name.clone()).on_click(cx.listener(
+                    move |m, _, _, cx| {
+                        m.send(MixerCommand::AddApp(pick.clone()));
+                        m.adding = false;
+                        m.apps = None;
+                        cx.notify();
+                    },
+                ))
+            })),
+            Err(why) => list.child(div().text_color(rgb(pal().muted)).child(why.clone())),
+        })
     }
 }
 

@@ -17,10 +17,15 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("pf-audio-io", &["pf-audio"]),
     ("pf-plugins", &[]),
     ("pf-rtc", &["pf-audio", "pf-proto"]),
-    ("pf-engine", &["pf-audio", "pf-audio-io", "pf-plugins", "pf-files"]), // pf-files: the jam engine decodes songs (#1065)
+    // pf-files: the jam engine decodes songs (#1065); pf-capture: Add app's sound plays into an aux slot (#979)
+    (
+        "pf-engine",
+        &["pf-audio", "pf-audio-io", "pf-plugins", "pf-files", "pf-capture"],
+    ),
     ("pf-capture", &[]),
     ("pf-mac", &[]),
     ("pf-win", &[]),
+    ("pf-midi", &[]), // midir (MIT): the MIDI pedal's input (#985)
     ("pf-relay", &["pf-proto"]),
     ("pf-wasm", &["pf-core", "pf-proto", "pf-rtc"]),
     ("depcheck", &[]),

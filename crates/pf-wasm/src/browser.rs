@@ -173,7 +173,7 @@ impl Http for WebHttp {
 
 /// The account's keys in localStorage under today's names (`account`, `accountKey`, ...), as today's web app keeps them.
 #[derive(Clone, Copy, Default)]
-struct LocalStore;
+pub(crate) struct LocalStore;
 
 impl Storage for LocalStore {
     fn get(&self, key: &str) -> Option<String> {
@@ -197,7 +197,7 @@ impl Storage for LocalStore {
 
 // shortcut: the whole view model as JSON on every change (a typing note re-sends the chat); split the hot fields into
 // their own feed if a big room with pictures lags on a phone.
-fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
+pub(crate) fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
     // a throwing handler is the page's bug; the core goes on (and a view model always serializes)
     if let Ok(json) = serde_json::to_string(v) {
         let _ = cb.call2(&JsValue::NULL, &kind.into(), &json.into());
@@ -213,6 +213,7 @@ pub struct App {
     account: mpsc::UnboundedSender<AccountCommand>,
     calls: crate::calls::Handle,
     files: crate::files::Files,
+    notify: crate::notify::Host,
 }
 
 #[wasm_bindgen]
@@ -238,6 +239,7 @@ impl App {
                 });
             }};
         }
+        let notify = crate::notify::Host::spawn(core.chat.clone(), on_update.clone());
         let room = core.room.clone(); // the files' too: in voice, transfers pace themselves
         watch!(core.room, "room");
         watch!(core.chat, "chat");
@@ -262,6 +264,7 @@ impl App {
             account: account.commands,
             calls,
             files,
+            notify,
         }
     }
 
@@ -279,10 +282,99 @@ impl App {
         self.calls.close_mic();
     }
 
+    /// Opens the camera and sends it on every call (a refusal rejects, in the browser's words).
+    #[wasm_bindgen(js_name = openCamera)]
+    pub fn open_camera(&self) -> js_sys::Promise {
+        let calls = self.calls.clone();
+        wasm_bindgen_futures::future_to_promise(async move { calls.open_camera().await.map(|()| JsValue::UNDEFINED) })
+    }
+
+    /// Turns the camera off.
+    #[wasm_bindgen(js_name = closeCamera)]
+    pub fn close_camera(&self) {
+        self.calls.close_camera();
+    }
+
+    /// Our camera's stream while it's on, for our own tile.
+    #[wasm_bindgen(js_name = myCamera)]
+    pub fn my_camera(&self) -> Option<web_sys::MediaStream> {
+        self.calls.my_camera()
+    }
+
+    /// A friend's camera stream while it's on (their id).
+    pub fn camera(&self, id: u32) -> Option<web_sys::MediaStream> {
+        self.calls.camera(id)
+    }
+
+    /// Shares the screen: the browser's picker, capped at `width` x `height` (0: the source's own) and `fps`, with its
+    /// sound if `sound` and the browser offers it. Friends get it once they watch. `ended` runs when the browser's own
+    /// Stop sharing ends it. Resolves to whether the share has sound; a refusal rejects, in the browser's words.
+    #[wasm_bindgen(js_name = openShare)]
+    pub fn open_share(
+        &self,
+        width: u32,
+        height: u32,
+        fps: u32,
+        sound: bool,
+        ended: js_sys::Function,
+    ) -> js_sys::Promise {
+        let calls = self.calls.clone();
+        wasm_bindgen_futures::future_to_promise(async move {
+            let sound = calls.open_share((width, height), fps, sound, ended).await?;
+            Ok(JsValue::from(sound))
+        })
+    }
+
+    /// Stops our share.
+    #[wasm_bindgen(js_name = closeShare)]
+    pub fn close_share(&self) {
+        self.calls.close_share();
+    }
+
+    /// Our share's stream while it's on (our own preview).
+    #[wasm_bindgen(js_name = myShare)]
+    pub fn my_share(&self) -> Option<web_sys::MediaStream> {
+        self.calls.my_share()
+    }
+
+    /// A friend's share stream (their id), once they send it: they do while we watch.
+    pub fn share(&self, id: u32) -> Option<web_sys::MediaStream> {
+        self.calls.share(id)
+    }
+
+    /// Watches a friend's share (or stops): they send it only to those who do.
+    pub fn watch(&self, id: u32, on: bool) {
+        self.calls.watch(id, on);
+    }
+
+    /// Sets the To call strip's Trim in dB (the mixer's input gain; 0 sends the mic direct).
+    #[wasm_bindgen(js_name = setTrim)]
+    pub fn set_trim(&self, db: f64) {
+        self.calls.set_trim(db);
+    }
+
+    /// The mic's peak now, 0 to 1 (the mixer's meter; 0 with no mic).
+    #[wasm_bindgen(js_name = micLevel)]
+    pub fn mic_level(&self) -> f64 {
+        self.calls.mic_level()
+    }
+
     /// iPhone: friends from the loudspeaker (Web Audio, `true`) or the earpiece (an `<audio>` each).
     #[wasm_bindgen(js_name = setSpeaker)]
     pub fn set_speaker(&self, on: bool) {
         self.calls.set_speaker(on);
+    }
+
+    /// Settings: the microphone the next join opens (a `deviceId`; empty: the default).
+    #[wasm_bindgen(js_name = setInputDevice)]
+    pub fn set_input_device(&self, id: &str) {
+        self.calls.set_input(id);
+    }
+
+    /// Settings: where friends are heard, by `setSinkId` where the browser has it (empty: the default).
+    #[wasm_bindgen(js_name = setOutputDevice)]
+    pub fn set_output_device(&self, id: &str) {
+        self.calls.set_output(id);
     }
 
     /// Call in every tap: browsers keep sound started outside one silent.
@@ -322,6 +414,50 @@ impl App {
         })
     }
 
+    /// Where the user looks (`{url, away, channel, dm, dnd, deafened}`): the notifications follow it.
+    #[wasm_bindgen(js_name = notifyView)]
+    pub fn notify_view(&self, json: &str) -> Result<(), JsError> {
+        self.notify.looking(json)
+    }
+
+    /// A change in Notifications (`{t: 'switch', c: {key, on}}`, `level`, `roomLevel`, `mute`).
+    #[wasm_bindgen(js_name = notifyChange)]
+    pub fn notify_change(&self, json: &str) -> Result<(), JsError> {
+        self.notify.change(json)
+    }
+
+    /// The Saved list as JSON.
+    #[wasm_bindgen(js_name = savedList)]
+    #[must_use]
+    pub fn saved_list(&self) -> String {
+        crate::notify::saved_list()
+    }
+
+    /// Saves (`true`) or unsaves a message, given as a Saved row's JSON; throws when the list is full.
+    #[wasm_bindgen(js_name = savedToggle)]
+    pub fn saved_toggle(&self, json: &str) -> Result<bool, JsError> {
+        crate::notify::saved_toggle(json)
+    }
+
+    /// Removes a message from Saved.
+    #[wasm_bindgen(js_name = savedRemove)]
+    pub fn saved_remove(&self, room: &str, channel: &str, id: u32) {
+        crate::notify::saved_remove(room, channel, id);
+    }
+
+    /// A reminder for a Saved row: `none`, `inAnHour`, `inThreeHours` or `tomorrow`.
+    #[wasm_bindgen(js_name = savedRemind)]
+    pub fn saved_remind(&self, room: &str, channel: &str, id: u32, when: &str) -> Result<(), JsError> {
+        crate::notify::saved_remind(room, channel, id, when)
+    }
+
+    /// The reminders that are due now (each once), as JSON.
+    #[wasm_bindgen(js_name = savedDue)]
+    #[must_use]
+    pub fn saved_due(&self) -> String {
+        crate::notify::saved_due()
+    }
+
     /// Sends one command, in its serde form (`{t: 'sendChat', c: {channel, text}}`); a malformed one throws.
     pub fn send(&self, json: &str) -> Result<(), JsError> {
         let c: Command = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
@@ -334,6 +470,15 @@ impl App {
         let c: AccountCommand = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.account.send(c).map_err(|_| JsError::new("the account stopped"))
     }
+}
+
+/// Saved mixer scenes as pf-core keeps them (`localStorage.scenes`, today's shapes): the good ones of `text`, as JSON.
+/// A scene that doesn't pass (no uuid, name or input, past 12) is left out, so a save that comes back unchanged failed.
+#[wasm_bindgen(js_name = scenesFrom)]
+#[allow(clippy::needless_pass_by_value)] // wasm-bindgen hands over an owned string
+#[must_use]
+pub fn scenes_from(text: Option<String>) -> String {
+    pf_core::helpers::presets::Json::Arr(pf_core::helpers::presets::scenes_from(text.as_deref())).stringify()
 }
 
 /// A file's 📎 line as every app writes it (`📎 name (size)`): a DM's small GIF goes with it.

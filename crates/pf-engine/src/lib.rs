@@ -6,6 +6,7 @@
 mod callback;
 mod client;
 mod convert;
+mod edge;
 mod error;
 mod host;
 mod insert;
@@ -17,13 +18,17 @@ mod voices;
 mod wire;
 
 pub use client::{CallReader, Client, Config, FriendWriter, Friends, JamHandle, Notice};
+pub use edge::AUX;
 pub use error::Error;
 pub use host::serve;
+/// Calls back when the Mac's default output changes (Core Audio's thread, not the audio thread).
+#[cfg(target_os = "macos")]
+pub use pf_audio_io::mac::{DefaultOutputWatch, watch_default_output};
 pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES, VOICES};
 pub use voices::{Kind, Played, Sound, Voices};
 pub use wire::{
-    BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, JamArmTake,
-    JamPiece, JamTakeDone, JamTrack, MixSpec, Request, SlotSpec, StripSpec,
+    AuxSource, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec,
+    JamArmTake, JamPiece, JamTakeDone, JamTrack, MixSpec, OutputSpec, Request, SlotSpec, StripSpec, loopback_pair,
 };
 
 #[cfg(test)]

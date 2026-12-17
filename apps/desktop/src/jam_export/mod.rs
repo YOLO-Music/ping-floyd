@@ -370,7 +370,7 @@ impl Render for ExportPopover {
             .focusable()
             .tab_stop(true)
             .px_2()
-            .child("×")
+            .child(crate::widgets::icon("x", 14., gpui::rgb(pal().muted)))
             .on_click(cx.listener(|p, _, _, cx| p.dismiss(cx)));
         let status = self.status_line();
         div()

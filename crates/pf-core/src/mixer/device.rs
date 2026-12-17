@@ -15,6 +15,11 @@ pub struct AudioDevice {
     pub name: String,
     pub inputs: u16,
     pub outputs: u16,
+    /// The first input of its Loopback pair, found by the inputs' names (`pf_engine::loopback_pair`): where a DAW
+    /// strip goes.
+    pub loopback: Option<u16>,
+    /// The system's default output device.
+    pub default_output: bool,
 }
 
 /// One device in the picker.
@@ -43,9 +48,9 @@ impl Mixer {
     /// The device picker's commands.
     pub(super) fn picker_command(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         match cmd {
-            // input devices only: the strips read inputs
+            // every device: the strips' are the ones with inputs, friends can play on any with outputs
             MixerCommand::Devices(list) => {
-                self.devices = Some(list.into_iter().filter(|d| d.inputs > 0).collect());
+                self.devices = Some(list);
                 self.reopen() // the device's channel counts are known now: open them
             }
             MixerCommand::Device(id) => self.pick_device(&id, st),
@@ -53,8 +58,11 @@ impl Mixer {
                 if !self.add(String::new(), String::new(), false, st) {
                     return vec![];
                 }
+                // the device's Loopback when its inputs are named so, else In 1 + 2
+                let loopback = self.current_device().and_then(|d| d.loopback);
                 if let Some(s) = self.strips.last_mut() {
                     s.input.rest.insert("music".into(), true.into());
+                    s.input.channel = loopback.map(f64::from);
                 }
                 self.save_inputs(st);
                 let mut out = vec![self.layout()];
@@ -67,14 +75,88 @@ impl Mixer {
                 st.set("monitorOutput", &first.to_string());
                 vec![self.monitor_change()]
             }
+            MixerCommand::OutputDevice(id) => {
+                st.set("monitorDevice", id.as_deref().unwrap_or_default());
+                self.output_pick = id;
+                vec![] // `sync` tells the engine
+            }
+            MixerCommand::OutputProblem(problem) => {
+                self.output_problem = problem;
+                vec![]
+            }
+            MixerCommand::AddApp(name) => {
+                let apps = self.aux_slots();
+                let room = apps.iter().any(Option::is_none) || apps.iter().flatten().any(|a| *a == name);
+                if name.is_empty() || !room || !self.add(String::new(), String::new(), false, st) {
+                    return vec![];
+                }
+                if let Some(s) = self.strips.last_mut() {
+                    s.input.id.clear();
+                    s.input.label = None;
+                    s.input.app = Some(name);
+                }
+                self.save_inputs(st);
+                vec![self.layout()]
+            }
+            MixerCommand::AppProblem { slot, problem } => {
+                if let Some(p) = self.app_problems.get_mut(slot) {
+                    *p = problem;
+                }
+                vec![]
+            }
             _ => vec![],
         }
+    }
+
+    /// Where friends and Hear play when not on the device the strips run on: the device picked, while listed; else,
+    /// for a device without an output pair (a built-in mic), the system's default output, else (a platform that
+    /// can't say) the first listed one with a pair.
+    pub(super) fn output_device(&self) -> Option<String> {
+        let own = self.lead_device()?.id.clone();
+        let list = self.listed();
+        let picked =
+            (self.output_pick.as_ref()).filter(|id| **id != own && list.iter().any(|d| d.id == **id && d.outputs > 0));
+        if picked.is_some() {
+            return picked.cloned();
+        }
+        if self.open_outputs() >= 2 {
+            return None;
+        }
+        let other = |d: &&AudioDevice| d.outputs >= 2 && d.id != own;
+        list.iter()
+            .filter(other)
+            .find(|d| d.default_output)
+            .or_else(|| list.iter().find(other))
+            .map(|d| d.id.clone())
+    }
+
+    /// The devices friends can play on, as chips: the strips' own (when it has an output pair), then the others.
+    pub(super) fn output_devices_vm(&self) -> Vec<DeviceChoiceVm> {
+        let Some(own) = self.lead_device() else {
+            return vec![];
+        };
+        let elsewhere = self.output_device();
+        self.listed()
+            .iter()
+            .filter(|d| if d.id == own.id { d.outputs >= 2 } else { d.outputs > 0 })
+            .map(|d| {
+                let picked = elsewhere.as_ref().map_or(d.id == own.id, |e| *e == d.id);
+                DeviceChoiceVm {
+                    label: format!("Hear friends on {}", d.name),
+                    // empty: back on the device the strips run on
+                    id: if d.id == own.id { String::new() } else { d.id.clone() },
+                    name: d.name.clone(),
+                    detail: format!("{} out", d.outputs),
+                    picked,
+                }
+            })
+            .collect()
     }
 
     /// Runs the strips on the device `id`: every device strip's source becomes it, and an input it doesn't have goes
     /// back to In 1 + 2 (In 1 on a one-input device).
     fn pick_device(&mut self, id: &str, st: &impl Storage) -> Vec<EngineChange> {
-        let Some(d) = self.listed().iter().find(|d| d.id == id).cloned() else {
+        let Some(d) = self.listed().iter().find(|d| d.id == id && d.inputs > 0).cloned() else {
             return vec![];
         };
         for s in self.strips.iter_mut().filter(|s| s.input.app.is_none()) {
@@ -135,9 +217,11 @@ impl Mixer {
         self.lead_device().map_or(2, |d| d.inputs.min(CHANNELS))
     }
 
-    /// The output channels to open: the device's own count, up to Out 8; two until it is listed.
+    /// The output channels to open: the device's own count, up to Out 8; two until it is listed; none without a pair
+    /// (friends then play on another device).
     pub(super) fn open_outputs(&self) -> u16 {
-        self.lead_device().map_or(2, |d| d.outputs.clamp(2, CHANNELS))
+        self.lead_device()
+            .map_or(2, |d| if d.outputs >= 2 { d.outputs.min(CHANNELS) } else { 0 })
     }
 
     /// The output channels the engine was last asked to open.
@@ -154,7 +238,7 @@ impl Mixer {
 
     /// The output pairs friends and Hear can play on, as chips: Out 1 + 2, Out 3 + 4…
     pub(super) fn outputs_vm(&self) -> Vec<InputChoiceVm> {
-        if self.current_device().is_none() {
+        if self.current_device().is_none() || self.output_device().is_some() {
             return vec![];
         }
         (0..self.opened_outputs() / 2)
@@ -168,9 +252,8 @@ impl Mixer {
 
     pub(super) fn devices_vm(&self) -> (Vec<DeviceChoiceVm>, Option<String>) {
         let on = self.current_device().map(|d| d.id.clone());
-        let list = self
-            .listed()
-            .iter()
+        let list: Vec<_> = (self.listed().iter())
+            .filter(|d| d.inputs > 0)
             .map(|d| {
                 let detail = format!("{} in · {} out", d.inputs, d.outputs);
                 DeviceChoiceVm {
@@ -184,7 +267,7 @@ impl Mixer {
             .collect();
         let text = match &self.devices {
             None => Some("Looking for audio devices…".into()),
-            Some(l) if l.is_empty() => Some("No audio device the mixer can run on: plug one in, then Rescan".into()),
+            Some(_) if list.is_empty() => Some("No audio device the mixer can run on: plug one in, then Rescan".into()),
             Some(_) => None,
         };
         (list, text)

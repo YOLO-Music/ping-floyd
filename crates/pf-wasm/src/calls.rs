@@ -5,22 +5,22 @@
 //! iPhone through Web Audio (web.md "iPhone speaker"), at the gains the core worked out.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use pf_core::{AudioQuality, CallEvent, Clock, Command, Gains, VoiceBuffer};
-use pf_proto::{IceCandidate, IceServer, MemberId, SessionDescription, Signal, StreamKind};
-use pf_rtc::munge_opus;
+use pf_proto::{IceCandidate, IceServer, MemberId, SessionDescription, Signal, StreamKind, StreamLabel};
+use pf_rtc::{munge_opus, share_bitrate};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AudioContext, GainNode, HtmlAudioElement, MediaStream, MediaStreamAudioSourceNode, MediaStreamTrack,
+    AnalyserNode, AudioContext, GainNode, HtmlAudioElement, MediaStream, MediaStreamAudioSourceNode, MediaStreamTrack,
     RtcConfiguration, RtcIceCandidateInit, RtcOfferOptions, RtcPeerConnection, RtcPeerConnectionIceEvent,
-    RtcPeerConnectionState, RtcRtpEncodingParameters, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver, RtcSdpType,
-    RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
+    RtcPeerConnectionState, RtcRtpEncodingParameters, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver,
+    RtcRtpTransceiverDirection, RtcSdpType, RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
 };
 
 use crate::browser::WebClock;
@@ -33,6 +33,10 @@ const SMOOTHEST_MS: f64 = 60.0;
 const TICK: Duration = Duration::from_millis(200);
 /// A friend's audio level (0 to 1, linear) over this (about -34 dBFS, desktop's threshold) lights their ring.
 const SPEAKING: f64 = 0.02;
+/// A share's sound bitrate, as today's and pf-rtc's.
+const SHARE_SOUND_BPS: u32 = 256_000;
+/// The ring stays this long after the last loud sample.
+const RING_HOLD_MS: f64 = 1000.0;
 
 /// What the page holds of the call's media: the mic it opened in a tap, and how friends play.
 #[derive(Default)]
@@ -42,6 +46,37 @@ pub(crate) struct Media {
     speaker: bool,
     /// Made with the speaker path, resumed in a tap (browsers keep sound started outside one silent).
     actx: Option<AudioContext>,
+    /// Our camera, while it's on.
+    cam: Option<MediaStream>,
+    /// Friends' cameras we receive, by member id (the page plays them).
+    cams: HashMap<u32, MediaStream>,
+    /// The mic's level meter (its own context, resumed in taps), made the first time the mixer asks.
+    meter: Option<(AudioContext, AnalyserNode)>,
+    /// Settings: the input and output device ids (empty: the browser's default).
+    mic_id: String,
+    sink: String,
+    /// Our screen share while it's on, with its caps (width, height, fps) for the senders; friends' shares we receive.
+    share: Option<(MediaStream, (u32, u32, u32))>,
+    shares: HashMap<u32, MediaStream>,
+    /// The To call strip's Trim in dB. Not 0: the mic goes through `trimmed` (a gain), else it is sent direct.
+    trim_db: f64,
+    trimmed: Option<(AudioContext, GainNode, MediaStreamTrack)>,
+}
+
+/// `setSinkId` on an `<audio>` or an `AudioContext` where the browser has it (Chrome, Edge; not Safari or Firefox's
+/// context): those keep playing from the default device.
+fn set_sink(target: &JsValue, id: &str) {
+    let f = js_sys::Reflect::get(target, &"setSinkId".into()).ok();
+    if let Some(f) = f.as_ref().and_then(|f| f.dyn_ref::<js_sys::Function>()) {
+        // a refused sink (a stale id) leaves the default device; the rejection is dropped, not left unhandled
+        if let Ok(p) = f.call1(target, &id.into())
+            && let Some(p) = p.dyn_ref::<js_sys::Promise>()
+        {
+            let nothing = Closure::once(|_: JsValue| ());
+            let _ = p.catch(&nothing);
+            nothing.forget(); // it runs after this returns
+        }
+    }
 }
 
 /// The page's end: the mic, the speaker path and the audio's resume (`App`'s methods).
@@ -61,6 +96,14 @@ impl Handle {
         let constraints = js_sys::JSON::parse(
             r#"{"audio":{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":true,"autoGainControl":true}}"#,
         )?;
+        let mic_id = self.media.borrow().mic_id.clone();
+        if !mic_id.is_empty() {
+            // ideal, not exact: a device that was unplugged falls back to the default instead of failing the join
+            let audio = js_sys::Reflect::get(&constraints, &"audio".into())?;
+            let ideal = js_sys::Object::new();
+            js_sys::Reflect::set(&ideal, &"ideal".into(), &mic_id.into())?;
+            js_sys::Reflect::set(&audio, &"deviceId".into(), &ideal)?;
+        }
         let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
         let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
             .await?
@@ -73,6 +116,7 @@ impl Handle {
                 media.mic = Some(first);
             }
             dead => {
+                media.trimmed = None; // it listened to the old mic: the page sets Trim again
                 if let Some(dead) = dead {
                     stop(&dead);
                 }
@@ -82,8 +126,199 @@ impl Handle {
         Ok(())
     }
 
+    /// Opens the camera (a refusal rejects, in the browser's words) and sends it on every call.
+    pub(crate) async fn open_camera(self) -> Result<(), JsValue> {
+        let constraints = js_sys::JSON::parse(
+            r#"{"video":{"facingMode":"user","width":{"ideal":640},"height":{"ideal":480},"frameRate":{"ideal":30}}}"#,
+        )?;
+        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
+        let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
+            .await?
+            .unchecked_into();
+        if let Some(old) = self.media.borrow_mut().cam.replace(stream) {
+            stop(&old);
+        }
+        let _ = self.tx.send(In::Camera);
+        Ok(())
+    }
+
+    /// Turns the camera off: the browser's light goes out, friends see it stop.
+    pub(crate) fn close_camera(&self) {
+        if let Some(cam) = self.media.borrow_mut().cam.take() {
+            stop(&cam);
+        }
+        let _ = self.tx.send(In::Camera);
+    }
+
+    /// The mic's peak right now, 0 to 1 (0 with no mic): the mixer's meter. Made on the first ask, so it needs a tap.
+    pub(crate) fn mic_level(&self) -> f64 {
+        let mut m = self.media.borrow_mut();
+        let Some(mic) = m.mic.clone().filter(live) else {
+            return 0.0;
+        };
+        if m.meter.is_none() {
+            m.meter = (|| {
+                let ctx = AudioContext::new().ok()?;
+                let an = ctx.create_analyser().ok()?;
+                an.set_fft_size(256); // a peak needs no more
+                ctx.create_media_stream_source(&mic)
+                    .ok()?
+                    .connect_with_audio_node(&an)
+                    .ok()?;
+                Some((ctx, an))
+            })();
+        }
+        let trim = if m.trimmed.is_some() {
+            10f64.powf(m.trim_db / 20.0)
+        } else {
+            1.0
+        };
+        let Some((ctx, an)) = &m.meter else { return 0.0 };
+        if ctx.state() != web_sys::AudioContextState::Running {
+            let _ = ctx.resume();
+        }
+        let mut buf = vec![0.0f32; an.fft_size() as usize];
+        an.get_float_time_domain_data(&mut buf);
+        (f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs()))) * trim).min(1.0) // post-trim, as the strip's meter
+    }
+
+    /// Asks the browser for a screen (`getDisplayMedia`; its picker and permission are the browser's), capped at `size`
+    /// (width, height; 0 for the source's own) and `fps`, with its sound if `sound` and the browser offers it. It is sent
+    /// to every friend who watches. `ended` runs when the browser's own Stop sharing ends it. Gives back whether a sound
+    /// track came.
+    pub(crate) async fn open_share(
+        self,
+        size: (u32, u32),
+        fps: u32,
+        sound: bool,
+        ended: js_sys::Function,
+    ) -> Result<bool, JsValue> {
+        let video = if size.0 == 0 {
+            format!(r#"{{"frameRate":{{"max":{fps}}}}}"#)
+        } else {
+            format!(
+                r#"{{"width":{{"max":{}}},"height":{{"max":{}}},"frameRate":{{"max":{fps}}}}}"#,
+                size.0, size.1
+            )
+        };
+        // without these Chromium runs the computer sound through voice processing (mono, as voice-call.md says)
+        let audio = if sound {
+            r#"{"echoCancellation":false,"noiseSuppression":false,"autoGainControl":false}"#
+        } else {
+            "false"
+        };
+        let constraints = js_sys::JSON::parse(&format!(r#"{{"video":{video},"audio":{audio}}}"#))?;
+        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
+        let get = js_sys::Reflect::get(&devices, &"getDisplayMedia".into())?;
+        let get = get
+            .dyn_into::<js_sys::Function>()
+            .map_err(|_| "This browser can't share its screen.")?;
+        let stream: MediaStream = JsFuture::from(js_sys::Promise::from(get.call1(&devices, &constraints)?))
+            .await?
+            .unchecked_into();
+        let Ok(track) = stream.get_video_tracks().get(0).dyn_into::<MediaStreamTrack>() else {
+            stop(&stream);
+            return Err("The browser gave no picture.".into());
+        };
+        let (media, tx) = (Rc::clone(&self.media), self.tx.clone());
+        track.set_onended(Some(
+            Closure::once_into_js(move || {
+                media.borrow_mut().share = None;
+                let _ = tx.send(In::Share);
+                let _ = ended.call0(&JsValue::NULL);
+            })
+            .unchecked_ref(),
+        ));
+        let has_sound = stream.get_audio_tracks().length() > 0;
+        if let Some((old, _)) = self.media.borrow_mut().share.replace((stream, (size.0, size.1, fps))) {
+            stop(&old);
+        }
+        let _ = self.tx.send(In::Share);
+        Ok(has_sound)
+    }
+
+    /// Stops our share: friends see it end.
+    pub(crate) fn close_share(&self) {
+        if let Some((share, _)) = self.media.borrow_mut().share.take() {
+            stop(&share);
+        }
+        let _ = self.tx.send(In::Share);
+    }
+
+    /// Our share, for our own preview.
+    pub(crate) fn my_share(&self) -> Option<MediaStream> {
+        self.media.borrow().share.as_ref().map(|(s, _)| s.clone())
+    }
+
+    /// A friend's share we receive (their id), playing only once we watch it.
+    pub(crate) fn share(&self, id: u32) -> Option<MediaStream> {
+        self.media.borrow().shares.get(&id).cloned()
+    }
+
+    /// Watch or stop watching a friend's share: they send it to us only while we do.
+    pub(crate) fn watch(&self, id: u32, on: bool) {
+        let _ = self.tx.send(In::Watch(MemberId(id), on));
+    }
+
+    /// Sets the To call strip's Trim (dB, ±24): 0 sends the mic direct (no added delay), else through a gain.
+    pub(crate) fn set_trim(&self, db: f64) {
+        let mut m = self.media.borrow_mut();
+        let before = m.trim_db != 0.0;
+        m.trim_db = db.clamp(-24.0, 24.0);
+        let gain = 10f32.powf(m.trim_db as f32 / 20.0);
+        if let Some((ctx, g, _)) = &m.trimmed {
+            g.gain().set_value(gain);
+            let _ = ctx.resume();
+        } else if m.trim_db != 0.0
+            && let Some(mic) = m.mic.clone().filter(live)
+        {
+            m.trimmed = (|| {
+                let ctx = AudioContext::new().ok()?;
+                let g = ctx.create_gain().ok()?;
+                g.gain().set_value(gain);
+                let dest = ctx.create_media_stream_destination().ok()?;
+                ctx.create_media_stream_source(&mic)
+                    .ok()?
+                    .connect_with_audio_node(&g)
+                    .ok()?;
+                g.connect_with_audio_node(&dest).ok()?;
+                let track = dest
+                    .stream()
+                    .get_audio_tracks()
+                    .get(0)
+                    .dyn_into::<MediaStreamTrack>()
+                    .ok()?;
+                let _ = ctx.resume();
+                Some((ctx, g, track))
+            })();
+        }
+        let flipped = before != (m.trim_db != 0.0);
+        drop(m);
+        if flipped {
+            let _ = self.tx.send(In::Trim); // the slider fires often: the calls swap tracks only when the path changes
+        }
+    }
+
+    /// Our camera, for our own tile.
+    pub(crate) fn my_camera(&self) -> Option<MediaStream> {
+        self.media.borrow().cam.clone()
+    }
+
+    /// A friend's camera, while it's on.
+    pub(crate) fn camera(&self, id: u32) -> Option<MediaStream> {
+        self.media.borrow().cams.get(&id).cloned()
+    }
+
     /// Closes the mic (left voice): the browser's recording light goes out.
     pub(crate) fn close_mic(&self) {
+        self.close_camera(); // the camera and a share are only for a call
+        self.close_share();
+        let mut m = self.media.borrow_mut();
+        m.meter = None; // it listened to this mic
+        if let Some((ctx, ..)) = m.trimmed.take() {
+            let _ = ctx.close();
+        }
+        drop(m);
         if let Some(mic) = self.media.borrow_mut().mic.take() {
             stop(&mic);
         }
@@ -98,6 +333,23 @@ impl Handle {
         }
         drop(m);
         let _ = self.tx.send(In::Speaker);
+    }
+
+    /// The microphone the next join opens (settings; empty: the default). shortcut: a mic already open stays until the
+    /// next join, switch it live if people ask.
+    pub(crate) fn set_input(&self, id: &str) {
+        id.clone_into(&mut self.media.borrow_mut().mic_id);
+    }
+
+    /// Where friends are heard (settings; empty: the default): what plays now moves, and what comes later starts there.
+    pub(crate) fn set_output(&self, id: &str) {
+        let mut m = self.media.borrow_mut();
+        id.clone_into(&mut m.sink);
+        if let Some(actx) = &m.actx {
+            set_sink(actx, id);
+        }
+        drop(m);
+        let _ = self.tx.send(In::Speaker); // the streams start again on the new sink
     }
 
     /// Called in every tap: starts the speaker path's sound.
@@ -156,7 +408,10 @@ pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: Unbounde
         gains: BTreeMap::new(),
         quality: AudioQuality::default(),
         buffer: VoiceBuffer::default(),
-        shown: (Vec::new(), Vec::new()),
+        shown: Default::default(),
+        watching: HashSet::new(),
+        cam_labels: HashMap::new(),
+        loud: HashMap::new(),
     };
     spawn_local(async move {
         while let Some(input) = rx.recv().await {
@@ -178,6 +433,14 @@ enum In {
     Speaker,
     /// Time to read who is connected and speaking.
     Tick,
+    /// Our camera came on or went off.
+    Camera,
+    /// Our share started or ended.
+    Share,
+    /// The Trim changed: each call sends the mic direct or through the gain.
+    Trim,
+    /// The page watches (or stops watching) a friend's share.
+    Watch(MemberId, bool),
 }
 
 /// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).
@@ -185,10 +448,13 @@ enum In {
 enum Kind {
     Voice,
     Instrument,
+    /// A share's sound (an audio track in a stream with video).
+    Share,
 }
 
 type Handler = Closure<dyn FnMut(JsValue)>;
 
+#[allow(clippy::struct_excessive_bools)] // independent flags of one call
 struct Peer {
     pc: RtcPeerConnection,
     generation: u64,
@@ -197,6 +463,16 @@ struct Peer {
     ignore_offer: bool,
     connected: bool,
     voice: Option<RtcRtpSender>,
+    /// Our camera's sender while it's on, and the friend's camera we receive.
+    cam_out: Option<RtcRtpSender>,
+    /// An offer wanted while an exchange ran: made when it ends.
+    pending: bool,
+    cam_in: Option<(MediaStream, RtcRtpTransceiver)>,
+    /// Our share's senders (its picture and sound), and the friend's share we receive.
+    share_out: Vec<RtcRtpSender>,
+    share_in: Option<(MediaStream, RtcRtpTransceiver)>,
+    /// They said whether they watch our share; `None` (an older app never says) still sends.
+    watched: Option<bool>,
     /// The kinds of track received so far: one of each is taken.
     kinds: Vec<Kind>,
     _handlers: [Handler; 3],
@@ -258,8 +534,14 @@ struct Calls {
     gains: BTreeMap<MemberId, Gains>,
     quality: AudioQuality,
     buffer: VoiceBuffer,
-    /// The (connected, speaking) friends the core was last told.
-    shown: (Vec<MemberId>, Vec<MemberId>),
+    /// The (connected, speaking, camera, instrument, share) friends the core was last told.
+    shown: [Vec<MemberId>; 5],
+    /// The friends whose share the page watches.
+    watching: HashSet<MemberId>,
+    /// Each friend's camera stream id, from their `label`.
+    cam_labels: HashMap<MemberId, String>,
+    /// When each friend was last loud (ms): the ring holds a second, as speech has gaps.
+    loud: HashMap<MemberId, f64>,
 }
 
 impl Calls {
@@ -283,6 +565,27 @@ impl Calls {
                 }
             }
             In::Tick => self.report(),
+            In::Camera => self.send_camera().await,
+            In::Share => self.send_share().await,
+            In::Trim => {
+                let track = self.sent_track();
+                for peer in self.peers.values() {
+                    if let (Some(sender), Some(track)) = (&peer.voice, &track) {
+                        let swap = JsFuture::from(sender.replace_track(Some(track)));
+                        spawn_local(async move {
+                            let _ = swap.await;
+                        });
+                    }
+                }
+            }
+            In::Watch(id, on) => {
+                if on {
+                    self.watching.insert(id.clone());
+                } else {
+                    self.watching.remove(&id);
+                }
+                self.send(&id, Signal::Watch { watch: on });
+            }
             In::Speaker => {
                 // the same streams through the other path
                 let streams: Vec<(MemberId, Kind, MediaStream)> = self
@@ -361,6 +664,15 @@ impl Calls {
         }
     }
 
+    /// The track the calls send as our voice: the mic, or its Trim gain's output.
+    fn sent_track(&self) -> Option<MediaStreamTrack> {
+        let m = self.media.borrow();
+        if let Some((_, _, t)) = m.trimmed.as_ref().filter(|_| m.trim_db != 0.0) {
+            return Some(t.clone());
+        }
+        m.mic.as_ref()?.get_audio_tracks().get(0).dyn_into().ok()
+    }
+
     /// Makes our end of a call: as its starter (the lower id), or for a friend's offer.
     fn open(&mut self, id: &MemberId) {
         let Some(me) = &self.me else { return };
@@ -396,10 +708,11 @@ impl Calls {
         pc.set_onicecandidate(Some(on_candidate.as_ref().unchecked_ref()));
         pc.set_onconnectionstatechange(Some(on_state.as_ref().unchecked_ref()));
         pc.set_ontrack(Some(on_track.as_ref().unchecked_ref()));
+        let sent = self.sent_track();
         let voice = self.media.borrow().mic.as_ref().and_then(|mic| {
-            let track = mic.get_audio_tracks().get(0).dyn_into::<MediaStreamTrack>().ok()?;
-            track.set_enabled(!self.muted); // a mic opened after Mute (a reload's rejoin)
-            Some(pc.add_track_0(&track, mic))
+            let raw = mic.get_audio_tracks().get(0).dyn_into::<MediaStreamTrack>().ok()?;
+            raw.set_enabled(!self.muted); // a mic opened after Mute (a reload's rejoin)
+            Some(pc.add_track_0(sent.as_ref().unwrap_or(&raw), mic))
         });
         if !polite {
             let (tx, i) = (self.tx.clone(), id.clone());
@@ -417,32 +730,150 @@ impl Calls {
                 ignore_offer: false,
                 connected: false,
                 voice,
+                cam_out: None,
+                pending: false,
+                cam_in: None,
+                share_out: Vec::new(),
+                share_in: None,
+                watched: None,
                 kinds: Vec::new(),
                 _handlers: [on_candidate, on_state, on_track],
             },
         );
+        let cam = self.media.borrow().cam.clone();
+        if cam.is_some() {
+            self.attach_camera(id, cam.as_ref());
+        }
+        let share = self.media.borrow().share.as_ref().map(|(s, _)| s.clone());
+        if share.is_some() {
+            self.attach_share(id, share.as_ref());
+        }
     }
 
-    /// Tells the core who is connected and who is speaking (sorted), when either changed.
+    /// Tells the core who is connected, speaking and sending a camera, an instrument or a share (sorted), when any changed.
     fn report(&mut self) {
-        let mut now: (Vec<MemberId>, Vec<MemberId>) = (Vec::new(), Vec::new());
+        let mut now: [Vec<MemberId>; 5] = Default::default();
+        let at = js_sys::Date::now();
+        let (mut cams, mut shares, mut ended) = (HashMap::new(), HashMap::new(), Vec::new());
+        let receiving = |t: &RtcRtpTransceiver| {
+            matches!(
+                t.current_direction(),
+                Some(RtcRtpTransceiverDirection::Recvonly | RtcRtpTransceiverDirection::Sendrecv)
+            )
+        };
         for (id, peer) in &self.peers {
             if peer.pc.connection_state() != RtcPeerConnectionState::Connected {
                 continue;
             }
-            now.0.push(id.clone());
+            now[0].push(id.clone());
             if peer.pc.get_receivers().iter().any(|r| speaking(&r.unchecked_into())) {
-                now.1.push(id.clone());
+                self.loud.insert(id.clone(), at);
+            }
+            if peer.kinds.contains(&Kind::Instrument) {
+                now[3].push(id.clone());
+            }
+            if self.loud.get(id).is_some_and(|t| at - t < RING_HOLD_MS) {
+                now[1].push(id.clone());
+            }
+            // a camera or share whose sender stopped is renegotiated to a direction we no longer receive
+            if let Some((stream, t)) = &peer.cam_in
+                && receiving(t)
+            {
+                now[2].push(id.clone());
+                cams.insert(id.0, stream.clone());
+            }
+            if let Some((stream, t)) = &peer.share_in {
+                // no direction yet: the answer isn't applied, so it isn't over
+                if receiving(t) {
+                    now[4].push(id.clone());
+                    shares.insert(id.0, stream.clone());
+                } else if t.current_direction().is_some() {
+                    ended.push(id.clone());
+                }
             }
         }
-        now.0.sort();
-        now.1.sort();
+        for id in ended {
+            // the share's sound ends with it; the next share asks to be watched again
+            self.watching.remove(&id);
+            self.playing.retain(|p| !(p.from == id && p.kind == Kind::Share));
+            if let Some(peer) = self.peers.get_mut(&id) {
+                peer.share_in = None;
+                peer.kinds.retain(|k| *k != Kind::Share);
+            }
+        }
+        for v in &mut now {
+            v.sort();
+        }
+        let mut media = self.media.borrow_mut();
+        (media.cams, media.shares) = (cams, shares);
+        drop(media);
         if now != self.shown {
-            self.shown = now.clone();
+            self.shown.clone_from(&now);
+            let [up, speaking, cameras, instruments, shares] = now;
             let _ = self.commands.send(Command::CallState {
-                up: now.0,
-                speaking: now.1,
+                up,
+                speaking,
+                cameras,
+                instruments,
+                shares,
             });
+        }
+    }
+
+    /// Our share started or ended: every call sends it (the watching ones carry it) or stops sending it.
+    async fn send_share(&mut self) {
+        let share = self.media.borrow().share.as_ref().map(|(s, _)| s.clone());
+        let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
+        for id in ids {
+            self.attach_share(&id, share.as_ref());
+            self.offer(&id, false).await;
+        }
+    }
+
+    fn attach_share(&mut self, id: &MemberId, share: Option<&MediaStream>) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        match (share, peer.share_out.is_empty()) {
+            (Some(stream), true) => {
+                peer.watched = None; // a new share: the last one's watchers say again
+                peer.share_out = (stream.get_tracks().iter())
+                    .map(|t| peer.pc.add_track_0(&t.unchecked_into(), stream))
+                    .collect();
+            }
+            (None, false) => {
+                for sender in peer.share_out.drain(..) {
+                    peer.pc.remove_track(&sender);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Our camera came on or went off: every call sends it (labelled first) or stops sending it.
+    async fn send_camera(&mut self) {
+        let cam = self.media.borrow().cam.clone();
+        let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
+        for id in ids {
+            self.attach_camera(&id, cam.as_ref());
+            self.offer(&id, false).await;
+        }
+    }
+
+    fn attach_camera(&mut self, id: &MemberId, cam: Option<&MediaStream>) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        match (cam, peer.cam_out.take()) {
+            (Some(stream), None) => {
+                let Ok(track) = stream.get_video_tracks().get(0).dyn_into::<MediaStreamTrack>() else {
+                    return;
+                };
+                peer.cam_out = Some(peer.pc.add_track_0(&track, stream));
+                let label = StreamLabel {
+                    stream: stream.id(),
+                    kind: StreamKind::Camera,
+                };
+                self.send(id, Signal::Label { label });
+            }
+            (None, Some(sender)) => peer.pc.remove_track(&sender),
+            (_, kept) => peer.cam_out = kept,
         }
     }
 
@@ -450,6 +881,9 @@ impl Calls {
         self.peers.remove(id);
         self.playing.retain(|p| p.from != *id);
         self.labels.remove(id); // a rebuilt call labels again before its offer
+        self.cam_labels.remove(id);
+        self.watching.remove(id);
+        self.loud.remove(id);
     }
 
     fn current(&self, id: &MemberId, generation: u64) -> Option<&Peer> {
@@ -465,8 +899,11 @@ impl Calls {
             Signal::Reset { reset: true } => self.close(&from), // the starter rebuilds; we wait for its new offer
             // the wire's `guitar` is the instrument track (today's app's word); a camera's label waits for video
             Signal::Label { label } => {
-                if label.kind == StreamKind::Guitar && self.members.contains(&from) {
-                    self.labels.insert(from, label.stream);
+                if self.members.contains(&from) {
+                    match label.kind {
+                        StreamKind::Guitar => self.labels.insert(from, label.stream),
+                        StreamKind::Camera => self.cam_labels.insert(from, label.stream),
+                    };
                 }
             }
             Signal::Description { description } => self.description(from, description).await,
@@ -485,8 +922,16 @@ impl Calls {
                     warn(&format!("candidate from {}", from.0), &e);
                 }
             }
-            // a share's watch, a file transfer: not calls
-            Signal::Reset { .. } | Signal::Watch { .. } | Signal::File { .. } => {}
+            Signal::Watch { watch } => {
+                if let Some(peer) = self.peers.get_mut(&from) {
+                    peer.watched = Some(watch);
+                }
+                if let Some(peer) = self.peers.get(&from) {
+                    self.tune(peer);
+                }
+            }
+            // a file transfer: not calls
+            Signal::Reset { .. } | Signal::File { .. } => {}
         }
     }
 
@@ -526,6 +971,13 @@ impl Calls {
             self.tune(peer);
         }
         self.negotiate(&from, false).await; // what was added while that exchange ran
+        if self
+            .peers
+            .get_mut(&from)
+            .is_some_and(|p| std::mem::take(&mut p.pending))
+        {
+            self.offer(&from, false).await;
+        }
     }
 
     /// Offers what isn't negotiated yet (or new ICE credentials, for a restart). The answering side never starts the
@@ -537,7 +989,18 @@ impl Calls {
             .get_transceivers()
             .iter()
             .all(|t| t.unchecked_into::<RtcRtpTransceiver>().mid().is_some());
-        if pc.signaling_state() != RtcSignalingState::Stable || (!restart && negotiated) {
+        if !restart && negotiated {
+            return;
+        }
+        self.offer(id, restart).await;
+    }
+
+    /// Offers now, whatever is negotiated (a removed track changes a direction, not the transceivers).
+    async fn offer(&mut self, id: &MemberId, restart: bool) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        let pc = peer.pc.clone();
+        if pc.signaling_state() != RtcSignalingState::Stable {
+            peer.pending = true;
             return;
         }
         let options = RtcOfferOptions::new();
@@ -573,8 +1036,24 @@ impl Calls {
         let Some(stream) = event.streams().get(0).dyn_into::<MediaStream>().ok() else {
             return;
         };
+        if event.track().kind() == "video" {
+            // a labelled camera; any other video is a screen share, which the sharer sends once we say we watch
+            let camera = self.cam_labels.get(&id) == Some(&stream.id());
+            let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
+                return;
+            };
+            if camera {
+                peer.cam_in = Some((stream, event.transceiver()));
+            } else {
+                peer.share_in = Some((stream, event.transceiver()));
+                let watch = self.watching.contains(&id);
+                self.send(&id, Signal::Watch { watch });
+            }
+            return;
+        }
         let kind = match self.labels.get(&id) {
             Some(l) if *l == stream.id() => Kind::Instrument,
+            _ if stream.get_video_tracks().length() > 0 => Kind::Share,
             _ => Kind::Voice,
         };
         let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
@@ -605,6 +1084,10 @@ impl Calls {
             let audio = HtmlAudioElement::new().ok()?;
             audio.set_autoplay(true);
             audio.set_src_object(Some(&stream));
+            let sink = self.media.borrow().sink.clone();
+            if !sink.is_empty() {
+                set_sink(&audio, &sink);
+            }
             web_sys::window()?.document()?.body()?.append_child(&audio).ok()?;
             Some(Out::Element(audio))
         });
@@ -626,6 +1109,7 @@ impl Calls {
         let v = match p.kind {
             Kind::Voice => g.voice,
             Kind::Instrument => g.instrument,
+            Kind::Share => g.share,
         };
         match &p.out {
             // shortcut: iOS ignores <audio>.volume, so the iPhone's earpiece path is mute-only; route it through a
@@ -654,26 +1138,50 @@ impl Calls {
     }
 
     /// Sets the voice track's rate, and turns it off while muted; only takes once negotiated, so it's called on every
-    /// change.
+    /// change. A share's senders get its rate, maintain-resolution (other modes started at ~417x269 and climbed back
+    /// very slowly: voice-call.md) and are off for a friend who doesn't watch.
     fn tune(&self, peer: &Peer) {
-        let Some(sender) = &peer.voice else { return };
-        let params = sender.get_parameters();
-        // a dictionary: no class for dyn_into to check against
-        let Some(encoding) = params
-            .get_encodings()
-            .map(|e| e.get(0))
-            .filter(JsValue::is_object)
-            .map(JsCast::unchecked_into::<RtcRtpEncodingParameters>)
-        else {
-            return;
-        };
-        encoding.set_max_bitrate(voice_bps(self.quality));
-        encoding.set_active(!self.muted);
-        let set = sender.set_parameters_with_parameters(&params);
-        spawn_local(async move {
-            let _ = JsFuture::from(set).await; // refused mid-negotiation: the next tune sets it
-        });
+        if let Some(sender) = &peer.voice {
+            adjust(sender, |e, _| {
+                e.set_max_bitrate(voice_bps(self.quality));
+                e.set_active(!self.muted);
+            });
+        }
+        let caps = self.media.borrow().share.as_ref().map(|(_, c)| *c);
+        let watched = peer.watched != Some(false);
+        for sender in &peer.share_out {
+            let video = sender.track().is_some_and(|t| t.kind() == "video");
+            adjust(sender, |e, params| {
+                e.set_active(watched);
+                if !video {
+                    return e.set_max_bitrate(SHARE_SOUND_BPS);
+                }
+                let (w, h, fps) = caps.unwrap_or((1920, 1080, 60));
+                let (w, h) = if w == 0 { (2560, 1440) } else { (w, h) };
+                e.set_max_bitrate(share_bitrate(w, h, fps) as u32);
+                let _ = js_sys::Reflect::set(params, &"degradationPreference".into(), &"maintain-resolution".into());
+            });
+        }
     }
+}
+
+/// Changes a sender's first encoding (and the parameters it sits in), when it has one.
+fn adjust(sender: &RtcRtpSender, change: impl FnOnce(&RtcRtpEncodingParameters, &JsValue)) {
+    let params = sender.get_parameters();
+    // a dictionary: no class for dyn_into to check against
+    let Some(encoding) = params
+        .get_encodings()
+        .map(|e| e.get(0))
+        .filter(JsValue::is_object)
+        .map(JsCast::unchecked_into::<RtcRtpEncodingParameters>)
+    else {
+        return;
+    };
+    change(&encoding, &params);
+    let set = sender.set_parameters_with_parameters(&params);
+    spawn_local(async move {
+        let _ = JsFuture::from(set).await; // refused mid-negotiation: the next tune sets it
+    });
 }
 
 /// Whether a receiver's newest audio source is loud enough (an unstable web-sys API: read as properties; a browser

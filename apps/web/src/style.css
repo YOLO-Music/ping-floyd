@@ -21,7 +21,7 @@ body { margin: 0; height: 100dvh; overflow: hidden; }
 #app { height: 100%; }
 button { font: inherit; color: inherit; background: var(--bg-2); border: 0; border-radius: 6px; padding: 8px 12px; cursor: pointer; min-height: 32px; }
 button:focus-visible, input:focus-visible, li:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-button.primary { background: var(--accent); color: #fff; }
+button.primary { background: var(--accent); color: var(--on-accent, #fff); }
 button.danger { color: var(--red); }
 button.icon { background: none; min-width: 36px; padding: 6px; }
 button.link { background: none; color: #00a8fc; padding: 0 4px; text-decoration: underline; }
@@ -107,6 +107,26 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .ghost { opacity: 0.5; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); display: inline-grid; place-items: center; font-weight: 600; flex: none; }
 .avatar.speaking { box-shadow: 0 0 0 3px var(--bg-2), 0 0 0 5px var(--green, #23a55a); }
+.mixer { display: grid; gap: 12px; padding: 4px; }
+.mixer .seg { display: grid; grid-auto-flow: column; gap: 4px; background: var(--bg-2); border-radius: 10px; padding: 4px; }
+.mixer .seg button { min-height: var(--tap); border-radius: 8px; }
+.mixer [aria-pressed='true'] { background: var(--accent); color: var(--on-accent, #fff); }
+.mixer .card { background: var(--bg-2); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
+.mixer .card h3 { margin: 0; }
+.mixer .row { display: flex; align-items: center; gap: 8px; }
+.mixer .row input[type='range'] { flex: 1; min-height: var(--tap); }
+.mixer .row output { min-width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+.mixer .meter { height: 12px; background: var(--bg); border-radius: 6px; overflow: hidden; }
+.mixer .meter i { display: block; height: 100%; background: var(--green); }
+.mixer .peak { min-height: var(--tap); flex: 1; text-align: left; background: none; }
+.mixer .peak.hot { color: var(--red); }
+.mixer .toggle { min-height: var(--tap); }
+.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.chips li { display: flex; gap: 2px; }
+.chip { min-height: var(--tap); padding: 0 14px; border-radius: 22px; background: var(--bg-2); }
+.chip.icon { padding: 0; width: var(--tap); }
+.cam-video { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; background: #000; }
+.cam-video.mine { transform: scaleX(-1); }
 .avatar.big { width: 72px; height: 72px; font-size: 28px; }
 .state, .status { color: var(--muted); font-size: 12px; }
 
@@ -162,8 +182,8 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
   .tab { flex: 1; background: none; color: var(--muted); font-size: 13px; position: relative; border-radius: 0; }
   .tab[aria-current='page'] { color: var(--fg); box-shadow: inset 0 2px var(--accent); }
   .tab.live::before { content: ''; position: absolute; top: 8px; left: calc(50% - 22px); width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
-  .voice-bar { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
-  .voice-bar button { width: var(--tap); }
+  .voice-bar { gap: 4px; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); } /* eight buttons fit a 390 px phone */
+  .voice-bar button { width: var(--tap); min-width: 0; }
   .composer { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
   .tools-toggle, .msg:hover .tools-toggle { display: none; } /* no column of ⋯: a long press opens the sheet */
   .tools-toggle:focus-visible { display: block; }
@@ -193,3 +213,8 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 @media (pointer: coarse) and (max-width: 700px) {
   .tools-toggle { display: none; }
 }
+/* screen share (#978) */
+.voice-bar .share-btn { position: relative; }
+.share-video { width: 100%; max-height: 40vh; background: #000; border-radius: 8px; object-fit: contain; }
+.share .stop { min-height: var(--tap); background: var(--red); color: #fff; }
+.share .chip svg { width: 16px; height: 16px; vertical-align: -3px; }

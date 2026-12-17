@@ -231,6 +231,7 @@ pub(super) struct MacStream {
     counters: Arc<Counters>,
     listening: bool,
     latency: Option<u32>,
+    output_latency: Option<u32>,
 }
 
 // SAFETY: the unit's API may be called from any thread but the IO thread, and `rt` is only touched
@@ -270,6 +271,7 @@ impl MacStream {
             counters,
             listening: false,
             latency: None,
+            output_latency: None,
         };
         stream.start(config)?;
         Ok(stream)
@@ -315,8 +317,9 @@ impl MacStream {
                 Some(0)
             }
         };
+        self.output_latency = one_way(config.outputs > 0, kAudioObjectPropertyScopeOutput);
         self.latency = one_way(config.inputs > 0, kAudioObjectPropertyScopeInput)
-            .zip(one_way(config.outputs > 0, kAudioObjectPropertyScopeOutput))
+            .zip(self.output_latency)
             .and_then(|(i, o)| i.checked_add(o));
 
         // shortcut: removing a listener doesn't wait for a call already running, so the listener's
@@ -441,6 +444,10 @@ impl Stream for MacStream {
 
     fn reported_latency_frames(&self) -> Option<u32> {
         self.latency
+    }
+
+    fn reported_output_latency_frames(&self) -> Option<u32> {
+        self.output_latency
     }
 
     fn ended(&self) -> Option<Error> {
