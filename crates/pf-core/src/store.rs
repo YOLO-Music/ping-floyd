@@ -1505,8 +1505,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         match c {
             Command::PlaySound { url } => self.send(&ClientMsg::Sound { url }),
             Command::Sounds { q } => {
-                // the servers answer with the query trimmed and lower-cased; under 2 characters is the top list
-                let q = q.trim().to_lowercase();
+                // the servers answer with the query as they read it (rules.ts plain, 50, lowercased); under 2 characters is
+                // the top list
+                let q = crate::jam::js::plain(Some(&serde_json::Value::String(q)), 50).to_lowercase();
                 let q = if q.chars().count() >= 2 { q } else { String::new() };
                 self.room.sounds = Some(SoundsVm {
                     q: q.clone(),
