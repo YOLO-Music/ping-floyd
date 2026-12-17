@@ -12,7 +12,7 @@ use std::sync::{Mutex, Once, OnceLock};
 use tokio::sync::mpsc::UnboundedSender;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::UI::Notifications::{NotificationSetting, ToastNotification, ToastNotificationManager};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::{HSTRING, IInspectable};
 
@@ -70,9 +70,14 @@ pub fn show<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender
     }
 }
 
-fn show_now<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender<T>, back: T) {
+/// The app's toast name is in the registry (once).
+fn named() {
     static NAMED: Once = Once::new();
     NAMED.call_once(|| crate::autostart::toast_name(true));
+}
+
+fn show_now<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender<T>, back: T) {
+    named();
     let clicks = clicks.clone();
     let back = Mutex::new(Some(back));
     let made = (|| -> windows::core::Result<()> {
@@ -100,6 +105,19 @@ fn show_now<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender
     if let Err(e) = made {
         tracing::warn!("a notification: {e}");
     }
+}
+
+/// Whether Windows has toasts off for the app (Settings > System > Notifications, a group policy, the manifest): read only,
+/// on the toast thread (a `WinRT` call needs its apartment), waiting at most a second. Not blocked when no answer comes.
+pub fn blocked() -> bool {
+    let (tx, rx) = channel();
+    let job: Job = Box::new(move || {
+        named();
+        let setting = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(crate::APP_ID))
+            .and_then(|n| n.Setting());
+        let _ = tx.send(setting.is_ok_and(|s| s != NotificationSetting::Enabled));
+    });
+    worker().send(job).is_ok() && rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or(false)
 }
 
 #[cfg(test)]

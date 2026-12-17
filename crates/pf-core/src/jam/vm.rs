@@ -130,6 +130,8 @@ pub struct JamVm {
     pub voice: Option<String>,
     /// Our name in the room (an @mention of it is a note for us).
     pub me: String,
+    /// A take of ours muted us in voice (today's "muted in voice while recording").
+    pub rec_muted: bool,
 }
 
 /// A move to Google Drive under way.

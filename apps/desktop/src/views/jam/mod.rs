@@ -15,8 +15,9 @@ mod model;
 mod notes;
 pub mod play;
 pub mod popout;
-mod rec;
+pub mod rec;
 pub mod side;
+mod track;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -282,10 +283,6 @@ pub struct JamView {
     menu: Option<OpenMenu>,
     export: Option<Entity<ExportPopover>>,
     drag_out: Option<Entity<DragOut>>,
-    /// Plays for: Everyone (the transport's Play plays it for the voice channel), and the pick to go back to when a
-    /// play we joined ends.
-    plays_everyone: bool,
-    plays_was: Option<bool>,
     /// The click for everyone runs (it holds the device open), and the starter has sent the end of a song it played.
     click_held: bool,
     end_sent: bool,
@@ -295,6 +292,8 @@ pub struct JamView {
     join_offer: Option<(String, String)>,
     /// The song chat beside the tracks, and whether it is shown.
     sc: side::SongChat,
+    /// Song chats muted (`jam:<id>`, set by the shell's notifier): never unread in the Songs list.
+    pub muted_songs: BTreeSet<String>,
     nt: notes::NotesState,
     /// The LCD's tempo and meter: scrub and click-to-type (#1194).
     lcd: lcd::Lcd,
@@ -411,13 +410,12 @@ impl JamView {
             menu: None,
             export: None,
             drag_out,
-            plays_everyone: false,
-            plays_was: None,
             click_held: false,
             end_sent: false,
             join_wait: None,
             join_offer: None,
             sc: side::SongChat::new(cx),
+            muted_songs: BTreeSet::new(),
             nt: notes::NotesState::new(cx),
             lcd: lcd::Lcd::new(cx),
             side: side::Side::None,
@@ -644,9 +642,6 @@ impl JamView {
                     self.transport.pos = at;
                     self.player.stop();
                 }
-                if let Some(was) = self.plays_was.take() {
-                    self.plays_everyone = was;
-                }
             }
         }
         cx.notify();
@@ -690,8 +685,6 @@ impl JamView {
             return;
         };
         self.join_offer = None;
-        self.plays_was.get_or_insert(self.plays_everyone);
-        self.plays_everyone = true;
         // the starter's loop (bars): everyone wraps at the same bar
         self.cycle_on = loop_.is_some();
         if let Some((a, b)) = loop_ {
@@ -780,13 +773,37 @@ impl JamView {
 
     // ---------- transport and keys
 
+    /// Plays for is Everyone: the transport's Play plays the song for the voice channel.
+    fn plays_everyone(&self) -> bool {
+        self.player
+            .mixer_vms()
+            .is_some_and(|v| v.borrow().plays_for == pf_core::PlaysFor::Everyone)
+    }
+
+    /// The jam bar's Plays for pick. Another than Everyone while we play along with everyone: the others play on, it
+    /// stops for us (the mixer ends its hold first, as it refuses a pick during one).
+    fn pick_plays_for(&mut self, p: pf_core::PlaysFor, cx: &mut Context<Self>) {
+        if p != pf_core::PlaysFor::Everyone && self.vm.together.play.as_ref().is_some_and(|x| x.joined) {
+            self.send(JamCmd::LeavePlay);
+            self.player.mixer(pf_core::MixerCommand::Together(false));
+            if self.transport.playing() {
+                let at = self.now();
+                self.transport.stop(Instant::now(), self.loop_span());
+                self.transport.pos = at;
+                self.player.stop();
+            }
+        }
+        self.player.mixer(pf_core::MixerCommand::PlaysFor(p));
+        cx.notify();
+    }
+
     fn play_stop(&mut self, cx: &mut Context<Self>) {
         let end = self.song.as_ref().map_or(0.0, |s| s.end());
         if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
             self.send(JamCmd::StopPlay); // Stop stops it for all; the room's answer stops us
             return;
         }
-        if !self.transport.playing() && self.plays_everyone {
+        if !self.transport.playing() && self.plays_everyone() {
             let loop_ = self
                 .loop_span()
                 .zip(self.song.as_ref())
@@ -1503,7 +1520,7 @@ impl JamView {
     }
 
     /// Leaves the open song: stops it here (the others play on) and closes it.
-    pub(super) fn close_song(&mut self) {
+    pub fn close_song(&mut self) {
         if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
             self.send(JamCmd::LeavePlay);
         }
@@ -1630,7 +1647,9 @@ impl JamView {
                     n => format!(" · {n} in jam voice"),
                 };
                 let chat = match self.sc.chat.songs.iter().find(|c| c.name == format!("jam:{}", r.id)) {
-                    Some(c) if c.unread > 0 => format!(" · {} new in chat", c.unread),
+                    Some(c) if self.muted_songs.contains(&c.name) => String::new(),
+                    Some(c) if c.mentions > 0 => format!(" · ● {} new in chat, {} mention you", c.unread, c.mentions),
+                    Some(c) if c.unread > 0 => format!(" · ● {} new in chat", c.unread),
                     _ => String::new(),
                 };
                 format!("{} — {} · {tracks}{new}{kept}{voice}{chat}", r.name, r.by).into()
@@ -1842,6 +1861,8 @@ impl JamView {
         for l in o.map_or(&[][..], |o| o.locks.as_slice()) {
             if !l.mine {
                 lines.push(format!("{} is recording.", l.name));
+            } else if self.vm.rec_muted {
+                lines.push("You are recording: muted in voice while recording.".into());
             }
         }
         (!lines.is_empty()).then(|| {
@@ -1907,26 +1928,20 @@ impl JamView {
         });
         let tempo = t.click.as_ref().map(|k| format!("{} BPM, {}/4", k.bpm, k.beats));
         let click_on = t.click.is_some();
-        let mut out = vec![
-            lamp(
-                "jam-everyone",
-                "Everyone",
-                "Plays for everyone: Play starts the song on every app in your voice channel at the same moment",
-                self.plays_everyone,
-                LIT,
-            )
-            .flex_none()
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.plays_everyone = !s.plays_everyone;
-                if !s.plays_everyone && s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
-                    // Just me: the others play on, it stops for us
-                    s.send(JamCmd::LeavePlay);
-                    s.plays_was = None;
-                    s.play_stop(cx);
-                }
-                cx.notify();
-            }))
-            .into_any_element(),
+        let mut out = vec![];
+        // Plays for (the Song strip's picker too, in the mixer): Everyone makes the transport's Play a play for the voice channel
+        if let Some(v) = self.player.mixer_vms().map(|v| v.borrow().clone()) {
+            let this = cx.weak_entity();
+            out.push(
+                crate::mixer::plays_for_picker("jam-plays-for", &v, move |p, _, cx| {
+                    this.update(cx, |s, cx| s.pick_plays_for(p, cx)).ok();
+                })
+                .w(u(120.))
+                .flex_none()
+                .into_any_element(),
+            );
+        }
+        out.push(
             lamp(
                 "jam-click-all",
                 "Click for all",
@@ -1948,7 +1963,7 @@ impl JamView {
                 cx.notify();
             }))
             .into_any_element(),
-        ];
+        );
         out.extend(self.voice_button(cx));
         // Measure: the engine keeps what it finds per device and places takes by it (today's recording offset)
         let device = self
@@ -2212,15 +2227,16 @@ impl JamView {
                 .items_center()
                 .gap(u(8.))
                 .px_2()
-                .h(u(54.))
+                .py(u(2.))
+                .min_h(u(54.))
+                .flex_wrap() // a narrow window or a big zoom wraps the controls, never clips them
                 .flex_none()
-                .overflow_hidden()
         };
         let mut row = strip()
             .bg(rgb(pal().panel))
             .child(
                 ibtn("jam-close", "arrow-left", "Back to the songs", false, LIT)
-                    .on_click(cx.listener(|s, _, _, _| s.close_song())),
+                    .on_click(cx.listener(|s, _, _, cx| s.close_asked(cx))),
             )
             .when(!self.popped, |d| {
                 d.child(
@@ -2248,7 +2264,7 @@ impl JamView {
             })
             .child(transport);
         // the second row: what doesn't fit beside the display (the room's together lamps, the arms, and when narrow the click and zoom)
-        let mut sub = strip().h(u(38.)).border_t_1().border_color(rgb(line()));
+        let mut sub = strip().min_h(u(38.)).border_t_1().border_color(rgb(line()));
         if mid {
             row = row.child(click_well);
         } else {
@@ -2658,7 +2674,7 @@ impl JamView {
                         }),
                     )
                     .children(grip)
-                    .child(div().w(u(5.)).h_full().rounded_sm().bg(rgb(color_of(t, i))))
+                    .child(self.track_chip(t, i, cx))
                     .child(
                         div()
                             .flex()
@@ -2699,6 +2715,7 @@ impl JamView {
                                     .gap_1()
                                     .child(mute)
                                     .child(solo)
+                                    .child(self.track_stereo(t, i, cx))
                                     .children(self.track_arm(t, i, cx))
                                     .when(t.instrument, |d| {
                                         d.child(div().text_color(rgb(pal().muted)).child("instrument"))
@@ -2891,7 +2908,11 @@ pub(super) fn u(v: f32) -> Pixels {
 
 /// Real pixels back to design pixels (what the model's geometry and hit tests speak).
 fn un(p: Pixels) -> f32 {
-    f32::from(p) / scale()
+    un_at(p, scale())
+}
+
+fn un_at(p: Pixels, scale: f32) -> f32 {
+    f32::from(p) / scale
 }
 
 impl Area {
@@ -3512,6 +3533,7 @@ mod tests {
             instrument: false,
             gain: 1.0,
             pan: 0.0,
+            stereo: true,
             clips: Vec::new(),
         };
         assert_eq!(color_of(&t(Some(2), "x"), 5), COLORS[2]);
@@ -3524,6 +3546,16 @@ mod tests {
 #[cfg(test)]
 mod reorder_tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_maps_to_the_tracks_at_any_zoom() {
+        for z in [1.0f32, 1.5, 1.75, 2.0] {
+            // 30 design px under the ruler, scrolled 10: window pixels are the design ones times the zoom
+            let (origin, y0) = (px(200.), 10.);
+            let y = origin + px((RULER_H + 30.) * z);
+            assert!((un_at(y - origin, z) - RULER_H + y0 - 40.).abs() < 1e-3, "zoom {z}");
+        }
+    }
 
     #[test]
     fn a_lifted_header_lands_after_the_rows_whose_middle_it_passed() {

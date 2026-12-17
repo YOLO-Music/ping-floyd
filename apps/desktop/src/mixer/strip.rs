@@ -89,7 +89,8 @@ impl MixerWindow {
                 cx.stop_propagation();
             });
         let mut head = div().flex().items_center().gap_1();
-        if s.removable && full {
+        // the grip stays on a compact strip: drag reorder needs no open settings
+        if s.removable {
             head = head.child(grip);
         }
         head = head.child(
@@ -234,18 +235,49 @@ impl MixerWindow {
                             .text_color(rgb(pal().text))
                             .child("Direct"),
                     )
-                }),
+                })
+                // DRY (today's #639): lit while its jam takes also keep a dry copy; one click toggles it
+                .children(s.record_dry.map(|on| {
+                    div()
+                        .id(("dry", id.0))
+                        .role(Role::Switch)
+                        .aria_label(format!(
+                            "Input {n} dry copy: jam takes also record the input before the rack, to re-amp later"
+                        ))
+                        .aria_toggled(if on {
+                            accesskit::Toggled::True
+                        } else {
+                            accesskit::Toggled::False
+                        })
+                        .focusable()
+                        .tab_stop(true)
+                        .px_1()
+                        .rounded(px(4.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .bg(if on {
+                            look::tint(LIT, 0.35)
+                        } else {
+                            rgb(pal().row).into()
+                        })
+                        .text_color(rgb(if on { pal().text } else { pal().muted }))
+                        .child("DRY")
+                        .on_click(sends(this, C::RecordDry { strip: id, on: !on }))
+                })),
         );
 
-        // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings
+        // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings; Trim
+        // goes red saying Clipping while the interface clips before it (its popover says what to turn down)
+        let clip = self.clipping(id, Instant::now());
+        let trim = if clip { "Clipping" } else { s.trim_text.as_str() };
         let mut well = div().flex().gap(px(2.)).child(
             set_slot(
                 ("trim", id.0),
-                format!("Input {n} trim: {}", s.trim_text),
+                format!("Input {n} trim: {trim}"),
                 "Trim",
                 s.trim_db.abs() > 0.0,
-                &s.trim_text,
+                trim,
             )
+            .when(clip, |d| d.bg(look::tint(RED, 0.35)))
             .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
         );
         if let Some(g) = &s.gate {
@@ -702,6 +734,16 @@ impl MixerWindow {
         }
         p = p.child(colors);
         let t = this.clone();
+        if self.clipping(id, Instant::now()) {
+            p = p.child(
+                div()
+                    .id(("clip-say", id.0))
+                    .role(Role::Alert)
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(look::ink(RED)))
+                    .child(super::CLIP_SAY),
+            );
+        }
         p = p
             .child(
                 div()
@@ -1038,7 +1080,7 @@ impl MixerWindow {
                 }),
         );
         // empty, or not: the free ones are one click away (Windows: BYOD and ChowTapeModel come from their sites)
-        p = p.when(!super::fx_install::pinned().is_empty(), |p| {
+        p = p.when(!super::fx_install::pinned().is_empty() && !self.scanning, |p| {
             p.child(
                 chip(
                     ("get-free-effects", at.strip.0 * 100 + at.slot as u32),
@@ -1053,6 +1095,35 @@ impl MixerWindow {
                     let t = this.clone();
                     move |_, _, cx| {
                         t.update(cx, super::MixerWindow::get_free_effects).ok();
+                    }
+                }),
+            )
+        });
+        // the amp comes from the user's own TONE3000 plug-in: without it, the link and a rescan
+        let has_t3k = self.vm.plugins.iter().any(|x| {
+            format!("{} {}", x.name, x.vendor)
+                .to_ascii_uppercase()
+                .contains("TONE3000")
+        });
+        p = p.when(!has_t3k && !self.scanning, |p| {
+            p.child(
+                chip(
+                    ("get-tone3000", at.strip.0 * 100 + at.slot as u32),
+                    "Install the TONE3000 plug-in (free)".into(),
+                    "Install the TONE3000 plug-in (free)".into(),
+                )
+                .on_click(|_, _, cx| crate::platform::open_url("https://www.tone3000.com/plugin/download", cx)),
+            )
+            .child(
+                chip(
+                    ("check-tone3000", at.strip.0 * 100 + at.slot as u32),
+                    "Check again for the plug-in".into(),
+                    "Check again".into(),
+                )
+                .on_click({
+                    let t = this.clone();
+                    move |_, _, cx| {
+                        t.update(cx, super::MixerWindow::rescan).ok();
                     }
                 }),
             )
@@ -1214,6 +1285,17 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
                 pal().muted,
                 "Low latency sends an instrument straight from your interface so you hear it with almost no delay. A smaller buffer (64) is faster but needs a quicker computer; 128 is a safe start.".into(),
             ))
+        })
+        // Windows audio only: exclusive that clicks, or the choice back (today's native-strip.ts)
+        .when_some(d.shared_choice, |c, shared| {
+            c.child(
+                chip(
+                    ("shared-mode", n),
+                    format!("Input {n} {}", if shared { "try exclusive mode" } else { "use shared mode" }),
+                    if shared { "Try exclusive mode" } else { "Use shared mode" }.into(),
+                )
+                .on_click(sends(this, C::Shared(!shared))),
+            )
         })
         .when(d.can_measure, |c| {
             c.child(

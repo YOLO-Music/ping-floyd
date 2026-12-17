@@ -40,7 +40,10 @@ const DIFFERENT = {
   eeLimited: { host: false, worker: true },
   // the Offline list (#610) is of signed-in accounts; host.ts checks no signed identities yet (#549), so it has no
   // accounts to list: its welcome has no offline, and the app then shows everyone under Online (no Guests or Offline)
-  offline: { host: false, worker: true }
+  offline: { host: false, worker: true },
+  // the daily write budget (worker.ts ADDR_WRITES): the room server's and pf-relay's (rows 346-347); host.ts has none.
+  // A key with a relay value is read for pf-relay, else the host's.
+  writeCap: { host: false, relay: true, worker: true }
   // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
   // account's identity (privateServer); host.ts never does, on purpose: Host is how everyone else runs rooms. Both run
   // here without the secret, so they agree; accounts.test.js checks the private server.
@@ -276,6 +279,17 @@ const cases = {
     assert.deepEqual((await again.next('read')).reads, { general: t, random: t }); // its own message after the welcome
     const other = await member(s, 'dave', { ownerKey: 'd'.repeat(30) });
     await nothing(other, 'read'); // nothing read yet: none
+  },
+  'the daily write budget: past 1000 writes a UTC day an address gets the notice (a read nothing); the admin app on a host is exempt': async (s, D) => {
+    const [a, b] = await adminAndMember(s);
+    for (let i = 0; i < 1000; i++) b.send({ t: 'read', reads: {} });
+    b.send({ t: 'chat', channel: 'general', text: 'one too many', nonce: 'n1' });
+    if (D.writeCap) assert.deepEqual(await b.next('notice', 10000), { t: 'notice', text: 'Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.', nonce: 'n1' });
+    else await until(b, 'chat', (m) => m.msg.text === 'one too many');
+    a.send({ t: 'chat', channel: 'general', text: 'the admin', nonce: 'n2' });
+    // a host's own app (every loopback socket's admin there) is exempt; on the room server alice shares bob's address
+    if (D.everyoneAdmin) await until(a, 'chat', (m) => m.msg.text === 'the admin');
+    else assert.equal((await a.next('notice', 10000)).nonce, 'n2');
   },
   'join: 5 wrong passwords lock that address out for a minute, even with the right one': async (s) => {
     await member(s, 'alice'); // the room server's first join sets the password
@@ -1097,15 +1111,20 @@ const cases = {
     const bytes = Buffer.alloc(2000, 7);
     bytes.write('\xff\xfb\x90\x64', 0, 'latin1'); // an MPEG frame header: riffs are mp3
     const t1 = await ticket(1);
-    const bad = await fetch(`${base}/${await ticket(2)}`, { method: 'POST', body: Buffer.alloc(2000, 7) });
+    const t2 = await ticket(2);
+    const bad = await fetch(`${base}/${t2}`, { method: 'POST', body: Buffer.alloc(2000, 7) });
     assert.deepEqual([bad.status, await bad.json()], [415, { error: "That file isn't mp3 audio." }]);
+    const retry = await fetch(`${base}/${t2}`, { method: 'POST', body: Buffer.alloc(2000, 7) }); // nothing landed: a new ticket's needed
+    assert.deepEqual([retry.status, await retry.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
     const up = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes });
     assert.equal(up.status, 200);
     const { blob } = await up.json();
     const { msg } = await b.next('chat');
     assert.deepEqual([msg.text, msg.name, msg.riff], ['🎸 Riff (0:03)', 'alice', { blob, ext: 'mp3', size: 2000, length: 2.5, peaks: [0.25, 0.75] }]);
-    const again = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes });
-    assert.deepEqual([again.status, await again.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
+    const again = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes }); // a retry whose answer was lost (#1078)
+    assert.deepEqual([again.status, await again.json()], [200, { blob }], 'the same blob, not a second riff');
+    const unknown = await fetch(`${base}/${t1}x`, { method: 'POST', body: bytes });
+    assert.deepEqual([unknown.status, await unknown.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
     const down = await fetch(`${base}/blob/${blob}?key=${b.welcome.jamKey}`);
     assert.deepEqual([down.status, Buffer.from(await down.arrayBuffer()).equals(bytes)], [200, true]);
     const no = await fetch(`${base}/blob/${blob}?key=nope`);
@@ -1220,7 +1239,7 @@ for (const [backend, server] of Object.entries(SERVERS)) {
       await room?.close();
       room = undefined;
     });
-    const D = Object.fromEntries(Object.entries(DIFFERENT).map(([k, v]) => [k, v[backend === 'relay' ? 'host' : backend]]));
+    const D = Object.fromEntries(Object.entries(DIFFERENT).map(([k, v]) => [k, v[backend === 'relay' && !('relay' in v) ? 'host' : backend]]));
     for (const [name, c] of Object.entries(cases)) {
       const { run, todo } = typeof c === 'function' ? { run: c } : c; // todo: { backend: the difference found, not intended }
       test(name, { timeout: 20000, todo: todo?.[backend === 'relay' ? 'host' : backend] }, async () => {

@@ -10,6 +10,8 @@ use gpui::{
 };
 
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+/// A tooltip's view.
+pub type Tooltip = Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyView>;
 
 /// One row of a menu.
 #[derive(Clone)]
@@ -82,6 +84,8 @@ pub struct Menu {
     at: Option<usize>,
     focus: FocusHandle,
     on_close: Action,
+    /// Chips on top (someone in voice's connection), and the breakdown behind their ⓘ.
+    chips: Option<(Vec<SharedString>, SharedString, Tooltip)>,
 }
 
 /// What a key does in a menu of `count` rows with `at` highlighted.
@@ -124,7 +128,14 @@ impl Menu {
             at: None,
             focus: cx.focus_handle(),
             on_close: Rc::new(on_close),
+            chips: None,
         }
+    }
+
+    /// Chips above the rows (not items: arrows skip them), and `info`, the breakdown behind their ⓘ (its tooltip
+    /// `tip`, read aloud as their label).
+    pub fn chips(&mut self, chips: Vec<String>, info: String, tip: Tooltip) {
+        self.chips = Some((chips.into_iter().map(Into::into).collect(), info.into(), tip));
     }
 
     /// Lights the first row, as a menu opened by keyboard does (a mouse-opened one lights nothing).
@@ -275,8 +286,41 @@ impl Render for Menu {
             .shadow_md()
             .flex()
             .flex_col()
+            .children(self.chips.clone().map(chips_row))
             .children(rows)
     }
+}
+
+/// The chips above a menu's rows, and the ⓘ with their breakdown.
+fn chips_row((chips, info, tip): (Vec<SharedString>, SharedString, Tooltip)) -> impl IntoElement {
+    let chip = |t: SharedString| {
+        div()
+            .px_2()
+            .h(gpui::rems(22. / 16.))
+            .flex()
+            .items_center()
+            .rounded(gpui::rems(11. / 16.))
+            .text_size(gpui::rems(12. / 16.))
+            .bg(rgb(crate::palette::pal().row))
+            .child(t)
+    };
+    div()
+        .id("menu-chips")
+        .role(Role::Group)
+        .aria_label(info.clone())
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .pb(gpui::rems(6. / 16.))
+        .children(chips.into_iter().map(chip))
+        .child(
+            div()
+                .id("menu-chips-info") // the group's label already says the breakdown: the ⓘ is for the pointer
+                .tooltip(move |w, cx| tip(w, cx))
+                .child(crate::widgets::icon("info", 14., rgb(crate::palette::pal().muted))),
+        )
 }
 
 #[cfg(test)]

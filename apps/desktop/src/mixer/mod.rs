@@ -11,6 +11,7 @@ pub mod racks;
 mod saved;
 mod scenes;
 mod song;
+pub(crate) use song::plays_for_picker;
 mod strip;
 
 use std::sync::Arc;
@@ -37,6 +38,12 @@ const RED: u32 = 0x00f3_8ba8;
 const BLUE: u32 = 0x0089_b4fa;
 /// The meters' rate (ADR-026).
 const FRAME: Duration = Duration::from_millis(33);
+/// Today's converter clip: the raw input at −0.1 dBFS or more, before the trim.
+const CLIP_RAW: f32 = 0.988_553;
+/// How long a strip's Trim slot says Clipping after the last one, and how often a screen reader hears it at most.
+const CLIP_HOLD: Duration = Duration::from_secs(5);
+/// What the trim's popover says while the interface clips (today's).
+pub(crate) const CLIP_SAY: &str = "Your interface's input is clipping before the app: turn its gain knob down (or the mic level in your computer's sound settings).";
 
 /// What opening the mixer needs: the mixer task's ends and the app's engine.
 #[derive(Clone)]
@@ -110,6 +117,9 @@ pub struct MixerWindow {
     engine: Arc<Engine>,
     pub(crate) meters: Vec<Meter>,
     pub(crate) inputs: Vec<f64>,
+    /// When each strip's input last clipped (before its trim), and when that was last said.
+    clips: std::collections::HashMap<StripId, Instant>,
+    clip_said: Option<Instant>,
     /// The gain each strip's Auto level applies now, dB.
     pub(crate) auto_db: Vec<f32>,
     pub(crate) master: Meter,
@@ -136,7 +146,7 @@ pub struct MixerWindow {
     scenes: Option<scenes::Scenes>,
     /// Save a strip preset with its fader, pan, name and colour.
     pub(crate) looks: bool,
-    /// What the last strip move said, for screen readers.
+    /// What was last said for screen readers (a strip move, a clip).
     moved: Option<String>,
     /// Dropouts the engine counted since the window opened, the engine's last raw count, and how many were
     /// acknowledged (a tap on the warning).
@@ -217,12 +227,6 @@ pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHan
     if !w.engine.list_devices() {
         let _ = w.commands.send(MixerCommand::Devices(Vec::new())); // no engine: nothing to run on
     }
-    if !w.mute_audio {
-        let (engine, commands) = (w.engine.clone(), w.commands.clone());
-        std::thread::spawn(move || {
-            let _ = commands.send(MixerCommand::Plugins(engine.scan(false)));
-        });
-    }
     let (bounds, display_id) = place(&w.saved, cx);
     let opts = WindowOptions {
         window_bounds: Some(bounds),
@@ -301,6 +305,8 @@ impl MixerWindow {
             engine: w.engine,
             meters: vec![Meter::default(); n],
             inputs: vec![meter::SILENT_DB; n],
+            clips: std::collections::HashMap::new(),
+            clip_said: None,
             auto_db: vec![0.0; n],
             master: Meter::default(),
             reduction: 0.0,
@@ -328,6 +334,7 @@ impl MixerWindow {
             song: song::Song::default(),
         };
         m.song_open();
+        m.scan(false, cx); // the first scan: the TONE3000 link waits for it
         m
     }
 
@@ -388,6 +395,11 @@ impl MixerWindow {
         if !self.engine.list_devices() {
             self.send(MixerCommand::Devices(Vec::new()));
         }
+        self.scan(true, cx);
+    }
+
+    /// The plug-in scan off the UI thread; `scanning` holds until its list is in.
+    fn scan(&mut self, again: bool, cx: &mut Context<Self>) {
         if self.mute_audio {
             return; // a test copy scans nothing
         }
@@ -397,7 +409,7 @@ impl MixerWindow {
         // a plain thread, as the first scan: it waits on child processes for up to 20 s a bundle
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(engine.scan(true));
+            let _ = tx.send(engine.scan(again));
         });
         cx.spawn(async move |this, cx| {
             let list = rx.await.unwrap_or_default();
@@ -496,6 +508,24 @@ impl MixerWindow {
             m.feed(*p, now, calm);
         }
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
+        // by strip, so a move or a removal never hands the warning to another; an app strip has no interface
+        let mut first = None;
+        self.clips.retain(|_, t| now.duration_since(*t) < CLIP_HOLD);
+        for (s, p) in self.vm.strips.iter().zip(&levels.inputs) {
+            if *p >= CLIP_RAW && s.record_dry.is_some() {
+                self.clips.insert(s.id, now);
+                first = first.or(Some(s.number));
+            }
+        }
+        if let Some(n) = first
+            && self.clip_said.is_none_or(|t| now - t >= CLIP_HOLD)
+        {
+            self.clip_said = Some(now);
+            self.say(
+                format!("Input {n} is clipping: turn your interface's gain knob down."),
+                cx,
+            );
+        }
         self.auto_db = levels.auto_db;
         self.master.feed(levels.call, now, calm);
         self.reduction = levels.protect_db;
@@ -521,14 +551,19 @@ impl MixerWindow {
         if self.vm.strips.get(to).is_some_and(|t| t.id == id) {
             return; // dropped where it was
         }
-        self.moved = Some(format!(
-            "{} moved to place {} of {}.",
-            s.name,
-            to + 1,
-            self.vm.strips.len()
-        ));
+        let text = format!("{} moved to place {} of {}.", s.name, to + 1, self.vm.strips.len());
         self.send(MixerCommand::Move { strip: id, to });
-        // the line is for a screen reader to catch once: it goes after a few seconds (unless a newer move replaced it)
+        self.say(text, cx);
+    }
+
+    /// Strip `id`'s input clipped before its trim within the hold: its Trim slot says Clipping.
+    pub(crate) fn clipping(&self, id: StripId, now: Instant) -> bool {
+        self.clips.get(&id).is_some_and(|t| now.duration_since(*t) < CLIP_HOLD)
+    }
+
+    /// A status line for a screen reader to catch once: it goes after a few seconds (unless a newer one replaced it).
+    fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.moved = Some(text);
         let said = self.moved.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(4)).await;

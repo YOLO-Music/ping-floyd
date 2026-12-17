@@ -210,8 +210,18 @@ fn opens_ears(el: gpui::Stateful<gpui::Div>, t: &TileVm, on: &OnAction) -> gpui:
         return el;
     }
     let (id, a) = (t.id.clone(), on.clone());
+    let (m, k, mid, kid) = (on.clone(), on.clone(), t.id.clone(), t.id.clone());
     // GPUI clicks a focused element on Enter and Space itself
     focus_ring(el)
+        .on_mouse_down(MouseButton::Right, move |_, w, cx| {
+            m(CallAction::PersonMenu(mid.clone()), w, cx);
+        })
+        .on_key_down(move |e, w, cx| {
+            if crate::widgets::a11y::is_menu_key(e) {
+                k(CallAction::PersonMenu(kid.clone()), w, cx);
+                cx.stop_propagation();
+            }
+        })
         .role(Role::Button)
         .aria_label(format!("{}: volume, mute", t.name))
         .focusable()
@@ -659,6 +669,14 @@ impl Shell {
             }
             // shortcut: opened by keyboard it sits at the pointer too; anchor it to the row then
             CallAction::ChannelMenu(name) => self.voice_menu(name, at, window, cx),
+            CallAction::PersonMenu(id) => {
+                self.person_menu(id, at, window, cx);
+                if let (Some(l), Some(m)) = (self.voice_ui.feed.links.get(id), &self.menu) {
+                    let (chips, info) = (l.chips(), l.tip());
+                    let t: crate::widgets::Tooltip = Rc::new(tip(info.clone()));
+                    m.menu.update(cx, |m, _| m.chips(chips, info, t));
+                }
+            }
             CallAction::DeleteVoice(name) => self.ask_delete_voice(name.clone(), window, cx),
             CallAction::CopyLink(name) => cx.write_to_clipboard(ClipboardItem::new_string(voice_link(name))),
             CallAction::AskVoiceName => self.ask_voice_name(window, cx),

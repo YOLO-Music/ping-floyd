@@ -71,6 +71,8 @@ pub struct Demo {
     pub jam: Option<PathBuf>,
     /// The jam room's mode: `mix`, `chat` or `notes`.
     pub mode: Option<String>,
+    /// A JSON file of timed steps (`demo.rs`).
+    pub smoke: Option<PathBuf>,
 }
 
 /// What start-up hands the shell.
@@ -508,6 +510,8 @@ impl Shell {
         cx.subscribe(&jam, |s, jam, _: &jam::popout::PopOut, cx| s.pop_out_jam(jam, cx))
             .detach();
         cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
+            .detach();
+        cx.subscribe(&jam, |s, _, _: &jam::rec::StopAsk, cx| s.ask_stop_take(cx))
             .detach();
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 

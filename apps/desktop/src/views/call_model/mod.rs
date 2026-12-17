@@ -77,6 +77,20 @@ impl Link {
         }
     }
 
+    /// Their connection at a glance, as chips in the right-click menu (#772 (e)): the path, the delay, the loss.
+    #[must_use]
+    pub fn chips(&self) -> Vec<String> {
+        let path = self
+            .path
+            .map(|p| label(p).split(" (").next().unwrap_or_default().to_owned());
+        (path.into_iter())
+            .chain([
+                format!("{} ms", self.delay_ms()),
+                format!("{:.0}% loss", self.loss * 100.0),
+            ])
+            .collect()
+    }
+
     /// The bars' and the delay's tooltip: Direct or Relayed, the delay split into its parts, loss and jitter (#747).
     #[must_use]
     pub fn tip(&self) -> String {
@@ -258,6 +272,8 @@ pub enum CallAction {
     OpenProfile(MemberId),
     /// A voice channel's right-click (or Shift+F10) menu.
     ChannelMenu(String),
+    /// Someone in voice's right-click (or Shift+F10) menu: their connection as chips on top.
+    PersonMenu(MemberId),
     /// Puts `pf:voice:<name>` on the clipboard.
     CopyLink(String),
     /// Admins: add or delete a voice channel (deleting takes its people out of voice).
@@ -306,6 +322,7 @@ impl CallAction {
             | CallAction::CloseEars
             | CallAction::OpenProfile(_)
             | CallAction::ChannelMenu(_)
+            | CallAction::PersonMenu(_)
             | CallAction::CopyLink(_)
             | CallAction::AskVoiceName
             | CallAction::RingDecline
@@ -713,6 +730,19 @@ pub(super) mod tests {
                 .tip()
                 .starts_with("Connection good: 42 ms · ")
         );
+    }
+
+    /// Right-click someone in voice: Direct, 42 ms, 0% loss as chips (#772 (e)); no path until one is picked.
+    #[test]
+    fn connection_chips_like_today() {
+        assert_eq!(GOOD.chips(), ["Direct", "42 ms", "0% loss"]);
+        let bad = Link {
+            path: Some(Path::Relayed),
+            loss: 0.06,
+            ..GOOD
+        };
+        assert_eq!(bad.chips(), ["Relayed", "42 ms", "6% loss"]);
+        assert_eq!(Link { path: None, ..GOOD }.chips(), ["42 ms", "0% loss"]);
     }
 
     #[test]

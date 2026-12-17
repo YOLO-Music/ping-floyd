@@ -93,6 +93,18 @@ impl Shell {
         cx.notify();
     }
 
+    /// Mid-take, leaving the song or the room asks first (today's); Stop ends the take (it's kept and uploads) and
+    /// closes the song, and the room stays: leaving is the next click.
+    pub(super) fn ask_stop_take(&mut self, cx: &mut Context<Self>) {
+        let stop = |s: &mut Self, cx: &mut Context<Self>| {
+            s.jam.update(cx, |j, cx| {
+                j.close_song();
+                cx.notify();
+            });
+        };
+        self.ask("Stop recording? The take so far is kept.", "Stop", stop, cx);
+    }
+
     /// Runs `then` now, or after Yes when there is something to lose.
     fn unless_busy(
         &mut self,
@@ -101,7 +113,9 @@ impl Shell {
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if self.in_call() {
+        if self.jam.read(cx).taking() {
+            self.ask_stop_take(cx);
+        } else if self.in_call() {
             self.ask(text, yes, then, cx);
         } else {
             then(self, cx);

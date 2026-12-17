@@ -8,7 +8,7 @@
 
 use pf_core::testing::MemStorage;
 use pf_core::{
-    AuxSource, EngineChange, EngineInput, Mixer, MixerCommand as C, Plugin, SlotAt, Storage, StripId, Track,
+    AuxSource, EngineChange, EngineInput, Mixer, MixerCommand as C, PlaysFor, Plugin, SlotAt, Storage, StripId, Track,
     spawn_mixer,
 };
 use serde_json::json;
@@ -334,55 +334,55 @@ fn protect_is_saved_as_todays_on_or_off() {
     assert!(!Mixer::load(&st).vm().master.protect);
 }
 
-/// #1171 Into the call: the track bus's Send follows the guitars' until its lamp is pressed (then saved, as today's
-/// `trackSend`); a play for everyone turns it off and puts it back after, unless it was turned on meanwhile.
+/// Plays for (today's #733 picker): the track bus goes to friends only Into the call, never saved (back to Just me),
+/// and a play for everyone holds it at Everyone (no track send) and puts the pick back after.
 #[test]
-fn the_track_send_follows_the_guitars_until_pressed_and_a_play_for_everyone_holds_it_off() {
+fn plays_for_sends_the_track_only_into_the_call_and_a_play_for_everyone_holds_it_off() {
     let track = |on| EngineChange::TrackSend { on };
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
     let s = StripId(0);
+    assert_eq!(m.vm().plays_for, PlaysFor::Me, "the default");
+    assert!(!m.vm().can_play_call && !m.vm().can_play_all);
+    // a guitar's Send no longer carries the track
     assert!(
-        !m.vm().track_send && !m.vm().instrument_sends,
-        "a voice strip alone sends no track"
-    );
-    assert!(
-        m.apply(C::LowLatency { strip: s, on: true }, &st)
+        !m.apply(C::LowLatency { strip: s, on: true }, &st)
             .contains(&track(true))
     );
+    assert!(m.vm().can_play_call);
+    assert_eq!(m.apply(C::PlaysFor(PlaysFor::Call), &st), [track(true)]);
+    assert!(m.vm().instrument_sends);
     assert!(
-        m.vm().track_send && m.vm().instrument_sends,
-        "follows the guitar's Send"
+        st.get("trackSend").is_none() && st.get("playsFor").is_none(),
+        "not saved"
     );
-    assert!(m.apply(C::Send { strip: s, on: false }, &st).contains(&track(false)));
-    assert!(!m.vm().instrument_sends, "nothing on the instrument track");
-    assert_eq!(m.apply(C::TrackSend(true), &st), [track(true)], "pressed: its own");
-    assert!(m.vm().instrument_sends, "the track alone fills the instrument track");
-    assert_eq!(st.get("trackSend").as_deref(), Some("true"));
-    m.apply(C::Send { strip: s, on: true }, &st);
-    let out = m.apply(C::Send { strip: s, on: false }, &st);
-    assert!(
-        !out.iter().any(|c| matches!(c, EngineChange::TrackSend { .. })),
-        "no longer follows: {out:?}"
-    );
-    // a play for everyone: off meanwhile (not saved), back after
+    // a play for everyone: Everyone meanwhile, no track send, the pick back after
     assert_eq!(m.apply(C::Together(true), &st), [track(false)]);
+    assert_eq!(m.vm().plays_for, PlaysFor::Everyone);
     assert!(
         m.apply(C::Together(true), &st).is_empty(),
         "a second start keeps the first's"
     );
-    assert_eq!(st.get("trackSend").as_deref(), Some("true"));
     assert_eq!(m.apply(C::Together(false), &st), [track(true)]);
-    // turned on meanwhile, it stays on
-    m.apply(C::TrackSend(false), &st);
+    assert_eq!(m.vm().plays_for, PlaysFor::Call);
+    // another pick is refused meanwhile (the jam bar ends the play first)
     m.apply(C::Together(true), &st);
-    m.apply(C::TrackSend(true), &st);
-    assert!(m.apply(C::Together(false), &st).is_empty());
-    assert!(m.vm().track_send);
-    // a new launch reads the pressed one, and an engine restart hears it again
-    let mut again = Mixer::load(&st);
-    assert!(again.vm().track_send);
-    assert!(again.apply(C::Resync, &st).contains(&track(true)));
+    assert!(m.apply(C::PlaysFor(PlaysFor::Me), &st).is_empty());
+    assert_eq!(m.vm().plays_for, PlaysFor::Everyone);
+    m.apply(C::Together(false), &st);
+    m.apply(C::PlaysFor(PlaysFor::Me), &st);
+    assert_eq!(m.vm().plays_for, PlaysFor::Me);
+    // leaving the call goes back to Just me
+    m.apply(C::PlaysFor(PlaysFor::Call), &st);
+    assert!(m.apply(C::InCall(false), &st).contains(&track(false)));
+    assert_eq!(m.vm().plays_for, PlaysFor::Me);
+    assert!(m.apply(C::InCall(true), &st).is_empty() || m.vm().can_play_all);
+    assert!(m.vm().can_play_all);
+    // a new launch is Just me, and an engine restart hears it
+    let again = Mixer::load(&st);
+    assert_eq!(again.vm().plays_for, PlaysFor::Me);
+    m.apply(C::PlaysFor(PlaysFor::Call), &st);
+    assert!(m.apply(C::Resync, &st).contains(&track(true)));
 }
 
 fn fx(uid: &str, name: &str, vendor: &str) -> Plugin {
@@ -1958,4 +1958,98 @@ fn an_engine_that_cant_start_says_so_and_retry_opens_the_device_again() {
         m.vm().output_problem.as_deref(),
         Some("No output to hear on: plug in headphones or speakers, then Rescan")
     );
+}
+
+#[test]
+fn use_shared_mode_is_kept_per_input_and_opens_the_device_shared_until_exclusive_is_tried_again() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::AddInput {
+            id: "mic".into(),
+            label: "Focusrite".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    m.apply(C::Shown, &st);
+    let picked = |path: &str| C::Picked {
+        device: "Focusrite".into(),
+        path: path.into(),
+        refused: None,
+    };
+    let shared_of = |out: &[EngineChange]| {
+        out.iter().find_map(|c| match c {
+            EngineChange::Open(o) => Some(o.shared),
+            _ => None,
+        })
+    };
+    m.apply(picked("WASAPI exclusive"), &st);
+    let lead = m.vm().strips.iter().position(|s| s.device.is_some()).unwrap();
+    assert_eq!(m.vm().strips[lead].device.as_ref().unwrap().shared_choice, Some(false));
+    assert_eq!(shared_of(&m.apply(C::Shared(true), &st)), Some(true), "reopened shared");
+    m.apply(picked("WASAPI shared"), &st);
+    assert_eq!(m.vm().strips[lead].device.as_ref().unwrap().shared_choice, Some(true));
+    assert_eq!(shared_of(&Mixer::load(&st).apply(C::Shown, &st)), Some(true), "kept");
+    assert_eq!(
+        shared_of(&m.apply(C::Shared(false), &st)),
+        Some(false),
+        "exclusive tried again"
+    );
+}
+
+#[test]
+fn record_a_dry_copy_is_off_by_default_and_saved_as_todays_record_dry() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    assert_eq!(m.vm().strips[0].record_dry, Some(false));
+    assert!(
+        m.apply(C::RecordDry { strip: s, on: true }, &st).is_empty(),
+        "no engine change"
+    );
+    assert_eq!(Mixer::load(&st).vm().strips[0].record_dry, Some(true));
+    assert!(st.get("inputs").unwrap().contains("\"recordDry\":true"));
+    m.apply(C::RecordDry { strip: s, on: false }, &st);
+    assert!(!st.get("inputs").unwrap().contains("recordDry"), "off is not saved");
+    m.apply(C::AddApp("Music".into()), &st);
+    assert_eq!(m.vm().strips[1].record_dry, None, "an app strip has none");
+}
+
+#[test]
+fn taking_an_instrument_strips_last_amp_out_turns_its_hear_off() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    m.apply(
+        C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme"), fx("VST3-t3k", "Amp", "TONE3000")]),
+        &st,
+    );
+    let place = |m: &mut Mixer, slot, uid: Option<&str>| {
+        m.apply(
+            C::Place {
+                at: at(0, slot),
+                uid: uid.map(Into::into),
+            },
+            &st,
+        )
+    };
+    // a mic (vocal) strip keeps Hear
+    place(&mut m, 0, Some("VST3-t3k"));
+    m.apply(C::Listen { strip: s, on: true }, &st);
+    place(&mut m, 0, None);
+    assert!(m.vm().strips[0].listen);
+    m.apply(C::LowLatency { strip: s, on: true }, &st);
+    place(&mut m, 0, Some("VST3-t3k"));
+    place(&mut m, 1, Some("amp"));
+    place(&mut m, 2, Some("VST3-fuzz"));
+    place(&mut m, 2, None);
+    place(&mut m, 0, None);
+    assert!(m.vm().strips[0].listen, "an amp is still there");
+    let out = place(&mut m, 1, None);
+    assert!(!m.vm().strips[0].listen, "amp None: Hear off");
+    assert!(out.contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
 }

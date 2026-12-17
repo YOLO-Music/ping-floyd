@@ -52,6 +52,8 @@ const STATE_POLL: Duration = Duration::from_secs(2);
 const ORPHAN_GRACE: Duration = Duration::from_secs(3);
 /// A side that started while the device took no plugs (it stalled): the side is stopped again.
 const STALLED: &str = "The audio device isn't running now: pick it again.";
+/// An aux device that stopped by itself is reopened once; stopped again within this, it waits for the user (today's).
+const REOPEN_AGAIN: Duration = Duration::from_secs(10);
 
 /// A built slot: its plug-in instance, with the token its processor holds.
 struct Slot {
@@ -136,6 +138,8 @@ struct Host {
     /// What plays into each aux slot, and what runs for it while a device does.
     aux: [Option<AuxSource>; AUX],
     sides: [Option<Side>; AUX],
+    /// When each aux slot's device was last reopened after it stopped by itself.
+    reopened: [Option<Instant>; AUX],
     /// Where the monitor pair plays when not on the device, and what runs for it.
     output: Option<OutputSpec>,
     out_side: Option<Side>,
@@ -232,6 +236,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         renders: Vec::new(),
         aux: [const { None }; AUX],
         sides: [const { None }; AUX],
+        reopened: [None; AUX],
         output: None,
         out_side: None,
     }));
@@ -362,7 +367,8 @@ impl Host {
                     return self.fail("aux", None, format!("aux slots are 0 to {}", AUX - 1));
                 }
                 self.aux[slot] = source;
-                self.slow(|h| h.start_aux(slot));
+                self.reopened[slot] = None; // picked again: a later stop is reopened once more
+                self.slow(|h| h.start_aux(slot, None));
             }
             Request::Output { output } => {
                 self.output = output;
@@ -674,7 +680,7 @@ impl Host {
                 });
                 self.build_all();
                 for k in 0..AUX {
-                    self.start_aux(k);
+                    self.start_aux(k, None);
                 }
                 self.start_output(); // and the monitor, on whichever pair
                 self.send(Command::Protect { on: self.protect });
@@ -710,8 +716,8 @@ impl Host {
     }
 
     /// Starts aux slot `k`'s source again on the running device (its old one stopped first: a device opens once),
-    /// or empties the slot.
-    fn start_aux(&mut self, k: usize) {
+    /// or empties the slot; `lost`: why it stopped by itself, said instead if it can't start again.
+    fn start_aux(&mut self, k: usize, lost: Option<String>) {
         if self.run.is_none() || (self.aux[k].is_none() && self.sides[k].is_none()) {
             return;
         }
@@ -728,8 +734,8 @@ impl Host {
                 self.sides[k] = Some(side);
                 self.emit(&EngineEvent::AuxRunning { slot: k, name });
             }
-            Some(Ok(_)) => self.fail("aux", Some((k, 0)), STALLED.into()),
-            Some(Err(reason)) => self.fail("aux", Some((k, 0)), reason),
+            Some(Ok(_)) => self.fail("aux", Some((k, 0)), lost.unwrap_or_else(|| STALLED.into())),
+            Some(Err(reason)) => self.fail("aux", Some((k, 0)), lost.unwrap_or(reason)),
             None => {}
         }
     }
@@ -775,7 +781,14 @@ impl Host {
                 if let Some(r) = &mut self.run {
                     r.plugs.plug(Plug::In(k, None));
                 }
-                self.fail("aux", Some((k, 0)), why);
+                // unplugged or moved off 48 kHz: reopened once (at its new rate), else the strips say why
+                let now = Instant::now();
+                if reopen(self.reopened[k], now) {
+                    self.reopened[k] = Some(now);
+                    self.slow(|h| h.start_aux(k, Some(why)));
+                } else {
+                    self.fail("aux", Some((k, 0)), why);
+                }
             }
         }
         if let Some(why) = self.out_side.as_ref().and_then(Side::stopped) {
@@ -1567,6 +1580,11 @@ fn default_output(kind: BackendKind) -> Option<String> {
     None
 }
 
+/// Whether an aux device that stopped by itself is reopened: once, not again within [`REOPEN_AGAIN`] of the last.
+fn reopen(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= REOPEN_AGAIN)
+}
+
 pub(crate) fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {
     match kind {
         BackendKind::Null => Ok(Box::new(Null)),
@@ -1614,7 +1632,17 @@ pub(crate) fn at_48k(
 
 #[cfg(test)]
 mod tests {
-    use super::{same_rack, set_state, state_of};
+    use super::{REOPEN_AGAIN, reopen, same_rack, set_state, state_of};
+    use std::time::{Duration, Instant};
+
+    /// Today's aux device: reopened once after it stops by itself; stopped again within 10 s, it waits for the user.
+    #[test]
+    fn a_stopped_aux_device_is_reopened_once_not_again_within_ten_seconds() {
+        let t = Instant::now();
+        assert!(reopen(None, t));
+        assert!(!reopen(Some(t), t + Duration::from_secs(9)));
+        assert!(reopen(Some(t), t + REOPEN_AGAIN));
+    }
     use crate::wire::{InputSpec, InsertSpec, MixSpec, SlotSpec, StripSpec};
 
     #[allow(clippy::unnecessary_wraps)] // a slot as a spec holds it
