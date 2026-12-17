@@ -122,6 +122,8 @@ struct Inner {
     broken: bool,
     /// Rebounces sent to no engine (before the first is up, between restarts): the next one gets them (#1267).
     renders: Vec<Request>,
+    /// Engines that ended by themselves (a crash, a hang) so far.
+    ended: u32,
 }
 
 /// The running engine, from the app's side.
@@ -239,6 +241,12 @@ impl JamHandle {
         (pos, self.shared.jam_playing.load(Relaxed) != 0)
     }
 
+    /// How many engines ended by themselves (a crash, a hang) so far. One that did took the transport with it: the
+    /// next starts stopped, its takes already closed.
+    pub fn ended(&self) -> u32 {
+        lock(&self.inner).ended
+    }
+
     /// A strip's levels, as [`Client::strip_level`]: for the jam Console's meters (its own strips, so the mixer's
     /// meters keep their peaks).
     pub fn strip_level(&self, strip: usize) -> Option<Level> {
@@ -270,6 +278,7 @@ impl Client {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            ended: 0,
         }));
         let (tx, rx) = mpsc::channel();
         let supervisor = {
@@ -810,6 +819,7 @@ impl Supervisor {
             for p in &takes {
                 crate::jam::recover(p);
             }
+            lock(&self.inner).ended += 1;
 
             // A crash or a hang: count it, blame the plug-in it was in, restart (or give up).
             let now = Instant::now();
@@ -1169,6 +1179,7 @@ mod tests {
                 revive: false,
                 broken: false,
                 renders: Vec::new(),
+                ended: 0,
             })),
             shared: Arc::clone(&shared),
             notices: tx,
@@ -1211,6 +1222,7 @@ mod tests {
                 revive: false,
                 broken: false,
                 renders: Vec::new(),
+                ended: 0,
             })),
             shared: Arc::clone(&shared),
             notices: tx,
@@ -1240,6 +1252,7 @@ mod tests {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            ended: 0,
         });
         let (tx, _rx) = std::sync::mpsc::channel();
         let render = Request::JamRender(crate::wire::JamRender {
