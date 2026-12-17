@@ -8,7 +8,8 @@ use std::time::Instant;
 use anyhow::{Context as _, anyhow};
 use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use pf_core::{TokioClock, WsSocket};
+use pf_core::{NoIdentity, TokioClock, WsSocket};
+use pf_desktop::notify_store::NotifyStore;
 use pf_desktop::rooms::DEFAULT_SERVER;
 use pf_desktop::update::FakeUpdater;
 use pf_desktop::views::{Shell, Wiring};
@@ -37,16 +38,17 @@ fn main() -> anyhow::Result<()> {
     let base = settings_base().context("no settings folder")?;
     let settings = prepare_settings(&base).context("creating the settings folder")?;
     init_logging(&settings).context("starting the log")?;
-    // shortcut: no audio exists yet, so --mute-audio only parses; the engine must honour it when it lands.
-    let _ = args.mute_audio;
+    // shortcut: no audio exists yet, so --mute-audio only reaches the message sound; the engine must honour it when it lands.
     // ADR-025: the core owns a tokio runtime of 2 workers; the UI thread only sends commands and reads view models
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .context("starting the core runtime")?;
-    let (core, store) = pf_core::spawn(WsSocket, TokioClock);
+    let notify_store = NotifyStore::open(&settings);
+    let (core, store) = pf_core::spawn_with_reads(WsSocket, TokioClock, NoIdentity, notify_store.clone());
     runtime.spawn(store);
+    let core_rt = runtime.handle().clone();
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
     application().run(move |cx| {
@@ -87,6 +89,9 @@ fn main() -> anyhow::Result<()> {
             started,
             bench_log: args.bench_log,
             exit_after_first_frame: args.exit_after_first_frame,
+            notify_store,
+            runtime: core_rt,
+            mute_audio: args.mute_audio,
         };
         let opening = cx.open_window(opts, move |_, cx| cx.new(|cx| Shell::new(wiring, cx)));
         // the window opens on a task: a failure must end the process, not leave it running without a window

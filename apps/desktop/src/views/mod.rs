@@ -1,6 +1,7 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
 mod join;
+mod notify;
 mod room;
 
 use std::path::PathBuf;
@@ -46,6 +47,12 @@ pub struct Wiring {
     pub started: Instant,
     /// Where to write the bench line.
     pub bench_log: Option<PathBuf>,
+    /// Notification settings and read times (shared with every room's Store).
+    pub notify_store: crate::notify_store::NotifyStore,
+    /// The core runtime, for the lite sessions of the other saved rooms.
+    pub runtime: tokio::runtime::Handle,
+    /// `--mute-audio`: never play a sound.
+    pub mute_audio: bool,
     /// Quit once the first frame is drawn.
     pub exit_after_first_frame: bool,
 }
@@ -206,6 +213,7 @@ pub struct Shell {
     started: Instant,
     bench_log: Option<PathBuf>,
     exit_after_first_frame: bool,
+    notify: notify::Notify,
 }
 
 impl Shell {
@@ -233,7 +241,11 @@ impl Shell {
                 .secret()
                 .on_submit(submit(t3, Self::join_typed))
         });
-        let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(this, Self::send_typed)));
+        let message =
+            cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(this.clone(), Self::send_typed)));
+        let (clicks_tx, clicks) = mpsc::unbounded_channel();
+        notify::start(this, w.chat.clone(), clicks, cx);
+        let notify = notify::Notify::new(w.notify_store, w.runtime, w.mute_audio, clicks_tx);
         let saved = Saved::load(&w.settings);
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
@@ -319,6 +331,7 @@ impl Shell {
             started: w.started,
             bench_log: w.bench_log,
             exit_after_first_frame: w.exit_after_first_frame,
+            notify,
         };
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
@@ -522,6 +535,7 @@ impl Render for Shell {
             };
             window.focus(&field.focus_handle(cx), cx);
         }
+        self.notify_frame(window, cx);
         let body = match screen(&self.room.phase, self.entered) {
             Screen::Room => self.render_room(cx).into_any_element(),
             Screen::Join => self.render_join(cx).into_any_element(),
