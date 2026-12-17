@@ -11,6 +11,7 @@ pub mod racks;
 mod saved;
 mod scenes;
 mod song;
+pub(crate) use song::plays_for_picker;
 mod strip;
 
 use std::sync::Arc;
