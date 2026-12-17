@@ -5,9 +5,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::f32::consts::TAU;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use pf_proto::{ClientMsg, MemberId, ServerMsg, SessionDescription, Signal};
@@ -74,6 +74,13 @@ fn median_level(x: &[f32], hz: f32) -> f32 {
     levels[levels.len() / 2]
 }
 
+/// One test's calls at a time, as the app runs one `Calls` per process: four tests making seven factories at once
+/// segfaulted the macOS runner within half a second (run 49967703041), where one test alone had passed.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner) // a failed test mustn't fail the rest
+}
+
 type Heard = mpsc::Sender<(u32, MemberId, TrackKind, Incoming)>;
 
 fn side(
@@ -103,6 +110,7 @@ fn side(
 
 #[test]
 fn next_calls_next_both_ways_with_an_instrument_track() {
+    let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));
@@ -223,6 +231,7 @@ fn next(seen: &mpsc::Receiver<Seen>, secs: u64, what: &str, f: impl Fn(&Seen) ->
 /// The starter's 10 s watchdog: a friend that never answers gets `{reset}` and a fresh offer.
 #[test]
 fn the_starter_rebuilds_a_call_that_never_connects() {
+    let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));
@@ -254,6 +263,7 @@ fn the_starter_rebuilds_a_call_that_never_connects() {
 /// Only an offer from a member of our voice channel opens our end; a stray answer does nothing.
 #[test]
 fn a_non_member_offer_and_a_stray_answer_are_refused() {
+    let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));
@@ -286,6 +296,7 @@ fn a_non_member_offer_and_a_stray_answer_are_refused() {
 /// its offer back and answers, and both instrument tracks still arrive.
 #[test]
 fn an_offer_collision_rolls_back_the_polite_side() {
+    let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));

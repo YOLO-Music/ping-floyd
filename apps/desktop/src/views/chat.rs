@@ -781,7 +781,6 @@ fn message_row(
                     "edit-format-bar",
                     &ctx.edit,
                     ctx.edit_marks,
-                    &this,
                 ))
                 .child(ctx.edit.clone())
                 .child(
