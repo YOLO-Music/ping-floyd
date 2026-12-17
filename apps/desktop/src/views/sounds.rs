@@ -641,12 +641,16 @@ impl Shell {
                     too_big(std::fs::metadata(&path).map_err(|e| e.to_string())?.len() as usize)?;
                     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
                     let samples = custom_file(bytes.clone(), ext.as_deref())?;
-                    std::fs::write(keep, bytes).map_err(|e| format!("The file couldn't be kept: {e}."))?;
-                    Ok::<_, String>(samples)
+                    Ok::<_, String>((bytes, samples))
                 })
                 .await;
             this.update(cx, |s, cx| {
-                match read {
+                // kept here, with the name, so the last pick to finish wins both (≤ 200 KB: a quick write)
+                let kept = read.and_then(|(bytes, samples)| {
+                    std::fs::write(&keep, bytes).map_err(|e| format!("The file couldn't be kept: {e}."))?;
+                    Ok(samples)
+                });
+                match kept {
                     Ok(samples) => {
                         s.notify_ui.core.store().set(NAME_KEY, &name.unwrap_or_default());
                         s.notify_ui.custom = Some(samples);
