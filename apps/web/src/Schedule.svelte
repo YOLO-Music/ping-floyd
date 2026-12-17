@@ -1,7 +1,8 @@
 <script>
   // Scheduled jams (pf-core's `schedule`): the room's list, your answer (Going is the room's; Maybe and Can't go stay on
   // this device), and add, edit and delete for a jam's maker or an admin. Times show in this device's own zone.
-  import { core, send, me } from './core.svelte.js';
+  import { core, send, me, session } from './core.svelte.js';
+  import { icsFile } from './pkg/pf_wasm.js';
   import Icon from './Icon.svelte';
   import Sheet from './Sheet.svelte';
 
@@ -15,6 +16,14 @@
   const when = (ms) => new Date(ms).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   // <input type=datetime-local> holds the device's own time, without a zone
   const local = (ms) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+
+  // the calendar file is pf-core's (UTC times, escaped text), saved through a link to a Blob
+  function saveIcs(e) {
+    const f = JSON.parse(icsFile(e.id, e.title, e.when, e.voice ?? undefined, session.address, Date.now()));
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([f.text], { type: 'text/calendar' })), download: f.name });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
 
   let form = $state(null); // { id?, title, at, voice }
   let confirming = $state(null); // the jam asked about deleting
@@ -45,12 +54,13 @@
           <button aria-pressed={e.me === k} onclick={() => send('schedule', { t: 'rsvp', c: { id: e.id, rsvp: k } })}>{words}</button>
         {/each}
       </div>
-      {#if e.mine || admin}
-        <div class="chips-row">
+      <div class="chips-row">
+        <button class="chip" onclick={() => saveIcs(e)}><Icon name="download" /> Add to calendar</button>
+        {#if e.mine || admin}
           <button class="chip" onclick={() => edit(e)}><Icon name="pencil" /> Edit</button>
           <button class="chip" onclick={() => (confirming = e)}><Icon name="trash-2" /> Delete</button>
-        </div>
-      {/if}
+        {/if}
+      </div>
     </article>
   {:else}
     <p class="empty">{core.room.schedule.known ? 'No jams scheduled.' : "This room's server doesn't schedule jams."}</p>

@@ -7,7 +7,7 @@ use gpui::{
 };
 
 /// The bar's height: the traffic lights sit centred in it.
-const HEIGHT: f32 = 32.;
+pub const HEIGHT: f32 = 32.;
 
 /// The window's options for a window that draws [`title_bar`].
 pub fn options(title: impl Into<SharedString>) -> TitlebarOptions {

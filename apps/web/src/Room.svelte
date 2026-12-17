@@ -4,6 +4,7 @@
   import { tick } from 'svelte';
   import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera, stopSounds, share } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
+  import { copyLink } from './clip.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
   import People from './People.svelte';
@@ -341,6 +342,7 @@
       {:else}
         <button onclick={() => (joinVoice(voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>Join {voiceMenu}</button>
       {/if}
+      <button onclick={() => copyLink(voiceMenu)}><Icon name="link" /> Copy link</button>
     </div>
   </Sheet>
 {/if}

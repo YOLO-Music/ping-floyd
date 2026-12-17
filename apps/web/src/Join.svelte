@@ -101,8 +101,11 @@
       <p class="acct-line">
         {#if me.discord}{@render mark()}{/if}
         <span>Signed in as <strong>{me.user}</strong></span>
+        <button type="button" class="text-link" onclick={() => (signin.dialog = 'manage')}>Manage</button>
         <button type="button" class="text-link" disabled={acct.busy} onclick={() => account('signOut', { everywhere: false })}>Sign out</button>
       </p>
+    {:else if core.ready && !folded}
+      <button type="button" class="text-link" id="account-open" onclick={() => (signin.dialog = 'in')}>Sign in or create an account</button>
     {/if}
     {#if acct.discordWaiting}
       <button type="button" onclick={cancel}>Cancel</button>
@@ -141,6 +144,6 @@
   .not-listed p { margin: 0; }
   .acct-line { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 13px; }
   .acct-line strong { color: var(--fg); }
-  .acct-line .text-link { margin-left: auto; }
+  .acct-line .text-link:first-of-type { margin-left: auto; }
   .mark { width: 14px; height: 14px; color: #5865f2; }
 </style>

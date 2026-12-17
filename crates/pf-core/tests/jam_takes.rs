@@ -54,6 +54,7 @@ fn sidecar(id: &str, done: bool) -> Sidecar {
         passes: Vec::new(),
         done,
         offline: false,
+        join: None,
     }
 }
 
@@ -258,5 +259,74 @@ fn a_download_past_the_cap_evicts_at_once() {
         .filter(|b| cache_file(&d, b, "wav").unwrap().exists())
         .count();
     assert_eq!(left, 1, "back under 1,000 bytes");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// #1245: a take onto a new track cut by a device reopen goes on in pieces; the piece after it waits for the take
+/// before it to land, then for the room to show that take's new track, and goes onto it: one track, not two.
+#[test]
+fn a_piece_after_a_reopen_lands_on_the_new_track_the_take_before_it_made() {
+    let d = dir("join");
+    let (mut a, _) = launch(&d, 1_000);
+    a.command(JamCmd::Open("s1".into()), 1_000);
+    a.frame(&json!({ "t": "jamSong", "song": song() }).to_string(), 1_000);
+    let piece = |id: &str, join: Option<&str>| Sidecar {
+        track: Value::Null,
+        join: join.map(str::to_owned),
+        ..sidecar(id, false)
+    };
+    let pass = |start: f64| {
+        vec![Pass {
+            start,
+            at: 0.0,
+            length: 48_000.0,
+        }]
+    };
+    a.command(JamCmd::TakeArmed(piece("p1", None)), 1_000);
+    a.command(JamCmd::TakeArmed(piece("p2", Some("p1"))), 1_000);
+    for id in ["p1", "p2"] {
+        wav(&take_file(&d, id, "wav").unwrap(), 48_000);
+    }
+    let fx = a.command(
+        JamCmd::TakeDone {
+            id: "p1".into(),
+            passes: pass(48_000.0),
+        },
+        2_000,
+    );
+    let up = uploads(&fx);
+    assert_eq!(
+        (up.len(), up[0].get("track")),
+        (1, None),
+        "the first makes the new track: {fx:?}"
+    );
+    let req = up[0]["req"].clone();
+    let fx = a.command(
+        JamCmd::TakeDone {
+            id: "p2".into(),
+            passes: pass(144_000.0),
+        },
+        2_000,
+    );
+    assert!(uploads(&fx).is_empty(), "one at a time");
+    let (out, _) = ticket(&mut a, &req, 2_100);
+    let fx = a.command(
+        JamCmd::Uploaded {
+            out,
+            result: Ok("b1".into()),
+        },
+        2_200,
+    );
+    assert!(uploads(&fx).is_empty(), "the room hasn't shown its track yet: {fx:?}");
+    let mut s = song();
+    s["tracks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": 7, "name": "ann", "by": "ann", "clips": [{ "id": 8, "blob": "b1", "ext": "wav", "start": 48_000, "in": 0, "length": 48_000 }] }));
+    a.frame(&json!({ "t": "jamSong", "song": s }).to_string(), 2_300);
+    let fx = a.tick(3_200);
+    let up = uploads(&fx);
+    assert_eq!(up.len(), 1, "{fx:?}");
+    assert_eq!((&up[0]["track"], &up[0]["start"]), (&json!(7), &json!(144_000.0)));
     let _ = std::fs::remove_dir_all(&d);
 }
