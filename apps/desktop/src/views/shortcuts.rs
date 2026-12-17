@@ -1,8 +1,8 @@
 //! Keyboard: the quick switcher (Ctrl/⌘ + K), Alt + ↑ ↓ through the channels, and the Keyboard shortcuts dialog
 //! (Ctrl/⌘ + /) where the global hotkeys and push-to-talk are set. Today's `renderer/shortcuts.ts`.
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
-    KeyDownEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    App, AppContext as _, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 use super::{ERROR, PANEL, Shell};
@@ -83,23 +83,6 @@ pub(super) struct Shortcuts {
     status: String,
 }
 
-/// Dialog bookkeeping: where focus returns, and what gets it when the dialog opens.
-pub(super) struct DialogFocus {
-    restore: Option<FocusHandle>,
-    first: FocusHandle,
-    pending: bool,
-}
-
-impl DialogFocus {
-    pub(super) fn new(cx: &mut App) -> Self {
-        Self {
-            restore: None,
-            first: cx.focus_handle().tab_stop(true),
-            pending: false,
-        }
-    }
-}
-
 const SHORTCUTS: [(&str, &str); 8] = [
     ("CommandOrControl+K", "Quick switcher: rooms and channels"),
     ("Alt+Up", "Previous channel"),
@@ -113,10 +96,7 @@ const SHORTCUTS: [(&str, &str); 8] = [
 
 impl Shell {
     fn open_dialog(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.dialog.restore.is_none() {
-            self.dialog.restore = window.focused(cx);
-        }
-        self.dialog.pending = true;
+        self.dialog.opening(window, cx);
         cx.notify();
     }
 
@@ -124,7 +104,7 @@ impl Shell {
     fn close_dialog(&mut self, cx: &mut Context<Self>) {
         self.switcher = None;
         self.shortcuts = None;
-        self.dialog.pending = true; // render puts focus back on `restore`
+        self.dialog.closing();
         cx.notify();
     }
 
@@ -212,6 +192,10 @@ impl Shell {
 
     pub(super) fn go_channel(&mut self, i: usize, cx: &mut Context<Self>) {
         self.channel = i;
+        if let Some(c) = self.chat.get(i) {
+            let said = format!("{}, {} unread", c.name, c.unread);
+            self.announcer.say(if c.unread > 0 { &said } else { &c.name });
+        }
         self.selected_key = None;
         if let Some(n) = self.chat.get(i).map(|c| c.keys.len()).filter(|n| *n > 0) {
             self.scroll.scroll_to_item(n - 1, gpui::ScrollStrategy::Bottom);
@@ -318,17 +302,9 @@ impl Shell {
 
     /// Moves focus into a dialog that just opened, or back to what had it when one closed.
     pub(super) fn settle_dialog_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.dialog.pending {
-            return;
-        }
-        self.dialog.pending = false;
-        if let Some(s) = &self.switcher {
-            window.focus(&s.input.focus_handle(cx), cx);
-        } else if self.shortcuts.is_some() {
-            window.focus(&self.dialog.first, cx);
-        } else if let Some(h) = self.dialog.restore.take() {
-            window.focus(&h, cx);
-        }
+        let target = self.switcher.as_ref().map(|s| s.input.focus_handle(cx));
+        let open = self.dialog_open();
+        self.dialog.settle(window, cx, open, target.as_ref());
     }
 
     /// The dialog over the window, if one is open.
@@ -432,8 +408,9 @@ impl Shell {
             .aria_label(name)
             .focusable()
             .tab_stop(true)
+            .focus_visible(|s| s.border_2().border_color(rgb(crate::theme::FOCUS)))
             .px_2()
-            .bg(rgb(0x0045_475a))
+            .bg(rgb(crate::theme::SURFACE))
             .child(shown)
             .on_click(move |_, w, cx| {
                 t.update(cx, |s, cx| {
@@ -459,6 +436,7 @@ impl Shell {
                     .aria_label(format!("No key for {label}"))
                     .focusable()
                     .tab_stop(true)
+                    .focus_visible(|s| s.border_2().border_color(rgb(crate::theme::FOCUS)))
                     .px_2()
                     .child("×")
                     .on_click(move |_, _, cx| {
@@ -493,6 +471,7 @@ impl Shell {
             .aria_label("Close")
             .track_focus(&self.dialog.first)
             .tab_stop(true)
+            .focus_visible(|s| s.border_2().border_color(rgb(crate::theme::FOCUS)))
             .px_2()
             .child("×")
             .on_click(move |_, _, cx| {

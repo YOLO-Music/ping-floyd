@@ -22,9 +22,7 @@ use crate::update::{UpdateState, Updater};
 use crate::widgets::TextInput;
 use crate::write_bench_line;
 
-const TEXT: u32 = 0x00cd_d6f4;
-const PANEL: u32 = 0x0031_3244;
-const ERROR: u32 = 0x00f3_8ba8;
+use crate::theme::{ACCENT, BG, ERROR, ON_ACCENT, PANEL, TEXT};
 
 /// What start-up hands the shell.
 pub struct Wiring {
@@ -164,17 +162,19 @@ pub fn bind_keys(cx: &mut App) {
 
 /// A labelled button a screen reader can find and press.
 fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true)
-        .px_3()
-        .py_1()
-        .bg(rgb(0x0089_b4fa))
-        .text_color(rgb(0x001e_1e2e))
-        .child(label)
+    crate::widgets::a11y::focus_ring(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .focusable()
+            .tab_stop(true)
+            .px_3()
+            .py_1()
+            .bg(rgb(ACCENT))
+            .text_color(rgb(ON_ACCENT)),
+    )
+    .child(label)
 }
 
 /// The window's one view.
@@ -212,7 +212,8 @@ pub struct Shell {
     settings: PathBuf,
     switcher: Option<shortcuts::Switcher>,
     shortcuts: Option<shortcuts::Shortcuts>,
-    dialog: shortcuts::DialogFocus,
+    dialog: crate::widgets::a11y::FocusRule,
+    announcer: crate::widgets::a11y::Announcer,
     exit_after_first_frame: bool,
 }
 
@@ -330,7 +331,8 @@ impl Shell {
             settings: w.settings.clone(),
             switcher: None,
             shortcuts: None,
-            dialog: shortcuts::DialogFocus::new(cx),
+            dialog: crate::widgets::a11y::FocusRule::new(cx),
+            announcer: crate::widgets::a11y::Announcer::default(),
             exit_after_first_frame: w.exit_after_first_frame,
         };
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
@@ -424,7 +426,10 @@ impl Shell {
 
     fn event(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
-            Event::Notice(s) => self.notice = Some(s),
+            Event::Notice(s) => {
+                self.announcer.say(&s);
+                self.notice = Some(s);
+            }
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
             // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
             Event::Key(k) => {
@@ -545,13 +550,15 @@ impl Render for Shell {
         let root = div()
             .size_full()
             .relative()
-            .bg(rgb(0x001e_1e2e))
+            .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(14.))
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
             .child(body);
-        Self::on_shortcut_actions(root, cx).children(dialog)
+        Self::on_shortcut_actions(root, cx)
+            .child(self.announcer.element())
+            .children(dialog)
     }
 }
 

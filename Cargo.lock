@@ -4163,6 +4163,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-segmentation",
  "velopack",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
