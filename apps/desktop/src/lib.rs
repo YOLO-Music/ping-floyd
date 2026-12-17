@@ -5,6 +5,7 @@ mod images;
 pub mod invite;
 pub mod jam_export;
 pub mod keys;
+pub mod me;
 pub mod mixer;
 pub mod palette;
 pub mod platform;

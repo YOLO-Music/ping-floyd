@@ -11,7 +11,7 @@ use crate::widgets::list;
 
 impl Shell {
     #[allow(clippy::too_many_lines)] // one flat element tree; splitting it only moves the lines
-    pub(super) fn render_room(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_room(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let reconnecting = matches!(self.room.phase, Phase::Reconnecting { .. });
         let channels: Vec<SharedString> = self
@@ -28,16 +28,6 @@ impl Shell {
             })
             .map(Into::into)
             .collect();
-        let people: Vec<SharedString> = self
-            .people
-            .members
-            .iter()
-            .map(|p| {
-                let you = if p.is_me { " (you)" } else { "" };
-                let away = if p.ghost { " (gone)" } else { "" };
-                format!("{}{you}{away}", p.name).into()
-            })
-            .collect();
         let open = self.chat.channels.get(self.channel);
         let title = open.map_or(String::new(), |c| format!("# {}", c.name));
         let topic = open.map_or(String::new(), |c| c.topic.clone());
@@ -50,13 +40,13 @@ impl Shell {
             Some(self.channel),
             move |i, _, cx| {
                 t.update(cx, |s, cx| {
+                    s.people_ui.dm = None;
                     s.voice_ui.show_chat = true;
                     s.open_channel(i, cx);
                 })
                 .ok();
             },
         );
-        let people_list = list("people", "People", &people, None, |_, _, _| {});
 
         let voice = self.render_voice_bar(cx);
         let t = this.clone();
@@ -113,7 +103,18 @@ impl Shell {
             );
         }
         main = main.child(self.render_composer(cx));
-        let main = self.render_call(cx).map_or(main, |c| c.flex_1().min_w(px(0.)));
+        let dm = self
+            .people_ui
+            .dm
+            .as_ref()
+            .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w));
+        let main = match dm {
+            Some(d) => self.render_dm(&d.clone(), cx).into_any_element(),
+            None => main.into_any_element(),
+        };
+        let main = self
+            .render_call(cx)
+            .map_or(main, |c| c.flex_1().min_w(px(0.)).into_any_element());
 
         let mut side = div()
             .w(px(200.))
@@ -124,8 +125,9 @@ impl Shell {
             .bg(rgb(PANEL))
             .child("Channels")
             .child(channel_list)
-            .child("People")
-            .child(people_list)
+            .children(self.render_dm_rows(cx))
+            .child(div().flex_1().min_h(px(0.)).child(self.render_members(cx)))
+            .child(self.render_me_row(cx))
             .child(voice)
             .child(button("mixer", "Mixer").on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx))))
             .child(self.render_share_buttons(cx))
@@ -162,10 +164,11 @@ impl Shell {
             side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
         }
         let main = if self.pane == super::Pane::Jam {
-            div().flex_1().min_w(px(0.)).child(self.jam.clone())
+            div().flex_1().min_w(px(0.)).child(self.jam.clone()).into_any_element()
         } else {
             main
         };
+        let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);
         div()
             .size_full()
@@ -174,5 +177,6 @@ impl Shell {
             .child(side)
             .child(main)
             .children(dialogs)
+            .children(card)
     }
 }

@@ -275,7 +275,7 @@ struct Store<S, C, I, R> {
     profile_at: u64,
     profile_timer: Option<Sleep>,
     /// Our own mix of each friend, by lowercase name (names are unique in a room); the user's, so kept across joins.
-    // shortcut: kept for this run only, and not moved on a rename; save it with pf-core's settings (SQLite).
+    // shortcut: kept for this run only; save it with pf-core's settings (SQLite).
     ears: BTreeMap<String, Ears>,
     /// The room's TURN/STUN servers, from the last full welcome.
     ice_servers: Vec<IceServer>,
@@ -1913,6 +1913,17 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         // here now: Online, and not Offline again unless the room says so
         for w in members.iter().filter_map(|m| m.who.as_ref()) {
             self.offline.remove(w);
+        }
+        // a rename keeps the mix we set for them (people.ts `rosterChanged`)
+        for old in &self.raw {
+            if let Some(m) = members.iter().find(|m| m.id == old.id && m.name != old.name) {
+                let to = m.name.to_lowercase();
+                if !self.ears.contains_key(&to)
+                    && let Some(e) = self.ears.remove(&old.name.to_lowercase())
+                {
+                    self.ears.insert(to, e);
+                }
+            }
         }
         self.raw = members;
         let fx = self.jam.roster(&self.raw, self.clock.now_ms());
