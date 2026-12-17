@@ -9,10 +9,13 @@ use std::collections::BTreeMap;
 
 use pf_proto::{MemberId, SearchHit};
 
+use crate::jam::alerts::{JamAlert, JamAlertKind};
 use crate::{AlertIn, Badge, ChatVm, Command, Level, MessageVm, Storage, alert_of, badge_of, mentions, mute_on};
 
 /// A burst in one channel (or DM) is one notification (`toastAt`).
 const TOAST_GAP_MS: u64 = 3000;
+/// Someone starting to jam alerts once per song per 10 minutes.
+const JAM_VOICE_GAP_MS: u64 = 10 * 60_000;
 /// One message ping a second at most.
 const PING_GAP_MS: u64 = 1000;
 
@@ -175,6 +178,10 @@ pub struct View {
 pub enum Target {
     Channel(String),
     Dm(MemberId),
+    /// The scheduled jams' dialog (a reminder).
+    Schedule,
+    /// A jam notification: the song opens.
+    Song(String),
 }
 
 /// A desktop notification to show. `silent` when our own sound plays with it.
@@ -249,6 +256,8 @@ pub struct Notifier<S> {
     unread: Vec<(String, u32, u32)>,
     dm_unread: u32,
     ping_at: u64,
+    /// When each jam voice alert last showed, by song (one per song per 10 minutes).
+    jam_voice_at: BTreeMap<String, u64>,
     toast_at: BTreeMap<String, u64>,
 }
 
@@ -266,6 +275,7 @@ impl<S: Storage> Notifier<S> {
             unread: Vec::new(),
             dm_unread: 0,
             ping_at: 0,
+            jam_voice_at: BTreeMap::new(),
             toast_at: BTreeMap::new(),
         }
     }
@@ -417,6 +427,7 @@ impl<S: Storage> Notifier<S> {
         let (dm, channel, here) = match target {
             Target::Channel(c) => (false, c.as_str(), self.view.channel.as_deref() == Some(c)),
             Target::Dm(with) => (true, "", self.view.dm.as_ref() == Some(with)),
+            Target::Schedule | Target::Song(_) => return, // not chat messages
         };
         let a = alert_of(AlertIn {
             level: if dm {
@@ -443,6 +454,7 @@ impl<S: Storage> Notifier<S> {
         let (title, tag) = match target {
             Target::Dm(with) => (format!("{} (direct message)", m.name), format!("dm-{}", with.0)),
             Target::Channel(c) => (format!("{} in #{c}", m.name), format!("chat-{c}")),
+            Target::Schedule | Target::Song(_) => return,
         };
         if !a.notify || now.saturating_sub(self.toast_at.get(&tag).copied().unwrap_or(0)) < TOAST_GAP_MS {
             return;
@@ -454,6 +466,35 @@ impl<S: Storage> Notifier<S> {
             target: target.clone(),
             silent: a.sound,
         });
+    }
+
+    /// A jam alert (#1169, `jamAlertOf`): a notification while the window is away, when its User settings switch is on
+    /// (a note for you always counts), Do Not Disturb is off, and the room is neither muted nor set to Nothing. Someone
+    /// starting to jam shows at most once per song per 10 minutes.
+    pub fn jam(&mut self, a: &JamAlert, now: u64) -> Option<Toast> {
+        let on = match a.kind {
+            JamAlertKind::Voice => self.switch(Switch::JamVoice),
+            JamAlertKind::Song => self.switch(Switch::JamSongs),
+            JamAlertKind::Take => self.switch(Switch::JamTakes),
+            JamAlertKind::Note => true,
+        };
+        let quiet = self.muted(&self.url, None, now).is_some() || self.room_level(&self.url) == Level::Nothing;
+        if !on || !self.view.away || self.dnd || quiet || !self.switch(Switch::Toast) {
+            return None;
+        }
+        if a.kind == JamAlertKind::Voice {
+            let last = self.jam_voice_at.get(&a.song).copied().unwrap_or(0);
+            if last != 0 && now.saturating_sub(last) < JAM_VOICE_GAP_MS {
+                return None;
+            }
+            self.jam_voice_at.insert(a.song.clone(), now);
+        }
+        Some(Toast {
+            title: a.title.clone(),
+            body: String::new(),
+            target: Target::Song(a.song.clone()),
+            silent: false,
+        })
     }
 
     /// Everything the UI draws, as of `now` (mutes end by time, checked when used).

@@ -38,6 +38,10 @@ impl Shell {
                 super::frame::icon_btn("pins-btn", "pin", "Pinned messages", None)
                     .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
             )
+            .children(self.room.schedule.known.then(|| {
+                super::frame::icon_btn("events-btn", "calendar-days", "Scheduled jams", None)
+                    .on_click(cx.listener(|s, _, w, cx| s.events_dialog(w, cx)))
+            }))
             .child(self.render_header_tools(cx));
         let messages = self.render_messages(cx);
         let mut chat = div()
@@ -70,6 +74,7 @@ impl Shell {
             .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w))
             .cloned();
         self.read_dm_if_seen(window);
+        self.events_if_wanted(window, cx);
         let chat = match dm {
             Some(d) => self.render_dm(&d, cx).into_any_element(),
             None => chat.into_any_element(),
@@ -81,7 +86,8 @@ impl Shell {
             self.render_call(window, cx).map_or(chat, IntoElement::into_any_element)
         };
         let sidebar = self.render_sidebar(cx);
-        let members = self.render_member_column(cx);
+        // the jam room keeps the width for the timeline (#1147)
+        let members = (self.pane != super::Pane::Jam).then(|| self.render_member_column(cx));
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);
@@ -93,7 +99,7 @@ impl Shell {
             .bg(rgb(p.bg))
             .child(sidebar)
             .child(div().flex_1().min_w(px(0.)).h_full().child(main))
-            .child(members)
+            .children(members)
             .children(dialogs)
             .children(card)
     }

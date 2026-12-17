@@ -147,6 +147,9 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         told: Told::default(),
         jam: JamState::default(),
         jam_timer: None,
+        schedule: crate::schedule::Schedule::default(),
+        schedule_timer: None,
+        jam_watch: crate::jam::alerts::JamWatch::default(),
         ee: Vec::new(),
     };
     (
@@ -293,6 +296,11 @@ struct Store<S, C, I, R> {
     /// The jam room (jam-next.md): one field of the one Store, and when it wants a tick.
     jam: JamState,
     jam_timer: Option<(u64, Sleep)>,
+    /// Scheduled jams, and when the next reminder is due.
+    schedule: crate::schedule::Schedule,
+    schedule_timer: Option<(u64, Sleep)>,
+    /// What the jam room did that is worth an alert.
+    jam_watch: crate::jam::alerts::JamWatch,
     /// The room's own phrases for the room effects (`ee`, from the welcome and admins' `/ee`).
     ee: Vec<String>,
 }
@@ -431,6 +439,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     let fx = self.jam.tick(self.clock.now_ms());
                     self.jam_effects(fx);
                 }
+                () = async { match &mut self.schedule_timer { Some((_, t)) => t.await, None => std::future::pending().await } } => {
+                    self.schedule_timer = None;
+                    self.paint_schedule();
+                }
                 nonce = next_deadline(&mut self.deadlines) => {
                     self.deadlines.retain(|(n, _)| *n != nonce);
                     self.mark(&nonce, Delivery::Failed);
@@ -491,6 +503,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.paint_people();
             }
             Command::SetInstrumentsOff(off) => self.room.call.instruments_off = off,
+            Command::CallState { up, speaking } => (self.room.call.up, self.room.call.speaking) = (up, speaking),
             Command::SetAudioQuality(q) if q != self.room.call.quality => {
                 self.room.call.quality = q;
                 self.call(CallEvent::Quality(q));
@@ -621,7 +634,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             | Command::SetEars { .. }
             | Command::SetInstrumentsOff(_)
             | Command::SetAudioQuality(_)
-            | Command::SetVoiceBuffer(_)) => self.call_command(c),
+            | Command::SetVoiceBuffer(_)
+            | Command::CallState { .. }) => self.call_command(c),
             Command::SetStatus {
                 status,
                 emoji,
@@ -645,6 +659,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     self.send(&ClientMsg::Avatar { pic });
                 }
             }
+            Command::Schedule(c) => self.schedule_command(c),
             Command::Jam(c) => {
                 let fx = self.jam.command(c, self.clock.now_ms());
                 self.jam_effects(fx);
@@ -1159,6 +1174,43 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
     }
 
+    /// A `jamSong` frame that is news to someone away (before the jam room takes it in: the list is as it was).
+    fn jam_alerts(&self, text: &str) {
+        if !text.contains("\"jamSong\"") {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        if v.get("t").and_then(|t| t.as_str()) != Some("jamSong") {
+            return;
+        }
+        for a in self.jam_watch.song(&v, (&self.room.me, &self.my_name()), &self.raw) {
+            self.event(Event::JamAlert(a));
+        }
+    }
+
+    fn schedule_command(&mut self, c: crate::schedule::ScheduleCmd) {
+        if let Some(req) = self.schedule.request(c, &self.my_name()) {
+            self.change(&ClientMsg::Event(req));
+        }
+        self.paint_schedule();
+    }
+
+    /// The list for the UI, the reminders due now, and the timer for the next one.
+    fn paint_schedule(&mut self) {
+        let (me, now) = (self.my_name(), self.clock.now_ms());
+        for r in self.schedule.due(&me, now) {
+            self.event(Event::Reminder(r));
+        }
+        self.room.schedule = self.schedule.vm(&me);
+        let at = self.schedule.wake_at(&me, now);
+        if at != self.schedule_timer.as_ref().map(|(t, _)| *t) {
+            let wait = at.map(|t| Duration::from_millis(t.saturating_sub(now)));
+            self.schedule_timer = at.zip(wait).map(|(t, w)| (t, Box::pin(self.clock.sleep(w)) as Sleep));
+        }
+    }
+
     fn my_name(&self) -> String {
         self.raw
             .iter()
@@ -1211,6 +1263,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.accounts = false;
         self.sent_profile = NO_PROFILE.into();
         self.profile_timer = None;
+        self.schedule.clear();
+        self.schedule_timer = None;
+        self.jam_watch.clear();
         self.room = RoomVm::default();
         self.chat = ChatVm::default();
         self.people = PeopleVm::default();
@@ -1333,6 +1388,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             return;
         }
         // the jam room reads its own frames as today's JSON (a song keeps fields the typed protocol doesn't know)
+        self.jam_alerts(text);
         let fx = self.jam.frame(text, self.clock.now_ms());
         self.jam_effects(fx);
         // a frame we can't read is dropped: a newer server may say more than we know (protocol.md)
@@ -1487,8 +1543,15 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 let v = a.preview.flatten().map_or(PreviewVm::Unavailable, PreviewVm::Card);
                 self.chat.previews.insert(a.url, v);
             }
-            ServerMsg::Jams { jams } => self.jam.list(jams),
+            ServerMsg::Jams { jams } => {
+                self.jam_watch.list(&jams);
+                self.jam.list(jams);
+            }
             ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
+            ServerMsg::Events { events, mine } => {
+                self.schedule.set(events, mine);
+                self.paint_schedule();
+            }
             ServerMsg::Board { sounds } => self.room.board = sounds,
             ServerMsg::Sounds(a) => {
                 if let Some(v) = self.room.sounds.as_mut().filter(|v| v.q == a.q) {
@@ -1983,7 +2046,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 }
             }
         }
-        self.raw = members;
+        let before = std::mem::replace(&mut self.raw, members);
+        for a in self.jam_watch.roster(&before, &self.raw, &self.room.me) {
+            self.event(Event::JamAlert(a));
+        }
         let fx = self.jam.roster(&self.raw, self.clock.now_ms());
         self.jam_effects(fx);
         self.paint_people();

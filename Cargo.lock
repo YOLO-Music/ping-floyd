@@ -4518,7 +4518,9 @@ dependencies = [
  "pf-mac",
  "pf-plugins",
  "pf-proto",
+ "pf-relay",
  "pf-rtc",
+ "pf-win",
  "raw-window-handle",
  "rusty-leveldb",
  "semver",
@@ -4679,6 +4681,13 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "pf-win"
+version = "0.0.0"
+dependencies = [
+ "windows 0.62.2",
 ]
 
 [[package]]

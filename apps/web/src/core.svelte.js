@@ -4,7 +4,7 @@ export { fileLine };
 
 export const core = $state({
   ready: false,
-  room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null },
+  room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [] } },
   chat: { channels: [], dms: [], search: null },
   people: { members: [], offline: [] },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)

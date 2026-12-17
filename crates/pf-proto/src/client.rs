@@ -266,6 +266,15 @@ pub enum EventReq {
     Delete {
         id: String,
     },
+    /// Change a jam's title, time and channel (its maker or an admin); who's going stays. Rust relay only: today's
+    /// worker answers "Unknown change".
+    Edit {
+        id: String,
+        title: String,
+        when: Ms,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -59,8 +59,9 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .main { background: var(--bg); min-height: 0; display: flex; flex-direction: column; }
 .members { background: var(--bg-2); overflow-y: auto; }
 .voice-pane { border-top: 1px solid var(--bg-3); max-height: 45%; overflow: auto; }
-.voice-bar { grid-column: 1 / -1; display: flex; justify-content: center; gap: 12px; padding: 6px; background: var(--bg-3); }
-.voice-bar .leave { background: var(--red); }
+.voice-bar { grid-column: 1 / -1; display: flex; justify-content: center; align-items: center; gap: 12px; padding: 6px; background: var(--bg-3); }
+.voice-bar button { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; }
+.voice-bar .leave { background: var(--red); color: #fff; }
 .voice-bar [aria-pressed='true'] { color: var(--red); }
 
 /* chat */
@@ -105,6 +106,7 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .voice-bar .speaker[aria-pressed='true'] { color: inherit; }
 .ghost { opacity: 0.5; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); display: inline-grid; place-items: center; font-weight: 600; flex: none; }
+.avatar.speaking { box-shadow: 0 0 0 3px var(--bg-2), 0 0 0 5px var(--green, #23a55a); }
 .avatar.big { width: 72px; height: 72px; font-size: 28px; }
 .state, .status { color: var(--muted); font-size: 12px; }
 
@@ -161,7 +163,7 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
   .tab[aria-current='page'] { color: var(--fg); box-shadow: inset 0 2px var(--accent); }
   .tab.live::before { content: ''; position: absolute; top: 8px; left: calc(50% - 22px); width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
   .voice-bar { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
-  .voice-bar button { font-size: 20px; }
+  .voice-bar button { width: var(--tap); }
   .composer { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
   .tools-toggle, .msg:hover .tools-toggle { display: none; } /* no column of ⋯: a long press opens the sheet */
   .tools-toggle:focus-visible { display: block; }

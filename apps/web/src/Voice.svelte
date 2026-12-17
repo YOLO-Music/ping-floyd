@@ -15,6 +15,9 @@
   const friend = $derived(ears === null ? null : core.people.members.find((m) => m.id === ears));
   const setEars = (m, change) => send('setEars', { name: m.name, ears: { ...m.ears, ...change } });
 
+  // a friend whose call isn't up yet (pf-wasm's calls say who is: CallVm.up)
+  const connecting = (m) => !m.isMe && !m.ghost && !core.room.call.up.includes(m.id);
+
   // a channel previewed from the drawer: its Join takes the focus
   $effect(() => {
     if (!ui.preview || here) return;
@@ -24,8 +27,9 @@
 </script>
 
 {#snippet face(m)}
-  <span class="avatar" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
+  <span class="avatar" class:speaking={core.room.call.speaking.includes(m.id)} aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
   <span class="who">{m.name}</span>
+  {#if connecting(m)}<span class="state">Connecting…</span>{/if}
   {#if m.deafened}<span class="state">deafened</span>{:else if m.muted}<span class="state">muted</span>{/if}
   {#if !m.isMe && m.ears.muted}<span class="state">muted for you</span>{/if}
 {/snippet}
@@ -34,7 +38,7 @@
   <section class="call" aria-label={`In ${here}`}>
     <ul class="grid">
       {#each inChannel(here) as m (m.id)}
-        <li class="tile" class:ghost={m.ghost}>
+        <li class="tile" class:ghost={m.ghost || connecting(m)}>
           {#if m.isMe}
             <div class="tile-body">{@render face(m)}</div>
           {:else}

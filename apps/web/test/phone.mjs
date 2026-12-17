@@ -224,6 +224,7 @@ try {
   await a.evaluate(`$('.voice-card.picked .join-voice').click()`);
   check('phone: Join on the card joins it', await a.until(`return !!$('.voice-bar')`));
   check('Voice tab: ☰ and the voice channel on top, a green dot on the tab', await a.until(`return $('.top .title').textContent !== 'Voice' && !!$('.menu-btn') && !!$('.tab.live')`));
+  check('the voice bar: Lucide icons in round buttons (Mute, Deafen, Leave), none a text glyph', await a.evaluate(`const b = $$('.voice-bar button'); return b.length >= 3 && b.every((x) => x.querySelector('svg') && !x.textContent.trim() && getComputedStyle(x).borderRadius === '50%' && x.getBoundingClientRect().width >= 44)`));
 
   // --- Web voice audio (pf-wasm's calls): B joins A's call; WebRTC stats, never sound ---
   await b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
@@ -255,6 +256,9 @@ try {
     await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.localDescription.sdp.split('\\r\\n').filter((l) => /fmtp|ptime/.test(l)).join(' | ')`)
   );
   check('web call: one call each (no glare)', (await a.evaluate(`return __pcs.length`)) === 1 && (await b.evaluate(`return __pcs.length`)) === 1);
+  // the fake mic beeps, so the friend's ring lights (CallVm.speaking) and no tile still says Connecting…
+  check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000));
+  check('a connected friend no longer says Connecting…', await b.evaluate(`return !$$('.tile').some((t) => t.textContent.includes('Connecting'))`));
   check('iPhone: a friend plays through Web Audio (no <audio>), the Speaker button shows', await a.evaluate(`return $$('audio').length === 0 && $('.voice-bar .speaker')?.getAttribute('aria-pressed') === 'true'`));
   check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
   await a.tap('.voice-bar .speaker');

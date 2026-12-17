@@ -9,7 +9,8 @@ use tokio::sync::mpsc;
 
 use super::rail::rail_icons;
 use super::{Focus, Shell, button, pal, problem_text, quiet, retry_text};
-use crate::rooms::{SavedRoom, room_id};
+use crate::account_store::SyncStorage;
+use crate::rooms::{Saved, SavedRoom, room_id};
 use crate::settings_nav::Section;
 use crate::update::update_box;
 use crate::widgets::TextInput;
@@ -31,11 +32,18 @@ pub(super) struct JoinAccount {
     rejoin: bool,
     /// Launch's room, joined once the account's launch sync is done (it may bring a new identity).
     launch: Option<SavedRoom>,
+    /// Where the account keeps what it syncs (rooms, name): a forgotten room is noted there.
+    store: SyncStorage,
 }
 
 impl JoinAccount {
     /// Watches the account's view model and events, and makes the code field.
-    pub(super) fn start(account: AccountCore, launch: Option<SavedRoom>, cx: &mut Context<Shell>) -> Self {
+    pub(super) fn start(
+        account: AccountCore,
+        store: SyncStorage,
+        launch: Option<SavedRoom>,
+        cx: &mut Context<Shell>,
+    ) -> Self {
         let AccountCore {
             commands,
             mut vm,
@@ -75,6 +83,7 @@ impl JoinAccount {
             not_listed: None,
             rejoin: false,
             launch,
+            store,
         }
     }
 
@@ -90,6 +99,13 @@ impl JoinAccount {
 
     pub(super) fn code_focus(&self, cx: &gpui::App) -> FocusHandle {
         self.code.focus_handle(cx)
+    }
+
+    /// A room forgotten here while signed in is forgotten on the account's other devices too.
+    pub(super) fn forgot(&self, address: &str) {
+        if self.vm.signed_in.is_some() {
+            self.store.forgot(&room_id(address), super::people::now_ms());
+        }
     }
 
     fn send(&self, c: AccountCommand) {
@@ -140,10 +156,57 @@ impl Shell {
                 self.acct.not_listed = Some(name);
             }
             AccountEvent::OpenDiscord { url, .. } => open_discord(&url, self.mixer.mute_audio, cx),
-            // this device keeps no rooms or keys in the account's storage yet: nothing to add or remove
-            AccountEvent::AskAddRooms => self.acct.send(AccountCommand::AddRooms(false)),
-            AccountEvent::AskRemoveSecrets { .. } => self.acct.send(AccountCommand::RemoveSecrets(false)),
-            AccountEvent::SignedOut => self.info = Some("Signed out.".into()),
+            // the account waits for the answers (accounts.md: a first sign-in asks before this device's rooms go up)
+            AccountEvent::AskAddRooms => {
+                let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
+                self.ask_or(
+                    "Add this device's rooms and admin keys to this account? If not, they stay on this device only.",
+                    "Add them",
+                    move |_, _| drop(yes.send(AccountCommand::AddRooms(true))),
+                    Some(Box::new(move |_, _| drop(no.send(AccountCommand::AddRooms(false))))),
+                    cx,
+                );
+            }
+            AccountEvent::AskRemoveSecrets { some_stay } => {
+                let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
+                let stay = if some_stay {
+                    " Rooms and admin keys only on this device stay, so you don't lose admin."
+                } else {
+                    ""
+                };
+                self.ask_or(
+                    format!("Also remove your rooms, admin keys and jam key from this device?{stay}"),
+                    "Remove them",
+                    move |_, _| drop(yes.send(AccountCommand::RemoveSecrets(true))),
+                    Some(Box::new(move |_, _| {
+                        drop(no.send(AccountCommand::RemoveSecrets(false)));
+                    })),
+                    cx,
+                );
+            }
+            // a recovery code is shown once: copied for you, since text here can't be selected
+            AccountEvent::Recovery { code, reload } => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                let again = Box::new(move |s: &mut Shell, cx: &mut Context<Shell>| {
+                    if reload {
+                        s.reload_synced(cx);
+                    }
+                });
+                self.ask_or(
+                    format!(
+                        "Your recovery code: {code}. It's copied to your clipboard. Save it somewhere safe: it is the only way back if you forget your password, and it isn't shown again."
+                    ),
+                    "I saved it",
+                    move |s, cx| again(s, cx),
+                    None,
+                    cx,
+                );
+            }
+            AccountEvent::SettingsChanged => self.reload_synced(cx),
+            AccountEvent::SignedOut => {
+                self.reload_synced(cx); // "remove my rooms" may have emptied them
+                self.info = Some("Signed out.".into());
+            }
             AccountEvent::Toast(t) => {
                 self.announcer.say(&t);
                 self.info = Some(t);
@@ -159,8 +222,31 @@ impl Shell {
                     self.join_typed(cx);
                 }
             }
-            // shortcut: desktop has no password sign-in or synced settings yet, so no recovery code or reload comes here
-            AccountEvent::Recovery { .. } | AccountEvent::SettingsChanged => {}
+        }
+        cx.notify();
+    }
+
+    /// The account changed Your rooms or the name: read them again (the rejoin today's reload does isn't needed: the room
+    /// you're in stays).
+    fn reload_synced(&mut self, cx: &mut Context<Self>) {
+        self.saved = Saved::load(&self.settings);
+        let name = self.saved.name.clone();
+        if !name.is_empty() {
+            self.name.update(cx, |t, cx| t.set_text(&name, cx));
+        }
+        cx.notify();
+    }
+
+    /// A `pingfloyd://` link (the Discord sign-in page's "Open Ping Floyd"): when a sign-in waits for its code, the link
+    /// carries it. Any other link, or one with no sign-in waiting, does nothing: the proof alone is useless.
+    pub fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        match crate::app_link::proof_of(url) {
+            Some(code) if self.acct.vm.discord_waiting => {
+                self.acct.error = None;
+                self.acct.send(AccountCommand::DiscordCode(code));
+            }
+            Some(_) => tracing::info!("a sign-in link with no sign-in waiting: ignored"),
+            None => tracing::warn!("an app link that isn't a sign-in: ignored"),
         }
         cx.notify();
     }
@@ -462,7 +548,12 @@ impl Shell {
                 .ok();
             }));
         }
-        // shortcut: no "Or host a server on this computer" yet: Next has no hosting (pf-relay isn't in the app)
+        let t = this.clone();
+        row = row.child(
+            quiet("host", "Or host a server on this computer").on_click(move |_, w, cx| {
+                t.update(cx, |s, cx| s.open_host(w, cx)).ok();
+            }),
+        );
         let t = this.clone();
         row = row.child(quiet("settings", "Settings").on_click(move |_, _, cx| {
             t.update(cx, |s, cx| s.open_settings(Section::Appearance, cx)).ok();
@@ -568,7 +659,7 @@ fn field(name: &'static str, input: &Entity<TextInput>) -> impl IntoElement {
     div().flex().flex_col().gap_1().child(label(name)).child(input.clone())
 }
 
-fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
+pub(super) fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
     div()
         .id("account-error")
         .role(Role::Alert)

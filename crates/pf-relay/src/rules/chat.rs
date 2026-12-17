@@ -1116,6 +1116,48 @@ pub fn event_change(
         all[i] = e;
         return Ok(all);
     }
+    if d == "edit" {
+        if !(o.admin || own_event(&events[i], me)) {
+            return Err("Only whoever made it, or an admin, can change it.".into());
+        }
+        let raw = msg.get("title").and_then(Value::as_str).unwrap_or("");
+        let title = plain_str(&raw.split_whitespace().collect::<Vec<_>>().join(" "), 80);
+        let when = msg
+            .get("when")
+            .and_then(Value::as_f64)
+            .map(f64::round)
+            .unwrap_or(f64::NAN);
+        if title.is_empty() {
+            return Err("Give the jam a title.".into());
+        }
+        let nowf = now as f64;
+        let same = events[i].get("when").and_then(Value::as_f64) == Some(when);
+        if !(same || when >= nowf - 60_000.0 && when <= nowf + EVENTS_AHEAD_MS) {
+            return Err("Pick a time in the coming year.".into());
+        }
+        let mut e = events[i].clone();
+        if let Some(eo) = e.as_object_mut() {
+            eo.insert("title".into(), title.into());
+            eo.insert("when".into(), (when as i64).into());
+            match msg
+                .get("voice")
+                .and_then(Value::as_str)
+                .filter(|v| o.voices.iter().any(|x| x == v))
+            {
+                Some(v) => eo.insert("voice".into(), v.into()),
+                None => eo.remove("voice"),
+            };
+        }
+        let mut all = events;
+        all[i] = e;
+        all.sort_by(|a, b| {
+            a.get("when")
+                .and_then(Value::as_f64)
+                .partial_cmp(&b.get("when").and_then(Value::as_f64))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        return Ok(all);
+    }
     if d == "delete" {
         if o.admin || own_event(&events[i], me) {
             let mut all = events;
@@ -1287,5 +1329,54 @@ mod emoji_tests {
         for no in ["", "a", "hi", "👍👍", "<", "👍 ", "x👍"] {
             assert!(!reaction_ok(no), "{no}");
         }
+    }
+}
+
+#[cfg(test)]
+mod event_edit_tests {
+    use super::{EventOpts, event_change};
+    use crate::rules::Who;
+    use serde_json::{Value, json};
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn who(id: u32, name: &str, admin: bool) -> Who {
+        Who {
+            id,
+            name: name.into(),
+            admin,
+            ..Who::default()
+        }
+    }
+
+    #[test]
+    fn the_maker_or_an_admin_edits_and_going_stays() {
+        let o = EventOpts {
+            admin: false,
+            voices: &["Lounge".to_owned()],
+        };
+        let (ann, bob) = (who(1, "ann", false), who(2, "bob", false));
+        let add = json!({"do": "add", "title": "Riff night", "when": NOW + 3_600_000, "voice": "Lounge"});
+        let all = event_change(None, &add, &ann, &o, NOW).unwrap();
+        let id = all[0]["id"].clone();
+        let all = event_change(
+            Some(&Value::Array(all)),
+            &json!({"do": "rsvp", "id": id, "going": true}),
+            &bob,
+            &o,
+            NOW,
+        )
+        .unwrap();
+        let edit = json!({"do": "edit", "id": id, "title": " Late  riff ", "when": NOW + 7_200_000});
+        let stored = Value::Array(all);
+        assert!(event_change(Some(&stored), &edit, &bob, &o, NOW).is_err(), "not bob's");
+        let all = event_change(Some(&stored), &edit, &ann, &o, NOW).unwrap();
+        assert_eq!(all[0]["title"], "Late riff");
+        assert_eq!(all[0]["when"], NOW + 7_200_000);
+        assert!(all[0].get("voice").is_none(), "left out: no channel");
+        assert_eq!(all[0]["going"], json!(["ann", "bob"]));
+        let o = EventOpts { admin: true, ..o };
+        let bad = json!({"do": "edit", "id": id, "title": "x", "when": 5});
+        assert!(event_change(Some(&Value::Array(all)), &bad, &who(3, "root", true), &o, NOW).is_err());
     }
 }

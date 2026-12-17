@@ -149,18 +149,6 @@ pub(super) fn boxes(this: &WeakEntity<Shell>, cx: &mut Context<Shell>) -> (Entit
     (message, edit)
 }
 
-/// The OS spell checker's fixes for a misspelt word (macOS's `NSSpellChecker`), `None` when it's spelt right.
-#[cfg(target_os = "macos")]
-fn spelling(word: &str) -> Option<Vec<String>> {
-    pf_mac::spelling_fixes(word)
-}
-
-/// shortcut: no spell checker off Mac yet; Windows' (`ISpellChecker`) comes with the Windows build.
-#[cfg(not(target_os = "macos"))]
-fn spelling(_word: &str) -> Option<Vec<String>> {
-    None
-}
-
 impl Shell {
     fn editor(&self, which: Which) -> Entity<Editor> {
         match which {
@@ -330,7 +318,7 @@ impl Shell {
         let ed = self.editor(which);
         let mut items = Vec::new();
         if let Some((range, word)) = word
-            && let Some(fixes) = spelling(&word)
+            && let Some(fixes) = ed.read(cx).spelling_fixes(&word)
         {
             for fix in fixes {
                 let (ed, range) = (ed.clone(), range.clone());
@@ -338,9 +326,12 @@ impl Shell {
                     ed.update(cx, |e, cx| e.replace(range.clone(), &fix, w, cx));
                 }));
             }
-            #[cfg(target_os = "macos")]
-            items.push(MenuItem::new("Learn spelling", move |_, _| {
-                pf_mac::learn_spelling(&word);
+            let (learn, skip, w1, w2) = (ed.clone(), ed.clone(), word.clone(), word);
+            items.push(MenuItem::new("Learn spelling", move |_, cx| {
+                learn.update(cx, |e, cx| e.learn(&w1, cx));
+            }));
+            items.push(MenuItem::new("Ignore", move |_, cx| {
+                skip.update(cx, |e, cx| e.ignore(&w2, cx));
             }));
         }
         let has_sel = !ed.read(cx).selection().is_empty();

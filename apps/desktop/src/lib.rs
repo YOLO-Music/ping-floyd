@@ -1,8 +1,11 @@
 //! Next's identity and start-up files (ADR-003).
+pub mod account_store;
+pub mod app_link;
 pub mod autostart;
 pub mod call;
 pub mod capture;
 pub mod files;
+pub mod host;
 mod images;
 pub mod import;
 pub mod ingame;
@@ -18,6 +21,7 @@ pub mod prefs;
 pub mod rooms;
 pub mod settings_nav;
 pub mod single_instance;
+pub mod speller;
 pub mod update;
 pub mod views;
 pub mod widgets;
@@ -50,11 +54,14 @@ pub struct Args {
     pub fake_capture: bool,
     /// Keep this copy's settings in `profiles/<name>` of the settings folder, so two copies never share files (#1058).
     pub profile: Option<String>,
+    /// A `pingfloyd://` link the system started this launch with (the Discord sign-in's way back).
+    pub link: Option<String>,
 }
 
 impl Args {
     /// Parses the arguments after the program name; an unknown flag or a missing value is an error.
-    /// What the OS passes at launch is ignored: a `pingfloyd-next://` link, and macOS's old `-psn_` process id.
+    /// What the OS passes at launch: a `pingfloyd://` link is kept (`app_link::proof_of` checks it); a `pingfloyd-next://`
+    /// link and macOS's old `-psn_` process id are ignored.
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut out = Self::default();
         let mut it = args.into_iter();
@@ -80,7 +87,8 @@ impl Args {
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
                 "--server" => out.server = Some(it.next().ok_or("--server needs an address")?),
                 "--fake-update" => out.fake_update = Some(it.next().ok_or("--fake-update needs a state")?),
-                // shortcut: links are dropped, not opened; keep them here when joining by link lands.
+                s if s.starts_with("pingfloyd://") => out.link = Some(a),
+                // shortcut: other links are dropped, not opened; keep them here when joining by link lands.
                 s if s.starts_with("pingfloyd-next://") || s.starts_with("-psn_") => {}
                 _ => return Err(format!("unknown argument {a}")),
             }
@@ -157,6 +165,7 @@ mod tests {
                 open_mixer: true,
                 fake_capture: false,
                 profile: None,
+                link: None,
             }
         );
         assert!(Args::parse(["--nope".to_string()]).is_err());
@@ -173,7 +182,16 @@ mod tests {
                 open_mixer: false,
                 fake_capture: false,
                 profile: None,
+                link: None,
             }
+        );
+        let link = "pingfloyd://discord?proof=123456";
+        assert_eq!(
+            Args::parse([link, "--mute-audio"].map(String::from))
+                .unwrap()
+                .link
+                .as_deref(),
+            Some(link)
         );
         assert!(Args::parse(["--bench-log".to_string()]).is_err());
         assert_eq!(
