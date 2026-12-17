@@ -18,6 +18,8 @@ pub struct AudioDevice {
     /// The first input of its Loopback pair, found by the inputs' names (`pf_engine::loopback_pair`): where a DAW
     /// strip goes.
     pub loopback: Option<u16>,
+    /// The system's default output device.
+    pub default_output: bool,
 }
 
 /// One device in the picker.
@@ -107,8 +109,8 @@ impl Mixer {
     }
 
     /// Where friends and Hear play when not on the device the strips run on: the device picked, while listed; else,
-    /// for a device without an output pair (a built-in mic), the first listed one with a pair.
-    /// shortcut: the first such, not the system's default output; pick another in Output.
+    /// for a device without an output pair (a built-in mic), the system's default output, else (a platform that
+    /// can't say) the first listed one with a pair.
     pub(super) fn output_device(&self) -> Option<String> {
         let own = self.lead_device()?.id.clone();
         let list = self.listed();
@@ -120,8 +122,11 @@ impl Mixer {
         if self.open_outputs() >= 2 {
             return None;
         }
+        let other = |d: &&AudioDevice| d.outputs >= 2 && d.id != own;
         list.iter()
-            .find(|d| d.outputs >= 2 && d.id != own)
+            .filter(other)
+            .find(|d| d.default_output)
+            .or_else(|| list.iter().find(other))
             .map(|d| d.id.clone())
     }
 

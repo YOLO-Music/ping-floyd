@@ -773,6 +773,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
         inputs,
         outputs: 2,
         loopback: None,
+        default_output: false,
     };
     m.apply(
         C::Devices(vec![
@@ -882,6 +883,7 @@ fn a_daw_strips_pair_stays_on_the_device() {
         inputs,
         outputs: 2,
         loopback: None,
+        default_output: false,
     };
     m.apply(C::Devices(vec![dev("Big", 4), dev("Three", 3)]), &st);
     m.apply(C::Device("Big".into()), &st);
@@ -1129,6 +1131,7 @@ fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_
         inputs: 2,
         outputs,
         loopback: None,
+        default_output: false,
     };
     m.apply(C::Devices(vec![dev("18i20", 10), dev("2i2", 2)]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1225,6 +1228,7 @@ fn a_daw_strip_is_a_stereo_pair_without_a_gate_on_the_device_in_use() {
         inputs: 4,
         outputs: 2,
         loopback: None,
+        default_output: false,
     };
     m.apply(C::Devices(vec![dev]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1262,6 +1266,7 @@ fn device(id: &str, inputs: u16, outputs: u16, loopback: Option<u16>) -> pf_core
         inputs,
         outputs,
         loopback,
+        default_output: false,
     }
 }
 
@@ -1376,6 +1381,35 @@ fn an_insert_failure_marks_its_slot_only_while_that_plug_in_sits_there() {
     assert_eq!(m.vm().strips[0].slots[0].problem, None, "another plug-in failed there");
     m.apply(failed("a"), &st);
     assert_eq!(m.vm().strips[0].slots[0].problem.as_deref(), Some("no bundle"));
+}
+
+#[test]
+fn friends_follow_the_system_default_output_and_an_explicit_pick_wins() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let list = |default: &str| {
+        ["mic", "speakers", "airpods"]
+            .map(|id| pf_core::AudioDevice {
+                default_output: id == default,
+                ..device(id, u16::from(id == "mic"), u16::from(id != "mic") * 2, None)
+            })
+            .to_vec()
+    };
+    m.apply(C::Devices(list("airpods")), &st);
+    let out = m.apply(C::Device("mic".into()), &st);
+    assert!(out.contains(&EngineChange::Output(Some("airpods".into()))), "{out:?}");
+    // the user switches the Mac's output: the engine lists again, friends follow
+    let out = m.apply(C::Devices(list("speakers")), &st);
+    assert!(out.contains(&EngineChange::Output(Some("speakers".into()))), "{out:?}");
+    // an explicit pick wins over a later change
+    m.apply(C::OutputDevice(Some("airpods".into())), &st);
+    let out = m.apply(C::Devices(list("speakers")), &st);
+    assert!(!out.contains(&EngineChange::Output(Some("speakers".into()))), "{out:?}");
+    assert_eq!(
+        m.vm().output_devices.iter().find(|d| d.picked).map(|d| d.name.as_str()),
+        Some("airpods")
+    );
 }
 
 #[test]
