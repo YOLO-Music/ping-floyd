@@ -67,7 +67,10 @@ impl Host {
         if let Some(r) = self.relay.take()
             && Handle::try_current().is_err()
         {
-            self.rt.block_on(r.close());
+            // a slow disk must not freeze the window for long
+            let _ = self
+                .rt
+                .block_on(tokio::time::timeout(std::time::Duration::from_secs(5), r.close()));
         }
     }
 }
