@@ -139,7 +139,7 @@ impl JamView {
         self.player.mixer(MixerCommand::JamRacks { song, tracks });
     }
 
-    fn set_mix(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_mix(&mut self, on: bool, cx: &mut Context<Self>) {
         self.mix.on = on;
         self.mix.picking = None;
         self.mix_sync();

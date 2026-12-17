@@ -18,7 +18,9 @@ pub const PPS_MAX: f64 = 4000.0;
 /// The ruler: the cycle strip on top (Logic's), the punch strip under it, then the bar numbers and times.
 pub const CYCLE_H: f32 = 14.;
 pub const PUNCH_H: f32 = 9.;
-pub const RULER_H: f32 = 44.;
+/// Under them a lane for the markers (a chip) and the note flags, so neither sits on the first track.
+pub const MARK_H: f32 = 22.;
+pub const RULER_H: f32 = 44. + MARK_H;
 /// A region's name strip, a take folder's lane, the grab zones.
 pub const NAME_H: f32 = 16.;
 pub const LANE_H: f32 = 40.;
