@@ -322,7 +322,12 @@ impl Shell {
         let fresh = now.saturating_sub(self.lite.toast_at.get(tag).copied().unwrap_or(0)) >= TOAST_GAP_MS;
         if a.notify && fresh {
             self.lite.toast_at.insert(tag.to_string(), now);
-            self.notify_ui.remind(title, body, Target::Room(address.to_string()));
+            let to = if dm || channel.is_empty() {
+                Target::Room(address.to_string())
+            } else {
+                Target::RoomChannel(address.to_string(), channel.to_string())
+            };
+            self.notify_ui.remind(title, body, to);
         }
         if a.attention {
             self.paint_unread(true, cx);
