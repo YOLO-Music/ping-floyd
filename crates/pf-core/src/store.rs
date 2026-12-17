@@ -1265,7 +1265,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 }
             }
             ServerMsg::Preview(a) => {
-                let v = a.preview.map_or(PreviewVm::Unavailable, PreviewVm::Card);
+                let v = a.preview.flatten().map_or(PreviewVm::Unavailable, PreviewVm::Card);
                 self.chat.previews.insert(a.url, v);
             }
             // shortcut: jams, calls, search and the rest are later issues' messages; dropped here
