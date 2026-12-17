@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _,
     Styled as _, Window, div, px, rgb,
@@ -11,7 +12,7 @@ use pf_core::{CallVm, Command, MixerCommand, PeopleVm};
 use pf_proto::Voice;
 use tokio::sync::{mpsc, watch};
 
-use super::{BLUE, LIT, MixerWindow, chip, lamp, sends};
+use super::{AMBER, BLUE, LIT, MixerWindow, chip, lamp, sends};
 use crate::palette::pal;
 use crate::views::call_model::{CallAction, CallFeed};
 use crate::views::call_view::OnAction;
@@ -67,37 +68,35 @@ impl MixerWindow {
     fn friends_row(&self, cx: &mut Context<Self>) -> gpui::Div {
         let call = &self.friends.call;
         let this = cx.weak_entity();
-        let mut outputs = div()
-            .id("outputs")
-            .role(Role::RadioGroup)
-            .aria_label("Where you hear friends")
-            .flex()
-            .gap(gpui::rems(1. / 16.));
-        for o in &self.vm.outputs {
+        let group = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .role(Role::RadioGroup)
+                .aria_label(label)
+                .flex()
+                .flex_wrap()
+                .gap(gpui::rems(1. / 16.))
+        };
+        let outputs = group("outputs", "Where you hear friends").children(self.vm.outputs.iter().map(|o| {
             let first = o.channel.unwrap_or(0);
-            outputs = outputs.child(
-                div()
-                    .id(("output", usize::from(first)))
-                    .role(Role::RadioButton)
-                    .aria_label(format!("Hear friends on {}", o.text))
-                    .aria_toggled(if o.picked {
-                        accesskit::Toggled::True
-                    } else {
-                        accesskit::Toggled::False
-                    })
-                    .focusable()
-                    .tab_stop(true)
-                    .px_2()
-                    .h(gpui::rems(22. / 16.))
-                    .flex()
-                    .items_center()
-                    .text_size(gpui::rems(11. / 16.))
-                    .bg(rgb(if o.picked { BLUE } else { pal().row }))
-                    .text_color(rgb(if o.picked { pal().bg } else { pal().text }))
-                    .child(o.text.clone())
-                    .on_click(sends(&this, MixerCommand::Output(first))),
-            );
-        }
+            radio(
+                ("output", usize::from(first)),
+                format!("Hear friends on {}", o.text),
+                o.picked,
+            )
+            .child(o.text.clone())
+            .on_click(sends(&this, MixerCommand::Output(first)))
+        }));
+        // which device friends play on: the strips' own or another (an input-only device has none of its own)
+        let devices = group("output-devices", "Which device you hear friends on").children(
+            self.vm.output_devices.iter().enumerate().map(|(i, d)| {
+                let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
+                radio(("output-device", i), d.label.clone(), d.picked)
+                    .child(d.name.clone())
+                    .on_click(sends(&this, MixerCommand::OutputDevice(pick)))
+            }),
+        );
+        let problem = self.vm.output_problem.clone();
         let (muted, deafened, off) = (call.muted, call.deafened, call.instruments_off);
         div()
             .flex()
@@ -105,7 +104,12 @@ impl MixerWindow {
             .items_center()
             .gap_2()
             .child(div().text_color(rgb(pal().muted)).child("Output"))
+            .when(
+                self.vm.output_devices.len() > 1 || self.vm.output_devices.iter().any(|d| !d.id.is_empty()),
+                |d| d.child(devices),
+            )
             .child(outputs)
+            .children(problem.map(|p| div().text_color(rgb(AMBER)).child(p)))
             .child(
                 lamp(
                     "instruments-off",
@@ -260,3 +264,25 @@ impl MixerWindow {
 
 /// The key the shown view is remembered under.
 pub(crate) const VIEW: &str = "mixerView";
+
+/// One chip of a radio group, lit when picked.
+fn radio(id: impl Into<gpui::ElementId>, label: String, picked: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::RadioButton)
+        .aria_label(label)
+        .aria_toggled(if picked {
+            accesskit::Toggled::True
+        } else {
+            accesskit::Toggled::False
+        })
+        .focusable()
+        .tab_stop(true)
+        .px_2()
+        .h(gpui::rems(22. / 16.))
+        .flex()
+        .items_center()
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(if picked { BLUE } else { pal().row }))
+        .text_color(rgb(if picked { pal().bg } else { pal().text }))
+}
