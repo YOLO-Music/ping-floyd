@@ -5,6 +5,11 @@ edition = "2024"
 publish = false
 license = "MIT"
 
+[features]
+# ASIO through Steinberg's SDK under its free proprietary licence, never GPLv3 (ADR-013). Off by default so
+# CI builds without the SDK. Set CPAL_ASIO_DIR to an SDK unpacked outside the repo; never commit it.
+asio = ["dep:asio-sys"]
+
 [dependencies]
 pf-audio = { path = "../pf-audio" }
 thiserror = "2.0.21"
@@ -19,4 +24,22 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFString"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+assert_no_alloc = "1.1.2"
+
+[target.'cfg(windows)'.dependencies]
+asio-sys = { version = "0.4.0", optional = true }
+windows = { version = "0.62", features = [
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_Foundation",
+  "Win32_Media_Audio",
+  "Win32_Media_KernelStreaming",
+  "Win32_Media_Multimedia",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
 assert_no_alloc = "1.1.2"
