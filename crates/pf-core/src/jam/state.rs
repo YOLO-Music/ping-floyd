@@ -5,20 +5,27 @@
 //! It does no I/O: each call returns `Effects` (frames to send, events for the app), and `wake_at` says when it wants
 //! `tick` again. The Store forwards them.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use pf_proto::{JamListItem, Member, MemberId};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::db::{DbError, JamDb};
 use super::edit::{Dir, Edit, EditKind, PartRef, Whole, clip_edit, edit_step, remap_part, step_sent};
 use super::engine::{EngineCmd, TrackPlan, patch, plan};
+use super::files::{Prefetch, cache_file};
 use super::js::{get, list, nan, same, str_of};
 use super::news::{self, News};
+use super::pass::{FileRef, Pass};
 use super::rules::{Caps, Lock, Me, Opts, error_of, jam_batch, jam_change};
 use super::storage::{self, Unused};
+use super::take::Sidecar;
 use super::vm::{JamVm, Layout, LockVm, SongRowVm, SongVm};
+
+mod transfer;
 
 /// The room's edit ration (rules.ts `LIMITS.jamEdit`): 20 per 10 s.
 const RATION: usize = 20;
@@ -37,8 +44,9 @@ const COALESCE: [&str; 13] = [
 /// What the UI asks of the jam room.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JamCmd {
-    /// The layout the app kept for this user.
+    /// Where the jam room keeps its files (`None`: nothing on disk, as on the web), and the layout the app kept.
     Init {
+        dir: Option<PathBuf>,
         layout: Layout,
     },
     Open(String),
@@ -69,6 +77,23 @@ pub enum JamCmd {
     Seen {
         clip: Value,
     },
+    /// A take is armed: its sidecar is its truth from now on (jam-next.md §2.1).
+    TakeArmed(Sidecar),
+    /// The engine closed a take's file with these passes: it goes to the outbox.
+    TakeDone {
+        id: String,
+        passes: Vec<Pass>,
+    },
+    /// The app's upload of an outbox entry ended: the blob (or the Drive file's id), or the room's or network's words.
+    Uploaded {
+        out: i64,
+        result: Result<String, String>,
+    },
+    /// A download ended.
+    Fetched {
+        blob: String,
+        ok: bool,
+    },
 }
 
 /// What the app does for the jam room.
@@ -79,6 +104,21 @@ pub enum JamEvent {
     Layout(Layout),
     /// A song we made was opened.
     Opened(String),
+    /// POST `size` bytes of `path` to the room's `jam/<ticket>` (with `drive`: PUT them to that Drive session), then
+    /// say `JamCmd::Uploaded`.
+    Upload {
+        out: i64,
+        ticket: String,
+        drive: Option<String>,
+        path: PathBuf,
+        size: u64,
+    },
+    /// GET the room's `jam/blob/<blob>` into `part`, rename it to `to`, then say `JamCmd::Fetched`.
+    Fetch {
+        file: FileRef,
+        part: PathBuf,
+        to: PathBuf,
+    },
 }
 
 /// What a call asks the Store to do.
@@ -120,6 +160,18 @@ struct Open {
     news: News,
     /// What the engine has.
     plan: Option<Vec<TrackPlan>>,
+    /// `confirmed` came from the room since we (re)joined; else it's this device's copy and edits wait.
+    fresh: bool,
+}
+
+/// The jam db (a connection has no Debug).
+#[derive(Default)]
+struct Db(Option<JamDb>);
+
+impl std::fmt::Debug for Db {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "Db(open)" } else { "Db(none)" })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -138,6 +190,20 @@ pub struct JamState {
     status: Option<String>,
     layout: Layout,
     vm: JamVm,
+    /// The room's address: the db's key.
+    room: String,
+    db: Db,
+    /// The jam folder (native): the cache, the takes.
+    dir: Option<PathBuf>,
+    /// Songs kept on this device, and when each was changed as you last closed it.
+    kept: BTreeMap<String, Option<f64>>,
+    /// Blobs in the cache.
+    have: BTreeSet<String>,
+    prefetch: Prefetch,
+    up: Option<transfer::Up>,
+    /// Outbox entries the room won't take as they are, with its words.
+    stuck: BTreeMap<i64, String>,
+    retry_at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -185,20 +251,32 @@ impl JamState {
     /// When `tick` is next wanted (ms on the Store's clock): the ration's window opening again.
     pub fn wake_at(&self) -> Option<u64> {
         let waiting = self.open.as_ref().is_some_and(|o| o.pending.iter().any(|p| !p.sent));
-        (waiting && self.sent_at.len() >= RATION).then(|| self.sent_at.front().map_or(0, |t| t + RATION_MS))
+        let ration =
+            (waiting && self.sent_at.len() >= RATION).then(|| self.sent_at.front().map_or(0, |t| t + RATION_MS));
+        let retry = self.retry_at.filter(|_| self.online && self.up.is_none());
+        ration.into_iter().chain(retry).min()
     }
 
     pub fn tick(&mut self, now: u64) -> Effects {
         let mut fx = Effects::default();
         self.pump(now, &mut fx);
+        self.pump_out(now, &mut fx);
+        self.paint();
         fx
     }
 
     // ---- the room ----
 
     /// A welcome (a first join or a reconnect): who we are, the list, and the open song again.
-    pub fn welcome(&mut self, me: MemberId, name: &str, jams: Vec<JamListItem>, now: u64) -> Effects {
+    pub fn welcome(&mut self, me: MemberId, name: &str, room: &str, jams: Vec<JamListItem>, now: u64) -> Effects {
         let mut fx = Effects::default();
+        if self.room != room {
+            room.clone_into(&mut self.room);
+            self.load_kept();
+            self.evict_cache();
+        }
+        // an upload asked for before the drop: its answer is lost, so it's asked again
+        self.up = None;
         self.me = Some(me);
         name.clone_into(&mut self.name);
         self.list = jams;
@@ -210,6 +288,7 @@ impl JamState {
             if lost > 0 {
                 self.status = Some("Reconnected: check your last edit.".into());
             }
+            o.fresh = false;
             fx.send.push(json!({ "t": "jam", "do": "open", "song": o.id }));
         }
         self.refresh(now, &mut fx);
@@ -224,9 +303,16 @@ impl JamState {
 
     /// Left the room: nothing carries over.
     pub fn reset(&mut self) {
-        let layout = self.layout.clone();
+        let (db, dir, have) = (
+            std::mem::take(&mut self.db),
+            self.dir.take(),
+            std::mem::take(&mut self.have),
+        );
         *self = Self {
-            layout,
+            layout: self.layout.clone(),
+            db,
+            dir,
+            have,
             ..Self::default()
         };
         self.paint();
@@ -266,7 +352,7 @@ impl JamState {
         let Ok(head) = serde_json::from_str::<Head>(text) else {
             return fx;
         };
-        if !matches!(head.t, "jamSong" | "notice") {
+        if !matches!(head.t, "jamSong" | "notice" | "jamTicket") {
             return fx;
         }
         let Ok(v) = serde_json::from_str::<Value>(text) else {
@@ -275,7 +361,9 @@ impl JamState {
         let req = get(&v, "req")
             .and_then(Value::as_u64)
             .and_then(|r| u32::try_from(r).ok());
-        if head.t == "notice" {
+        if head.t == "jamTicket" {
+            self.ticket(&v, req, now, &mut fx);
+        } else if head.t == "notice" {
             self.refused(req, str_of(&v, "text").unwrap_or(""), now, &mut fx);
         } else {
             self.song(&v, req, now, &mut fx);
@@ -304,6 +392,9 @@ impl JamState {
             return;
         };
         if get(song, "deleted") == Some(&Value::Bool(true)) {
+            let r = self.db.0.as_ref().map(|d| d.drop_song(&self.room, &id));
+            self.db_ok(r);
+            self.kept.remove(&id);
             self.open = None;
             self.status = Some("This song was deleted.".into());
             self.paint();
@@ -318,7 +409,8 @@ impl JamState {
         if let Some(i) = acked {
             o.pending.remove(i);
         }
-        let first = o.confirmed.is_none();
+        let first = !o.fresh;
+        o.fresh = true;
         o.confirmed = Some(song.clone());
         if first {
             o.news = news::diff(o.seen.as_ref(), song);
@@ -333,6 +425,14 @@ impl JamState {
             .map(|s| &mut s.edits)
             .collect();
         o.parts.retain(|r| !remap_part(song, r, &mut stacks));
+        let r = self
+            .db
+            .0
+            .as_ref()
+            .map(|d| d.put_song(&self.room, &id, &song.to_string()));
+        if self.db_ok(r).is_some() {
+            self.kept.entry(id).or_insert(None);
+        }
         self.refresh(now, fx);
     }
 
@@ -358,13 +458,12 @@ impl JamState {
     pub fn command(&mut self, c: JamCmd, now: u64) -> Effects {
         let mut fx = Effects::default();
         match c {
-            JamCmd::Init { layout } => self.layout = layout,
-            JamCmd::Open(id) => self.open_song(&id, &mut fx),
-            JamCmd::Close => {
-                // shortcut: the song as you close it isn't kept for the next open's news until the jam db lands here
-                self.open = None;
-                self.status = None;
+            JamCmd::Init { dir, layout } => {
+                self.layout = layout;
+                self.init(dir, now);
             }
+            JamCmd::Open(id) => self.open_song(&id, &mut fx),
+            JamCmd::Close => self.close(now),
             JamCmd::New { name, bpm, beats } => {
                 let m = json!({ "t": "jam", "do": "new", "name": name, "bpm": bpm, "beats": beats });
                 self.direct(m, &mut fx);
@@ -392,6 +491,15 @@ impl JamState {
                     o.news.changes.retain(|c| !same(Some(&c.clip), Some(&clip)));
                 }
             }
+            JamCmd::TakeArmed(s) => self.armed(s),
+            JamCmd::TakeDone { id, passes } => self.take_done(&id, passes, now),
+            JamCmd::Uploaded { out, result } => self.uploaded(out, result, now, &mut fx),
+            JamCmd::Fetched { blob, ok } => {
+                if ok {
+                    self.have.insert(blob.clone());
+                }
+                self.prefetch.done(&blob);
+            }
         }
         self.refresh(now, &mut fx);
         fx
@@ -414,14 +522,45 @@ impl JamState {
         if self.open.as_ref().is_some_and(|o| o.id == id) {
             return;
         }
-        // shortcut: no copy kept on this device yet (the jam db lands next), so a song opens only online
+        if let Some(o) = self.open.take() {
+            self.keep_seen(&o, 0);
+        }
+        // this device's copy shows at once (offline: the only one, read-only); the room's replaces it
+        let row = self.db.0.as_ref().map(|d| d.song(&self.room, id));
+        let row = self.db_ok(row).flatten();
+        let parse = |s: &str| serde_json::from_str::<Value>(s).ok();
+        let confirmed = row.as_ref().and_then(|r| parse(&r.json));
+        let seen = row.as_ref().and_then(|r| r.seen.as_deref()).and_then(parse);
+        let news = confirmed
+            .as_ref()
+            .map_or_else(News::default, |c| news::diff(seen.as_ref(), c));
         self.open = Some(Open {
             id: id.to_owned(),
+            confirmed,
+            seen,
+            news,
             ..Open::default()
         });
-        self.status = None;
+        self.status =
+            (!self.online && row.is_none()).then(|| "Offline, and this song isn't on this device.".to_owned());
         if self.online {
             fx.send.push(json!({ "t": "jam", "do": "open", "song": id }));
+        }
+    }
+
+    /// Online with the room's own copy of the song.
+    fn can_edit(&self) -> bool {
+        self.online && self.open.as_ref().is_some_and(|o| o.fresh)
+    }
+
+    /// A db call's result; a failure says so in the status line (the song still works from memory).
+    fn db_ok<T>(&mut self, r: Option<Result<T, DbError>>) -> Option<T> {
+        match r? {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.status = Some(format!("This device's copy of the jam room failed: {e}"));
+                None
+            }
         }
     }
 
@@ -478,7 +617,7 @@ impl JamState {
         if ops.is_empty() {
             return;
         }
-        if !self.online {
+        if !self.can_edit() {
             self.status = Some("Offline: edits wait for the room.".into());
             return;
         }
@@ -538,7 +677,7 @@ impl JamState {
     }
 
     fn step(&mut self, dir: Dir, now: u64) {
-        if !self.online {
+        if !self.can_edit() {
             self.status = Some("Offline: edits wait for the room.".into());
             return;
         }
@@ -616,6 +755,7 @@ impl JamState {
     /// the engine, paint.
     fn refresh(&mut self, now: u64, fx: &mut Effects) {
         self.pump(now, fx);
+        self.pump_out(now, fx);
         if let Some(o) = self.open.take() {
             let o = self.reshow(o, now, fx);
             self.open = Some(o);
@@ -642,9 +782,20 @@ impl JamState {
         if let Some(e) = dropped {
             self.status = Some(format!("Your edit was dropped: {e}"));
         }
+        // a file not cached yet isn't loaded: the plan patches it in once the download lands
         let next = plan(&song, &[], |p| {
-            Some(format!("cache/{}.{}", p.blob, p.ext.as_deref().unwrap_or("wav")))
+            let ext = p.ext.as_deref().unwrap_or("wav");
+            match &self.dir {
+                Some(d) => self
+                    .have
+                    .contains(&p.blob)
+                    .then(|| cache_file(d, &p.blob, ext))
+                    .flatten()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                None => Some(format!("cache/{}.{ext}", p.blob)),
+            }
         });
+        self.fetch(&song, fx);
         let cmd = match &o.plan {
             None => Some(EngineCmd::SongLoad {
                 key: o.id.clone(),
@@ -666,6 +817,7 @@ impl JamState {
         o
     }
 
+    #[allow(clippy::cast_precision_loss)] // ms since 1970 fit an f64 exactly
     fn paint(&mut self) {
         let songs = self
             .list
@@ -674,11 +826,15 @@ impl JamState {
                 id: j.id.0.clone(),
                 name: j.name.clone(),
                 by: j.by.clone(),
-                #[allow(clippy::cast_precision_loss)]
                 changed: j.changed.0 as f64,
                 tracks: j.track_count,
-                news: false,
-                kept: false,
+                news: self
+                    .kept
+                    .get(&j.id.0)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|seen| seen < j.changed.0 as f64),
+                kept: self.kept.contains_key(&j.id.0),
             })
             .collect();
         let me = self.me.as_ref().and_then(|m| serde_json::to_value(m).ok());
@@ -719,7 +875,7 @@ impl JamState {
             songs,
             open,
             layout: self.layout.clone(),
-            transfers: Vec::new(),
+            transfers: self.transfers(),
             status: self.status.clone(),
         };
     }

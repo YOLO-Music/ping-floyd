@@ -1411,7 +1411,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
 
     fn full_welcome(&mut self, f: FullWelcome, id: MemberId) {
         let name = self.req.as_ref().map_or_else(String::new, |r| r.name.clone());
-        let fx = self.jam.welcome(id.clone(), &name, f.jams.clone(), self.clock.now_ms());
+        let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
+        let fx = self
+            .jam
+            .welcome(id.clone(), &name, &room, f.jams.clone(), self.clock.now_ms());
         self.jam_effects(fx);
         self.resume = f.resume.map(|secret| Resume { id, secret });
         self.room.lite = false;

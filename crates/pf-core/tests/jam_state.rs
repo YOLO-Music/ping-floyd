@@ -1,6 +1,12 @@
 //! `JamState` against a scripted room: predicted edits, the queue, coalescing, acks with and without `req`, refusals,
 //! rebase, undo/redo, locks and the engine plan (jam-next.md §1.2, §2.3).
-#![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty,
+    missing_docs
+)]
 
 use pf_core::jam::engine::EngineCmd;
 use pf_core::jam::state::{Effects, JamCmd, JamEvent, JamState};
@@ -49,7 +55,7 @@ struct Room {
 impl Room {
     fn new() -> (Self, Effects) {
         let mut jam = JamState::default();
-        jam.welcome(MemberId(ME), "ann", Vec::new(), 0);
+        jam.welcome(MemberId(ME), "ann", "ws://room", Vec::new(), 0);
         let fx = jam.command(JamCmd::Open("s1".into()), 0);
         let mut r = Self {
             jam,
@@ -248,7 +254,7 @@ fn a_lock_always_carries_its_tracks_and_offline_edits_wait() {
     assert_eq!(r.jam.vm().status.as_deref(), Some("Offline: edits wait for the room."));
     assert!(r.jam.vm().open.as_ref().unwrap().offline);
     // back: the song is asked for again
-    let back = r.jam.welcome(MemberId(ME), "ann", Vec::new(), 500);
+    let back = r.jam.welcome(MemberId(ME), "ann", "ws://room", Vec::new(), 500);
     assert_eq!(back.send, vec![json!({ "t": "jam", "do": "open", "song": "s1" })]);
 }
 

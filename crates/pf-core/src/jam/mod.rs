@@ -4,6 +4,7 @@
 //! (`vm`). The song format is today's JSON, both ways.
 
 pub mod db;
+mod disk;
 pub mod edit;
 pub mod engine;
 pub mod files;
