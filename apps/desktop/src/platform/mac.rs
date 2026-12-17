@@ -9,10 +9,20 @@ use crate::widgets::text_field::{Copy, Cut, Paste, SelectAll};
 mod acts {
     gpui::actions!(
         app_menu,
-        [About, Hide, HideOthers, ShowAll, Quit, Minimize, Zoom, CloseWindow]
+        [
+            About,
+            Hide,
+            HideOthers,
+            ShowAll,
+            Quit,
+            Minimize,
+            Zoom,
+            CloseWindow,
+            BringAllToFront
+        ]
     );
 }
-use acts::{About, CloseWindow, Hide, HideOthers, Minimize, Quit, ShowAll, Zoom};
+use acts::{About, BringAllToFront, CloseWindow, Hide, HideOthers, Minimize, Quit, ShowAll, Zoom};
 
 /// The menu bar: the app menu (About, Services, Hide, Quit), Edit (for text fields), Window and Help. No reload,
 /// developer tools or zoom, so ⌘R can't drop a call. macOS adds Enter Full Screen (Ctrl+⌘+F) and the window list itself.
@@ -28,6 +38,7 @@ pub fn set_app_menu(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &BringAllToFront, _| pf_mac::bring_all_to_front());
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Minimize, cx| in_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_active_window(cx, |w| w.zoom_window()));
@@ -35,40 +46,53 @@ pub fn set_app_menu(cx: &mut App) {
     // on its own turn of the main loop: the should-close hook needs the app, which is busy with this action
     cx.on_action(|_: &CloseWindow, cx| cx.spawn(async |_| pf_mac::close_key_window()).detach());
     let app = crate::APP_NAME;
-    let help: Vec<MenuItem> = shortcuts_action()
-        .map(|action| MenuItem::Action {
-            name: "Keyboard Shortcuts".into(),
+    let item = |name: &'static str, action: &str, os_action| {
+        action_named(action).map(|action| MenuItem::Action {
+            name: name.into(),
             action,
-            os_action: None,
+            os_action,
             checked: false,
             disabled: false,
         })
-        .into_iter()
-        .collect();
+    };
+    let help: Vec<MenuItem> = item("Keyboard Shortcuts", SHORTCUTS, None).into_iter().collect();
+    // the jam's own Undo and Redo (the text fields keep none): the items dim when no jam has focus
+    let history = [
+        item("Undo", "jam::Undo", Some(OsAction::Undo)),
+        item("Redo", "jam::Redo", Some(OsAction::Redo)),
+    ];
+    let settings = item("Settings…", SETTINGS, None);
     cx.set_menus([
-        Menu::new(app).items([
-            MenuItem::action(format!("About {app}"), About),
+        Menu::new(app).items(
+            [MenuItem::action(format!("About {app}"), About), MenuItem::separator()]
+                .into_iter()
+                .chain(settings)
+                .chain([
+                    MenuItem::separator(),
+                    MenuItem::os_submenu("Services", SystemMenuType::Services),
+                    MenuItem::separator(),
+                    MenuItem::action(format!("Hide {app}"), Hide),
+                    MenuItem::action("Hide Others", HideOthers),
+                    MenuItem::action("Show All", ShowAll),
+                    MenuItem::separator(),
+                    MenuItem::action(format!("Quit {app}"), Quit),
+                ]),
+        ),
+        Menu::new("Edit").items(history.into_iter().flatten().chain([
             MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action(format!("Hide {app}"), Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
-            MenuItem::separator(),
-            MenuItem::action(format!("Quit {app}"), Quit),
-        ]),
-        Menu::new("Edit").items([
             MenuItem::os_action("Cut", Cut, OsAction::Cut),
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
-        ]),
+        ])),
         // GPUI makes the menu named "Window" AppKit's window menu
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
             MenuItem::separator(),
             MenuItem::action("Close Window", CloseWindow),
+            MenuItem::separator(),
+            MenuItem::action("Bring All to Front", BringAllToFront),
         ]),
         Menu::new("Help").items(help),
     ]);
@@ -80,9 +104,12 @@ fn in_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     }
 }
 
-/// The Keyboard shortcuts dialog's action, by name: views keeps it private.
-fn shortcuts_action() -> Option<Box<dyn gpui::Action>> {
-    let data = gpui::generate_list_of_all_registered_actions().find(|a| a.name == "shortcuts::OpenShortcuts")?;
+const SHORTCUTS: &str = "shortcuts::OpenShortcuts";
+const SETTINGS: &str = "shortcuts::OpenSettings";
+
+/// A views action by name: views keeps them private.
+fn action_named(name: &str) -> Option<Box<dyn gpui::Action>> {
+    let data = gpui::generate_list_of_all_registered_actions().find(|a| a.name == name)?;
     (data.build)(serde_json::json!({})).ok()
 }
 
@@ -300,7 +327,9 @@ mod tests {
     }
 
     #[test]
-    fn help_opens_the_keyboard_shortcuts() {
-        assert_eq!(shortcuts_action().unwrap().name(), "shortcuts::OpenShortcuts");
+    fn menu_finds_its_actions() {
+        for name in [SHORTCUTS, SETTINGS, "jam::Undo", "jam::Redo"] {
+            assert_eq!(action_named(name).unwrap().name(), name, "the menu finds {name}");
+        }
     }
 }
