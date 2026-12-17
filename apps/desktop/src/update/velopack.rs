@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ::velopack::locator::{self, LocationContext, VelopackLocator, VelopackLocatorConfig};
 use ::velopack::sources::{AutoSource, GithubSource, UpdateSource};
 use ::velopack::{Error, UpdateCheck, UpdateInfo, UpdateManager, VelopackAsset};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{UpdateState, Updater};
 
@@ -22,6 +22,11 @@ const UP_TO_DATE_FOR: Duration = Duration::from_secs(4);
 /// A download that gets no new bytes for this long is given up.
 const STALL: Duration = Duration::from_mins(1);
 const STALLED: &str = "The download stopped making progress. Check your internet connection and try again.";
+/// The version an install was last started for, in Velopack's packages folder: still older on the next launch means
+/// that install failed.
+const ATTEMPT: &str = "pf-next-install-attempt";
+/// The version this person last saw, in the app's settings folder (What's new).
+const LAST_SEEN: &str = "last-version";
 const STUCK: &str = "The last download is still stuck. Restart Ping Floyd Next to try again.";
 #[cfg(target_os = "macos")]
 const NOT_SIGNED: &str = "This update isn't signed by Ping Floyd, so it wasn't installed.";
@@ -44,6 +49,8 @@ struct Inner {
     busy: AtomicBool,
     /// [`STALL`], shorter in tests.
     stall: Duration,
+    /// The version whose install failed (today's `pf-update.failed`): offered as a download, not retried this launch.
+    install_failed: Option<String>,
     /// A given-up download that hasn't ended yet: it holds Velopack's lock, so checking again can't work until it does.
     stuck: Arc<AtomicBool>,
     ready: Mutex<Option<VelopackAsset>>,
@@ -75,13 +82,80 @@ impl VelopackUpdater {
     /// Installs a downloaded update after the app quits, without relaunching (today's install on quit); call it from
     /// the app's quit hook. Velopack's updater waits for this process to exit.
     pub fn install_on_quit(&self) {
-        let (Some(asset), Ok((manager, _))) = (lock(&self.0.ready).take(), &self.0.app) else {
+        let (Some(asset), Ok((manager, located))) = (lock(&self.0.ready).take(), &self.0.app) else {
             return;
         };
+        note_attempt(located, &asset.Version);
         if let Err(e) = manager.wait_exit_then_apply_updates(&asset, true, false, Vec::<String>::new()) {
             tracing::warn!("update: installing on quit: {e}");
         }
     }
+
+    /// The installed version, or None in a build that isn't installed (`cargo run`).
+    pub fn version(&self) -> Option<String> {
+        self.0.app.as_ref().ok().map(|(m, _)| m.get_current_version_as_string())
+    }
+
+    /// After an update, the new version and its notes for the What's new pill, until [`Self::mark_seen`]. None on a
+    /// first install (it just remembers the version), when nothing changed, after a rollback and in a dev build, as
+    /// today's `noteVersion`. `settings` is the app's settings folder.
+    // shortcut: the notes are this version's only (Velopack's manifest); the releases skipped since `last` need their
+    // notes from the feed once publishing writes them (#888).
+    pub fn whats_new(&self, settings: &Path) -> Option<WhatsNew> {
+        let (manager, located) = self.0.app.as_ref().ok()?;
+        let now = located.get_manifest_version();
+        let last = std::fs::read_to_string(settings.join(LAST_SEEN)).ok();
+        match last.as_deref().map(|v| semver::Version::parse(v.trim())) {
+            Some(Ok(last)) if last < now => Some(WhatsNew {
+                version: now.to_string(),
+                notes: manager.get_current_release_notes_markdown().unwrap_or_default(),
+            }),
+            Some(Ok(last)) if last == now => None,
+            _ => {
+                self.mark_seen(settings); // a first install, a rollback or an unreadable file: remember, say nothing
+                None
+            }
+        }
+    }
+
+    /// The pill was dismissed (or read): What's new stays quiet until the next update.
+    pub fn mark_seen(&self, settings: &Path) {
+        if let Some(v) = self.version()
+            && let Err(e) = std::fs::write(settings.join(LAST_SEEN), v)
+        {
+            tracing::warn!("update: remembering the version: {e}");
+        }
+    }
+}
+
+/// What the What's new pill shows: the version updated to and its release notes (plain text, never markup).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhatsNew {
+    /// The version now running.
+    pub version: String,
+    /// Its release notes as written (Markdown source shown as text).
+    pub notes: String,
+}
+
+/// Remembers that an install of `version` is starting, so the next launch can tell whether it worked.
+fn note_attempt(located: &VelopackLocator, version: &str) {
+    if let Err(e) = std::fs::write(attempt_file(located), version) {
+        tracing::warn!("update: noting the install: {e}");
+    }
+}
+
+fn attempt_file(located: &VelopackLocator) -> PathBuf {
+    located.get_packages_dir().join(ATTEMPT)
+}
+
+/// The version an install was started for and that isn't running now: that install failed. Clears the note.
+fn failed_install(located: &VelopackLocator) -> Option<String> {
+    let file = attempt_file(located);
+    let tried = std::fs::read_to_string(&file).ok()?;
+    let _ = std::fs::remove_file(&file); // one launch shows it; the next tries again
+    let tried = tried.trim();
+    let newer = semver::Version::parse(tried).is_ok_and(|t| t > located.get_manifest_version());
+    newer.then(|| tried.to_owned())
 }
 
 impl Updater for VelopackUpdater {
@@ -94,10 +168,11 @@ impl Updater for VelopackUpdater {
 
     fn restart_to_update(&self) {
         let ready = lock(&self.0.ready).take();
-        let (Some(asset), Ok((manager, _))) = (ready, &self.0.app) else {
+        let (Some(asset), Ok((manager, located))) = (ready, &self.0.app) else {
             self.0.emit(failed("No update is ready to install yet."));
             return;
         };
+        note_attempt(located, &asset.Version);
         // Update(Mac) waits for us to exit, installs without a window and relaunches; exiting at once is what
         // Velopack's own apply_updates_and_restart does
         match manager.wait_exit_then_apply_updates(&asset, true, true, Vec::<String>::new()) {
@@ -124,14 +199,17 @@ impl Inner {
         };
         #[cfg(not(target_os = "macos"))]
         let requirement = Ok(None);
+        let install_failed = app.as_ref().ok().and_then(|(_, located)| failed_install(located));
+        let first = install_failed.as_deref().map_or(UpdateState::Idle, didnt_install);
         Self {
+            install_failed,
             app,
             requirement,
             busy: AtomicBool::new(false),
             stall: STALL,
             stuck: Arc::new(AtomicBool::new(false)),
             ready: Mutex::new(None),
-            state: Mutex::new((UpdateState::Idle, Vec::new())),
+            state: Mutex::new((first, Vec::new())),
         }
     }
 
@@ -178,6 +256,9 @@ impl Inner {
             Ok(app) => app,
             Err(why) => return failed(why),
         };
+        if let Some(version) = &self.install_failed {
+            return didnt_install(version); // not retried until the next launch
+        }
         if self.stuck.load(Ordering::SeqCst) {
             return failed(STUCK);
         }
@@ -397,6 +478,14 @@ fn failed(reason: &str) -> UpdateState {
     }
 }
 
+/// The update to `version` was started but this is still the old version: offer the download instead.
+fn didnt_install(version: &str) -> UpdateState {
+    UpdateState::Failed {
+        reason: format!("The update to {version} didn't install. Download it and install it by hand."),
+        download: Some(download_page(version)),
+    }
+}
+
 /// A failure this copy can't get past by itself: `reason` plus the release page to download `version` from by hand.
 #[cfg(target_os = "macos")]
 fn failed_download(reason: &str, version: &str) -> UpdateState {
@@ -408,7 +497,6 @@ fn failed_download(reason: &str, version: &str) -> UpdateState {
 
 /// The release page for `version`, built from our repo and the `next-v` tag, never a URL from the feed's text. A
 /// version that isn't plain semver characters gets the releases page instead.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn download_page(version: &str) -> String {
     const RELEASES: &str = "https://github.com/YOLO-Music/ping-floyd/releases";
     if !version.is_empty()
@@ -453,7 +541,7 @@ mod tests {
                 root.join("app.nuspec"),
                 "<?xml version=\"1.0\" encoding=\"utf-8\"?><package><metadata><id>PingFloydNext</id>\
                  <title>Ping Floyd Next</title><version>0.0.1</version><channel>test</channel>\
-                 <mainExe>pf-desktop</mainExe></metadata></package>",
+                 <mainExe>pf-desktop</mainExe><releaseNotes>Faster joins.</releaseNotes></metadata></package>",
             )
             .unwrap();
             Self(root)
@@ -693,6 +781,18 @@ mod tests {
         updater.restart_to_update();
         let seen = until_done(&rx);
         assert!(!reason_of(&seen[0]).is_empty() && reason_of(&seen[0]) != "No update is ready to install yet.");
+
+        // the next launch is still 0.0.1: that install failed, so it offers the download and doesn't retry
+        let relaunched = VelopackUpdater(Arc::new(installed.updater(&url)));
+        let rx = watch(&relaunched);
+        let first = rx.recv().unwrap();
+        assert!(reason_of(&first).contains("didn't install"), "{first:?}");
+        assert!(matches!(&first, UpdateState::Failed { download: Some(d), .. } if d.ends_with("/tag/next-v0.0.2")));
+        relaunched.check();
+        assert_eq!(until_done(&rx), [first]);
+        // and the launch after that tries again
+        let again = VelopackUpdater(Arc::new(installed.updater(&url)));
+        assert_eq!(watch(&again).recv().unwrap(), UpdateState::Idle);
     }
 
     #[test]
@@ -868,5 +968,38 @@ mod tests {
         assert!(matches!(until_done(&rx).pop(), Some(UpdateState::Ready { .. })));
         updater.install_on_quit(); // the inert Update binary can't start: logged, and this test process lives on
         assert!(lock(&updater.0.ready).is_none());
+    }
+
+    #[test]
+    fn an_install_that_worked_is_forgotten() {
+        let installed = Installed::new("worked");
+        std::fs::write(installed.0.join("packages").join(ATTEMPT), "0.0.1").unwrap(); // tried 0.0.1, running 0.0.1
+        let updater = VelopackUpdater(Arc::new(installed.updater("http://127.0.0.1:1")));
+        assert_eq!(watch(&updater).recv().unwrap(), UpdateState::Idle);
+        assert!(!installed.0.join("packages").join(ATTEMPT).exists());
+    }
+
+    #[test]
+    fn whats_new_shows_after_an_update_only() {
+        let installed = Installed::new("whatsnew");
+        let settings = installed.0.join("settings");
+        std::fs::create_dir_all(&settings).unwrap();
+        let updater = VelopackUpdater(Arc::new(installed.updater("http://127.0.0.1:1")));
+        let last = || std::fs::read_to_string(settings.join(LAST_SEEN)).unwrap();
+        assert_eq!(updater.whats_new(&settings), None, "a first install says nothing");
+        assert_eq!(last(), "0.0.1");
+        std::fs::write(settings.join(LAST_SEEN), "0.0.0").unwrap();
+        let shown = WhatsNew {
+            version: "0.0.1".into(),
+            notes: "Faster joins.".into(),
+        };
+        assert_eq!(updater.whats_new(&settings), Some(shown.clone()));
+        assert_eq!(updater.whats_new(&settings), Some(shown), "until it's dismissed");
+        updater.mark_seen(&settings);
+        assert_eq!(updater.whats_new(&settings), None);
+        std::fs::write(settings.join(LAST_SEEN), "0.0.5").unwrap();
+        assert_eq!(updater.whats_new(&settings), None, "a rollback says nothing");
+        assert_eq!(last(), "0.0.1");
+        assert_eq!(updater.version().as_deref(), Some("0.0.1"));
     }
 }
