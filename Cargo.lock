@@ -3727,6 +3727,7 @@ dependencies = [
  "libloading",
  "rtrb",
  "thiserror",
+ "tracing",
  "vst3",
  "windows-sys 0.61.2",
 ]

@@ -50,6 +50,10 @@ const fixture = (sub, name) => {
 };
 const shape = ({ status, cors, setCookie, ...body }) => Object.keys(body).sort();
 const keys = (o) => Object.keys(o).sort();
+// each field's JSON type (one level into objects), so a fixture's values are checked too, not only its key names
+const kind = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+const types = ({ status, cors, setCookie, ...body }) =>
+  Object.fromEntries(Object.entries(body).map(([k, v]) => [k, kind(v) === 'object' ? Object.fromEntries(Object.entries(v).map(([k2, v2]) => [k2, kind(v2)])) : kind(v)]));
 
 test('pf-proto fixtures: the account answers have the fixtures\' fields', async () => {
   const ip = '10.0.8.1';
@@ -57,14 +61,18 @@ test('pf-proto fixtures: the account answers have the fixtures\' fields', async 
   const up = await call('signup', signup, ip);
   assert.equal(up.status, 200);
   assert.deepStrictEqual(shape(up), keys(fixture('http', 'signup')[0]));
+  assert.deepStrictEqual(types(up), types(fixture('http', 'signup')[0]));
   const [login] = fixture('http', 'login-req');
   const inn = await call('login', login, ip);
   assert.deepStrictEqual(shape(inn), keys(fixture('http', 'login')[0]));
+  assert.deepStrictEqual(types(inn), types(fixture('http', 'login')[0]));
   const [write, read] = fixture('http', 'settings-req').map((r) => ({ ...r, token: up.token }));
   const [wrote, got] = fixture('http', 'settings');
   const w = await call('settings', write, ip);
   assert.equal(w.status, 200);
   assert.deepStrictEqual(shape(w), keys(wrote));
+  assert.deepStrictEqual(types(w).ksalt, types(wrote).ksalt);
+  assert.deepStrictEqual(types(w.settings), types(wrote.settings)); // {v: string | null, t: number}
   assert.deepStrictEqual(w.settings.statusText, wrote.settings.statusText);
   assert.deepStrictEqual(shape(await call('settings', read, ip)), keys(wrote)); // skipped only comes after a skipping write
   const skip = await call('settings', { token: up.token, set: { bogus: { v: 'x', t: 1 } } }, ip); // not a synced key: skipped
@@ -73,9 +81,15 @@ test('pf-proto fixtures: the account answers have the fixtures\' fields', async 
   const [idReq] = fixture('http', 'identity-req');
   const id = await call('identity', { ...idReq, token: up.token }, ip);
   assert.deepStrictEqual(shape(id), keys(fixture('http', 'identity-answer')[0]));
+  assert.deepStrictEqual(types(id), types(fixture('http', 'identity-answer')[0]));
   const taken = await call('signup', signup, ip);
   assert.equal(taken.status, 409);
   assert.deepStrictEqual(shape(taken), keys(fixture('http', 'account-error')[0]));
+  assert.deepStrictEqual(types(taken), types(fixture('http', 'account-error')[0]));
+  // recover answers as signup does (pf-proto's SignupAnswer)
+  const back = await call('recover', { user: signup.user, code: up.recovery, password: signup.password, device: 'x' }, '10.0.8.2');
+  assert.equal(back.status, 200);
+  assert.deepStrictEqual(types(back), types(fixture('http', 'signup')[0]));
 });
 
 test('pf-proto fixtures: the magic sample is what the server keeps', () => {
@@ -1025,6 +1039,7 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     // sign-up: a password one is refused; a Discord one by a name not on the list too, and makes no account
     const pw = await call('signup', { user: 'stranger', password: 'correct horse' }, '10.6.0.1');
     assert.deepStrictEqual([pw.status, pw.code], [403, 'privateServer']);
+    assert.deepStrictEqual(types(pw), types(fixture('http', 'account-error')[1])); // pf-proto's privateServer sample
     const outsider = await signIn('6000000000000001', 'Outsider', '10.6.0.2');
     assert.deepStrictEqual([outsider.status, outsider.token, outsider.code, outsider.name], [403, undefined, 'privateServer', 'Outsider']); // the app's "not on the list" card names them
     assert.match(outsider.error, /private/);
@@ -1092,6 +1107,7 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     dc.user = { id: '6000000000000002', username: 'dev.one', discriminator: '1234' }; // no unique name: none kept
     assert.equal((await (await viaDiscord('10.6.0.7')).finish()).made, false);
     assert.deepStrictEqual([await relinkOf(dev.token, '10.6.0.3'), await okOf(dev.token, '10.6.0.3')], [true, false]);
+    assert.deepStrictEqual(types(await call('identity', { token: dev.token, aud }, '10.6.0.3')), types(fixture('http', 'identity-answer')[1])); // pf-proto's relink sample
     assert.equal((await signIn('6000000000000002', 'dev.one', '10.6.0.8')).made, false);
     assert.deepStrictEqual([await relinkOf(dev.token, '10.6.0.3'), await okOf(dev.token, '10.6.0.3')], [undefined, true]);
 

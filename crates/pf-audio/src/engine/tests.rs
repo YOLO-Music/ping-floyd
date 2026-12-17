@@ -1,19 +1,32 @@
 //! Offline renders through the engine with no device (ADR-052). Every callback runs under `assert_no_alloc`.
 #![allow(clippy::float_cmp)] // exact values are the point of these tests
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
 use assert_no_alloc::assert_no_alloc;
 
 use super::{Command, Controller, Edit, Engine, Event, Graph};
 use crate::strip::HALF_FADE;
-use crate::{AudioCallback, Db, InputRoute, Insert, Mix, Planar, SlotOrder, SlotRef, Strip, StripIndex};
+use crate::{AudioCallback, Db, InputRoute, Insert, MAX_BLOCK, Mix, Planar, SlotOrder, SlotRef, Strip, StripIndex};
 
 const N: usize = 64;
 
-struct Gain(f32);
+/// A gain with a soft bypass.
+struct Gain(f32, bool);
 impl Insert for Gain {
     fn process(&mut self, audio: &mut Planar<'_>) {
-        audio.channels_mut().flatten().for_each(|s| *s *= self.0);
+        if !self.1 {
+            audio.channels_mut().flatten().for_each(|s| *s *= self.0);
+        }
     }
+    fn set_bypass(&mut self, on: bool) {
+        self.1 = on;
+    }
+}
+
+fn gain(g: f32) -> Box<dyn Insert> {
+    Box::new(Gain(g, false))
 }
 
 struct Clip(f32);
@@ -24,6 +37,7 @@ impl Insert for Clip {
             .flatten()
             .for_each(|s| *s = s.clamp(-self.0, self.0));
     }
+    fn set_bypass(&mut self, _: bool) {}
 }
 
 /// Delays both channels by its reported latency, as a look-ahead plug-in does.
@@ -55,6 +69,7 @@ impl Insert for Latent {
     fn latency_frames(&self) -> usize {
         self.frames
     }
+    fn set_bypass(&mut self, _: bool) {} // bypassed, it delays the dry signal: the same thing
 }
 
 /// A plug-in gone wrong.
@@ -68,6 +83,29 @@ impl Insert for Broken {
             }
         }
     }
+    fn set_bypass(&mut self, _: bool) {}
+}
+
+/// Outputs 1.0 until it is ever handed a non-finite sample, then NaN for good, as a filter's state would.
+struct Fragile(bool);
+impl Insert for Fragile {
+    fn process(&mut self, audio: &mut Planar<'_>) {
+        for channel in audio.channels_mut() {
+            self.0 |= channel.iter().any(|x| !x.is_finite());
+            channel.fill(if self.0 { f32::NAN } else { 1.0 });
+        }
+    }
+    fn set_bypass(&mut self, _: bool) {}
+}
+
+/// Reports whatever latency the test sets, as a plug-in adapter's cached value.
+struct Reports(Arc<AtomicUsize>);
+impl Insert for Reports {
+    fn process(&mut self, _: &mut Planar<'_>) {}
+    fn latency_frames(&self) -> usize {
+        self.0.load(Relaxed)
+    }
+    fn set_bypass(&mut self, _: bool) {}
 }
 
 fn send(c: &mut Controller, command: Command) {
@@ -132,8 +170,8 @@ fn reordering_two_inserts_equals_the_reversed_order_without_a_click() {
             .with_insert(0, a)
             .with_insert(1, b)
     };
-    let (mut moved, mut c) = engine_with(vec![strip(Box::new(Gain(2.0)), Box::new(Clip(0.5)))]);
-    let (mut reference, _rc) = engine_with(vec![strip(Box::new(Clip(0.5)), Box::new(Gain(2.0)))]);
+    let (mut moved, mut c) = engine_with(vec![strip(gain(2.0), Box::new(Clip(0.5)))]);
+    let (mut reference, _rc) = engine_with(vec![strip(Box::new(Clip(0.5)), gain(2.0))]);
     let (mut a, mut b) = (Vec::new(), Vec::new());
     for i in 0..40 {
         if i == 20 {
@@ -188,7 +226,7 @@ fn only_the_monitor_is_clamped_to_full_scale() {
     let (mut engine, mut c) = engine_with(vec![Strip::new(InputRoute::Mono(0), hot)]);
     let mut monitor = Vec::new();
     for _ in 0..3 {
-        monitor = block(&mut engine, &mut [0.9; 4 * N], 1); // past 256 frames: split into two renders
+        monitor = block(&mut engine, &mut [0.9; 4 * N], 1);
     }
     assert!(monitor.iter().all(|&x| x == 1.0));
     let call = call_left(&mut c);
@@ -199,6 +237,7 @@ fn only_the_monitor_is_clamped_to_full_scale() {
     );
     assert!(c.meters().call_peak() > 1.0);
     assert_eq!(c.meters().monitor_peak(), 1.0);
+    assert_eq!(c.meters().monitor_peak(), 1.0, "a second reader sees the same peak");
 }
 
 #[test]
@@ -238,7 +277,7 @@ fn latency_compensation_lines_up_the_call_path_but_not_the_monitor() {
 }
 
 #[test]
-fn solo_is_monitor_only_and_mute_silences_everywhere() {
+fn solo_is_monitor_only_and_mute_only_takes_a_strip_off_the_call() {
     let strips = (0..3).map(|ch| Strip::new(InputRoute::Mono(ch), listening())).collect();
     let (mut engine, mut c) = engine_with(strips);
     let mut input = [[0.1; N], [0.2; N], [0.4; N]].concat();
@@ -269,8 +308,8 @@ fn solo_is_monitor_only_and_mute_silences_everywhere() {
         "solo: only it on the monitor, the call unchanged"
     );
     assert!(
-        close(run(&mut c, &[(1, Mix { mute: true, ..solo })]), (0.0, 0.5)),
-        "mute: gone from both"
+        close(run(&mut c, &[(1, Mix { mute: true, ..solo })]), (0.2, 0.5)),
+        "mute: off the call, still heard (practising privately)"
     );
     let off = Mix {
         listen: false,
@@ -288,7 +327,7 @@ fn solo_is_monitor_only_and_mute_silences_everywhere() {
 
 #[test]
 fn a_graph_swap_keeps_carried_inserts_and_drops_the_rest_off_the_audio_thread() {
-    let strip = Strip::new(InputRoute::Mono(0), listening()).with_insert(0, Box::new(Gain(0.5)));
+    let strip = Strip::new(InputRoute::Mono(0), listening()).with_insert(0, gain(0.5));
     let (mut engine, mut c) = engine_with(vec![strip]);
     let last = |engine: &mut Engine| {
         let mut out = Vec::new();
@@ -305,6 +344,7 @@ fn a_graph_swap_keeps_carried_inserts_and_drops_the_rest_off_the_audio_thread() 
         Command::Graph(Box::new(Graph::try_new(vec![added, carried]).unwrap())),
     );
     assert_eq!(last(&mut engine), 0.5, "the insert moved with its strip");
+    assert_eq!(c.meters().strip(StripIndex(1)).unwrap().peak, 0.5);
     send(
         &mut c,
         Command::Graph(Box::new(
@@ -312,6 +352,12 @@ fn a_graph_swap_keeps_carried_inserts_and_drops_the_rest_off_the_audio_thread() 
         )),
     );
     assert_eq!(last(&mut engine), 1.0, "a strip not carried starts empty");
+    let gone = c.meters().strip(StripIndex(1)).unwrap();
+    assert_eq!(
+        (gone.peak, gone.rms, gone.input_peak),
+        (0.0, 0.0, 0.0),
+        "a removed strip's meter clears"
+    );
     c.collect_garbage(); // the old graphs and the gain drop here
 }
 
@@ -339,7 +385,7 @@ fn place_bypass_and_move_edits_land_after_the_crossfade() {
             &mut c,
             Edit::Place {
                 at,
-                insert: Some(Box::new(Gain(0.5)))
+                insert: Some(gain(0.5))
             }
         ),
         0.5
@@ -366,10 +412,241 @@ fn place_bypass_and_move_edits_land_after_the_crossfade() {
             &mut c,
             Edit::Place {
                 at: nowhere,
-                insert: Some(Box::new(Gain(0.0)))
+                insert: Some(gain(0.0))
             }
         ),
         1.0
     );
     c.collect_garbage();
+}
+
+/// Records the largest block it was handed.
+struct Largest(Arc<AtomicUsize>);
+impl Insert for Largest {
+    fn process(&mut self, audio: &mut Planar<'_>) {
+        self.0.fetch_max(audio.frames(), Relaxed);
+    }
+    fn set_bypass(&mut self, _: bool) {}
+}
+
+#[test]
+fn any_device_period_renders_whole_up_to_the_maximum_without_allocating() {
+    // 64: F64; 480: shared WASAPI's own period; then the maximum, and past it (split in two renders)
+    for frames in [64, 480, MAX_BLOCK, MAX_BLOCK + 480] {
+        let largest = Arc::new(AtomicUsize::new(0));
+        let strip = Strip::new(InputRoute::Mono(0), listening())
+            .with_insert(0, gain(0.5))
+            .with_insert(1, Box::new(Largest(largest.clone())));
+        let (mut engine, mut c) = engine_with(vec![strip]);
+        let mut monitor = Vec::new();
+        let mut call = Vec::new();
+        for _ in 0..3 {
+            monitor = block(&mut engine, &mut vec![0.8; frames], 1); // asserts no allocation
+            call = call_left(&mut c);
+        }
+        assert_eq!(monitor.len(), frames);
+        assert!(
+            monitor.iter().all(|&x| (x - 0.4).abs() < 1e-6),
+            "{frames}: steady at 0.4"
+        );
+        assert_eq!(call.len(), frames, "{frames}: the whole period on the call bus");
+        assert!((call[frames - 1] - 0.4).abs() < 1e-6);
+        assert_eq!(
+            largest.load(Relaxed),
+            frames.min(MAX_BLOCK),
+            "{frames}: one render up to the maximum"
+        );
+        assert_eq!(c.meters().call_dropped_frames(), 0);
+    }
+}
+
+fn hits(x: &[f32]) -> Vec<(usize, f32)> {
+    x.iter()
+        .enumerate()
+        .filter(|(_, v)| **v != 0.0)
+        .map(|(i, v)| (i, *v))
+        .collect()
+}
+
+/// A bypassed insert still runs (soft bypass), so a latent one keeps the strips lined up on the call.
+#[test]
+fn a_bypassed_latent_insert_keeps_the_call_lined_up() {
+    let slow = Strip::new(InputRoute::Mono(0), listening()).with_insert(0, Box::new(Latent::new(100)));
+    let fast = Strip::new(InputRoute::Mono(0), listening());
+    let (mut engine, mut c) = engine_with(vec![slow, fast]);
+    let at = SlotRef {
+        strip: StripIndex(0),
+        slot: 0,
+    };
+    for on in [true, false] {
+        send(&mut c, Command::Edit(Edit::Bypass { at, on }));
+        for _ in 0..8 {
+            block(&mut engine, &mut [0.0; N], 1); // the crossfade and the line's old contents pass
+        }
+        call_left(&mut c);
+        let mut input = [0.0; N];
+        input[0] = 0.5;
+        block(&mut engine, &mut input, 1);
+        for _ in 0..3 {
+            block(&mut engine, &mut [0.0; N], 1);
+        }
+        assert_eq!(
+            hits(&call_left(&mut c)),
+            [(100, 1.0)],
+            "bypass {on}: both land together"
+        );
+    }
+}
+
+/// The NaN guard runs after every insert, so one plug-in's NaN never reaches the next one's state.
+#[test]
+fn the_nan_guard_runs_between_inserts() {
+    let strip = Strip::new(InputRoute::Mono(0), listening())
+        .with_insert(0, Box::new(Broken))
+        .with_insert(1, Box::new(Fragile(false)));
+    let (mut engine, mut c) = engine_with(vec![strip]);
+    for _ in 0..4 {
+        block(&mut engine, &mut [0.0; N], 1);
+    }
+    assert!(call_left(&mut c)[N..].iter().all(|&x| x == 1.0));
+}
+
+/// Another strip's latency change moves this strip's call delay through a crossfade, never in one jump.
+#[test]
+fn a_latency_change_crossfades_the_other_strips_call_delay() {
+    let latency = Arc::new(AtomicUsize::new(0));
+    let unsent = Mix {
+        send: false,
+        ..listening()
+    };
+    let strips = vec![
+        Strip::new(InputRoute::Mono(0), listening()),
+        Strip::new(InputRoute::Mono(0), listening()),
+        Strip::new(InputRoute::Mono(0), unsent).with_insert(0, Box::new(Reports(latency.clone()))),
+    ];
+    let (mut engine, mut c) = engine_with(strips);
+    let mut call = Vec::new();
+    for i in 0..60 {
+        if i == 30 {
+            latency.store(1_000, Relaxed);
+        }
+        block(&mut engine, &mut sine(i), 1);
+        call.extend(call_left(&mut c));
+    }
+    let steady = largest_step(&call[2 * N..30 * N]);
+    let loudest = call.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+    assert!(loudest > 0.7);
+    assert!(
+        largest_step(&call[2 * N..]) <= steady + 2.0 * loudest / HALF_FADE as f32 + 1e-6,
+        "no jump above the crossfade's"
+    );
+    assert_eq!(
+        c.event(),
+        Some(Event::Latency {
+            strip: StripIndex(2),
+            frames: 1_000
+        })
+    );
+}
+
+/// Fader and Send glide as one ramp of their product, so changing both at once leaks nothing (pf-host #530).
+#[test]
+fn send_on_with_the_fader_down_leaks_nothing_onto_the_call() {
+    let off = Mix {
+        send: false,
+        ..listening()
+    };
+    let (mut engine, mut c) = engine_with(vec![Strip::new(InputRoute::Mono(0), off)]);
+    for _ in 0..3 {
+        block(&mut engine, &mut [1.0; N], 1);
+    }
+    let down = Mix {
+        fader: Db(-100.0),
+        ..listening()
+    };
+    send(
+        &mut c,
+        Command::Mix {
+            strip: StripIndex(0),
+            mix: down,
+        },
+    );
+    for _ in 0..3 {
+        block(&mut engine, &mut [1.0; N], 1);
+    }
+    let call = call_left(&mut c);
+    assert_eq!(call.len(), 6 * N);
+    assert!(call.iter().all(|&x| x == 0.0));
+}
+
+/// A full event ring doesn't lose a latency change: it's told once there's room.
+#[test]
+fn a_latency_change_is_reported_once_the_event_ring_has_room() {
+    let latency = Arc::new(AtomicUsize::new(0));
+    let strip = Strip::new(InputRoute::Mono(0), listening()).with_insert(0, Box::new(Reports(latency.clone())));
+    let (mut engine, mut c) = engine_with(vec![strip]);
+    for frames in 1..=300 {
+        latency.store(frames, Relaxed);
+        block(&mut engine, &mut [0.0; N], 1);
+    }
+    let mut last = None;
+    while let Some(event) = c.event() {
+        last = Some(event);
+    }
+    assert_ne!(
+        last,
+        Some(Event::Latency {
+            strip: StripIndex(0),
+            frames: 300
+        }),
+        "the ring filled first"
+    );
+    block(&mut engine, &mut [0.0; N], 1);
+    assert_eq!(
+        c.event(),
+        Some(Event::Latency {
+            strip: StripIndex(0),
+            frames: 300
+        })
+    );
+}
+
+/// Garbage nobody collects never holds up a fader, the monitor or an edit: `send` makes room.
+#[test]
+fn uncollected_garbage_never_holds_up_the_mix() {
+    let (mut engine, mut c) = engine_with(vec![Strip::new(InputRoute::Mono(0), listening())]);
+    for _ in 0..300 {
+        let strip = Strip::new(InputRoute::Mono(0), listening()).carrying(StripIndex(0));
+        send(&mut c, Command::Graph(Box::new(Graph::try_new(vec![strip]).unwrap())));
+        block(&mut engine, &mut [1.0; N], 1);
+    }
+    let at = SlotRef {
+        strip: StripIndex(0),
+        slot: 0,
+    };
+    send(
+        &mut c,
+        Command::Edit(Edit::Place {
+            at,
+            insert: Some(gain(0.5)),
+        }),
+    );
+    let mut out = Vec::new();
+    for _ in 0..6 {
+        out = block(&mut engine, &mut [1.0; N], 1);
+    }
+    assert_eq!(out[N - 1], 0.5, "the edit landed and the strip came back");
+    send(
+        &mut c,
+        Command::Monitor {
+            on: false,
+            first_output: 0,
+        },
+    );
+    block(&mut engine, &mut [1.0; N], 1);
+    assert_eq!(
+        block(&mut engine, &mut [1.0; N], 1),
+        vec![0.0; N],
+        "Deafen went through"
+    );
 }

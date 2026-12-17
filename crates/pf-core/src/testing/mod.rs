@@ -204,3 +204,18 @@ impl crate::Http for FakeHttp {
         std::future::ready(out)
     }
 }
+
+/// The account's sync key (PBKDF2 on the account's salt), as the app makes it: for tests that play an account server.
+pub fn sync_key(password: &str, ksalt: &str) -> String {
+    crate::account::seal::sync_key(password, ksalt)
+}
+
+/// A secret sealed as the app seals it (`{"enc":"v1","iv","ct"}`).
+pub fn seal(key: &str, name: &str, plain: &str) -> String {
+    crate::account::seal::seal(key, name, plain).unwrap_or_default()
+}
+
+/// A sealed secret opened, or `None` (another key, another setting's, not sealed).
+pub fn open(key: &str, name: &str, sealed: &str) -> Option<String> {
+    crate::account::seal::open(key, name, sealed)
+}

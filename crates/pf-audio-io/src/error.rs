@@ -1,7 +1,7 @@
 //! What can go wrong opening or running a device.
 
 /// A backend error.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum Error {
     /// The device was unplugged or its driver went away.
     #[error("the audio device is gone")]

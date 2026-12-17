@@ -137,6 +137,10 @@ impl Stream for WasapiStream {
         self.counters.stats()
     }
 
+    fn ended(&self) -> Option<Error> {
+        self.counters.ended()
+    }
+
     fn reported_latency_frames(&self) -> Option<u32> {
         self.latency
     }
@@ -221,7 +225,8 @@ fn describe(device: &IMMDevice, flow: EDataFlow, mode: WasapiMode) -> Result<Dev
     })
 }
 
-/// The periods `IAudioClient3` runs this device's mix format at; none before Windows 10.
+/// The periods `IAudioClient3` runs this device's mix format at, its own default period among them;
+/// none before Windows 10.
 fn shared_periods(client: &IAudioClient, mix: &MixFormat) -> Result<Vec<pf_audio::BufferSize>, Error> {
     let Ok(c3) = client.cast::<IAudioClient3>() else {
         return Ok(Vec::new());
@@ -240,7 +245,7 @@ fn shared_periods(client: &IAudioClient, mix: &MixFormat) -> Result<Vec<pf_audio
             &raw mut max,
         )
     }?;
-    Ok(shared_sizes(fundamental, min, max))
+    Ok(shared_sizes(default, fundamental, min, max))
 }
 
 /// The device's mix format, freed on drop.
@@ -451,6 +456,7 @@ fn run(
     let ended = session.pump(&mut block, stop, counters);
     // SAFETY: as above.
     let _ = unsafe { session.client.Stop() };
+    let why = ended.as_ref().err().cloned();
     // Windows invalidates a shared stream when another app changes the device's format.
     // An exclusive stream runs apart from the mix rate, so only a shared one can tell.
     if mode == WasapiMode::Shared
@@ -459,8 +465,10 @@ fn run(
     {
         counters.rate_changes.fetch_add(1, Relaxed);
     }
-    // shortcut: a stream that ends by itself (device gone or invalidated) goes silent with no
-    // signal past rate_changes; the trait has no "stopped" yet (follow-up).
+    // Last, so a supervisor that sees it also sees the rate change.
+    if let Some(e) = why {
+        let _ = counters.ended.set(e.into());
+    }
 }
 
 /// Whether the device is still here at a mix rate other than `rate`.
@@ -510,7 +518,7 @@ impl Session {
                         "{rate} Hz; Windows mixes this device at {mixed} Hz"
                     )));
                 }
-                if !shared_periods(&client, &mix)?.contains(&config.buffer) {
+                if !shared_periods(&client, &mix)?.iter().any(|b| b.frames() == frames) {
                     return Err(Error::Unsupported(format!(
                         "{frames} frames in shared mode on this device"
                     )));
@@ -575,6 +583,9 @@ impl Session {
         while !stop.load(Relaxed) {
             // SAFETY: our live event; the timeout lets `stop` through when the device goes quiet.
             if unsafe { WaitForSingleObject(self.event.0, 200) } != WAIT_OBJECT_0 {
+                // A device that went away may just stop signalling: this call tells.
+                // SAFETY: a plain call on the running client.
+                unsafe { self.client.GetCurrentPadding() }?;
                 continue;
             }
             match &self.io {

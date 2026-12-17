@@ -6,7 +6,7 @@
 mod api;
 mod flows;
 mod person;
-mod seal;
+pub(crate) mod seal;
 mod sync;
 
 use std::collections::VecDeque;

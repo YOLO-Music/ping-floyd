@@ -1,0 +1,503 @@
+//! The account task against a fake account server: launch sync, first sign-in, sign-out, password change, Discord's
+//! typed code, identities; and one account is one person in the roster.
+#![allow(
+    clippy::unwrap_used,
+    clippy::needless_pass_by_value,
+    clippy::unnecessary_wraps,
+    clippy::similar_names
+)] // test helpers
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use pf_core::testing::{self, FakeHttp, FakeSocket, MemStorage, TestClock};
+use pf_core::{
+    AccountCommand, AccountCore, AccountEvent, AccountVm, Command, HttpAnswer, Identity, JoinRequest, RoomUrl, Storage,
+    spawn_account, spawn_with,
+};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+const SALT: &str = "c2FsdHNhbHRzYWx0c2E";
+const TOKEN: &str = "tttttttttttttttttttttttttttttttttttttttttttt";
+
+fn ok(v: Value) -> Option<HttpAnswer> {
+    Some(HttpAnswer {
+        status: 200,
+        body: v.to_string(),
+    })
+}
+
+fn status(code: u16, v: Value) -> Option<HttpAnswer> {
+    Some(HttpAnswer {
+        status: code,
+        body: v.to_string(),
+    })
+}
+
+/// The action a request is for (`/account/<what>`) and its body.
+fn what(url: &str, body: Option<&str>) -> (String, Value) {
+    let what = url.split("/account/").nth(1).unwrap_or("").to_owned();
+    (what, body.map_or(Value::Null, |b| serde_json::from_str(b).unwrap()))
+}
+
+fn start(http: FakeHttp, st: MemStorage) -> AccountCore {
+    let (core, _identity, task) = spawn_account("wss://example.test", "Test app", http, st, TestClock::default());
+    tokio::spawn(task);
+    core
+}
+
+async fn until(rx: &mut watch::Receiver<AccountVm>, f: impl FnMut(&AccountVm) -> bool) -> AccountVm {
+    tokio::time::timeout(Duration::from_secs(60), rx.wait_for(f))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone()
+}
+
+async fn next_event(core: &mut AccountCore) -> AccountEvent {
+    tokio::time::timeout(Duration::from_secs(60), core.events.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// A device already signed in with this password's key.
+fn signed_in(password: &str) -> MemStorage {
+    let st = MemStorage::default();
+    st.set("account", TOKEN);
+    st.set("accountKsalt", SALT);
+    st.set("accountKey", &key(password));
+    st
+}
+
+fn key(password: &str) -> String {
+    testing::sync_key(password, SALT)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_takes_newer_settings_before_the_app_joins() {
+    let st = signed_in("pw pw pw pw");
+    st.set("theme", "dark");
+    let http = FakeHttp::new(|url, body| match what(url, body).0.as_str() {
+        "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+        "settings" => ok(json!({"settings": {"name": {"v": "there", "t": 20}}, "ksalt": SALT})),
+        _ => None,
+    });
+    let mut core = start(http, st.clone());
+    assert_eq!(next_event(&mut core).await, AccountEvent::SettingsChanged);
+    let vm = until(&mut core.vm, |v| v.ready).await;
+    assert_eq!(st.get("name").as_deref(), Some("there"));
+    assert_eq!(vm.signed_in.unwrap().user, "sam");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_sign_in_whose_settings_never_come_down_signs_out_again() {
+    let st = MemStorage::default();
+    let http = FakeHttp::new(|url, body| match what(url, body).0.as_str() {
+        "login" => ok(json!({"token": TOKEN, "user": "sam", "ksalt": SALT})),
+        _ => None, // offline
+    });
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    core.commands
+        .send(AccountCommand::SignIn {
+            user: "sam".into(),
+            password: "pw pw pw pw".into(),
+        })
+        .unwrap();
+    let AccountEvent::Error(e) = next_event(&mut core).await else {
+        panic!()
+    };
+    assert!(e.ends_with("You're not signed in: sign in again."), "{e}");
+    assert_eq!(st.get("account"), None);
+    assert!(core.vm.borrow().signed_in.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wrong_password_is_the_servers_words_and_signs_nothing_in() {
+    let st = MemStorage::default();
+    let http = FakeHttp::new(|_, _| status(403, json!({"error": "Wrong username or password."})));
+    let mut core = start(http, st.clone());
+    core.commands
+        .send(AccountCommand::SignIn {
+            user: "sam".into(),
+            password: "nope nope nope".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        next_event(&mut core).await,
+        AccountEvent::Error("Wrong username or password.".into())
+    );
+    assert_eq!(st.get("account"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_sign_in_asks_before_this_devices_rooms_go_up_and_no_keeps_them_here() {
+    let st = MemStorage::default();
+    st.set("rooms", r#"[{"address":"mine","password":"secret-pw"}]"#);
+    st.set("adminKey:wss://x/room/mine", "admin-secret");
+    st.set("name", "sam");
+    let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let log = sent.clone();
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        match w.as_str() {
+            "login" => ok(json!({"token": TOKEN, "user": "sam", "ksalt": SALT})),
+            "settings" => {
+                log.lock().unwrap().push(b);
+                ok(json!({"settings": {}, "ksalt": SALT}))
+            }
+            "devices" => ok(json!({"devices": [], "pass": true, "discord": false})),
+            _ => None,
+        }
+    });
+    let mut core = start(http, st.clone());
+    core.commands
+        .send(AccountCommand::SignIn {
+            user: "sam".into(),
+            password: "pw pw pw pw".into(),
+        })
+        .unwrap();
+    assert_eq!(next_event(&mut core).await, AccountEvent::AskAddRooms);
+    core.commands.send(AccountCommand::AddRooms(false)).unwrap();
+    until(&mut core.vm, |v| {
+        v.signed_in.as_ref().is_some_and(|s| s.pass == Some(true))
+    })
+    .await;
+    let skip: Vec<String> = serde_json::from_str(&st.get("syncSkip").unwrap()).unwrap();
+    assert_eq!(skip, ["rooms", "adminKey:wss://x/room/mine"]);
+    let all = sent.lock().unwrap().iter().map(Value::to_string).collect::<String>();
+    assert!(
+        all.contains(r#""name":{"t""#),
+        "this device's own settings go up: {all}"
+    );
+    assert!(
+        !all.contains("mine") && !all.contains("secret"),
+        "kept on this device: {all}"
+    );
+    assert!(
+        sent.lock()
+            .unwrap()
+            .iter()
+            .all(|b| b["enc"] == "v1" && b["token"] == TOKEN)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn sign_out_asks_and_removes_only_what_the_account_holds() {
+    let pw = "pw pw pw pw";
+    let st = signed_in(pw);
+    let k = key(pw);
+    let rooms = r#"[{"address":"a","password":"p"}]"#;
+    st.set("rooms", rooms);
+    st.set("adminKey:a", "held");
+    st.set("adminKey:b", "only here");
+    st.set("name", "sam");
+    let doc = json!({
+        "rooms": {"v": seal(&k, "rooms", rooms), "t": 1},
+        "adminKey:a": {"v": seal(&k, "adminKey:a", "held"), "t": 1},
+    });
+    let logout = Arc::new(Mutex::new(None));
+    let saw = logout.clone();
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        match w.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+            "settings" => ok(json!({"settings": doc, "ksalt": SALT})),
+            "logout" => {
+                *saw.lock().unwrap() = Some(b);
+                ok(json!({"ok": true}))
+            }
+            _ => None,
+        }
+    });
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    while core.events.try_recv().is_ok() {}
+    core.commands
+        .send(AccountCommand::SignOut { everywhere: true })
+        .unwrap();
+    assert_eq!(
+        next_event(&mut core).await,
+        AccountEvent::AskRemoveSecrets { some_stay: true }
+    );
+    core.commands.send(AccountCommand::RemoveSecrets(true)).unwrap();
+    assert_eq!(next_event(&mut core).await, AccountEvent::SignedOut);
+    assert_eq!(logout.lock().unwrap().as_ref().unwrap()["all"], true);
+    assert_eq!(st.get("rooms"), None);
+    assert_eq!(st.get("adminKey:a"), None);
+    assert_eq!(
+        st.get("adminKey:b").as_deref(),
+        Some("only here"),
+        "admin is never lost"
+    );
+    assert_eq!(st.get("name").as_deref(), Some("sam"), "the profile stays");
+    assert_eq!(st.get("account"), None);
+}
+
+fn seal(key: &str, name: &str, plain: &str) -> String {
+    testing::seal(key, name, plain)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_password_change_seals_the_secrets_again_and_a_lost_answer_signs_out() {
+    let pw = "old password";
+    let st = signed_in(pw);
+    let k = key(pw);
+    let doc = json!({"ownerKey": {"v": seal(&k, "ownerKey", "jam-key"), "t": 1}});
+    let changes = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let log = changes.clone();
+    let lose = Arc::new(Mutex::new(false));
+    let lost = lose.clone();
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        match w.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+            "settings" => ok(json!({"settings": doc, "ksalt": SALT})),
+            "password" => {
+                log.lock().unwrap().push(b);
+                if *lost.lock().unwrap() {
+                    None
+                } else {
+                    ok(json!({"ok": true, "ksalt": SALT}))
+                }
+            }
+            "devices" => ok(json!({"devices": [], "pass": true, "discord": false})),
+            _ => None,
+        }
+    });
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    while core.events.try_recv().is_ok() {}
+    let next = "new password!";
+    core.commands
+        .send(AccountCommand::ChangePassword {
+            current: pw.into(),
+            next: next.into(),
+        })
+        .unwrap();
+    assert_eq!(
+        next_event(&mut core).await,
+        AccountEvent::Toast("Password saved. Your other devices are signed out.".into())
+    );
+    let sent = changes.lock().unwrap()[0]["set"]["ownerKey"]["v"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let new_key = st.get("accountKey").unwrap();
+    assert_eq!(new_key, key(next));
+    assert!(!sent.contains("jam-key"), "only ciphertext goes up");
+    assert_eq!(testing::open(&new_key, "ownerKey", &sent).as_deref(), Some("jam-key"));
+
+    *lose.lock().unwrap() = true;
+    core.commands
+        .send(AccountCommand::ChangePassword {
+            current: next.into(),
+            next: "third password".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        next_event(&mut core).await,
+        AccountEvent::Error("Couldn't confirm the password change. Sign in again.".into())
+    );
+    assert_eq!(st.get("account"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_401_or_another_salt_signs_the_device_out() {
+    for answer in [
+        status(401, json!({"error": "Signed out. Sign in again."})),
+        ok(json!({"user": "sam", "device": "d", "discord": false, "ksalt": "another"})),
+    ] {
+        let st = signed_in("pw pw pw pw");
+        st.set("name", "stays");
+        let http = FakeHttp::new(move |_, _| answer.clone());
+        let mut core = start(http, st.clone());
+        until(&mut core.vm, |v| v.ready).await;
+        assert_eq!(st.get("account"), None);
+        assert_eq!(st.get("accountKey"), None);
+        assert_eq!(st.get("name").as_deref(), Some("stays"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn discord_on_desktop_a_typed_code_signs_in_without_a_sync_key() {
+    let st = MemStorage::default();
+    st.set("rooms", r#"[{"address":"mine","password":"secret-pw"}]"#);
+    let pushed = Arc::new(Mutex::new(String::new()));
+    let log = pushed.clone();
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        match w.as_str() {
+            "discord" => ok(json!({"on": true, "private": false})),
+            "discord/start" => ok(json!({"url": "https://discord.com/oauth2/authorize?x", "flow": "f".repeat(22)})),
+            "discord/finish" if b["code"] == "123456" => {
+                ok(json!({"token": TOKEN, "user": "nelly.nel", "ksalt": SALT, "pass": false, "made": true}))
+            }
+            "discord/finish" => ok(json!({"waiting": true, "wrong": true})),
+            "settings" => {
+                log.lock().unwrap().push_str(&b.to_string());
+                ok(json!({"settings": {}, "ksalt": SALT}))
+            }
+            "devices" => ok(json!({"devices": [], "pass": false, "discord": true})),
+            _ => None,
+        }
+    });
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready && v.discord_on).await;
+    core.commands
+        .send(AccountCommand::DiscordStart {
+            link: false,
+            web: false,
+        })
+        .unwrap();
+    let AccountEvent::OpenDiscord { url, .. } = next_event(&mut core).await else {
+        panic!()
+    };
+    assert!(url.starts_with("https://discord.com/oauth2/authorize?"));
+    assert!(core.vm.borrow().discord_waiting);
+    core.commands
+        .send(AccountCommand::DiscordCode("000000".into()))
+        .unwrap();
+    assert_eq!(next_event(&mut core).await, AccountEvent::DiscordWrongCode);
+    core.commands
+        .send(AccountCommand::DiscordCode("123456".into()))
+        .unwrap();
+    assert_eq!(
+        next_event(&mut core).await,
+        AccountEvent::Toast("Signed in with Discord as nelly.nel".into())
+    );
+    let vm = until(&mut core.vm, |v| v.signed_in.as_ref().is_some_and(|s| s.pass.is_some())).await;
+    let me = vm.signed_in.unwrap();
+    assert!(me.keyless && me.discord && !vm.discord_waiting);
+    assert_eq!(st.get("accountKey"), None);
+    assert!(
+        !pushed.lock().unwrap().contains("secret"),
+        "keyless: the rooms stay on this device"
+    );
+    // a passphrase too short for a Discord-only account
+    core.commands.send(AccountCommand::Unlock("short".into())).unwrap();
+    assert_eq!(
+        next_event(&mut core).await,
+        AccountEvent::Error("A passphrase is 10 characters or more.".into())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_private_servers_refusal_names_the_discord_user() {
+    let http = FakeHttp::new(|url, body| match what(url, body).0.as_str() {
+        "discord/start" => ok(json!({"url": "https://discord.com/oauth2/authorize?x", "flow": "f".repeat(22)})),
+        "discord/finish" => status(
+            403,
+            json!({"error": "Sign-up is by invitation here.", "code": "privateServer", "name": "Outsider"}),
+        ),
+        _ => None,
+    });
+    let mut core = start(http, MemStorage::default());
+    core.commands
+        .send(AccountCommand::DiscordStart {
+            link: false,
+            web: false,
+        })
+        .unwrap();
+    assert!(matches!(next_event(&mut core).await, AccountEvent::OpenDiscord { .. }));
+    core.commands
+        .send(AccountCommand::DiscordCode("123456".into()))
+        .unwrap();
+    assert_eq!(next_event(&mut core).await, AccountEvent::NotListed("Outsider".into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_identity_for_the_rooms_origin_and_none_for_a_guest_or_a_slow_server() {
+    let asked = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let log = asked.clone();
+    let slow = Arc::new(Mutex::new(false));
+    let hang = slow.clone();
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        if w == "identity" {
+            log.lock().unwrap().push(b);
+            return (!*hang.lock().unwrap()).then(|| HttpAnswer {
+                status: 200,
+                body: json!({"identity": "e30.c2ln", "exp": 1, "relink": true}).to_string(),
+            });
+        }
+        None
+    });
+    let st = MemStorage::default();
+    let (mut core, identity, task) =
+        spawn_account("wss://example.test", "Test app", http, st.clone(), TestClock::default());
+    tokio::spawn(task);
+    let url = RoomUrl("wss://Example.test/room/jam".into());
+    assert_eq!(identity.fresh(url.clone()).await, None, "a guest");
+    st.set("account", TOKEN);
+    assert_eq!(identity.fresh(url.clone()).await.as_deref(), Some("e30.c2ln"));
+    let b = asked.lock().unwrap()[0].clone();
+    assert_eq!(
+        (b["aud"].as_str(), b["token"].as_str()),
+        (Some("wss://example.test"), Some(TOKEN))
+    );
+    // relink reaches the view model
+    until(&mut core.vm, |v| v.signed_in.as_ref().is_some_and(|s| s.relink)).await;
+    *slow.lock().unwrap() = true;
+    assert_eq!(identity.fresh(url).await, None, "no answer: a guest join");
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
+    let (socket, mut net) = FakeSocket::new();
+    let (mut core, task) = spawn_with(socket, TestClock::default(), pf_core::NoIdentity);
+    tokio::spawn(task);
+    let req = JoinRequest {
+        url: RoomUrl("ws://x/room/jam".into()),
+        name: "ann".into(),
+        password: "pw".into(),
+        ..JoinRequest::default()
+    };
+    core.commands.send(Command::Join(Box::new(req))).unwrap();
+    let mut s = net.accept().await.unwrap();
+    let welcome = json!({"t":"welcome","v":2,"id":1,"resume":"s","channels":["general"],"topics":{},"voiceChannels":["lounge"],"history":{},
+        "mine":[],"pics":{},"profiles":{},"board":[],"emoji":[],"jams":[]});
+    s.to_client.send(welcome.to_string()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), core.room.wait_for(|r| r.me.is_some()))
+        .await
+        .unwrap()
+        .unwrap();
+    let members = json!({"t":"members","members":[
+        {"id":1,"name":"ann","who":"a:ann","device":"Mac app","voice":false,"admin":false},
+        {"id":2,"name":"ann","who":"a:ann","device":"Windows browser","voice":"lounge","admin":true,"presence":"idle"},
+        {"id":3,"name":"guest","who":"g:x","voice":false,"admin":false},
+        {"id":4,"name":"guest2","who":"g:y","voice":false,"admin":false}]});
+    s.to_client.send(members.to_string()).unwrap();
+    let p = tokio::time::timeout(Duration::from_secs(5), core.people.wait_for(|p| !p.members.is_empty()))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+    assert_eq!(p.members.len(), 3, "one row for ann, one per guest");
+    let ann = &p.members[0];
+    assert!(
+        ann.is_me && ann.admin,
+        "our own device's row, admin as any device is: {p:?}"
+    );
+    assert_eq!(ann.voice, pf_proto::Voice::In("lounge".into()));
+    assert_eq!(ann.devices, ["Mac app", "Windows browser"]);
+    assert_eq!(ann.presence, None, "active as any device is");
+    assert_eq!(p.members[1].devices, Vec::<String>::new());
+
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    s.to_client.send(json!({"t":"moved"}).to_string()).unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(5), core.events.recv())
+        .await
+        .unwrap();
+    assert_eq!(ev, Some(pf_core::Event::Moved));
+    let mut voice = Vec::new();
+    while let Ok(t) = s.from_client.try_recv() {
+        let v: Value = serde_json::from_str(&t).unwrap_or_default();
+        if v["t"] == "voice" {
+            voice.push(v["joined"].clone());
+        }
+    }
+    assert_eq!(voice, [json!(true), json!(false)], "joined, then out of voice here");
+}

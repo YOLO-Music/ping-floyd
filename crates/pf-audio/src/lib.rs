@@ -15,7 +15,7 @@ pub use meter::{Level, MAX_STRIPS, Meters};
 pub use planar::Planar;
 pub use rack::{AMP_UID, LegacyRack, Rack, SavedInsert};
 pub use stream::{AudioCallback, BufferSize, SampleRate, StreamConfig};
-pub use strip::{Db, InputRoute, Mix, SLOTS, SlotOrder, SlotRef, Strip, StripIndex};
+pub use strip::{Db, InputRoute, MAX_BLOCK, Mix, SLOTS, SlotOrder, SlotRef, Strip, StripIndex};
 
 #[cfg(test)]
 #[global_allocator]
