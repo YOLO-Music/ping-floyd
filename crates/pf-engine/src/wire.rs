@@ -540,6 +540,9 @@ pub struct GateSpec {
     /// Strong noise suppression (`RNNoise`) ahead of the gate; it adds 10 ms to this strip. Off, it passes as is.
     #[serde(default)]
     pub strong: bool,
+    /// Auto level (a slow gain rider) after the gate. Off, it passes as is.
+    #[serde(default)]
+    pub auto_level: bool,
 }
 
 /// Which device inputs feed a strip.
@@ -795,6 +798,7 @@ mod tests {
                         on: true,
                         threshold_db: -42.5,
                         strong: true,
+                        auto_level: true,
                     }),
                 }],
             },
@@ -808,6 +812,7 @@ mod tests {
                     on: false,
                     threshold_db: -60.0,
                     strong: false,
+                    auto_level: false,
                 },
             },
             Request::Protect { on: false },

@@ -1,4 +1,4 @@
-//! Our own DSP: the mic's noise gate, and the call bus's Protect limiter and soft clip. Ports of our own MIT
+//! Our own DSP: the mic's noise gate and Auto level, and the call bus's Protect limiter and soft clip. Ports of our own MIT
 //! worklets (`renderer/noise-gate.js`, `renderer/protect.js`, `SOFT_CLIP` in `renderer/mix.ts`), nothing else
 //! (ADR-050). Reverb, delay, EQ and compressor are left to plug-ins (owner, 2026-12-16).
 //!
@@ -7,11 +7,13 @@
 //! in [`Fx::process`], parameters arrive through [`Param`] atomics, and nothing goes denormal. `pf-dsp` depends on
 //! nothing of ours (ADR-020), so `pf-audio` adapts [`Fx`] to its `Insert`.
 
+mod auto_level;
 mod denoise;
 mod gate;
 mod protect;
 mod soft_clip;
 
+pub use auto_level::AutoLevel;
 pub use denoise::Denoise;
 pub use gate::{Gate, GateParams};
 pub use protect::{Protect, ProtectParams};

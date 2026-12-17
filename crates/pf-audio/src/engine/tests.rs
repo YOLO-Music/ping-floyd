@@ -764,6 +764,39 @@ fn a_mic_strips_gate_closes_at_the_top_and_opens_when_turned_off() {
     assert_eq!(*call_left(&mut c).last().unwrap(), 0.1, "off: the strip passes as is");
 }
 
+/// Auto level brings a quiet mic up, publishes the gain it applies, and passes it as is once turned off live.
+#[test]
+fn a_mic_strips_auto_level_rides_a_quiet_input_up_and_shows_its_gain() {
+    let mic = Strip::new(InputRoute::Mono(0), listening()).with_auto_level(true);
+    let (mut engine, mut c) = engine_with(vec![mic]);
+    let mut input = [0.01; 480]; // −40 dBFS
+    let mut out = Vec::new();
+    for _ in 0..1_000 {
+        out = block(&mut engine, &mut input, 1); // 10 s
+        call_left(&mut c);
+    }
+    let db = c.meters().strip(StripIndex(0)).unwrap().auto_db;
+    assert!(db > 15.0, "came up {db} dB");
+    let want = 0.01 * 10_f32.powf(db / 20.0);
+    assert!(
+        (out[479] - want).abs() < want * 0.01,
+        "{} is the input × the gain shown",
+        out[479]
+    );
+    send(
+        &mut c,
+        Command::AutoLevel {
+            strip: StripIndex(0),
+            on: false,
+        },
+    );
+    for _ in 0..2 {
+        out = block(&mut engine, &mut input, 1);
+    }
+    assert!((out[479] - 0.01).abs() < 1e-6, "off: the strip passes as is");
+    assert_eq!(c.meters().strip(StripIndex(0)).unwrap().auto_db, 0.0);
+}
+
 /// A new layout keeps a carried mic strip's gate as it was: open mid-word stays open, no dip.
 #[test]
 fn a_carried_strips_gate_stays_open_through_a_new_layout() {

@@ -114,6 +114,13 @@ pub enum Command {
         /// On.
         on: bool,
     },
+    /// A mic strip's Auto level (one made with [`Strip::with_auto_level`]) on or off.
+    AutoLevel {
+        /// The strip.
+        strip: StripIndex,
+        /// On.
+        on: bool,
+    },
 }
 
 /// What the engine tells the core.
@@ -266,6 +273,11 @@ impl Engine {
                 Command::Noise { strip, on } => {
                     if let Some(s) = self.graph.strips.get_mut(strip.0) {
                         s.denoise_on(on);
+                    }
+                }
+                Command::AutoLevel { strip, on } => {
+                    if let Some(s) = self.graph.strips.get_mut(strip.0) {
+                        s.auto_level_on(on);
                     }
                 }
             }

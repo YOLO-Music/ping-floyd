@@ -207,6 +207,41 @@ impl MixerWindow {
                 )
                 .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
             );
+            // Auto level: a toggle right here, showing the gain it applies now
+            let on = g.auto_level;
+            let db = if on {
+                self.auto_db.get(i).copied().unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            let sign = if db >= 0.5 {
+                "+"
+            } else if db <= -0.5 {
+                "−"
+            } else {
+                ""
+            };
+            let value = if on {
+                format!("{sign}{:.0} dB", db.abs())
+            } else {
+                "Off".to_owned()
+            };
+            well = well.child(
+                set_slot(
+                    ("auto", id.0),
+                    format!("Input {n} auto level: {value}"),
+                    "Auto",
+                    on,
+                    &value,
+                )
+                .role(Role::Switch)
+                .aria_toggled(if on {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
+                .on_click(sends(this, C::AutoLevel { strip: id, on: !on })),
+            );
         }
         col = col.child(well);
         if self.open == Some(Open::Settings(id)) {
