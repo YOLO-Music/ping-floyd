@@ -13,8 +13,10 @@ const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 #[cfg(windows)]
+use std::os::windows::process::CommandExt as _;
+
+#[cfg(windows)]
 fn reg(args: &[&str]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt as _;
     let out = std::process::Command::new("reg")
         .args(args)
         .creation_flags(0x0800_0000) // no console window
@@ -32,8 +34,7 @@ pub fn set(on: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         if on {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let cmd = format!("\"{}\" {HIDDEN}", exe.display());
+            let cmd = run_command(&std::env::current_exe().map_err(|e| e.to_string())?);
             reg(&["add", RUN, "/v", NAME, "/t", "REG_SZ", "/d", &cmd, "/f"])?;
             // a stale "disabled" from Settings would keep it off
             let _ = reg(&["delete", APPROVED, "/v", NAME, "/f"]);
@@ -50,20 +51,65 @@ pub fn set(on: bool) -> Result<(), String> {
     }
 }
 
-/// Names (or forgets) the app for Windows toasts: an unpackaged app's `AppUserModelID` needs a display name under HKCU
-/// before its notifications show. Removed by the uninstaller (`remove`).
+/// Rewrites the Run value when it points somewhere else than this exe, so a moved or reinstalled app still starts with
+/// the computer. Velopack keeps `current\<exe>` in place across updates, so normally nothing is written. Does nothing
+/// when Start with the computer is off (no value). Windows only.
+pub fn refresh() {
+    #[cfg(windows)]
+    {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let cmd = run_command(&exe);
+        let Ok(out) = std::process::Command::new("reg")
+            .args(["query", RUN, "/v", NAME])
+            .creation_flags(0x0800_0000)
+            .output()
+        else {
+            return;
+        };
+        let have = String::from_utf8_lossy(&out.stdout);
+        if out.status.success() && !have.contains(&cmd) {
+            let _ = reg(&["add", RUN, "/v", NAME, "/t", "REG_SZ", "/d", &cmd, "/f"]);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run_command(exe: &std::path::Path) -> String {
+    format!("\"{}\" {HIDDEN}", exe.display())
+}
+
+/// Names (or forgets) the app for Windows toasts: an unpackaged app's `AppUserModelID` needs a display name, and an
+/// `IconUri` for the toast's app icon, under HKCU before its notifications show. Removed by the uninstaller (`remove`).
 pub fn toast_name(on: bool) {
     #[cfg(windows)]
     {
         let key = format!(r"HKCU\Software\Classes\AppUserModelId\{}", crate::APP_ID);
         let _ = if on {
-            reg(&["add", &key, "/v", "DisplayName", "/d", crate::APP_NAME, "/f"])
+            let named = reg(&["add", &key, "/v", "DisplayName", "/d", crate::APP_NAME, "/f"]);
+            // the png lives beside the settings: the install folder changes with each update
+            if let Some(icon) = toast_icon() {
+                let _ = reg(&["add", &key, "/v", "IconUri", "/d", &icon.display().to_string(), "/f"]);
+            }
+            named
         } else {
             reg(&["delete", &key, "/f"])
         };
     }
     #[cfg(not(windows))]
     let _ = on;
+}
+
+/// The app icon as a file (toasts want a path), written once under the settings folder.
+#[cfg(windows)]
+fn toast_icon() -> Option<std::path::PathBuf> {
+    let png = include_bytes!("../../../build/icon.png");
+    let path = crate::prepare_settings(&crate::settings_base()?)
+        .ok()?
+        .join("toast-icon.png");
+    if std::fs::read(&path).ok().as_deref() != Some(png.as_slice()) {
+        std::fs::write(&path, png).ok()?;
+    }
+    Some(path)
 }
 
 /// Removes the Run value and its `StartupApproved` twin; nothing there is fine. Run by the uninstaller (not on an update).

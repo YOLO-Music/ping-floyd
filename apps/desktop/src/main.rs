@@ -124,6 +124,9 @@ fn main() -> anyhow::Result<()> {
         }
     };
     pf_desktop::platform::mark_test_copy(args.mute_audio);
+    if !args.mute_audio {
+        std::thread::spawn(pf_desktop::autostart::refresh); // a Run value from an older install path
+    }
     let shows = single.as_mut().and_then(|g| g.shows.take());
     let settings =
         pf_desktop::profile_dir(&settings, args.profile.as_deref()).context("creating the profile folder")?;
@@ -260,6 +263,17 @@ fn main() -> anyhow::Result<()> {
             };
             if hidden {
                 cx.update(pf_desktop::platform::hide_app);
+                // a login start can beat Explorer: with no tray icon after a few seconds, nothing could bring the window back
+                let mut waited = 0;
+                while !pf_desktop::platform::tray_icon_added() && waited < 20 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                    waited += 1;
+                }
+                if !pf_desktop::platform::tray_icon_added() {
+                    let _ = window.update(cx, |_, w, cx| pf_desktop::platform::show_window(w, cx));
+                }
             }
             // the Mac: a second launch asks this copy to show itself
             let Some(mut shows) = shows else { return };

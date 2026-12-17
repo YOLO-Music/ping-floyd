@@ -52,6 +52,8 @@ pub(super) struct FilesUi {
     data: HashMap<String, Data>,
     /// Fetched for the player, not saved: decoded once they arrive.
     to_play: HashSet<String>,
+    /// The last friend's file fetched for the player: played again without asking them (they may have left).
+    last: Option<(String, Vec<u8>)>,
     /// The playing file's sound on the engine's voices.
     sound: Option<(String, Sound)>,
 }
@@ -75,14 +77,22 @@ impl Shell {
 
     fn files_changed(&mut self, status: BTreeMap<String, Status>, cx: &mut Context<Self>) {
         for (id, s) in &status {
-            if *s == Status::Fetched
-                && self.files_ui.to_play.remove(id)
-                && let Some(bytes) = self.files_ui.view.as_ref().and_then(|v| {
-                    let mut held = v.fetched.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    held.remove(id)
-                })
-            {
-                self.decode_for_player(id.clone(), bytes, cx);
+            match s {
+                // only a fetch that brought bytes ends the wait: an older Fetched in the map may come round again
+                Status::Fetched => {
+                    let bytes = self.files_ui.view.as_ref().and_then(|v| {
+                        let mut held = v.fetched.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        held.remove(id)
+                    });
+                    if let Some(bytes) = bytes
+                        && self.files_ui.to_play.remove(id)
+                    {
+                        self.files_ui.last = Some((id.clone(), bytes.clone()));
+                        self.decode_for_player(id.clone(), bytes, cx);
+                    }
+                }
+                Status::Failed(_) => drop(self.files_ui.to_play.remove(id)),
+                _ => {}
             }
         }
         Rc::make_mut(&mut self.files_ui.cards).status = status;
@@ -132,8 +142,14 @@ impl Shell {
 
     /// A paste with no text into the message box: a screenshot or copied picture, or copied files.
     pub(super) fn paste_files(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
+        // Windows puts a copied picture file's path and its picture together: the file, once
+        let paths = item
+            .entries()
+            .iter()
+            .any(|e| matches!(e, ClipboardEntry::ExternalPaths(_)));
         for e in item.entries() {
             match e {
+                ClipboardEntry::Image(_) if paths => {}
                 // Windows' Print Screen: a bitmap tens of MB and with no preview; as a PNG it's a screenshot like any
                 ClipboardEntry::Image(img) if img.format == gpui::ImageFormat::BMP => {
                     let bmp = img.bytes.clone();
@@ -280,6 +296,11 @@ impl Shell {
         );
         if fetching || self.files_ui.to_play.contains(&f.id) {
             return;
+        }
+        if let Some((id, bytes)) = &self.files_ui.last
+            && *id == f.id
+        {
+            return self.decode_for_player(id.clone(), bytes.clone(), cx);
         }
         if let Some(data) = self.files_ui.data.get(&f.id).cloned() {
             let read = cx.background_spawn(async move {

@@ -1,0 +1,213 @@
+//! The pan knob (#1146): a 34 px face with a 270 degree arc that fills from the centre toward the side. Vertical
+//! drag, wheel, arrow keys (1 %), Home and a double-click centre it; the screen-reader actions match the slider's.
+use std::cell::Cell;
+use std::f32::consts::PI;
+use std::rc::Rc;
+
+use gpui::{
+    AccessibleAction, App, DispatchPhase, ElementId, InteractiveElement, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement, PathBuilder, Role, ScrollEvent, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
+    rgb,
+};
+
+use super::look;
+use crate::palette::pal;
+use crate::widgets::Slider;
+
+/// The knob's size.
+pub const SIZE: f32 = 34.0;
+/// Pixels of drag for the full range.
+const THROW: f32 = 120.0;
+/// A drag within this of the centre lands on it.
+const SNAP: f64 = 0.03;
+
+/// Where the arc ends for `v` in -1..1: screen angle, clockwise from the +x axis. The centre is straight up (270).
+fn angle(v: f64) -> f32 {
+    (270.0 + 135.0 * v.clamp(-1.0, 1.0) as f32) * PI / 180.0
+}
+
+/// A knob named `label` at `value` (-1 to 1); `on_change` gets each new value.
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one control: arc, face, keys, drag
+pub fn knob(
+    id: impl Into<ElementId>,
+    label: &str,
+    value: f64,
+    on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    let range = Slider {
+        min: -1.0,
+        max: 1.0,
+        step: 0.01,
+    };
+    let id: ElementId = id.into();
+    // the press's y and value, kept across the re-renders a drag causes
+    let drag = window
+        .use_keyed_state(
+            ElementId::NamedChild(std::sync::Arc::new(id.clone()), "drag".into()),
+            cx,
+            |_, _| Rc::new(Cell::new(None::<(f32, f64)>)),
+        )
+        .read(cx)
+        .clone();
+    let cb = Rc::new(on_change);
+    let (up, down, set, keys, wheel, press, mv) = (
+        cb.clone(),
+        cb.clone(),
+        cb.clone(),
+        cb.clone(),
+        cb.clone(),
+        cb.clone(),
+        cb.clone(),
+    );
+    let (track, ring, thumb) = (look::line(), pal().accent, pal().text);
+    let (face_top, face_bottom) = if look::light() {
+        (0xff_ffff, 0xd5_d8dd)
+    } else {
+        (0x4a_4c_52, 0x2c_2e_33)
+    };
+    let (press_drag, move_drag) = (drag.clone(), drag.clone());
+    div()
+        .id(id)
+        .role(Role::Slider)
+        .aria_label(label.to_string())
+        .aria_numeric_value(value)
+        .aria_min_numeric_value(-1.0)
+        .aria_max_numeric_value(1.0)
+        .aria_numeric_value_step(range.step)
+        .focusable()
+        .tab_stop(true)
+        .on_a11y_action(AccessibleAction::Increment, move |_, w, cx| {
+            up(range.nudged(value, 1.0), w, cx);
+        })
+        .on_a11y_action(AccessibleAction::Decrement, move |_, w, cx| {
+            down(range.nudged(value, -1.0), w, cx);
+        })
+        .on_a11y_action(AccessibleAction::SetValue, move |data, w, cx| {
+            if let Some(accesskit::ActionData::NumericValue(v)) = data {
+                set(range.clamp(*v), w, cx);
+            }
+        })
+        .on_key_down(move |e, w, cx| {
+            let v = match e.keystroke.key.as_str() {
+                "right" | "up" => range.nudged(value, 1.0),
+                "left" | "down" => range.nudged(value, -1.0),
+                "pageup" => range.nudged(value, 10.0),
+                "pagedown" => range.nudged(value, -10.0),
+                "home" => 0.0,
+                _ => return,
+            };
+            keys(v, w, cx);
+            cx.stop_propagation();
+        })
+        .on_scroll(move |e: &ScrollEvent, w, cx| {
+            let dy = f32::from(e.delta.pixel_delta(px(16.)).y);
+            wheel(range.nudged(value, f64::from((dy / 4.0).clamp(-5.0, 5.0))), w, cx);
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+            if e.click_count == 2 {
+                press(0.0, w, cx);
+            } else {
+                press_drag.set(Some((f32::from(e.position.y), value)));
+            }
+        })
+        .focus_visible(|s| s.shadow(vec![look::ring()]))
+        .w(px(SIZE))
+        .h(px(SIZE))
+        .flex_none()
+        .relative()
+        .rounded_full()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |b, (), window, _| {
+                    let (d, mv) = (move_drag.clone(), mv.clone());
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        if e.pressed_button != Some(MouseButton::Left) {
+                            d.set(None); // a lost mouse-up must not leave the drag stuck
+                            return;
+                        }
+                        if let Some((y0, v0)) = d.get() {
+                            let v = v0 + f64::from((y0 - f32::from(e.position.y)) / THROW) * 2.0;
+                            mv(if v.abs() < SNAP { 0.0 } else { range.clamp(v) }, w, cx);
+                        }
+                    });
+                    let d = drag.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, _, _, _| d.set(None));
+                    // the arc: the whole sweep as a track, then the part from the centre to the value
+                    let c = b.center();
+                    let r = f32::from(b.size.width) / 2.0 - 1.5;
+                    let at = |a: f32, r: f32| point(c.x + px(r * a.cos()), c.y + px(r * a.sin()));
+                    let mut stroke = |from: f32, to: f32, w: f32, color: gpui::Hsla| {
+                        let n = (((to - from).abs() * 12.0).ceil() as u32).max(1);
+                        let mut p = PathBuilder::stroke(px(w));
+                        p.move_to(at(from, r));
+                        for i in 1..=n {
+                            p.line_to(at(from + (to - from) * i as f32 / n as f32, r));
+                        }
+                        if let Ok(p) = p.build() {
+                            window.paint_path(p, color);
+                        }
+                    };
+                    stroke(angle(-1.0), angle(1.0), 2.5, look::tint(track, 1.0));
+                    if value.abs() > 0.005 {
+                        stroke(angle(0.0), angle(value), 2.5, look::tint(ring, 1.0));
+                    }
+                },
+            )
+            .size_full()
+            .absolute(),
+        )
+        // the face, with the indicator as a short stick pointing along the value
+        .child(
+            div()
+                .absolute()
+                .top(px(5.))
+                .left(px(5.))
+                .size(px(SIZE - 10.))
+                .rounded_full()
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(rgb(face_top), 0.),
+                    gpui::linear_color_stop(rgb(face_bottom), 1.),
+                ))
+                .border_1()
+                .border_color(rgb(track))
+                .shadow(vec![look::shadow(2., 4., 0.4, false)]),
+        )
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |b, (), window, _| {
+                    let c = b.center();
+                    let a = angle(value);
+                    let mut p = PathBuilder::stroke(px(2.));
+                    p.move_to(point(c.x + px(4.5 * a.cos()), c.y + px(4.5 * a.sin())));
+                    p.line_to(point(c.x + px(10.0 * a.cos()), c.y + px(10.0 * a.sin())));
+                    if let Ok(p) = p.build() {
+                        window.paint_path(p, look::tint(thumb, 1.0));
+                    }
+                },
+            )
+            .size_full()
+            .absolute(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_centre_points_up_and_the_ends_sit_a_quarter_turn_either_side_of_down() {
+        assert!((angle(0.0) - 1.5 * PI).abs() < 1e-5);
+        assert!((angle(-1.0) - 0.75 * PI).abs() < 1e-5);
+        assert!((angle(1.0) - 2.25 * PI).abs() < 1e-5);
+        assert_eq!(angle(9.0), angle(1.0));
+    }
+}

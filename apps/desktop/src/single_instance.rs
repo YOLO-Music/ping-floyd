@@ -176,7 +176,12 @@ mod mac {
                 Some(()),
                 "and the first is asked to show itself"
             );
+            // a copy that ended no longer answers: its listener thread lives on in this test process, so take its
+            // socket away. Without that, a test elsewhere forking while `first` was open can hold the lock a moment
+            // longer, and the third launch would hand off to the still-answering listener (the old flake).
+            let socket = std::fs::read(dir.join("instance.lock")).unwrap();
             drop(first);
+            std::fs::remove_file(OsStr::from_bytes(&socket)).unwrap();
             let (tx, _) = unbounded_channel();
             assert!(acquire(&dir, tx).unwrap().is_some(), "free again once the first ends");
             let _ = std::fs::remove_file(OsStr::from_bytes(&std::fs::read(dir.join("instance.lock")).unwrap()));

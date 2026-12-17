@@ -3,6 +3,7 @@
 //! thread only hands it the menu and reads the picks off a channel. Each unsafe call has its SAFETY note.
 #![allow(unsafe_code, clippy::borrow_as_ptr)] // the windows crate takes `*const` where we hold references
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -15,11 +16,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, EnumThreadWindows, GetCursorPos, GetMessageW, IsIconic, IsWindowVisible, MF_CHECKED, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindowAsync, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    DispatchMessageW, EnumThreadWindows, GetCursorPos, GetMessageW, IsIconic, IsWindowVisible, KillTimer, MF_CHECKED,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, SetTimer, ShowWindowAsync, TPM_BOTTOMALIGN, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -29,6 +30,19 @@ use super::TrayRow;
 const WM_ICON: u32 = WM_APP + 1;
 /// The UI thread: the tooltip or a balloon changed (`wParam` 0 or 1).
 const WM_CHANGED: u32 = WM_APP + 2;
+/// The retry timer's id, and how often (ms) and how many times it tries to add an icon Explorer wouldn't take.
+const RETRY: usize = 1;
+const RETRY_MS: u32 = 1000;
+const RETRIES: u32 = 30;
+static TRIES: AtomicU32 = AtomicU32::new(0);
+/// Whether the notification area has our icon right now.
+static ADDED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the icon is in the notification area (a hidden start needs it, else nothing could show the window).
+pub fn tray_icon_added() -> bool {
+    ADDED.load(Ordering::Relaxed)
+}
+
 /// The tag of the row that shows the window: a click on the icon does the same (views/tray.rs `Pick::Open`).
 pub const OPEN_TAG: isize = 0;
 
@@ -67,7 +81,8 @@ pub struct Tray {
 }
 
 impl Tray {
-    /// Adds the icon; a picked row's tag goes to `picks`. `None` when Windows refuses the icon.
+    /// Starts the icon; a picked row's tag goes to `picks`. If Explorer isn't up yet (a login start) the add is retried
+    /// every second for a while, and again on `TaskbarCreated`; see `tray_icon_added`. `None` only if the window can't be made.
     pub fn new(picks: UnboundedSender<isize>) -> Option<Self> {
         shared().picks = Some(picks);
         let (ready, hwnd) = std::sync::mpsc::channel();
@@ -176,10 +191,9 @@ fn run(ready: &std::sync::mpsc::Sender<Option<isize>>) {
             let _ = ready.send(None);
             return;
         };
-        if !icon(hwnd, NIM_ADD) {
-            let _ = DestroyWindow(hwnd);
-            let _ = ready.send(None);
-            return;
+        if !add(hwnd) {
+            TRIES.store(0, Ordering::Relaxed);
+            SetTimer(Some(hwnd), RETRY, RETRY_MS, None);
         }
         let _ = ready.send(Some(hwnd.0 as isize));
         let mut msg = MSG::default();
@@ -188,6 +202,13 @@ fn run(ready: &std::sync::mpsc::Sender<Option<isize>>) {
             DispatchMessageW(&msg);
         }
     }
+}
+
+/// Adds the icon and remembers whether it took.
+fn add(hwnd: HWND) -> bool {
+    let ok = icon(hwnd, NIM_ADD);
+    ADDED.store(ok, Ordering::Relaxed);
+    ok
 }
 
 /// Adds or updates the icon (`NIM_ADD` or `NIM_MODIFY`) with the current tooltip and balloon. `true` when it worked.
@@ -286,14 +307,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 uID: 1,
                 ..Default::default()
             };
+            ADDED.store(false, Ordering::Relaxed);
             // SAFETY: removes our icon; the loop ends.
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
                 PostQuitMessage(0);
             }
         }
+        WM_TIMER if wp.0 == RETRY => {
+            if add(hwnd) || TRIES.fetch_add(1, Ordering::Relaxed) >= RETRIES {
+                // SAFETY: our own timer on our own window.
+                let _ = unsafe { KillTimer(Some(hwnd), RETRY) };
+            }
+        }
         m if m == created => {
-            icon(hwnd, NIM_ADD);
+            add(hwnd);
         }
         _ => {
             // SAFETY: the default handling for what we don't.

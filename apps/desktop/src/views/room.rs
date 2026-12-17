@@ -45,7 +45,7 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
-            .children(self.render_stage(cx))
+            .children(self.render_stage(window, cx))
             .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(messages));
         if let Some(n) = &self.notice {
             chat = chat.child(
@@ -78,7 +78,7 @@ impl Shell {
         let main = if self.pane == super::Pane::Jam {
             div().size_full().child(self.jam.clone()).into_any_element()
         } else {
-            self.render_call(cx).map_or(chat, IntoElement::into_any_element)
+            self.render_call(window, cx).map_or(chat, IntoElement::into_any_element)
         };
         let sidebar = self.render_sidebar(cx);
         let members = self.render_member_column(cx);

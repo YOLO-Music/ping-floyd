@@ -2,7 +2,7 @@
   // A text channel or a DM: the messages, who's typing, and the message box. Names and text come from other people:
   // they're only ever set as text ({…} in Svelte), never as markup.
   import { tick } from 'svelte';
-  import { core, send, me, notice, shareFile, downloadFile } from './core.svelte.js';
+  import { core, send, me, notice, shareFile, downloadFile, fileLine } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
@@ -119,7 +119,7 @@
       // a DM is never stored and has no file to download: only a GIF small enough to go whole
       const gif = file.type === 'image/gif' ? await previewOf(file) : {};
       if (!gif.image?.startsWith('data:image/gif')) return notice('Only a GIF under 75 KB goes in a direct message: other files go in a text channel.');
-      return send('sendDm', { to: where.dm.with, text: `📎 ${file.name}`, ...gif });
+      return send('sendDm', { to: where.dm.with, text: fileLine(file.name, file.size), ...gif });
     }
     if (!where.channel) return;
     let text;
@@ -167,21 +167,31 @@
   }
   function onpaste(e) {
     const file = e.clipboardData?.files[0];
-    if (!file || e.clipboardData.getData('text/plain')) return; // text pastes as text (Word copies a picture of it too)
+    const text = e.clipboardData?.getData('text/plain').trim();
+    // text pastes as text (Word copies a picture of it too); a Finder copy's text is just its name
+    if (!file || (text && text !== file.name)) return;
     e.preventDefault();
     sendFile(file);
   }
+  // files dropped anywhere on the page (a drop that misses would open the file in place of the room); text drops as text
+  const dragsFiles = (e) => e.dataTransfer?.types.includes('Files');
+  function ondragover(e) {
+    if (dragsFiles(e)) e.preventDefault();
+  }
   function ondrop(e) {
+    if (!dragsFiles(e)) return;
     e.preventDefault();
-    const file = e.dataTransfer?.files[0];
+    const file = e.dataTransfer.files[0];
     if (file) sendFile(file);
   }
+  const busy = (id) => /^(Connecting|Downloading)/.test(status[id] ?? '');
   async function download(m) {
     const f = m.file;
+    if (busy(f.id)) return;
     if (!core.people.members.some((p) => p.id === m.from && !p.ghost)) return (status[f.id] = 'They left: ask them to send it again');
     status[f.id] = 'Connecting…';
     try {
-      const blob = await downloadFile(m.from, f.id, f.name, (pct) => (status[f.id] = `Downloading ${pct}%`));
+      const blob = await downloadFile(m.from, f.id, f.name, f.size, (pct) => (status[f.id] = `Downloading ${pct}%`));
       const url = URL.createObjectURL(blob);
       Object.assign(document.createElement('a'), { href: url, download: f.name }).click();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
@@ -193,7 +203,9 @@
   const timeOf = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 </script>
 
-<section class="chat" ondragover={(e) => e.preventDefault()} {ondrop} aria-label={dm ? `Messages with ${dm.name}` : `#${channel?.name ?? ''}`}>
+<svelte:window {ondragover} {ondrop} />
+
+<section class="chat" aria-label={dm ? `Messages with ${dm.name}` : `#${channel?.name ?? ''}`}>
   {#if channel?.topic}<p class="topic">{channel.topic}</p>{/if}
   <ol class="messages" bind:this={list}>
     {#each messages as m (m.key)}
@@ -226,7 +238,7 @@
               <span class="file-status" role="status">{status[m.file.id] ?? (m.mine && mine[m.file.id] ? "Stays available while you're in the room" : '')}</span>
             </div>
             {#if !m.mine}
-              <button type="button" class="file-get icon" aria-label={`Download ${m.file.name}`} onclick={() => download(m)}>
+              <button type="button" class="file-get icon" aria-label={`Download ${m.file.name}`} disabled={busy(m.file.id)} onclick={() => download(m)}>
                 <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
                   ><path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /></svg
                 >
@@ -322,7 +334,7 @@
       {#if !dm && actions.id != null}
         <button onclick={() => act((m) => send('pin', { channel: channel.name, id: m.id, pinned: !m.pinned }))}>{actions.pinned ? 'Unpin' : 'Pin'}</button>
         <button onclick={() => act((m) => send('markUnread', { channel: channel.name, id: m.id }))}>Mark unread</button>
-        {#if actions.mine}<button onclick={() => act(startEdit)}>Edit</button>{/if}
+        {#if actions.mine && !actions.file}<button onclick={() => act(startEdit)}>Edit</button>{/if}
         {#if actions.mine || admin}
           <button class="danger" onclick={() => act((m) => send('delete', { channel: channel.name, id: m.id }))}>Delete</button>
         {/if}
