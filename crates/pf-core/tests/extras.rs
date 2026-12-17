@@ -1157,7 +1157,7 @@ async fn read_times_are_kept_by_the_platform_and_a_new_launch_starts_from_them()
 #[tokio::test(start_paused = true)]
 async fn room_emoji_come_with_the_welcome_and_each_change() {
     let (core, s) = joined(None).await;
-    assert!(core.chat.borrow().emoji.is_empty());
+    assert_eq!(core.chat.borrow().emoji, Vec::new());
     s.to_client
         .send(json!({"t":"emoji","emoji":[{"name":"red_blob","pic":"data:image/png;base64,AA"}]}).to_string())
         .unwrap();
