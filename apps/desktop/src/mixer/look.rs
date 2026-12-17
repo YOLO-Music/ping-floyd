@@ -1,0 +1,196 @@
+//! The mixer's look (#1146): its own tokens (not the shared theme's) and the pieces strips and the master share:
+//! lit lamps with a glow, the meter's colour zones, a well. Built from `pal()`, so every theme follows.
+use gpui::{
+    BoxShadow, Hsla, InteractiveElement as _, ParentElement as _, Role, Stateful, StatefulInteractiveElement as _,
+    Styled as _, div, point, px, relative, rgb,
+};
+
+use crate::palette::{AMBER as P_AMBER, GREEN as P_GREEN, RED as P_RED, pal, reach_contrast};
+use crate::widgets::fader::{FLOOR_DB, fraction};
+
+/// Lamp and LED colours (design: To call green, Mute amber, Hear blue, Solo accent).
+pub const LED_GREEN: u32 = P_GREEN;
+pub const LED_AMBER: u32 = P_AMBER;
+pub const LED_RED: u32 = P_RED;
+pub const LED_LISTEN: u32 = 0x4e_a1ff;
+/// The meter's colour zones in dBFS: green to GREEN_TO, a blend to AMBER_FROM, amber to RED_FROM, red above.
+const GREEN_TO: f64 = -18.0;
+const AMBER_FROM: f64 = -6.0;
+const RED_FROM: f64 = -1.0;
+
+/// `a` moved `k` of the way to `b`, per channel.
+#[must_use]
+pub fn mix(a: u32, b: u32, k: f32) -> u32 {
+    [16, 8, 0].iter().fold(0, |acc, s| {
+        let (x, y) = (((a >> s) & 0xff) as f32, ((b >> s) & 0xff) as f32);
+        (acc << 8) | ((x + (y - x) * k).round() as u32).min(255)
+    })
+}
+
+/// The light themes: their wells go darker than the strip, not lighter.
+#[must_use]
+pub fn light() -> bool {
+    let bg = pal().bg;
+    (bg >> 16) & 0xff > 0x90
+}
+
+/// `c` at `alpha`.
+#[must_use]
+pub fn tint(c: u32, alpha: f32) -> Hsla {
+    Hsla::from(rgb(c)).opacity(alpha)
+}
+
+/// A soft glow of `c` (`0 0 blur`), the lit lamps' and the colour bar's.
+#[must_use]
+pub fn glow(c: u32, blur: f32, alpha: f32) -> BoxShadow {
+    BoxShadow {
+        color: tint(c, alpha),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    }
+}
+
+/// A drop shadow or, `inset`, a recess.
+#[must_use]
+pub fn shadow(y: f32, blur: f32, alpha: f32, inset: bool) -> BoxShadow {
+    BoxShadow {
+        color: tint(0x00_0000, alpha),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset,
+    }
+}
+
+/// The well's colour: darker than the strip in both themes.
+#[must_use]
+pub fn well_color() -> u32 {
+    mix(pal().panel, 0x00_0000, if light() { 0.12 } else { 0.45 })
+}
+
+/// A hairline between surfaces.
+#[must_use]
+pub fn line() -> u32 {
+    mix(pal().panel, pal().text, 0.14)
+}
+
+/// A lamp's text colour: `c` pulled toward the text colour until it reads on the strip (the design's `*-text` tokens).
+#[must_use]
+pub fn lamp_text(c: u32) -> u32 {
+    reach_contrast(c, pal().panel, 4.5, if light() { 0x00_0000 } else { 0xff_ffff })
+}
+
+/// A meter bar `h` px tall at `w` rem px wide: zones coloured by position, a peak line and the clip LED. `max` is
+/// the fader's top, so meter and fader share one scale. Layout only: nothing is allocated while painting.
+#[allow(clippy::too_many_arguments)] // one call per meter: a struct would only rename these
+pub fn meter(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    now_db: f64,
+    held_db: f64,
+    clip: bool,
+    max: f64,
+    w: f32,
+    h: f32,
+) -> Stateful<gpui::Div> {
+    let at = |db: f64| fraction(db, max) as f32;
+    let (g, a, r) = (at(GREEN_TO), at(AMBER_FROM), at(RED_FROM));
+    let green = rgb(LED_GREEN);
+    let amber = rgb(LED_AMBER);
+    let red = rgb(LED_RED);
+    // the full-height colour stack, clipped by the lit part's height
+    let stack = div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(h))
+        .flex()
+        .flex_col_reverse()
+        .child(div().w_full().h(relative(g)).bg(green))
+        .child(div().w_full().h(relative(a - g)).bg(gpui::linear_gradient(
+            0.,
+            gpui::linear_color_stop(green, 0.),
+            gpui::linear_color_stop(amber, 1.),
+        )))
+        .child(div().w_full().h(relative(r - a)).bg(amber))
+        .child(div().w_full().h(relative(1.0 - r)).bg(red));
+    let mut bar = div()
+        .id(id)
+        .role(Role::Meter)
+        .aria_label(label)
+        .aria_numeric_value(now_db.max(FLOOR_DB))
+        .aria_min_numeric_value(FLOOR_DB)
+        .aria_max_numeric_value(max)
+        .w(px(w))
+        .h(px(h))
+        .flex_none()
+        .relative()
+        .rounded(px(3.))
+        .bg(rgb(well_color()))
+        .border_1()
+        .border_color(rgb(line()))
+        .shadow(vec![shadow(1., 3., 0.35, true)])
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(relative(at(now_db)))
+                .overflow_hidden()
+                .rounded_b(px(2.))
+                .child(stack),
+        );
+    if held_db > FLOOR_DB {
+        bar = bar.child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(relative(at(held_db)))
+                .h(px(2.))
+                .bg(rgb(pal().text))
+                .shadow(vec![glow(pal().text, 4., 0.5)]),
+        );
+    }
+    let mut led = div()
+        .absolute()
+        .top(px(2.))
+        .left(px((w - 10.) / 2.))
+        .w(px(8.))
+        .h(px(5.))
+        .rounded(px(1.))
+        .bg(rgb(if clip {
+            LED_RED
+        } else {
+            mix(well_color(), pal().text, 0.12)
+        }));
+    if clip {
+        led = led.shadow(vec![glow(LED_RED, 8., 0.8)]);
+    }
+    bar.child(led)
+}
+
+/// A rounded recess for slots and readouts.
+pub fn well() -> gpui::Div {
+    div()
+        .rounded(px(6.))
+        .bg(rgb(well_color()))
+        .border_1()
+        .border_color(rgb(line()))
+        .shadow(vec![shadow(1., 3., if light() { 0.15 } else { 0.35 }, true)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mix_blends_per_channel() {
+        assert_eq!(mix(0x00_0000, 0xff_ffff, 0.5), 0x80_8080);
+        assert_eq!(mix(0x12_3456, 0x12_3456, 0.7), 0x12_3456);
+    }
+}
