@@ -60,7 +60,14 @@ pub(crate) struct Media {
 fn set_sink(target: &JsValue, id: &str) {
     let f = js_sys::Reflect::get(target, &"setSinkId".into()).ok();
     if let Some(f) = f.as_ref().and_then(|f| f.dyn_ref::<js_sys::Function>()) {
-        let _ = f.call1(target, &id.into());
+        // a refused sink (a stale id) leaves the default device; the rejection is dropped, not left unhandled
+        if let Ok(p) = f.call1(target, &id.into())
+            && let Some(p) = p.dyn_ref::<js_sys::Promise>()
+        {
+            let nothing = Closure::once(|_: JsValue| ());
+            let _ = p.catch(&nothing);
+            nothing.forget(); // it runs after this returns
+        }
     }
 }
 

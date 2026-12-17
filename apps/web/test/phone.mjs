@@ -450,13 +450,10 @@ try {
   check('an accent swatch recolours buttons and is kept', await a.until(`return localStorage.accent === '#23a55a' && document.documentElement.style.getPropertyValue('--accent') === '#23a55a'`));
   await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Dark')).click(); $$('.chip').find((c) => c.textContent === "Theme's own").click()`);
   check('Dark again and the theme\'s own accent: the stylesheet\'s colours are back', await a.until(`return localStorage.theme === 'dark' && !localStorage.accent && document.documentElement.style.getPropertyValue('--bg') === ''`));
-  await a.evaluate(`const i = $('[aria-label="Your name"]'); i.value = 'ann2'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
-  await a.evaluate(`$$('.sheet form button').find((x) => x.textContent === 'Rename').click()`);
-  check('Rename: friends see the new name', await b.until(`return $$('.members .person').some((p) => p.textContent.includes('ann2'))`));
   await a.evaluate(`const i = $('[aria-label="About me"]'); i.value = 'plays bass'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit()`);
   await a.evaluate(`$('[aria-label="Name colour #23a55a"]').click()`);
   check('About me and a name colour are kept (localStorage.profile) and sent', await a.until(`const p = JSON.parse(localStorage.profile ?? '{}'); return p.about === 'plays bass' && p.color === '#23a55a'`));
-  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann2')).click()`);
+  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
   check("a friend's card for you shows About me", await b.until(`return /plays bass/.test($('.person-card .about')?.textContent ?? '')`));
   await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Close').click()`);
   // the audio pickers
@@ -483,9 +480,8 @@ try {
   await a.tap('.tab:nth-child(1)');
   await more('Settings');
   await a.until(`return !!$('.sheet .sheet-title')`);
-  await a.evaluate(`$$('.pres button').find((x) => x.textContent === 'Online').click(); const i = $('[aria-label="Your name"]'); i.value = 'ann'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
-  await a.evaluate(`$$('.sheet form button').find((x) => x.textContent === 'Rename').click()`);
-  check('Online again; renamed back', (await a.until(`return !localStorage.presence && localStorage.name === 'ann'`)) && (await b.until(`return !$$('.members .person').some((p) => p.textContent.includes('ann2'))`)));
+  await a.evaluate(`$$('.pres button').find((x) => x.textContent === 'Online').click()`);
+  check('Online again', await a.until(`return !localStorage.presence`));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
   // a first DM (on the computer): its conversation opens and stays
@@ -581,6 +577,17 @@ try {
   await c.go(SITE);
   await join(c, room, 'cy');
   check('a channel with history opens at its newest message', await c.until(`const l = $('.messages'); return l && l.scrollHeight > l.clientHeight && l.scrollHeight - l.scrollTop - l.clientHeight < 4 && $$('.msg .text').some((t) => t.textContent.startsWith('line 6 '))`, 15000), await c.evaluate(`const l = $('.messages'); return l ? [l.scrollHeight, l.clientHeight, l.scrollTop, $$('.msg').length].join() : 'no list'`));
+
+  // Rename (Settings): the third phone; friends see it. The room limits renames, so this is the only one
+  await c.tap('.top [aria-label="More"]');
+  await c.until(`return !!$('.sheet')`);
+  await row(c, 'Settings');
+  await c.until(`return !!$('[aria-label="Your name"]')`);
+  check('Rename stays off until the name changes', await c.evaluate(`return $$('.sheet form button').find((x) => x.textContent === 'Rename').disabled`));
+  await c.evaluate(`const i = $('[aria-label="Your name"]'); i.value = 'cy2'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await c.evaluate(`$$('.sheet form button').find((x) => x.textContent === 'Rename').click()`);
+  check('Rename: friends see the new name', await b.until(`return $$('.members .person').some((p) => p.textContent.includes('cy2'))`));
+  await c.key('Escape');
 
   // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
   fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));

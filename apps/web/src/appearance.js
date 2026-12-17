@@ -43,7 +43,7 @@ export function apply() {
     for (const [k, v] of Object.entries(set)) s.setProperty(`--${k}`, v);
   }
   s.colorScheme = LIGHT.includes(key) ? 'light' : 'dark';
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg-3').trim() || '#1e1f22');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', key === 'dark' && !accent() ? '#1e1f22' : panel);
 }
 dark.addEventListener('change', () => theme() === 'system' && apply());
 apply();

@@ -8,14 +8,16 @@ let open = () => {}; // what a click on one does: the Notify component sets it
 export const onOpen = (f) => (open = f);
 let seq = 0;
 
-export const away = () => document.hidden || !document.hasFocus();
+const away = () => document.hidden || !document.hasFocus();
 
 /** Shows one: `target` is {kind: 'channel'|'dm', to} (or null). */
 export function show({ title, body, target, silent = false }) {
   if (away() && permission.v === 'granted') {
-    const n = new Notification(title, { body, tag: `${target?.kind}-${target?.to}`, silent });
-    n.onclick = () => (focus(), n.close(), open(target));
-    return;
+    try {
+      const n = new Notification(title, { body, tag: target ? `${target.kind}-${target.to}` : undefined, silent });
+      n.onclick = () => (focus(), n.close(), open(target));
+      return;
+    } catch {} // Android Chrome only shows them from a service worker: the in-app toast then
   }
   const t = { id: ++seq, title, body, target };
   toasts.push(t);
@@ -25,7 +27,7 @@ export const dismiss = (id) => toasts.splice(0, toasts.length, ...toasts.filter(
 export const pick = (t) => (dismiss(t.id), open(t.target));
 
 export function showAlerts(a) {
-  for (const t of a.toasts) show(t);
+  for (const t of a.toasts) show({ ...t, silent: false }); // the web plays no message sound of its own
 }
 
 /** The title's count and the icon's badge (where the browser has one). */

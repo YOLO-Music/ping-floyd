@@ -2,10 +2,12 @@
   // Saved for later (pf-core's Saved list): the messages you bookmarked, each with an optional reminder.
   import { later, session, removeSaved, remindSaved } from './core.svelte.js';
   import { ui } from './page.svelte.js';
+  import { refreshLater } from './core.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();
+  $effect(() => refreshLater()); // an account sync may have changed it
   const REMIND = [
     ['none', 'No reminder'],
     ['inAnHour', 'In 1 hour'],

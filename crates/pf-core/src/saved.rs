@@ -75,8 +75,8 @@ impl<S: Storage> Saved<S> {
             .filter_map(|v| serde_json::from_value::<SavedItem>(v).ok())
             .take(MAX)
             .map(|mut s| {
-                s.room.truncate(200);
-                s.channel.truncate(40);
+                s.room = s.room.chars().take(200).collect();
+                s.channel = s.channel.chars().take(40).collect();
                 s.name = s.name.chars().take(32).collect();
                 s.snippet = s.snippet.chars().take(80).collect();
                 s
@@ -192,5 +192,8 @@ mod tests {
         s.0.set(KEY, r#"[{"room":"r","channel":"c","id":3,"done":1},{"nope":1},5]"#);
         assert_eq!(s.list().len(), 1);
         assert_eq!(Remind::Tomorrow.at(10, 5), Some(10));
+        let long = format!(r#"[{{"room":"r","channel":"{}","id":1}}]"#, "é".repeat(41));
+        s.0.set(KEY, &long);
+        assert_eq!(s.list()[0].channel.chars().count(), 40);
     }
 }
