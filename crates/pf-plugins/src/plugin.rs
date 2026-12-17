@@ -3,13 +3,14 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{Ordering, fence};
 
 use vst3::Steinberg::Vst::{
     BusDirections_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait, IConnectionPoint,
     IConnectionPointTrait, IEditController, IEditControllerTrait, IHostApplication, MediaTypes_, ProcessModes_,
-    ProcessSetup, SpeakerArr, SpeakerArrangement, SymbolicSampleSizes_,
+    ProcessSetup, RestartFlags_, SpeakerArr, SpeakerArrangement, SymbolicSampleSizes_,
 };
-use vst3::Steinberg::{FUnknown, IBStream, IPluginBaseTrait, TUID, kNotImplemented, kResultOk};
+use vst3::Steinberg::{FUnknown, IBStream, IPluginBaseTrait, TUID, kNotImplemented, kResultOk, tresult};
 use vst3::{ComPtr, ComWrapper};
 
 use crate::editor::Editor;
@@ -29,6 +30,26 @@ pub struct PluginState {
     pub component: Vec<u8>,
     /// The controller's own state (UI-only settings); often empty.
     pub controller: Vec<u8>,
+}
+
+/// What a plug-in asked its host to redo since the last look (VST3 `restartComponent` flags).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Restart(pub i32);
+
+impl Restart {
+    /// Nothing asked.
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    /// Its latency changed: read `latency_frames` again (ADR-030's compensation).
+    pub fn latency_changed(self) -> bool {
+        self.0 & RestartFlags_::kLatencyChanged as i32 != 0
+    }
+    /// Its buses or whole setup changed: drop its processor and `activate` again.
+    pub fn needs_reactivation(self) -> bool {
+        self.0 & (RestartFlags_::kIoChanged | RestartFlags_::kReloadComponent | RestartFlags_::kLatencyChanged) as i32
+            != 0
+    }
 }
 
 /// Edits queued between two blocks before the newest are dropped.
@@ -64,6 +85,20 @@ pub(crate) fn ok_or_not_implemented(code: i32, call: &'static str) -> Result<(),
     }
 }
 
+/// Runs a `getState`-style call into a fresh stream. `kNotImplemented`, the SDK's default for a plug-in without
+/// state, saves no bytes.
+fn save(call: &'static str, get: impl FnOnce(*mut IBStream) -> tresult) -> Result<Vec<u8>, Error> {
+    let s = ComWrapper::new(MemStream::default());
+    ok_or_not_implemented(get(raw::<IBStream, _>(&s)), call)?;
+    Ok(s.bytes())
+}
+
+/// Runs a `setState`-style call on a stream of `bytes`; `kNotImplemented` (nothing to restore) is fine.
+fn restore(call: &'static str, bytes: &[u8], set: impl FnOnce(*mut IBStream) -> tresult) -> Result<(), Error> {
+    let s = ComWrapper::new(MemStream::from_bytes(bytes));
+    ok_or_not_implemented(set(raw::<IBStream, _>(&s)), call)
+}
+
 impl Plugin {
     /// Creates and initialises an instance of `class` from `module`, with its controller connected and in step.
     pub fn new(module: Rc<Module>, class: ClassId) -> Result<Self, Error> {
@@ -94,7 +129,7 @@ impl Plugin {
             }
             _ => None,
         };
-        let handler = ComWrapper::new(Handler::default());
+        let handler = ComWrapper::new(Handler::new());
         // SAFETY: the controller keeps its own reference to the handler until it's set back to null in Drop.
         unsafe { controller.setComponentHandler(raw(&handler)) };
         let p = Self {
@@ -137,16 +172,9 @@ impl Plugin {
         Ok((processor, c, true))
     }
 
-    fn stream(bytes: &[u8]) -> ComWrapper<MemStream> {
-        ComWrapper::new(MemStream::from_bytes(bytes))
-    }
-
     fn component_state(&self) -> Result<Vec<u8>, Error> {
-        let s = Self::stream(&[]);
         // SAFETY: a live component and a stream that outlives the call.
-        let r = unsafe { self.component.getState(raw::<IBStream, _>(&s)) };
-        check(r, "component.getState")?;
-        Ok(s.bytes())
+        save("component.getState", |s| unsafe { self.component.getState(s) })
     }
 
     /// Tells a separate controller the component's state, so the editor shows what the processor runs.
@@ -154,38 +182,35 @@ impl Plugin {
         if !self.separate {
             return Ok(());
         }
-        let s = Self::stream(component_state);
         // SAFETY: a live controller and a stream that outlives the call.
-        let r = unsafe { self.controller.setComponentState(raw::<IBStream, _>(&s)) };
-        ok_or_not_implemented(r, "setComponentState")
+        restore("setComponentState", component_state, |s| unsafe {
+            self.controller.setComponentState(s)
+        })
     }
 
     /// Saves the plug-in's state.
     pub fn state(&self) -> Result<PluginState, Error> {
-        let s = Self::stream(&[]);
-        // SAFETY: a live controller and a stream that outlives the call.
-        let r = unsafe { self.controller.getState(raw::<IBStream, _>(&s)) };
-        ok_or_not_implemented(r, "controller.getState")?;
         Ok(PluginState {
             component: self.component_state()?,
-            controller: s.bytes(),
+            // SAFETY: a live controller and a stream that outlives the call.
+            controller: save("controller.getState", |s| unsafe { self.controller.getState(s) })?,
         })
     }
 
     /// Restores a saved state: the component, then the controller from the component's state and its own.
     pub fn set_state(&mut self, state: &PluginState) -> Result<(), Error> {
-        let s = Self::stream(&state.component);
         // SAFETY: a live component and a stream that outlives the call.
-        let r = unsafe { self.component.setState(raw::<IBStream, _>(&s)) };
-        check(r, "component.setState")?;
+        restore("component.setState", &state.component, |s| unsafe {
+            self.component.setState(s)
+        })?;
         self.sync_controller(&state.component)?;
         if state.controller.is_empty() {
             return Ok(());
         }
-        let s = Self::stream(&state.controller);
         // SAFETY: as above.
-        let r = unsafe { self.controller.setState(raw::<IBStream, _>(&s)) };
-        ok_or_not_implemented(r, "controller.setState")
+        restore("controller.setState", &state.controller, |s| unsafe {
+            self.controller.setState(s)
+        })
     }
 
     /// Sets a parameter (normalised 0–1) on the controller and, at its next block, the processor.
@@ -203,6 +228,11 @@ impl Plugin {
         unsafe { self.controller.getParamNormalized(id.0) }
     }
 
+    /// What the plug-in asked to redo since the last call (from `restartComponent`); the app acts on it.
+    pub fn take_restart_flags(&mut self) -> Restart {
+        Restart(self.handler.take_restart())
+    }
+
     /// The plug-in's processing delay.
     pub fn latency_frames(&self) -> u32 {
         // SAFETY: a live processor.
@@ -215,6 +245,8 @@ impl Plugin {
         if Arc::strong_count(&self.out) > 1 {
             return Err(Error::ProcessorInUse);
         }
+        // Pairs with the Release in the last Processor's Arc drop: its process() calls happen before what follows.
+        fence(Ordering::Acquire);
         self.stop();
         let (ins, outs) = self.buses()?;
         let mut setup = ProcessSetup {
@@ -237,7 +269,11 @@ impl Plugin {
         }
         self.active = true;
         let (edits, from_ui) = rtrb::RingBuffer::new(EDITS);
-        self.handler.set_ring(edits);
+        // Edits made while no processor was out (a rack restore, a knob turned during a device change) go first.
+        for id in self.handler.set_ring(edits) {
+            let value = self.param(ParamId(id));
+            self.handler.push(Edit { id, value });
+        }
         Ok(Processor::new(
             self.processor.clone(),
             ins,
@@ -354,6 +390,7 @@ impl Drop for Plugin {
             ));
             return;
         }
+        fence(Ordering::Acquire); // as in `activate`
         self.stop();
         // SAFETY: the SDK's teardown order on live pointers, on the UI thread: disconnect, terminate.
         unsafe {
@@ -380,5 +417,25 @@ mod tests {
         assert!(ok_or_not_implemented(kNotImplemented, "setComponentState").is_ok());
         assert!(ok_or_not_implemented(kResultOk, "setComponentState").is_ok());
         assert!(ok_or_not_implemented(kResultFalse, "setComponentState").is_err());
+    }
+
+    #[test]
+    fn a_plug_in_without_state_saves_and_restores_nothing() {
+        // The SDK's own Component::getState and setState answer kNotImplemented unless a plug-in overrides them.
+        assert_eq!(
+            save("component.getState", |_| kNotImplemented).unwrap(),
+            Vec::<u8>::new()
+        );
+        assert!(restore("component.setState", &[], |_| kNotImplemented).is_ok());
+        assert!(save("component.getState", |_| kResultFalse).is_err());
+        let saved = save("component.getState", |s| {
+            let mut b = *b"abc";
+            // SAFETY: our own stream, passed in by `save`, and a local buffer.
+            unsafe {
+                let s = vst3::ComRef::from_raw(s).unwrap();
+                vst3::Steinberg::IBStreamTrait::write(&s, b.as_mut_ptr().cast(), 3, std::ptr::null_mut())
+            }
+        });
+        assert_eq!(saved.unwrap(), b"abc");
     }
 }
