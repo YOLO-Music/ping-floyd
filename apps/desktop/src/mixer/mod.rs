@@ -882,6 +882,12 @@ impl MixerWindow {
                     cx.notify();
                 }))
             }))
+            .children(
+                self.vm
+                    .engine_problem
+                    .clone()
+                    .map(|p| engine_problem(p, self.engine.client().is_some(), &this)),
+            )
             .child(div().text_color(rgb(pal().muted)).child("Device"))
             .child(devices)
             .child(
@@ -901,6 +907,28 @@ impl MixerWindow {
                 .on_click(cx.listener(|m, _, _, cx| m.rescan(cx))),
             )
     }
+}
+
+/// The engine can't run: why, and Retry (an open starts a stopped engine again).
+fn engine_problem(p: String, retry: bool, this: &WeakEntity<MixerWindow>) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .id("engine-problem")
+                .role(Role::Alert)
+                .text_color(rgb(look::ink(RED)))
+                .child(p),
+        )
+        // no client at all: only the app's next launch starts one, as the line says
+        .when(retry, |d| {
+            d.child(
+                chip("engine-retry", "Retry starting the audio engine".into(), "Retry".into())
+                    .on_click(sends(this, MixerCommand::Retry)),
+            )
+        })
 }
 
 impl MixerWindow {

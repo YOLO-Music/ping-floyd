@@ -80,14 +80,16 @@ impl Shell {
             None => chat.into_any_element(),
         };
         // the call or the chat, as in Discord; the jam room takes the column when it is open
-        let main = if self.pane == super::Pane::Jam {
+        // one view in one window: while the song is in its own, the room shows the chat
+        let main = if self.pane == super::Pane::Jam && self.jam_window.is_none() {
             div().size_full().child(self.jam.clone()).into_any_element()
         } else {
             self.render_call(window, cx).map_or(chat, IntoElement::into_any_element)
         };
         let sidebar = self.render_sidebar(cx);
         // the jam room keeps the width for the timeline (#1147)
-        let members = (self.pane != super::Pane::Jam).then(|| self.render_member_column(cx));
+        let members =
+            (self.pane != super::Pane::Jam || self.jam_window.is_some()).then(|| self.render_member_column(cx));
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);

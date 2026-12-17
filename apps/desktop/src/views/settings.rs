@@ -144,13 +144,8 @@ impl Shell {
     /// Today's packet-loss hint: a friend keeps losing over 5% of our audio, so it suggests the next lower Audio
     /// quality (it never switches by itself). Shown in settings and on the mixer's To call strip.
     pub(crate) fn loss_hint(&self) -> Option<String> {
-        let next = match self.room.call.quality {
-            pf_core::AudioQuality::Max => "High",
-            pf_core::AudioQuality::High => "Data saver",
-            pf_core::AudioQuality::DataSaver => return None,
-        };
-        (self.voice_ui.feed.links.values().any(|l| l.losing))
-            .then(|| format!("Audio to friends is losing packets: try {next}."))
+        let losing = self.voice_ui.feed.links.values().any(|l| l.losing);
+        pf_core::loss_hint(self.room.call.quality, losing)
     }
 
     pub(super) fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {

@@ -81,7 +81,7 @@ pub enum Notice {
     },
     /// It crashed more than 3 times in a minute; it stays stopped until the app sends [`Request::Open`] again.
     GaveUp,
-    /// The process couldn't be started.
+    /// The process couldn't be started; an [`Request::Open`] tries again.
     SpawnFailed(String),
 }
 
@@ -93,6 +93,7 @@ struct State {
     strips: Vec<StripSpec>,
     monitor: Option<(bool, usize)>,
     protect: Option<bool>,
+    direct: Option<bool>,
     /// The jam room's last `JamSong` and `JamLoop` (the transport itself isn't resent: a restart stops it).
     jam_song: Option<Request>,
     jam_loop: Option<Request>,
@@ -520,6 +521,7 @@ impl State {
             }
             Request::Monitor { on, first_output } => self.monitor = Some((*on, *first_output)),
             Request::Protect { on } => self.protect = Some(*on),
+            Request::Direct { on } => self.direct = Some(*on),
             Request::Gate { strip, gate } => {
                 if let Some(s) = self.strips.get_mut(*strip) {
                     s.gate = Some(*gate);
@@ -614,6 +616,9 @@ impl State {
         }
         if let Some(on) = self.protect {
             all.push(Request::Protect { on });
+        }
+        if let Some(on) = self.direct {
+            all.push(Request::Direct { on });
         }
         for (slot, source) in self.aux.iter().enumerate().filter(|(_, s)| s.is_some()) {
             all.push(Request::Aux {
@@ -743,14 +748,23 @@ impl Supervisor {
         let mut strikes: Vec<Strike> = Vec::new();
         let mut restarted = false;
         loop {
-            if lock(&self.inner).quitting {
-                return;
+            {
+                let mut g = lock(&self.inner);
+                if g.quitting {
+                    return;
+                }
+                g.revive = false; // before the spawn: an Open sent while it fails still revives it
             }
             let mut child = match self.spawn() {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = self.notices.send(Notice::SpawnFailed(e.to_string()));
-                    return;
+                    // as after giving up: an Open (the mixer's Retry) tries again, and says Restarted once it runs
+                    restarted = true;
+                    if !self.wait_for_revive() {
+                        return;
+                    }
+                    continue;
                 }
             };
             {
