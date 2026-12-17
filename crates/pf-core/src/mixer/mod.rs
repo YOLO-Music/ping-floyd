@@ -422,13 +422,15 @@ struct Input {
     send: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     gate: bool,
-    /// Noise suppression (`off`, `standard`, `strong`); none: Standard. A DAW strip's is `nsMusic`, none: Off.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ns: Option<String>,
-    #[serde(default, rename = "nsMusic", skip_serializing_if = "Option::is_none")]
-    ns_music: Option<String>,
     #[serde(flatten)]
     rest: Map<String, Value>,
+}
+
+impl Input {
+    /// A DAW strip: a stereo pair, with its own noise choice.
+    fn music(&self) -> bool {
+        self.rest.get("music").and_then(Value::as_bool) == Some(true)
+    }
 }
 
 fn one() -> f64 {
@@ -495,13 +497,14 @@ impl Strip {
 
     /// Its noise suppression, as saved (a DAW strip's own choice, default Off; else default Standard).
     fn noise(&self) -> NoiseMode {
-        let music = self.input.rest.get("music").and_then(Value::as_bool) == Some(true);
-        let (saved, default) = if music {
-            (&self.input.ns_music, NoiseMode::Off)
+        let (key, default) = if self.input.music() {
+            ("nsMusic", NoiseMode::Off)
         } else {
-            (&self.input.ns, NoiseMode::Standard)
+            ("ns", NoiseMode::Standard)
         };
-        saved.as_deref().and_then(NoiseMode::parse).unwrap_or(default)
+        // read leniently: a value that isn't one of ours is the default, never a lost input
+        let saved = self.input.rest.get(key).and_then(Value::as_str);
+        saved.and_then(NoiseMode::parse).unwrap_or(default)
     }
 
     /// Its rack's storage key, once it has one (its first slot gives it one).
@@ -710,6 +713,7 @@ impl Mixer {
     }
 
     /// Applies one command, saves what it changed, and gives what the engine must hear.
+    #[allow(clippy::too_many_lines)] // one arm per command
     pub fn apply(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         use MixerCommand as C;
         let out = match cmd {
@@ -998,8 +1002,8 @@ impl Mixer {
 
     fn noise(&mut self, strip: StripId, mode: NoiseMode, st: &impl Storage) -> Vec<EngineChange> {
         self.gate(strip, st, |i| {
-            let music = i.rest.get("music").and_then(Value::as_bool) == Some(true);
-            *(if music { &mut i.ns_music } else { &mut i.ns }) = Some(mode.as_str().to_owned());
+            let key = if i.music() { "nsMusic" } else { "ns" };
+            i.rest.insert(key.into(), Value::String(mode.as_str().into()));
         })
     }
 
@@ -1200,8 +1204,6 @@ fn new_input(id: String, label: String, low_latency: bool) -> Input {
         muted: false,
         send: true,
         gate: false,
-        ns: None,
-        ns_music: None,
         rest: Map::new(),
     }
 }
