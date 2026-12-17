@@ -400,6 +400,8 @@ pub struct JamState {
     joined: BTreeMap<String, String>,
     /// Takes being moved to the room's Google Drive.
     moving: Option<transfer::Moving>,
+    /// The room has a Google Drive linked (the Move button needs one).
+    drive_linked: bool,
     /// The room clock, the click and the play for everyone.
     together: Together,
     /// The voice channel we're in (`jam:<id>` for a song's), and the room's names by member id.
@@ -574,6 +576,11 @@ impl JamState {
         fx.send.push(self.together.start_round(now));
         self.refresh(now, &mut fx);
         fx
+    }
+
+    /// Whether the room's Google Drive is linked.
+    pub fn set_drive_linked(&mut self, on: bool) {
+        self.drive_linked = on;
     }
 
     /// This member's jam key from the welcome, for the room's downloads.
@@ -1468,7 +1475,7 @@ impl JamState {
                 news: o.news.changes.clone(),
                 meter,
                 unused,
-                movable: self.movable().len(),
+                movable: self.movable_here(),
             }
         });
         let revision = self.vm.revision;

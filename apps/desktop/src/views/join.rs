@@ -171,6 +171,9 @@ impl Shell {
                     Some(Box::new(move |_, _| drop(no.send(AccountCommand::AddRooms(false))))),
                     cx,
                 );
+                if let Some(c) = self.confirm.as_mut() {
+                    c.no = "Keep them here";
+                }
             }
             AccountEvent::AskRemoveSecrets { some_stay } => {
                 let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
@@ -188,6 +191,9 @@ impl Shell {
                     })),
                     cx,
                 );
+                if let Some(c) = self.confirm.as_mut() {
+                    c.no = "Keep them";
+                }
             }
             // a recovery code is shown once: copied for you, since text here can't be selected
             AccountEvent::Recovery { code, reload } => {
@@ -210,6 +216,7 @@ impl Shell {
             AccountEvent::SettingsChanged => self.reload_synced(cx),
             AccountEvent::SignedOut => {
                 self.reload_synced(cx); // "remove my rooms" may have emptied them
+                self.account_mode(super::account::Mode::SignIn, cx); // not left on Create account
                 self.info = Some("Signed out.".into());
             }
             AccountEvent::Toast(t) => {

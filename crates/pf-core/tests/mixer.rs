@@ -2081,3 +2081,16 @@ fn taking_an_instrument_strips_last_amp_out_turns_its_hear_off() {
         first_output: 0
     }));
 }
+
+/// The starter of a play for everyone is put on Everyone like a joiner (the app sends `Together(true)` for both), and
+/// goes back to its earlier pick when the play ends.
+#[test]
+fn a_starter_of_a_play_for_everyone_follows_it_too() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    assert_eq!(m.vm().plays_for, PlaysFor::Me);
+    m.apply(C::Together(true), &st);
+    assert_eq!(m.vm().plays_for, PlaysFor::Everyone);
+    m.apply(C::Together(false), &st);
+    assert_eq!(m.vm().plays_for, PlaysFor::Me);
+}
