@@ -32,6 +32,27 @@ fn init_logging(settings: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The mixer: its own task (pf-core), and the app's one engine fed from it on a plain thread (a pipe write may block).
+fn start_mixer(runtime: &tokio::runtime::Runtime, settings: &Path, mute_audio: bool) -> MixerWiring {
+    let (mixer, mixer_task) = pf_core::spawn_mixer(FileStorage::open(settings.join("mixer.json")));
+    runtime.spawn(mixer_task);
+    let engine = Arc::new(Engine::default());
+    let (feed, mut changes) = (engine.clone(), mixer.engine);
+    std::thread::spawn(move || {
+        while let Some(c) = changes.blocking_recv() {
+            feed.apply(&c);
+        }
+    });
+    MixerWiring {
+        commands: mixer.commands,
+        vm: mixer.vm,
+        engine,
+        state_dir: settings.join("engine"),
+        // --mute-audio: never start the engine, so no device opens and nothing plays
+        mute_audio,
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse. No auto-apply:
@@ -55,24 +76,10 @@ fn main() -> anyhow::Result<()> {
         .context("starting the core runtime")?;
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
-    // the mixer: its own task (pf-core), the app's one engine fed from it on a plain thread (a pipe write may block)
-    let (mixer, mixer_task) = pf_core::spawn_mixer(FileStorage::open(settings.join("mixer.json")));
-    runtime.spawn(mixer_task);
-    let engine = Arc::new(Engine::default());
-    let (feed, mut changes) = (engine.clone(), mixer.engine);
-    std::thread::spawn(move || {
-        while let Some(c) = changes.blocking_recv() {
-            feed.apply(&c);
-        }
-    });
-    let mixer = MixerWiring {
-        commands: mixer.commands,
-        vm: mixer.vm,
-        engine,
-        state_dir: settings.join("engine"),
-        // --mute-audio: never start the engine, so no device opens and nothing plays
-        mute_audio: args.mute_audio,
-    };
+    let mixer = start_mixer(&runtime, &settings, args.mute_audio);
+    let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
+    let (share, share_task) = pf_core::spawn_share(capture);
+    runtime.spawn(share_task);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
     application().run(move |cx| {
@@ -97,9 +104,18 @@ fn main() -> anyhow::Result<()> {
             }),
             ..Default::default()
         };
-        let updater: Box<dyn Updater> = match args.fake_update.as_deref().and_then(FakeUpdater::parse) {
-            Some(state) => Box::new(FakeUpdater::starting_in(state)),
-            None => Box::new(VelopackUpdater::start()),
+        let updater: Box<dyn Updater> = if let Some(state) = args.fake_update.as_deref().and_then(FakeUpdater::parse) {
+            Box::new(FakeUpdater::starting_in(state))
+        } else {
+            let updater = VelopackUpdater::start();
+            let on_quit = updater.clone();
+            // a downloaded update installs as the app quits (today's install on quit)
+            cx.on_app_quit(move |_| {
+                on_quit.install_on_quit();
+                async {}
+            })
+            .detach();
+            Box::new(updater)
         };
         if args.open_mixer {
             pf_desktop::mixer::open(mixer.clone(), cx).detach();
@@ -112,6 +128,8 @@ fn main() -> anyhow::Result<()> {
             people: core.people,
             mixer,
             events: core.events,
+            share,
+            previews,
             server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
             settings,
             started,
