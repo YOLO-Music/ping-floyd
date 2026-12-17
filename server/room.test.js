@@ -2253,6 +2253,19 @@ test(
     const get = (key = wa.jamKey) => http(`/jam/blob/${blob}?key=${key}`);
     assert.deepEqual(new Uint8Array(await (await get()).arrayBuffer()), bytes);
 
+    // Range: a media element streams and seeks with 206s, across the 1 MB row boundary too
+    const ranged = (r) => http(`/jam/blob/${blob}?key=${wa.jamKey}`, { headers: { Range: r } });
+    const whole = await get();
+    assert.deepEqual([whole.status, whole.headers.get('Accept-Ranges')], [200, 'bytes']);
+    const edge = 2 ** 20;
+    for (const [r, from, to] of [['bytes=0-9', 0, 9], [`bytes=${edge - 5}-${edge + 4}`, edge - 5, edge + 4], [`bytes=${edge + 7}-`, edge + 7, bytes.length - 1], ['bytes=-100', bytes.length - 100, bytes.length - 1]]) {
+      const res = await ranged(r);
+      assert.equal(res.status, 206, r);
+      assert.equal(res.headers.get('Content-Range'), `bytes ${from}-${to}/${bytes.length}`, r);
+      assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes.subarray(from, to + 1), r);
+    }
+    assert.equal((await ranged(`bytes=${bytes.length + 5}-`)).status, 416);
+
     // a join deletes audio rows no song lists: a riff's are listed by its message, so they stay
     const b = client('riffs', { ip: '198.51.100.41' });
     await b.join('bob', 'pw');
