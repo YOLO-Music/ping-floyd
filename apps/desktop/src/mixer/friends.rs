@@ -1,0 +1,262 @@
+//! The mixer's Friends view (My ears): where friends play (the output pair), Mute instr. and Deafen in one row, then
+//! a strip per friend in your call with their Voice and Instrument faders and Mutes.
+
+use std::rc::Rc;
+
+use gpui::{
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, rgb,
+};
+use pf_core::{CallVm, Command, MixerCommand, PeopleVm};
+use pf_proto::Voice;
+use tokio::sync::{mpsc, watch};
+
+use super::{BLUE, LIT, MixerWindow, chip, lamp, sends};
+use crate::palette::pal;
+use crate::views::call_model::{CallAction, CallFeed};
+use crate::views::call_view::OnAction;
+use crate::views::ears::{ears_vm, fader_row};
+
+/// What the Friends view needs of the app: who is here, our call, and where My ears changes go.
+#[derive(Clone)]
+pub struct FriendsLink {
+    /// To the Store: My ears, Mute instr., Deafen.
+    pub commands: mpsc::UnboundedSender<Command>,
+    /// Who is here, with each friend's My ears.
+    pub people: watch::Receiver<pf_core::PeopleVm>,
+    /// Our call: the channel, Mute and Deafen, Mute instr.
+    pub room: watch::Receiver<pf_core::RoomVm>,
+}
+
+/// The view's live copy of the room.
+#[derive(Default)]
+pub(crate) struct Friends {
+    pub people: PeopleVm,
+    pub call: CallVm,
+}
+
+impl MixerWindow {
+    /// Follows who is here and our call while the window is open.
+    pub(crate) fn follow_friends(link: &FriendsLink, cx: &mut Context<Self>) {
+        let (mut people, mut room) = (link.people.clone(), link.room.clone());
+        cx.spawn(async move |this, cx| {
+            loop {
+                let p = people.borrow_and_update().clone();
+                let c = room.borrow_and_update().call.clone();
+                let alive = this.update(cx, |m, cx| {
+                    m.friends = Friends { people: p, call: c };
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+                tokio::select! {
+                    r = people.changed() => if r.is_err() { break },
+                    r = room.changed() => if r.is_err() { break },
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn to_core(&self, c: Command) {
+        let _ = self.link.commands.send(c); // the Store runs until quit
+    }
+
+    /// The top row: where friends play, Mute instr. and Deafen.
+    fn friends_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let call = &self.friends.call;
+        let this = cx.weak_entity();
+        let mut outputs = div()
+            .id("outputs")
+            .role(Role::RadioGroup)
+            .aria_label("Where you hear friends")
+            .flex()
+            .gap(gpui::rems(1. / 16.));
+        for o in &self.vm.outputs {
+            let first = o.channel.unwrap_or(0);
+            outputs = outputs.child(
+                div()
+                    .id(("output", usize::from(first)))
+                    .role(Role::RadioButton)
+                    .aria_label(format!("Hear friends on {}", o.text))
+                    .aria_toggled(if o.picked {
+                        accesskit::Toggled::True
+                    } else {
+                        accesskit::Toggled::False
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .px_2()
+                    .h(gpui::rems(22. / 16.))
+                    .flex()
+                    .items_center()
+                    .text_size(gpui::rems(11. / 16.))
+                    .bg(rgb(if o.picked { BLUE } else { pal().row }))
+                    .text_color(rgb(if o.picked { pal().bg } else { pal().text }))
+                    .child(o.text.clone())
+                    .on_click(sends(&this, MixerCommand::Output(first))),
+            );
+        }
+        let (muted, deafened, off) = (call.muted, call.deafened, call.instruments_off);
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(div().text_color(rgb(pal().muted)).child("Output"))
+            .child(outputs)
+            .child(
+                lamp(
+                    "instruments-off",
+                    "Mute friends' instruments".into(),
+                    "Mute instr.",
+                    off,
+                    LIT,
+                )
+                .flex_none()
+                .px_2()
+                .on_click(cx.listener(move |m, _, _, _| m.to_core(Command::SetInstrumentsOff(!off)))),
+            )
+            .child(
+                lamp("deafen", "Deafen".into(), "Deafen", deafened, LIT)
+                    .flex_none()
+                    .px_2()
+                    .on_click(cx.listener(move |m, _, _, _| {
+                        m.to_core(Command::SetMic {
+                            muted,
+                            deafened: !deafened,
+                        });
+                    })),
+            )
+    }
+
+    /// The Friends view.
+    pub(crate) fn render_friends(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (call, people) = (&self.friends.call, &self.friends.people);
+        let view = div()
+            .id("friends")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .child(self.friends_row(cx));
+        let here: Vec<_> = match &call.voice {
+            Some(ch) => (people.members.iter())
+                .filter(|p| !p.is_me && p.voice == Voice::In(ch.clone()))
+                .collect(),
+            None => vec![],
+        };
+        if here.is_empty() {
+            let text = if call.voice.is_some() {
+                "Nobody else is in your voice channel yet"
+            } else {
+                "Join a voice channel: each friend there gets a strip here, only for you"
+            };
+            return view.child(div().text_color(rgb(pal().muted)).child(text));
+        }
+        // shortcut: both faders always and no meters; the call's feed (who sends an instrument, their levels) lives
+        // in the main window's call view, and comes here with ADR-026's meter feed
+        let feed = CallFeed {
+            instruments: here.iter().map(|p| p.id.clone()).collect(),
+            instruments_off: call.instruments_off,
+            ..CallFeed::default()
+        };
+        let link = self.link.commands.clone();
+        let on: OnAction = Rc::new(move |a: CallAction, _, _| {
+            if let Some(c) = a.command() {
+                let _ = link.send(c);
+            }
+        });
+        let mut strips = div().flex().flex_wrap().gap_2();
+        for p in here {
+            let Some(vm) = ears_vm(people, &feed, &p.id, 0) else {
+                continue;
+            };
+            let mut strip = div()
+                .id(gpui::ElementId::Name(format!("friend-{}", p.id.0).into()))
+                .role(Role::Group)
+                .aria_label(format!("{}, only for you", vm.name))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .w(gpui::rems(232. / 16.))
+                .bg(rgb(pal().panel))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(gpui::rems(22. / 16.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(vm.color))
+                                .text_color(rgb(pf_core::people::ink_on(vm.color)))
+                                .child(vm.initial.clone()),
+                        )
+                        .child(vm.name.clone()),
+                );
+            for f in &vm.faders {
+                let key = format!("mixer-{}", p.id.0); // one id per friend's fader
+                strip = strip.child(fader_row(&key, f, &vm.name, vm.ears, None, &on, window, cx));
+            }
+            strips = strips.child(strip);
+        }
+        view.child(strips)
+    }
+
+    /// Inputs and Friends, as tabs (← → move between them).
+    pub(crate) fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tab = |id: &'static str, text: &'static str, on: bool| {
+            chip(id, text.into(), text.into())
+                .role(Role::Tab)
+                .aria_selected(on)
+                .bg(rgb(if on { BLUE } else { pal().row }))
+                .text_color(rgb(if on { pal().bg } else { pal().text }))
+        };
+        let friends = self.friends_view;
+        div()
+            .id("views")
+            .role(Role::TabList)
+            .aria_label("Mixer views")
+            .flex()
+            .gap(gpui::rems(1. / 16.))
+            .on_key_down(
+                cx.listener(|m, e: &gpui::KeyDownEvent, _, cx| match e.keystroke.key.as_str() {
+                    "left" => m.show_friends(false, cx),
+                    "right" => m.show_friends(true, cx),
+                    _ => {}
+                }),
+            )
+            .child(
+                tab("view-inputs", "Inputs", !friends).on_click(cx.listener(|m, _, _, cx| m.show_friends(false, cx))),
+            )
+            .child(
+                tab("view-friends", "Friends", friends).on_click(cx.listener(|m, _, _, cx| m.show_friends(true, cx))),
+            )
+    }
+
+    /// Switches the view and remembers it; leaving Inputs closes a strip's popover.
+    fn show_friends(&mut self, on: bool, cx: &mut Context<Self>) {
+        use pf_core::Storage as _;
+        if on {
+            self.open = None;
+            self.adding = false;
+            self.name = None;
+        }
+        self.friends_view = on;
+        self.saved.set(VIEW, if on { "friends" } else { "inputs" });
+        cx.notify();
+    }
+}
+
+/// The key the shown view is remembered under.
+pub(crate) const VIEW: &str = "mixerView";

@@ -49,6 +49,7 @@ fn start_audio(
     calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
     commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
     media: pf_desktop::media::CallMedia,
+    friends: pf_desktop::mixer::FriendsLink,
 ) -> (MixerWiring, Option<call::CallView>) {
     let mut saved = FileStorage::open(settings.join("mixer.json"));
     if let Some(base) = pf_desktop::settings_base() {
@@ -85,6 +86,7 @@ fn start_audio(
         engine,
         mute_audio,
         saved,
+        friends,
     };
     (wiring, call)
 }
@@ -142,6 +144,11 @@ fn main() -> anyhow::Result<()> {
         core.calls,
         core.commands.clone(),
         media.clone(),
+        pf_desktop::mixer::FriendsLink {
+            commands: core.commands.clone(),
+            people: core.people.clone(),
+            room: core.room.clone(),
+        },
     );
     // files in chat: test copies (--mute-audio) stay on loopback, as their calls do
     let files = pf_desktop::files::spawn(
