@@ -1,5 +1,6 @@
-//! The control pipe's messages (the child's stdin and stdout): each a little-endian `u32` length, then that many
-//! bytes of JSON. Audio and meters never go here: they're in shared memory (`shm`).
+//! The control channel's messages: requests on the child's stdin, events on a pipe of their own (never its
+//! stdout, which plug-ins print to). Each is a little-endian `u32` length, then that many bytes of JSON. Audio
+//! and meters never go here: they're in shared memory (`shm`).
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -7,8 +8,8 @@ use std::path::PathBuf;
 use pf_audio::{Db, InputRoute, Mix};
 use serde::{Deserialize, Serialize};
 
-/// The longest message either side takes: a plug-in state as a JSON byte array can be several MB.
-const MAX_MESSAGE: usize = 64 << 20;
+/// The longest message either side writes or reads. Plug-in states go as base64, so this holds ~48 MB of them.
+pub(crate) const MAX_MESSAGE: usize = 64 << 20;
 
 /// What the app asks of the engine.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,6 +69,21 @@ pub enum Request {
         /// The slot.
         slot: usize,
     },
+    /// A new order for one strip's slots (a drag within the strip): slot `i` takes what was in `order[i]`.
+    Reorder {
+        /// The strip's index.
+        strip: usize,
+        /// Each of 0 to 14 once.
+        order: Vec<usize>,
+    },
+    /// Swaps two slots, on one strip or two (a drag to another strip): the running plug-ins move, state and
+    /// editor and all.
+    Move {
+        /// One slot, as (strip, slot).
+        from: (usize, usize),
+        /// The other.
+        to: (usize, usize),
+    },
 }
 
 /// What the engine tells the app.
@@ -95,9 +111,31 @@ pub enum EngineEvent {
         /// Its chain's latency.
         frames: usize,
     },
+    /// The device stopped by itself (unplugged, or its driver reset) and was closed. The `Client` opens it again
+    /// from its state, as after a crash but with no strike; `Opened` says it's back.
+    Ended {
+        /// Why, from the driver.
+        reason: String,
+    },
+    /// A plug-in's state changed (a knob in its editor): the app keeps it, so a restart and the saved rack bring
+    /// it back. Polled every few seconds; only sent when it differs.
+    State {
+        /// The strip.
+        strip: usize,
+        /// The slot.
+        slot: usize,
+        /// The plug-in's uid, so a state never lands on a plug-in placed since.
+        uid: String,
+        /// Its component's bytes.
+        #[serde(with = "base64_bytes")]
+        component: Vec<u8>,
+        /// Its controller's bytes.
+        #[serde(with = "base64_bytes")]
+        controller: Vec<u8>,
+    },
     /// Something asked couldn't be done; `reason` is the underlying error.
     Failed {
-        /// What was asked: "open", "devices", "insert", "editor" or "strips".
+        /// What was asked: "open", "devices", "insert", "editor", "strips", "request" or "state".
         what: String,
         /// The strip and slot it was about, if any.
         at: Option<(usize, usize)>,
@@ -168,6 +206,10 @@ pub struct StripSpec {
     pub mix: MixSpec,
     /// Its slots, top to bottom; past 15 are ignored.
     pub slots: Vec<Option<SlotSpec>>,
+    /// Sent on the instrument track (its own track to friends, which each turns up or down on its own) instead
+    /// of the voice track: every Low latency strip.
+    #[serde(default)]
+    pub instrument: bool,
 }
 
 /// Which device inputs feed a strip.
@@ -227,51 +269,75 @@ pub enum InsertSpec {
         bundle: PathBuf,
         /// The class id, 32 hex digits.
         class: String,
-        /// Its saved state's component bytes, if any.
-        #[serde(default)]
+        /// Its saved state's component bytes, if any (base64 on the wire).
+        #[serde(default, with = "base64_bytes")]
         component: Vec<u8>,
-        /// Its saved state's controller bytes.
-        #[serde(default)]
+        /// Its saved state's controller bytes (base64 on the wire).
+        #[serde(default, with = "base64_bytes")]
         controller: Vec<u8>,
+    },
+    /// An Audio Unit (Mac only; elsewhere the engine answers `Failed`), by its component description.
+    /// The fields are Apple's `AudioComponentDescription` names: `kind` is this enum's tag.
+    Au {
+        /// Its type code (`aufx`, `aumf`), as a big-endian four-char code.
+        component_type: u32,
+        /// Its subtype code.
+        sub_type: u32,
+        /// Its manufacturer code.
+        manufacturer: u32,
+        /// Its saved state: the `ClassInfo` binary plist pf-plugins' `AuPlugin::state` writes, if any (base64 on the
+        /// wire).
+        #[serde(default, with = "base64_bytes")]
+        state: Vec<u8>,
     },
     /// Test-only: aborts the engine process on its first block (the crash-marker test). Refused unless the
     /// engine was started with `--test-inserts`.
     TestAbort,
 }
 
-/// `last-plugins.json` in the engine's state folder: the plug-ins live in each strip, rewritten before every
-/// change, so the supervisor can name the one that was running when the engine died.
+/// `last-plugins.json` in the engine's state folder: every plug-in instance the engine holds (running, being
+/// loaded, or on its way out), rewritten (whole, by a rename) before each change, so the supervisor can name the
+/// one the crash marker points at when the engine dies.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LivePlugins {
-    /// Per strip, per slot: the plug-in there, unless empty or bypassed (and so not loaded).
-    pub(crate) strips: Vec<Vec<Option<LivePlugin>>>,
+    /// The engine process that wrote it: a file left by another engine names nothing.
+    pub(crate) pid: u32,
+    pub(crate) plugins: Vec<LivePlugin>,
 }
 
-/// One live plug-in.
+/// One plug-in instance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LivePlugin {
+    /// What the crash marker holds while it runs or loads: never 0, never reused within one engine.
+    pub(crate) id: u32,
     pub(crate) uid: String,
     pub(crate) name: String,
+    /// Its (strip, slot) in the layout the app last sent; `None` once it's on its way out.
+    pub(crate) at: Option<(usize, usize)>,
 }
 
 /// The file's name.
 pub(crate) const LIVE_PLUGINS: &str = "last-plugins.json";
 
 impl LivePlugins {
-    pub(crate) fn of(strips: &[StripSpec]) -> Self {
-        let live = |s: &Option<SlotSpec>| {
-            s.as_ref().filter(|s| !s.bypass).map(|s| LivePlugin {
-                uid: s.uid.clone(),
-                name: s.name.clone(),
-            })
-        };
-        Self {
-            strips: strips.iter().map(|st| st.slots.iter().map(live).collect()).collect(),
-        }
+    pub(crate) fn find(&self, id: u32) -> Option<&LivePlugin> {
+        (id != 0).then(|| self.plugins.iter().find(|p| p.id == id)).flatten()
+    }
+}
+
+/// Base64 for plug-in states: a JSON number array took ~3.5 bytes a byte.
+mod base64_bytes {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(bytes))
     }
 
-    pub(crate) fn at(&self, strip: usize, slot: usize) -> Option<&LivePlugin> {
-        self.strips.get(strip)?.get(slot)?.as_ref()
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(d)?;
+        STANDARD.decode(text).map_err(serde::de::Error::custom)
     }
 }
 
@@ -314,13 +380,33 @@ impl Default for MixSpec {
     }
 }
 
-/// Writes one message.
-pub(crate) fn write<T: Serialize>(out: &mut impl Write, message: &T) -> io::Result<()> {
+/// A message's body, refused (`InvalidInput`, nothing written) past what [`read`] takes.
+pub(crate) fn encode<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
     let body = serde_json::to_vec(message)?;
+    if body.len() > MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "a {} MB message, over the {} MB limit",
+                body.len() >> 20,
+                MAX_MESSAGE >> 20
+            ),
+        ));
+    }
+    Ok(body)
+}
+
+/// Writes one message body from [`encode`].
+pub(crate) fn write_body(out: &mut impl Write, body: &[u8]) -> io::Result<()> {
     let len = u32::try_from(body.len()).map_err(|_| io::Error::other("message too long"))?;
     out.write_all(&len.to_le_bytes())?;
-    out.write_all(&body)?;
+    out.write_all(body)?;
     out.flush()
+}
+
+/// Writes one message; one [`read`] would refuse is refused here instead (`InvalidInput`, nothing written).
+pub(crate) fn write<T: Serialize>(out: &mut impl Write, message: &T) -> io::Result<()> {
+    write_body(out, &encode(message)?)
 }
 
 /// Reads one message; `Ok(None)` at a clean end of the stream. A body that isn't a `T` is `InvalidData`, after
@@ -345,7 +431,9 @@ pub(crate) fn read<T: for<'de> Deserialize<'de>>(input: &mut impl Read) -> io::R
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendKind, Request, StripSpec, read, write};
+    use std::io::ErrorKind;
+
+    use super::{BackendKind, EngineEvent, InsertSpec, MAX_MESSAGE, Request, SlotSpec, StripSpec, read, write};
 
     #[test]
     fn messages_round_trip_length_prefixed() {
@@ -359,7 +447,12 @@ mod tests {
                     input: super::InputSpec::Mono(0),
                     mix: super::MixSpec::default(),
                     slots: vec![None],
+                    instrument: true,
                 }],
+            },
+            Request::Move {
+                from: (0, 1),
+                to: (1, 0),
             },
             Request::Devices {
                 backend: BackendKind::Null,
@@ -377,8 +470,73 @@ mod tests {
     }
 
     #[test]
+    fn an_audio_unit_slot_round_trips_tagged_au() {
+        let slot = super::SlotSpec {
+            uid: "au:aufx:dely:appl".into(),
+            name: "AUDelay".into(),
+            insert: super::InsertSpec::Au {
+                component_type: u32::from_be_bytes(*b"aufx"),
+                sub_type: u32::from_be_bytes(*b"dely"),
+                manufacturer: u32::from_be_bytes(*b"appl"),
+                state: vec![0x62, 0x70, 0x6c, 0x69],
+            },
+            bypass: false,
+        };
+        let json = serde_json::to_string(&slot).unwrap();
+        assert!(json.contains(r#""kind":"au""#), "{json}");
+        assert_eq!(serde_json::from_str::<super::SlotSpec>(&json).unwrap(), slot);
+        let stateless =
+            r#"{"uid":"u","name":"n","insert":{"kind":"au","component_type":1,"sub_type":2,"manufacturer":3}}"#;
+        assert!(
+            serde_json::from_str::<super::SlotSpec>(stateless).is_ok(),
+            "the state is optional"
+        );
+    }
+
+    #[test]
     fn an_oversized_length_is_refused_before_allocating() {
         let mut input: &[u8] = &u32::MAX.to_le_bytes();
-        assert!(read::<Request>(&mut input).is_err());
+        let e = read::<Request>(&mut input).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}"); // not read_exact's end of input
+    }
+
+    fn vst3(component: Vec<u8>) -> SlotSpec {
+        SlotSpec {
+            uid: "vst3:x".into(),
+            name: "X".into(),
+            insert: InsertSpec::Vst3 {
+                bundle: "x.vst3".into(),
+                class: "0".repeat(32),
+                component,
+                controller: vec![1, 2],
+            },
+            bypass: false,
+        }
+    }
+
+    #[test]
+    fn plugin_state_goes_as_base64_not_a_number_array() {
+        let state: Vec<u8> = (0..=255).cycle().take(3_000).collect();
+        let json = serde_json::to_string(&vst3(state.clone())).unwrap();
+        assert!(json.len() < 4_200, "{} bytes for 3,000", json.len());
+        assert!(json.contains("\"controller\":\"AQI=\""), "{json}");
+        let back: SlotSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, vst3(state));
+    }
+
+    #[test]
+    fn a_message_too_long_to_read_is_refused_on_write_with_nothing_written() {
+        let huge = Request::Place {
+            strip: 0,
+            slot: 0,
+            insert: Some(vst3(vec![0; MAX_MESSAGE / 4 * 3 + 3])), // its base64 just past the limit
+        };
+        let mut pipe = Vec::new();
+        let e = write(&mut pipe, &huge).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        assert!(pipe.is_empty(), "the stream stays in step");
+        let event = EngineEvent::Ready;
+        write(&mut pipe, &event).unwrap();
+        assert_eq!(read::<EngineEvent>(&mut pipe.as_slice()).unwrap(), Some(event));
     }
 }

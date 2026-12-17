@@ -28,7 +28,7 @@ pub mod mac;
 mod module;
 mod plugin;
 mod processor;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod real_tests;
 mod scan;
 
