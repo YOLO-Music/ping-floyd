@@ -124,10 +124,7 @@ async fn mute_deafen_ears_and_quality_reach_the_calls() {
     let s = joined(&core, &mut net).await;
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
     roster(&s, &[(5, "alice", json!("lounge")), (6, "Bob", json!("lounge"))]);
-    let unity = Gains {
-        voice: 1.0,
-        instrument: 1.0,
-    };
+    let unity = Gains::UNITY;
     assert_eq!(gains(&mut core).await, unity);
 
     // My ears, by name whatever its case
@@ -146,7 +143,8 @@ async fn mute_deafen_ears_and_quality_reach_the_calls() {
         gains(&mut core).await,
         Gains {
             voice: 0.5,
-            instrument: 0.0
+            instrument: 0.0,
+            share: 1.0,
         }
     );
 

@@ -583,10 +583,7 @@ impl Calls {
     }
 
     fn apply(&self, p: &Playing) {
-        let g = self.gains.get(&p.from).copied().unwrap_or(Gains {
-            voice: 1.0,
-            instrument: 1.0,
-        });
+        let g = self.gains.get(&p.from).copied().unwrap_or(Gains::UNITY);
         let v = match p.kind {
             Kind::Voice => g.voice,
             Kind::Instrument => g.instrument,

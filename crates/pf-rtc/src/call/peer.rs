@@ -5,7 +5,7 @@ use libwebrtc::media_stream_track::MediaStreamTrack;
 use libwebrtc::peer_connection::TrackEvent;
 use libwebrtc::prelude::{
     AnswerOptions, IceCandidate, OfferOptions, PeerConnection, PeerConnectionFactory, PeerConnectionState,
-    RtcAudioTrack, RtcConfiguration, RtpSender, SdpType, SessionDescription, SignalingState,
+    RtcAudioTrack, RtcConfiguration, RtpSender, RtpTransceiverDirection, SdpType, SessionDescription, SignalingState,
 };
 use pf_proto::MemberId;
 use tokio::sync::mpsc::UnboundedSender;
@@ -50,6 +50,8 @@ pub(crate) struct Peer {
     pub(crate) kinds: Vec<TrackKind>,
     /// What its next stats poll compares with.
     pub(crate) window: super::stats::Window,
+    /// Our video senders on it, and its video coming in.
+    pub(crate) video: super::video::PeerVideo,
 }
 
 impl Peer {
@@ -88,6 +90,7 @@ impl Peer {
             receiving: Vec::new(),
             kinds: Vec::new(),
             window: super::stats::Window::default(),
+            video: super::video::PeerVideo::default(),
         })
     }
 
@@ -102,9 +105,14 @@ impl Peer {
     /// We decide this ourselves: libwebrtc's negotiation-needed event can be stale (its freshness check isn't
     /// exposed), and a stale offer from the answering side raced the starter's (a silent track, 1 run in 3).
     pub(crate) async fn offer(&self, ice_restart: bool) -> Result<Option<String>, Error> {
-        if self.pc.signaling_state() != SignalingState::Stable
-            || (!ice_restart && self.pc.transceivers().iter().all(|t| t.mid().is_some()))
-        {
+        // a new track (no mid yet) or a stopped share or camera needs an offer: libwebrtc drops a stopped
+        // transceiver once that's negotiated. Never `current_direction`: unset, it aborts the process.
+        let due = self
+            .pc
+            .transceivers()
+            .iter()
+            .any(|t| t.mid().is_none() || t.direction() == RtpTransceiverDirection::Stopped);
+        if self.pc.signaling_state() != SignalingState::Stable || (!ice_restart && !due) {
             return Ok(None);
         }
         // offer_to_receive_audio: None keeps our sendrecv transceivers receiving (the default would stop them)
@@ -174,6 +182,7 @@ impl Peer {
         for task in self.receiving.drain(..) {
             task.abort();
         }
+        self.video.close();
         self.pc.close();
     }
 }

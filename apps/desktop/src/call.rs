@@ -385,12 +385,11 @@ impl Bridge {
         let owners = lock(&self.owners).clone();
         for (slot, owner) in owners.iter().enumerate() {
             if let Some((id, kind)) = owner {
-                let g = self.gains.get(id).copied().unwrap_or(Gains {
-                    voice: 1.0,
-                    instrument: 1.0,
-                });
+                let g = self.gains.get(id).copied().unwrap_or(Gains::UNITY);
                 let gain = if *kind == TrackKind::Instrument {
                     g.instrument
+                } else if *kind == TrackKind::Share {
+                    g.share
                 } else {
                     g.voice
                 };

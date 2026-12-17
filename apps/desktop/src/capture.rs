@@ -79,7 +79,7 @@ impl Drop for Live {
 
 fn error_of(e: pf_capture::CaptureError) -> CaptureError {
     match e {
-        pf_capture::CaptureError::Unsupported(_) => CaptureError::Unsupported,
+        pf_capture::CaptureError::Unsupported(why) => CaptureError::Unsupported(why.into()),
         pf_capture::CaptureError::PermissionDenied => CaptureError::PermissionDenied,
         pf_capture::CaptureError::NotFound => CaptureError::NotFound,
         pf_capture::CaptureError::CameraBusy => CaptureError::Busy,
