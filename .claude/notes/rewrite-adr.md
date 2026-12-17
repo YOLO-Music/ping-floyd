@@ -452,7 +452,7 @@ The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated
 - **The toolchain.** `rust-toolchain.toml` pins one stable Rust version, edition 2024. It's bumped by its own PR.
 - **Formatting:** `rustfmt` with defaults (`max_width = 120` is the only setting).
 - **Lints,** set once in the workspace `Cargo.toml` `[workspace.lints]`, which every crate inherits:
-  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture` override it to `allow`; `pf-engine` only in its `os` module: shared memory and the editor windows' messages), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
+  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture`, `pf-mac` (AppKit and ServiceManagement: the Dock, permissions, the login item) override it to `allow`; `pf-engine` only in its `os` module: shared memory and the editor windows' messages), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
   - `clippy`: `all = "deny"`, `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks`, `todo`, `dbg_macro`, `print_stdout` = deny, plus `pedantic = "warn"` with the noisy ones allowed in one list.
 - **`unsafe`.** Every `unsafe` block has a `// SAFETY:` comment saying why it holds. Each C/C++ library gets exactly one wrapper crate, which exposes a safe API; nothing else touches its raw pointers.
 
