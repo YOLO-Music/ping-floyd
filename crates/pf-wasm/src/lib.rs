@@ -136,6 +136,7 @@ mod tests {
             profile: None,
             guest: true,
             devices: vec![],
+            ears: pf_core::Ears::default(),
         };
         let v = to_value(&p).unwrap();
         assert_eq!(

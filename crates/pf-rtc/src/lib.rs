@@ -14,10 +14,10 @@ mod sdp;
 
 pub use audio::{Sink, Source};
 #[cfg(any(windows, target_os = "macos"))]
-pub use call::{Calls, Config, Input, Mode, Output, TrackKind};
+pub use call::{Buffer, Calls, Config, FIELD_TRIALS, Input, Mode, Output, Quality, TrackKind};
 pub use error::Error;
 pub use frame::{CHANNELS, FRAME, SAMPLES, pop_frame};
-pub use inbound::{Inbound, Incoming, RING, TARGET, ring};
+pub use inbound::{Inbound, Incoming, RING, STALL, TARGET, ring};
 pub use sdp::munge_opus;
 
 #[cfg(test)]

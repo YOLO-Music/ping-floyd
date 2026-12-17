@@ -17,12 +17,13 @@ pf-engine = { path = "../../crates/pf-engine" }
 pf-plugins = { path = "../../crates/pf-plugins" }
 pf-mac = { path = "../../crates/pf-mac" }
 pf-proto = { path = "../../crates/pf-proto" }
+pf-rtc = { path = "../../crates/pf-rtc" }
 # the jam room's Export: the decoder and writers; rubato brings imports to 48 kHz
 pf-files = { path = "../../crates/pf-files" }
 rubato = "5.1.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 jiff = "1"

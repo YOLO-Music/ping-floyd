@@ -1,0 +1,173 @@
+//! What the session tells the calls (#978): who to call, the room's signals, Mute and Deafen, gains, settings.
+#![allow(clippy::unwrap_used)] // test helpers
+
+use pf_core::testing::{FakeNet, FakeSocket, ServerEnd, TestClock};
+use pf_core::{AudioQuality, CallEvent, Command, Core, Ears, Gains, JoinRequest, RoomUrl, spawn};
+use pf_proto::{MemberId, Signal};
+use serde_json::{Value, json};
+
+fn start() -> (Core, FakeNet) {
+    let (socket, net) = FakeSocket::new();
+    let (core, task) = spawn(socket, TestClock::default());
+    tokio::spawn(task);
+    (core, net)
+}
+
+async fn next_json(s: &mut ServerEnd) -> Value {
+    loop {
+        let t = s.from_client.recv().await.unwrap();
+        if t != "ping" {
+            return serde_json::from_str(&t).unwrap();
+        }
+    }
+}
+
+async fn joined(core: &Core, net: &mut FakeNet) -> ServerEnd {
+    let req = JoinRequest {
+        url: RoomUrl("ws://x/room/jam".into()),
+        name: "alice".into(),
+        password: "pw".into(),
+        ..JoinRequest::default()
+    };
+    core.commands.send(Command::Join(Box::new(req))).unwrap();
+    let mut s = net.accept().await.unwrap();
+    assert_eq!(next_json(&mut s).await["t"], "join");
+    let welcome = json!({"t":"welcome","v":2,"id":5,"resume":"s","resumed":false,"channels":["general"],
+        "topics":{},"voiceChannels":["lounge","stage"],"history":{},"mine":[],"pics":{},"profiles":{},"board":[],
+        "emoji":[],"jams":[],"iceServers":[{"urls":"stun:example.org"}]});
+    s.to_client.send(welcome.to_string()).unwrap();
+    s
+}
+
+fn roster(s: &ServerEnd, list: &[(u32, &str, Value)]) {
+    let members: Vec<Value> = list
+        .iter()
+        .map(|(id, name, voice)| json!({"id":id,"name":name,"voice":voice,"admin":false}))
+        .collect();
+    s.to_client
+        .send(json!({"t":"members","members":members}).to_string())
+        .unwrap();
+}
+
+async fn next_call(core: &mut Core) -> CallEvent {
+    core.calls.recv().await.unwrap()
+}
+
+/// The next `Peers`, skipping the gains and mute events around it.
+async fn peers(core: &mut Core) -> Vec<MemberId> {
+    loop {
+        if let CallEvent::Peers {
+            members,
+            me,
+            ice_servers,
+        } = next_call(core).await
+        {
+            assert_eq!(me, MemberId(5));
+            assert_eq!(ice_servers.len(), 1);
+            return members;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn calls_follow_our_voice_channel_and_signals_pass_both_ways() {
+    let (mut core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    // in the roster but we're not in voice: nobody to call yet, and the calls hear nothing about it
+    roster(&s, &[(5, "alice", json!(false)), (6, "bob", json!("lounge"))]);
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    assert_eq!(next_json(&mut s).await["t"], "voice");
+    // only once the roster has us there too, and only those in our channel
+    roster(
+        &s,
+        &[
+            (5, "alice", json!("lounge")),
+            (6, "bob", json!("lounge")),
+            (7, "cy", json!("stage")),
+        ],
+    );
+    assert_eq!(peers(&mut core).await, vec![MemberId(6)]);
+
+    // a friend's signal goes to the calls; theirs to a friend goes on the socket
+    s.to_client
+        .send(json!({"t":"signal","from":6,"data":{"reset":true}}).to_string())
+        .unwrap();
+    loop {
+        if let CallEvent::Signal { from, data } = next_call(&mut core).await {
+            assert_eq!((from, data), (MemberId(6), Signal::Reset { reset: true }));
+            break;
+        }
+    }
+    let data = Signal::Reset { reset: true };
+    core.commands.send(Command::Signal { to: MemberId(6), data }).unwrap();
+    let sent = next_json(&mut s).await;
+    assert_eq!((sent["t"].as_str(), sent["to"].as_u64()), (Some("signal"), Some(6)));
+
+    // leaving hangs up everyone
+    core.commands.send(Command::SetVoice(None)).unwrap();
+    roster(&s, &[(5, "alice", json!(false)), (6, "bob", json!("lounge"))]);
+    assert_eq!(peers(&mut core).await, Vec::<MemberId>::new());
+}
+
+/// Bob's next gains.
+async fn gains(core: &mut Core) -> Gains {
+    loop {
+        if let CallEvent::Gains(g) = next_call(core).await {
+            return g[&MemberId(6)];
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn mute_deafen_ears_and_quality_reach_the_calls() {
+    let (mut core, mut net) = start();
+    let s = joined(&core, &mut net).await;
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    roster(&s, &[(5, "alice", json!("lounge")), (6, "Bob", json!("lounge"))]);
+    let unity = Gains {
+        voice: 1.0,
+        instrument: 1.0,
+    };
+    assert_eq!(gains(&mut core).await, unity);
+
+    // My ears, by name whatever its case
+    let ears = Ears {
+        volume: 0.5,
+        instrument_muted: true,
+        ..Ears::default()
+    };
+    core.commands
+        .send(Command::SetEars {
+            name: "bob".into(),
+            ears,
+        })
+        .unwrap();
+    assert_eq!(
+        gains(&mut core).await,
+        Gains {
+            voice: 0.5,
+            instrument: 0.0
+        }
+    );
+
+    // Deafen silences them and stops us sending
+    core.commands
+        .send(Command::SetMic {
+            muted: false,
+            deafened: true,
+        })
+        .unwrap();
+    let mut saw = (false, false);
+    while saw != (true, true) {
+        match next_call(&mut core).await {
+            CallEvent::Muted(true) => saw.0 = true,
+            CallEvent::Gains(g) if g[&MemberId(6)].voice == 0.0 => saw.1 = true,
+            _ => {}
+        }
+    }
+
+    core.commands
+        .send(Command::SetAudioQuality(AudioQuality::High))
+        .unwrap();
+    while next_call(&mut core).await != CallEvent::Quality(AudioQuality::High) {}
+}

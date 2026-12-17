@@ -189,11 +189,11 @@ jobs:
       - run: |
           dotnet tool install -g vpk --version 1.3.39-g8d2844f
           "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
-      - run: cargo build --release --locked -p pf-desktop
-      # vpk packs a whole folder, so give it just the exe.
+      - run: cargo build --release --locked -p pf-desktop -p pf-engine
+      # vpk packs a whole folder, so give it just the app and its audio engine (found beside it).
       - shell: bash
         run: |
-          mkdir -p target/pkg-win/bin && cp target/release/pf-desktop.exe target/pkg-win/bin/
+          mkdir -p target/pkg-win/bin && cp target/release/pf-desktop.exe target/release/pf-engine.exe target/pkg-win/bin/
           v=0.0.${{ github.run_number }} # a release tag packs its own version, as package-mac does
           case $GITHUB_REF in refs/tags/next-v*) v=${GITHUB_REF_NAME#next-v} ;; esac
           vpk pack --packId PingFloydNext --packVersion "$v" --packTitle "Ping Floyd Next" \

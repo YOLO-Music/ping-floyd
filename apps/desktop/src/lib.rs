@@ -1,4 +1,5 @@
 //! Next's identity and start-up files (ADR-003).
+pub mod call;
 pub mod capture;
 pub mod invite;
 pub mod jam_export;

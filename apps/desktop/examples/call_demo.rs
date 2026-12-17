@@ -33,6 +33,7 @@ fn person(id: u32, name: &str, voice: Option<&str>) -> PersonVm {
         profile: None,
         guest: false,
         devices: Vec::new(),
+        ears: pf_core::Ears::default(),
     }
 }
 
