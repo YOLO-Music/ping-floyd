@@ -214,6 +214,8 @@ pub fn bind_keys(cx: &mut App) {
     jam::bind_keys(cx);
 }
 
+use crate::palette::away_from;
+
 /// A labelled button a screen reader can find and press.
 fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     crate::widgets::a11y::focus_ring(
@@ -226,10 +228,13 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
             .px_3()
             .py_1()
             .rounded(gpui::rems(6. / 16.))
-            .bg(rgb(pal().accent))
             .text_color(rgb(pal().on_accent)),
     )
     .child(label)
+    .cursor_pointer()
+    .bg(rgb(pal().accent))
+    .hover(|s| s.bg(rgb(away_from(pal().accent, pal().on_accent, 0.12))))
+    .active(|s| s.bg(rgb(away_from(pal().accent, pal().on_accent, 0.22))))
 }
 
 /// The colours in force (the user's theme and accent).
@@ -250,10 +255,13 @@ fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -
             .px_3()
             .py_1()
             .rounded(gpui::rems(6. / 16.))
-            .bg(rgb(pal().row))
             .text_color(rgb(pal().text)),
     )
     .child(label)
+    .cursor_pointer()
+    .bg(rgb(pal().row))
+    .hover(|s| s.bg(rgb(away_from(pal().row, pal().text, 0.1))))
+    .active(|s| s.bg(rgb(away_from(pal().row, pal().text, 0.2))))
 }
 
 type Then = Box<dyn FnOnce(&mut Shell, &mut Context<Shell>)>;
