@@ -876,3 +876,50 @@ fn strong_noise_suppression_takes_hiss_down_and_off_passes_it_as_is() {
     block(&mut engine, &mut input, 1);
     assert_eq!(call_left(&mut c), hiss(3020), "off: the strip passes as is");
 }
+
+/// Strong noise suppression's 10 ms is the strip's latency while it's on, so the compensation lines it up; off, it
+/// goes (a bypassed one passes the input as is).
+#[test]
+fn strong_noise_suppressions_delay_is_reported_while_on() {
+    pf_dsp::Denoise::warm_thread();
+    let mic = Strip::new(InputRoute::Mono(0), listening()).with_denoise(true);
+    let (mut engine, mut c) = engine_with(vec![mic]);
+    block(&mut engine, &mut [0.0; N], 1);
+    let told = |frames| {
+        Some(Event::Latency {
+            strip: StripIndex(0),
+            frames,
+        })
+    };
+    assert_eq!(c.event(), told(pf_dsp::Denoise::LATENCY));
+    send(
+        &mut c,
+        Command::Noise {
+            strip: StripIndex(0),
+            on: false,
+        },
+    );
+    block(&mut engine, &mut [0.0; N], 1);
+    assert_eq!(c.event(), told(0));
+}
+
+/// A Strong strip warms its thread the block it arrives (the stream's start: it may allocate there), so its
+/// first frame of sound, later, allocates nothing.
+#[test]
+fn a_strong_strip_warms_its_thread_as_it_arrives() {
+    std::thread::spawn(|| {
+        let mic = Strip::new(InputRoute::Mono(0), listening()).with_denoise(true);
+        let (mut engine, _c) = engine_with(vec![mic]);
+        let (mut input, mut output) = ([0.0; N], [0.0; 2 * N]);
+        engine.process(
+            &Planar::try_new(&mut input, N).unwrap(),
+            &mut Planar::try_new(&mut output, N).unwrap(),
+        );
+        for n in 0..20 {
+            let mut sound: Vec<f32> = (0..N).map(|i| 0.2 * ((n * N + i) as f32 * 0.03).sin()).collect();
+            block(&mut engine, &mut sound, 1);
+        }
+    })
+    .join()
+    .unwrap();
+}

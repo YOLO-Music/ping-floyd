@@ -24,6 +24,9 @@ pub struct DeviceInfo {
     /// Buffer sizes the device can really deliver, with [`BufferSize::Device`] for a device fixed at
     /// its own period (shared WASAPI, a one-size ASIO driver); the picker offers only these.
     pub buffer_sizes: Vec<BufferSize>,
+    /// Each input's name where the driver gives one (ASIO, Core Audio), else empty: an interface's
+    /// "Loopback 1" and "Loopback 2" are found by it.
+    pub input_names: Vec<String>,
 }
 
 /// A device driver API on this OS.

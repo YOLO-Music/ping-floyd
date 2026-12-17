@@ -87,7 +87,7 @@ pub struct Hotkeys {
 impl Hotkeys {
     /// Starts the thread; `None` in a test copy and where this OS has no half yet.
     #[must_use]
-    #[allow(clippy::needless_pass_by_value)] // consumed by the Windows half
+    #[cfg_attr(not(windows), allow(clippy::needless_pass_by_value))] // only Windows consumes them
     pub fn start(events: UnboundedSender<HotEvent>) -> Option<Self> {
         if super::TEST_COPY.load(Ordering::Relaxed) {
             return None;
@@ -102,7 +102,7 @@ impl Hotkeys {
     }
 
     /// Makes `binds` (action, accelerator) the registered set; the ones the OS refuses come back as `Taken`.
-    #[allow(clippy::needless_pass_by_value)] // consumed by the Windows half
+    #[cfg_attr(not(windows), allow(clippy::needless_pass_by_value))]
     pub fn set(&self, binds: Vec<(String, String)>) {
         #[cfg(windows)]
         self.win.set(binds);
@@ -135,7 +135,6 @@ mod win {
     }
 
     impl Handle {
-        #[allow(clippy::needless_pass_by_value)] // consumed by the Windows half
         pub fn set(&self, binds: Vec<(String, String)>) {
             if self.sets.send(binds).is_ok() {
                 // SAFETY: posts to our own thread, whose queue exists (`start` waited for it).
@@ -146,7 +145,6 @@ mod win {
         }
     }
 
-    #[allow(clippy::needless_pass_by_value)] // consumed by the Windows half
     pub fn start(events: UnboundedSender<HotEvent>) -> Option<Handle> {
         let (sets, rx) = mpsc::channel();
         let (ready, up) = mpsc::channel();
