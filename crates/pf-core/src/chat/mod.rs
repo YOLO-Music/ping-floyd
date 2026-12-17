@@ -1,5 +1,7 @@
-//! Chat's pure logic for the UI: the message box's markdown, suggestions, drafts and recall.
-
+//! Chat helpers every UI shares: pure, headless, tested here.
 pub mod compose;
 pub mod drafts;
+pub mod look;
+pub mod slash;
 pub mod suggest;
+pub mod tools;
