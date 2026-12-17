@@ -1607,7 +1607,8 @@ function jamBatch(songs, msg, me, { now = Date.now(), ...opts }: JamCaps & { now
   const gone: string[] = [],
     drive = new Set<string>();
   for (const op of ops) {
-    if (!op || typeof op !== 'object' || typeof op.do !== 'string' || BATCH_NOT.includes(op.do) || (op.song !== undefined && op.song !== msg.song)) return { error: "That change can't go in a batch." };
+    if (!op || typeof op !== 'object' || typeof op.do !== 'string' || BATCH_NOT.includes(op.do) || (op.song !== undefined && op.song !== msg.song))
+      return { error: "That change can't go in a batch." };
     const r: any = jamChange(cur, { ...op, song: msg.song }, me, { now, ...opts });
     if (r.error) return r;
     if (!r.song) return { error: "That change can't go in a batch." };

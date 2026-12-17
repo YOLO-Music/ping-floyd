@@ -5736,11 +5736,35 @@ test('jam rules: jamBatch is all or none, each op sees the one before, freed fil
   const c = songs[0].tracks[0].clips[0];
   const before = JSON.stringify(songs);
   // ops see each other: a rename then a track named from the new state; delclip frees its blob once, even listed twice
-  const ok = jamBatch(songs, { do: 'batch', song: s, ops: [{ do: 'edit', name: 'Two' }, { do: 'addtrack', song: s }, { do: 'delclip', track: t, clip: c.id }] }, alice, { now: 9 });
+  const ok = jamBatch(
+    songs,
+    {
+      do: 'batch',
+      song: s,
+      ops: [
+        { do: 'edit', name: 'Two' },
+        { do: 'addtrack', song: s },
+        { do: 'delclip', track: t, clip: c.id }
+      ]
+    },
+    alice,
+    { now: 9 }
+  );
   assert.deepEqual([ok.song.name, ok.song.tracks.length, ok.song.changed, ok.freed], ['Two', 2, 9, ['blob-1']]);
   assert.equal(jamChange(songs, { do: 'batch', song: s, ops: [{ do: 'edit', name: 'Two' }] }, alice).song.name, 'Two', 'jamChange takes batch too');
   // the first error refuses it all
-  const bad = jamBatch(songs, { do: 'batch', song: s, ops: [{ do: 'edit', name: 'Three' }, { do: 'track', track: 999, name: 'x' }] }, alice);
+  const bad = jamBatch(
+    songs,
+    {
+      do: 'batch',
+      song: s,
+      ops: [
+        { do: 'edit', name: 'Three' },
+        { do: 'track', track: 999, name: 'x' }
+      ]
+    },
+    alice
+  );
   assert.match(bad.error, /track is gone/);
   assert.equal(JSON.stringify(songs), before, 'nothing changed');
   // bounds and forbidden ops (also nested)
@@ -5783,7 +5807,16 @@ test('jam req: echoed to the sender only (on the song and on a refusal), a batch
   a.send({ t: 'jam', do: 'batch', song, req: 11, ops: [{ do: 'edit', name: 'Y' }, { do: 'addtrack' }] });
   const [ba, bb] = [await a.next('jamSong'), await b.next('jamSong')];
   assert.deepEqual([ba.req, bb.req, ba.song.name, ba.song.tracks.length, bb.song.name], [11, undefined, 'Y', 3, 'Y']);
-  a.send({ t: 'jam', do: 'batch', song, req: 12, ops: [{ do: 'edit', name: 'Z' }, { do: 'track', track: 999 }] });
+  a.send({
+    t: 'jam',
+    do: 'batch',
+    song,
+    req: 12,
+    ops: [
+      { do: 'edit', name: 'Z' },
+      { do: 'track', track: 999 }
+    ]
+  });
   const bad = await a.next('notice');
   assert.deepEqual([bad.text, bad.req], ['That track is gone.', 12]);
   a.send({ t: 'jam', do: 'batch', song, req: 13, ops: Array.from({ length: 17 }, () => ({ do: 'edit', name: 'Q' })) });

@@ -4084,7 +4084,16 @@ test('jam req and batch (room server): req echoed to the sender only and on a re
   a.send({ t: 'jam', do: 'batch', song, req: 11, ops: [{ do: 'edit', name: 'Y' }, { do: 'addtrack' }] });
   const [ba, bb] = [await a.next('jamSong'), await b.next('jamSong')];
   assert.deepEqual([ba.req, bb.req, ba.song.name, ba.song.tracks.length, bb.song.tracks.length], [11, undefined, 'Y', 2, 2]);
-  a.send({ t: 'jam', do: 'batch', song, req: 12, ops: [{ do: 'edit', name: 'Z' }, { do: 'track', track: 999 }] });
+  a.send({
+    t: 'jam',
+    do: 'batch',
+    song,
+    req: 12,
+    ops: [
+      { do: 'edit', name: 'Z' },
+      { do: 'track', track: 999 }
+    ]
+  });
   const bad = await a.next('notice');
   assert.deepEqual([bad.text, bad.req], ['That track is gone.', 12]);
   a.send({ t: 'jam', do: 'batch', song, req: 13, ops: Array.from({ length: 17 }, () => ({ do: 'edit', name: 'Q' })) });
@@ -4099,7 +4108,16 @@ test('jam req and batch (room server): req echoed to the sender only and on a re
   await c.next('welcome');
   c.send({ t: 'jam', do: 'new', name: 'L' });
   const s2 = (await c.next('jamSong')).song.id;
-  for (let i = 0; i < 19; i++) c.send({ t: 'jam', do: 'batch', song: s2, ops: [{ do: 'edit', name: 'n' + i }, { do: 'edit', name: 'm' + i }] });
+  for (let i = 0; i < 19; i++)
+    c.send({
+      t: 'jam',
+      do: 'batch',
+      song: s2,
+      ops: [
+        { do: 'edit', name: 'n' + i },
+        { do: 'edit', name: 'm' + i }
+      ]
+    });
   for (let i = 0; i < 19; i++) await c.next('jamSong');
   c.send({ t: 'jam', do: 'batch', song: s2, ops: [{ do: 'edit', name: 'z' }] });
   assert.match((await c.next('notice')).text, /Slow down/);
