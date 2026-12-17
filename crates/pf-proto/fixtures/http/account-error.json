@@ -1,0 +1,4 @@
+[
+  {"error":"That username is taken."},
+  {"error":"Sign-up is by invitation here.","code":"privateServer"}
+]

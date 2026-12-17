@@ -1,0 +1,34 @@
+[package]
+name = "pf-rtc"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+rtrb = "0.3.2"
+rubato = { version = "5.1.1", default-features = false }
+thiserror = "2.0.21"
+pf-proto = { path = "../pf-proto" }
+# files in chat: the sender's {name, size, type} line
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# LiveKit ships libwebrtc prebuilts for Windows and Mac only among our desktops (Linux is dropped), so the calls
+# themselves build only there. Pinned exactly and patched (ADR-014): [patch.crates-io], third_party/livekit/.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+libwebrtc = "=0.5.0"
+# only for the patched `set_field_trials`, which libwebrtc doesn't expose; the version libwebrtc pins
+webrtc-sys = "=0.4.0"
+tokio = { version = "1.48", features = ["rt", "sync", "time", "macros"] }
+tokio-stream = "0.1.17"
+tracing = "0.1.41"
+
+[dev-dependencies]
+assert_no_alloc = "1.1.2"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+tokio = { version = "1.48", features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

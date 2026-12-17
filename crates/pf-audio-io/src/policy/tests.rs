@@ -1,0 +1,373 @@
+//! The device policy against made-up devices and backends: the cases today's `native-pick.test.js` covers.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+use pf_audio::{BufferSize, Planar, SampleRate};
+
+use super::*;
+use crate::StreamStats;
+
+fn devices(names: &[&str]) -> Vec<DeviceInfo> {
+    names
+        .iter()
+        .map(|&n| DeviceInfo {
+            id: DeviceId(n.into()),
+            name: n.into(),
+            inputs: 2,
+            outputs: 2,
+            sample_rates: vec![SampleRate::ENGINE],
+            buffer_sizes: vec![BufferSize::F128],
+            input_names: Vec::new(),
+        })
+        .collect()
+}
+
+const ASIO: [&str; 4] = [
+    "ASIO Stadium",
+    "Focusrite USB ASIO",
+    "NeuralDSP Quad Cortex",
+    "Realtek ASIO",
+];
+const MICS: [&str; 5] = [
+    "Analogue 1 + 2 (Focusrite USB Audio)",
+    "Microphone (Logitech BRIO)",
+    "Microphone (Realtek(R) Audio)",
+    "Quad Cortex (1+2) (Quad Cortex)",
+    "Microphone (Yeti Stereo Microphone)",
+];
+
+fn picked(p: Option<Pick<'_>>) -> (&'static str, String) {
+    match p {
+        Some(Pick::Asio(d)) => ("ASIO", d.name.clone()),
+        Some(Pick::WindowsAudio(d)) => ("Windows audio", d.name.clone()),
+        None => ("none", String::new()),
+    }
+}
+
+#[test]
+fn its_asio_driver_when_one_matches_else_the_same_device_through_windows_audio() {
+    let (asio, mics) = (devices(&ASIO), devices(&MICS));
+    let pick = |label, others: &[&str]| picked(device_for(label, &asio, &mics, others));
+    let asio_ = |n: &str| ("ASIO", n.to_owned());
+    let wasapi = |n: &str| ("Windows audio", n.to_owned());
+    assert_eq!(
+        pick("Analogue 1 + 2 (Focusrite USB Audio)", &[]),
+        asio_("Focusrite USB ASIO")
+    );
+    assert_eq!(
+        pick("Quad Cortex (1+2) (Quad Cortex)", &[]),
+        asio_("NeuralDSP Quad Cortex")
+    );
+    assert_eq!(
+        pick("Default - Microphone (Realtek(R) Audio)", &[]),
+        asio_("Realtek ASIO")
+    );
+    // no driver for it: Windows audio, by the endpoint name the browser shows around it
+    assert_eq!(
+        pick("Microphone (Logitech BRIO)", &[]),
+        wasapi("Microphone (Logitech BRIO)")
+    );
+    assert_eq!(
+        pick("Default - Microphone (Yeti Stereo Microphone) (046d:0ab7)", &[]),
+        wasapi("Microphone (Yeti Stereo Microphone)")
+    );
+    // no label (a saved strip): a driver matching another input, else the first
+    assert_eq!(
+        pick("", &["Analogue 1 + 2 (Focusrite USB Audio)"]),
+        asio_("Focusrite USB ASIO")
+    );
+    assert_eq!(pick("", &[]), asio_("ASIO Stadium"));
+    // no driver at all: another input's endpoint, else the first
+    assert_eq!(
+        picked(device_for("", &[], &mics, &["Microphone (Logitech BRIO)"])),
+        wasapi("Microphone (Logitech BRIO)")
+    );
+    assert_eq!(
+        picked(device_for("", &[], &mics, &[])),
+        wasapi("Analogue 1 + 2 (Focusrite USB Audio)")
+    );
+    assert_eq!(picked(device_for("", &[], &[], &[])).0, "none");
+}
+
+#[test]
+fn usb_only_breaks_a_tie() {
+    let drivers = devices(&["Focusrite Thunderbolt ASIO", "Focusrite USB ASIO"]);
+    let name = |l| asio_for(l, &drivers, &[]).map(|d| d.name.as_str());
+    assert_eq!(name("Analogue 1 + 2 (Focusrite USB Audio)"), Some("Focusrite USB ASIO"));
+    assert_eq!(
+        name("Analogue 1 + 2 (Focusrite Audio)"),
+        Some("Focusrite Thunderbolt ASIO"),
+        "a tie stays first"
+    );
+    let asio = devices(&ASIO);
+    assert_eq!(
+        asio_for("Microphone (Logitech BRIO)", &asio, &[]).map(|d| d.name.as_str()),
+        Some("ASIO Stadium"),
+        "nothing shared: the first"
+    );
+}
+
+#[test]
+fn exclusive_is_not_asked_for_when_the_browser_or_friends_output_needs_the_device() {
+    let (mic, out) = ("Microphone (Realtek(R) Audio)", Some("Speakers (Realtek(R) Audio)"));
+    assert!(!must_share(
+        mic,
+        out,
+        false,
+        &["Microphone (Logitech BRIO)"],
+        "Headphones (USB)"
+    ));
+    assert!(must_share(
+        mic,
+        out,
+        false,
+        &["Default - Microphone (Realtek(R) Audio)"],
+        "Headphones (USB)"
+    ));
+    assert!(must_share(
+        mic,
+        out,
+        false,
+        &[],
+        "Default - Speakers (Realtek(R) Audio)"
+    ));
+    assert!(
+        must_share(mic, out, true, &[], "Headphones (USB)"),
+        "Use shared mode is kept"
+    );
+    // one name for both sides: compared as its own output
+    assert!(must_share(
+        "Headset (Jabra Evolve)",
+        None,
+        false,
+        &[],
+        "Default - Headset (Jabra Evolve)"
+    ));
+    assert!(!must_share(
+        "Headset (Jabra Evolve)",
+        None,
+        false,
+        &[],
+        "Speakers (Realtek(R) Audio)"
+    ));
+}
+
+/// A made-up backend: refuses with `refuse`, else streams adding `clicks` dropouts per stats call.
+struct Fake {
+    name: &'static str,
+    refuse: Option<Error>,
+    clicks: u64,
+    calls: RefCell<Vec<String>>,
+}
+
+impl Fake {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            refuse: None,
+            clicks: 0,
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+struct FakeStream {
+    clicks: u64,
+    asked: Arc<AtomicU64>,
+}
+
+impl Stream for FakeStream {
+    fn stats(&self) -> StreamStats {
+        StreamStats {
+            dropouts: self.clicks * self.asked.fetch_add(1, Relaxed),
+            ..StreamStats::default()
+        }
+    }
+}
+
+impl Backend for Fake {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn devices(&self) -> Result<Vec<DeviceInfo>, Error> {
+        Ok(Vec::new())
+    }
+
+    fn open(&self, _: &DeviceId, config: StreamConfig, _: Box<dyn AudioCallback>) -> Result<Box<dyn Stream>, Error> {
+        self.calls.borrow_mut().push(format!("open {}", config.buffer.frames()));
+        match &self.refuse {
+            Some(e) => Err(e.clone()),
+            None => Ok(Box::new(FakeStream {
+                clicks: self.clicks,
+                asked: Arc::new(AtomicU64::new(0)),
+            })),
+        }
+    }
+}
+
+struct Silent;
+impl AudioCallback for Silent {
+    fn process(&mut self, _: &Planar<'_>, output: &mut Planar<'_>) {
+        output.silence();
+    }
+}
+
+fn config(buffer: BufferSize) -> StreamConfig {
+    StreamConfig {
+        sample_rate: SampleRate::ENGINE,
+        buffer,
+        inputs: 1,
+        outputs: 0,
+    }
+}
+
+fn open(exclusive: &Fake, shared: &Fake, exclusive_first: bool) -> Result<Opened, Error> {
+    let shared_try = Attempt {
+        backend: shared,
+        config: config(BufferSize::Device(std::num::NonZeroU32::new(480).unwrap())),
+        must_run_clean: false,
+    };
+    let tries = if exclusive_first {
+        vec![
+            Attempt {
+                backend: exclusive,
+                config: config(BufferSize::F64),
+                must_run_clean: true,
+            },
+            shared_try,
+        ]
+    } else {
+        vec![shared_try]
+    };
+    let waited = RefCell::new(Duration::ZERO);
+    let r = open_first(&DeviceId("mic".into()), &tries, &mut || Box::new(Silent), &|d| {
+        *waited.borrow_mut() += d;
+    });
+    assert!(*waited.borrow() <= SETTLE + LISTEN);
+    r
+}
+
+#[test]
+fn exclusive_first_kept_only_when_clean_else_shared_at_its_own_period() {
+    let (ex, sh) = (Fake::new("WASAPI exclusive"), Fake::new("WASAPI"));
+    let o = open(&ex, &sh, true).unwrap();
+    assert_eq!(
+        (o.path, o.config.buffer, o.refused),
+        ("WASAPI exclusive", BufferSize::F64, None)
+    );
+    assert!(sh.calls.borrow().is_empty());
+
+    let busy = Fake {
+        refuse: Some(Error::DeviceBusy),
+        ..Fake::new("WASAPI exclusive")
+    };
+    let o = open(&busy, &sh, true).unwrap();
+    assert_eq!(o.path, "WASAPI");
+    assert_eq!(o.config.buffer.frames(), 480);
+    assert_eq!(o.refused.as_deref(), Some("the audio device is busy"));
+
+    let clicks = Fake {
+        clicks: 3,
+        ..Fake::new("WASAPI exclusive")
+    };
+    let o = open(&clicks, &sh, true).unwrap();
+    assert_eq!(
+        (o.path, o.refused.as_deref()),
+        ("WASAPI", Some("it clicked in WASAPI exclusive"))
+    );
+
+    let ex = Fake::new("WASAPI exclusive");
+    assert_eq!(
+        open(&ex, &sh, false).unwrap().path,
+        "WASAPI",
+        "shared asked: straight there"
+    );
+    assert!(ex.calls.borrow().is_empty());
+
+    let rate = Fake {
+        refuse: Some(Error::Rate(Some(44_100))),
+        ..Fake::new("WASAPI")
+    };
+    assert!(
+        matches!(open(&busy, &rate, true), Err(Error::Rate(Some(44_100)))),
+        "the last error"
+    );
+}
+
+#[test]
+fn a_failed_open_says_where_to_set_48_khz_or_what_to_close() {
+    assert_eq!(
+        open_failed("Microphone (Yeti)", Api::WindowsAudio, &Error::Rate(Some(44_100))),
+        "Microphone (Yeti) runs at 44,100 Hz. Set it to 48,000 Hz (Sound settings → the device → Properties → Advanced), then pick it again."
+    );
+    assert_eq!(
+        open_failed("Quad Cortex", Api::CoreAudio, &Error::Rate(Some(96_000))),
+        "Quad Cortex runs at 96,000 Hz. Set it to 48,000 Hz (Audio MIDI Setup → the device → Format), then pick it again."
+    );
+    assert!(open_failed("Focusrite USB ASIO", Api::Asio, &Error::Rate(None)).contains("can't run at 48 kHz now"));
+    assert_eq!(
+        open_failed("Microphone (BRIO)", Api::WindowsAudio, &Error::DeviceBusy),
+        "Windows couldn't open Microphone (BRIO) (the audio device is busy). Close other apps using it, or install its maker's ASIO driver, then pick it again."
+    );
+    assert!(open_failed("Focusrite USB ASIO", Api::Asio, &Error::DeviceBusy).contains("close other apps"));
+    assert_eq!(thousands(48_000), "48,000");
+    assert_eq!(thousands(1_000_000), "1,000,000");
+    assert_eq!(thousands(800), "800");
+    assert!(no_device_how(Api::Asio).contains("ASIO driver is best"));
+    assert!(no_device_how(Api::CoreAudio).contains("Audio MIDI Setup"));
+}
+
+/// A stream that reports what it's given.
+struct Ended(StreamStats, Option<Error>);
+impl Stream for Ended {
+    fn stats(&self) -> StreamStats {
+        self.0
+    }
+
+    fn ended(&self) -> Option<Error> {
+        self.1.clone()
+    }
+}
+
+#[test]
+fn a_stream_that_stops_says_why_and_only_a_reset_reopens_by_itself() {
+    let none = StreamStats::default();
+    let moved = StreamStats {
+        rate_changes: 1,
+        ..none
+    };
+    assert_eq!(Stopped::of(&Ended(none, None)), None);
+    assert_eq!(
+        Stopped::of(&Ended(moved, None)),
+        Some(Stopped::RateMoved),
+        "closed even while it runs"
+    );
+    assert_eq!(
+        Stopped::of(&Ended(moved, Some(Error::DeviceGone))),
+        Some(Stopped::RateMoved),
+        "the rate first"
+    );
+    assert_eq!(
+        Stopped::of(&Ended(none, Some(Error::DeviceGone))),
+        Some(Stopped::Unplugged)
+    );
+    let reset = Stopped::of(&Ended(none, Some(Error::Reset))).unwrap();
+    assert!(reset.reopens_by_itself());
+    assert!(!Stopped::Unplugged.reopens_by_itself());
+    assert_eq!(
+        Stopped::Unplugged.says("Focusrite USB ASIO", Api::Asio),
+        "Focusrite USB ASIO stopped (unplugged?). Plug it back in, then pick it again."
+    );
+    assert!(
+        Stopped::RateMoved
+            .says("Speakers", Api::WindowsAudio)
+            .contains("Set it to 48,000 Hz (Sound settings")
+    );
+    assert!(matches!(
+        Stopped::of(&Ended(none, Some(Error::Driver("x".into())))),
+        Some(Stopped::Failed(_))
+    ));
+}

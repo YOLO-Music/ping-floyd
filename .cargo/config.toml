@@ -1,0 +1,11 @@
+# libwebrtc's Windows prebuilt needs the static CRT (/MT); the whole workspace links it from the start.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# pf-proto's ts-rs export (ADR-011): the generated types are checked in under server/gen, and CI fails if they drift.
+[env]
+TS_RS_EXPORT_DIR = { value = "server/gen", relative = true }
+TS_RS_LARGE_INT = "number"

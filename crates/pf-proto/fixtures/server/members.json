@@ -1,0 +1,8 @@
+[
+  {"t":"members","members":[
+    {"id":1,"name":"alice","voice":false,"admin":true},
+    {"id":2,"name":"bob","who":"g:0123456789abcdef","device":"laptop","voice":"lounge","admin":false,"lite":true,"rec":"song-1","recTracks":[1,2],"clip":true,"status":"jamming","emoji":"🎸","presence":"idle","activity":"Reaper","muted":true,"deafened":false},
+    {"id":3,"name":"carol","voice":"jam:song-1","admin":false}
+  ]},
+  {"t":"members","members":[{"id":1,"name":"alice","voice":false,"admin":true}],"gone":2}
+]

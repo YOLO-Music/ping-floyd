@@ -1,0 +1,18 @@
+[package]
+name = "pf-mac"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSDockTile", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSSpellChecker", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-av-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-foundation = "0.3.2"
+# the window handle the overlay panel is styled from (MIT OR Apache-2.0; already in the tree through gpui)
+raw-window-handle = "0.6"
+
+[lints]
+workspace = true

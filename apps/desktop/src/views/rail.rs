@@ -1,0 +1,430 @@
+//! The room rail, a room's menu, invites, "are you sure?" and admin commands (web.md, "Room switcher", "Your rooms").
+use gpui::{
+    ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
+    StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder as _, px, rgb,
+};
+use pf_core::Command;
+use pf_proto::Voice;
+
+use super::{Confirm, Shell, Then, pal, quiet};
+use crate::invite::{invite_link, invite_of};
+use crate::rooms::{is_room, room_id};
+use crate::settings_nav::Section;
+use crate::widgets::MenuItem;
+
+/// A rail icon per room: its first letter, upper case, and a number from the second room that starts with it
+/// ("W", "W2").
+#[must_use]
+pub fn rail_icons(rooms: &[String]) -> Vec<String> {
+    let mut seen: Vec<(char, usize)> = Vec::new();
+    rooms
+        .iter()
+        .map(|r| {
+            let c = r.chars().next().map_or('?', |c| c.to_uppercase().next().unwrap_or(c));
+            if let Some((_, n)) = seen.iter_mut().find(|(k, _)| *k == c) {
+                *n += 1;
+                format!("{c}{n}")
+            } else {
+                seen.push((c, 1));
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+impl Shell {
+    /// In a call: leaving or switching asks first (an unsent riff or a take joins this with the jam room).
+    fn in_call(&self) -> bool {
+        self.people
+            .members
+            .iter()
+            .any(|p| p.is_me && matches!(p.voice, Voice::In(_)))
+    }
+
+    /// Opens the "are you sure?" over everything.
+    pub(super) fn ask(
+        &mut self,
+        text: impl Into<String>,
+        yes: &'static str,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask_or(text, yes, then, None, cx);
+    }
+
+    /// [`Self::ask`] where Cancel (or Escape) also does something: `declined`.
+    pub(super) fn ask_or(
+        &mut self,
+        text: impl Into<String>,
+        yes: &'static str,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        declined: Option<Then>,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm = Some(Confirm {
+            declined,
+            text: text.into(),
+            yes,
+            then: Box::new(then),
+            focus: cx.focus_handle(),
+            focused: false,
+            back: None,
+        });
+        cx.notify();
+    }
+
+    /// Runs `then` now, or after Yes when there is something to lose.
+    fn unless_busy(
+        &mut self,
+        text: String,
+        yes: &'static str,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.in_call() {
+            self.ask(text, yes, then, cx);
+        } else {
+            then(self, cx);
+        }
+    }
+
+    /// A rail click: switch to a saved room with its password.
+    pub(super) fn switch_to(&mut self, address: &str, cx: &mut Context<Self>) {
+        if self.current.as_deref().is_some_and(|c| room_id(c) == room_id(address)) {
+            self.adding = false;
+            cx.notify();
+            return;
+        }
+        let Some(r) = self.saved.find(address).cloned() else {
+            return;
+        };
+        let text = format!("You're in a call. Leave it and switch to {}?", r.address);
+        self.unless_busy(
+            text,
+            "Switch",
+            move |s, cx| {
+                s.address.update(cx, |t, cx| t.set_text(&r.address, cx));
+                s.password.update(cx, |t, cx| t.set_text(&r.password, cx));
+                s.join_typed(cx);
+            },
+            cx,
+        );
+    }
+
+    /// Join another room from "+": asks first when in a call.
+    pub(super) fn join_another(&mut self, cx: &mut Context<Self>) {
+        if self.entered {
+            let to = self.address.read(cx).text().trim().to_string();
+            let text = format!("You're in a call. Leave it and join {to}?");
+            self.unless_busy(text, "Join", Self::join_typed, cx);
+        } else {
+            self.join_typed(cx);
+        }
+    }
+
+    /// Leave this room (the door icon): back to the join screen; nothing auto-joins again this session.
+    pub(super) fn leave_room(&mut self, cx: &mut Context<Self>) {
+        self.unless_busy(
+            "You're in a call. Leave it and the room?".into(),
+            "Leave",
+            |s, cx| {
+                s.send_command(Command::Leave);
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    /// Forget a saved room and its password, after asking.
+    pub(super) fn forget_room(&mut self, address: &str, cx: &mut Context<Self>) {
+        let a = address.to_string();
+        self.ask(
+            format!("Forget {a}? Its saved password goes too."),
+            "Forget room",
+            move |s, cx| {
+                if let Err(e) = s.saved.forget(&a) {
+                    tracing::warn!("forgetting the room: {e}");
+                }
+                s.acct.forgot(&a); // signed in, it reaches your other devices
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    /// Pasted invite text fills the room and its password.
+    pub(super) fn fill_invite(&mut self, text: &str, cx: &mut Context<Self>) {
+        match invite_of(text) {
+            Some((room, pw)) => {
+                self.form_error = None;
+                self.address.update(cx, |t, cx| t.set_text(&room, cx));
+                self.password.update(cx, |t, cx| t.set_text(&pw, cx));
+            }
+            None => self.form_error = Some("That invite link isn't valid: ask for a new one.".into()),
+        }
+        cx.notify();
+    }
+
+    /// Copies the link to `address` (the password in its fragment, never sent anywhere).
+    pub(super) fn copy_invite(&mut self, address: &str, cx: &mut Context<Self>) {
+        if is_room(address) {
+            let pw = self
+                .saved
+                .find(address)
+                .map_or_else(String::new, |r| r.password.clone());
+            let origin = self.server.replacen("ws", "http", 1);
+            cx.write_to_clipboard(ClipboardItem::new_string(invite_link(&origin, &room_id(address), &pw)));
+            self.info = Some("Invite link copied.".into());
+        } else {
+            // an invite opens a room server's room: a link can't point the app at someone's host
+            self.notice = Some("Only rooms on the room server have invite links.".into());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_settings(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.settings_ui = Some(super::settings::SettingsUi::new(section, cx));
+        cx.notify();
+    }
+
+    /// A line from the room: it also keeps a password we changed once the room says it did.
+    pub(super) fn got_notice(&mut self, text: String) {
+        if text.starts_with("Password changed.")
+            && let (Some(p), Some(a)) = (self.new_password.take(), self.current.clone())
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let name = self.saved.name.clone();
+            if let Err(e) = self.saved.remember(&a, &p, &name, now) {
+                tracing::warn!("saving the new password: {e}");
+            }
+            self.info = Some("Saved".into());
+        }
+        self.notice = Some(text);
+    }
+
+    /// The right-click menu of a room in the rail (Shift+F10 opens it by the icon).
+    fn room_menu(
+        &mut self,
+        room: &str,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        let act = |f: fn(&mut Self, &str, &mut Context<Self>)| {
+            let (t, r) = (this.clone(), room.to_string());
+            move |_: &mut gpui::Window, cx: &mut gpui::App| {
+                t.update(cx, |s, cx| f(s, &r, cx)).ok();
+            }
+        };
+        let current = self.current.as_deref().is_some_and(|c| room_id(c) == room_id(room));
+        let mut items = Vec::new();
+        if current {
+            items.push(MenuItem::new(
+                "Mark as read",
+                act(|s, _, cx| {
+                    let names: Vec<String> = s.chat.channels.iter().map(|c| c.name.clone()).collect();
+                    for channel in names {
+                        s.send_command(Command::MarkRead { channel });
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        if is_room(room) {
+            items.push(MenuItem::new("Copy invite link", act(Self::copy_invite)));
+        }
+        if current {
+            items.push(MenuItem::new("Leave", act(|s, _, cx| s.leave_room(cx))));
+        }
+        let mut forget = MenuItem::new("Forget room", act(Self::forget_room));
+        forget.danger = true;
+        items.push(forget);
+        self.open_menu(room.to_string(), at, items, window, cx);
+    }
+
+    pub(super) fn render_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let rooms: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
+        let icons = rail_icons(&rooms);
+        let here = self.current.as_deref().map(room_id);
+        let p = pal();
+        let mut rail = div()
+            .id("rail")
+            .role(Role::List)
+            .aria_label("Your rooms")
+            .w(gpui::rems(72. / 16.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .py_3()
+            .bg(rgb(p.deep));
+        for (i, (addr, icon)) in rooms.iter().zip(icons).enumerate() {
+            let current = here.as_deref() == Some(room_id(addr).as_str());
+            let (t1, t2, t3) = (this.clone(), this.clone(), this.clone());
+            let (a1, a2, a3) = (addr.clone(), addr.clone(), addr.clone());
+            // today's rail: the room's colour and letter, a rounded square with a pill on the edge while it's this room
+            let color = pf_core::people::color_of(&room_id(addr));
+            let pill = div()
+                .absolute()
+                .left(gpui::rems(-12. / 16.))
+                .top(px(if current { 4. } else { 20. }))
+                .w(gpui::rems(4. / 16.))
+                .h(px(if current { 40. } else { 8. }))
+                .rounded_r(gpui::rems(4. / 16.))
+                .bg(rgb(p.text));
+            rail = rail.child(
+                div()
+                    .id(("rail-room", i))
+                    .relative()
+                    .when(current, |d| d.child(pill))
+                    .role(Role::Button)
+                    .aria_label(if current {
+                        format!("{addr}, this room")
+                    } else {
+                        addr.clone()
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .size(gpui::rems(48. / 16.))
+                    .when(current, |d| d.rounded(gpui::rems(1.)))
+                    .when(!current, |d| d.rounded_full().hover(|s| s.rounded(gpui::rems(1.))))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .bg(rgb(color))
+                    .text_color(rgb(pf_core::people::ink_on(color)))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(icon)
+                    .on_click(move |_, _, cx| {
+                        t1.update(cx, |s, cx| s.switch_to(&a1, cx)).ok();
+                    })
+                    .on_mouse_down(MouseButton::Right, move |e, w, cx| {
+                        let at = e.position;
+                        t2.update(cx, |s, cx| s.room_menu(&a2, at, w, cx)).ok();
+                    })
+                    .on_key_down(move |e, w, cx| {
+                        // Shift+F10 or the menu key opens it by the icon
+                        if e.keystroke.key == "f10" && e.keystroke.modifiers.shift || e.keystroke.key == "menu" {
+                            t3.update(cx, |s, cx| {
+                                s.room_menu(&a3, point(px(64.), px(12. + 56. * i as f32)), w, cx);
+                            })
+                            .ok();
+                        }
+                    }),
+            );
+        }
+        let t = this.clone();
+        rail.child(
+            div()
+                .id("rail-add")
+                .role(Role::Button)
+                .aria_label("Join another room")
+                .focusable()
+                .tab_stop(true)
+                .size(gpui::rems(48. / 16.))
+                .rounded_full()
+                .hover(|s| s.rounded(gpui::rems(1.)))
+                .flex()
+                .justify_center()
+                .items_center()
+                .bg(rgb(p.bg))
+                .child(crate::widgets::icon("plus", 24., rgb(crate::palette::GREEN)))
+                .on_click(move |_, _, cx| {
+                    t.update(cx, |s, cx| {
+                        s.adding = true;
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+        )
+    }
+
+    /// The "are you sure?" over the window: focus goes into it, Escape or Cancel closes it, focus goes back.
+    pub(super) fn render_confirm(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let p = pal();
+        let c = self.confirm.as_mut()?;
+        if !c.focused {
+            c.focused = true;
+            c.back = window.focused(cx);
+            window.focus(&c.focus, cx);
+        }
+        let (text, focus, yes_label) = (c.text.clone(), c.focus.clone(), c.yes);
+        let close = |s: &mut Self, w: &mut gpui::Window, cx: &mut Context<Self>| -> Option<Confirm> {
+            let c = s.confirm.take();
+            if let Some(f) = c.as_ref().and_then(|c| c.back.as_ref()) {
+                w.focus(f, cx);
+            }
+            cx.notify();
+            c
+        };
+        let yes = quiet("confirm-yes", yes_label)
+            .bg(rgb(p.error))
+            .text_color(rgb(p.bg))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if let Some(c) = close(s, w, cx) {
+                    (c.then)(s, cx);
+                }
+            }));
+        let no = quiet("confirm-no", "Cancel").on_click(cx.listener(move |s, _, w, cx| {
+            if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
+                d(s, cx);
+            }
+        }));
+        Some(
+            div()
+                .id("confirm")
+                .role(Role::AlertDialog)
+                .aria_label(text.clone())
+                .track_focus(&focus)
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .justify_center()
+                .items_center()
+                .bg(gpui::rgba(0x0000_0099))
+                .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
+                    if e.keystroke.key == "escape" {
+                        if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
+                            d(s, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    div()
+                        .w(gpui::rems(420. / 16.))
+                        .p_4()
+                        .gap_3()
+                        .flex()
+                        .flex_col()
+                        .bg(rgb(p.panel))
+                        // untrusted names arrive as plain text children
+                        .child(text)
+                        .child(div().flex().gap_2().child(no).child(yes)),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icons_are_letters_and_the_second_w_is_w2() {
+        let r = |v: &[&str]| rail_icons(&v.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(r(&["warehouse", "jam", "w2", "wxyz"]), ["W", "J", "W2", "W3"]);
+        assert_eq!(r(&["10.0.0.2"]), ["1"]);
+    }
+}

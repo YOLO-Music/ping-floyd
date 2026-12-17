@@ -1,0 +1,555 @@
+//! The engine: runs the graph of strips in the device callback, takes commands and gives events back over
+//! `rtrb` rings, and hands everything it lets go of back to a normal thread (ADR-025, ADR-032).
+
+use std::sync::Arc;
+
+use pf_dsp::{Fx, Protect, ProtectParams, soft_clip};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::meter::{Hold, MAX_STRIPS, Meters};
+use crate::strip::{GUARD, MAX_BLOCK, MAX_COMPENSATION, guard, peak};
+use crate::{AudioCallback, Insert, Mix, Planar, SampleRate, SlotOrder, SlotRef, Strip, StripIndex};
+
+const COMMANDS: usize = 256;
+const EVENTS: usize = 256;
+/// Twice the command ring: [`Controller::send`] empties it before each command that can fill it, so the engine
+/// never finds it full (see there).
+const GARBAGE: usize = 2 * COMMANDS;
+/// Call-bus frames the ring holds for the call thread: 100 ms.
+const CALL_FRAMES: usize = 4_800;
+
+/// The strips the engine runs, built off the audio thread and swapped in whole at a block boundary.
+#[derive(Default)]
+pub struct Graph {
+    strips: Vec<Strip>,
+}
+
+impl Graph {
+    /// `None` past [`MAX_STRIPS`] strips.
+    #[must_use]
+    pub fn try_new(strips: Vec<Strip>) -> Option<Self> {
+        (strips.len() <= MAX_STRIPS).then_some(Self { strips })
+    }
+}
+
+/// A change to the strips' insert chains. Each lands under a 5 ms crossfade, one at a time.
+pub enum Edit {
+    /// A new order for one strip's slots (a drag within the strip).
+    Reorder {
+        /// The strip.
+        strip: StripIndex,
+        /// Where each slot's insert comes from.
+        order: SlotOrder,
+    },
+    /// Swaps two slots, on one strip or two (a drag to another strip; the instance moves, state and all).
+    Move {
+        /// One slot.
+        from: SlotRef,
+        /// The other.
+        to: SlotRef,
+    },
+    /// Puts an insert loaded off-thread into a slot, or empties it; what was there goes to the garbage ring.
+    Place {
+        /// The slot.
+        at: SlotRef,
+        /// The new insert, or `None` to remove.
+        insert: Option<Box<dyn Insert>>,
+    },
+    /// Bypasses or restores one insert.
+    Bypass {
+        /// The slot.
+        at: SlotRef,
+        /// Bypassed.
+        on: bool,
+    },
+}
+
+impl Edit {
+    fn strips(&self) -> (StripIndex, StripIndex) {
+        match self {
+            Self::Reorder { strip, .. } => (*strip, *strip),
+            Self::Move { from, to } => (from.strip, to.strip),
+            Self::Place { at, .. } | Self::Bypass { at, .. } => (at.strip, at.strip),
+        }
+    }
+}
+
+/// What the core sends the engine.
+pub enum Command {
+    /// Swap in a new graph. Its strips marked [`Strip::carrying`] take over the running ones' inserts.
+    Graph(Box<Graph>),
+    /// A strip's whole mix.
+    Mix {
+        /// The strip.
+        strip: StripIndex,
+        /// Its mix.
+        mix: Mix,
+    },
+    /// The monitor master (off is exact silence) and the output pair it plays on.
+    Monitor {
+        /// Monitor on.
+        on: bool,
+        /// The pair's first output channel (default 0: outputs 1 + 2).
+        first_output: usize,
+    },
+    /// A chain edit.
+    Edit(Edit),
+    /// Protect from clipping on both call buses (on by default): off crossfades it out over 5 ms.
+    Protect {
+        /// On.
+        on: bool,
+    },
+    /// A mic strip's noise gate (one made with [`Strip::with_gate`]) on or off; its threshold moves through the
+    /// `GateParams` given there.
+    Gate {
+        /// The strip.
+        strip: StripIndex,
+        /// On.
+        on: bool,
+    },
+    /// A mic strip's Strong noise suppression (one made with [`Strip::with_denoise`]) on or off.
+    Noise {
+        /// The strip.
+        strip: StripIndex,
+        /// On.
+        on: bool,
+    },
+}
+
+/// What the engine tells the core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A strip's insert chain now delays it by `frames`.
+    Latency {
+        /// The strip.
+        strip: StripIndex,
+        /// Its chain's latency.
+        frames: usize,
+    },
+}
+
+/// Things the audio thread let go of, dropped by [`Controller::collect_garbage`].
+enum Garbage {
+    Graph(#[allow(dead_code)] Box<Graph>), // held only to be dropped off the audio thread
+    Insert(#[allow(dead_code)] Box<dyn Insert>),
+}
+
+/// A strip copied out while the engine taps (a jam take): its audio after the inserts and before the fader,
+/// interleaved stereo, into `ring`.
+pub struct Tap {
+    /// The strip's index.
+    pub strip: usize,
+    /// Where its frames go; a full ring drops them, counted in `dropped`.
+    pub ring: Producer<f32>,
+    /// Frames that didn't fit.
+    pub dropped: u64,
+}
+
+/// The real-time side: a device backend runs it as its [`AudioCallback`].
+pub struct Engine {
+    /// The taps (swapped in by [`Engine::swap_taps`], never allocated here), and whether they copy now.
+    taps: Vec<Tap>,
+    tapping: bool,
+    graph: Box<Graph>,
+    commands: Consumer<Command>,
+    events: Producer<Event>,
+    garbage: Producer<Garbage>,
+    call: Producer<f32>,
+    /// The instrument track: the strips marked [`Strip::on_instrument_track`], a second call bus.
+    instrument: Producer<f32>,
+    meters: Arc<Meters>,
+    pending: Option<Edit>,
+    monitor_on: bool,
+    first_output: usize,
+    master: f32,
+    call_peak: Hold,
+    monitor_peak: Hold,
+    monitor_bus: [f32; 2 * MAX_BLOCK],
+    call_bus: [f32; 2 * MAX_BLOCK],
+    instrument_bus: [f32; 2 * MAX_BLOCK],
+    /// The jam tracks' racks ([`Strip::on_jam_track`]): onto the monitor after its master, so heard with it off.
+    jam_bus: [f32; 2 * MAX_BLOCK],
+    /// Protect on each call bus, as today's `makeBus` (one `ProtectParams`: the master shows the larger reduction).
+    call_protect: Fx<Protect>,
+    instrument_protect: Fx<Protect>,
+    /// This thread has made Strong noise suppression's one-time allocations.
+    warm: bool,
+}
+
+/// The core's side of the engine, on a normal thread.
+pub struct Controller {
+    commands: Producer<Command>,
+    events: Consumer<Event>,
+    garbage: Consumer<Garbage>,
+    call: Consumer<f32>,
+    instrument: Consumer<f32>,
+    meters: Arc<Meters>,
+    protect: ProtectParams,
+}
+
+impl Engine {
+    /// An engine with no strips and its controller. Everything is allocated here, never in the callback.
+    #[must_use]
+    pub fn new() -> (Self, Controller) {
+        let (commands_in, commands) = RingBuffer::new(COMMANDS);
+        let (events, events_out) = RingBuffer::new(EVENTS);
+        let (garbage, garbage_out) = RingBuffer::new(GARBAGE);
+        let (call, call_out) = RingBuffer::new(2 * CALL_FRAMES);
+        let (instrument, instrument_out) = RingBuffer::new(2 * CALL_FRAMES);
+        let meters = Arc::new(Meters::default());
+        let protect = ProtectParams::default();
+        let rate = SampleRate::ENGINE.0 as f32;
+        let engine = Self {
+            taps: Vec::new(),
+            tapping: false,
+            graph: Box::default(),
+            commands,
+            events,
+            garbage,
+            call,
+            instrument,
+            meters: Arc::clone(&meters),
+            pending: None,
+            monitor_on: false,
+            first_output: 0,
+            master: 0.0,
+            call_peak: Hold::default(),
+            monitor_peak: Hold::default(),
+            monitor_bus: [0.0; 2 * MAX_BLOCK],
+            call_bus: [0.0; 2 * MAX_BLOCK],
+            instrument_bus: [0.0; 2 * MAX_BLOCK],
+            jam_bus: [0.0; 2 * MAX_BLOCK],
+            call_protect: Fx::new(Protect::new(rate, protect.clone())),
+            instrument_protect: Fx::new(Protect::new(rate, protect.clone())),
+            warm: false,
+        };
+        let controller = Controller {
+            commands: commands_in,
+            events: events_out,
+            garbage: garbage_out,
+            call: call_out,
+            instrument: instrument_out,
+            meters,
+            protect,
+        };
+        (engine, controller)
+    }
+
+    fn drain_commands(&mut self) {
+        loop {
+            let Ok(next) = self.commands.peek() else { return };
+            if self.pending.is_some() && matches!(next, Command::Graph(_) | Command::Edit(_)) {
+                return; // waits for the running edit's crossfade, in order
+            }
+            let Ok(command) = self.commands.pop() else { return };
+            match command {
+                Command::Graph(graph) => self.swap(graph),
+                Command::Mix { strip, mix } => {
+                    if let Some(s) = self.graph.strips.get_mut(strip.0) {
+                        s.mix = mix;
+                    }
+                }
+                Command::Monitor { on, first_output } => {
+                    self.monitor_on = on;
+                    self.first_output = first_output;
+                }
+                Command::Edit(edit) => self.begin(edit),
+                Command::Protect { on } => {
+                    self.call_protect.set_bypass(!on);
+                    self.instrument_protect.set_bypass(!on);
+                }
+                Command::Gate { strip, on } => {
+                    if let Some(s) = self.graph.strips.get_mut(strip.0) {
+                        s.gate_on(on);
+                    }
+                }
+                Command::Noise { strip, on } => {
+                    if let Some(s) = self.graph.strips.get_mut(strip.0) {
+                        s.denoise_on(on);
+                    }
+                }
+            }
+        }
+    }
+
+    fn swap(&mut self, mut graph: Box<Graph>) {
+        for strip in &mut graph.strips {
+            if let Some(old) = strip.carry.take().and_then(|i| self.graph.strips.get_mut(i.0)) {
+                strip.take_running(old);
+            }
+        }
+        let old = std::mem::replace(&mut self.graph, graph);
+        self.meters.clear_from(self.graph.strips.len());
+        self.throw(Garbage::Graph(old));
+    }
+
+    /// Hands `garbage` back to be dropped off the audio thread.
+    fn throw(&mut self, garbage: Garbage) {
+        if let Err(rtrb::PushError::Full(garbage)) = self.garbage.push(garbage) {
+            // Can't happen while the core uses Controller::send, which keeps room; never free it here.
+            std::mem::forget(garbage);
+        }
+    }
+
+    fn begin(&mut self, edit: Edit) {
+        let (a, b) = edit.strips();
+        let count = self.graph.strips.len();
+        if a.0 >= count || b.0 >= count {
+            if let Edit::Place {
+                insert: Some(insert), ..
+            } = edit
+            {
+                self.throw(Garbage::Insert(insert));
+            }
+            return;
+        }
+        self.graph.strips[a.0].fade_to(0.0);
+        self.graph.strips[b.0].fade_to(0.0);
+        self.pending = Some(edit);
+    }
+
+    /// Applies the pending edit once its strips have faded out, then fades them back in.
+    fn finish_edit(&mut self) {
+        let Some(edit) = &self.pending else { return };
+        let (a, b) = edit.strips();
+        let strips = &mut self.graph.strips;
+        if !strips[a.0].faded_out() || !strips[b.0].faded_out() {
+            return;
+        }
+        let mut thrown = None;
+        match self.pending.take() {
+            Some(Edit::Reorder { strip, order }) => strips[strip.0].reorder(order),
+            Some(Edit::Move { from, to }) if from.strip == to.strip => {
+                strips[from.strip.0].swap_within(from.slot, to.slot);
+            }
+            Some(Edit::Move { from, to }) => {
+                if let Ok([x, y]) = strips.get_disjoint_mut([from.strip.0, to.strip.0]) {
+                    x.swap_slot(from.slot, y, to.slot);
+                }
+            }
+            Some(Edit::Place { at, insert }) => thrown = strips[at.strip.0].place(at.slot, insert),
+            Some(Edit::Bypass { at, on }) => strips[at.strip.0].bypass(at.slot, on),
+            None => {}
+        }
+        strips[a.0].fade_to(1.0);
+        strips[b.0].fade_to(1.0);
+        if let Some(old) = thrown {
+            self.throw(Garbage::Insert(old));
+        }
+    }
+
+    fn render(&mut self, input: &Planar<'_>, output: &mut Planar<'_>, offset: usize, frames: usize) {
+        let any_solo = self.graph.strips.iter().any(|s| s.mix.solo && !s.jam);
+        for (i, strip) in self.graph.strips.iter_mut().enumerate() {
+            // marked told only once the event is in the ring, so a full ring retries next block
+            if let Some(frames) = strip.update_latency()
+                && self
+                    .events
+                    .push(Event::Latency {
+                        strip: StripIndex(i),
+                        frames,
+                    })
+                    .is_ok()
+            {
+                strip.reported(frames);
+            }
+        }
+        let slowest = self
+            .graph
+            .strips
+            .iter()
+            .filter(|s| !s.jam)
+            .map(Strip::latency)
+            .max()
+            .unwrap_or(0)
+            .min(MAX_COMPENSATION);
+        let monitor = &mut self.monitor_bus[..2 * frames];
+        let call = &mut self.call_bus[..2 * frames];
+        let instrument = &mut self.instrument_bus[..2 * frames];
+        let jam = &mut self.jam_bus[..2 * frames];
+        monitor.fill(0.0);
+        call.fill(0.0);
+        instrument.fill(0.0);
+        jam.fill(0.0);
+        for (i, strip) in self.graph.strips.iter_mut().enumerate() {
+            if let Some(meter) = self.meters.strip_meter(i) {
+                let delay = slowest.saturating_sub(strip.latency());
+                let bus = if strip.instrument { &mut *instrument } else { &mut *call };
+                let (heard, solo) = if strip.jam {
+                    (&mut *jam, false)
+                } else {
+                    (&mut *monitor, any_solo)
+                };
+                strip.process(input, offset, frames, solo, heard, bus, delay, meter);
+            }
+        }
+        if self.tapping {
+            tap(&mut self.taps, &self.graph.strips, frames);
+        }
+
+        guard(instrument, GUARD);
+        let instrument_peak = peak(instrument);
+        finish(&mut self.instrument_protect, instrument, frames);
+        // Nobody may read it (no strip on it, or a core without the track): a full ring drops quietly.
+        if self.instrument.slots() >= instrument.len() {
+            let (l, r) = instrument.split_at(frames);
+            for (a, b) in l.iter().zip(r) {
+                let _ = self.instrument.push(*a);
+                let _ = self.instrument.push(*b);
+            }
+        }
+        guard(call, GUARD);
+        let call_peak = peak(call);
+        finish(&mut self.call_protect, call, frames);
+        if self.call.slots() >= call.len() {
+            let (l, r) = call.split_at(frames);
+            for (a, b) in l.iter().zip(r) {
+                let _ = self.call.push(*a);
+                let _ = self.call.push(*b);
+            }
+        } else {
+            self.meters.dropped(frames);
+        }
+
+        let start = self.master;
+        self.master = if self.monitor_on { 1.0 } else { 0.0 };
+        let step = (self.master - start) / frames as f32;
+        for (i, x) in monitor.iter_mut().enumerate() {
+            *x *= start + step * (i % frames + 1) as f32;
+        }
+        for (x, j) in monitor.iter_mut().zip(&*jam) {
+            *x += j;
+        }
+        guard(monitor, 1.0); // the clamp: the monitor is the only output a speaker hears
+        let (call_meter, monitor_meter) = self.meters.bus_peaks();
+        // To call's meter: the louder of the two tracks friends get, before Protect, so an over still shows
+        self.call_peak
+            .update(call_peak.max(instrument_peak), frames, call_meter);
+        self.monitor_peak.update(peak(monitor), frames, monitor_meter);
+        let (ml, mr) = monitor.split_at(frames);
+        for ch in 0..output.channels() {
+            let Some(out) = output.channel_mut(ch).and_then(|c| c.get_mut(offset..offset + frames)) else {
+                continue;
+            };
+            match ch.checked_sub(self.first_output) {
+                Some(0) => out.copy_from_slice(ml),
+                Some(1) => out.copy_from_slice(mr),
+                _ => out.fill(0.0),
+            }
+        }
+    }
+}
+
+/// A call bus's last stages, as today's `makeBus`: Protect, then the soft clip WebRTC's 16 bits need (pf-dsp).
+fn finish(protect: &mut Fx<Protect>, bus: &mut [f32], frames: usize) {
+    let (l, r) = bus.split_at_mut(frames);
+    protect.process(l, Some(r));
+    for x in bus {
+        *x = soft_clip(*x);
+    }
+}
+
+impl Engine {
+    /// Exchanges the taps for `taps` (on the audio thread: nothing is allocated or freed here).
+    pub fn swap_taps(&mut self, taps: &mut Vec<Tap>) {
+        std::mem::swap(&mut self.taps, taps);
+    }
+
+    /// Whether the taps copy from the next block on: a take starts and ends on a block's edge.
+    pub fn set_tapping(&mut self, on: bool) {
+        self.tapping = on;
+    }
+}
+
+/// Copies each tapped strip's last `frames` into its tap's ring (a full ring counts them dropped).
+fn tap(taps: &mut [Tap], strips: &[Strip], frames: usize) {
+    for tap in taps {
+        let Some(strip) = strips.get(tap.strip) else {
+            continue;
+        };
+        let (l, r) = strip.rendered(frames);
+        if tap.ring.slots() < 2 * frames {
+            tap.dropped += frames as u64;
+            continue;
+        }
+        for (a, b) in l.iter().zip(r) {
+            let _ = tap.ring.push(*a); // room was checked
+            let _ = tap.ring.push(*b);
+        }
+    }
+}
+
+impl AudioCallback for Engine {
+    fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
+        self.drain_commands();
+        if !self.warm && self.graph.strips.iter().any(Strip::has_denoise) {
+            // RNNoise's FFT plans are per thread: made the block its strip arrives (as the stream starts), not at
+            // its first frame of sound, mid-song
+            pf_dsp::Denoise::warm_thread();
+            self.warm = true;
+        }
+        let frames = output.frames();
+        let mut offset = 0;
+        while offset < frames {
+            let n = (frames - offset).min(MAX_BLOCK);
+            self.render(input, output, offset, n);
+            offset += n;
+        }
+        self.finish_edit();
+    }
+}
+
+impl Controller {
+    /// Queues a command; hands it back when the ring is full.
+    ///
+    /// Before a command that hands something back (a graph, a `Place`), it drops what the audio thread already
+    /// let go of. Each command hands back at most one thing, so the garbage ring, twice the command ring, never
+    /// fills and the engine never has to hold up Deafen, a fader or an edit for room.
+    pub fn send(&mut self, command: Command) -> Result<(), Command> {
+        if matches!(command, Command::Graph(_) | Command::Edit(Edit::Place { .. })) {
+            self.collect_garbage();
+        }
+        self.commands.push(command).map_err(|rtrb::PushError::Full(c)| c)
+    }
+
+    /// The next event, if any.
+    pub fn event(&mut self) -> Option<Event> {
+        self.events.pop().ok()
+    }
+
+    /// Drops what the audio thread let go of (old graphs, replaced inserts). Call it from a normal thread.
+    pub fn collect_garbage(&mut self) {
+        while self.garbage.pop().is_ok() {}
+    }
+
+    /// Protect's largest gain reduction on either call bus since the last call, in dB (≤ 0), for the master
+    /// meter's amber bar. One reader: taking it starts it over.
+    pub fn take_protect_reduction_db(&self) -> f32 {
+        self.protect.take_gain_reduction_db()
+    }
+
+    /// The meters, for the 30 Hz feed.
+    pub fn meters(&self) -> &Meters {
+        &self.meters
+    }
+
+    /// The call bus as interleaved stereo at 48 kHz, for the call's re-blocking FIFO.
+    pub fn call_out(&mut self) -> &mut Consumer<f32> {
+        &mut self.call
+    }
+
+    /// Hands the call bus's reader to another thread, e.g. pf-engine's callback, which forwards it into shared
+    /// memory right after each block; [`Controller::call_out`] reads nothing after this.
+    pub fn take_call_out(&mut self) -> Consumer<f32> {
+        std::mem::replace(&mut self.call, RingBuffer::new(0).1) // capacity 0 allocates nothing
+    }
+
+    /// Hands the instrument track's reader (interleaved stereo at 48 kHz) to another thread, as
+    /// [`Controller::take_call_out`] does the call bus's.
+    pub fn take_instrument_out(&mut self) -> Consumer<f32> {
+        std::mem::replace(&mut self.instrument, RingBuffer::new(0).1)
+    }
+}
+
+#[cfg(test)]
+mod tests;

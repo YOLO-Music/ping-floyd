@@ -1,0 +1,22 @@
+//! Accessible GPUI widgets (#892). Each takes plain values and callbacks, and exposes a role, a
+//! name, a value and its actions to UI Automation (Windows) and `VoiceOver` (Mac).
+//! `uia-check.ps1` dumps and operates the demo window's UIA tree.
+#[allow(clippy::pedantic, missing_docs)] // copied from GPUI's example, kept close to the original
+pub mod text_field;
+
+pub mod fader;
+
+pub mod a11y;
+pub mod icons;
+mod list;
+mod menu;
+mod slider;
+pub mod title_bar;
+
+pub use icons::icon;
+pub use list::{list, list_picking, virtual_list};
+pub use menu::{Menu, MenuItem};
+pub use slider::{Slider, slider};
+pub use text_field::{TextInput, bind_keys as bind_text_field_keys};
+pub mod editor;
+pub use editor::{Editor, bind_keys as bind_editor_keys};

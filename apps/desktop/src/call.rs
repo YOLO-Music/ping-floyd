@@ -1,0 +1,620 @@
+//! Calls end to end (#978): pf-core's call events drive pf-rtc's `Calls`, whose audio crosses pf-engine's shared
+//! memory. The engine's call bus is what we send; each friend's received track gets one of the engine's friend
+//! slots, played on its output (ASIO and exclusive mode too) at the gain pf-core worked out. Every slot's peak
+//! makes the speaking ring.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use pf_core::{AudioQuality, CallEvent, Command, Gains, VoiceBuffer};
+use pf_engine::{
+    BackendKind, CallReader, Client, Config as EngineConfig, DeviceSpec, EngineEvent, FRIENDS, FriendWriter, Friends,
+    InputSpec, Kind, MixSpec, Notice, Request, Sound, StripSpec, Voices,
+};
+use pf_proto::{ClientMsg, MemberId};
+use pf_rtc::{Buffer, Calls, Config, Input, Link, Mode, Output, Quality, SAMPLES, Sink, Source, TrackKind};
+use tokio::sync::{mpsc, watch};
+
+// the engine reads friends' rings as pf-rtc's `Incoming` does, which the call's steering assumes
+const _: () = {
+    assert!(pf_engine::PRIME_FRAMES == pf_rtc::TARGET);
+    assert!(pf_engine::STALL_FRAMES == pf_rtc::STALL);
+    assert!(pf_engine::FRIEND_RING >= pf_rtc::RING);
+};
+
+/// A peak over this (about −34 dBFS) lights someone's speaking ring.
+const SPEAKING: f32 = 0.02;
+/// How long the ring stays lit after the last loud peak.
+const HOLD: Duration = Duration::from_millis(300);
+/// How often the peaks are read.
+const METER: Duration = Duration::from_millis(50);
+
+/// The engine binary beside ours (`pf-engine.exe` on Windows).
+#[must_use]
+pub fn engine_exe() -> PathBuf {
+    let name = if cfg!(windows) { "pf-engine.exe" } else { "pf-engine" };
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(name)))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// An engine of its own on the null device (no hardware, no sound), one strip (input 1, mono, onto the call bus):
+/// for tests. The app runs calls on its one engine (`mixer::engine::Engine::start`), whose device the mixer opens.
+pub fn start_engine(exe: PathBuf, state_dir: &Path) -> Result<Client, pf_engine::Error> {
+    let (client, notices) = Client::start(EngineConfig {
+        exe,
+        state_dir: state_dir.to_path_buf(),
+        args: Vec::new(),
+    })?;
+    client.send(&Request::Strips {
+        strips: vec![StripSpec {
+            input: InputSpec::Mono(0),
+            mix: MixSpec::default(),
+            slots: Vec::new(),
+            instrument: false, // the voice: the call bus
+            gate: None,
+        }],
+    });
+    client.send(&Request::Open { device: null_device() });
+    std::thread::Builder::new()
+        .name("pf-engine-notices".into())
+        .spawn(move || {
+            for notice in notices {
+                match notice {
+                    Notice::Engine(EngineEvent::Failed { what, reason, .. }) => {
+                        tracing::warn!("engine: {what} failed: {reason}");
+                    }
+                    other => tracing::debug!("engine: {other:?}"),
+                }
+            }
+        })?;
+    Ok(client)
+}
+
+/// The null device the tests and test copies run on: its input 1 is a 440 Hz tone.
+#[must_use]
+pub fn null_device() -> DeviceSpec {
+    DeviceSpec {
+        backend: BackendKind::Null,
+        id: "null".into(),
+        sample_rate: 48_000,
+        buffer: 128,
+        inputs: 2,
+        outputs: 2,
+    }
+}
+
+/// The engine's call bus as what a call sends. Shared, so calls restarted for another room read the same ring
+/// (the lock is the call thread's alone; the engine's callback never sees it).
+#[derive(Clone)]
+struct Bus(Arc<Mutex<CallReader>>);
+
+impl Source for Bus {
+    fn read_frame(&mut self, out: &mut [f32; SAMPLES]) -> bool {
+        let mut reader = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        reader.available() >= SAMPLES && reader.read(out) == SAMPLES
+    }
+}
+
+/// Who each friend slot plays: (member, track), set while its track runs.
+type Owners = Arc<Mutex<[Option<(MemberId, TrackKind)>; FRIENDS]>>;
+
+/// A friend's received track into its engine slot.
+struct Slot {
+    writer: FriendWriter,
+    owners: Owners,
+}
+
+impl Sink for Slot {
+    fn filled(&self) -> usize {
+        self.writer.queued()
+    }
+
+    fn write(&mut self, samples: &[f32]) -> bool {
+        self.writer.write(samples)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // before the writer frees the slot, so a new claim's owner is never cleared
+        lock(&self.owners)[self.writer.slot()] = None;
+    }
+}
+
+/// Past [`FRIENDS`] tracks: heard by nobody.
+struct Nowhere;
+
+impl Sink for Nowhere {
+    fn filled(&self) -> usize {
+        0
+    }
+
+    fn write(&mut self, _: &[f32]) -> bool {
+        true
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What calls read of the engine, taken once from its client before it's shared.
+pub struct Taps {
+    bus: Option<CallReader>,
+    reference: Option<CallReader>,
+    friends: Friends,
+    speakers: bool,
+}
+
+impl Taps {
+    /// The call bus, what the output played (voice mode's echo reference) and the friends' slots. `speakers`: the
+    /// engine plays out loud. Off (the null device: tests, `--mute-audio`) nothing can echo, so nothing is cancelled:
+    /// with a reference, each copy's 440 Hz tone was the friend's tone's "echo" and the first to hear the other
+    /// cancelled its own, leaving that direction silent (#1068). Its calls also stay on loopback (no firewall prompt).
+    pub fn take(client: &mut Client, speakers: bool) -> Self {
+        Self {
+            bus: client.call_reader(),
+            reference: if speakers { client.played_reader() } else { None },
+            friends: client.friends(),
+            speakers,
+        }
+    }
+
+    /// Voice mode's echo cancelling on the null device too, its calls still on loopback: for tests.
+    #[must_use]
+    pub fn cancelling(mut self, client: &mut Client) -> Self {
+        self.reference = client.played_reader();
+        self
+    }
+}
+
+/// What the UI reads of the calls.
+#[derive(Clone)]
+pub struct CallView {
+    /// Who is talking now (us too).
+    pub speaking: watch::Receiver<BTreeSet<MemberId>>,
+    /// Each friend's link, from the calls' stats; a friend without one has no call yet.
+    pub links: watch::Receiver<BTreeMap<MemberId, Link>>,
+    /// Sounds on the monitor pair: cues, the chat's sounds, riffs, the soundboard, file audio.
+    pub cues: Cues,
+}
+
+/// How long the device stays held after a sound: a ring's next trill (every 3 s) or a quick second blip finds it open.
+const CUE_LINGER: Duration = Duration::from_secs(5);
+
+/// Holds the engine's device open (the mixer's `InCall`) while a call runs or a cue plays.
+#[derive(Clone)]
+struct Hold(Arc<Mutex<Held>>);
+
+struct Held {
+    call: bool,
+    cues: usize,
+    tell: Box<dyn Fn(bool) + Send>,
+}
+
+impl Hold {
+    fn change(&self, f: impl FnOnce(&mut Held)) {
+        let mut h = lock(&self.0);
+        let was = h.call || h.cues > 0;
+        f(&mut h);
+        let now = h.call || h.cues > 0;
+        if now != was {
+            (h.tell)(now);
+        }
+    }
+}
+
+/// Sounds on the engine's monitor pair beside friends (pf-engine's `Voices`: cues, the chat's sounds, riffs, the
+/// soundboard, file audio). Everything but `play` is the voices' own (stop, stop by kind, pause, seek, state).
+#[derive(Clone)]
+pub struct Cues {
+    voices: Voices,
+    hold: Hold,
+    /// Sounds paused by `pause`: they let the device go until they play on.
+    paused: Arc<Mutex<HashSet<Sound>>>,
+}
+
+impl Cues {
+    /// Plays mono or stereo samples at 48 kHz once, opening the device for it out of a call until a while after it
+    /// ends. `None` when no voice is free for it.
+    pub fn play(&self, kind: Kind, channels: &[impl AsRef<[f32]>]) -> Option<Sound> {
+        let sound = self.voices.play(kind, channels);
+        if sound.is_some() {
+            // its end lets go CUE_LINGER later, so this lands first even for a sound that ended at once
+            self.hold.change(|h| h.cues += 1);
+        } else {
+            tracing::debug!("no voice free for a {kind:?}: skipped");
+        }
+        sound
+    }
+
+    /// Pauses a sound where it is, or plays it on; paused, it doesn't hold the device open.
+    pub fn pause(&self, sound: Sound, paused: bool) {
+        let mut set = lock(&self.paused);
+        let changed = if paused {
+            self.voices.state(sound).is_some() && set.insert(sound)
+        } else {
+            set.remove(&sound)
+        };
+        if changed {
+            self.hold
+                .change(|h| h.cues = if paused { h.cues.saturating_sub(1) } else { h.cues + 1 });
+        }
+        self.voices.pause(sound, paused);
+    }
+}
+
+impl std::ops::Deref for Cues {
+    type Target = Voices;
+
+    fn deref(&self) -> &Voices {
+        &self.voices
+    }
+}
+
+/// Lets the device go `linger` after each sound ends (every play is held once, and ends once; a paused one let go
+/// when it paused).
+fn release_after(ended: &Receiver<Sound>, hold: &Hold, paused: &Mutex<HashSet<Sound>>, linger: Duration) {
+    let mut due = VecDeque::<Instant>::new();
+    loop {
+        let next = match due.front() {
+            None => ended.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(&at) => ended.recv_timeout(at.saturating_duration_since(Instant::now())),
+        };
+        match next {
+            Ok(sound) => {
+                if !lock(paused).remove(&sound) {
+                    due.push_back(Instant::now() + linger);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                due.pop_front();
+                hold.change(|h| h.cues = h.cues.saturating_sub(1)); // a sound not played through this view
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+/// Runs the calls on `runtime` until `events` ends: pf-core's events in, signalling back as commands. `in_call`
+/// hears when a call starts and ends (it holds the engine's device open).
+pub fn spawn(
+    runtime: &tokio::runtime::Handle,
+    events: mpsc::UnboundedReceiver<CallEvent>,
+    commands: mpsc::UnboundedSender<Command>,
+    (engine, taps): (Arc<Client>, Taps),
+    in_call: impl Fn(bool) + Send + 'static,
+    mode: Mode,
+    media: crate::media::CallMedia,
+) -> CallView {
+    let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
+    let (links_tx, links) = watch::channel(BTreeMap::new());
+    let hold = Hold(Arc::new(Mutex::new(Held {
+        call: false,
+        cues: 0,
+        tell: Box::new(in_call),
+    })));
+    let cues = Cues {
+        voices: engine.voices(),
+        hold: hold.clone(),
+        paused: Arc::default(),
+    };
+    let (ended, lets_go, paused) = (cues.ended(), hold.clone(), Arc::clone(&cues.paused));
+    if let Err(e) = std::thread::Builder::new()
+        .name("pf-cues-hold".into())
+        .spawn(move || release_after(&ended, &lets_go, &paused, CUE_LINGER))
+    {
+        tracing::warn!("cues: {e}"); // shortcut: without it, a sound keeps the device open until the app quits
+    }
+    let bridge = Bridge {
+        friends: taps.friends,
+        engine,
+        bus: taps.bus.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        reference: taps.reference.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        speakers: taps.speakers,
+        hold,
+        owners: Arc::new(Mutex::new(Default::default())),
+        mode,
+        calls: None,
+        me: None,
+        muted: false,
+        gains: BTreeMap::new(),
+        quality: Quality::Max,
+        buffer: Buffer::Lowest,
+        loud: BTreeMap::new(),
+        speaking: speaking_tx,
+        links: links_tx,
+        commands,
+        media,
+    };
+    let guard = runtime.enter();
+    tokio::spawn(bridge.run(events));
+    drop(guard);
+    CallView { speaking, links, cues }
+}
+
+struct Bridge {
+    engine: Arc<Client>,
+    hold: Hold,
+    friends: Friends,
+    bus: Option<Bus>,
+    reference: Option<Bus>,
+    /// A real device: off, a test copy on one computer, whose calls stay on loopback.
+    speakers: bool,
+    owners: Owners,
+    mode: Mode,
+    calls: Option<(
+        Calls,
+        mpsc::UnboundedReceiver<Output>,
+        MemberId,
+        Vec<pf_proto::IceServer>,
+    )>,
+    me: Option<MemberId>,
+    muted: bool,
+    gains: BTreeMap<MemberId, Gains>,
+    quality: Quality,
+    buffer: Buffer,
+    /// When each one's peak was last loud.
+    loud: BTreeMap<MemberId, Instant>,
+    speaking: watch::Sender<BTreeSet<MemberId>>,
+    links: watch::Sender<BTreeMap<MemberId, Link>>,
+    commands: mpsc::UnboundedSender<Command>,
+    /// Our share and camera in, friends' out (#1002).
+    media: crate::media::CallMedia,
+}
+
+impl Bridge {
+    async fn run(mut self, mut events: mpsc::UnboundedReceiver<CallEvent>) {
+        let mut meter = tokio::time::interval(METER);
+        let mut sending = self.media.sending();
+        loop {
+            let output = async {
+                match &mut self.calls {
+                    Some((_, out, ..)) => out.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                e = events.recv() => match e {
+                    Some(e) => self.event(e).await,
+                    None => break,
+                },
+                Some(o) = output => self.output(o),
+                _ = meter.tick() => self.meter(),
+                Ok(()) = sending.changed() => self.send_media(),
+            }
+        }
+    }
+
+    async fn event(&mut self, e: CallEvent) {
+        match e {
+            CallEvent::Peers {
+                me,
+                members,
+                ice_servers,
+            } => {
+                self.me = Some(me.clone());
+                let was = self.calls.is_some();
+                let stale = self
+                    .calls
+                    .as_ref()
+                    .is_some_and(|(_, _, m, ice)| *m != me || *ice != ice_servers);
+                if (stale || members.is_empty())
+                    && let Some((calls, ..)) = self.calls.take()
+                {
+                    calls.close().await; // all gone before a new one starts (#1074)
+                    self.links.send_replace(BTreeMap::new());
+                }
+                if !members.is_empty() && self.calls.is_none() {
+                    self.start(me, ice_servers);
+                }
+                if self.calls.is_some() != was {
+                    let on = self.calls.is_some();
+                    self.hold.change(|h| h.call = on);
+                }
+                self.input(Input::Members(members));
+            }
+            CallEvent::Signal { from, data } => {
+                self.input(Input::Server(pf_proto::ServerMsg::Signal { from, data }));
+            }
+            CallEvent::Muted(muted) => {
+                self.muted = muted;
+                self.sending();
+            }
+            CallEvent::Gains(gains) => {
+                self.gains = gains;
+                self.apply_gains();
+            }
+            CallEvent::Quality(q) => {
+                self.quality = match q {
+                    AudioQuality::Max => Quality::Max,
+                    AudioQuality::High => Quality::High,
+                    AudioQuality::DataSaver => Quality::DataSaver,
+                };
+                self.input(Input::Quality(self.quality));
+            }
+            CallEvent::Buffer(b) => {
+                self.buffer = match b {
+                    VoiceBuffer::Lowest => Buffer::Lowest,
+                    VoiceBuffer::Smoothest => Buffer::Smoothest,
+                };
+                self.input(Input::Buffer(self.buffer));
+            }
+        }
+    }
+
+    fn start(&mut self, me: MemberId, ice_servers: Vec<pf_proto::IceServer>) {
+        let Some(bus) = self.bus.clone() else {
+            return tracing::warn!("calls: the engine's call bus is taken");
+        };
+        let (friends, owners) = (self.friends.clone(), Arc::clone(&self.owners));
+        let config = Config {
+            me: me.clone(),
+            ice_servers: ice_servers.clone(),
+            voice: Box::new(bus),
+            reference: self.reference.clone().map(|r| Box::new(r) as Box<dyn Source>),
+            received: Box::new(move |from, kind| {
+                let Some(writer) = friends.claim() else {
+                    tracing::warn!("no engine slot left for {}'s {kind:?}", from.0);
+                    return Box::new(Nowhere);
+                };
+                lock(&owners)[writer.slot()] = Some((from.clone(), kind));
+                Box::new(Slot {
+                    writer,
+                    owners: Arc::clone(&owners),
+                })
+            }),
+            mode: self.mode,
+            field_trials: pf_rtc::FIELD_TRIALS.into(),
+            loopback: !self.speakers,
+        };
+        match Calls::start(config) {
+            Ok((calls, out)) => {
+                self.calls = Some((calls, out, me, ice_servers));
+                self.sending();
+                self.input(Input::Quality(self.quality));
+                self.input(Input::Buffer(self.buffer));
+                self.send_media();
+            }
+            Err(e) => tracing::warn!("calls: {e}"),
+        }
+    }
+
+    fn input(&self, input: Input) {
+        if let Some((calls, ..)) = &self.calls {
+            let _ = calls.send(input);
+        }
+    }
+
+    /// Muted or deafened, nothing is sent. shortcut: the engine has the instrument track (#979), but Next makes no
+    /// instrument strip yet, so the call adds none; once the mixer can, add it (`Input::Instrument` with
+    /// `instrument_reader`) and send it only while an instrument strip does.
+    fn sending(&self) {
+        self.input(Input::Sending {
+            voice: !self.muted,
+            instrument: !self.muted,
+        });
+    }
+
+    /// Our share, its sound and our camera as they are now (#1002).
+    fn send_media(&self) {
+        for i in self.media.inputs() {
+            self.input(i);
+        }
+    }
+
+    fn output(&mut self, o: Output) {
+        // friends' video and who watches ours go to the views
+        let Some(o) = self.media.take(o) else { return };
+        match o {
+            Output::Send(ClientMsg::Signal { to, data }) => {
+                let _ = self.commands.send(Command::Signal { to, data });
+            }
+            Output::Send(_) | Output::Video { .. } | Output::Watching { .. } => {}
+            Output::Connected(id) => tracing::info!("call: connected to {}", id.0),
+            Output::Closed(id) => {
+                tracing::info!("call: closed with {}", id.0);
+                self.links.send_if_modified(|l| l.remove(&id).is_some());
+            }
+            Output::Stats { from, link } => {
+                self.links.send_modify(|l| {
+                    l.insert(from, link);
+                });
+            }
+            Output::Track { from, kind } => {
+                tracing::info!("call: {}'s {kind:?} track arrived", from.0);
+                self.apply_gains();
+            }
+        }
+    }
+
+    fn apply_gains(&self) {
+        let owners = lock(&self.owners).clone();
+        for (slot, owner) in owners.iter().enumerate() {
+            if let Some((id, kind)) = owner {
+                let g = self.gains.get(id).copied().unwrap_or(Gains::UNITY);
+                let gain = if *kind == TrackKind::Instrument {
+                    g.instrument
+                } else if *kind == TrackKind::Share {
+                    g.share
+                } else {
+                    g.voice
+                };
+                self.friends.set_gain(slot, gain);
+            }
+        }
+    }
+
+    /// Lights the rings: each friend's voice slot's peak (before their gain: their ring shows they talk even
+    /// when you turned them down), and our own call bus while we send.
+    fn meter(&mut self) {
+        let now = Instant::now();
+        let owners = lock(&self.owners).clone();
+        for (slot, owner) in owners.iter().enumerate() {
+            let peak = self.friends.take_peak(slot);
+            if let Some((id, TrackKind::Voice)) = owner
+                && peak > SPEAKING
+            {
+                self.loud.insert(id.clone(), now);
+            }
+        }
+        let ours = self.engine.call_peak();
+        if let Some(me) = &self.me
+            && ours > SPEAKING
+            && !self.muted
+        {
+            self.loud.insert(me.clone(), now);
+        }
+        self.loud.retain(|_, at| now - *at < HOLD);
+        let set: BTreeSet<MemberId> = self.loud.keys().cloned().collect();
+        self.speaking.send_if_modified(|s| {
+            let changed = *s != set;
+            *s = set;
+            changed
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn the_device_is_let_go_once_after_the_last_sounds_linger_and_a_paused_one_lets_go_at_once() {
+        let (told_tx, told) = mpsc::channel();
+        let hold = Hold(Arc::new(Mutex::new(Held {
+            call: false,
+            cues: 0,
+            tell: Box::new(move |on| told_tx.send(on).unwrap()),
+        })));
+        let paused = Arc::new(Mutex::new(HashSet::new()));
+        let (ended_tx, ended) = mpsc::channel();
+        let (h, p) = (hold.clone(), Arc::clone(&paused));
+        let thread = std::thread::spawn(move || release_after(&ended, &h, &p, Duration::from_millis(20)));
+
+        hold.change(|h| h.cues += 2); // two sounds play
+        assert!(told.recv().unwrap());
+        ended_tx.send(Sound::default()).unwrap();
+        ended_tx.send(Sound::default()).unwrap();
+        let start = Instant::now();
+        assert!(!told.recv().unwrap(), "let go once both lingered");
+        assert!(start.elapsed() >= Duration::from_millis(15));
+        assert!(told.try_recv().is_err(), "once");
+
+        // a paused sound already let go: its end changes nothing
+        lock(&paused).insert(Sound::default());
+        ended_tx.send(Sound::default()).unwrap();
+        drop(ended_tx);
+        thread.join().unwrap();
+        assert!(told.try_recv().is_err());
+        assert!(lock(&paused).is_empty());
+        assert_eq!(lock(&hold.0).cues, 0);
+    }
+}

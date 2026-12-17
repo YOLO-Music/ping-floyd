@@ -1,0 +1,382 @@
+//! The jam room's file transfers over HTTP (native; the web's are the browser's): a download into the cache, an upload
+//! to the room or to its Google Drive (today's `fetchBlob`, `upload` and `drive-upload.ts`), and the peak file of each
+//! file that lands (jam-next.md §2.5). Blocking: the app runs each on a thread of its own and gives the answer back.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::Value;
+use ureq::Agent;
+use ureq::http::Response;
+
+use super::files::{peak_file, peaks};
+use super::rules::DRIVE_MAX;
+use super::state::{JamCmd, JamEvent};
+
+/// Google's resumable upload takes pieces of a multiple of 256 KiB: 5 MiB, as today's.
+const PIECE: u64 = 5 << 20;
+
+fn agent(redirects: u32) -> Agent {
+    Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        // shortcut: ureq has no idle timeout per read, so a stalled transfer holds its thread up to this; add one if a
+        // stalled download ever holds the prefetch queue
+        .timeout_global(Some(Duration::from_secs(3600)))
+        .http_status_as_error(false) // a refusal carries the room's {error}
+        .max_redirects(redirects)
+        .build()
+        .into()
+}
+
+/// Runs a transfer the core asked for (`JamEvent::Fetch` or `Upload`) and gives its answer; `None` for any other event.
+/// `dir` is the jam folder, where the peak file of what landed goes.
+pub fn answer(e: JamEvent, dir: &Path) -> Option<JamCmd> {
+    match e {
+        JamEvent::Fetch { file, part, to, url } => {
+            let ok = fetch(&url, &part, &to).is_ok();
+            if ok {
+                write_peaks(&to, dir, &file.blob);
+            }
+            Some(JamCmd::Fetched { blob: file.blob, ok })
+        }
+        JamEvent::Upload {
+            out, drive, path, url, ..
+        } => {
+            let result = match drive {
+                Some(session) => drive_put(&session, &path),
+                None => post(&url, &path),
+            };
+            // the blob it lands as (a Drive file's id: a move's cached file is renamed to it)
+            if let Ok(id) = &result {
+                write_peaks(&path, dir, id);
+            }
+            Some(JamCmd::Uploaded { out, result })
+        }
+        _ => None,
+    }
+}
+
+/// The JSON's `key` text, if any.
+fn text_of(res: &mut Response<ureq::Body>, key: &str) -> Option<String> {
+    let body = res.body_mut().read_to_string().ok()?;
+    serde_json::from_str::<Value>(&body)
+        .ok()?
+        .get(key)?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// GET `url` into `part`, then renamed to `to`; a failure leaves neither.
+pub fn fetch(url: &str, part: &Path, to: &Path) -> Result<(), String> {
+    let mut res = agent(10).get(url).call().map_err(|e| e.to_string())?;
+    if !res.status().is_success() {
+        return Err(text_of(&mut res, "error").unwrap_or_else(|| format!("download failed ({})", res.status())));
+    }
+    let got = part
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| File::create(part))
+        .and_then(|mut f| {
+            // the room's file is never past the Drive's cap
+            io::copy(
+                &mut res.body_mut().with_config().limit(DRIVE_MAX as u64).reader(),
+                &mut f,
+            )?;
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(part, to));
+    got.map_err(|e| {
+        let _ = fs::remove_file(part);
+        e.to_string()
+    })
+}
+
+/// POST the file's bytes to the room (a bare body: no Content-Type), its blob or the room's words.
+fn post(url: &str, path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("The file can't be read: {e}"))?;
+    let mut res = agent(0)
+        .post(url)
+        .send(&bytes[..])
+        .map_err(|_| "Couldn't reach the room.".to_owned())?;
+    let status = res.status();
+    let body = res.body_mut().read_to_string().unwrap_or_default();
+    let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+    match v.get("blob").and_then(Value::as_str) {
+        Some(blob) if status.is_success() => Ok(blob.to_owned()),
+        _ => Err(v
+            .get("error")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("The upload failed ({}).", status.as_u16()), str::to_owned)),
+    }
+}
+
+/// PUT the file to the room's Google Drive session, [`PIECE`] at a time (each answered 308 with how much Google has,
+/// the last with the file's metadata): the Drive file's id.
+// shortcut: no retry of a failed piece (Google lets one resume from its Range), as today; the take stays to try again
+fn drive_put(session: &str, path: &Path) -> Result<String, String> {
+    let mut f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
+    let total = f.metadata().map_err(|e| e.to_string())?.len();
+    let agent = agent(0); // a 308 here means "more to send", never a redirect
+    let mut buf = vec![0u8; PIECE.min(total) as usize];
+    let mut at = 0u64;
+    // each round sends at least one byte more than Google had, so this many rounds is plenty
+    for _ in 0..=total / PIECE * 2 + 4 {
+        let n = PIECE.min(total - at) as usize;
+        f.seek(SeekFrom::Start(at))
+            .and_then(|_| f.read_exact(&mut buf[..n]))
+            .map_err(|e| format!("The file can't be read: {e}"))?;
+        let range = if total == 0 {
+            "bytes */0".to_owned()
+        } else {
+            format!("bytes {at}-{}/{total}", at + n as u64 - 1)
+        };
+        let mut res = agent
+            .put(session)
+            .header("Content-Range", &range)
+            .send(&buf[..n])
+            .map_err(|_| "Couldn't reach Google Drive.".to_owned())?;
+        if res.status().as_u16() == 308 {
+            let has = res
+                .headers()
+                .get("Range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|r| r.strip_prefix("bytes=0-"))
+                .and_then(|n| n.parse::<u64>().ok());
+            at = has.map_or(0, |h| h + 1);
+            if at >= total {
+                return Err("Google Drive has the whole file but gave no id.".into());
+            }
+            continue;
+        }
+        let status = res.status();
+        return match text_of(&mut res, "id") {
+            Some(id) if status.is_success() => Ok(id),
+            _ => Err(format!("Google Drive refused the upload ({}).", status.as_u16())),
+        };
+    }
+    Err("Google Drive kept asking for the file again.".into())
+}
+
+/// Writes `blob`'s peak file from its audio at `from`, once (one there already is kept). A file that doesn't decode
+/// gets none: its region draws without a waveform.
+pub fn write_peaks(from: &Path, dir: &Path, blob: &str) {
+    let Some(out) = peak_file(dir, blob) else { return };
+    if out.exists() {
+        return;
+    }
+    let ext = from.extension().and_then(|e| e.to_str());
+    let Some(d) = fs::read(from).ok().and_then(|b| pf_files::decode(b, ext).ok()) else {
+        return;
+    };
+    let bytes: Vec<u8> = peaks(&d).into_iter().map(i8::cast_unsigned).collect();
+    // written aside, then renamed: the view never reads half a file
+    let tmp = out.with_extension("pk.part");
+    let wrote = out
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(&tmp, bytes))
+        .and_then(|()| fs::rename(&tmp, &out));
+    if wrote.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::jam::pass::FileRef;
+    use pf_files::{Depth, wav_bytes};
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    /// A one-shot HTTP server: answers the first request with `status` and `body`, and gives back what it got.
+    fn serve(status: &str, headers: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let (status, headers) = (status.to_owned(), headers.to_owned());
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut got = Vec::new();
+            let mut b = [0u8; 8192];
+            // the head, then as much body as its Content-Length says
+            while let Ok(n) = s.read(&mut b) {
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&b[..n]);
+                let text = String::from_utf8_lossy(&got).to_lowercase();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let len = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if got.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
+                body.len()
+            );
+            s.write_all(head.as_bytes()).and_then(|()| s.write_all(&body)).unwrap();
+            got
+        });
+        (url, t)
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("pf-jam-net-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn a_fetch_lands_in_the_cache_with_its_peaks() {
+        let dir = folder("fetch");
+        let wav = wav_bytes(&[vec![0.6f32; 1024]], Depth::Int16, 48_000, &mut || 0.0).unwrap();
+        let (url, t) = serve("200 OK", "", wav.clone());
+        let (part, to) = (dir.join("cache/b1.wav.part"), dir.join("cache/b1.wav"));
+        let file = FileRef {
+            blob: "b1".into(),
+            ext: Some("wav".into()),
+            by: None,
+            start: 0.0,
+            drive: false,
+        };
+        let url = format!("{url}/room/x/jam/blob/b1?key=k");
+        let cmd = answer(
+            JamEvent::Fetch {
+                file,
+                part: part.clone(),
+                to: to.clone(),
+                url,
+            },
+            &dir,
+        );
+        assert_eq!(
+            cmd,
+            Some(JamCmd::Fetched {
+                blob: "b1".into(),
+                ok: true
+            })
+        );
+        assert!(String::from_utf8_lossy(&t.join().unwrap()).starts_with("GET /room/x/jam/blob/b1?key=k "));
+        assert_eq!(fs::read(&to).unwrap(), wav);
+        assert!(!part.exists());
+        // 1024 samples at 0.6: four blocks of (76, 76)
+        assert_eq!(fs::read(dir.join("peaks/b1.pk")).unwrap(), [76u8; 8]);
+
+        // a refusal leaves nothing behind
+        let (url, t) = serve("403 Forbidden", "", br#"{"error":"Join the room first."}"#.to_vec());
+        let file = FileRef {
+            blob: "b2".into(),
+            ext: None,
+            by: None,
+            start: 0.0,
+            drive: false,
+        };
+        let (part, to) = (dir.join("cache/b2.wav.part"), dir.join("cache/b2.wav"));
+        let cmd = answer(
+            JamEvent::Fetch {
+                file,
+                part: part.clone(),
+                to: to.clone(),
+                url,
+            },
+            &dir,
+        );
+        t.join().unwrap();
+        assert_eq!(
+            cmd,
+            Some(JamCmd::Fetched {
+                blob: "b2".into(),
+                ok: false
+            })
+        );
+        assert!(!part.exists() && !to.exists() && !dir.join("peaks/b2.pk").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_upload_posts_the_bytes_and_says_the_blob_or_the_rooms_words() {
+        let dir = folder("post");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.wav");
+        let wav = wav_bytes(&[vec![-1.0f32; 300]], Depth::Int16, 48_000, &mut || 0.0).unwrap();
+        fs::write(&path, &wav).unwrap();
+        let up = |url: String| JamEvent::Upload {
+            out: 7,
+            ticket: "tk".into(),
+            drive: None,
+            path: path.clone(),
+            size: wav.len() as u64,
+            url,
+        };
+        let (url, t) = serve("200 OK", "", br#"{"blob":"B9"}"#.to_vec());
+        let cmd = answer(up(format!("{url}/room/x/jam/tk")), &dir);
+        assert_eq!(
+            cmd,
+            Some(JamCmd::Uploaded {
+                out: 7,
+                result: Ok("B9".into())
+            })
+        );
+        let got = t.join().unwrap();
+        assert!(String::from_utf8_lossy(&got).starts_with("POST /room/x/jam/tk "));
+        assert!(got.ends_with(&wav), "the file's bytes as the body");
+        assert_eq!(
+            fs::read(dir.join("peaks/B9.pk")).unwrap(),
+            [129u8, 129, 129, 129],
+            "two blocks of −127"
+        );
+
+        let (url, t) = serve(
+            "400 Bad Request",
+            "",
+            br#"{"error":"The room is full (200 MB)."}"#.to_vec(),
+        );
+        let cmd = answer(up(url), &dir);
+        t.join().unwrap();
+        let err = Err("The room is full (200 MB).".into());
+        assert_eq!(cmd, Some(JamCmd::Uploaded { out: 7, result: err }));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_drive_upload_puts_the_file_and_says_its_id() {
+        let dir = folder("drive");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.flac");
+        fs::write(&path, b"not audio").unwrap();
+        let (session, t) = serve("200 OK", "", br#"{"id":"drive_1"}"#.to_vec());
+        let e = JamEvent::Upload {
+            out: 3,
+            ticket: "tk".into(),
+            drive: Some(session),
+            path,
+            size: 9,
+            url: "http://unused".into(),
+        };
+        assert_eq!(
+            answer(e, &dir),
+            Some(JamCmd::Uploaded {
+                out: 3,
+                result: Ok("drive_1".into())
+            })
+        );
+        let got = String::from_utf8_lossy(&t.join().unwrap()).to_lowercase();
+        assert!(
+            got.starts_with("put / ") && got.contains("content-range: bytes 0-8/9"),
+            "{got}"
+        );
+        assert!(!dir.join("peaks/drive_1.pk").exists(), "not audio: no peaks");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

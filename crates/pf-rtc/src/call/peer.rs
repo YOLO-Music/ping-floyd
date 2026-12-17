@@ -1,0 +1,191 @@
+//! One friend's `PeerConnection`: our tracks on it, its callbacks into the calls task, and the SDP steps
+//! (today's rtc.ts `createPeer`, `setLocal`, `handleSignal`).
+
+use libwebrtc::media_stream_track::MediaStreamTrack;
+use libwebrtc::peer_connection::TrackEvent;
+use libwebrtc::prelude::{
+    AnswerOptions, IceCandidate, OfferOptions, PeerConnection, PeerConnectionFactory, PeerConnectionState,
+    RtcAudioTrack, RtcConfiguration, RtpSender, RtpTransceiverDirection, SdpType, SessionDescription, SignalingState,
+};
+use pf_proto::MemberId;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::JoinHandle;
+
+use super::TrackKind;
+use crate::Error;
+use crate::sdp::munge_opus;
+
+/// What libwebrtc's callbacks tell the calls task, tagged with the peer's generation so a rebuilt peer
+/// ignores its predecessor's late callbacks.
+pub(crate) enum Event {
+    Candidate(MemberId, u64, IceCandidate),
+    State(MemberId, u64, PeerConnectionState),
+    Track(MemberId, u64, TrackEvent),
+    Watchdog(MemberId, u64),
+}
+
+/// A track we send: its libwebrtc track and the stream id friends see (and a `label` names).
+#[derive(Clone)]
+pub(crate) struct Sent {
+    pub(crate) track: RtcAudioTrack,
+    pub(crate) stream: String,
+}
+
+#[allow(clippy::struct_excessive_bools)] // the call's own flags, each read on its own
+pub(crate) struct Peer {
+    pub(crate) pc: PeerConnection,
+    pub(crate) generation: u64,
+    /// The higher id yields on an offer collision (perfect negotiation); the lower id started the call.
+    pub(crate) polite: bool,
+    pub(crate) ignore_offer: bool,
+    /// It has connected at least once (the watchdog's test).
+    pub(crate) connected: bool,
+    /// It is connected now (the tile's): off while ICE is disconnected or failed.
+    pub(crate) live: bool,
+    pub(crate) voice: Option<RtpSender>,
+    pub(crate) instrument: Option<RtpSender>,
+    /// The tasks pumping its received tracks into the engine's rings.
+    pub(crate) receiving: Vec<JoinHandle<()>>,
+    /// The kinds of track received so far: one of each is taken.
+    pub(crate) kinds: Vec<TrackKind>,
+    /// What its next stats poll compares with.
+    pub(crate) window: super::stats::Window,
+    /// Our video senders on it, and its video coming in.
+    pub(crate) video: super::video::PeerVideo,
+}
+
+impl Peer {
+    pub(crate) fn try_new(
+        factory: &PeerConnectionFactory,
+        config: RtcConfiguration,
+        id: &MemberId,
+        polite: bool,
+        generation: u64,
+        events: &UnboundedSender<Event>,
+    ) -> Result<Self, Error> {
+        let pc = factory
+            .create_peer_connection(config)
+            .map_err(|e| Error::WebRtc(e.to_string()))?;
+        let (i, tx) = (id.clone(), events.clone());
+        pc.on_ice_candidate(Some(Box::new(move |c| {
+            drop(tx.send(Event::Candidate(i.clone(), generation, c)));
+        })));
+        let (i, tx) = (id.clone(), events.clone());
+        pc.on_connection_state_change(Some(Box::new(move |s| {
+            drop(tx.send(Event::State(i.clone(), generation, s)));
+        })));
+        let (i, tx) = (id.clone(), events.clone());
+        pc.on_track(Some(Box::new(move |t| {
+            drop(tx.send(Event::Track(i.clone(), generation, t)));
+        })));
+        Ok(Self {
+            pc,
+            generation,
+            polite,
+            ignore_offer: false,
+            connected: false,
+            live: false,
+            voice: None,
+            instrument: None,
+            receiving: Vec::new(),
+            kinds: Vec::new(),
+            window: super::stats::Window::default(),
+            video: super::video::PeerVideo::default(),
+        })
+    }
+
+    pub(crate) fn add(&self, sent: &Sent) -> Result<RtpSender, Error> {
+        self.pc
+            .add_track(MediaStreamTrack::Audio(sent.track.clone()), &[sent.stream.as_str()])
+            .map_err(|e| Error::WebRtc(e.to_string()))
+    }
+
+    /// Makes and sets our offer (munged) when a track of ours isn't negotiated yet (no mid). `None` when there's
+    /// nothing new, or the connection isn't stable: it's asked again after each description.
+    /// We decide this ourselves: libwebrtc's negotiation-needed event can be stale (its freshness check isn't
+    /// exposed), and a stale offer from the answering side raced the starter's (a silent track, 1 run in 3).
+    pub(crate) async fn offer(&self, ice_restart: bool) -> Result<Option<String>, Error> {
+        // a new track (no mid yet) or a stopped share or camera needs an offer: libwebrtc drops a stopped
+        // transceiver once that's negotiated. Never `current_direction`: unset, it aborts the process.
+        let due = self
+            .pc
+            .transceivers()
+            .iter()
+            .any(|t| t.mid().is_none() || t.direction() == RtpTransceiverDirection::Stopped);
+        if self.pc.signaling_state() != SignalingState::Stable || (!ice_restart && !due) {
+            return Ok(None);
+        }
+        // offer_to_receive_audio: None keeps our sendrecv transceivers receiving (the default would stop them)
+        let options = OfferOptions {
+            ice_restart,
+            offer_to_receive_audio: None,
+            offer_to_receive_video: None,
+        };
+        let offer = self
+            .pc
+            .create_offer(options)
+            .await
+            .map_err(|e| Error::WebRtc(e.to_string()))?;
+        self.set_local(offer, SdpType::Offer).await.map(Some)
+    }
+
+    /// Takes a friend's description (munged); answers an offer. `None` when there's nothing to send back.
+    pub(crate) async fn take(&mut self, kind: SdpType, sdp: &str) -> Result<Option<String>, Error> {
+        let collision = kind == SdpType::Offer && self.pc.signaling_state() != SignalingState::Stable;
+        self.ignore_offer = !self.polite && collision;
+        if self.ignore_offer {
+            return Ok(None);
+        }
+        if collision {
+            // the polite side drops its own offer for theirs (a browser's implicit rollback)
+            let rollback =
+                SessionDescription::parse("", SdpType::Rollback).map_err(|e| Error::BadSdp(e.to_string()))?;
+            self.pc
+                .set_local_description(rollback)
+                .await
+                .map_err(|e| Error::WebRtc(e.to_string()))?;
+        }
+        let remote = SessionDescription::parse(&munge_opus(sdp), kind).map_err(|e| Error::BadSdp(e.to_string()))?;
+        self.pc
+            .set_remote_description(remote)
+            .await
+            .map_err(|e| Error::WebRtc(e.to_string()))?;
+        if kind != SdpType::Offer {
+            return Ok(None);
+        }
+        let answer = self
+            .pc
+            .create_answer(AnswerOptions::default())
+            .await
+            .map_err(|e| Error::WebRtc(e.to_string()))?;
+        self.set_local(answer, SdpType::Answer).await.map(Some)
+    }
+
+    /// Our own description goes munged too: a Chromium listener decodes stereo only when it says stereo=1.
+    async fn set_local(&self, plain: SessionDescription, kind: SdpType) -> Result<String, Error> {
+        let sdp = munge_opus(&plain.to_string());
+        let munged = SessionDescription::parse(&sdp, kind).map_err(|e| Error::BadSdp(e.to_string()))?;
+        if let Err(e) = self.pc.set_local_description(munged).await {
+            // as today: a refused edit still gets a call, in mono
+            tracing::warn!("stereo SDP refused: {e}");
+            let sdp = plain.to_string();
+            self.pc
+                .set_local_description(plain)
+                .await
+                .map_err(|e| Error::WebRtc(e.to_string()))?;
+            return Ok(sdp);
+        }
+        Ok(sdp)
+    }
+
+    /// Closes the connection; gives back its received tracks' tasks, aborted.
+    pub(crate) fn close(&mut self) -> Vec<JoinHandle<()>> {
+        for task in &self.receiving {
+            task.abort();
+        }
+        let mut tasks = self.video.close();
+        self.pc.close();
+        tasks.append(&mut self.receiving);
+        tasks
+    }
+}

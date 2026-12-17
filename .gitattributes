@@ -1,3 +1,6 @@
 *.sh text eol=lf
 # history.md only ever gets entries appended: union keeps both sides instead of conflicting. Never for in-place-edited notes or tables.
 .claude/notes/history.md merge=union
+
+# pf-proto's generated types (ts-rs): LF everywhere, so CI's regenerated copy diffs clean
+server/gen/** text eol=lf linguist-generated

@@ -58,7 +58,7 @@ The goal is an app that feels and sounds as fast as possible, the way Discord's 
 ### pf-host is ported, not linked
 pf-host (`native/engine/pf-host.cpp`) is built on JUCE 9 under JUCE's AGPL option. Linking it into the new app would put the whole app under AGPL, or need a paid JUCE licence. Porting avoids both. A port is also faster: the engine, the call path and the plug-ins share one process and one callback, with no IPC hop. And it is simpler: one engine on every platform, phones included.
 
-For ASIO, use Steinberg's free proprietary SDK licence, not its GPLv3 option, which would put the app under GPL. Don't commit the ASIO SDK; each machine downloads it (section 3).
+For ASIO, `pf-audio-io` has its own clean-room bindings (#933): Steinberg's SDK is proprietary or GPLv3, so it is never used, committed or read for them.
 
 pf-host's protocol tests and today's latency numbers become the bar the engine must meet.
 
@@ -94,9 +94,9 @@ The same Rust toolchain on both systems: install **rustup** from https://rustup.
 
 ### Windows
 1. **Visual Studio 2022 Build Tools** with *Desktop development with C++* (MSVC, Windows SDK). **CMake** and **Ninja**. These are the same tools pf-host needs today.
-2. **LLVM** (`winget install LLVM.LLVM`), with `LIBCLANG_PATH` pointing at its `bin`. bindgen-based crates such as the ASIO bindings need it.
+2. **LLVM** (`winget install LLVM.LLVM`), with `LIBCLANG_PATH` pointing at its `bin`. bindgen-based crates need it.
 3. **Rust targets:** `rustup target add wasm32-unknown-unknown aarch64-linux-android x86_64-linux-android`.
-4. **ASIO SDK:** download it from Steinberg's developer site, accept the free proprietary licence, unpack it outside the repo, and point the build at it with an environment variable (the ASIO binding crate documents the variable name). Never commit it.
+4. **ASIO:** nothing to install. `pf-audio-io` has its own clean-room bindings (#933); never download, commit or read Steinberg's ASIO SDK for them.
 5. **Android:** Android Studio (it brings a JDK), then the SDK and a current NDK from its SDK Manager. Set `ANDROID_HOME` and `ANDROID_NDK_HOME`, then `cargo install cargo-ndk`.
 6. **Web:** install `wasm-bindgen-cli` at the same version as the `wasm-bindgen` crate in `Cargo.lock`, plus binaryen's `wasm-opt` for size.
 7. **Packaging:** Velopack's `vpk` CLI (see Velopack's docs for the current install command).
@@ -121,7 +121,7 @@ Cargo.toml          workspace (the old app's files stay beside it until the merg
 crates/
   pf-proto      room protocol types; ts-rs exports them for server/ and apps/web
   pf-core       session, resume, ghosts, reconnect, store, view models, jam model, settings (SQLite)
-  pf-audio      real-time engine: graph, strips, Listen, meters, recorder, player, click, clip ring
+  pf-audio      real-time engine: graph, strips, Listen, meters, recorder, player, click
   pf-audio-io   device backends: CoreAudio (Mac, iPhone), WASAPI + ASIO, Oboe, worklet glue
   pf-dsp        gate, EQ, compressor, reverb, RNNoise, NAM (NeuralAmpModelerCore via cxx), MP3
   pf-plugins    VST3 + AU hosting (desktop)
@@ -170,7 +170,7 @@ Each milestone lists what proves it's done, and what can run in parallel across 
 7. **Mixer, effects, NAM and plug-ins:** scenes and presets compatible with today's saved ones, TONE3000's VST3 loading, and NAM files. **Done when** CPU per strip is no worse than pf-host's and there are 0 dropouts at 128 with 4 strips. *Parallel with M8.*
 8. **Share and camera:** screen, window and single-app share with sound, camera, resolution and framerate options, pop-out windows. **Done when** it matches `.claude/notes/voice-call.md`.
 9. **Jam room:** timeline, tracks, takes, punch, loop, comps, editing, bounce, export (MP3, stems), Drive, together and scheduled jams, all on today's song format. **Done when** it matches `.claude/notes/jam.md`, and a song made in either app opens in the other.
-10. **Everything else for parity:** soundboard, Clip that, riffs, emoji, admin tools, accounts and sync, the LAN host (`pf-relay`), global hotkeys and push-to-talk, the MIDI pedal, the overlay, the updater. **Done when** the parity checklist (section 8) is complete for desktop. *Items run in parallel.*
+10. **Everything else for parity:** soundboard, ~~Clip that~~ (cut by the owner, 2026-12-17; #869), riffs, emoji, admin tools, accounts and sync, the LAN host (`pf-relay`), global hotkeys and push-to-talk, the MIDI pedal, the overlay, the updater. **Done when** the parity checklist (section 8) is complete for desktop. *Items run in parallel.*
 11. **Web:** Svelte 5 over `pf-wasm`. **Done when** it matches today's web app (`.claude/notes/web.md`) and passes the ported web e2e.
 12. **Comparison run, then the owner's merge decision, then live testing, then the merge.**
 13. **Phones (after the merge):** the owner picks the first platform, and the other follows on the same core. #868's takes are built natively, through the interface.

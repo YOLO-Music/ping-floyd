@@ -1,0 +1,1511 @@
+//! The jam room's song in the engine (#1023): the loader decodes each piece's file off the audio thread
+//! (`pf_files::decode_48k`, kept by path across songs), and the [`Player`] mixes the song onto the monitor pair in
+//! the callback, with the transport (play, stop, seek, the cycle) and the playhead. Nothing on the audio thread
+//! allocates or frees: a song arrives as an `Arc` through a ring and the one it replaces goes back through another.
+// shortcut: whole files decoded in memory, as today's Web Audio does; stream from disk if long songs run out of memory.
+//!
+//! Takes (#1028): the armed strips are tapped after their inserts (pf-audio's `Tap`) while the song plays and the
+//! take records, from a block's edge; a writer thread streams each into its FLAC and says where its frames sat on
+//! the playhead (`<file>.done`), so the app places it. The playhead the app reads is what's heard: the output's
+//! latency taken off.
+
+use std::collections::HashMap;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+use pf_audio::Tap;
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::wire::{JamArmTake, JamTakeDone, JamTrack, Request};
+
+/// Messages the ring to the callback holds: far more than the main thread sends between two blocks.
+const MESSAGES: usize = 256;
+/// Old songs waiting to be dropped by the main thread.
+const GARBAGE: usize = 16;
+/// A take's ring: 2 s of stereo, far more than the writer's 20 ms rounds.
+const TAKE_RING: usize = 2 * 2 * 48_000;
+/// How often the take writer empties the rings.
+const WRITE_EVERY: Duration = Duration::from_millis(20);
+/// Jam stems: a Mix mode track each, read by an `InputSpec::Jam` strip (today's 16 strips in all).
+pub(crate) const STEMS: usize = pf_audio::MAX_STRIPS;
+/// The input channel of stem 0's left side: past the aux slots.
+pub(crate) const STEM_BASE: usize = crate::edge::AUX_BASE + 2 * crate::edge::AUX;
+/// The longest block whose stems are played; a longer one plays the song on the pair, as before Mix.
+pub(crate) const STEM_FRAMES: usize = 4_096;
+/// The most a stem is read ahead (pf-audio's compensation cap, 200 ms).
+const MAX_AHEAD: u64 = 9_600;
+/// The click: its length and level's decay, in samples.
+const CLICK_LEN: f64 = 1_440.0;
+
+/// A file decoded: planar at 48 kHz, 1 or 2 channels.
+type Audio = Arc<Vec<Vec<f32>>>;
+
+/// The song as the callback plays it; positions in samples at 48 kHz.
+#[derive(Default)]
+pub(crate) struct Song {
+    tracks: Vec<Track>,
+    /// Some track plays into a stem.
+    stems: bool,
+}
+
+struct Track {
+    gain: f32,
+    /// `pf_files::mixdown`'s balance: [left, right].
+    bal: [f32; 2],
+    mono: bool,
+    pieces: Vec<Piece>,
+    /// Into this stem instead of the pair.
+    stem: Option<usize>,
+}
+
+struct Piece {
+    audio: Audio,
+    start: u64,
+    at: u64,
+    /// Cut at the file's end.
+    len: u64,
+    gain: f64,
+    fade_in: u64,
+    fade_out: u64,
+}
+
+/// To the callback.
+pub(crate) enum Msg {
+    Song(Arc<Song>),
+    /// From, and the count-in's samples before it.
+    Play(f64, f64),
+    Stop,
+    Seek(f64),
+    Loop(Option<(f64, f64)>),
+    Click(Option<Click>),
+    /// Play from, heard at (ms since the epoch on this clock).
+    PlayAt(f64, f64),
+    /// The click for everyone.
+    Group(Option<Group>),
+    /// How late the output is heard, in samples: taken off the playhead the app reads.
+    Late(u64),
+    /// The armed strips' taps, swapped into the engine; the old ones go back.
+    Taps(Vec<Tap>),
+    /// Record (while it plays), and the request's number for [`Recording::acked`].
+    Record(bool, u64),
+    /// How far ahead each stem is read: its strip's latency, so its rack's output lands in time.
+    Ahead([u64; STEMS]),
+}
+
+/// The metronome.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Click {
+    on: bool,
+    /// Samples a beat.
+    beat: f64,
+    beats: u32,
+    level: f32,
+}
+
+/// The click for everyone: beats on a grid from `at` (ms since the epoch, this computer's clock), on while set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Group {
+    at: f64,
+    /// Milliseconds a beat.
+    beat_ms: f64,
+    beats: u32,
+    level: f32,
+}
+
+/// A take as the callback records it, read by its writer once it's over.
+#[derive(Default)]
+pub(crate) struct Recording {
+    /// Tapping now: set and cleared on a block's edge.
+    on: AtomicBool,
+    /// The last [`Msg::Record`] the callback took.
+    acked: AtomicU64,
+    /// The playhead at the take's first frame after the count-in, the count-in's frames first in it, and every
+    /// frame tapped.
+    at: AtomicU64,
+    head: AtomicU64,
+    frames: AtomicU64,
+    /// Takes begun: a take's writer whose count never moved reports none of the last take's numbers (#1206).
+    begun: AtomicU64,
+}
+
+/// A position from the wire: a negative or NaN one is 0.
+fn sample(x: f64) -> u64 {
+    x.round() as u64 // saturates: NaN and below 0 are 0
+}
+
+/// Decodes songs' files, keeping each file's audio while a song plays it.
+#[derive(Default)]
+pub(crate) struct Loader {
+    files: HashMap<PathBuf, Audio>,
+}
+
+impl Loader {
+    /// The song for `tracks`: muted tracks and pieces whose file won't decode are left out (logged; tried again
+    /// with the next song).
+    pub(crate) fn song(&mut self, tracks: &[JamTrack]) -> Song {
+        let (mut files, mut failed) = (HashMap::new(), std::collections::HashSet::new());
+        let mut song = Song::default();
+        for t in tracks.iter().filter(|t| !t.mute) {
+            let mut pieces = Vec::new();
+            for p in &t.pieces {
+                let audio = match files.get(&p.path) {
+                    Some(a) => Some(Arc::clone(a)),
+                    None if failed.contains(&p.path) => None,
+                    None => self.files.remove(&p.path).or_else(|| decode(&p.path)),
+                };
+                let Some(audio) = audio else {
+                    failed.insert(p.path.clone());
+                    continue;
+                };
+                files.insert(p.path.clone(), Arc::clone(&audio));
+                let (at, frames) = (sample(p.at), audio.iter().map(Vec::len).min().unwrap_or(0) as u64);
+                pieces.push(Piece {
+                    start: sample(p.start),
+                    at,
+                    len: sample(p.len).min(frames.saturating_sub(at)),
+                    gain: p.gain,
+                    fade_in: sample(p.fade_in),
+                    fade_out: sample(p.fade_out),
+                    audio,
+                });
+            }
+            let stem = t.stem.filter(|&k| k < STEMS);
+            song.stems |= stem.is_some();
+            // a stem's gain and pan are its strip's fader and pan, after the rack
+            let (gain, pan) = if stem.is_some() { (1.0, 0.0) } else { (t.gain, t.pan) };
+            song.tracks.push(Track {
+                gain: gain as f32,
+                bal: [(1.0 - pan).min(1.0) as f32, (1.0 + pan).min(1.0) as f32],
+                mono: t.mono,
+                pieces,
+                stem,
+            });
+        }
+        self.files = files; // files no song plays now go
+        song
+    }
+}
+
+fn decode(path: &std::path::Path) -> Option<Audio> {
+    let got = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| pf_files::decode_48k(b, path.extension().and_then(|e| e.to_str())).map_err(|e| e.to_string()));
+    match got {
+        Ok(ch) if !ch.is_empty() => Some(Arc::new(ch)),
+        Ok(_) => None,
+        Err(e) => {
+            eprintln!("jam: {} plays silence: {e}", path.display()); // stderr is engine.log
+            None
+        }
+    }
+}
+
+/// The main thread's ends of a callback's [`Player`].
+pub(crate) struct Ends {
+    pub(crate) tx: Producer<Msg>,
+    pub(crate) garbage: Consumer<Arc<Song>>,
+    /// Taps the engine let go of.
+    pub(crate) taps: Consumer<Vec<Tap>>,
+}
+
+/// How late the device is, in samples at 48 kHz.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Latency {
+    /// A played note to its frame in a take: input plus output (the driver's, the converters').
+    pub(crate) take: f64,
+    /// The output alone: the playhead the app reads is this much behind what's rendered.
+    pub(crate) output: u64,
+}
+
+/// The take under way: its writer thread and how to end it.
+struct Writer {
+    finish: Sender<Finish>,
+    /// The armed strips, for each take's latency.
+    strips: Vec<usize>,
+}
+
+/// The end of a take, to its writer.
+struct Finish {
+    /// Done once the callback took this [`Msg::Record`] and stopped tapping; `None`: at once (no callback).
+    seq: Option<u64>,
+    /// Each take's latency.
+    latency: Vec<f64>,
+    cycle: Option<(f64, f64)>,
+}
+
+/// The jam song on the engine's main thread: the loader thread's ends, the running callback's player, and what a
+/// reopened device's player gets again (the song, the cycle, the playhead and whether it plays).
+pub(crate) struct Control {
+    load: Sender<Vec<JamTrack>>,
+    loaded: Receiver<Arc<Song>>,
+    ends: Option<Ends>,
+    song: Option<Arc<Song>>,
+    playing: bool,
+    cycle: Option<(f64, f64)>,
+    click: Option<Click>,
+    group: Option<Group>,
+    rec: Arc<Recording>,
+    /// Record requests sent, numbered.
+    seq: u64,
+    writer: Option<Writer>,
+    latency: Latency,
+    /// Each strip's inserts' latency (pf-audio's `Event::Latency`).
+    chains: Vec<usize>,
+    adjust: f64,
+    /// The strip reading each stem, and how far ahead each is read as last sent.
+    stem_strips: [Option<usize>; STEMS],
+    ahead: [u64; STEMS],
+}
+
+impl Control {
+    /// Starts the loader thread: files are decoded there, never on the main thread (the watchdog) or the audio one.
+    pub(crate) fn start() -> std::io::Result<Self> {
+        let (load, songs) = mpsc::channel::<Vec<JamTrack>>();
+        let (done, loaded) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("pf-engine-jam".into())
+            .spawn(move || {
+                let mut files = Loader::default();
+                while let Ok(mut tracks) = songs.recv() {
+                    while let Ok(newer) = songs.try_recv() {
+                        tracks = newer; // only the newest is worth decoding
+                    }
+                    if done.send(Arc::new(files.song(&tracks))).is_err() {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self {
+            load,
+            loaded,
+            ends: None,
+            song: None,
+            playing: false,
+            cycle: None,
+            click: None,
+            group: None,
+            rec: Arc::default(),
+            seq: 0,
+            writer: None,
+            latency: Latency::default(),
+            chains: Vec::new(),
+            adjust: 0.0,
+            stem_strips: [None; STEMS],
+            ahead: [0; STEMS],
+        })
+    }
+
+    /// A player for a new device's callback, sharing the take's record.
+    pub(crate) fn player(&self) -> (Ends, Player) {
+        player_with(Arc::clone(&self.rec))
+    }
+
+    /// A strip's inserts now delay it by `frames`.
+    pub(crate) fn chain(&mut self, strip: usize, frames: usize) {
+        if self.chains.len() <= strip {
+            self.chains.resize(strip + 1, 0);
+        }
+        self.chains[strip] = frames;
+        self.send_ahead(false);
+    }
+
+    /// The strips were rebuilt: strip `i` is the old strip `from[i]` (carried, its latency known) or new (none yet).
+    pub(crate) fn remap(&mut self, from: &[Option<usize>]) {
+        let old = std::mem::take(&mut self.chains);
+        self.chains = from
+            .iter()
+            .map(|j| j.and_then(|j| old.get(j).copied()).unwrap_or(0))
+            .collect();
+        self.send_ahead(false);
+    }
+
+    /// The strips now: which reads each stem.
+    pub(crate) fn stems(&mut self, inputs: impl IntoIterator<Item = crate::wire::InputSpec>) {
+        self.stem_strips = [None; STEMS];
+        for (i, input) in inputs.into_iter().enumerate() {
+            if let crate::wire::InputSpec::Jam(k) = input
+                && let Some(s) = self.stem_strips.get_mut(k)
+            {
+                s.get_or_insert(i);
+            }
+        }
+        self.send_ahead(false);
+    }
+
+    /// Tells the player each stem's read-ahead when it changed (or `always`).
+    fn send_ahead(&mut self, always: bool) {
+        let chains = &self.chains;
+        let ahead = self
+            .stem_strips
+            .map(|s| s.and_then(|s| chains.get(s)).map_or(0, |&f| (f as u64).min(MAX_AHEAD)));
+        if always || ahead != self.ahead {
+            self.ahead = ahead;
+            self.send(Msg::Ahead(ahead));
+        }
+    }
+
+    /// Arms `takes` (`mono[i]`: strip `i` reads one input, so its take is one channel), ending any take before.
+    pub(crate) fn arm(&mut self, takes: Vec<JamArmTake>, adjust: f64, mono: impl Fn(usize) -> bool) {
+        self.finish();
+        self.adjust = if adjust.is_finite() { adjust } else { 0.0 };
+        let mut taps = Vec::with_capacity(takes.len());
+        let mut files = Vec::with_capacity(takes.len());
+        for t in takes {
+            let (ring, from) = RingBuffer::new(TAKE_RING);
+            taps.push(Tap {
+                strip: t.strip,
+                ring,
+                dropped: 0,
+            });
+            files.push((from, t.path, mono(t.strip)));
+        }
+        let strips = taps.iter().map(|t| t.strip).collect();
+        self.send(Msg::Taps(taps));
+        if files.is_empty() {
+            return;
+        }
+        let (finish, done) = mpsc::channel();
+        let rec = Arc::clone(&self.rec);
+        // tapping already (armed mid-take): these taps join the take under way
+        let since = (!rec.on.load(Acquire)).then(|| rec.begun.load(Acquire));
+        let spawned = std::thread::Builder::new()
+            .name("pf-engine-take".into())
+            .spawn(move || write_takes(files, &rec, since, &done));
+        match spawned {
+            Ok(_) => self.writer = Some(Writer { finish, strips }),
+            Err(e) => eprintln!("jam: no take writer: {e}"),
+        }
+    }
+
+    /// Ends the take under way, if any: its writer closes the files once the callback stops tapping.
+    fn finish(&mut self) {
+        let Some(w) = self.writer.take() else { return };
+        let seq = self.ends.is_some().then_some(self.seq);
+        let chain = |s: usize| self.chains.get(s).copied().unwrap_or(0) as f64;
+        let latency = w
+            .strips
+            .iter()
+            .map(|&s| self.latency.take + chain(s) + self.adjust)
+            .collect();
+        let _ = w.finish.send(Finish {
+            seq,
+            latency,
+            cycle: self.cycle,
+        });
+    }
+
+    fn record(&mut self, on: bool) {
+        self.seq += 1;
+        self.send(Msg::Record(on, self.seq));
+        if !on {
+            self.finish();
+        }
+    }
+
+    /// A `Jam…` request; others are ignored.
+    pub(crate) fn request(&mut self, request: Request) {
+        match request {
+            Request::JamSong { tracks } => {
+                let _ = self.load.send(tracks); // the loader lives as long as the process
+            }
+            Request::JamPlay { from, lead } => {
+                self.playing = true;
+                self.send(Msg::Play(from, lead));
+            }
+            Request::JamStop => {
+                self.playing = false;
+                self.send(Msg::Stop);
+                self.record(false);
+            }
+            Request::JamRecord { on } => self.record(on),
+            Request::JamClick { on, bpm, beats, level } => {
+                self.click = (bpm.is_finite() && bpm > 0.0).then(|| Click {
+                    on,
+                    beat: 48_000.0 * 60.0 / bpm.clamp(20.0, 300.0),
+                    beats: beats.clamp(1, 12),
+                    level: level.clamp(0.0, 1.0) as f32,
+                });
+                self.send(Msg::Click(self.click));
+            }
+            Request::JamPlayAt { from, at } => {
+                self.playing = true;
+                self.send(Msg::PlayAt(from, at));
+            }
+            Request::JamGroupClick {
+                on,
+                at,
+                bpm,
+                beats,
+                level,
+            } => {
+                self.group = (on && at.is_finite() && bpm.is_finite() && bpm > 0.0).then(|| Group {
+                    at,
+                    beat_ms: 60_000.0 / bpm.clamp(20.0, 300.0),
+                    beats: beats.clamp(1, 12),
+                    level: level.clamp(0.0, 1.0) as f32,
+                });
+                self.send(Msg::Group(self.group));
+            }
+            Request::JamSeek { to } => self.send(Msg::Seek(to)),
+            Request::JamLoop { span } => {
+                self.cycle = span;
+                self.send(Msg::Loop(span));
+            }
+            _ => {}
+        }
+    }
+
+    /// A new device's player, given the song, the cycle and the playhead `pos` where the last one left them, and
+    /// how late the device is.
+    pub(crate) fn opened(&mut self, ends: Ends, pos: u64, latency: Latency) {
+        self.ends = Some(ends);
+        self.latency = latency;
+        if let Some(s) = self.song.clone() {
+            self.send(Msg::Song(s));
+        }
+        self.send(Msg::Loop(self.cycle));
+        self.send(Msg::Click(self.click));
+        self.send(Msg::Group(self.group));
+        self.send(Msg::Late(latency.output));
+        self.send_ahead(true);
+        let pos = pos as f64;
+        self.send(if self.playing {
+            Msg::Play(pos, 0.0)
+        } else {
+            Msg::Seek(pos)
+        });
+    }
+
+    /// The device closed: its player went with it, and a take ends there.
+    pub(crate) fn closed(&mut self) {
+        self.ends = None;
+        self.rec.on.store(false, Release);
+        self.finish();
+    }
+
+    /// Hands decoded songs to the player and drops the ones it gave back.
+    pub(crate) fn tick(&mut self) {
+        while let Ok(song) = self.loaded.try_recv() {
+            self.song = Some(Arc::clone(&song));
+            self.send(Msg::Song(song));
+        }
+        if let Some(e) = &mut self.ends {
+            while e.garbage.pop().is_ok() {}
+            while e.taps.pop().is_ok() {}
+        }
+    }
+
+    fn send(&mut self, m: Msg) {
+        if let Some(e) = &mut self.ends {
+            let _ = e.tx.push(m); // full only if the callback stopped running: a reopen sends the state again
+        }
+    }
+}
+
+/// One take's FLAC as it's written.
+struct TakeOut {
+    from: Consumer<f32>,
+    path: PathBuf,
+    mono: bool,
+    flac: Option<pf_files::FlacStream>,
+    file: Option<std::fs::File>,
+    error: Option<String>,
+    written: u64,
+    l: Vec<f32>,
+    r: Vec<f32>,
+}
+
+impl TakeOut {
+    fn open(from: Consumer<f32>, path: PathBuf, mono: bool) -> Self {
+        let mut t = Self {
+            from,
+            path,
+            mono,
+            flac: None,
+            file: None,
+            error: None,
+            written: 0,
+            l: Vec::new(),
+            r: Vec::new(),
+        };
+        let made = pf_files::FlacStream::new(if mono { 1 } else { 2 }, 48_000)
+            .map_err(|e| e.to_string())
+            .and_then(|flac| {
+                let mut f = std::fs::File::create_new(&t.path).map_err(|e| e.to_string())?;
+                f.write_all(&flac.head()).map_err(|e| e.to_string())?;
+                Ok((flac, f))
+            });
+        match made {
+            Ok((flac, f)) => (t.flac, t.file) = (Some(flac), Some(f)),
+            Err(e) => t.error = Some(e),
+        }
+        t
+    }
+
+    /// Everything in the ring onto the file (dropped, after a write failed).
+    fn drain(&mut self) {
+        let Ok(chunk) = self.from.read_chunk(self.from.slots() & !1) else {
+            return;
+        };
+        let (a, b) = chunk.as_slices();
+        self.l.clear();
+        self.r.clear();
+        for pair in a.as_chunks::<2>().0.iter().chain(b.as_chunks::<2>().0) {
+            self.l.push(pair[0]);
+            self.r.push(pair[1]);
+        }
+        chunk.commit_all();
+        self.written += self.l.len() as u64;
+        let (Some(flac), Some(file)) = (&mut self.flac, &mut self.file) else {
+            return;
+        };
+        let bytes = if self.mono {
+            flac.push(&[&self.l])
+        } else {
+            flac.push(&[&self.l, &self.r])
+        };
+        if let Err(e) = file.write_all(&bytes) {
+            self.error = Some(e.to_string());
+            self.file = None;
+        }
+    }
+
+    /// The last frame and the length, then `<file>.done`.
+    fn close(mut self, mut done: JamTakeDone) {
+        if let (Some(flac), Some(file)) = (&mut self.flac, &mut self.file) {
+            let (last, length) = flac.finish();
+            let closed = file
+                .write_all(&last)
+                .and_then(|()| file.seek(SeekFrom::Start(pf_files::FLAC_LENGTH_AT)))
+                .and_then(|_| file.write_all(&length))
+                .and_then(|()| file.sync_all());
+            if let Err(e) = closed {
+                self.error = Some(e.to_string());
+            }
+        }
+        done.frames = self.written;
+        done.error = self.error.take();
+        if let Err(e) = write_done(&self.path, &done) {
+            eprintln!("jam: {}: {e}", self.path.display()); // stderr is engine.log
+        }
+    }
+}
+
+/// `<file>.done`, through a `.tmp`: the app reads it whole or not at all.
+fn write_done(path: &Path, done: &JamTakeDone) -> std::io::Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".done");
+    let to = PathBuf::from(name);
+    let tmp = to.with_extension("done.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(done).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, &to)
+}
+
+/// The take writer: empties the rings into the files every [`WRITE_EVERY`], and once told the take is over (and
+/// the callback has stopped tapping), closes them.
+/// `since`: the takes begun when it was armed, if none was under way.
+fn write_takes(
+    files: Vec<(Consumer<f32>, PathBuf, bool)>,
+    rec: &Recording,
+    since: Option<u64>,
+    finish: &Receiver<Finish>,
+) {
+    let mut outs: Vec<TakeOut> = files
+        .into_iter()
+        .map(|(from, path, mono)| TakeOut::open(from, path, mono))
+        .collect();
+    let mut asked: Option<Finish> = None;
+    let over = |f: &Finish| {
+        f.seq
+            .is_none_or(|s| rec.acked.load(Acquire) >= s && !rec.on.load(Acquire))
+    };
+    loop {
+        outs.iter_mut().for_each(TakeOut::drain);
+        if asked.as_ref().is_some_and(over) {
+            break;
+        }
+        match finish.recv_timeout(WRITE_EVERY) {
+            Ok(f) => asked = Some(f),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                asked.get_or_insert(Finish {
+                    seq: None,
+                    latency: Vec::new(),
+                    cycle: None,
+                });
+            }
+        }
+    }
+    outs.iter_mut().for_each(TakeOut::drain); // what came in after the last round
+    let f = asked.unwrap_or(Finish {
+        seq: None,
+        latency: Vec::new(),
+        cycle: None,
+    });
+    let tapped = since.is_none_or(|b| rec.begun.load(Acquire) != b);
+    let (at, head, frames) = if tapped {
+        (rec.at.load(Relaxed), rec.head.load(Relaxed), rec.frames.load(Relaxed))
+    } else {
+        (0, 0, 0) // stopped before it played: an empty take
+    };
+    for (i, out) in outs.into_iter().enumerate() {
+        let done = JamTakeDone {
+            at,
+            head,
+            frames: 0,
+            latency: f.latency.get(i).copied().unwrap_or(0.0),
+            cycle: f.cycle,
+            dropped: frames.saturating_sub(out.written),
+            error: None,
+        };
+        out.close(done);
+    }
+}
+
+/// The song and transport on the audio thread.
+pub(crate) struct Player {
+    rx: Consumer<Msg>,
+    garbage: Producer<Arc<Song>>,
+    /// Taps the engine let go of, back to the main thread.
+    taps_back: Producer<Vec<Tap>>,
+    song: Option<Arc<Song>>,
+    pos: u64,
+    playing: bool,
+    cycle: Option<(u64, u64)>,
+    /// The count-in left: the click alone, the playhead held.
+    lead: u64,
+    click: Option<Click>,
+    group: Option<Group>,
+    /// A play for everyone waiting for its moment: from, and when it is heard.
+    pending: Option<(f64, f64)>,
+    /// Frames rendered, and where this device's clock sat against the wall's at its first (see `heard_at`).
+    rendered: u64,
+    anchor: Option<f64>,
+    /// How late the output is heard.
+    late: u64,
+    /// Where it last started playing, and the frames played since (both for the heard playhead across a wrap).
+    started: u64,
+    run: u64,
+    /// New taps for the engine.
+    taps: Option<Vec<Tap>>,
+    record: bool,
+    tapping: bool,
+    rec: Arc<Recording>,
+    ahead: [u64; STEMS],
+}
+
+/// A player and its main-thread ends (tests; the host's comes from [`Control::player`]).
+#[cfg(test)]
+pub(crate) fn player() -> (Ends, Player) {
+    player_with(Arc::default())
+}
+
+fn player_with(rec: Arc<Recording>) -> (Ends, Player) {
+    let (tx, rx) = RingBuffer::new(MESSAGES);
+    let (garbage, old) = RingBuffer::new(GARBAGE);
+    let (taps_back, taps) = RingBuffer::new(GARBAGE);
+    let player = Player {
+        rx,
+        garbage,
+        taps_back,
+        song: None,
+        pos: 0,
+        playing: false,
+        cycle: None,
+        lead: 0,
+        click: None,
+        group: None,
+        pending: None,
+        rendered: 0,
+        anchor: None,
+        late: 0,
+        started: 0,
+        run: 0,
+        taps: None,
+        record: false,
+        tapping: false,
+        rec,
+        ahead: [0; STEMS],
+    };
+    (Ends { tx, garbage: old, taps }, player)
+}
+
+impl Player {
+    /// Takes the transport's messages, then mixes `frames` frames of the song into the pair (when playing); returns
+    /// the playhead as heard after them and whether it plays.
+    #[cfg(test)]
+    pub(crate) fn process(&mut self, l: Option<&mut [f32]>, r: Option<&mut [f32]>, frames: usize) -> (u64, bool) {
+        self.take_messages();
+        self.render(l, r, None, frames)
+    }
+
+    /// Whether the song plays into stems, so the callback lays them out.
+    pub(crate) fn has_stems(&self) -> bool {
+        self.song.as_ref().is_some_and(|s| s.stems)
+    }
+
+    /// A block's start: the messages, then whether the armed strips are tapped this block (a take records while
+    /// the song plays, its count-in too), and taps new since the last block for the engine.
+    pub(crate) fn begin(&mut self) -> (Option<Vec<Tap>>, bool) {
+        self.take_messages();
+        let want = self.record && self.playing;
+        if want != self.tapping {
+            if want {
+                self.rec.at.store(self.pos, Relaxed);
+                self.rec.head.store(self.lead, Relaxed);
+                self.rec.frames.store(0, Relaxed);
+                self.rec.begun.fetch_add(1, Release);
+            }
+            self.tapping = want;
+            self.rec.on.store(want, Release);
+        }
+        (self.taps.take(), self.tapping)
+    }
+
+    /// The engine's old taps, to be dropped on the main thread.
+    pub(crate) fn give_back(&mut self, taps: Vec<Tap>) {
+        if let Err(rtrb::PushError::Full(taps)) = self.taps_back.push(taps) {
+            std::mem::forget(taps); // only past 16 arms between two main-thread rounds; never free it here
+        }
+    }
+
+    /// Mixes `frames` frames of the song and the click into the pair (when playing), and its stem tracks into
+    /// `stems` (planar, two channels a stem, written whole: silence where nothing plays); the heard playhead after
+    /// them and whether it plays.
+    pub(crate) fn render(
+        &mut self,
+        l: Option<&mut [f32]>,
+        r: Option<&mut [f32]>,
+        stems: Option<&mut [f32]>,
+        frames: usize,
+    ) -> (u64, bool) {
+        let t0 = self.heard_at(wall_ms());
+        let out = self.render_at(t0, l, r, stems, frames);
+        self.rendered += frames as u64;
+        out
+    }
+
+    /// The wall time (ms since the epoch) at which this block's first frame is heard. The device's frames are the
+    /// clock; the wall time at a callback only says where they sit against it, and a late callback says too much, so
+    /// the anchor drops at once to an earlier reading and rises only slowly (a quiet low percentile of the jitter).
+    fn heard_at(&mut self, wall: f64) -> f64 {
+        let frames_ms = self.rendered as f64 / 48.0;
+        let off = wall - frames_ms;
+        let anchor = match self.anchor {
+            Some(a) if off >= a => a + (off - a) * 0.002,
+            _ => off,
+        };
+        self.anchor = Some(anchor);
+        anchor + frames_ms + self.late as f64 / 48.0
+    }
+
+    /// [`Self::render`] for a block whose first frame is heard at `t0` (ms since the epoch).
+    pub(crate) fn render_at(
+        &mut self,
+        t0: f64,
+        mut l: Option<&mut [f32]>,
+        mut r: Option<&mut [f32]>,
+        mut stems: Option<&mut [f32]>,
+        frames: usize,
+    ) -> (u64, bool) {
+        if let Some(s) = stems.as_deref_mut() {
+            s.fill(0.0);
+        }
+        if self.tapping {
+            self.rec.frames.fetch_add(frames as u64, Relaxed);
+        }
+        if let Some(g) = self.group {
+            let c = Click {
+                on: true,
+                beat: g.beat_ms * 48.0,
+                beats: g.beats,
+                level: g.level,
+            };
+            let v0 = ((t0 - g.at) * 48.0).round() as i64;
+            wave(c, v0, frames, 0, &mut l, &mut r, false);
+        }
+        let mut done = 0;
+        if let Some((from, at)) = self.pending {
+            let first = ((at - t0) * 48.0).ceil();
+            if first < frames as f64 {
+                // its moment is in this block (or past: it starts at once, that much further on)
+                self.pending = None;
+                self.pos = sample(from + (-first).max(0.0));
+                self.lead = 0;
+                self.started = self.pos;
+                self.run = 0;
+                self.playing = true;
+                done = first.max(0.0) as usize;
+            }
+        }
+        if !self.playing {
+            return (self.pos, false);
+        }
+        if self.lead > 0 {
+            let n = self.lead.min(frames as u64);
+            self.click_into(
+                self.pos.cast_signed() - self.lead.cast_signed(),
+                n as usize,
+                0,
+                &mut l,
+                &mut r,
+                true,
+            );
+            self.lead -= n;
+            done = n as usize;
+        }
+        while done < frames {
+            let mut n = (frames - done) as u64;
+            let wrap = self.cycle.filter(|&(a, b)| b > a && self.pos < b);
+            if let Some((_, b)) = wrap {
+                n = n.min(b - self.pos);
+            }
+            if let Some(song) = &self.song {
+                mix(song, self.pos, n as usize, done, &mut l, &mut r, stems.is_some());
+                if let Some(s) = stems.as_deref_mut() {
+                    self.mix_stems(song, n as usize, done, frames, s);
+                }
+            }
+            self.click_into(self.pos.cast_signed(), n as usize, done, &mut l, &mut r, false);
+            self.pos += n;
+            self.run += n;
+            done += n as usize;
+            if let Some((a, b)) = wrap
+                && self.pos >= b
+            {
+                self.pos = a;
+            }
+        }
+        for x in l.into_iter().flatten().chain(r.into_iter().flatten()) {
+            *x = x.clamp(-1.0, 1.0);
+        }
+        (self.heard(), true)
+    }
+
+    /// The stem tracks' `n` frames from the playhead into `stems` from `offset` (blocks of `frames`), each read its
+    /// `ahead` further on, wrapping at the cycle's end as the playhead will.
+    fn mix_stems(&self, song: &Song, count: usize, offset: usize, frames: usize, stems: &mut [f32]) {
+        let wrap = self.cycle.filter(|&(a, b)| b > a && self.pos < b);
+        for track in &song.tracks {
+            let Some(stem) = track.stem else { continue };
+            let Some(pair) = stems.get_mut(2 * stem * frames..2 * (stem + 1) * frames) else {
+                continue;
+            };
+            let (left, right) = pair.split_at_mut(frames);
+            let (mut left, mut right) = (Some(left), Some(right));
+            let mut done = 0;
+            while done < count {
+                let mut at = self.pos + self.ahead[stem] + done as u64;
+                let mut m = count - done;
+                if let Some((a, b)) = wrap {
+                    if at >= b {
+                        at = a + (at - b) % (b - a);
+                    }
+                    m = m.min((b - at) as usize);
+                }
+                mix_track(track, at, m, offset + done, &mut left, &mut right);
+                done += m;
+            }
+        }
+    }
+
+    /// The playhead as heard: `late` behind, back across the cycle's wrap once it has wrapped, never before where
+    /// it started.
+    fn heard(&self) -> u64 {
+        let h = self.pos.cast_signed() - self.late.cast_signed();
+        let wrapped = self.run > self.pos.saturating_sub(self.started);
+        match self.cycle {
+            Some((a, b)) if wrapped && b > a && h < a.cast_signed() => {
+                (b.cast_signed() - (a.cast_signed() - h)).max(0) as u64
+            }
+            _ if wrapped => h.max(0) as u64,
+            _ => h.max(self.started.cast_signed()).max(0) as u64,
+        }
+    }
+
+    /// The click over `n` frames from `offset`, its beat grid at `v0` (signed: a count-in before 0); `counting`:
+    /// a count-in, which clicks with the metronome off.
+    fn click_into(
+        &self,
+        v0: i64,
+        frames: usize,
+        offset: usize,
+        left: &mut Option<&mut [f32]>,
+        right: &mut Option<&mut [f32]>,
+        counting: bool,
+    ) {
+        let Some(c) = self.click.filter(|c| c.on || counting) else {
+            return;
+        };
+        wave(c, v0, frames, offset, left, right, counting);
+    }
+
+    fn take_messages(&mut self) {
+        while let Ok(m) = self.rx.peek() {
+            // a song swaps in only when the old one has a way back to the main thread: never freed here
+            if matches!(m, Msg::Song(_)) && self.song.is_some() && self.garbage.slots() == 0 {
+                return;
+            }
+            let Ok(m) = self.rx.pop() else { return };
+            match m {
+                Msg::Song(s) => {
+                    if let Some(old) = self.song.replace(s) {
+                        let _ = self.garbage.push(old); // room was checked above
+                    }
+                }
+                Msg::Play(from, lead) => {
+                    self.pending = None;
+                    self.pos = sample(from);
+                    self.lead = sample(lead);
+                    self.started = self.pos;
+                    self.run = 0;
+                    self.playing = true;
+                }
+                Msg::PlayAt(from, at) => {
+                    self.pending = Some((from, at));
+                    self.playing = false;
+                }
+                Msg::Group(g) => self.group = g,
+                Msg::Stop => {
+                    self.playing = false;
+                    self.pending = None;
+                }
+                Msg::Seek(to) => {
+                    self.pos = sample(to);
+                    self.started = self.pos;
+                    self.run = 0;
+                }
+                Msg::Loop(span) => self.cycle = span.map(|(a, b)| (sample(a), sample(b))),
+                Msg::Click(c) => self.click = c,
+                Msg::Late(frames) => self.late = frames,
+                Msg::Taps(t) => {
+                    if let Some(old) = self.taps.replace(t) {
+                        self.give_back(old); // two arms in one block: the first never reached the engine
+                    }
+                }
+                Msg::Record(on, seq) => {
+                    self.record = on;
+                    self.rec.acked.store(seq, Release);
+                }
+                Msg::Ahead(ahead) => self.ahead = ahead,
+            }
+        }
+    }
+}
+
+/// The click over `frames` frames from `offset`, its beat grid at `v0` (signed: a count-in before 0; any other
+/// grid starts at its first beat).
+fn wave(
+    c: Click,
+    v0: i64,
+    frames: usize,
+    offset: usize,
+    left: &mut Option<&mut [f32]>,
+    right: &mut Option<&mut [f32]>,
+    counting: bool,
+) {
+    for k in 0..frames {
+        let v = v0 as f64 + k as f64;
+        if v < 0.0 && !counting {
+            continue;
+        }
+        let beat = (v / c.beat).floor();
+        let phase = v - beat * c.beat;
+        if phase >= CLICK_LEN {
+            continue;
+        }
+        let hz = if (beat as i64).rem_euclid(i64::from(c.beats)) == 0 {
+            1_500.0
+        } else {
+            1_000.0
+        };
+        let env = (1.0 - phase / CLICK_LEN).powi(2);
+        let s = c.level * (env * (phase * hz * std::f64::consts::TAU / 48_000.0).sin()) as f32;
+        if let Some(x) = left.as_deref_mut().and_then(|ch| ch.get_mut(offset + k)) {
+            *x += s;
+        }
+        if let Some(x) = right.as_deref_mut().and_then(|ch| ch.get_mut(offset + k)) {
+            *x += s;
+        }
+    }
+}
+
+/// Milliseconds since the epoch, as the app's clock reads it.
+fn wall_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+/// Adds song samples `[from, from + frames)` into the pair's frames from `offset` on.
+fn mix(
+    song: &Song,
+    from: u64,
+    frames: usize,
+    offset: usize,
+    left: &mut Option<&mut [f32]>,
+    right: &mut Option<&mut [f32]>,
+    stems: bool,
+) {
+    // without stems (a block past STEM_FRAMES) a stem track plays on the pair, dry, rather than not at all
+    for track in song.tracks.iter().filter(|t| !stems || t.stem.is_none()) {
+        mix_track(track, from, frames, offset, left, right);
+    }
+}
+
+/// Adds `track`'s samples `[from, from + frames)` into the pair's frames from `offset` on.
+fn mix_track(
+    track: &Track,
+    from: u64,
+    frames: usize,
+    offset: usize,
+    left: &mut Option<&mut [f32]>,
+    right: &mut Option<&mut [f32]>,
+) {
+    {
+        for piece in &track.pieces {
+            let end = piece.start + piece.len;
+            for at in piece.start.max(from)..end.min(from + frames as u64) {
+                let (into, to_end) = (at - piece.start, end - at);
+                let mut level = piece.gain;
+                if into < piece.fade_in {
+                    level *= into as f64 / piece.fade_in as f64;
+                }
+                if to_end < piece.fade_out {
+                    level *= to_end as f64 / piece.fade_out as f64;
+                }
+                let (level, i) = (level as f32 * track.gain, (piece.at + into) as usize);
+                let first = piece.audio[0][i] * level;
+                let second = piece.audio.get(1).map(|ch| ch[i] * level);
+                let pair = if track.mono {
+                    let both = second.map_or(first, |second| f32::midpoint(first, second));
+                    [both, both]
+                } else {
+                    [first, second.unwrap_or(first)]
+                };
+                let frame = offset + (at - from) as usize;
+                if let Some(out) = left.as_deref_mut().and_then(|side| side.get_mut(frame)) {
+                    *out += pair[0] * track.bal[0];
+                }
+                if let Some(out) = right.as_deref_mut().and_then(|side| side.get_mut(frame)) {
+                    *out += pair[1] * track.bal[1];
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp)] // exact values are the point
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use assert_no_alloc::assert_no_alloc;
+
+    use super::{Click, Control, Msg, Piece, Song, Track, player};
+    use crate::wire::{JamArmTake, JamTakeDone, Request};
+
+    fn piece(audio: Vec<Vec<f32>>, start: u64, at: u64, len: u64) -> Piece {
+        Piece {
+            audio: Arc::new(audio),
+            start,
+            at,
+            len,
+            gain: 1.0,
+            fade_in: 0,
+            fade_out: 0,
+        }
+    }
+
+    fn track(pieces: Vec<Piece>) -> Track {
+        Track {
+            gain: 1.0,
+            bal: [1.0, 1.0],
+            mono: false,
+            pieces,
+            stem: None,
+        }
+    }
+
+    /// One block of `n` frames; the pair and the playhead.
+    fn block(p: &mut super::Player, n: usize) -> (Vec<f32>, Vec<f32>, u64, bool) {
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        let (pos, on) = assert_no_alloc(|| p.process(Some(&mut l), Some(&mut r), n));
+        (l, r, pos, on)
+    }
+
+    #[test]
+    fn a_piece_plays_its_window_with_gain_fades_and_balance() {
+        let (mut ends, mut p) = player();
+        let ramp: Vec<f32> = (0..100).map(|i| i as f32 / 100.0).collect();
+        let mut clip = piece(vec![ramp.clone()], 10, 20, 40);
+        clip.gain = 0.5;
+        clip.fade_in = 4;
+        let mut t = track(vec![clip]);
+        t.bal = [1.0, 0.5]; // pan 0.5
+        t.gain = 2.0;
+        assert!(
+            ends.tx
+                .push(Msg::Song(Arc::new(Song {
+                    tracks: vec![t],
+                    stems: false
+                })))
+                .is_ok()
+        );
+        assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
+        let (left, right, pos, on) = block(&mut p, 64);
+        assert_eq!((pos, on), (64, true));
+        assert!(left[..10].iter().all(|&x| x == 0.0), "silence before it starts");
+        assert_eq!(left[10], 0.0, "the fade starts at 0");
+        assert_eq!(left[12], ramp[22] * 0.5 * 0.5 * 2.0, "halfway up the fade");
+        assert_eq!(left[30], ramp[40] * 0.5 * 2.0);
+        assert_eq!(right[30], left[30] * 0.5);
+        assert!(left[50..].iter().all(|&x| x == 0.0), "its 40 samples end at 50");
+    }
+
+    #[test]
+    fn a_stem_track_plays_into_its_stem_read_ahead_and_wraps_at_the_cycle() {
+        let (mut ends, mut p) = player();
+        let ramp: Vec<f32> = (0..100).map(|i| i as f32 / 100.0).collect();
+        let mut ramped = track(vec![piece(vec![ramp.clone()], 0, 0, 100)]);
+        ramped.stem = Some(1);
+        let plain = track(vec![piece(vec![vec![0.25; 100]], 0, 0, 100)]);
+        let song = Song {
+            tracks: vec![ramped, plain],
+            stems: true,
+        };
+        let mut ahead = [0; super::STEMS];
+        ahead[1] = 8;
+        assert!(ends.tx.push(Msg::Song(Arc::new(song))).is_ok());
+        assert!(ends.tx.push(Msg::Ahead(ahead)).is_ok());
+        assert!(ends.tx.push(Msg::Loop(Some((0.0, 40.0)))).is_ok());
+        assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
+        let frames = 48;
+        let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+        let mut stems = vec![9.0; 2 * super::STEMS * frames];
+        assert_no_alloc(|| {
+            p.take_messages();
+            p.render_at(0.0, Some(&mut l), Some(&mut r), Some(&mut stems), frames);
+        });
+        assert!(l.iter().all(|&x| x == 0.25), "only the plain track on the pair");
+        assert!(stems[..2 * frames].iter().all(|&x| x == 0.0), "stem 0 plays nothing");
+        let (sl, sr) = stems[2 * frames..4 * frames].split_at(frames);
+        assert_eq!(sl[0], ramp[8], "read 8 ahead");
+        assert_eq!(sl[31], ramp[39], "up to the cycle's end");
+        assert_eq!(sl[32], ramp[0], "then from its start, as the playhead will be");
+        assert_eq!(sr[39], ramp[7]);
+        assert_eq!(sr[40], ramp[8], "the playhead wrapped: 8 ahead of 0");
+    }
+
+    #[test]
+    fn without_stems_a_stem_track_plays_on_the_pair() {
+        let (mut ends, mut p) = player();
+        let mut t = track(vec![piece(vec![vec![0.5; 8]], 0, 0, 8)]);
+        t.stem = Some(0);
+        let song = Song {
+            tracks: vec![t],
+            stems: true,
+        };
+        assert!(ends.tx.push(Msg::Song(Arc::new(song))).is_ok());
+        assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
+        let (l, ..) = block(&mut p, 4);
+        assert_eq!(l[0], 0.5, "a block too long for stems still plays it");
+    }
+
+    #[test]
+    fn a_mono_track_downmixes_and_the_sum_is_clamped() {
+        let (mut ends, mut p) = player();
+        let mut t = track(vec![piece(vec![vec![0.2; 8], vec![0.6; 8]], 0, 0, 8)]);
+        t.mono = true;
+        let loud = track(vec![piece(vec![vec![0.9; 8]], 0, 0, 8)]);
+        assert!(
+            ends.tx
+                .push(Msg::Song(Arc::new(Song {
+                    tracks: vec![t],
+                    stems: false
+                })))
+                .is_ok()
+        );
+        assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
+        let (l, r, ..) = block(&mut p, 4);
+        assert_eq!((l[0], r[0]), (0.4, 0.4));
+        // a song swapped mid-play keeps the playhead; the old one comes back to be dropped
+        let mut t = track(vec![piece(vec![vec![0.9; 8]], 0, 0, 8)]);
+        t.mono = true;
+        assert!(
+            ends.tx
+                .push(Msg::Song(Arc::new(Song {
+                    tracks: vec![t, loud],
+                    stems: false
+                })))
+                .is_ok()
+        );
+        let (l, _, pos, _) = block(&mut p, 4);
+        assert_eq!((l[0], pos), (1.0, 8));
+        assert!(ends.garbage.pop().is_ok());
+    }
+
+    #[test]
+    fn stop_seek_and_the_cycle_move_the_playhead() {
+        let (mut ends, mut p) = player();
+        assert_eq!(block(&mut p, 32).2, 0, "stopped, it stays");
+        assert!(ends.tx.push(Msg::Loop(Some((100.0, 150.0)))).is_ok());
+        assert!(ends.tx.push(Msg::Play(90.0, 0.0)).is_ok());
+        assert_eq!(block(&mut p, 32).2, 122);
+        assert_eq!(block(&mut p, 32).2, 100 + (154 - 150), "wrapped at the cycle's end");
+        assert!(ends.tx.push(Msg::Seek(200.0)).is_ok());
+        assert_eq!(block(&mut p, 32).2, 232, "after the cycle, it plays on");
+        assert!(ends.tx.push(Msg::Stop).is_ok());
+        assert_eq!(block(&mut p, 32), (vec![0.0; 32], vec![0.0; 32], 232, false));
+        assert!(ends.tx.push(Msg::Seek(-5.0)).is_ok());
+        assert_eq!(block(&mut p, 32).2, 0);
+    }
+
+    #[test]
+    fn a_full_garbage_ring_holds_the_new_song_back() {
+        let (mut ends, mut p) = player();
+        for _ in 0..=super::GARBAGE + 1 {
+            assert!(ends.tx.push(Msg::Song(Arc::new(Song::default()))).is_ok());
+        }
+        block(&mut p, 1);
+        assert_eq!(ends.garbage.slots(), super::GARBAGE);
+        assert_eq!(ends.tx.slots(), super::MESSAGES - 1, "one waits");
+        while ends.garbage.pop().is_ok() {}
+        block(&mut p, 1);
+        assert_eq!(ends.tx.slots(), super::MESSAGES);
+    }
+
+    #[test]
+    fn a_count_in_clicks_with_the_playhead_held_then_plays() {
+        let (mut ends, mut p) = player();
+        let click = Click {
+            on: false,
+            beat: 100.0,
+            beats: 4,
+            level: 0.5,
+        };
+        assert!(ends.tx.push(Msg::Click(Some(click))).is_ok());
+        assert!(ends.tx.push(Msg::Play(1_000.0, 400.0)).is_ok());
+        let (l, _, pos, on) = block(&mut p, 300);
+        assert_eq!((pos, on), (1_000, true), "held through the count-in");
+        assert!(l[..100].iter().any(|x| x.abs() > 0.1), "a beat at the count-in's start");
+        assert!(l[100..110].iter().any(|x| x.abs() > 0.1), "and the next");
+        let (l, _, pos, _) = block(&mut p, 300);
+        assert_eq!(pos, 1_200, "100 more of count-in, then 200 played");
+        assert!(
+            l[150..].iter().all(|&x| x == 0.0),
+            "the metronome off: no click once it plays"
+        );
+    }
+
+    /// A block of `n` frames heard from room-local time `t0` ms.
+    fn block_at(p: &mut super::Player, t0: f64, n: usize) -> (Vec<f32>, u64, bool) {
+        p.take_messages();
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        let (pos, on) = p.render_at(t0, Some(&mut l), Some(&mut r), None, n);
+        (l, pos, on)
+    }
+
+    #[test]
+    fn a_group_click_beats_on_its_grid_in_local_time_and_none_before_the_first() {
+        let (mut ends, mut p) = player();
+        // beats 10 ms (480 frames) apart from t = 1_000 ms
+        let g = super::Group {
+            at: 1_000.0,
+            beat_ms: 10.0,
+            beats: 4,
+            level: 0.5,
+        };
+        assert!(ends.tx.push(Msg::Group(Some(g))).is_ok());
+        p.take_messages();
+        // a block heard from 995 ms: its frame 240 is 1_000 ms, the first beat; before it, silence
+        let (l, _, on) = block_at(&mut p, 995.0, 1_000);
+        assert!(!on, "the song isn't playing");
+        assert!(l[..240].iter().all(|&x| x == 0.0), "nothing before beat 0");
+        assert!(l[241..260].iter().any(|x| x.abs() > 0.1), "beat 0 sounds at frame 240");
+        // the next beat is 480 frames on
+        assert!(l[721..740].iter().any(|x| x.abs() > 0.1), "beat 1 at frame 720");
+        // a second app 3 ms later by its clock hears the same beat 144 frames earlier in its block
+        let (l2, _, _) = block_at(&mut p, 998.0, 1_000);
+        assert!(l2[..96].iter().all(|&x| x == 0.0));
+        assert!(l2[97..120].iter().any(|x| x.abs() > 0.1), "beat 0 at frame 96");
+    }
+
+    #[test]
+    fn a_play_at_waits_for_its_moment_then_starts_mid_block_or_late_further_on() {
+        let (mut ends, mut p) = player();
+        let ones: Vec<f32> = vec![1.0; 100_000];
+        let t = track(vec![piece(vec![ones], 0, 0, 100_000)]);
+        assert!(
+            ends.tx
+                .push(Msg::Song(Arc::new(Song {
+                    tracks: vec![t],
+                    stems: false
+                })))
+                .is_ok()
+        );
+        assert!(ends.tx.push(Msg::PlayAt(2_000.0, 1_010.0)).is_ok());
+        let (l, _, on) = block_at(&mut p, 1_000.0, 240); // 5 ms: not yet
+        assert!(!on && l.iter().all(|&x| x == 0.0), "waits");
+        let (l, pos, on) = block_at(&mut p, 1_005.0, 480); // its 240th frame is 1_010 ms
+        assert!(on);
+        assert!(l[..240].iter().all(|&x| x == 0.0) && l[240] == 1.0, "starts mid-block");
+        assert_eq!(pos, 2_240, "from 2_000, 240 frames in");
+        // another PlayAt already 2 ms late: it starts at frame 0, 96 frames further on
+        assert!(ends.tx.push(Msg::PlayAt(2_000.0, 1_008.0)).is_ok());
+        let (l, pos, on) = block_at(&mut p, 1_010.0, 100);
+        assert!(on && l[0] == 1.0);
+        assert_eq!(pos, 2_000 + 96 + 100);
+    }
+
+    #[test]
+    fn the_anchor_drops_at_once_and_rises_slowly() {
+        let (_, mut p) = player();
+        let a = p.heard_at(1_000.0);
+        p.rendered += 480;
+        let late = p.heard_at(1_000.0 + 10.0 + 8.0); // a callback 8 ms late
+        assert!(
+            (late - (a + 10.0)).abs() < 0.05,
+            "a late callback barely moves it: {late} vs {a}"
+        );
+        p.rendered += 480;
+        let early = p.heard_at(1_000.0 + 20.0 - 1.0);
+        assert!(
+            (early - (a + 20.0 - 1.0)).abs() < 1e-9,
+            "an earlier reading wins at once"
+        );
+    }
+
+    #[test]
+    fn the_playhead_read_is_what_is_heard() {
+        let (mut ends, mut p) = player();
+        assert!(ends.tx.push(Msg::Late(50)).is_ok());
+        assert!(ends.tx.push(Msg::Loop(Some((0.0, 1_000.0)))).is_ok());
+        assert!(ends.tx.push(Msg::Play(500.0, 0.0)).is_ok());
+        assert_eq!(block(&mut p, 20).2, 500, "never before where it started");
+        assert_eq!(block(&mut p, 100).2, 570);
+        for _ in 0..4 {
+            block(&mut p, 100);
+        }
+        assert_eq!(
+            block(&mut p, 20).2,
+            990,
+            "wrapped to 40, heard 50 behind: before the wrap"
+        );
+        assert_eq!(block(&mut p, 20).2, 10);
+    }
+
+    #[test]
+    fn a_take_starts_and_ends_on_block_edges_with_its_count_in() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (mut ends, mut p) = player();
+        let taps = Vec::new();
+        assert!(ends.tx.push(Msg::Taps(taps)).is_ok());
+        assert!(ends.tx.push(Msg::Record(true, 1)).is_ok());
+        let (got, on) = p.begin();
+        assert!(got.is_some() && !on, "armed, but stopped: no tapping");
+        assert!(ends.tx.push(Msg::Play(4_800.0, 256.0)).is_ok());
+        let (_, on) = p.begin();
+        assert!(on);
+        p.render(None, None, None, 128);
+        p.begin();
+        p.render(None, None, None, 128);
+        p.begin();
+        p.render(None, None, None, 128);
+        assert!(ends.tx.push(Msg::Record(false, 2)).is_ok());
+        let (_, on) = p.begin();
+        assert!(!on);
+        let rec = &p.rec;
+        assert_eq!(
+            (
+                rec.at.load(Relaxed),
+                rec.head.load(Relaxed),
+                rec.frames.load(Relaxed),
+                rec.acked.load(Relaxed)
+            ),
+            (4_800, 256, 384, 2)
+        );
+        assert!(!rec.on.load(Relaxed));
+        assert_eq!(p.render(None, None, None, 128).0, 5_056, "the song plays on");
+    }
+
+    /// #1206: a take stopped before it played once reported the last take's place and every frame of it dropped.
+    #[test]
+    fn a_take_stopped_before_it_played_reports_none_of_the_last_one() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = std::env::temp_dir().join(format!("pf-jam-untapped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.flac");
+        let _ = std::fs::remove_file(&path);
+        let mut c = Control::start().unwrap();
+        // the last take, through a player sharing the record
+        let (mut e, mut p) = c.player();
+        assert!(e.tx.push(Msg::Record(true, 1)).is_ok());
+        assert!(e.tx.push(Msg::Play(4_800.0, 2_400.0)).is_ok());
+        p.begin();
+        p.render(None, None, None, 128);
+        assert!(e.tx.push(Msg::Record(false, 2)).is_ok());
+        p.begin();
+        assert_eq!(c.rec.frames.load(Relaxed), 128);
+        c.arm(
+            vec![JamArmTake {
+                strip: 0,
+                path: path.clone(),
+            }],
+            0.0,
+            |_| true,
+        );
+        c.request(Request::JamStop); // no device: the writer closes at once
+        let done = dir.join("t.flac.done");
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !done.exists() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let d: JamTakeDone = serde_json::from_slice(&std::fs::read(&done).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((d.at, d.head, d.frames, d.dropped), (0, 0, 0, 0), "{d:?}");
+    }
+
+    #[test]
+    fn the_loader_keeps_decoded_files_and_skips_bad_ones() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-loader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("a.wav");
+        let bytes = pf_files::wav_bytes(&[vec![0.5; 480]], pf_files::Depth::Int24, 48_000, &mut || 0.0);
+        std::fs::write(&wav, bytes.unwrap()).unwrap();
+        let piece = |path: std::path::PathBuf| crate::wire::JamPiece {
+            path,
+            start: 0.0,
+            at: 0.0,
+            len: 1e9,
+            gain: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+        };
+        let t = crate::wire::JamTrack {
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            stem: None,
+            pieces: vec![piece(wav.clone()), piece(dir.join("gone.wav"))],
+        };
+        let mut loader = super::Loader::default();
+        let song = loader.song(std::slice::from_ref(&t));
+        assert_eq!(song.tracks[0].pieces.len(), 1, "the missing file is left out");
+        assert_eq!(song.tracks[0].pieces[0].len, 480, "cut at the file's end");
+        let a = Arc::clone(&song.tracks[0].pieces[0].audio);
+        std::fs::remove_file(&wav).unwrap();
+        let again = loader.song(std::slice::from_ref(&t));
+        assert!(Arc::ptr_eq(&a, &again.tracks[0].pieces[0].audio), "decoded once");
+        let muted = crate::wire::JamTrack { mute: true, ..t };
+        assert!(loader.song(&[muted]).tracks.is_empty());
+        assert!(loader.files.is_empty(), "nothing plays it now");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

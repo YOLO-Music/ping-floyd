@@ -1,0 +1,1038 @@
+//! The mixer in its own window (#957): strips side by side in a lane that scrolls sideways, To call (the master)
+//! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
+mod daw;
+pub mod engine;
+mod friends;
+mod fx_install;
+mod knob;
+pub(crate) mod look;
+mod meter;
+pub mod racks;
+mod saved;
+mod scenes;
+mod strip;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
+    WindowOptions, div, point, px, rgb, size,
+};
+use pf_core::{MixerCommand, MixerVm, SlotAt, StripId};
+use tokio::sync::{mpsc, watch};
+
+use self::engine::Engine;
+use self::meter::{Meter, Readout};
+pub use self::saved::FileStorage;
+use crate::palette::pal;
+use crate::widgets::{TextInput, fader};
+
+const LIT: u32 = 0x00a6_e3a1;
+const AMBER: u32 = 0x00f9_e2af;
+const RED: u32 = 0x00f3_8ba8;
+const BLUE: u32 = 0x0089_b4fa;
+/// The meters' rate (ADR-026).
+const FRAME: Duration = Duration::from_millis(33);
+
+/// What opening the mixer needs: the mixer task's ends and the app's engine.
+#[derive(Clone)]
+pub struct MixerWiring {
+    /// To the mixer's task.
+    pub commands: mpsc::UnboundedSender<MixerCommand>,
+    /// Its view model.
+    pub vm: watch::Receiver<MixerVm>,
+    /// The app's one engine.
+    pub engine: Arc<Engine>,
+    /// `--mute-audio`: the null device, and no plug-in scan.
+    pub mute_audio: bool,
+    /// Where the window's size and place are kept.
+    pub saved: FileStorage,
+    /// The room, for the Friends view.
+    pub friends: FriendsLink,
+}
+
+pub use friends::FriendsLink;
+
+/// What's open under a strip or a slot (one at a time, like a popover).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Open {
+    /// The strip's settings: name, colour, trim, the gate.
+    Settings(StripId),
+    /// A filled slot's actions, for the keyboard and the ⋯.
+    Actions(SlotAt),
+    /// The plug-in picker for a slot.
+    Picker(SlotAt),
+}
+
+/// A strip being dragged by its grip.
+#[derive(Clone)]
+pub(crate) struct DragStrip(pub StripId, pub SharedString, pub usize, pub u32);
+/// A slot being dragged (Alt/Option at the drop copies it).
+#[derive(Clone)]
+pub(crate) struct DragSlot(pub SlotAt, pub SharedString);
+
+/// What follows the pointer while dragging.
+pub(crate) struct Ghost(SharedString, u32);
+
+impl Render for Ghost {
+    /// A strip lifted off the lane: its name plate in its colour, a deep shadow.
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(strip::WIDTH))
+            .h(px(look::LAMP_H + 8.))
+            .px_2()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(10.))
+            .bg(rgb(look::mix(pal().panel, self.1, 0.35)))
+            .border_1()
+            .border_color(look::tint(self.1, 0.8))
+            .shadow(vec![look::shadow(10., 24., 0.5, false)])
+            .text_color(rgb(pal().text))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(self.0.clone())
+    }
+}
+
+/// The mixer window's one view.
+#[allow(clippy::struct_excessive_bools)] // independent switches of one window
+pub struct MixerWindow {
+    commands: mpsc::UnboundedSender<MixerCommand>,
+    pub(crate) vm: MixerVm,
+    engine: Arc<Engine>,
+    pub(crate) meters: Vec<Meter>,
+    pub(crate) inputs: Vec<f64>,
+    pub(crate) master: Meter,
+    /// Protect's gain reduction this frame, dB (≤ 0).
+    reduction: f32,
+    pub(crate) open: Option<Open>,
+    pub(crate) adding: bool,
+    /// Add app's chooser, while open: the running apps (empty while looking), or why there are none.
+    apps: Option<Result<Vec<String>, String>>,
+    pub(crate) name: Option<(StripId, Entity<TextInput>)>,
+    /// Rescan is running.
+    scanning: bool,
+    /// Get free effects: what it's doing or how it ended, on the picker's button.
+    fx_status: Option<String>,
+    fx_busy: bool,
+    /// The DAW found running (its name, where its output is set), for a DAW strip's steps.
+    pub(crate) daw_app: Option<(&'static str, &'static str)>,
+    /// The Friends view is shown (else Inputs).
+    pub(crate) friends_view: bool,
+    pub(crate) friends: friends::Friends,
+    pub(crate) link: FriendsLink,
+    pub(crate) saved: FileStorage,
+    /// The Scenes panel, when open.
+    scenes: Option<scenes::Scenes>,
+    /// Save a strip preset with its fader, pan, name and colour.
+    pub(crate) looks: bool,
+    /// What the last strip move said, for screen readers.
+    moved: Option<String>,
+    /// The shell, so push-to-talk works while this window has the focus.
+    pub(crate) ptt: Option<WeakEntity<crate::views::Shell>>,
+    /// The lane's scroll, so a drag at its edge can move it.
+    lane: gpui::ScrollHandle,
+    mute_audio: bool,
+}
+
+/// The key the window's last size and place are saved under.
+const PLACE: &str = "mixerWindow";
+
+/// The window's last place: on which screen (its uuid), where on it, its size when not maximized, and maximized.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Place {
+    display: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    maximized: bool,
+}
+
+/// Where the window opens: its last size and place on the same screen, kept on that screen (smaller if it has to
+/// be); centred on the main screen at that size when that screen is gone; else centred at 940 × 750.
+fn place(saved: &FileStorage, cx: &App) -> (WindowBounds, Option<gpui::DisplayId>) {
+    use pf_core::Storage as _;
+    let first = size(px(940.), px(750.));
+    let last = saved
+        .get(PLACE)
+        .and_then(|t| serde_json::from_str::<Place>(&t).ok())
+        .filter(|p| [p.x, p.y, p.w, p.h].iter().all(|v| v.is_finite()) && p.w >= 300.0 && p.h >= 200.0);
+    let Some(last) = last else {
+        return (WindowBounds::Windowed(Bounds::centered(None, first, cx)), None);
+    };
+    let screen = cx
+        .displays()
+        .into_iter()
+        .find(|d| d.uuid().is_ok_and(|u| u.to_string() == last.display));
+    let (bounds, display) = match screen {
+        Some(screen) => {
+            // a screen's bounds start at 0, 0: the window's place is on its own screen
+            let room = screen.bounds().size;
+            let fit = size(px(last.w).min(room.width), px(last.h).min(room.height));
+            let at = point(
+                px(last.x).clamp(px(0.), room.width - fit.width),
+                px(last.y).clamp(px(0.), room.height - fit.height),
+            );
+            (Bounds::new(at, fit), Some(screen.id()))
+        }
+        None => (Bounds::centered(None, size(px(last.w), px(last.h)), cx), None),
+    };
+    let bounds = if last.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    (bounds, display)
+}
+
+/// Opens the mixer's window: its own, drag it anywhere, resize it, back at its last size and place (parity "The
+/// mixer opens in its own window").
+pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<MixerWindow>>> {
+    // the window holds the device open: choosing an input or Low latency opens it, closing the window closes it
+    let _ = w.commands.send(MixerCommand::Shown);
+    if !w.engine.list_devices() {
+        let _ = w.commands.send(MixerCommand::Devices(Vec::new())); // no engine: nothing to run on
+    }
+    if !w.mute_audio {
+        let (engine, commands) = (w.engine.clone(), w.commands.clone());
+        std::thread::spawn(move || {
+            let _ = commands.send(MixerCommand::Plugins(engine.scan(false)));
+        });
+    }
+    let (bounds, display_id) = place(&w.saved, cx);
+    let opts = WindowOptions {
+        window_bounds: Some(bounds),
+        display_id,
+        titlebar: Some(crate::widgets::title_bar::options("Mixer")),
+        ..Default::default()
+    };
+    cx.open_window(opts, move |window, cx| cx.new(|cx| MixerWindow::new(w, window, cx)))
+}
+
+impl MixerWindow {
+    fn new(w: MixerWiring, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut vm = w.vm;
+        let first = vm.borrow_and_update().clone();
+        cx.spawn(async move |this, cx| {
+            while vm.changed().await.is_ok() {
+                let v = vm.borrow_and_update().clone();
+                if this.update(cx, |m, cx| m.set_vm(v, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FRAME).await;
+                if this.update(cx, MixerWindow::tick).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // its size and place, for the next open (FileStorage writes once a drag settles)
+        let saved = w.saved.clone();
+        cx.observe_window_bounds(window, move |_, window, cx| {
+            use pf_core::Storage as _;
+            let wb = window.window_bounds();
+            let b = wb.get_bounds(); // maximized or full screen: the size it goes back to
+            let Some(display) = window.display(cx).and_then(|d| d.uuid().ok()) else {
+                return;
+            };
+            let p = Place {
+                display: display.to_string(),
+                x: b.origin.x.into(),
+                y: b.origin.y.into(),
+                w: b.size.width.into(),
+                h: b.size.height.into(),
+                maximized: matches!(wb, WindowBounds::Maximized(_)),
+            };
+            if let Ok(text) = serde_json::to_string(&p) {
+                saved.set(PLACE, &text);
+            }
+        })
+        .detach();
+        // closing the window stops what it alone shows: Hear and Solo
+        let closed = w.commands.clone();
+        cx.on_release(move |_, _| {
+            let _ = closed.send(MixerCommand::Closed);
+        })
+        .detach();
+        // a held push-to-talk key lets go when this window loses the focus (its key-up would never come)
+        cx.observe_window_activation(window, |m, w, cx| {
+            if !w.is_window_active()
+                && let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade)
+            {
+                s.update(cx, crate::views::Shell::ptt_release);
+            }
+        })
+        .detach();
+        Self::follow_friends(&w.friends, cx);
+        Self::find_daw(cx);
+        let n = first.strips.len();
+        Self {
+            commands: w.commands,
+            vm: first,
+            engine: w.engine,
+            meters: vec![Meter::default(); n],
+            inputs: vec![meter::SILENT_DB; n],
+            master: Meter::default(),
+            reduction: 0.0,
+            open: None,
+            adding: false,
+            apps: None,
+            name: None,
+            scanning: false,
+            fx_status: None,
+            fx_busy: false,
+            daw_app: None,
+            friends_view: pf_core::Storage::get(&w.saved, friends::VIEW).as_deref() == Some("friends"),
+            friends: friends::Friends::default(),
+            link: w.friends.clone(),
+            saved: w.saved.clone(),
+            scenes: None,
+            looks: false,
+            moved: None,
+            ptt: None,
+            lane: gpui::ScrollHandle::new(),
+            mute_audio: w.mute_audio,
+        }
+    }
+
+    /// Add app's chooser: the apps with a window, by name, looked for off the UI thread (a test copy lists none).
+    fn find_apps(&mut self, cx: &mut Context<Self>) {
+        self.apps = Some(Ok(Vec::new()));
+        let mute = self.mute_audio;
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    if mute {
+                        return Err("No apps in a test copy".to_owned());
+                    }
+                    let list = pf_capture::list_sources().map_err(|e| format!("Apps can't be listed ({e})"))?;
+                    let mut apps: Vec<String> = (list.into_iter())
+                        .filter(|s| s.kind == pf_capture::SourceKind::Window && !s.app.is_empty())
+                        .map(|s| s.app)
+                        .filter(|a| a != "Ping Floyd")
+                        .collect();
+                    apps.sort_by_key(|a| a.to_lowercase());
+                    apps.dedup_by_key(|a| a.to_lowercase()); // the engine finds an app by name, case aside
+                    if apps.is_empty() {
+                        return Err("No app with a window is open: start one, then try again".to_owned());
+                    }
+                    Ok(apps)
+                })
+                .await;
+            this.update(cx, |m, cx| {
+                if m.apps.is_some() {
+                    m.apps = Some(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Looks for a running DAW off the UI thread, for a DAW strip's steps.
+    fn find_daw(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async { daw::running() }).await;
+            this.update(cx, |m, cx| {
+                m.daw_app = found;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Rescan: the engine's devices again, and every plug-in bundle again (a plug-in installed since shows).
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        if !self.engine.list_devices() {
+            self.send(MixerCommand::Devices(Vec::new()));
+        }
+        if self.mute_audio {
+            return; // a test copy scans nothing
+        }
+        self.scanning = true;
+        cx.notify();
+        let engine = self.engine.clone();
+        // a plain thread, as the first scan: it waits on child processes for up to 20 s a bundle
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(engine.scan(true));
+        });
+        cx.spawn(async move |this, cx| {
+            let list = rx.await.unwrap_or_default();
+            this.update(cx, |m, cx| {
+                m.send(MixerCommand::Plugins(list));
+                m.scanning = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Get free effects: downloads the pinned plug-ins off the UI thread, then rescans.
+    fn get_free_effects(&mut self, cx: &mut Context<Self>) {
+        if self.fx_busy {
+            return;
+        }
+        let Some(folders) = fx_install::Folders::user().filter(|_| !self.mute_audio) else {
+            // a test copy downloads nothing, as it scans nothing
+            self.fx_status = Some("Can't install here".into());
+            cx.notify();
+            return;
+        };
+        self.fx_busy = true;
+        self.fx_status = Some("Starting…".into());
+        cx.notify();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Result<String, fx_install::Outcome>>();
+        std::thread::spawn(move || {
+            let outcome = fx_install::install(&fx_install::pinned(), &folders, &fx_install::agent(), &mut |t| {
+                let _ = tx.send(Ok(t));
+            });
+            let _ = tx.send(Err(outcome));
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(m) = rx.recv().await {
+                let done = m.is_err();
+                this.update(cx, |w, cx| {
+                    match m {
+                        Ok(text) => w.fx_status = Some(text),
+                        Err(o) => {
+                            w.fx_busy = false;
+                            w.fx_status = Some(fx_install::summary(&o));
+                            w.rescan(cx);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+                if done {
+                    return;
+                }
+            }
+            // the thread ended without a result (it panicked): don't leave the button dead
+            this.update(cx, |w, cx| {
+                w.fx_busy = false;
+                w.fx_status = Some("Couldn't install".into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_vm(&mut self, vm: MixerVm, cx: &mut Context<Self>) {
+        // a meter follows its strip, so a move or a removal keeps each readout with its own strip
+        let old: Vec<StripId> = self.vm.strips.iter().map(|s| s.id).collect();
+        self.meters = vm
+            .strips
+            .iter()
+            .map(|s| {
+                old.iter()
+                    .position(|o| *o == s.id)
+                    .and_then(|i| self.meters.get(i).cloned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        self.inputs.resize(vm.strips.len(), meter::SILENT_DB);
+        if let Some(
+            Open::Settings(id) | Open::Actions(SlotAt { strip: id, .. }) | Open::Picker(SlotAt { strip: id, .. }),
+        ) = self.open
+            && !vm.strips.iter().any(|s| s.id == id)
+        {
+            self.open = None;
+        }
+        self.vm = vm;
+        cx.notify();
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let levels = self.engine.levels(self.meters.len());
+        let calm = cx.reduce_motion();
+        look::set_calm(calm);
+        for (m, p) in self.meters.iter_mut().zip(&levels.strips) {
+            m.feed(*p, now, calm);
+        }
+        self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
+        self.master.feed(levels.call, now, calm);
+        self.reduction = levels.protect_db;
+        cx.notify();
+    }
+
+    pub(crate) fn send(&self, c: MixerCommand) {
+        let _ = self.commands.send(c); // the mixer task ends only at quit
+    }
+
+    /// Move a strip to place `to` (a drag, ← →, or its menu), and say so.
+    pub(crate) fn move_strip(&mut self, id: StripId, to: usize, cx: &mut Context<Self>) {
+        let Some(s) = self.vm.strips.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let to = to.min(self.vm.strips.len().saturating_sub(1));
+        if self.vm.strips.get(to).is_some_and(|t| t.id == id) {
+            return; // dropped where it was
+        }
+        self.moved = Some(format!(
+            "{} moved to place {} of {}.",
+            s.name,
+            to + 1,
+            self.vm.strips.len()
+        ));
+        self.send(MixerCommand::Move { strip: id, to });
+        cx.notify();
+    }
+
+    pub(crate) fn toggle(&mut self, open: Open, cx: &mut Context<Self>) {
+        self.open = (self.open != Some(open)).then_some(open);
+        self.name = None;
+        cx.notify();
+    }
+}
+
+/// A click handler that sends `c`.
+pub(crate) fn sends(
+    this: &WeakEntity<MixerWindow>,
+    c: MixerCommand,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let this = this.clone();
+    move |_, _, cx| {
+        this.update(cx, |m, _| m.send(c.clone())).ok();
+    }
+}
+
+/// A lamp: a switch a screen reader reads as on or off, lit in `color` when on.
+pub(crate) fn lamp(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    text: &'static str,
+    on: bool,
+    color: u32,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::Switch)
+        .aria_label(label)
+        .aria_toggled(if on {
+            accesskit::Toggled::True
+        } else {
+            accesskit::Toggled::False
+        })
+        .focusable()
+        .tab_stop(true)
+        .flex_1()
+        .h(px(look::LAMP_H))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(gpui::rems(11. / 16.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .border_1()
+        .map(|d| {
+            if on {
+                // lit: the colour over the strip, a ring and a glow
+                d.bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(look::tint(color, 0.34), 0.),
+                    gpui::linear_color_stop(look::tint(color, 0.20), 1.),
+                ))
+                .border_color(look::tint(color, 0.6))
+                .shadow(vec![look::glow(color, 12., 0.4)])
+                .text_color(rgb(look::lamp_text(color)))
+            } else {
+                let (top, bottom) = if look::light() {
+                    (0xfb_fbfc, 0xe9_eaed)
+                } else {
+                    (0x3a_3c42, 0x2f_3136)
+                };
+                d.bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(rgb(top), 0.),
+                    gpui::linear_color_stop(rgb(bottom), 1.),
+                ))
+                .border_color(rgb(look::line()))
+                .text_color(rgb(pal().muted))
+            }
+        })
+        // hover and press (instant: GPUI has no timed transitions), and the focus ring on a layer outside the lamp
+        .hover(move |s| s.border_color(look::tint(color, 0.8)))
+        .active(|s| s.opacity(0.85))
+        .focus_visible(|s| s.shadow(vec![look::ring()]))
+        .child(text)
+}
+
+/// A small labelled button.
+pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
+    chip_of(id, label).child(text)
+}
+
+/// A chip with the Lucide `x` (remove, delete).
+pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+    chip_of(id, label).child(crate::widgets::icon("x", 12., rgb(pal().muted)))
+}
+
+fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_stop(true)
+        .px_2()
+        .h(gpui::rems(22. / 16.))
+        .flex()
+        .items_center()
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(pal().row))
+}
+
+pub(crate) fn readout_color(r: Readout) -> u32 {
+    match r {
+        Readout::Plain => pal().muted,
+        Readout::Amber => AMBER,
+        Readout::Red => RED,
+    }
+}
+
+/// `#rrggbb` as a colour; anything else is the console's gray.
+pub(crate) fn hex(c: &str) -> u32 {
+    c.strip_prefix('#')
+        .and_then(|h| u32::from_str_radix(h, 16).ok())
+        .unwrap_or(pal().row)
+}
+
+impl Render for MixerWindow {
+    #[allow(clippy::too_many_lines)] // the window's element tree
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let strips: Vec<_> = (0..self.vm.strips.len())
+            .map(|i| self.render_strip(i, &this, window, cx))
+            .collect();
+        let t = this.clone();
+        let add = if self.adding {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .w(gpui::rems(140. / 16.))
+                .p_2()
+                .bg(rgb(pal().panel))
+                .child("What is it for?")
+                .child(chip("add-voice", "Add a voice input".into(), "Voice".into()).on_click(add_input(&this, false)))
+                .child(
+                    chip(
+                        "add-instrument",
+                        "Add an instrument input, Low latency".into(),
+                        "Instrument / Low latency".into(),
+                    )
+                    .on_click(add_input(&this, true)),
+                )
+                .child(
+                    chip(
+                        "add-daw",
+                        "Add your DAW's output, as music".into(),
+                        "DAW / Music".into(),
+                    )
+                    .on_click(cx.listener(|m, _, _, cx| {
+                        m.send(MixerCommand::AddDaw);
+                        m.adding = false;
+                        Self::find_daw(cx);
+                    })),
+                )
+                // hidden while looking or listing; after a failed look, tap again to retry
+                .when(self.vm.can_add_app && !matches!(self.apps, Some(Ok(_))), |d| {
+                    d.child(
+                        chip("add-app", "Add an app's sound".into(), "App".into())
+                            .on_click(cx.listener(|m, _, _, cx| m.find_apps(cx))),
+                    )
+                })
+                .children(self.render_apps(cx))
+        } else {
+            div().child(
+                chip("add", "Add input".into(), "＋ Add input".into())
+                    .aria_disabled(!self.vm.can_add)
+                    .on_click(move |_, _, cx| {
+                        t.update(cx, |m, cx| {
+                            m.adding = m.vm.can_add;
+                            m.apps = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+            )
+        };
+        let mixer = div()
+            .id("mixer")
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .bg(rgb(pal().bg))
+            .text_color(rgb(pal().text))
+            .text_size(gpui::rems(12. / 16.))
+            .on_key_down(cx.listener(|m, e: &gpui::KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                    return; // the strip goes back where it was
+                }
+                if e.keystroke.key == "escape" && (m.open.is_some() || m.adding || m.scenes.is_some()) {
+                    m.open = None;
+                    m.scenes = None;
+                    m.adding = false;
+                    m.apps = None;
+                    m.name = None;
+                    cx.notify();
+                }
+            }))
+            .child(self.render_header(cx))
+            .children(self.render_scenes(cx));
+        let mixer = if self.friends_view {
+            mixer.child(self.render_friends(window, cx))
+        } else {
+            // the strips and the bus share one row as tall as the tallest, so their tops and rows line up;
+            // a window too short for it scrolls up and down
+            mixer.child(
+                div().id("rows").flex_1().min_h(px(0.)).overflow_y_scroll().child(
+                    div()
+                        .min_h_full()
+                        .flex()
+                        .child(
+                            div()
+                                .id("lane")
+                                .track_scroll(&self.lane)
+                                .on_drag_move(cx.listener(|m, e: &gpui::DragMoveEvent<DragStrip>, _, cx| {
+                                    // shortcut: scrolls on pointer moves only, not while it rests at the edge
+                                    let (x, b) = (e.event.position.x, e.bounds);
+                                    if !b.contains(&e.event.position) {
+                                        return;
+                                    }
+                                    let step = if x < b.left() + px(48.) {
+                                        12.
+                                    } else if x > b.right() - px(48.) {
+                                        -12.
+                                    } else {
+                                        return;
+                                    };
+                                    let (at, max) = (m.lane.offset(), m.lane.max_offset());
+                                    m.lane
+                                        .set_offset(gpui::point((at.x + px(step)).clamp(-max.x, px(0.)), at.y));
+                                    cx.notify();
+                                }))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_x_scroll()
+                                .flex()
+                                .items_stretch() // every strip as tall as the tallest, so tops and rows line up
+                                .gap_2()
+                                .p_2()
+                                .children(strips)
+                                .child(add),
+                        )
+                        .child(self.render_master(&this)),
+                ),
+            )
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(pal().bg))
+            // push-to-talk, as in the main window; a plain key is ignored while a name is being typed
+            .capture_key_down(cx.listener(|m, e, _, cx| {
+                let typing = m.name.is_some() || m.scenes.is_some();
+                if let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade) {
+                    s.update(cx, |s, _| s.ptt_down(e, typing));
+                }
+            }))
+            .capture_key_up(cx.listener(|m, e, _, cx| {
+                if let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade) {
+                    s.update(cx, |s, cx| s.ptt_up(e, cx));
+                }
+            }))
+            .child(crate::widgets::title_bar::title_bar("Mixer", window))
+            .child(mixer)
+    }
+}
+
+impl MixerWindow {
+    /// The header: the device the strips run on (every listed device a chip, the one in use lit) and Rescan.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let mut devices = div()
+            .id("devices")
+            .role(Role::RadioGroup)
+            .aria_label("Audio device")
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .flex_1();
+        if let Some(text) = &self.vm.devices_text {
+            devices = devices.child(div().text_color(rgb(pal().muted)).child(text.clone()));
+        }
+        for (k, d) in self.vm.devices.iter().enumerate() {
+            devices = devices.child(
+                div()
+                    .id(("device", k))
+                    .role(Role::RadioButton)
+                    .aria_label(d.label.clone())
+                    .aria_toggled(if d.picked {
+                        accesskit::Toggled::True
+                    } else {
+                        accesskit::Toggled::False
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .px_2()
+                    .h(px(22.))
+                    .bg(rgb(if d.picked { BLUE } else { pal().panel }))
+                    .text_color(rgb(if d.picked { pal().bg } else { pal().text }))
+                    .child(d.name.clone())
+                    .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone()))
+                    .on_click(sends(&this, MixerCommand::Device(d.id.clone()))),
+            );
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .pt_2()
+            .child(self.render_tabs(cx))
+            .children(self.moved.clone().map(|t| {
+                div()
+                    .id("moved")
+                    .role(Role::Status)
+                    .text_color(rgb(pal().muted))
+                    .child(t)
+            }))
+            .child(div().text_color(rgb(pal().muted)).child("Device"))
+            .child(devices)
+            .child(
+                chip("scenes", "Scenes".into(), "Scenes".into())
+                    .aria_expanded(self.scenes.is_some())
+                    .bg(rgb(if self.scenes.is_some() { BLUE } else { pal().row }))
+                    .text_color(rgb(if self.scenes.is_some() { pal().bg } else { pal().text }))
+                    .on_click(cx.listener(|m, _, _, cx| m.toggle_scenes(cx))),
+            )
+            .child(
+                chip(
+                    "rescan",
+                    "Rescan devices and plug-ins".into(),
+                    if self.scanning { "Scanning…" } else { "Rescan" }.into(),
+                )
+                .aria_disabled(self.scanning)
+                .on_click(cx.listener(|m, _, _, cx| m.rescan(cx))),
+            )
+    }
+}
+
+impl MixerWindow {
+    /// Add app's chooser: one chip per running app.
+    fn render_apps(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let apps = self.apps.as_ref()?;
+        let list = div().flex().flex_col().gap_1().child("Which app?");
+        Some(match apps {
+            Ok(a) if a.is_empty() => list.child(div().text_color(rgb(pal().muted)).child("Looking for apps…")),
+            Ok(a) => list.children(a.iter().enumerate().map(|(i, name)| {
+                let pick = name.clone();
+                chip(("app", i), format!("Add {name}'s sound"), name.clone()).on_click(cx.listener(
+                    move |m, _, _, cx| {
+                        m.send(MixerCommand::AddApp(pick.clone()));
+                        m.adding = false;
+                        m.apps = None;
+                        cx.notify();
+                    },
+                ))
+            })),
+            Err(why) => list.child(div().text_color(rgb(pal().muted)).child(why.clone())),
+        })
+    }
+}
+
+fn add_input(
+    this: &WeakEntity<MixerWindow>,
+    low_latency: bool,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let this = this.clone();
+    move |_, _, cx| {
+        this.update(cx, |m, cx| {
+            // shortcut: the engine's default input; choosing a device input lands with device settings
+            m.send(MixerCommand::AddInput {
+                id: String::new(),
+                label: String::new(),
+                low_latency,
+            });
+            m.adding = false;
+            cx.notify();
+        })
+        .ok();
+    }
+}
+
+impl MixerWindow {
+    #[allow(clippy::too_many_lines)] // the bus strip's element tree
+    fn render_master(&self, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+        let m = &self.vm.master;
+        let now = Instant::now();
+        let (peak, tone) = self.master.readout();
+        div()
+            .id("master")
+            .role(Role::Group)
+            .aria_label("To call")
+            .w(gpui::rems(150. / 16.))
+            .flex_none()
+            .m_2() // the lane's padding, so the bus lines up with the strips
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_2()
+            .pt_2()
+            .pb_1() // the strips' bottom padding, so the foot rows line up
+            .rounded(px(10.))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(rgb(pal().panel), 0.),
+                gpui::linear_color_stop(rgb(look::mix(pal().panel, 0x00_0000, 0.08)), 1.),
+            ))
+            .border_1()
+            .border_color(rgb(look::line()))
+            .shadow(vec![look::shadow(
+                4.,
+                12.,
+                if look::light() { 0.2 } else { 0.35 },
+                false,
+            )])
+            .child(
+                // the bus: accent to Hear, as the design's master bar
+                div()
+                    .h(px(4.))
+                    .mt(px(-8.))
+                    .mx(px(-8.))
+                    .mb(px(4.))
+                    .rounded_t(px(10.))
+                    .bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(rgb(pal().accent), 0.),
+                        gpui::linear_color_stop(rgb(look::LED_LISTEN), 1.),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(gpui::rems(13. / 16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("To call"),
+            )
+            .child(
+                div()
+                    .text_color(rgb(pal().muted))
+                    .text_size(gpui::rems(11. / 16.))
+                    .child(m.protect_text.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(track_chip("Voice track", m.voice_strips))
+                    .child(track_chip("Instrument track", m.instrument_strips)),
+            )
+            .child(
+                div()
+                    .text_color(rgb(pal().muted))
+                    .text_size(gpui::rems(11. / 16.))
+                    .child(m.fader_note.clone()),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .h(px(look::READOUT_H))
+                    .flex_none()
+                    .text_color(rgb(readout_color(tone)))
+                    .child(peak),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(look::FADER_GAP))
+                    .h(px(fader::FADER_H))
+                    .child(fader::scale(6.0))
+                    .child(look::meter(
+                        "master-meter",
+                        "To call level".into(),
+                        self.master.now_db,
+                        self.master.held_db,
+                        self.master.clipping(now),
+                        6.0,
+                        look::METER_W,
+                        fader::FADER_H,
+                    ))
+                    // Protect's gain reduction, hanging from the top: its full height is 24 dB
+                    .child(
+                        div()
+                            .id("protect-reduction")
+                            .role(Role::Meter)
+                            .aria_label("Protect gain reduction")
+                            .aria_numeric_value(f64::from(self.reduction))
+                            .w(px(6.))
+                            .h_full()
+                            .rounded(px(3.))
+                            .overflow_hidden()
+                            .bg(rgb(look::well_color()))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(gpui::relative((-self.reduction / 24.0).clamp(0.0, 1.0)))
+                                    .bg(rgb(AMBER)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(look::FOOT_H))
+                    .flex_none()
+                    .pt(px(look::READOUT_H + 8.))
+                    .child(
+                        lamp(
+                            "protect",
+                            "Protect from clipping".into(),
+                            "Protect",
+                            m.protect,
+                            look::LED_GREEN,
+                        )
+                        .flex_none()
+                        .on_click(sends(this, MixerCommand::Protect(!m.protect))),
+                    ),
+            )
+    }
+}
+
+fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {
+    div()
+        .px_1()
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(if strips > 0 { pal().row } else { pal().bg }))
+        .text_color(rgb(if strips > 0 { pal().text } else { pal().muted }))
+        .child(format!("{name} · {strips}"))
+}

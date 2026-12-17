@@ -1,0 +1,69 @@
+<!doctype html><meta charset=utf-8><title>Jam room design mock</title>
+<style>
+:root{--bg:#313338;--bg2:#2b2d31;--bg3:#1e1f22;--well:#111214;--panel:#232428;--raised:#35373c;--line:rgba(255,255,255,.06);--line2:rgba(255,255,255,.12);--text:#dbdee1;--text2:#b5bac1;--muted:#949ba4;--accent:#5865f2;--g:#3ecf6e;--a:#f2b33d;--r:#ef4d4d;--off:#4e5058;--lcd:#dff3ff;--hi:inset 0 1px 0 rgba(255,255,255,.06)}
+.light{--bg:#fff;--bg2:#f2f3f5;--bg3:#e3e5e8;--well:#d7d9dd;--panel:#ebedef;--raised:#fff;--line:rgba(0,0,0,.08);--line2:rgba(0,0,0,.16);--text:#313338;--text2:#4e5058;--muted:#5c5e66;--off:#b5bac1;--lcd:#0b2b3d;--hi:inset 0 1px 0 rgba(255,255,255,.8)}
+*{box-sizing:border-box}body{margin:0;background:#18181b;font:13px/1.25 "Segoe UI",system-ui,sans-serif}
+.label{font:600 12px "Segoe UI";color:#cfd2d6;padding:6px 14px}
+.win{width:1180px;background:var(--bg);color:var(--text);display:flex;flex-direction:column;height:560px;position:relative}
+.bar{height:54px;background:linear-gradient(180deg,var(--bg2),var(--bg3));box-shadow:0 1px 0 var(--line2);display:flex;align-items:center;gap:14px;padding:0 12px}
+.grp{display:flex;gap:2px;padding:3px;border-radius:9px;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
+.ib{width:34px;height:30px;border-radius:7px;display:grid;place-items:center;color:var(--text2);background:linear-gradient(180deg,#3a3c42,#2f3136);box-shadow:0 0 0 1px var(--line),var(--hi);}
+.light .ib{background:linear-gradient(180deg,#fff,#e9ebee)}
+.ib svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ib.play.on{color:#06210f;background:linear-gradient(180deg,#52de82,#2fb35b);box-shadow:0 0 12px rgba(62,207,110,.5)}
+.ib.rec{color:var(--r)}.ib.rec.on{color:#fff;background:linear-gradient(180deg,#f46565,#d03a3a);box-shadow:0 0 12px rgba(239,77,77,.55)}
+.ib.on2{color:#a5adff;background:linear-gradient(180deg,rgba(88,101,242,.4),rgba(88,101,242,.22));box-shadow:0 0 0 1px rgba(88,101,242,.6),0 0 10px rgba(88,101,242,.35)}
+.light .ib.on2{color:#3640b8}
+.lcd{height:42px;min-width:330px;border-radius:9px;background:linear-gradient(180deg,#0b1a22,#10242f);box-shadow:inset 0 2px 6px rgba(0,0,0,.6),0 0 0 1px var(--line2);display:flex;align-items:center;gap:0;padding:0 6px;color:#dff3ff;font-family:ui-monospace,Consolas,monospace}
+.lcd div{padding:0 12px;border-right:1px solid rgba(255,255,255,.08);text-align:center}.lcd div:last-child{border:0}
+.lcd b{display:block;font-size:20px;letter-spacing:1px;font-weight:600;line-height:1;text-shadow:0 0 8px rgba(120,200,255,.35)}.lcd small{font:600 9px "Segoe UI";letter-spacing:.8px;color:#7fa6ba;text-transform:uppercase}
+.sp{flex:1}.txt{font-size:12px;font-weight:600;color:var(--text2);padding:0 8px;display:grid;place-items:center}
+.seg{display:flex;border-radius:7px;overflow:hidden;box-shadow:0 0 0 1px var(--line2)}.seg span{padding:6px 10px;font-weight:600;font-size:12px;color:var(--text2);background:var(--bg2)}.seg span.on{color:#fff;background:var(--accent)}
+.body{flex:1;display:flex;min-height:0}
+.heads{width:210px;background:var(--bg2);box-shadow:1px 0 0 var(--line2)}
+.rulerH{height:34px;display:flex;align-items:center;padding:0 10px;color:var(--muted);font-size:11px;box-shadow:0 1px 0 var(--line2)}
+.th{height:76px;display:flex;box-shadow:0 1px 0 var(--line)}.th .c{width:5px;background:var(--c)}
+.th .m{padding:8px 10px;flex:1;display:flex;flex-direction:column;gap:6px}.th .n{display:flex;align-items:center;gap:6px;font-weight:600}.th .n em{font:normal 11px "Segoe UI";color:var(--muted);margin-left:auto}
+.th .r{display:flex;gap:4px;align-items:center}.sq{width:24px;height:22px;border-radius:5px;font-size:11px;font-weight:700;display:grid;place-items:center;color:var(--muted);background:linear-gradient(180deg,#3a3c42,#2f3136);box-shadow:0 0 0 1px var(--line)}
+.light .sq{background:linear-gradient(180deg,#fff,#e9ebee)}
+.sq.m.on{color:#ffc966;background:rgba(242,179,61,.28);box-shadow:0 0 0 1px rgba(242,179,61,.6),0 0 8px rgba(242,179,61,.35)}.sq.r.on{color:#fff;background:#d03a3a;box-shadow:0 0 8px rgba(239,77,77,.5)}
+.vol{flex:1;height:4px;border-radius:2px;background:var(--well);position:relative;box-shadow:inset 0 0 0 1px var(--line)}.vol i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--c)}.vol:after{content:"";position:absolute;left:var(--p);top:-5px;width:12px;height:12px;border-radius:50%;background:#e9ebee;box-shadow:0 1px 4px rgba(0,0,0,.5);margin-left:-6px}
+.tl{flex:1;position:relative;background:var(--bg3);overflow:hidden}
+.ruler{height:34px;background:var(--bg2);box-shadow:0 1px 0 var(--line2);position:relative;font:11px ui-monospace,Consolas,monospace;color:var(--muted)}
+.ruler span{position:absolute;top:0;bottom:0;border-left:1px solid var(--line2);padding:4px 0 0 5px;color:var(--text2)}.ruler span:after{content:"";position:absolute;left:0;bottom:0;width:100%;height:6px;background:repeating-linear-gradient(90deg,var(--line2) 0 1px,transparent 1px 25%)}
+.cyc{position:absolute;top:0;height:8px;background:rgba(242,179,61,.85);border-radius:0 0 3px 3px}
+.lane{height:76px;position:relative;box-shadow:0 1px 0 var(--line);background:repeating-linear-gradient(90deg,transparent 0 119px,var(--line) 119px 120px)}
+.reg{position:absolute;top:6px;bottom:6px;border-radius:6px;background:linear-gradient(180deg,color-mix(in srgb,var(--c) 70%,#fff 0%),color-mix(in srgb,var(--c) 42%,#000));box-shadow:0 0 0 1px color-mix(in srgb,var(--c) 85%,#000),0 2px 4px rgba(0,0,0,.3);overflow:hidden}
+.reg .t{height:17px;background:var(--c);font-size:11px;font-weight:700;color:#0d0e10;padding:1px 7px;filter:brightness(1.08)}
+.reg svg{position:absolute;left:0;right:0;bottom:0;height:calc(100% - 17px);width:100%}
+.light .reg{background:linear-gradient(180deg,color-mix(in srgb,var(--c) 55%,#fff),color-mix(in srgb,var(--c) 70%,#fff))}
+.ph{position:absolute;top:0;bottom:0;left:300px;width:1px;background:#ff6b81;box-shadow:0 0 6px rgba(255,107,129,.6)}.ph:before{content:"";position:absolute;top:0;left:-6px;border:6px solid transparent;border-top:9px solid #ff6b81}
+</style>
+<body>
+<div class="label">DARK: one compact control bar, LCD, per-track region colours, gradient waveform with name tab, playhead with head</div>
+<div class="win" id="d"></div>
+<div class="label">LIGHT</div>
+<div class="win light" id="l"></div>
+<script>
+const I={
+ start:'<path d="M5 4v16M19 5v14L8 12z"/>',play:'<path d="M7 4l13 8-13 8z"/>',rec:'<circle cx="12" cy="12" r="6" fill="currentColor"/>',cyc:'<path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+ click:'<path d="M12 2L5 22h14z"/><path d="M12 14l5-6"/>',count:'<path d="M10 2h4M12 14V9"/><circle cx="12" cy="14" r="8"/>',punch:'<path d="M4 4v16M20 4v16M8 12h8M13 9l3 3-3 3"/>',
+ undo:'<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',redo:'<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',fit:'<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',imp:'<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',exp:'<path d="M12 15V3M7 8l5-5 5 5M4 21h16"/>',snap:'<path d="M6 15V9a6 6 0 0 1 12 0v6M6 15h4M14 15h4"/>'};
+const ib=(n,c='')=>`<div class="ib ${c}"><svg viewBox="0 0 24 24">${I[n]}</svg></div>`;
+function wave(seed,col){let p='';for(let x=0;x<600;x+=3){const a=(Math.abs(Math.sin(x*.07+seed)*Math.sin(x*.013+seed*2))*.8+.12);p+=`M${x} 50V${50-a*46}M${x} 50V${50+a*0}`}return `<svg viewBox="0 0 600 50" preserveAspectRatio="none"><path d="${p}" stroke="rgba(0,0,0,.32)" stroke-width="2" fill="none"/><path d="${p}" stroke="rgba(255,255,255,.28)" stroke-width="1" fill="none" transform="translate(0,-.5)"/></svg>`}
+const tr=[['Drums','#ef6a6a','ann',1,0],['Bass','#4aa8e8','bob',0,0],['Guitar','#3ecf9e','ann',0,1],['Lead','#b27cf0','cat',0,0],['Keys','#e8a13a','dan',0,0]];
+const regs=[[[0,560,'Drums']],[[0,440,'Bass'],[500,380,'Bass · take 2']],[[240,200,'Guitar · 3 takes'],[500,380,'Guitar']],[[640,300,'Lead']],[[170,420,'Keys']]];
+const html=`<div class="bar">
+<div class="grp">${ib('start')}${ib('play','play on')}${ib('rec','rec')}${ib('cyc','on2')}</div>
+<div class="grp">${ib('click','on2')}${ib('count')}${ib('punch')}</div>
+<div class="lcd"><div><b>7.3.2</b><small>Bar · Beat</small></div><div><b>0:16.3</b><small>Time</small></div><div><b>96</b><small>BPM</small></div><div><b>4/4</b><small>Meter</small></div></div>
+<div class="sp"></div>
+<div class="grp">${ib('undo')}${ib('redo')}</div>
+<div class="seg"><span class="on">Catch</span><span>Snap 1/4</span></div>
+<div class="grp">${ib('fit')}${ib('imp')}${ib('exp')}</div></div>
+<div class="body"><div class="heads"><div class="rulerH">${tr.length} tracks · Sunday groove</div>${tr.map(t=>`<div class="th" style="--c:${t[1]}"><div class="c"></div><div class="m"><div class="n">${t[0]}<em>${t[2]}</em></div><div class="r"><div class="sq m ${t[3]?'on':''}">M</div><div class="sq">S</div><div class="sq r ${t[4]?'on':''}">R</div><div class="vol" style="--p:70%"><i style="width:70%"></i></div></div></div></div>`).join('')}</div>
+<div class="tl"><div class="ruler">${[1,2,3,4,5,6,7,8,9].map((n,i)=>`<span style="left:${i*120}px">${n}</span>`).join('')}<div class="cyc" style="left:480px;width:360px"></div></div>
+${tr.map((t,i)=>`<div class="lane" style="--c:${t[1]}">${regs[i].map((r,j)=>`<div class="reg" style="left:${r[0]}px;width:${r[1]}px"><div class="t">${r[2]}</div>${wave(i*3+j,t[1])}</div>`).join('')}</div>`).join('')}
+<div class="ph"></div></div></div>`;
+d.innerHTML=html;l.innerHTML=html;
+</script>

@@ -120,6 +120,11 @@ Spike M0c still has to show it working, and must also cover screen readers.
 
 iced is the fallback if spike M0c fails.
 
+**M0c result (2026-12-16): GPUI stays.** IME, windows, drag and a 5,000-row list pass on Windows and Mac (#869). Rules it taught:
+- **Accessibility is ours to wire:** a slider needs a `SetValue` handler, a list item needs `aria_selected`, and a `uniform_list` without roles exposes nothing to screen readers on either OS (#892).
+- **Windows not in front are capped at 30 fps** unless `inactive_frame_interval: None` is set. The mixer pop-out and its meters set it.
+- **GPUI crashes when a Mac IME caller passes a NULL `actualRange`.** Patch or report it upstream before shipping.
+
 **Consequences.** Only one shipped app outside Zed is known, and GPUI has no API stability promise (research on #869). So:
 - pin the revision;
 - keep GPUI code in `apps/desktop` only, and no other crate may depend on `gpui` (ADR-020);
@@ -158,9 +163,9 @@ iced is the fallback if spike M0c fails.
 **Decision.**
 - **One engine in the app's own process.** `pf-audio` runs on real-time threads it owns. There's no pf-host helper process and no IPC hop.
 - **Backends** (`pf-audio-io`):
-  - Windows: ASIO, plus WASAPI exclusive or IAudioClient3 low-latency shared mode, through the `windows` crate, with the audio threads joining MMCSS "Pro Audio";
+  - Windows: ASIO, plus WASAPI exclusive or IAudioClient3 low-latency shared mode, through the `windows` crate, with the audio threads joining MMCSS "Pro Audio". **ASIO is the low-latency path for interfaces:** spike M0a found that IAudioClient3 on the owner's Focusrite offers only a fixed 480-frame period, so shared-mode WASAPI can't reach 128 frames there;
   - Mac: the CoreAudio HAL (AUHAL) through `objc2-core-audio`, with worker threads joining the device's audio workgroup.
-- **The fallback** for devices those don't open is cpal (0.18 or later; master is 0.19) with its `realtime` feature. That feature uses `audio_thread_priority`, which on Windows calls `AvSetMmThreadCharacteristicsW("Audio")` (MMCSS, checked in source 2026-12-16), and it also covers Android and Linux. It does nothing on Mac and never joins audio workgroups, so Mac keeps the direct path.
+- **The fallback** for devices those don't open is cpal (0.18 or later; master is 0.19) with its `realtime` feature (`audio_thread_priority` is MPL-2.0, allowed by ADR-050). M0a found cpal ignores `BufferSize::Fixed(128)` on WASAPI and missed 2–13 periods per 10 s run, so it stays a fallback only. That feature uses `audio_thread_priority`, which on Windows calls `AvSetMmThreadCharacteristicsW("Audio")` (MMCSS, checked in source 2026-12-16), and it also covers Android and Linux. It does nothing on Mac and never joins audio workgroups, so Mac keeps the direct path.
 - **Sample rate and buffers:** the engine runs at 48 kHz, with buffers of 64, 128 or 256 frames (1.3, 2.7 and 5.3 ms) chosen by the user, as today. A 44.1 kHz device or a second clock goes through `rubato`'s async resampler, steered by how full the buffer is.
 
 **Why.** Audio performance is the top criterion. Today's best path, pf-host, is already in-process with the driver; Next keeps that and removes the hop to the call.
@@ -170,22 +175,25 @@ iced is the fallback if spike M0c fails.
 - **Keeping pf-host linked in:** JUCE under the AGPL option would make the whole app AGPL, and a JUCE commercial licence costs money. So pf-host is ported, not linked.
 
 **Consequences.**
-- **ASIO SDK licence.** Steinberg's ASIO SDK is used under its free proprietary licence, never under its GPLv3 option. It's never committed: each machine downloads it (rewrite.md section 3).
+- **ASIO SDK licence.** Steinberg's ASIO SDK (proprietary or GPLv3) isn't used: `pf-audio-io` binds the driver's COM interface itself, clean-room, from its ABI facts and public descriptions (#933; sources in `windows/asio/ffi.rs`).
 - **The bar to clear.** pf-host's protocol tests and today's latency numbers become the bar the engine must meet.
 
-**Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004).
+**Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004). Next measures it itself (#934): `Request::Measure` sends a −6 dBFS click on an output and finds it on an input, counted in frames on the device's own clock (driver hints play no part; VB-Cable reports 0), and `bench --round-trip --engine <exe> --device <backend>:<id>` prints the table. Only on a loopback cable, never speakers.
 
-### ADR-014: Calls use LiveKit's `libwebrtc` crate, pinned, with our own small C++ shim
+### ADR-014: Calls use LiveKit's `libwebrtc` crate, pinned, with two small patches
 **Decision.**
 - **The crate and its version.** `pf-rtc` uses LiveKit's `libwebrtc` crate for plain peer-to-peer PeerConnections with our own signalling over the room socket. No LiveKit server, and no `livekit` crate. The version is pinned exactly (0.5.x at the time of writing; it went 0.3 → 0.5 in weeks), and each bump is its own PR.
 - **The engine feeds the call; WebRTC never opens a device.** It pushes sound into a `NativeAudioSource` per sent track (voice, guitar) in direct mode (`queue_size_ms = 0`), which takes **exactly 10 ms frames** (480 samples at 48 kHz). The engine re-blocks its 64/128/256-frame callbacks through a FIFO. Friends' audio is pulled back into the engine's mix, so the call shares the interface, buffer and clock with the guitar.
-- **Echo cancellation.** Voice mode runs AEC3 with our output as the reference. Music mode turns it off.
+- **Echo cancellation runs in the engine, not in WebRTC.** `NativeAudioSource` skips the voice engine's audio processing, so the source's `echo_cancellation` option does nothing (M0a: echo −19.5 dB with it, −19.6 dB without). Voice mode runs AEC3 through the crate's standalone APM, with our output as the reference (M0a: 43 dB ERLE offline, 57 µs per 10 ms in stereo). Music mode turns it off.
+- **`capture_frame` never runs in the audio callback.** It takes a mutex and runs the send path (M0a: 8.5 µs mean, up to 430 µs). The callback pushes into a lock-free ring; a call thread pops 10 ms frames and calls `capture_frame`.
 - **Opus settings.** Today's SDP munging carries over: every Opus `a=fmtp` line gets stereo, bitrate, FEC and ptime.
-- **The shim.** What the safe crate doesn't expose goes through `pf-rtc-shim`, a small C++ file of our own over libwebrtc, bound with `cxx`. As checked in its source on 2026-12-16:
-  - **Jitter buffer:** the safe `RtpReceiver` has no jitter-buffer or playout-delay setter (`webrtc-sys` has `set_jitter_buffer_minimum_delay`, unsafe).
-  - **Field trials:** rust-sdks `main` adds `PeerConnectionFactory::with_options(zero_playout_delay, enable_warp)`, which sets a fixed field-trial set (ZeroPlayoutDelay, WARP, FlexFEC). It takes no arbitrary field-trials string.
+- **Two patches, not a shim.** Spike M0a (2026-12-16) found that a separate `cxx` shim can't reach either knob: the factory builds its field trials privately in its constructor, and every libwebrtc handle is `pub(crate)`. So `pf-rtc` uses the crates with two small patches, vendored under `third_party/livekit/` and wired in with `[patch.crates-io]`:
+  - `webrtc-sys`: `set_field_trials` (an arbitrary field-trials string), 78 lines;
+  - `libwebrtc`: a public `RtpReceiver::set_jitter_buffer_minimum_delay`, 27 lines.
 
-  So the shim provides the minimum delay, an arbitrary field-trials string, and anything else spike M0a finds missing.
+  The patches come from branch `spike/m0a-calls` (`spikes/m0a-calls/patches/v2-*.patch`: thread-safe field trials, and the minimum delay as `Option<Duration>`). **They stay in our repo: we never send code to other projects** (owner, 2026-12-16). Each libwebrtc bump re-applies them. `pf-rtc-shim` is dropped from ADR-020.
+- **`zero_playout_delay` does nothing for audio.** It sets `WebRTC-ForcePlayoutDelay`, which only video reads (M0a: a 26.0 ms jitter buffer with and without it). Audio delay is set with the minimum-delay patch and field trials.
+- **The static CRT on Windows.** LiveKit's prebuilt is built `/MT`, so the whole workspace links with `+crt-static` (`.cargo/config.toml`), and any C++ we compile uses `/MT`.
 - **Prebuilt libwebrtc** comes from LiveKit's releases (for example `webrtc-a6e4448`). They cover Windows, Mac, Android (arm, arm64, x64) and iOS (device arm64, simulator arm64; no x64 simulator), so the later phone apps have binaries too.
 
 **Why.** It's the most complete Rust WebRTC that uses Google's real stack (NetEq, AEC3, Opus) and interoperates with Chromium, which is what today's app and the web app run.
@@ -194,7 +202,8 @@ iced is the fallback if spike M0c fails.
 
 **Consequences.**
 - **The 10 ms framing is a floor both apps share.** Browser WebRTC frames audio in 10 ms too, so the mouth-to-ear gain has to come from elsewhere: the device buffer, no browser audio path, and jitter-buffer control. Spike M0a measures the re-blocking cost before any target is promised.
-- **AEC3 with app-fed audio is unproven.** Whether AEC3 gets its far-end reference when we feed audio ourselves is unverified, and spike M0a tests it.
+- **AEC3 placement is settled** (above). M5 still checks it with real speech, a real mic and speakers: tones and zero-delay noise gave only 5–10 dB in the call loop.
+- **Received audio is paced by the synthetic audio device's 10 ms timer, and `NativeAudioStream` allocates per frame.** M5 moves it onto the engine clock with an SPSC sink plus `rubato` drift steering, never on the callback thread.
 
 **Check.** Next and today's app call each other both ways, and mouth-to-ear (`npm run latency` method, ported) is no worse, and the target is ≥ 10 ms better.
 
@@ -229,8 +238,10 @@ crates/
   pf-dsp        our own DSP: gate, EQ, compressor, reverb, RNNoise (nnnoiseless),
                 the MP3 encoder (written fresh), resampling glue. Pure Rust.
   pf-plugins    VST3 and AU hosting: scan, load, process, state, editors (unsafe allowed)
+  pf-engine     the audio engine's own process (bin `pf-engine`: device, strips, plug-ins,
+                editors) and its client for the app: pipe, shared memory, supervisor
+                (#947; unsafe allowed in its `os` module only)
   pf-rtc        calls: peers, SDP munge, tracks, NativeAudioSource bridge, AEC3
-  pf-rtc-shim   our C++ over libwebrtc via cxx (unsafe allowed)
   pf-capture    screen and app capture, WASAPI process loopback, ScreenCaptureKit, MIDI
   pf-relay      the LAN/Tailscale room host (today desktop/host.ts)
   pf-wasm       wasm-bindgen exports for the web
@@ -244,12 +255,13 @@ server/         TypeScript Worker, unchanged; imports the generated types
 
 **Dependency rule.** Arrows point the only way allowed:
 - `pf-desktop` → anything below it;
-- `pf-wasm` → `pf-core`, `pf-proto`;
-- `pf-core` → `pf-proto`, and the traits it defines;
+- `pf-wasm` → `pf-core`, `pf-proto`, and `pf-rtc` for its platform-free SDP munge only (Decided, web calls: the browser sends the same SDP as desktop, from one copy of the code);
+- `pf-core` → `pf-proto`, `pf-files`, and the traits it defines (Decided, #1007: the jam export mixes and encodes through `pf-files`, which is pure and builds for wasm);
 - `pf-rtc` → `pf-audio`, `pf-proto`;
 - `pf-audio` → `pf-dsp`, and `pf-plugins` (through a trait);
 - `pf-audio-io` → `pf-audio`, `pf-plugins` → nothing of ours;
-- `pf-proto`, `pf-dsp` → nothing of ours.
+- `pf-engine` → `pf-audio`, `pf-audio-io`, `pf-plugins` (it's where they meet, in their own process);
+- `pf-proto`, `pf-dsp`, `pf-files` → nothing of ours.
 
 No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It talks to them through traits that `pf-desktop` wires up, so the core compiles to wasm.
 
@@ -263,7 +275,7 @@ No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It 
 - **Web** implements them in `pf-wasm` with browser APIs.
 - **Tests** use in-memory fakes (`pf-core/src/testing/`).
 
-`#[cfg(target_os = …)]` is allowed only inside `pf-audio-io`, `pf-plugins`, `pf-capture` and `pf-desktop`.
+`#[cfg(target_os = …)]` is allowed only inside `pf-audio-io`, `pf-plugins`, `pf-capture`, `pf-engine` and `pf-desktop`.
 
 **Why.** It keeps one core for every target and testable without devices. It's also how the phone apps can be added later (ADR-002).
 
@@ -295,6 +307,10 @@ No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It 
 - **Panics.**
   - **At FFI boundaries:** a panic never crosses one. Every callback from C or C++ (audio callbacks, plug-in host callbacks, libwebrtc observers) runs inside `std::panic::catch_unwind`.
   - **On the audio thread:** a caught panic outputs silence, marks the engine faulted, and the supervisor restarts it with the last state, as `native-host.ts` restarts pf-host today (3 crashes a minute: give up and say so).
+- **The supervisor restarts a process** (#947): the engine is its own process, `pf-engine` (ADR-030 "How it runs"), so a plug-in or driver that aborts or segfaults takes down only it. The supervisor lives in the app (`pf_engine::Client`): it spawns the engine, polls it every 20 ms, and when it exits by itself restarts it after 200 ms and sends the full state again (device, strips with their racks and bypass, mixes, monitor), which the app holds. More than 3 crashes in a minute: it gives up and says so (`Notice::GaveUp`), as pf-host's supervisor does, until the app opens a device again. The call stays up throughout: its ring in shared memory outlives the engine, and the call bus resumes in it. The state it resends includes each plug-in's own: the engine reads every plug-in's state on its main thread every 2 s and sends the ones that changed (`EngineEvent::State`, base64), so a restart keeps a knob turned in an editor (#979).
+- **A hang is a crash** (#967 review): the engine's main thread bumps a heartbeat in shared memory every tick (and from a timer inside an editor's modal loop), and the device callback counts its blocks. No heartbeat for 2 s (20 s while it loads a plug-in, opens a device or starts), or an audio thread stuck 2 s inside a plug-in's insert: the supervisor kills it and treats it as a crash, blame included. On Windows each engine is in a job that kills it when the app's handle closes, so an app that dies never leaves an engine holding the interface; elsewhere the engine quits when its stdin ends, and exits 3 s later if its main thread hasn't.
+- **A device that goes** (`pf_audio_io::policy::Stopped`, polled beside `stats()`) is closed. A driver reset reopens at once in the engine; unplugged, a rate moved off 48 kHz or a driver failure send `EngineEvent::Ended` with what the strip says, and it stays closed (a restart too) until the app opens it again (#1027, as today's app). `Request::OpenInput` picks the device as today's app does (`policy::device_for`, `must_share`, `open_windows_audio`, `open_failed`); a `Close` or another open sent while one blocks cancels it.
+- **Crash marker:** each plug-in instance gets an id; the engine sets an atomic in shared memory to it around each call into its insert (`running`, the audio thread) and while the main thread loads it (`loading`), and keeps `last-plugins.json` (every instance it holds: where it sits in the app's layout, or on its way out) in its state folder, rewritten whole through a rename before each change. After a crash the supervisor reads both, `loading` first (the main thread loads while the audio thread runs the others), and zeroes the markers: a plug-in named at two crashes within a minute at the same slot gets that slot bypassed for the restart (a bypassed slot isn't loaded at all), if it still holds that plug-in, and the UI names it and offers to turn it back on. A crash with nothing marked (a driver) blames nothing. Every value read from shared memory is untrusted: positions are saturated to the ring and wrap, an unknown id names nothing.
 - **Errors the user sees** reach the UI as data, not text built in a UI: a view model field `problem: Option<Problem>` (what's wrong and what to do, the same wording rules as today's messages).
 
 ### ADR-025: Threads, async and who owns state
@@ -345,10 +361,15 @@ Four kinds of thread, and nothing else:
 - **TONE3000** stays as today: users install the official plug-in themselves, it's never bundled, it handles NAM and its tone library itself, and the "Powered by TONE3000" credit shows on any slot that holds it.
 - **No NAM inside the app** (owner, 2026-12-16): TONE3000 already handles NAM and its library, so the app doesn't embed NeuralAmpModelerCore. That's the owner's choice, not a licence block: MPL-2.0 Eigen would be allowed now (ADR-050). Phones and the web have no amp today either, so nothing regresses.
 
-**How it runs.** The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated before the stream starts.
+**How it runs.** The engine is its own process, `pf-engine` (owner, 2026-12-16, #947; this replaces in-process plug-ins), like today's pf-host: it owns the device (WASAPI, ASIO, CoreAudio), every strip, the insert chains, meters, Listen and the jam room's audio I/O. The app keeps the UI, the network, `pf-core` and `pf-rtc`, and drives it through `pf_engine::Client`: requests on the child's stdin, events on a pipe of their own (an inherited handle or descriptor named by `--events`; each message a `u32` length and JSON, refused past 64 MB on either side), audio and meters in shared memory (ADR-032). Never stdout: plug-ins print there, so stdout and stderr go to `engine.log` in the state folder, read all the time and kept up to 1 MB a run. A `Strips` change carries every strip whose rack is unchanged (pf-audio's `carrying`): its plug-ins keep running, editor and state and all; only new slots load. Slots move over the pipe too (`Reorder`, `Move`), and a plug-in that asks to be set up again (a latency or bus change) has its slot held silent until its processor is back, then is activated again into a new insert, so its new latency reaches the strip's compensation and its bypass delay. A mic strip's gate (`StripSpec::gate`) and Protect (`Request::Protect`) are the engine's too: the gate's threshold and on/off move live (`Request::Gate`), and a restart resends both. Requests that load nothing (mix, monitor, gate, Protect, bypass) also run from a timer, which Windows fires inside the modal loops an editor's window drag or file dialog runs. A plug-in or driver crash restarts only the engine (ADR-024); the call stays up. Hearing yourself never leaves the engine (input → inserts → output in one callback), so the process adds no monitor latency; the call bus crosses one shared-memory ring, written in the same callback.
+- **Editors** are windows of the engine's own, as pf-host's were: the app sends "open the editor of strip S, slot N" and the engine's main thread (which also loads the plug-ins, as the SDK wants) runs their messages.
+- **On Mac** `pf-engine` is a helper binary inside the app bundle (`Contents/MacOS`), so the app's `NSMicrophoneUsageDescription` covers it as TCC's responsible process, as pf-host's was. It is an accessory app (no Dock icon): its main-thread tick runs AppKit's events for at most 5 ms, so VST3 (`NSView`) and AU editors draw and take input. Debug builds count a plug-in's allocations in `process` through libmalloc's `malloc_logger`; patching the default zone's function table sees nothing on macOS 15+ (xzone's fast path skips it).
+
+The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated before the stream starts.
 - **Reordering.** A reorder or move builds the new order off-thread (the plug-in instances are moved, not recreated, so their state and their editors stay). It's sent as a new 15-entry order over the command ring and applied at the next block boundary, with a 5 ms crossfade to avoid a click.
-- **Loading.** A plug-in is loaded and initialised on a loader thread, never on the audio thread. Only the ready instance is handed over.
-- **Freeing.** A removed instance goes back to that thread to be dropped. Nothing is freed on the audio thread.
+- **Loading.** A plug-in is created, initialised and has its state restored on the UI thread, as the VST3 SDK's threading rules require (1–52 ms per plug-in in spike M0f), never on the audio thread. Only its ready processor is handed to the audio thread.
+- **Scanning** runs out of process, as pf-host's does: a plug-in that crashes or hangs the scan is skipped and can't take the app down.
+- **Freeing.** A removed processor goes back to a normal thread to be dropped, and its instance is released on the UI thread. Nothing is freed on the audio thread.
 
 **Migration.** Today's racks (`racks/<key>.json`: pre effects, amp, post effects) convert losslessly: inserts = pre…, amp (unless "None (hardware amp)"), post…. Scenes and presets that hold racks convert the same way. While both apps share an account (ADR-040), Next keeps writing synced racks in today's pre/amp/post shape whenever a chain fits it: at most one amp-like slot, and ≤ 6 slots on each side of it. A chain that doesn't fit is saved under a Next-only key, and today's app keeps the last chain it could read.
 
@@ -392,8 +413,10 @@ Four kinds of thread, and nothing else:
 - **Allowed:** atomics, `rtrb`, pre-allocated buffers, and calling plug-ins (which are trusted to follow the same rules; a plug-in that blocks shows up in the dropout counter).
 - **Enforcement.** Every callback body runs inside `assert_no_alloc` in debug and test builds, and the CI tests run debug builds of the engine.
 - **Graph changes are prepared off-thread and swapped by message.** The old graph goes back through a "garbage" ring to a normal thread, which drops it.
+- **Between the engine process and the app** (#947): one shared block, mapped by both (a Windows file mapping; `shm_open` + `mmap` on Mac), made by the app so it outlives an engine restart. It holds only atomics: three single-producer, single-consumer rings of interleaved stereo at 48 kHz (engine → app: the call bus (the voice track) and the instrument track (every Low latency strip, `StripSpec::instrument`, its own WebRTC track that each friend turns up or down on its own), written by the device callback right after the engine renders the block; app → engine: friends' received audio, mixed onto the monitor pair in the same callback, for an ASIO or exclusive device only the engine can open; a backlog past 100 ms is dropped to 20 ms, and a new engine starts each ring empty), the meters (with Protect's gain reduction, for the master's amber bar), the crash marker and the heartbeats. Each side treats the other's values as untrusted (a plug-in can scribble): positions wrap and are saturated to the ring, so garbage is garbage audio, never a panic. Samples go in as bits through relaxed stores, published by a release store of the write position; a full ring drops the block and counts it. The callback never touches the pipe, a lock, the allocator or a syscall; an `assert_no_alloc` test runs it with the shared-memory writer. Control (requests, events) goes over the pipe, on normal threads only.
 - **A NaN guard (±64) on every strip and bus,** and the monitor output clamped to ±1, as pf-host does today.
 - **Thread priority.** Windows: MMCSS "Pro Audio". Mac: join the device's audio workgroup (`os_workgroup`). The cpal fallback uses its `realtime` feature.
+  - **The exception: ASIO.** The driver owns its callback thread and sets that thread's priority itself, so the ASIO backend joins nothing. Joining MMCSS from inside `bufferSwitch` would be a syscall that can block, on a thread the driver may keep after `ASIOStop`.
 
 ---
 
@@ -413,13 +436,13 @@ Four kinds of thread, and nothing else:
 
 ### ADR-050: Licences, the same rule as today
 **Decision.**
-- **Shipped code** (production dependencies and anything bundled) is permissive, or MPL-2.0: MIT, BSD, ISC, Apache-2.0, Zlib, Unicode, CC0, public domain, or MPL-2.0. MPL is fine anywhere, shipped code too (owner, 2026-12-16), because its copyleft covers only its own files.
+- **Shipped code** (production dependencies and anything bundled) is permissive, or MPL-2.0: MIT, BSD, ISC, Apache-2.0, Zlib, Unicode, BSL-1.0, CC0, public domain, or MPL-2.0. MPL is fine anywhere, shipped code too (owner, 2026-12-16), because its copyleft covers only its own files.
 - **Not allowed:** GPL, LGPL, AGPL, SSPL, BUSL, or commercial licences. No such code is copied, ported, translated or read for the app's own code.
 - **`deny.toml`** fails CI on any other licence, an unknown licence, a duplicate major version of a heavy crate, or a git source not on the allow list (GPUI's revision and the libwebrtc prebuilt fetch).
 - **Specific exclusions:**
   - `vst3-sys` (GPLv3) is banned; VST3 bindings come from Steinberg's MIT SDK (since 3.8.0) or a permissively licensed crate.
   - JUCE is not used.
-  - The ASIO SDK is under Steinberg's free proprietary licence, not committed (ADR-013).
+  - The ASIO SDK isn't used: our own clean-room bindings (ADR-013, #933).
   - TONE3000 isn't bundled.
 - **The VST trademark.** "VST" may describe compatibility but never appears in our product name.
 
@@ -429,7 +452,7 @@ Four kinds of thread, and nothing else:
 - **The toolchain.** `rust-toolchain.toml` pins one stable Rust version, edition 2024. It's bumped by its own PR.
 - **Formatting:** `rustfmt` with defaults (`max_width = 120` is the only setting).
 - **Lints,** set once in the workspace `Cargo.toml` `[workspace.lints]`, which every crate inherits:
-  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc-shim`, `pf-capture` override it to `allow`), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
+  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture`, `pf-mac` (AppKit and ServiceManagement: the Dock, permissions, the login item) override it to `allow`; `pf-engine` only in its `os` module: shared memory and the editor windows' messages), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
   - `clippy`: `all = "deny"`, `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks`, `todo`, `dbg_macro`, `print_stdout` = deny, plus `pedantic = "warn"` with the noisy ones allowed in one list.
 - **`unsafe`.** Every `unsafe` block has a `// SAFETY:` comment saying why it holds. Each C/C++ library gets exactly one wrapper crate, which exposes a safe API; nothing else touches its raw pointers.
 
@@ -476,7 +499,7 @@ Four kinds of thread, and nothing else:
 The phone spike (M0b) and the UniFFI spike (M0d) are dropped with the phone apps (ADR-002).
 
 **Fallbacks:**
-- **M0a:** add the missing calls to the shim, else use `webrtc-sys` directly.
+- **M0a:** used, 2026-12-16: the two vendored patches (ADR-014).
 - **M0c:** iced (ADR-010).
 - **M0e:** a path on the main Worker.
 - **M0f:** our own thin bindings generated from the MIT SDK.

@@ -1,0 +1,131 @@
+# Our own libwebrtc for Ping Floyd Next (#983, ADR-014): LiveKit's build scripts (third_party/livekit/webrtc-sys/libwebrtc,
+# Apache-2.0) at the revision libwebrtc 0.5.0 uses, without H.264 or FFmpeg (LGPL). Free GitHub-hosted runners only.
+# Publishes the archives, their licence lists and SHA-256s as the pre-release RELEASE in this repo, once: a release that
+# exists is never overwritten (webrtc-sys-build pins each archive's SHA-256). To rebuild, bump RELEASE here and
+# WEBRTC_TAG in third_party/livekit/patches/webrtc-sys-build-our-release.patch, then commit the new release's SHA256SUMS
+# as third_party/livekit/libwebrtc-SHA256SUMS (webrtc-sys-build reads it; CI caches the archives by it).
+name: libwebrtc
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libwebrtc-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE: libwebrtc-a6e4448 # webrtc-sdk/webrtc a6e44487fb2a, pinned in webrtc-sys/libwebrtc/.gclient
+
+jobs:
+  # The gate must fail on a planted LGPL entry, and pass the same folder without it.
+  gate-selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gate=third_party/livekit/libwebrtc-gate.sh
+          d=$(mktemp -d); mkdir -p "$d/lib"
+          printf '# opus\n```\nBSD-3-Clause\n```\n' > "$d/LICENSE.md"
+          printf 'rtc_use_h264 = false\nproprietary_codecs = false\n' > "$d/args.gn"
+          printf 'just code' > "$d/lib/webrtc.lib"
+          bash "$gate" "$d"
+          cp -r "$d" "$d-lgpl"; printf '# planted\n```\nGNU LESSER GENERAL PUBLIC LICENSE\n```\n' >> "$d-lgpl/LICENSE.md"
+          cp -r "$d" "$d-ffmpeg"; printf 'FFmpeg version git-2026' >> "$d-ffmpeg/lib/webrtc.lib"
+          cp -r "$d" "$d-h264"; printf 'rtc_use_h264 = true\n' >> "$d-h264/args.gn"
+          for sym in avcodec_open2 avcodec_send_packet avcodec_receive_frame avcodec_alloc_context3 av_malloc av_frame_alloc av_packet_alloc WelsCreateSVCEncoder WelsCreateDecoder WelsDestroySVCEncoder; do
+            cp -r "$d" "$d-$sym"; printf '_%s' "$sym" >> "$d-$sym/lib/webrtc.lib"
+          done
+          for bad in lgpl ffmpeg h264 avcodec_open2 avcodec_send_packet avcodec_receive_frame avcodec_alloc_context3 av_malloc av_frame_alloc av_packet_alloc WelsCreateSVCEncoder WelsCreateDecoder WelsDestroySVCEncoder; do
+            if bash "$gate" "$d-$bad"; then echo "::error::the gate passed a planted $bad entry"; exit 1; fi
+          done
+          echo "gate fails on each planted entry"
+
+  build:
+    needs: gate-selftest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { triple: win-x64-release, os: windows-2022, cmd: .\build_windows.cmd, arch: x64, target: win, work: "D:/w" }
+          - { triple: mac-arm64-release, os: macos-latest, cmd: bash ./build_macos.sh, arch: arm64, target: mac, work: /Users/runner/w }
+          - { triple: mac-x64-release, os: macos-latest, cmd: bash ./build_macos.sh, arch: x64, target: mac, work: /Users/runner/w }
+    name: build (${{ matrix.triple }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    defaults:
+      run:
+        # a short path: the WebRTC checkout nests deep enough to pass Windows' 260-character limit
+        working-directory: ${{ matrix.work }}
+    steps:
+      - uses: actions/checkout@v4
+      - working-directory: .
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          cp -r third_party/livekit/webrtc-sys/libwebrtc "${{ matrix.work }}"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: runner.os == 'Windows'
+        run: |
+          pip3 install setuptools
+          Invoke-WebRequest -Uri "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip" -OutFile ninja.zip
+          Expand-Archive -Path ninja.zip -DestinationPath "$env:RUNNER_TEMP\ninja"
+          "$env:RUNNER_TEMP\ninja" | Out-File -Append -Encoding utf8 -FilePath $env:GITHUB_PATH
+          Get-PSDrive -PSProvider FileSystem
+      - if: runner.os == 'macOS'
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.0.app/Contents/Developer
+          brew install ninja
+          df -h /
+      - shell: bash
+        run: printf '\ntarget_os = ["${{ matrix.target }}"]\n' >> .gclient
+      - run: ${{ matrix.cmd }} --arch ${{ matrix.arch }} --profile release
+      - name: Licence gate
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/third_party/livekit/libwebrtc-gate.sh" ${{ matrix.triple }}
+      - name: Archive
+        shell: bash
+        run: |
+          zip=webrtc-${{ matrix.triple }}.zip
+          if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip -mx=5 "$zip" ${{ matrix.triple }} > /dev/null; else zip -qr "$zip" ${{ matrix.triple }}; fi
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          mv "$zip" "$GITHUB_WORKSPACE/out/"
+          cp ${{ matrix.triple }}/LICENSE.md "$GITHUB_WORKSPACE/out/LICENSE-${{ matrix.triple }}.md"
+          cd "$GITHUB_WORKSPACE/out"
+          if command -v sha256sum > /dev/null; then sha256sum "$zip"; else shasum -a 256 "$zip"; fi | tee "$zip.sha256"
+          echo "\`$(cat "$zip.sha256")\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libwebrtc-${{ matrix.triple }}
+          path: out/
+          retention-days: 30
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: libwebrtc-*
+          merge-multiple: true
+          path: out
+      - run: |
+          if gh release view "$RELEASE" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::notice::$RELEASE exists and is never overwritten (its SHA-256s are pinned); bump RELEASE to publish a new build"
+            exit 0
+          fi
+          cat out/*.sha256 > out/SHA256SUMS
+          # a pre-release and never latest: the old app's updater follows releases/latest
+          gh release create "$RELEASE" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "$RELEASE (Ping Floyd Next's libwebrtc)" \
+            --notes "libwebrtc at webrtc-sdk/webrtc a6e44487fb2a (LiveKit libwebrtc 0.5.0's revision), built by libwebrtc.yml without H.264 or FFmpeg (#983). Not an app release. SHA-256s in SHA256SUMS; licence lists in LICENSE-*.md." \
+            out/*.zip out/LICENSE-*.md out/SHA256SUMS

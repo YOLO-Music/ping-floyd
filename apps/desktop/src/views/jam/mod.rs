@@ -1,0 +1,2997 @@
+//! The jam room (#1000, the UI on #958's `JamState`): the song list, and the open song as Logic lays it out: the
+//! control bar (transport, LCD with tempo and meter, mode lamps), the ruler with its cycle and punch braces, track
+//! headers (name, M S R, REC, volume) and the tracks area with regions, waveforms, take folders and the playhead.
+//! Everything sends `JamCmd`s; the core predicts each edit at once. The geometry, hit-testing and the ops are
+//! `model`'s, tested there.
+// timeline geometry: x, y, t(rack), c(lip), k (lane) read as the maths they are; positions are whole samples, so
+// comparing them exactly is right
+#![allow(clippy::many_single_char_names, clippy::float_cmp)]
+mod midi;
+mod mix;
+mod model;
+pub mod play;
+mod rec;
+
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use gpui::{
+    App, AppContext as _, Bounds, ClickEvent, Context, CursorStyle, DismissEvent, Entity, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, PathPromptOptions, PinchEvent, Pixels, Point, Render, Rgba, Role, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Toggled, Window, anchored, canvas, deferred, div, fill, point,
+    prelude::*, px, rgb, rgba, size,
+};
+use pf_core::Command;
+use pf_core::jam::edit::Edge;
+use pf_core::jam::files::peak_file;
+use pf_core::jam::rules::{DRIVE_MAX, EXTS};
+use pf_core::jam::state::{JamCmd, JamEvent};
+use pf_core::jam::together::TogetherEvent;
+use pf_core::jam::vm::{JamVm, Layout};
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot, watch};
+
+use model::{
+    CYCLE_H, Clip, CycleMode, Drag, Geo, Hit, LANE_H, NAME_H, PUNCH_H, Part, RATE, RULER_H, Row, Song, Transport,
+    brace_after, clock, cycle_after, delete_ops, fade_ops, gain_ops, hit, join_ops, lane_op, marquee, mute_op,
+    nudge_ops, ops_of, pasted, peak_span, preview, rows, size_step, split_ops, ticks, volume_db, volume_op,
+};
+
+use crate::jam_export::drag::{self, DragNote, DragOut};
+use crate::jam_export::{ExportFor, ExportPopover};
+use crate::mixer::look::{glow, lamp_text, light, line, mix, shadow, tint, well_color};
+use crate::palette::pal;
+use crate::widgets::a11y::focus_ring;
+use crate::widgets::icons::icon;
+use crate::widgets::{Menu, MenuItem, Slider, slider};
+
+const HEAD_W: f32 = 236.;
+/// Text on a lit lamp and the waveforms' shade: dark on the light lamp and track colours in every theme.
+const INK: u32 = 0x001e_1f22;
+const LIT: u32 = 0x0089_b4fa;
+const CYCLE: u32 = 0x00f5_c542;
+const HEAD: u32 = 0x00ff_6b81;
+const GREEN: u32 = 0x0043_d17a;
+/// The LCD stays dark in every theme (a display, like the mixer's meter wells).
+const LCD_TEXT: u32 = 0x00df_f3ff;
+const LCD_BG: u32 = 0x000b_1a22;
+const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
+/// Track colors (today's `JAM_COLORS`): a track's own `color`, else one picked by its maker's name.
+const COLORS: [u32; 12] = [
+    0x00ff_7b7b,
+    0x00ff_9f43,
+    0x00f5_c542,
+    0x00a3_e635,
+    0x004a_de80,
+    0x002d_d4bf,
+    0x0038_bdf8,
+    0x007f_a7ff,
+    0x00b6_9bff,
+    0x00d6_8cff,
+    0x00ff_7eb6,
+    0x00c7_ccd4,
+];
+
+fn color_of(t: &model::Track, i: usize) -> u32 {
+    let by =
+        t.by.bytes()
+            .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
+    COLORS[t.color.unwrap_or(by.wrapping_add(i)) % COLORS.len()]
+}
+
+/// `hex` at `a` (0–1) opacity.
+fn alpha(hex: u32, a: f32) -> Rgba {
+    rgba((hex << 8) | (a.clamp(0.0, 1.0) * 255.0) as u32)
+}
+
+#[allow(missing_docs)] // the macro writes the types
+mod keys {
+    gpui::actions!(
+        jam,
+        [
+            PlayStop,
+            ToStart,
+            ToggleCycle,
+            BarBack,
+            BarFwd,
+            Back,
+            Fwd,
+            BackBar,
+            FwdBar,
+            BackFine,
+            FwdFine,
+            ZoomIn,
+            ZoomOut,
+            Fit,
+            Split,
+            Join,
+            Delete,
+            Undo,
+            Redo,
+            Escape,
+            SelectAll,
+            Enter,
+            GainUp,
+            GainDown,
+            NextChange,
+            Taller,
+            Shorter,
+            Record,
+            Copy,
+            Paste
+        ]
+    );
+}
+use keys::{
+    Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, Enter, Escape, Fit, Fwd, FwdBar, FwdFine, GainDown, GainUp,
+    Join, NextChange, Paste, PlayStop, Record, Redo, SelectAll, Shorter, Split, Taller, ToStart, ToggleCycle, Undo,
+    ZoomIn, ZoomOut,
+};
+
+/// The jam room's keys (Logic's where it has one; today's otherwise), only while the jam room has the keyboard.
+pub fn bind_keys(cx: &mut App) {
+    let c = Some("Jam");
+    // ⌘ on a Mac, Ctrl elsewhere: KeyBinding::new has no OS to read "secondary-" with
+    let (zin, zout, split, join, undo, redo, all) = if cfg!(target_os = "macos") {
+        (
+            "cmd-right",
+            "cmd-left",
+            "cmd-t",
+            "cmd-j",
+            "cmd-z",
+            "cmd-shift-z",
+            "cmd-a",
+        )
+    } else {
+        (
+            "ctrl-right",
+            "ctrl-left",
+            "ctrl-t",
+            "ctrl-j",
+            "ctrl-z",
+            "ctrl-shift-z",
+            "ctrl-a",
+        )
+    };
+    cx.bind_keys([
+        KeyBinding::new("space", PlayStop, c),
+        KeyBinding::new("r", Record, c),
+        KeyBinding::new("enter", Enter, c),
+        KeyBinding::new("home", ToStart, c),
+        KeyBinding::new("c", ToggleCycle, c),
+        KeyBinding::new(",", BarBack, c),
+        KeyBinding::new(".", BarFwd, c),
+        KeyBinding::new("left", Back, c),
+        KeyBinding::new("right", Fwd, c),
+        KeyBinding::new("shift-left", BackBar, c),
+        KeyBinding::new("shift-right", FwdBar, c),
+        KeyBinding::new("alt-left", BackFine, c),
+        KeyBinding::new("alt-right", FwdFine, c),
+        KeyBinding::new(zin, ZoomIn, c),
+        KeyBinding::new(zout, ZoomOut, c),
+        KeyBinding::new("z", Fit, c),
+        KeyBinding::new("s", Split, c),
+        KeyBinding::new(split, Split, c),
+        KeyBinding::new(join, Join, c),
+        KeyBinding::new("delete", Delete, c),
+        KeyBinding::new("backspace", Delete, c),
+        KeyBinding::new(undo, Undo, c),
+        KeyBinding::new(redo, Redo, c),
+        KeyBinding::new("ctrl-y", Redo, c),
+        KeyBinding::new("escape", Escape, c),
+        KeyBinding::new(all, SelectAll, c),
+        KeyBinding::new("alt-up", GainUp, c),
+        KeyBinding::new("alt-down", GainDown, c),
+        KeyBinding::new("n", NextChange, c),
+        KeyBinding::new("alt-shift-up", Taller, c),
+        KeyBinding::new("alt-shift-down", Shorter, c),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, Copy, c),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, Paste, c),
+    ]);
+}
+
+/// A question the jam room asks before it acts (deleting is for everyone).
+#[derive(Debug, Clone)]
+enum Ask {
+    Takes(Vec<Value>),
+    Song(String),
+}
+
+/// The keyboard's swipe on a take folder's lane (Shift + ← → from the playhead; Enter makes it the comp).
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    t: usize,
+    c: usize,
+    k: usize,
+    from: f64,
+    to: f64,
+}
+
+/// A popup menu open over the jam room, where it was opened.
+struct OpenMenu {
+    at: Point<Pixels>,
+    menu: Entity<Menu>,
+    back: Option<FocusHandle>,
+}
+
+/// The jam room: the song list, or the open song.
+#[allow(clippy::struct_excessive_bools)] // view flags (lamps, a drag in progress), each its own
+pub struct JamView {
+    commands: mpsc::UnboundedSender<Command>,
+    vm: JamVm,
+    src: Option<Arc<Value>>,
+    song: Option<Rc<Song>>,
+    song_id: Option<String>,
+    focus: FocusHandle,
+    geo: Geo,
+    y0: f32,
+    sel: BTreeSet<String>,
+    folders: BTreeSet<String>,
+    drag: Option<Drag>,
+    free: bool,
+    moved: bool,
+    /// A track header lifted for reordering: its index, the pointer's y in the tracks, and where on the header it was grabbed.
+    reorder: Option<(usize, f32, f32)>,
+    transport: Transport,
+    cycle: Option<(f64, f64)>,
+    cycle_on: bool,
+    follow: bool,
+    snap: bool,
+    head_was: Option<f64>,
+    ask: Option<Ask>,
+    status: Option<String>,
+    row: Option<usize>,
+    mark: Option<Mark>,
+    lane: Option<(usize, usize, usize)>,
+    news_at: usize,
+    hover: CursorStyle,
+    dir: Option<PathBuf>,
+    peaks: HashMap<String, Option<Arc<[i8]>>>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    player: play::Player,
+    mix: mix::Mix,
+    rec: rec::Rec,
+    /// Your solo: track ids (as JSON text). Your own, never the song's.
+    solo: BTreeSet<String>,
+    /// What Copy took: (track id, the region as the song has it).
+    copied: Vec<(Value, Value)>,
+    menu: Option<OpenMenu>,
+    export: Option<Entity<ExportPopover>>,
+    drag_out: Option<Entity<DragOut>>,
+    /// Plays for: Everyone (the transport's Play plays it for the voice channel), and the pick to go back to when a
+    /// play we joined ends.
+    plays_everyone: bool,
+    plays_was: Option<bool>,
+    /// A song someone is playing for everyone that we open before joining.
+    join_wait: Option<String>,
+    /// Busy in another song: who is playing which song, with a Join button.
+    join_offer: Option<(String, String)>,
+}
+
+impl JamView {
+    /// The jam room on the core's `JamVm`; `dir` is where its files (and their peak files) live, `player` the engine
+    /// that plays the song.
+    pub fn new(
+        commands: mpsc::UnboundedSender<Command>,
+        mut vms: watch::Receiver<JamVm>,
+        dir: Option<PathBuf>,
+        player: play::Player,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.spawn(async move |this, cx| {
+            while vms.changed().await.is_ok() {
+                let v = vms.borrow_and_update().clone();
+                if this.update(cx, |s, cx| s.set_vm(v, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self::watch_mixer(player.mixer_vms(), cx);
+        // regions dragged out (#1007's grip): its lines go to the status line
+        let drag_out = dir.clone().map(|d| {
+            let out = cx.new(|_| DragOut::new(d));
+            cx.subscribe(&out, |s, _, n: &DragNote, cx| {
+                s.status = Some(n.0.clone());
+                cx.notify();
+            })
+            .detach();
+            out
+        });
+        Self {
+            commands,
+            vm: JamVm::default(),
+            src: None,
+            song: None,
+            song_id: None,
+            focus: cx.focus_handle(),
+            geo: Geo::default(),
+            y0: 0.,
+            sel: BTreeSet::new(),
+            folders: BTreeSet::new(),
+            drag: None,
+            free: false,
+            moved: false,
+            reorder: None,
+            transport: Transport::default(),
+            cycle: None,
+            cycle_on: false,
+            follow: true,
+            snap: true,
+            head_was: None,
+            ask: None,
+            status: None,
+            row: None,
+            mark: None,
+            lane: None,
+            news_at: 0,
+            hover: CursorStyle::Arrow,
+            dir,
+            peaks: HashMap::new(),
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            player,
+            mix: mix::Mix::default(),
+            rec: rec::Rec::default(),
+            solo: BTreeSet::new(),
+            copied: Vec::new(),
+            menu: None,
+            export: None,
+            drag_out,
+            plays_everyone: false,
+            plays_was: None,
+            join_wait: None,
+            join_offer: None,
+        }
+    }
+
+    /// Opens a menu of `items` at `at` (a click's position), closing any other; focus goes back when it closes.
+    fn open_menu(
+        &mut self,
+        label: impl Into<SharedString>,
+        at: Point<Pixels>,
+        items: Vec<MenuItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let me = cx.weak_entity();
+        let close = move |w: &mut Window, cx: &mut App| {
+            me.update(cx, |s, cx| {
+                if let Some(m) = s.menu.take()
+                    && let Some(f) = m.back
+                {
+                    w.focus(&f, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        };
+        let label = label.into();
+        let menu = cx.new(|cx| Menu::new(label, items, close, cx));
+        let back = window.focused(cx);
+        window.focus(&menu.focus_handle(cx), cx);
+        self.menu = Some(OpenMenu { at, menu, back });
+        cx.notify();
+    }
+
+    /// Export… opens its popover (#1007's view) under the control bar; again, or Escape, closes it.
+    fn toggle_export(&mut self, cx: &mut Context<Self>) {
+        if self.export.take().is_some() {
+            return cx.notify();
+        }
+        let (Some(song), Some(dir), Some(s)) = (self.src.clone(), self.dir.clone(), self.song.clone()) else {
+            return;
+        };
+        let bar = s.bar();
+        let (a, b) = self.cycle.unwrap_or((0.0, 4.0 * bar));
+        let of = ExportFor {
+            song,
+            cycle: (a / bar + 1.0, b / bar + 1.0),
+            loop_on: self.cycle_on && self.cycle.is_some(),
+            solo: self.solo_ids(),
+            dir,
+        };
+        let pop = cx.new(|cx| ExportPopover::new(of, cx));
+        cx.subscribe(&pop, |s, _, _: &DismissEvent, cx| {
+            s.export = None;
+            cx.notify();
+        })
+        .detach();
+        self.export = Some(pop);
+        cx.notify();
+    }
+
+    /// Moves track `from` to place `to` for everyone (the room's `order` change).
+    fn move_track(&mut self, from: usize, to: usize) {
+        let Some(s) = self.song.clone().filter(|_| !self.read_only()) else {
+            return;
+        };
+        if from == to || from >= s.tracks.len() || to >= s.tracks.len() {
+            return;
+        }
+        let mut ids: Vec<Value> = s.tracks.iter().map(|t| t.id.clone()).collect();
+        let id = ids.remove(from);
+        ids.insert(to, id);
+        self.send(JamCmd::Op(serde_json::json!({ "do": "order", "tracks": ids })));
+    }
+
+    fn solo_ids(&self) -> Vec<Value> {
+        self.song.as_ref().map_or_else(Vec::new, |s| {
+            s.tracks
+                .iter()
+                .filter(|t| self.solo.contains(&t.id.to_string()))
+                .map(|t| t.id.clone())
+                .collect()
+        })
+    }
+
+    fn set_vm(&mut self, v: JamVm, cx: &mut Context<Self>) {
+        let id = v.open.as_ref().map(|o| o.id.clone());
+        if id != self.song_id {
+            // another song: nothing of the last one's view carries over
+            self.player.stop();
+            self.rec_stopped();
+            self.player.hold(id.is_some());
+            self.song_id = id;
+            self.mix_sync();
+            self.sel.clear();
+            self.folders.clear();
+            self.transport = Transport::default();
+            self.cycle = None;
+            self.cycle_on = false;
+            self.geo.x0 = 0.0;
+            self.y0 = 0.;
+            self.drag = None;
+            self.mark = None;
+            self.lane = None;
+            self.news_at = 0;
+            self.solo.clear();
+            self.player.solo(Vec::new());
+            self.rec.range = None;
+            self.rec.punch = false;
+            self.export = None;
+            self.menu = None;
+            let id = self.song_id.clone();
+            self.rec_load(id.as_deref());
+        }
+        // a song opened to join a play for everyone: once its doc is here
+        if let Some(w) = &self.join_wait
+            && v.open.as_ref().is_some_and(|o| &o.id == w && o.song.is_some())
+        {
+            self.join_wait = None;
+            self.send(JamCmd::JoinPlay);
+        }
+        let src = v.open.as_ref().and_then(|o| o.song.clone());
+        if src.as_ref().map(Arc::as_ptr) != self.src.as_ref().map(Arc::as_ptr) {
+            self.song = src.as_deref().map(|s| Rc::new(Song::from_json(s)));
+            if let (Some(p), Some(s)) = (&self.export, &src) {
+                let s = s.clone();
+                p.update(cx, |p, cx| p.set_song(s, cx));
+            }
+            self.src = src;
+            // a changed song may name files whose peaks have landed since
+            self.peaks.retain(|_, p| p.is_some());
+            if let Some(s) = &self.song {
+                self.sel.retain(|k| s.find(k).is_some());
+            }
+        }
+        self.vm = v;
+        cx.notify();
+    }
+
+    /// What the core asks of the app for the jam room. A file transfer runs on a thread of its own (blocking HTTP),
+    /// its answer goes back to the core, and the waveforms are looked for again: it wrote the peak file of what landed.
+    pub fn event(&mut self, e: JamEvent, cx: &mut Context<Self>) {
+        match e {
+            JamEvent::Fetch { .. } | JamEvent::Upload { .. } => {
+                let Some(dir) = self.dir.clone() else { return };
+                let (tx, rx) = oneshot::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(pf_core::jam::net::answer(e, &dir));
+                });
+                let commands = self.commands.clone();
+                cx.spawn(async move |this, cx| {
+                    let Ok(Some(c)) = rx.await else { return };
+                    let _ = commands.send(Command::Jam(c));
+                    let _ = this.update(cx, |s, cx| {
+                        s.peaks.retain(|_, p| p.is_some());
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            JamEvent::Engine(c) => {
+                self.player.plan(c);
+                self.mix_sync();
+            }
+            JamEvent::Together(t) => self.together(t, cx),
+            JamEvent::Layout(_) | JamEvent::Opened(_) => {}
+        }
+    }
+
+    /// The click and the play for everyone (the core's `TogetherEvent`s): the engine schedules the sound itself.
+    fn together(&mut self, e: TogetherEvent, cx: &mut Context<Self>) {
+        match e {
+            TogetherEvent::Click(g) => {
+                self.player.group_click(g);
+                // the device must be open for the click to sound: held while it runs, as an open song holds it
+                self.player.hold(g.is_some() || self.song_id.is_some());
+            }
+            TogetherEvent::Played { song, by, mine } => self.played(&song, &by, mine),
+            TogetherEvent::Start {
+                song,
+                from,
+                at,
+                late_ms,
+                loop_,
+            } => {
+                self.start_for_everyone(&song, from, at, late_ms, loop_);
+            }
+            TogetherEvent::Stopped => {
+                self.join_wait = None;
+                self.join_offer = None;
+                if self.transport.playing() {
+                    let at = self.now();
+                    self.transport.stop(Instant::now(), self.loop_span());
+                    self.transport.pos = at;
+                    self.player.stop();
+                }
+                if let Some(was) = self.plays_was.take() {
+                    self.plays_everyone = was;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Someone started a song for everyone: join it, opening it first when nothing here is busy; busy in another
+    /// song (an edit on its way, undo history, a selection) it is never switched under you: Join says so first.
+    fn played(&mut self, song: &str, by: &str, mine: bool) {
+        let Some(row) = self.vm.songs.iter().find(|s| s.id == song) else {
+            return;
+        };
+        let name = row.name.clone();
+        let open = self.vm.open.as_ref();
+        let here = open.is_some_and(|o| o.id == song);
+        let busy = open.is_some_and(|o| o.id != song && (o.can_undo || o.pending > 0 || !self.sel.is_empty()));
+        if here {
+            self.send(JamCmd::JoinPlay);
+        } else if busy {
+            self.join_offer = Some((
+                song.to_owned(),
+                format!(
+                    "{} playing {name} for everyone. ",
+                    if mine { "You are".into() } else { format!("{by} is") }
+                ),
+            ));
+        } else {
+            self.join_wait = Some(song.to_owned());
+            self.send(JamCmd::Open(song.to_owned()));
+        }
+    }
+
+    /// Play `song` from `from` (plus `late_ms` gone by, wrapped into the loop as everyone's was) so it is heard at `at`
+    /// (ms since the epoch on this computer).
+    fn start_for_everyone(&mut self, song: &str, from: f64, at: f64, late_ms: f64, loop_: Option<(f64, f64)>) {
+        let Some(s) = self.song.clone().filter(|_| self.song_id.as_deref() == Some(song)) else {
+            return;
+        };
+        self.join_offer = None;
+        self.plays_was.get_or_insert(self.plays_everyone);
+        self.plays_everyone = true;
+        // the starter's loop (bars): everyone wraps at the same bar
+        self.cycle_on = loop_.is_some();
+        if let Some((a, b)) = loop_ {
+            self.cycle = Some((a * s.bar(), b * s.bar()));
+        }
+        let mut from = from + late_ms / 1000.0 * RATE;
+        if let Some((a, b)) = self.loop_span()
+            && from >= b
+        {
+            from = a + (from - a) % (b - a);
+        }
+        let from = from.round();
+        self.player.cycle(self.loop_span());
+        self.player.play_at(from, at);
+        // the playhead holds until its moment
+        let wait = std::time::Duration::from_secs_f64(((at - wall_ms()) / 1000.0).max(0.0));
+        self.transport.pos = from;
+        self.transport.since = Some(Instant::now() + wait);
+        self.head_was = None;
+    }
+
+    fn send(&self, c: JamCmd) {
+        // the Store ends only when the app closes
+        let _ = self.commands.send(Command::Jam(c));
+    }
+
+    fn ops(&self, mut ops: Vec<Value>) {
+        match ops.len() {
+            0 => {}
+            1 => self.send(JamCmd::Op(ops.remove(0))),
+            _ => self.send(JamCmd::Ops(ops)),
+        }
+    }
+
+    /// The playhead: the engine's while it plays the song, else the clock's (no engine, or no device open).
+    fn now(&self) -> f64 {
+        self.player
+            .playing_at()
+            .filter(|_| self.transport.playing())
+            .unwrap_or_else(|| self.transport.at(Instant::now(), self.loop_span()))
+    }
+
+    fn loop_span(&self) -> Option<(f64, f64)> {
+        self.cycle.filter(|_| self.cycle_on)
+    }
+
+    fn seek(&mut self, to: f64) {
+        self.transport.seek(to, Instant::now());
+        if self.transport.playing() {
+            self.player.seek(to.max(0.0));
+        }
+        self.head_was = None;
+    }
+
+    fn peaks(&mut self, blob: &str) -> Option<Arc<[i8]>> {
+        if blob.is_empty() {
+            return None;
+        }
+        if let Some(p) = self.peaks.get(blob) {
+            return p.clone();
+        }
+        // shortcut: read on the UI thread (a peak file is ~0.4% of its audio); move it to the background executor if
+        // songs with many long takes stutter on open.
+        let p = self
+            .dir
+            .as_ref()
+            .and_then(|d| peak_file(d, blob))
+            .and_then(|f| std::fs::read(f).ok())
+            .map(|b| b.into_iter().map(u8::cast_signed).collect::<Arc<[i8]>>());
+        self.peaks.insert(blob.to_owned(), p.clone());
+        p
+    }
+
+    fn set_size(&self, up: bool) {
+        if let Some(size) = size_step(self.vm.layout.size, up) {
+            self.send(JamCmd::Layout(Layout {
+                size,
+                ..self.vm.layout.clone()
+            }));
+        }
+    }
+
+    fn read_only(&self) -> bool {
+        self.vm.open.as_ref().is_none_or(|o| o.offline)
+    }
+
+    // ---------- transport and keys
+
+    fn play_stop(&mut self, cx: &mut Context<Self>) {
+        let end = self.song.as_ref().map_or(0.0, |s| s.end());
+        if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
+            self.send(JamCmd::StopPlay); // Stop stops it for all; the room's answer stops us
+            return;
+        }
+        if !self.transport.playing() && self.plays_everyone {
+            let loop_ = self
+                .loop_span()
+                .zip(self.song.as_ref())
+                .map(|((a, b), s)| (a / s.bar(), b / s.bar()));
+            self.send(JamCmd::PlayEveryone {
+                from: self.transport.pos,
+                loop_,
+            });
+            return;
+        }
+        if self.transport.playing() {
+            let at = self.now();
+            self.transport.stop(Instant::now(), self.loop_span());
+            self.transport.pos = at; // where the engine stopped
+            self.player.stop(); // and ends a take
+            self.rec_stopped();
+        } else {
+            self.transport.play(Instant::now(), end);
+            self.player.cycle(self.loop_span());
+            self.player.play(self.transport.pos);
+            self.head_was = None;
+        }
+        cx.notify();
+    }
+
+    fn toggle_cycle(&mut self) {
+        if self.cycle.is_none()
+            && let Some(s) = &self.song
+        {
+            // the first Cycle: four bars from the playhead's
+            let bar = s.bar();
+            let a = (self.now() / bar).floor() * bar;
+            self.cycle = Some((a, a + 4.0 * bar));
+        }
+        self.cycle_on = !self.cycle_on;
+    }
+
+    /// The punch brace as a drag leaves it: whole beats with Snap, else whole bars (today's).
+    fn punch_after(&self, s: &Song, mode: CycleMode, from: f64, was: Option<(f64, f64)>, now: f64) -> (f64, f64) {
+        brace_after(if self.snap { s.beat() } else { s.bar() }, mode, from, was, now)
+    }
+
+    /// ← → and friends: the selection moves (Logic's nudge), or with none the playhead steps along the grid.
+    fn by_beats(&mut self, beats: f64, cx: &mut Context<Self>) {
+        let Some(s) = self.song.clone() else { return };
+        if self.sel.is_empty() {
+            let step = s.beat() * beats.abs();
+            let at = self.now() / step;
+            let to = if beats < 0.0 {
+                (at - 1e-6).ceil() - 1.0
+            } else {
+                (at + 1e-6).floor() + 1.0
+            };
+            self.seek(to.max(0.0) * step);
+        } else if !self.read_only() {
+            self.ops(nudge_ops(&s, &self.sel, beats * s.beat()));
+        }
+        cx.notify();
+    }
+
+    fn bar_step(&mut self, fwd: bool, cx: &mut Context<Self>) {
+        let bar = self.song.as_ref().map_or(RATE * 2.0, |s| s.bar());
+        let at = self.now() / bar;
+        let to = if fwd {
+            (at + 1e-6).floor() + 1.0
+        } else {
+            ((at - 1e-6).ceil() - 1.0).max(0.0)
+        };
+        self.seek(to * bar);
+        cx.notify();
+    }
+
+    /// Shift + ← → on a take folder's lane marks a swipe from the playhead, a beat a press.
+    fn mark_by(&mut self, beats: f64, cx: &mut Context<Self>) -> bool {
+        let (Some(s), Some((t, c, k))) = (self.song.clone(), self.lane) else {
+            return false;
+        };
+        let from = self.now();
+        let m = self.mark.filter(|m| (m.t, m.c, m.k) == (t, c, k)).unwrap_or(Mark {
+            t,
+            c,
+            k,
+            from,
+            to: from,
+        });
+        let to = (m.to + beats * s.beat()).max(0.0);
+        self.mark = Some(Mark { to, ..m });
+        let (a, b) = (s.bar_beat(m.from.min(to)), s.bar_beat(m.from.max(to)));
+        self.status = Some(format!(
+            "Take {} marked from {}.{} to {}.{}: Enter makes it the comp.",
+            k + 1,
+            a.0,
+            a.1,
+            b.0,
+            b.1
+        ));
+        cx.notify();
+        true
+    }
+
+    fn zoom(&mut self, k: f64, cx: &mut Context<Self>) {
+        // around the playhead when it's in view, else the middle
+        let x = self.geo.x(self.now());
+        let ax = if (0.0..=self.geo.width).contains(&x) {
+            x
+        } else {
+            self.geo.width / 2.0
+        };
+        self.geo.zoom(k, ax);
+        cx.notify();
+    }
+
+    /// Z: the selection, or the whole song, fills the view.
+    fn fit(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.song.clone() else { return };
+        let picked = model::picked(&s, &self.sel);
+        let (a, b) = if picked.is_empty() {
+            (0.0, s.end().max(s.bar() * 8.0))
+        } else {
+            (
+                picked.iter().map(|(_, c)| c.start).fold(f64::INFINITY, f64::min),
+                picked.iter().map(|(_, c)| c.end()).fold(0.0, f64::max),
+            )
+        };
+        self.geo.fit(a, b);
+        cx.notify();
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.song.clone() else { return };
+        let ops = delete_ops(&s, &self.sel);
+        if !ops.is_empty() && !self.read_only() {
+            self.ask = Some(Ask::Takes(ops));
+            cx.notify();
+        }
+    }
+
+    /// Enter: a marked swipe becomes the comp; on a lane, that whole take plays; else the playhead goes to the start
+    /// (Logic's Return).
+    fn enter(&mut self, cx: &mut Context<Self>) {
+        let song = self.song.clone();
+        match (self.mark.take(), self.lane, song) {
+            (Some(m), _, Some(_)) => {
+                let d = Drag::Swipe {
+                    t: m.t,
+                    c: m.c,
+                    k: m.k,
+                    x0: m.from,
+                    x1: m.to,
+                };
+                self.finish(&d);
+            }
+            (None, Some((t, c, k)), Some(s)) => self.ops(lane_op(&s, t, c, k).into_iter().collect()),
+            _ => self.seek(0.0),
+        }
+        cx.notify();
+    }
+
+    /// N or the "N new" button: the next change since you were here, selected under the playhead.
+    fn next_change(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = &self.vm.open else { return };
+        let Some(ch) = o.news.get(self.news_at % o.news.len().max(1)).cloned() else {
+            return;
+        };
+        self.news_at += 1;
+        self.seek(ch.at);
+        self.sel = BTreeSet::from([ch.clip.to_string()]);
+        self.geo.follow(None, ch.at);
+        self.send(JamCmd::Seen { clip: ch.clip });
+        cx.notify();
+    }
+
+    fn with_song(&mut self, f: impl FnOnce(&Song, &BTreeSet<String>, f64) -> Vec<Value>, cx: &mut Context<Self>) {
+        if let Some(s) = self.song.clone().filter(|_| !self.read_only()) {
+            let ops = f(&s, &self.sel, self.now());
+            self.ops(ops);
+            cx.notify();
+        }
+    }
+
+    // ---------- copy, paste, import
+
+    /// Runs `make` on a thread of its own (it reads and writes audio), then sends what it made, or says why not.
+    fn off_thread(make: impl FnOnce() -> Result<JamCmd, String> + Send + 'static, cx: &mut Context<Self>) {
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(make()); // the view went: nobody waits
+        });
+        cx.spawn(async move |this, cx| {
+            let got = rx.await.unwrap_or_else(|_| Err("it stopped unexpectedly".into()));
+            let _ = this.update(cx, |s, cx| {
+                match got {
+                    Ok(c) => s.send(c),
+                    Err(e) => s.status = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Ctrl/⌘ + C: the selected regions, kept for Paste.
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.song.clone() else { return };
+        self.copied = model::picked(&s, &self.sel)
+            .into_iter()
+            .map(|(t, c)| (t.id.clone(), c.raw.clone()))
+            .collect();
+        if !self.copied.is_empty() {
+            let n = self.copied.len();
+            self.status = Some(if n == 1 {
+                "Copied the take: Ctrl/⌘ + V pastes it at the playhead.".into()
+            } else {
+                format!("Copied {n} takes: Ctrl/⌘ + V pastes them at the playhead.")
+            });
+            cx.notify();
+        }
+    }
+
+    /// Ctrl/⌘ + V: the copied regions at the playhead, each on its own track: its file (or a WAV 24 of the edited
+    /// region) goes up as a new take, for everyone.
+    // shortcut: a paste is a new file in the room (the room has no op that shares a take's audio) and isn't in undo;
+    // move it into the room's rules (a `copy` op) when pastes fill rooms up.
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let (Some(song), Some(dir)) = (self.src.clone(), self.dir.clone()) else {
+            return;
+        };
+        if self.read_only() || self.copied.is_empty() {
+            return;
+        }
+        let at = self.now();
+        for (track, clip, start) in pasted(&self.copied, at) {
+            let Some(raw) = model::track_raw(&song, &track) else {
+                self.status = Some("The copied take's track is gone.".into());
+                continue;
+            };
+            let name = raw.get("name").and_then(Value::as_str).unwrap_or("Take").to_owned();
+            let r = drag::Region {
+                song: song.clone(),
+                track: raw,
+                clip,
+            };
+            let d = dir.clone();
+            Self::off_thread(
+                move || {
+                    let (_, _, from, to) = pf_core::jam::export::region(&r.song, &r.track, &r.clip);
+                    let f = drag::make(&d, &d.join("paste"), &r).map_err(|e| format!("Couldn't paste: {e}"))?;
+                    let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("wav").to_owned();
+                    #[allow(clippy::cast_precision_loss)] // samples
+                    let length = to.saturating_sub(from) as f64;
+                    Ok(JamCmd::Import {
+                        path: f,
+                        ext,
+                        name,
+                        start,
+                        length,
+                        track: Some(track),
+                    })
+                },
+                cx,
+            );
+        }
+        self.status = Some("Pasting: it shows for everyone once it's up.".into());
+        cx.notify();
+    }
+
+    /// Audio files onto the song at `start`: onto `track`, or each onto a new track named after it.
+    fn import(&mut self, paths: &[PathBuf], start: f64, track: Option<&Value>, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return;
+        }
+        for path in paths {
+            let path = path.clone();
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map_or_else(String::new, str::to_ascii_lowercase);
+            let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("Import").to_owned();
+            if matches!(ext.as_str(), "mid" | "midi") {
+                self.import_midi(&path, &name, start);
+                continue;
+            }
+            if !EXTS.contains(&ext.as_str()) {
+                self.status = Some(format!(
+                    "{name}: only audio files go on a song (WAV, FLAC, MP3, Ogg, AIFF) or MIDI (.mid)."
+                ));
+                continue;
+            }
+            let track = track.cloned();
+            Self::off_thread(
+                move || {
+                    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                    #[allow(clippy::cast_precision_loss)] // a file size
+                    if size as f64 > DRIVE_MAX {
+                        return Err(format!("{name} is too big for the room."));
+                    }
+                    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+                    let ch =
+                        pf_files::decode_48k(bytes, Some(&ext)).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+                    #[allow(clippy::cast_precision_loss)] // samples
+                    let length = ch.first().map_or(0, Vec::len) as f64;
+                    if length < 1.0 {
+                        return Err(format!("{name} has no sound in it."));
+                    }
+                    Ok(JamCmd::Import {
+                        path,
+                        ext,
+                        name,
+                        start: start.max(0.0).round(),
+                        length,
+                        track,
+                    })
+                },
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Import…: the file dialog, then onto new tracks at the playhead (its nearest beat with Snap).
+    fn import_picked(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        let at = self.drop_at(self.now());
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let _ = this.update(cx, |s, cx| s.import(&paths, at, None, cx));
+        })
+        .detach();
+    }
+
+    /// Where a dropped or imported file lands: the nearest beat with Snap (today's).
+    fn drop_at(&self, p: f64) -> f64 {
+        match &self.song {
+            Some(s) if self.snap => (p.max(0.0) / s.beat()).round() * s.beat(),
+            _ => p.max(0.0),
+        }
+    }
+
+    /// Files dropped on the lanes: on a track's lane onto it, below the tracks onto new ones, where they fell.
+    fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.song.clone() else { return };
+        let (x, y) = self.local(window.mouse_position());
+        let rows = rows(&s, self.vm.layout.size, &self.folders);
+        let track = match hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
+            Hit::Region { t, .. } | Hit::Lane { t, .. } | Hit::Empty { t } => {
+                s.tracks.get(t).filter(|t| !t.instrument).map(|t| t.id.clone())
+            }
+            _ => None,
+        };
+        let at = self.drop_at(self.geo.at(x.max(0.0)));
+        self.import(paths.paths(), at, track.as_ref(), cx);
+    }
+
+    // ---------- the pointer
+
+    /// The pointer from the lanes' top-left (the ruler's top).
+    fn local(&self, p: gpui::Point<Pixels>) -> (f64, f32) {
+        let b = self.bounds.get();
+        (f64::from(f32::from(p.x - b.origin.x)), f32::from(p.y - b.origin.y))
+    }
+
+    #[allow(clippy::too_many_lines)] // one match over what was pressed
+    fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(s) = self.song.clone() else { return };
+        let (x, y) = self.local(e.position);
+        let rows = rows(&s, self.vm.layout.size, &self.folders);
+        let add = e.modifiers.shift || e.modifiers.secondary(cx);
+        self.free = e.modifiers.alt || e.modifiers.shift;
+        self.moved = false;
+        self.status = None;
+        let ro = self.read_only();
+        let brace = |punch: bool, was: Option<(f64, f64)>, at: f64| {
+            let near = |p: f64| (self.geo.x(p) - x).abs() < 6.0;
+            let mode = match was {
+                Some((a, _)) if near(a) => CycleMode::Start,
+                Some((_, b)) if near(b) => CycleMode::End,
+                Some((a, b)) if (a..b).contains(&at) => CycleMode::Move,
+                _ => CycleMode::Draw,
+            };
+            Some(Drag::Cycle {
+                punch,
+                mode,
+                from: at,
+                was,
+                now: at,
+            })
+        };
+        self.drag = match hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
+            Hit::Cycle(at) => brace(false, self.cycle, at),
+            Hit::Punch(at) if self.rec.punch && !ro => brace(true, self.rec.range, at),
+            Hit::Ruler(at) | Hit::Punch(at) => {
+                self.seek(at.max(0.0));
+                Some(Drag::Scrub)
+            }
+            Hit::Region { t, c, part } => {
+                let clip = &s.tracks[t].clips[c];
+                let key = clip.key.clone();
+                if add {
+                    if !self.sel.remove(&key) {
+                        self.sel.insert(key.clone());
+                    }
+                } else if !self.sel.contains(&key) {
+                    self.sel = BTreeSet::from([key.clone()]);
+                }
+                if self
+                    .vm
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.news.iter().any(|n| n.clip == clip.id))
+                {
+                    self.send(JamCmd::Seen { clip: clip.id.clone() });
+                }
+                match part {
+                    Part::Fold => {
+                        if !self.folders.remove(&key) {
+                            self.folders.insert(key);
+                        }
+                        None
+                    }
+                    _ if ro || add => None,
+                    Part::Body => {
+                        let picks = s
+                            .clips()
+                            .filter(|(_, _, c)| self.sel.contains(&c.key))
+                            .map(|(t, c, cl)| (t, c, cl.start))
+                            .collect();
+                        Some(Drag::Move {
+                            picks,
+                            from: self.geo.at(x),
+                            by: 0.0,
+                        })
+                    }
+                    Part::TrimStart | Part::TrimEnd => Some(Drag::Trim {
+                        t,
+                        c,
+                        edge: if part == Part::TrimStart {
+                            Edge::Start
+                        } else {
+                            Edge::End
+                        },
+                        to: self.geo.at(x),
+                    }),
+                    Part::FadeIn | Part::FadeOut => Some(Drag::Fade {
+                        t,
+                        c,
+                        out: part == Part::FadeOut,
+                        to: self.geo.at(x),
+                    }),
+                }
+            }
+            Hit::Lane { t, c, k, head } => {
+                self.lane = Some((t, c, k));
+                self.mark = None;
+                if ro {
+                    None
+                } else if head {
+                    self.ops(lane_op(&s, t, c, k).into_iter().collect());
+                    None
+                } else {
+                    let at = self.geo.at(x);
+                    Some(Drag::Swipe {
+                        t,
+                        c,
+                        k,
+                        x0: at,
+                        x1: at,
+                    })
+                }
+            }
+            Hit::Empty { .. } | Hit::Below => {
+                // an empty lane: a click clears the selection and seeks there (today's); a drag draws a marquee
+                if !add {
+                    self.sel.clear();
+                }
+                self.lane = None;
+                let (at, top) = (self.geo.at(x), y - RULER_H + self.y0);
+                Some(Drag::Marquee {
+                    x0: at,
+                    y0: top,
+                    x1: at,
+                    y1: top,
+                })
+            }
+        };
+        cx.notify();
+    }
+
+    /// Right-click: a region's menu (selecting it first), or the lanes' (Paste, Import…).
+    fn context_menu(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.song.clone() else { return };
+        if self.read_only() {
+            return;
+        }
+        let (x, y) = self.local(e.position);
+        let rows = rows(&s, self.vm.layout.size, &self.folders);
+        let me = cx.weak_entity();
+        let act = |f: fn(&mut Self, &mut Context<Self>)| {
+            let me = me.clone();
+            move |_: &mut Window, cx: &mut App| {
+                me.update(cx, f).ok();
+            }
+        };
+        let paste =
+            MenuItem::new("Paste", act(Self::paste)).hint(if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" });
+        let items = if let Hit::Region { t, c, .. } = hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
+            let key = s.tracks[t].clips[c].key.clone();
+            if !self.sel.contains(&key) {
+                self.sel = BTreeSet::from([key]);
+            }
+            vec![
+                MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx))).hint("S"),
+                MenuItem::new(
+                    "Join with the next part",
+                    act(|s, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)),
+                ),
+                MenuItem::new("Copy", act(Self::copy)).hint(if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" }),
+                paste,
+                MenuItem::new(
+                    "Gain back to 0 dB",
+                    act(|s, cx| s.with_song(|s, sel, _| gain_ops(s, sel, None), cx)),
+                ),
+                MenuItem::new("Delete…", act(Self::delete)).hint("Delete").danger(),
+            ]
+        } else {
+            vec![paste, MenuItem::new("Import audio…", act(Self::import_picked))]
+        };
+        self.open_menu("Take", e.position, items, window, cx);
+    }
+
+    fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((f, _, g)) = self.reorder {
+            self.reorder = Some((f, self.local(e.position).1 - RULER_H + self.y0, g));
+            cx.notify();
+            return;
+        }
+        let Some(s) = self.song.clone() else { return };
+        let (x, y) = self.local(e.position);
+        let at = self.geo.at(x);
+        let Some(d) = &mut self.drag else {
+            // the pointer's shape says what a press would do there
+            let rows = rows(&s, self.vm.layout.size, &self.folders);
+            let style = match hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
+                _ if x < 0.0 || y < 0.0 || x > self.geo.width => CursorStyle::Arrow,
+                Hit::Region {
+                    part: Part::TrimStart | Part::TrimEnd,
+                    ..
+                } => CursorStyle::ResizeLeftRight,
+                Hit::Region {
+                    part: Part::FadeIn | Part::FadeOut,
+                    ..
+                } => CursorStyle::Crosshair,
+                Hit::Lane { head: false, .. } => CursorStyle::IBeam,
+                Hit::Region { .. } | Hit::Lane { .. } => CursorStyle::PointingHand,
+                _ => CursorStyle::Arrow,
+            };
+            if style != self.hover {
+                self.hover = style;
+                cx.notify();
+            }
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        self.moved = true;
+        self.free = e.modifiers.alt || e.modifiers.shift;
+        match d {
+            Drag::Move { from, by, .. } => *by = at - *from,
+            Drag::Trim { to, .. } | Drag::Fade { to, .. } => *to = at,
+            Drag::Swipe { x1, .. } => *x1 = at,
+            Drag::Cycle { now, .. } => *now = at,
+            Drag::Scrub => self.seek(at),
+            Drag::Marquee { x1, y1, .. } => {
+                *x1 = at;
+                *y1 = y - RULER_H + self.y0;
+            }
+        }
+        // a drag past the edge scrolls the view
+        if x > self.geo.width - 8.0 {
+            self.geo.scroll(12.0);
+        } else if x < 8.0 && self.geo.x0 > 0.0 {
+            self.geo.scroll(-12.0);
+        }
+        cx.notify();
+    }
+
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((f, py, _)) = self.reorder.take() {
+            if let Some(s) = self.song.clone() {
+                let to = drop_index(&rows(&s, self.vm.layout.size, &self.folders), f, py);
+                self.move_track(f, to);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(d) = self.drag.take() else { return };
+        match d {
+            Drag::Cycle {
+                punch,
+                mode,
+                from,
+                was,
+                now,
+            } => {
+                if !self.moved && mode != CycleMode::Draw {
+                    // a click on a brace toggles it (Cycle, or Punch)
+                    if punch {
+                        self.rec.punch = !self.rec.punch;
+                    } else {
+                        self.cycle_on = !self.cycle_on;
+                    }
+                } else if let Some(s) = self.song.clone().filter(|_| self.moved) {
+                    if punch {
+                        self.rec.range = Some(self.punch_after(&s, mode, from, was, now));
+                    } else {
+                        self.cycle = Some(cycle_after(&s, mode, from, was, now));
+                        self.cycle_on = true;
+                    }
+                }
+            }
+            Drag::Marquee { x0, y0, x1, y1 } => {
+                if self.moved {
+                    let s = self.song.clone();
+                    if let Some(s) = s {
+                        let rows = rows(&s, self.vm.layout.size, &self.folders);
+                        self.sel.extend(marquee(&s, &rows, (x0, x1), (y0, y1)));
+                    }
+                } else {
+                    self.seek(x0.max(0.0));
+                }
+            }
+            d if self.moved => self.finish(&d),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn finish(&mut self, d: &Drag) {
+        let Some(s) = self.song.clone() else { return };
+        match ops_of(&s, d, self.free || !self.snap) {
+            Ok(ops) => self.ops(ops),
+            Err(e) => self.status = Some(e),
+        }
+    }
+
+    fn wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let d = e.delta.pixel_delta(px(20.));
+        let (dx, dy) = (f64::from(f32::from(d.x)), f32::from(d.y));
+        let (x, _) = self.local(e.position);
+        if e.modifiers.secondary(cx) || e.modifiers.control {
+            // Ctrl/⌘ + wheel (Windows' trackpad pinch) zooms around the pointer
+            self.geo.zoom((f64::from(dy) * 0.004).exp(), x);
+        } else if e.modifiers.alt {
+            if dy.abs() > 0.5 {
+                self.set_size(dy > 0.0);
+            }
+        } else if e.modifiers.shift && dx == 0.0 {
+            self.geo.scroll(-f64::from(dy));
+        } else {
+            self.geo.scroll(-dx);
+            let total = self.song.as_ref().map_or(0.0, |s| {
+                rows(s, self.vm.layout.size, &self.folders)
+                    .last()
+                    .map_or(0.0, |r| r.y + r.h)
+            });
+            let view = f32::from(self.bounds.get().size.height) - RULER_H;
+            self.y0 = (self.y0 - dy).clamp(0.0, (total - view + 40.0).max(0.0));
+        }
+        cx.notify();
+    }
+
+    /// A trackpad's pinch (macOS) zooms around its centre.
+    fn pinch(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (x, _) = self.local(e.position);
+        self.geo.zoom(f64::from(1.0 + e.delta).max(0.1), x);
+        cx.notify();
+    }
+}
+
+impl Focusable for JamView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// A small labelled button a screen reader can find and press; `tip` is its name (with its key).
+fn btn(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, tip: &str) -> gpui::Stateful<gpui::Div> {
+    focus_ring(div().id(id))
+        .role(Role::Button)
+        .aria_label(SharedString::from(tip.to_owned()))
+        .focusable()
+        .tab_stop(true)
+        .px_2()
+        .py_0p5()
+        .rounded_sm()
+        .bg(rgb(pal().row))
+        .hover(|s| s.bg(rgb(pal().hover)))
+        .child(label.into())
+}
+
+/// A mode lamp (Cycle, Catch, Snap, a track's M): lit while on.
+fn lamp(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    tip: &str,
+    on: bool,
+    lit: u32,
+) -> gpui::Stateful<gpui::Div> {
+    btn(id, label, tip)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .when(on, |d| {
+            d.bg(rgb(lit)).text_color(rgb(INK)).shadow(vec![glow(lit, 10., 0.4)])
+        })
+}
+
+/// An icon button in a bar well (34×30): lit as a lamp (tinted fill, ring, glow) while `on`. `tip` is its name.
+pub(super) fn ibtn(
+    id: impl Into<gpui::ElementId>,
+    name: &'static str,
+    tip: &str,
+    on: bool,
+    lit: u32,
+) -> gpui::Stateful<gpui::Div> {
+    let ink = if on { lamp_text(lit) } else { pal().text };
+    focus_ring(div().id(id))
+        .role(Role::Button)
+        .aria_label(SharedString::from(tip.to_owned()))
+        .focusable()
+        .tab_stop(true)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(34.))
+        .h(px(30.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .hover(|s| s.bg(tint(pal().text, 0.1)))
+        .when(on, |d| {
+            d.bg(tint(lit, 0.28))
+                .border_color(tint(lit, 0.85))
+                .shadow(vec![glow(lit, 12., 0.45)])
+        })
+        .child(icon(name, 17., rgb(ink)))
+}
+
+/// A dark well the bar's controls sit in.
+fn bar_well() -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded(px(9.))
+        .bg(rgb(well_color()))
+        .border_1()
+        .border_color(rgb(line()))
+        .shadow(vec![shadow(1., 3., if light() { 0.15 } else { 0.35 }, true)])
+}
+
+type Step = fn(&Song, &BTreeSet<String>, f64) -> Vec<Value>;
+
+impl JamView {
+    fn render_list(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let labels: Vec<SharedString> = self
+            .vm
+            .songs
+            .iter()
+            .map(|r| {
+                let tracks = if r.tracks == 1 {
+                    "1 track".to_owned()
+                } else {
+                    format!("{} tracks", r.tracks)
+                };
+                let new = if r.news { " · ● new" } else { "" };
+                let kept = if r.kept { " · on this device" } else { "" };
+                format!("{} — {} · {tracks}{new}{kept}", r.name, r.by).into()
+            })
+            .collect();
+        let row = self.row.filter(|r| *r < labels.len());
+        let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
+        let songs = crate::widgets::list_picking(
+            "jam-songs",
+            "Songs",
+            &labels,
+            row,
+            move |i, _, cx| {
+                t1.update(cx, |s, cx| {
+                    s.row = Some(i);
+                    cx.notify();
+                })
+                .ok();
+            },
+            Some(move |i: usize, _: &mut Window, cx: &mut App| {
+                t2.update(cx, |s, _| {
+                    if let Some(r) = s.vm.songs.get(i) {
+                        s.send(JamCmd::Open(r.id.clone()));
+                    }
+                })
+                .ok();
+            }),
+        );
+        let picked = row.and_then(|r| self.vm.songs.get(r)).map(|r| r.id.clone());
+        let mut bar =
+            div().flex().gap_2().child(
+                btn("jam-new", "+ New song", "New song").on_click(cx.listener(|s, _, _, _| {
+                    s.send(JamCmd::New {
+                        name: None,
+                        bpm: None,
+                        beats: None,
+                    });
+                })),
+            );
+        if let Some(id) = picked {
+            let (a, b) = (id.clone(), id);
+            bar = bar
+                .child(
+                    btn("jam-dup", "Duplicate", "Duplicate song").on_click(cx.listener(move |s, _, _, _| {
+                        s.send(JamCmd::Dup(a.clone()));
+                    })),
+                )
+                .child(
+                    btn("jam-del-song", "Delete…", "Delete song").on_click(cx.listener(move |s, _, _, cx| {
+                        s.ask = Some(Ask::Song(b.clone()));
+                        cx.notify();
+                    })),
+                );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .size_full()
+            .child(div().text_size(px(18.)).child("Jam room"))
+            .child(bar)
+            .child(if labels.is_empty() {
+                div()
+                    .text_color(rgb(pal().muted))
+                    .child("No songs yet. + New song starts one.")
+                    .into_any_element()
+            } else {
+                songs.into_any_element()
+            })
+            .children(self.render_ask(cx))
+            .children(self.render_status())
+    }
+
+    fn render_status(&self) -> Option<gpui::Stateful<gpui::Div>> {
+        let o = self.vm.open.as_ref();
+        let mut lines: Vec<String> = Vec::new();
+        lines.extend(self.status.clone());
+        lines.extend(self.vm.status.clone());
+        if o.is_some_and(|o| o.offline) {
+            lines.push("Offline: edits wait for the room.".into());
+        }
+        for l in o.map_or(&[][..], |o| o.locks.as_slice()) {
+            if !l.mine {
+                lines.push(format!("{} is recording.", l.name));
+            }
+        }
+        (!lines.is_empty()).then(|| {
+            div()
+                .id("jam-status")
+                .role(Role::Status)
+                .px_2()
+                .text_color(rgb(pal().muted))
+                .child(lines.join("  ·  "))
+        })
+    }
+
+    fn render_ask(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let q = match self.ask.as_ref()? {
+            Ask::Takes(ops) if ops.len() == 1 => "Delete this take for everyone?".to_owned(),
+            Ask::Takes(ops) => format!("Delete these {} takes for everyone?", ops.len()),
+            Ask::Song(_) => "Delete this song for everyone? Its takes and its chat go too.".to_owned(),
+        };
+        Some(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .p_2()
+                .bg(rgb(pal().panel))
+                .child(div().id("jam-ask").role(Role::Alert).child(q))
+                .child(
+                    btn("jam-ask-cancel", "Cancel", "Cancel").on_click(cx.listener(|s, _, _, cx| {
+                        s.ask = None;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    btn("jam-ask-ok", "Delete", "Delete")
+                        .bg(rgb(0x00d2_0f39))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            match s.ask.take() {
+                                Some(Ask::Takes(ops)) => {
+                                    s.sel.clear();
+                                    s.ops(ops);
+                                }
+                                Some(Ask::Song(id)) => s.send(JamCmd::Delete(id)),
+                                None => {}
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    #[allow(clippy::too_many_lines)] // the control bar: one flat row
+    /// Plays for Everyone, Click for everyone, the room clock and the Join offer.
+    fn render_together(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let t = &self.vm.together;
+        let sync = t.sync_ms.map_or("Syncing the clock…".to_owned(), |ms| {
+            format!("Clock in sync ±{ms} ms")
+        });
+        let tempo = t.click.as_ref().map(|k| format!("{} BPM, {}/4", k.bpm, k.beats));
+        let click_on = t.click.is_some();
+        let mut out = vec![
+            lamp(
+                "jam-everyone",
+                "Everyone",
+                "Plays for: on, Play starts the song on every app in your voice channel at the same moment",
+                self.plays_everyone,
+                LIT,
+            )
+            .flex_none()
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.plays_everyone = !s.plays_everyone;
+                if !s.plays_everyone && s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
+                    // Just me: the others play on, it stops for us
+                    s.send(JamCmd::LeavePlay);
+                    s.plays_was = None;
+                    s.play_stop(cx);
+                }
+                cx.notify();
+            }))
+            .into_any_element(),
+            lamp(
+                "jam-click-all",
+                "Click for all",
+                "Click for everyone in your voice channel, on the song's tempo",
+                click_on,
+                LIT,
+            )
+            .flex_none()
+            .on_click(cx.listener(|s, _, _, cx| {
+                if s.vm.together.click.is_some() {
+                    s.send(JamCmd::StopClick);
+                } else {
+                    let (bpm, beats) = s
+                        .song
+                        .as_ref()
+                        .map_or((None, None), |g| (Some(g.bpm), Some(g.beats as u32)));
+                    s.send(JamCmd::Click { bpm, beats });
+                }
+                cx.notify();
+            }))
+            .into_any_element(),
+        ];
+        let line = [Some(sync), tempo, t.note.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        out.push(
+            div()
+                .id("jam-together-status")
+                .role(Role::Status)
+                .flex_none()
+                .min_w(px(0.))
+                .max_w(px(210.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(11.))
+                .text_color(rgb(pal().muted))
+                .child(line)
+                .into_any_element(),
+        );
+        if let Some((song, text)) = &self.join_offer {
+            let song = song.clone();
+            out.push(
+                div()
+                    .flex_none()
+                    .min_w(px(0.))
+                    .max_w(px(180.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(12.))
+                    .child(text.clone())
+                    .into_any_element(),
+            );
+            out.push(
+                btn("jam-join", "Join", "Open the song and play it with everyone")
+                    .flex_none()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.join_offer = None;
+                        s.join_wait = Some(song.clone());
+                        s.send(JamCmd::Open(song.clone()));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_lines)] // the control bar: one row of controls
+    fn render_bar(&self, s: &Song, pos: f64, cx: &mut Context<Self>) -> gpui::Div {
+        let (bar, beat, sub) = s.bar_beat(pos);
+        let open = self.vm.open.as_ref();
+        let (can_undo, can_redo, pending) = open.map_or((false, false, 0), |o| (o.can_undo, o.can_redo, o.pending));
+        let playing = self.transport.playing();
+        let news = open.map_or(0, |o| o.news.len());
+        // the tempo and meter are the song's, for everyone (the room waits them out during a take)
+        let (bpm, beats) = (s.bpm, s.beats);
+        let edit = |id: &'static str, label: &'static str, tip: &'static str, field: &'static str, by: f64| {
+            let (now, lo, hi) = if field == "bpm" {
+                (bpm, 30.0, 300.0)
+            } else {
+                (beats, 1.0, 12.0)
+            };
+            focus_ring(div().id(id))
+                .role(Role::Button)
+                .aria_label(SharedString::from(tip))
+                .focusable()
+                .tab_stop(true)
+                .px(px(3.))
+                .text_size(px(14.))
+                .text_color(tint(LCD_TEXT, 0.55))
+                .hover(|d| d.text_color(rgb(LCD_TEXT)))
+                .when(self.read_only(), |d| d.opacity(0.4))
+                .child(label)
+                .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                    let k = if e.modifiers().shift { 10.0 } else { 1.0 };
+                    let to = (now.round() + by * k).clamp(lo, hi);
+                    if to != now && !s.read_only() {
+                        let mut op = serde_json::json!({ "do": "edit" });
+                        op[field] = serde_json::json!(to);
+                        s.send(JamCmd::Op(op));
+                    }
+                    cx.notify();
+                }))
+        };
+        let field = |value: String, label: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .px(px(8.))
+                .child(
+                    div()
+                        .font_family(MONO)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(20.))
+                        .line_height(px(22.))
+                        .text_color(rgb(LCD_TEXT))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .line_height(px(10.))
+                        .text_color(tint(LCD_TEXT, 0.5))
+                        .child(label),
+                )
+        };
+        let hair = || div().w(px(1.)).h(px(28.)).bg(tint(LCD_TEXT, 0.14));
+        let lcd = div()
+            .id("jam-lcd")
+            .role(Role::Status)
+            .aria_label(SharedString::from(format!("Bar {bar}, beat {beat}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(42.))
+            .px(px(4.))
+            .rounded(px(9.))
+            .bg(rgb(LCD_BG))
+            .border_1()
+            .border_color(tint(0x00_0000, 0.5))
+            .shadow(vec![shadow(1., 4., 0.6, true)])
+            .child(field(format!("{bar}.{beat}.{sub}"), "BAR · BEAT"))
+            .child(hair())
+            .child(field(clock(pos)[..clock(pos).len() - 2].to_owned(), "TIME"))
+            .child(hair())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(edit("jam-bpm-down", "−", "Tempo down (Shift: 10)", "bpm", -1.0))
+                    .child(field(format!("{}", s.bpm), "BPM").px_0())
+                    .child(edit("jam-bpm-up", "+", "Tempo up (Shift: 10)", "bpm", 1.0)),
+            )
+            .child(hair())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(edit("jam-beats-down", "−", "Fewer beats in a bar", "beats", -1.0))
+                    .child(field(format!("{}/4", s.beats), "METER").px_0())
+                    .child(edit("jam-beats-up", "+", "More beats in a bar", "beats", 1.0)),
+            );
+        let mut rec = self.render_rec(cx).into_iter();
+        let (rec_btn, click, count_in, punch) = (rec.next(), rec.next(), rec.next(), rec.next());
+        let arms: Vec<_> = rec.collect();
+        let transport = bar_well()
+            .child(
+                ibtn("jam-start", "skip-back", "Go to the start (Home)", false, LIT).on_click(cx.listener(
+                    |s, _, _, cx| {
+                        s.seek(0.0);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                ibtn(
+                    "jam-play",
+                    if playing { "square" } else { "play" },
+                    "Play or stop (Space)",
+                    playing,
+                    GREEN,
+                )
+                .aria_toggled(if playing { Toggled::True } else { Toggled::False })
+                .on_click(cx.listener(|s, _, _, cx| s.play_stop(cx))),
+            )
+            .children(rec_btn)
+            .child(
+                ibtn("jam-cycle", "repeat", "Cycle (C)", self.cycle_on, CYCLE)
+                    .aria_toggled(if self.cycle_on { Toggled::True } else { Toggled::False })
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.toggle_cycle();
+                        cx.notify();
+                    })),
+            );
+        // the pane's width as last painted (timeline and heads): what fits in the first row
+        let w = f32::from(self.bounds.get().size.width) + HEAD_W;
+        let (wide, mid) = (w >= 1300., w >= 1050.);
+        let seg = |id: &'static str, icon_name: &'static str, tip: &str, on: bool| {
+            ibtn(id, icon_name, tip, on, LIT).aria_toggled(if on { Toggled::True } else { Toggled::False })
+        };
+        let click_well = bar_well().children(click).children(count_in).children(punch);
+        let zoom_well = bar_well()
+            .child(
+                ibtn("jam-zoom-out", "zoom-out", "Zoom out (Ctrl/⌘ + ←)", false, LIT)
+                    .on_click(cx.listener(|s, _, _, cx| s.zoom(1.0 / 1.5, cx))),
+            )
+            .child(
+                ibtn("jam-zoom-in", "zoom-in", "Zoom in (Ctrl/⌘ + →)", false, LIT)
+                    .on_click(cx.listener(|s, _, _, cx| s.zoom(1.5, cx))),
+            )
+            .child(
+                ibtn("jam-fit", "maximize-2", "Zoom to fit (Z)", false, LIT)
+                    .on_click(cx.listener(|s, _, _, cx| s.fit(cx))),
+            );
+        let mut files = bar_well();
+        if !self.read_only() {
+            files = files.child(
+                ibtn("jam-import", "download", "Import audio files as tracks", false, LIT)
+                    .on_click(cx.listener(|s, _, _, cx| s.import_picked(cx))),
+            );
+        }
+        if self.dir.is_some() {
+            files = files.child(
+                ibtn("jam-export", "upload", "Export the song", self.export.is_some(), LIT)
+                    .aria_toggled(if self.export.is_some() {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_export(cx))),
+            );
+        }
+        let strip = || {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px_2()
+                .h(px(54.))
+                .flex_none()
+                .overflow_hidden()
+        };
+        let mut row = strip()
+            .bg(rgb(pal().panel))
+            .child(
+                ibtn("jam-close", "arrow-left", "Back to the songs", false, LIT).on_click(cx.listener(|s, _, _, _| {
+                    if s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
+                        s.send(JamCmd::LeavePlay); // the others play on
+                    }
+                    s.transport.stop(Instant::now(), None);
+                    s.player.stop();
+                    s.rec_stopped();
+                    s.send(JamCmd::Close);
+                })),
+            )
+            .when(wide, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .max_w(px(130.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(14.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(s.name.clone()),
+                )
+            })
+            .child(transport);
+        // the second row: what doesn't fit beside the display (the room's together lamps, the arms, and when narrow the click and zoom)
+        let mut sub = strip().h(px(38.)).border_t_1().border_color(rgb(line()));
+        if mid {
+            row = row.child(click_well);
+        } else {
+            sub = sub.child(click_well);
+        }
+        row = row
+            .child(lcd)
+            .child(div().flex_1().min_w(px(0.)))
+            .child(
+                bar_well()
+                    .child(
+                        ibtn("jam-undo", "undo-2", "Undo (Ctrl/⌘ + Z)", false, LIT)
+                            .when(!can_undo, |d| d.opacity(0.4))
+                            .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Undo))),
+                    )
+                    .child(
+                        ibtn("jam-redo", "redo-2", "Redo (Ctrl/⌘ + Shift + Z)", false, LIT)
+                            .when(!can_redo, |d| d.opacity(0.4))
+                            .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Redo))),
+                    ),
+            )
+            .child(
+                bar_well()
+                    .child(
+                        seg("jam-follow", "locate-fixed", "Follow the playhead", self.follow).on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.follow = !s.follow;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        seg("jam-snap", "magnet", "Snap to beats (Alt or Shift: free)", self.snap).on_click(
+                            cx.listener(|s, _, _, cx| {
+                                s.snap = !s.snap;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        sub = sub.children(arms).children(self.render_together(cx));
+        sub = sub.child(div().flex_1().min_w(px(0.)));
+        if mid {
+            row = row.child(zoom_well);
+        } else {
+            sub = sub.child(zoom_well);
+        }
+        row = row.child(files).child(self.render_mix_switch(cx));
+        if news > 0 {
+            row = row.child(
+                btn(
+                    "jam-news",
+                    format!("{news} new"),
+                    "Step through what changed since you were here (N)",
+                )
+                .flex_none()
+                .on_click(cx.listener(|s, _, _, cx| s.next_change(cx))),
+            );
+        }
+        if pending > 0 {
+            row = row.child(div().flex_none().text_color(rgb(pal().muted)).child("Saving…"));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(rgb(pal().panel))
+            .border_b_1()
+            .border_color(rgb(line()))
+            .child(row)
+            .child(sub)
+    }
+
+    /// The selection's tools on one row (Logic's region inspector): gain, fades, split, join, delete.
+    fn render_region_bar(&self, s: &Song, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.read_only() {
+            return None;
+        }
+        let picked = model::picked(s, &self.sel);
+        let (first_t, first) = picked.first()?;
+        let step = |id: &'static str, label: &'static str, tip: &'static str, f: Step| {
+            btn(id, label, tip).on_click(cx.listener(move |this, _, _, cx| this.with_song(f, cx)))
+        };
+        // one region: its grip drags it out as a file (#1007's)
+        let grip = match (&self.drag_out, &self.src, picked.len()) {
+            (Some(out), Some(song), 1) => model::track_raw(song, &first_t.id).map(|track| {
+                let r = drag::Region {
+                    song: song.clone(),
+                    track,
+                    clip: first.raw.clone(),
+                };
+                // the engine and the call run off the UI thread here: a drag's modal loop pauses neither
+                drag::grip(out, "jam-grip", r, false, &first.by)
+                    .bg(rgb(pal().row))
+                    .rounded_sm()
+            }),
+            _ => None,
+        };
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .bg(rgb(pal().panel))
+                .child(div().text_color(rgb(pal().muted)).child(if picked.len() == 1 {
+                    format!("Take by {}", first.by)
+                } else {
+                    format!("{} takes", picked.len())
+                }))
+                .child(
+                    div()
+                        .id("jam-gain")
+                        .role(Role::Status)
+                        .child(format!("Gain {:+.1} dB", first.db())),
+                )
+                .child(step(
+                    "jam-gain-down",
+                    "−1 dB",
+                    "Gain down 1 dB (Alt + ↓)",
+                    |s, sel, _| gain_ops(s, sel, Some(-1.0)),
+                ))
+                .child(step("jam-gain-up", "+1 dB", "Gain up 1 dB (Alt + ↑)", |s, sel, _| {
+                    gain_ops(s, sel, Some(1.0))
+                }))
+                .child(step("jam-gain-0", "0 dB", "Gain back to 0 dB", |s, sel, _| {
+                    gain_ops(s, sel, None)
+                }))
+                .child(div().text_color(rgb(pal().muted)).child("Fade in"))
+                .child(step("jam-fi-down", "−", "Shorter fade in", |s, sel, _| {
+                    fade_ops(s, sel, false, -s.beat() / 4.0)
+                }))
+                .child(step("jam-fi-up", "+", "Longer fade in", |s, sel, _| {
+                    fade_ops(s, sel, false, s.beat() / 4.0)
+                }))
+                .child(div().text_color(rgb(pal().muted)).child("Fade out"))
+                .child(step("jam-fo-down", "−", "Shorter fade out", |s, sel, _| {
+                    fade_ops(s, sel, true, -s.beat() / 4.0)
+                }))
+                .child(step("jam-fo-up", "+", "Longer fade out", |s, sel, _| {
+                    fade_ops(s, sel, true, s.beat() / 4.0)
+                }))
+                .child(step(
+                    "jam-split",
+                    "Split",
+                    "Split at the playhead (S, Ctrl/⌘ + T)",
+                    split_ops,
+                ))
+                .child(step(
+                    "jam-join",
+                    "Join",
+                    "Join with the next part (Ctrl/⌘ + J)",
+                    |s, sel, _| join_ops(s, sel),
+                ))
+                .child(btn("jam-copy", "Copy", "Copy (Ctrl/⌘ + C)").on_click(cx.listener(|s, _, _, cx| s.copy(cx))))
+                .when(!self.copied.is_empty(), |d| {
+                    d.child(
+                        btn("jam-paste", "Paste", "Paste at the playhead (Ctrl/⌘ + V)")
+                            .on_click(cx.listener(|s, _, _, cx| s.paste(cx))),
+                    )
+                })
+                .children(grip)
+                .child(
+                    btn("jam-delete", "Delete…", "Delete (Delete)")
+                        .text_color(rgb(pal().error))
+                        .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                ),
+        )
+    }
+
+    /// A track's header: its colour, name and maker, REC while someone records on it; M (the song's), S (yours), R
+    /// (#1102's menu) and its volume for everyone.
+    #[allow(clippy::too_many_lines)] // one header, top to bottom
+    fn render_heads(&self, s: &Song, rows: &[Row], window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let mut col = div().relative().overflow_hidden().flex_1().min_h(px(0.));
+        let view_h = f32::from(self.bounds.get().size.height);
+        let ro = self.read_only();
+        // a lifted header follows the pointer while the others slide into the places they would take
+        let lifted = self.reorder.filter(|(f, ..)| *f < rows.len());
+        let slots: Vec<f32> = match lifted {
+            None => rows.iter().map(|r| r.y).collect(),
+            Some((f, py, _)) => {
+                let mut order: Vec<usize> = (0..rows.len()).filter(|k| *k != f).collect();
+                order.insert(drop_index(rows, f, py), f);
+                let mut y = 0.;
+                let mut out = vec![0.; rows.len()];
+                for k in order {
+                    out[k] = y;
+                    y += rows[k].h;
+                }
+                out
+            }
+        };
+        for (i, (t, r)) in s.tracks.iter().zip(rows).enumerate() {
+            let up = matches!(lifted, Some((f, ..)) if f == i);
+            let top = match lifted {
+                Some((f, py, g)) if f == i => py - g,
+                _ => slots[i],
+            } - self.y0;
+            let ry = r.y;
+            if top + r.h < 0. || top > view_h {
+                continue;
+            }
+            let op = mute_op(t);
+            let who = t.by.clone();
+            let mute = lamp(
+                ("jam-mute", i),
+                "M",
+                &format!("Mute {} for everyone", t.name),
+                t.mute,
+                LIT,
+            )
+            .w(px(24.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!ro, |d| {
+                d.on_click(cx.listener(move |s, _, _, _| s.send(JamCmd::Op(op.clone()))))
+            });
+            let key = t.id.to_string();
+            let soloed = self.solo.contains(&key);
+            let solo = lamp(
+                ("jam-solo", i),
+                "S",
+                &format!("Solo {} (only you hear it)", t.name),
+                soloed,
+                CYCLE,
+            )
+            .w(px(24.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if !s.solo.remove(&key) {
+                    s.solo.insert(key.clone());
+                }
+                let ids = s.solo_ids();
+                s.player.solo(ids);
+                cx.notify();
+            }));
+            let db = volume_db(t);
+            let me = cx.weak_entity();
+            let track = t.clone();
+            let volume = slider(
+                ("jam-volume", i),
+                &format!("{} volume for everyone", t.name),
+                db.max(-60.0),
+                Slider {
+                    min: -60.0,
+                    max: 6.0,
+                    step: 0.5,
+                },
+                move |v, _, cx| {
+                    me.update(cx, |s, _| {
+                        if !s.read_only() {
+                            s.send(JamCmd::Op(volume_op(&track, v)));
+                        }
+                    })
+                    .ok();
+                },
+                window,
+                cx,
+            )
+            .flex_1()
+            .min_w(px(40.))
+            .h(px(10.))
+            .rounded_sm()
+            .when(ro, |d| d.opacity(0.5));
+            let db_text = if db <= -59.9 {
+                "−∞".to_owned()
+            } else {
+                format!("{db:+.1}").replace('-', "−")
+            };
+            let rec = self.track_recording(t).then(|| {
+                div()
+                    .px_1()
+                    .rounded_sm()
+                    .bg(rgb(pal().error))
+                    .text_color(rgb(INK))
+                    .text_size(px(10.))
+                    .child("REC")
+            });
+            let grip = (!ro && s.tracks.len() > 1).then(|| {
+                div()
+                    .id(("jam-grip", i))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("Move {} (drag, or Up and Down)", t.name)))
+                    .focusable()
+                    .tab_stop(true)
+                    .flex_none()
+                    .w(px(10.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::OpenHand)
+                    .text_color(rgb(pal().muted))
+                    .child("⋮")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            let y = s.local(e.position).1 - RULER_H + s.y0;
+                            s.reorder = Some((i, y, y - ry));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
+                        match e.keystroke.key.as_str() {
+                            "up" => s.move_track(i, i.wrapping_sub(1)),
+                            "down" => s.move_track(i, i + 1),
+                            _ => return,
+                        }
+                        cx.stop_propagation();
+                    }))
+            });
+            let menu_ro = ro;
+            col = col.child(
+                div()
+                    .id(("jam-head", i))
+                    .absolute()
+                    .left_0()
+                    .top(px(top))
+                    .w_full()
+                    .h(px(r.base))
+                    .flex()
+                    .gap_2()
+                    .p_1()
+                    .border_b_1()
+                    .border_color(rgb(pal().row))
+                    .bg(rgb(if up { pal().row } else { pal().panel }))
+                    .when(up, |d| d.shadow(vec![shadow(4., 12., 0.4, false)]))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            if menu_ro {
+                                return;
+                            }
+                            let me = cx.weak_entity();
+                            let mv = |d: isize| {
+                                let me = me.clone();
+                                move |_: &mut Window, cx: &mut App| {
+                                    me.update(cx, |s, _| s.move_track(i, i.wrapping_add_signed(d))).ok();
+                                }
+                            };
+                            let items = vec![MenuItem::new("Move up", mv(-1)), MenuItem::new("Move down", mv(1))];
+                            s.open_menu("Track", e.position, items, w, cx);
+                        }),
+                    )
+                    .children(grip)
+                    .child(div().w(px(5.)).h_full().rounded_sm().bg(rgb(color_of(t, i))))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(13.))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(t.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_size(px(11.))
+                                            .text_right()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_color(rgb(pal().muted))
+                                            .child(who),
+                                    )
+                                    .children(rec),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(mute)
+                                    .child(solo)
+                                    .children(self.track_arm(t, i, cx))
+                                    .when(t.instrument, |d| {
+                                        d.child(div().text_color(rgb(pal().muted)).child("instrument"))
+                                    })
+                                    .child(volume)
+                                    .child(
+                                        div()
+                                            .w(px(34.))
+                                            .text_size(px(11.))
+                                            .text_color(rgb(pal().muted))
+                                            .child(db_text),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+        col
+    }
+
+    /// Text over the canvas: bar numbers, region and lane names, tags. Each region is an accessible item.
+    fn render_labels(&self, s: &Song, rows: &[Row]) -> Vec<gpui::AnyElement> {
+        let g = self.geo;
+        let mut out: Vec<gpui::AnyElement> = ticks(s, &g)
+            .into_iter()
+            .filter_map(|(p, label, _)| {
+                // the bar number, and under it the time there (Logic's secondary ruler)
+                let secs = (p / RATE).round() as u64;
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(g.x(p) as f32 + 3.))
+                        .top(px(CYCLE_H + PUNCH_H))
+                        .flex()
+                        .flex_col()
+                        .text_size(px(11.))
+                        .line_height(px(11.))
+                        .text_color(rgb(pal().text))
+                        .child(label?.to_string())
+                        .child(div().text_size(px(9.)).text_color(rgb(pal().muted)).child(format!(
+                            "{}:{:02}",
+                            secs / 60,
+                            secs % 60
+                        )))
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        let news = self.vm.open.as_ref().map_or(&[][..], |o| o.news.as_slice());
+        let view_h = f32::from(self.bounds.get().size.height);
+        for (t, r) in s.tracks.iter().zip(rows) {
+            let top = RULER_H + r.y - self.y0;
+            if top + r.h < RULER_H || top > view_h {
+                continue;
+            }
+            for c in &t.clips {
+                let (x0, x1) = (g.x(c.start), g.x(c.end()));
+                if x1 < 0.0 || x0 > g.width {
+                    continue;
+                }
+                let sel = self.sel.contains(&c.key);
+                let (bar, beat, _) = s.bar_beat(c.start);
+                let open = self.folders.contains(&c.key);
+                let mut name = if c.lanes.len() > 1 {
+                    format!("{} {} takes · {}", if open { "▾" } else { "▸" }, c.lanes.len(), c.by)
+                } else {
+                    format!("{} · {}", t.name, c.by)
+                };
+                if c.gain != 1.0 {
+                    let _ = write!(name, "  {:+.1} dB", c.db());
+                }
+                if let Some(n) = news.iter().find(|n| n.clip == c.id) {
+                    let _ = match (&n.by, n.new) {
+                        (Some(by), true) => write!(name, "  new · {by}"),
+                        (None, true) => write!(name, "  new"),
+                        _ => write!(name, "  ●"),
+                    };
+                }
+                let left = x0.max(0.0) as f32;
+                out.push(
+                    div()
+                        .absolute()
+                        .left(px(left + 3.))
+                        .top(px(top + 1.))
+                        .w(px(((x1.min(g.width) - x0.max(0.0)) as f32 - 6.).max(0.)))
+                        .h(px(NAME_H - 2.))
+                        .overflow_hidden()
+                        .text_size(px(11.))
+                        .text_color(rgb(INK))
+                        .id(SharedString::from(format!("jam-take-{}", c.key)))
+                        .role(Role::ListItem)
+                        .aria_label(SharedString::from(format!(
+                            "Take by {} at bar {bar} beat {beat}{}",
+                            c.by,
+                            if sel { ", selected" } else { "" }
+                        )))
+                        .aria_selected(sel)
+                        .child(name)
+                        .into_any_element(),
+                );
+                if open && c.lanes.len() > 1 {
+                    for (row, k) in (0..c.lanes.len()).rev().enumerate() {
+                        out.push(
+                            div()
+                                .absolute()
+                                .left(px(left + 3.))
+                                .top(px(top + r.base + row as f32 * LANE_H + 1.))
+                                .text_size(px(11.))
+                                .child(format!("Take {} · {}", k + 1, c.lanes[k].by))
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Where a lifted header lands: the number of other rows whose middle is above the pointer.
+fn drop_index(rows: &[Row], from: usize, y: f32) -> usize {
+    rows.iter()
+        .enumerate()
+        .filter(|(k, r)| *k != from && r.y + r.h / 2. < y)
+        .count()
+        .min(rows.len().saturating_sub(1))
+}
+
+/// What the canvas paints, taken by value (it runs after render).
+struct Paint {
+    song: Rc<Song>,
+    geo: Geo,
+    rows: Vec<Row>,
+    y0: f32,
+    sel: BTreeSet<String>,
+    folders: BTreeSet<String>,
+    cycle: Option<(f64, f64)>,
+    cycle_on: bool,
+    /// The punch range while Punch is on.
+    punch: Option<(f64, f64)>,
+    /// A marquee being drawn: samples across, content y down.
+    marquee: Option<(f64, f64, f32, f32)>,
+    head: f64,
+    swipe: Option<(usize, usize, usize, f64, f64)>,
+    peaks: HashMap<String, Arc<[i8]>>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+/// A rectangle in the canvas: from its origin, in pixels.
+#[derive(Clone, Copy)]
+struct Area(gpui::Point<Pixels>);
+
+impl Area {
+    fn r(self, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(self.0.x + px(x), self.0.y + px(y)), size(px(w), px(h)))
+    }
+}
+
+#[allow(clippy::too_many_lines)] // the whole tracks area, back to front
+fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
+    p.bounds.set(b);
+    let a = Area(b.origin);
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let g = p.geo;
+    let mut q = |r: Bounds<Pixels>, c: Rgba| window.paint_quad(fill(r, c));
+    q(a.r(0., 0., w, h), rgb(if light() { pal().bg } else { pal().deep }));
+    q(a.r(0., 0., w, CYCLE_H + PUNCH_H), rgb(pal().panel));
+    q(
+        a.r(0., CYCLE_H + PUNCH_H, w, RULER_H - CYCLE_H - PUNCH_H),
+        rgb(pal().panel),
+    );
+    q(a.r(0., RULER_H - 1., w, 1.), rgb(pal().row));
+    // the grid: bars across the tracks, beats in the ruler
+    for (s, label, on_bar) in ticks(&p.song, &g) {
+        let x = g.x(s) as f32;
+        if on_bar {
+            // every 4th bar a step stronger
+            let k = if label.is_some_and(|n| (n - 1) % 4 == 0) {
+                1.0
+            } else {
+                0.55
+            };
+            q(a.r(x, RULER_H, 1., h - RULER_H), alpha(pal().row, k));
+            q(
+                a.r(x, CYCLE_H + PUNCH_H, 1., RULER_H - CYCLE_H - PUNCH_H),
+                rgb(pal().muted),
+            );
+        } else {
+            q(a.r(x, RULER_H - 6., 1., 6.), rgb(pal().row));
+        }
+    }
+    if let Some((p0, p1)) = p.punch {
+        // Punch's own brace under the cycle's, and its span tinted red across the tracks (Logic's)
+        let (xa, xb) = (g.x(p0) as f32, g.x(p1) as f32);
+        q(a.r(xa, CYCLE_H + 1., xb - xa, PUNCH_H - 2.), rgb(pal().error));
+        q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(pal().error, 0.07));
+    }
+    if let Some((c0, c1)) = p.cycle {
+        let (xa, xb) = (g.x(c0) as f32, g.x(c1) as f32);
+        q(
+            a.r(xa, 2., xb - xa, CYCLE_H - 4.),
+            if p.cycle_on { rgb(CYCLE) } else { rgb(pal().muted) },
+        );
+        if p.cycle_on {
+            q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(CYCLE, 0.06));
+        }
+    }
+    for (ti, (t, r)) in p.song.tracks.iter().zip(&p.rows).enumerate() {
+        let top = RULER_H + r.y - p.y0;
+        if top + r.h < RULER_H || top > h {
+            continue;
+        }
+        q(a.r(0., top + r.h - 1., w, 1.), rgb(pal().row));
+        let hue = color_of(t, ti);
+        let tab = if t.mute { mix(hue, 0x0080_8080, 0.5) } else { hue };
+        for (ci, c) in t.clips.iter().enumerate() {
+            let (x0, x1) = (g.x(c.start), g.x(c.end()));
+            if x1 < 0.0 || x0 > g.width {
+                continue;
+            }
+            let span = (x0.max(0.0) as f32, x1.min(g.width) as f32);
+            let (l, rr) = span;
+            let bh = r.base - 3.;
+            region_fill(&mut q, a.r(l, top + 1., rr - l, bh), hue, t.mute);
+            q(a.r(l, top + 1., rr - l, NAME_H), rgb(tab));
+            outline(&mut q, a.r(l, top + 1., rr - l, bh), alpha(hue, 0.85), 1.);
+            let body = (top + 1. + NAME_H, bh - NAME_H);
+            wave(&mut q, a, p, c, None, span, body);
+            fades(&mut q, a, &g, c, span, body);
+            if p.sel.contains(&c.key) {
+                frame(&mut q, a.r(l, top + 1., rr - l, bh));
+            }
+            if !p.folders.contains(&c.key) || c.lanes.len() < 2 {
+                continue;
+            }
+            for (row, k) in (0..c.lanes.len()).rev().enumerate() {
+                let ly = top + r.base + row as f32 * LANE_H;
+                q(a.r(l, ly, rr - l, LANE_H - 1.), rgb(pal().panel));
+                // the comp lit on each lane: where this pass plays
+                for x in (l as i32)..(rr as i32) {
+                    if c.lane_at(g.at(f64::from(x)) - c.start) == Some(k) {
+                        q(a.r(x as f32, ly, 1., LANE_H - 1.), alpha(hue, 0.35));
+                    }
+                }
+                wave(&mut q, a, p, c, Some(k), span, (ly + 12., LANE_H - 14.));
+                if let Some((st, sc, sk, s0, s1)) = p.swipe
+                    && (st, sc, sk) == (ti, ci, k)
+                {
+                    let (xa, xb) = (g.x(s0.min(s1)) as f32, g.x(s0.max(s1)) as f32);
+                    q(a.r(xa, ly, xb - xa, LANE_H - 1.), alpha(LIT, 0.35));
+                }
+            }
+        }
+    }
+    if let Some((m0, m1, y0, y1)) = p.marquee {
+        let (xa, xb) = (g.x(m0.min(m1)) as f32, g.x(m0.max(m1)) as f32);
+        let (ya, yb) = ((RULER_H + y0.min(y1) - p.y0).max(RULER_H), RULER_H + y0.max(y1) - p.y0);
+        let r = a.r(xa, ya, (xb - xa).max(1.), (yb - ya).max(1.));
+        q(r, alpha(LIT, 0.12));
+        outline(&mut q, r, alpha(LIT, 0.8), 1.);
+    }
+    let x = (g.x(p.head) as f32).round();
+    if (0.0..=w).contains(&x) {
+        // a soft glow, the 1 px line, and its head sitting on the ruler (12×9, pointing down)
+        q(a.r(x - 3., 0., 7., h), alpha(HEAD, 0.1));
+        q(a.r(x, 0., 1., h), rgb(HEAD));
+        for i in 0..9 {
+            let hw = 12. - i as f32 * 1.25;
+            q(a.r(x + 0.5 - hw / 2., RULER_H - 9. + i as f32, hw, 1.), rgb(HEAD));
+        }
+    }
+}
+
+/// A region's body: a vertical gradient of its track colour (toward black in the dark themes, white in the light
+/// ones), drawn as 2 px bands; a muted track's at 40% of its colour.
+fn region_fill(q: &mut impl FnMut(Bounds<Pixels>, Rgba), r: Bounds<Pixels>, hue: u32, muted: bool) {
+    let hue = if muted { mix(hue, 0x0080_8080, 0.6) } else { hue };
+    let (to, k0, k1) = if light() {
+        (0x00ff_ffff, 0.55, 0.7)
+    } else {
+        (0x0000_0000, 0.3, 0.58)
+    };
+    let (top, h) = (f32::from(r.origin.y), f32::from(r.size.height));
+    let bands = (h / 2.).ceil().max(1.) as i32;
+    for i in 0..bands {
+        let y = i as f32 * 2.;
+        let c = mix(hue, to, k0 + (k1 - k0) * (y / h.max(1.)));
+        let band = Bounds::new(point(r.origin.x, px(top + y)), size(r.size.width, px((h - y).min(2.))));
+        q(band, rgb(c));
+    }
+}
+
+fn frame(q: &mut impl FnMut(Bounds<Pixels>, Rgba), r: Bounds<Pixels>) {
+    outline(q, r, rgb(0x00ff_ffff), 2.);
+}
+
+/// A rectangle's edges, `t` pixels thick.
+fn outline(q: &mut impl FnMut(Bounds<Pixels>, Rgba), r: Bounds<Pixels>, c: Rgba, t: f32) {
+    let (o, s, t) = (r.origin, r.size, px(t));
+    q(Bounds::new(o, size(s.width, t)), c);
+    q(Bounds::new(point(o.x, o.y + s.height - t), size(s.width, t)), c);
+    q(Bounds::new(o, size(t, s.height)), c);
+    q(Bounds::new(point(o.x + s.width - t, o.y), size(t, s.height)), c);
+}
+
+/// Region `c`'s waveform (or its lane `k`'s) in pixel columns `[l, r)`, scaled by the region's gain.
+fn wave(
+    q: &mut impl FnMut(Bounds<Pixels>, Rgba),
+    a: Area,
+    p: &Paint,
+    c: &Clip,
+    lane: Option<usize>,
+    (l, r): (f32, f32),
+    (y, hh): (f32, f32),
+) {
+    let g = p.geo;
+    let mid = y + hh / 2.;
+    let gain = c.gain as f32;
+    for x in (l as i32)..(r as i32) {
+        let (u0, u1) = (g.at(f64::from(x)) - c.start, g.at(f64::from(x + 1)) - c.start);
+        let (blob, off) = match lane.and_then(|k| c.lanes.get(k)) {
+            // a lane plays its own file: file sample = timeline − lane start + lane in
+            Some(ln) => (&ln.blob, ln.at - ln.start + c.start),
+            None => match c.segs.iter().find(|s| u0 >= s.from && u0 < s.to) {
+                Some(s) => (&s.blob, s.off),
+                None => continue,
+            },
+        };
+        let Some((lo, hi)) = p.peaks.get(blob).and_then(|pk| peak_span(pk, u0 + off, u1 + off)) else {
+            continue;
+        };
+        let top = (f32::from(hi) / 127. * gain).clamp(-1., 1.);
+        let bot = (f32::from(lo) / 127. * gain).clamp(-1., 1.);
+        let (y0, y1) = (mid - top * hh / 2., mid - bot * hh / 2.);
+        // two passes: a light highlight half a pixel up, then the dark stroke
+        q(a.r(x as f32, y0 - 0.5, 1., (y1 - y0).max(1.)), alpha(0x00ff_ffff, 0.4));
+        q(a.r(x as f32, y0, 1., (y1 - y0).max(1.)), alpha(INK, 0.75));
+    }
+}
+
+/// The fades: a shade over the region where its level is below full (linear ramps, as the engine plays them).
+fn fades(
+    q: &mut impl FnMut(Bounds<Pixels>, Rgba),
+    a: Area,
+    g: &Geo,
+    c: &Clip,
+    (l, r): (f32, f32),
+    (y, hh): (f32, f32),
+) {
+    if c.fade_in <= 0.0 && c.fade_out <= 0.0 {
+        return;
+    }
+    for x in (l as i32)..(r as i32) {
+        let u = g.at(f64::from(x) + 0.5) - c.start;
+        let k_in = if c.fade_in > 0.0 { (u / c.fade_in).min(1.0) } else { 1.0 };
+        let k_out = if c.fade_out > 0.0 {
+            ((c.length - u) / c.fade_out).min(1.0)
+        } else {
+            1.0
+        };
+        let k = k_in.min(k_out).clamp(0.0, 1.0) as f32;
+        if k < 1.0 {
+            q(a.r(x as f32, y, 1., hh * (1. - k)), alpha(INK, 0.55));
+        }
+    }
+}
+
+impl JamView {
+    /// Every key's action, on the jam room's root.
+    fn keyed(root: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        root.on_action(cx.listener(|s, _: &PlayStop, _, cx| s.play_stop(cx)))
+            .on_action(cx.listener(|s, _: &Record, _, cx| s.record(cx)))
+            .on_action(cx.listener(|s, _: &Enter, _, cx| s.enter(cx)))
+            .on_action(cx.listener(|s, _: &ToStart, _, cx| {
+                s.seek(0.0);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|s, _: &ToggleCycle, _, cx| {
+                s.toggle_cycle();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|s, _: &BarBack, _, cx| s.bar_step(false, cx)))
+            .on_action(cx.listener(|s, _: &BarFwd, _, cx| s.bar_step(true, cx)))
+            .on_action(cx.listener(|s, _: &Back, _, cx| s.by_beats(-1.0, cx)))
+            .on_action(cx.listener(|s, _: &Fwd, _, cx| s.by_beats(1.0, cx)))
+            .on_action(cx.listener(|s, _: &BackBar, _, cx| {
+                if !s.mark_by(-1.0, cx) {
+                    let beats = s.song.as_ref().map_or(4.0, |s| s.beats);
+                    s.by_beats(-beats, cx);
+                }
+            }))
+            .on_action(cx.listener(|s, _: &FwdBar, _, cx| {
+                if !s.mark_by(1.0, cx) {
+                    let beats = s.song.as_ref().map_or(4.0, |s| s.beats);
+                    s.by_beats(beats, cx);
+                }
+            }))
+            .on_action(cx.listener(|s, _: &BackFine, _, cx| {
+                let beat = s.song.as_ref().map_or(RATE / 2.0, |s| s.beat());
+                s.by_beats(-RATE / 100.0 / beat, cx);
+            }))
+            .on_action(cx.listener(|s, _: &FwdFine, _, cx| {
+                let beat = s.song.as_ref().map_or(RATE / 2.0, |s| s.beat());
+                s.by_beats(RATE / 100.0 / beat, cx);
+            }))
+            .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(1.5, cx)))
+            .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(1.0 / 1.5, cx)))
+            .on_action(cx.listener(|s, _: &Fit, _, cx| s.fit(cx)))
+            .on_action(cx.listener(|s, _: &Split, _, cx| s.with_song(split_ops, cx)))
+            .on_action(cx.listener(|s, _: &Join, _, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)))
+            .on_action(cx.listener(|s, _: &Delete, _, cx| s.delete(cx)))
+            .on_action(cx.listener(|s, _: &Undo, _, _| s.send(JamCmd::Undo)))
+            .on_action(cx.listener(|s, _: &Redo, _, _| s.send(JamCmd::Redo)))
+            .on_action(cx.listener(|s, _: &Escape, _, cx| {
+                // one thing a press: a drag, a mark, a question, Export, then the selection
+                if s.reorder.take().is_none()
+                    && s.drag.take().is_none()
+                    && s.mark.take().is_none()
+                    && s.ask.take().is_none()
+                    && s.export.take().is_none()
+                {
+                    s.sel.clear();
+                    s.lane = None;
+                }
+                s.status = None;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|s, _: &SelectAll, _, cx| {
+                if let Some(song) = &s.song {
+                    s.sel = song.clips().map(|(_, _, c)| c.key.clone()).collect();
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|s, _: &GainUp, _, cx| s.with_song(|s, sel, _| gain_ops(s, sel, Some(1.0)), cx)))
+            .on_action(cx.listener(|s, _: &GainDown, _, cx| {
+                s.with_song(|s, sel, _| gain_ops(s, sel, Some(-1.0)), cx);
+            }))
+            .on_action(cx.listener(|s, _: &NextChange, _, cx| s.next_change(cx)))
+            .on_action(cx.listener(|s, _: &Taller, _, _| s.set_size(true)))
+            .on_action(cx.listener(|s, _: &Shorter, _, _| s.set_size(false)))
+            .on_action(cx.listener(|s, _: &Copy, _, cx| s.copy(cx)))
+            .on_action(cx.listener(|s, _: &Paste, _, cx| s.paste(cx)))
+    }
+}
+
+impl Render for JamView {
+    #[allow(clippy::too_many_lines)] // one element tree, built top to bottom
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // the cycle moves from many places (its brace, C, a drag): the engine hears each change once, from here
+        self.player.cycle(self.loop_span());
+        self.sync_click();
+        let root = div()
+            .id("jam")
+            .key_context("Jam")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(pal().deep))
+            .text_color(rgb(pal().text))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up));
+        let root = Self::keyed(root, cx);
+
+        let Some(song) = self.song.clone().filter(|_| self.vm.open.is_some()) else {
+            if self.vm.open.is_some() {
+                return root
+                    .child(div().p_3().child("Opening the song…"))
+                    .children(self.render_status());
+            }
+            let list = self.render_list(cx);
+            return root.child(list);
+        };
+
+        // the lanes' width as last painted
+        let w = f64::from(f32::from(self.bounds.get().size.width));
+        if w > 0.0 {
+            self.geo.width = w;
+        }
+        let pos = self.now();
+        if self.transport.playing() {
+            if self.follow && self.drag.is_none() {
+                self.geo.follow(self.head_was, pos);
+            }
+            self.head_was = Some(pos);
+            window.request_animation_frame();
+        }
+        let shown = match &self.drag {
+            Some(d) => preview(&song, d, self.free || !self.snap).map_or_else(|| song.clone(), Rc::new),
+            None => song,
+        };
+        let cycle = match &self.drag {
+            Some(Drag::Cycle {
+                punch: false,
+                mode,
+                from,
+                was,
+                now,
+            }) if self.moved => Some(cycle_after(&shown, *mode, *from, *was, *now)),
+            _ => self.cycle,
+        };
+        let punch = match &self.drag {
+            Some(Drag::Cycle {
+                punch: true,
+                mode,
+                from,
+                was,
+                now,
+            }) if self.moved => Some(self.punch_after(&shown, *mode, *from, *was, *now)),
+            _ => self.rec.range,
+        }
+        .filter(|_| self.rec.punch);
+        let marquee = match &self.drag {
+            Some(Drag::Marquee { x0, y0, x1, y1 }) if self.moved => Some((*x0, *x1, *y0, *y1)),
+            _ => None,
+        };
+        let rows = rows(&shown, self.vm.layout.size, &self.folders);
+        // the peaks of every file a region in view plays
+        let mut blobs = BTreeSet::new();
+        for (_, _, c) in shown.clips() {
+            if self.geo.x(c.end()) >= 0.0 && self.geo.x(c.start) <= self.geo.width {
+                blobs.extend(c.segs.iter().map(|s| s.blob.clone()));
+                blobs.extend(c.lanes.iter().map(|l| l.blob.clone()));
+            }
+        }
+        let peaks = blobs
+            .into_iter()
+            .filter_map(|b| Some((b.clone(), self.peaks(&b)?)))
+            .collect();
+        let swipe = match (&self.drag, self.mark) {
+            (Some(Drag::Swipe { t, c, k, x0, x1 }), _) => Some((*t, *c, *k, *x0, *x1)),
+            (_, Some(m)) => Some((m.t, m.c, m.k, m.from, m.to)),
+            _ => None,
+        };
+        let p = Paint {
+            song: shown.clone(),
+            geo: self.geo,
+            rows: rows.clone(),
+            y0: self.y0,
+            sel: self.sel.clone(),
+            folders: self.folders.clone(),
+            cycle,
+            cycle_on: self.cycle_on,
+            punch,
+            marquee,
+            head: pos,
+            swipe,
+            peaks,
+            bounds: self.bounds.clone(),
+        };
+        let mut lanes = div()
+            .id("jam-lanes")
+            .role(Role::List)
+            .aria_label("Tracks")
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .overflow_hidden()
+            .cursor(self.hover)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::context_menu))
+            .on_scroll(cx.listener(Self::wheel))
+            .on_pinch(cx.listener(Self::pinch))
+            .on_drop(cx.listener(|s, p: &ExternalPaths, w, cx| s.dropped(p, w, cx)))
+            .child(
+                canvas(|_, _, _| (), move |b, (), window, _| paint(b, &p, window))
+                    .absolute()
+                    .size_full(),
+            )
+            .children(self.render_labels(&shown, &rows));
+        if shown.tracks.is_empty() {
+            lanes = lanes.child(
+                div()
+                    .absolute()
+                    .top(px(RULER_H + 16.))
+                    .left(px(16.))
+                    .text_color(rgb(pal().muted))
+                    .child("An empty song: its tracks show here once someone records or imports one."),
+            );
+        }
+        let heads = div()
+            .w(px(HEAD_W))
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(rgb(pal().row))
+            .child(
+                div()
+                    .h(px(RULER_H))
+                    .flex()
+                    .items_center()
+                    .px_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(pal().muted))
+                    .child(format!("{} tracks", shown.tracks.len())),
+            )
+            .child(self.render_heads(&shown, &rows, window, cx));
+        let bar = self.render_bar(&shown, pos, cx);
+        // Export's popover over the tracks' top-left, the open menu where it was opened
+        let export = self.export.clone().map(|p| {
+            deferred(
+                anchored()
+                    .position(self.bounds.get().origin + point(px(8.), px(RULER_H)))
+                    .snap_to_window()
+                    .child(p),
+            )
+            .with_priority(1)
+        });
+        let menu = self
+            .menu
+            .as_ref()
+            .map(|m| deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone())).with_priority(2));
+        root.child(bar)
+            .children(self.render_ask(cx))
+            .child(div().flex_1().min_h(px(0.)).flex().child(heads).child(lanes))
+            .children(self.render_console(cx))
+            // under the tracks, so a selection never moves them (a click lands where it was aimed)
+            .children(self.render_region_bar(&shown, cx))
+            .children(self.render_status())
+            .children(export)
+            .children(menu)
+    }
+}
+
+/// The layout the app keeps for the jam room (`JamEvent::Layout`), read back at launch; a bad file is the default.
+pub fn load_layout(settings: &Path) -> Layout {
+    std::fs::read(settings.join("jam-layout.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Keeps the jam room's layout for the next launch (written whole, then renamed).
+pub fn save_layout(settings: &Path, l: &Layout) -> std::io::Result<()> {
+    let tmp = settings.join("jam-layout.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(l).map_err(std::io::Error::other)?)?;
+    std::fs::rename(tmp, settings.join("jam-layout.json"))
+}
+
+/// Milliseconds since the epoch, the engine's clock for `JamPlayAt`.
+fn wall_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use pf_core::jam::vm::TrackSize;
+
+    #[test]
+    fn the_layout_round_trips_and_defaults() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-layout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(load_layout(&dir), Layout::default());
+        let l = Layout {
+            size: TrackSize::L,
+            ..Layout::default()
+        };
+        save_layout(&dir, &l).unwrap();
+        assert_eq!(load_layout(&dir), l);
+        std::fs::write(dir.join("jam-layout.json"), b"{nope").unwrap();
+        assert_eq!(load_layout(&dir), Layout::default(), "a bad file is the default");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn colors_follow_the_track_or_its_maker() {
+        let t = |color, by: &str| model::Track {
+            id: Value::Null,
+            name: String::new(),
+            by: by.into(),
+            color,
+            mute: false,
+            instrument: false,
+            gain: 1.0,
+            clips: Vec::new(),
+        };
+        assert_eq!(color_of(&t(Some(2), "x"), 5), COLORS[2]);
+        // one maker's neighbouring tracks differ
+        assert_ne!(color_of(&t(None, "Sam"), 0), color_of(&t(None, "Sam"), 1));
+        assert_eq!(alpha(0x0011_2233, 1.0), rgba(0x1122_33ff));
+    }
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::*;
+
+    #[test]
+    fn a_lifted_header_lands_after_the_rows_whose_middle_it_passed() {
+        let r = |y| Row { y, h: 100., base: 100. };
+        let rows = [r(0.), r(100.), r(200.)];
+        assert_eq!(drop_index(&rows, 0, 10.), 0);
+        assert_eq!(drop_index(&rows, 0, 160.), 1);
+        assert_eq!(drop_index(&rows, 0, 900.), 2);
+        assert_eq!(drop_index(&rows, 2, 10.), 0);
+    }
+}

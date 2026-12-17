@@ -1,0 +1,157 @@
+//! You, on this device: your status, chat font, profile picture and profile, kept in `me.json` in the settings folder
+//! (today's localStorage `presence…`, `status…`, `activity`, `chatFont`, `pic`, `profile`).
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use base64::Engine as _;
+use pf_core::people::MyStatus;
+use pf_proto::Profile;
+use serde::{Deserialize, Serialize};
+
+/// The saved fields.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Me {
+    /// Your presence and custom status.
+    pub status: MyStatus,
+    /// A key of pf-core's `CHAT_FONTS`, or none for the default.
+    pub chat_font: Option<String>,
+    /// A 128 px JPEG data URL.
+    pub pic: Option<String>,
+    /// Your name colour and font, and about me.
+    pub profile: Option<Profile>,
+}
+
+/// `me.json` and what it holds.
+#[derive(Debug, Clone)]
+pub struct MeFile {
+    path: PathBuf,
+    /// What it holds now.
+    pub me: Me,
+}
+
+impl MeFile {
+    /// Reads `dir/me.json`; a missing or damaged file is the defaults (a damaged one is left for the next save to replace).
+    #[must_use]
+    pub fn load(dir: &Path) -> Self {
+        let path = dir.join("me.json");
+        let me = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| {
+                serde_json::from_str(&t)
+                    .map_err(|e| tracing::warn!("{} is damaged: {e}", path.display()))
+                    .ok()
+            })
+            .unwrap_or_default();
+        Self { path, me }
+    }
+
+    /// Writes it through a temp file and a rename.
+    pub fn save(&self) -> io::Result<()> {
+        let tmp = self.path.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_vec(&self.me)?)?;
+        fs::rename(&tmp, &self.path)
+    }
+}
+
+/// A picture file's bytes as a profile picture: a 128 px square from its middle, a JPEG data URL (~10 KB; profiles.ts
+/// `avatarFrom`). An error says why it couldn't be read.
+pub fn avatar_from(bytes: &[u8]) -> Result<String, image::ImageError> {
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    // a phone's photo is stored sideways with an EXIF orientation: turn it upright first
+    let orientation = decoder.orientation()?;
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    let s = img.width().min(img.height());
+    let square = img.crop_imm((img.width() - s) / 2, (img.height() - s) / 2, s, s);
+    let small = square
+        .resize_exact(128, 128, image::imageops::FilterType::Triangle)
+        .into_rgb8();
+    let mut out = Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&small)?;
+    Ok(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+    ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_becomes_a_128_px_jpeg_from_its_middle() {
+        // 300×200: a red band left, green in the middle, blue right; the square is the middle 200 px
+        let img = image::RgbImage::from_fn(300, 200, |x, _| match x {
+            0..50 => image::Rgb([255, 0, 0]),
+            250.. => image::Rgb([0, 0, 255]),
+            _ => image::Rgb([0, 255, 0]),
+        });
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let url = avatar_from(png.get_ref()).unwrap();
+        let b64 = url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        assert!(url.len() < 40_000, "the rooms take up to 40,000 characters");
+        let back = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(b64).unwrap())
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(back.dimensions(), (128, 128));
+        let edge = back.get_pixel(2, 64);
+        assert!(
+            edge[1] > 200 && edge[0] < 60,
+            "only the middle: no red at the edge ({edge:?})"
+        );
+        assert!(avatar_from(b"not a picture").is_err());
+    }
+
+    #[test]
+    fn a_phone_photo_is_turned_upright_by_its_exif_orientation() {
+        use image::ImageEncoder as _;
+        // 200×100: red on top, blue below, stored with "rotate 90° clockwise" (EXIF orientation 6)
+        let img = image::RgbImage::from_fn(200, 100, |_, y| {
+            if y < 50 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        // a little-endian TIFF header and one IFD entry: 0x0112 Orientation, SHORT, 1, value 6
+        let exif = [
+            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mut png = Vec::new();
+        let mut enc = image::codecs::png::PngEncoder::new(&mut png);
+        enc.set_exif_metadata(exif.to_vec()).unwrap();
+        enc.write_image(img.as_raw(), 200, 100, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let url = avatar_from(&png).unwrap();
+        let b64 = url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        let back = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(b64).unwrap())
+            .unwrap()
+            .into_rgb8();
+        // upright, the top is on the right: blue left, red right
+        let (left, right) = (back.get_pixel(10, 20), back.get_pixel(118, 110));
+        assert!(left[2] > 200 && left[0] < 60, "left is blue ({left:?})");
+        assert!(right[0] > 200 && right[2] < 60, "right is red ({right:?})");
+    }
+
+    #[test]
+    fn me_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("pf-me-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut f = MeFile::load(&dir);
+        assert_eq!(f.me, Me::default());
+        f.me.status.set_custom("practising", "🎸", Some(9));
+        f.me.chat_font = Some("mono".into());
+        f.save().unwrap();
+        assert_eq!(MeFile::load(&dir).me, f.me);
+        fs::write(dir.join("me.json"), "{torn").unwrap();
+        assert_eq!(MeFile::load(&dir).me, Me::default());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

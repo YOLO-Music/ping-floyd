@@ -1,0 +1,308 @@
+// The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
+import init, { App, roomUrl, fileLine, scenesFrom } from './pkg/pf_wasm.js';
+export { fileLine };
+
+export const core = $state({
+  ready: false,
+  room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [], cameras: [], instruments: [], shares: [] } },
+  chat: { channels: [], dms: [], search: null },
+  people: { members: [], offline: [] },
+  // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
+  account: { ready: false, signedIn: null, discordOn: false, private: false, discordWaiting: false, busy: false },
+  notice: ''
+});
+
+// where we are: the room's address as typed, its socket URL, and the password that worked (saved once joined)
+export const session = $state({ address: '', url: '', password: '' });
+
+let app;
+let noticeTimer;
+export function notice(text) {
+  core.notice = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => (core.notice = ''), 5000);
+}
+
+// The soundboard's player (#1003: the core decides who hears a sound; the player keeps 3 at once, each cut at 15 s, and
+// stops them on Leave and Deafen): friends' sounds follow the "Friends' sounds" switch, your own always play.
+export const boardSounds = $state({ on: localStorage.boardSounds !== 'off' });
+export function setBoardSounds(on) {
+  boardSounds.on = on;
+  localStorage.boardSounds = on ? 'on' : 'off';
+}
+const playing = [];
+export function stopSounds() {
+  for (const a of playing.splice(0)) a.pause();
+}
+function playSound(from, url) {
+  if (!url.startsWith('https://') || (from !== core.room.me && !boardSounds.on)) return;
+  while (playing.length >= 3) playing.shift().pause();
+  const a = new Audio(url);
+  playing.push(a);
+  const done = () => playing.includes(a) && playing.splice(playing.indexOf(a), 1);
+  a.onended = a.onerror = done;
+  setTimeout(() => (a.pause(), done()), 15000);
+  a.play().catch(done);
+}
+
+function onEvent({ t, c }) {
+  if (t === 'sound') playSound(c.from, c.url);
+  else if (t === 'notice') notice(c);
+  else if (t === 'key' && session.url)
+    localStorage[`adminKey:${session.url}`] = c; // the room's admin key: join with it next time
+  else if (t === 'moved') notice('Your voice moved to your other device.');
+}
+
+// Sign in with Discord (accounts.md): the join card's error line and "not on this server's list" card, and a sign-in
+// on its way to Discord's page (the button stays busy while the page goes)
+export const signin = $state({ error: '', notListed: '', going: false });
+// the account's settings came down: the page reloads once the account is idle (after its toast, which waits for the reload)
+let reloading = false;
+// back from Discord: the flow to finish once the account's launch is done (a launch that reloads carries it over)
+let resume = null;
+function onAccountVm(v) {
+  if (!v.ready) return;
+  if (reloading && !v.busy) {
+    if (!resume) return location.reload();
+    sessionStorage.discordFlow = resume;
+    return location.replace(`${location.pathname}?discord=1`);
+  }
+  if (resume) account('discordResume', resume);
+  resume = null;
+}
+
+function onAccount({ t, c }) {
+  if (t === 'openDiscord') {
+    sessionStorage.discordFlow = c.flow; // only this tab picks the sign-in up when Discord sends it back
+    return location.assign(c.url);
+  }
+  if (t === 'error' || t === 'notListed') {
+    signin.going = false;
+    delete sessionStorage.discordRejoin;
+    signin[t === 'error' ? 'error' : 'notListed'] = c;
+  } else if (t === 'toast') {
+    if (reloading) sessionStorage.notice = c;
+    else notice(c);
+  } else if (t === 'settingsChanged') {
+    // read them again (today's reload), into the room the sign-in started from; a sign-in still to finish keeps it
+    reloading = true;
+    if (resume) return;
+    if (sessionStorage.discordRejoin) sessionStorage.retry = sessionStorage.discordRejoin;
+    delete sessionStorage.discordRejoin;
+  }
+  // shortcut: the web signs in with Discord only, so it has no sync key and the account never asks these (no key, nothing
+  // sealed to add or remove); No keeps everything here. Ask on the page once password sign-in comes to the web.
+  else if (t === 'askAddRooms') account('addRooms', false);
+  else if (t === 'askRemoveSecrets') account('removeSecrets', false);
+}
+
+const deviceLabel = () => {
+  const ua = navigator.userAgent;
+  return `${/iPad/.test(ua) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Win/.test(ua) ? 'Windows' : 'Linux'} browser`;
+};
+
+export async function start() {
+  await init();
+  scenes.list = JSON.parse(scenesFrom(localStorage.scenes ?? null));
+  app = new App(
+    (kind, json) => {
+      const v = JSON.parse(json);
+      if (kind === 'event') onEvent(v);
+      else if (kind === 'accountEvent') onAccount(v);
+      else core[kind] = v;
+      // a share we watch that ended is no longer watched (pf-wasm forgets it the same way)
+      if (kind === 'room') watching.ids = watching.ids.filter((i) => v.call.shares.includes(i));
+      if (kind === 'account') onAccountVm(v);
+    },
+    location.origin,
+    deviceLabel()
+  );
+  // back from Discord at /?discord=1 (the proof in a cookie only discord/finish gets): the tab that started it finishes it
+  const back = new URLSearchParams(location.search).has('discord'),
+    flow = sessionStorage.discordFlow;
+  delete sessionStorage.discordFlow;
+  if (back) history.replaceState(null, '', location.pathname + location.hash); // not left in the address bar or history
+  if (back && flow) resume = flow;
+  else delete sessionStorage.discordRejoin;
+  if (sessionStorage.notice) notice(sessionStorage.notice); // "Signed in with Discord as …" from before a reload
+  delete sessionStorage.notice;
+  // Back from Discord's page can restore this one from the back/forward cache: the button works again, nothing waits
+  addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    signin.going = false;
+    delete sessionStorage.discordFlow;
+    delete sessionStorage.discordRejoin;
+  });
+  app.setSpeaker(iphone && speaker.on);
+  // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
+  addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
+  core.ready = true;
+}
+
+/** One command in pf-core's serde form: send('sendChat', {channel, text}). */
+export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
+/** Shares a file in chat (pf-wasm's files): gives back its chat message; throws over 1 GB, saying so. */
+export const shareFile = (file) => app.shareFile(file);
+/** A friend's file straight from them, checked against the card's name: a Blob, or a rejection with the status words. */
+export const downloadFile = (from, id, name, size, progress) => app.downloadFile(from, id, name, size, progress);
+/** One account command in pf-core's serde form: account('signOut', {everywhere: false}). */
+export const account = (t, c = null) => app.account(JSON.stringify({ t, c }));
+
+/** Sign in with Discord (`link`: confirm an older account's access). From the join card with a room filled in, that room
+ * is joined once Discord confirms (a newcomer under the account's name). */
+export function discordSignIn(link, address, password) {
+  Object.assign(signin, { error: '', notListed: '', going: true });
+  let rejoin = null;
+  try {
+    if (address.trim()) rejoin = roomUrl(location.origin, address) && { address, password }; // only a room this page can join
+  } catch {}
+  if (rejoin)
+    sessionStorage.discordRejoin = JSON.stringify(rejoin); // the round trip through Discord is a new page
+  else delete sessionStorage.discordRejoin;
+  account('discordStart', { link, web: true });
+}
+
+// --- The call's media (pf-wasm's calls): the mic, and on an iPhone the loudspeaker or the earpiece (web.md) ---
+export const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+// WebKit plays <audio> from the earpiece while the mic is open (bug 230902), Web Audio from the loudspeaker
+export const speaker = $state({ on: localStorage.speaker !== 'off' });
+export function setSpeaker(on) {
+  speaker.on = on;
+  localStorage.speaker = on ? 'on' : 'off';
+  app.setSpeaker(iphone && on);
+}
+/** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
+export const openMic = async () => (await app.openMic(), app.setTrim(mixer.trim));
+/** The To call strip's Trim in dB (±24, kept per device): the mixer's input gain; 0 sends the mic direct. */
+export const mixer = $state({ trim: Math.max(-24, Math.min(24, Number(localStorage.trim) || 0)) });
+export function setTrim(db) {
+  mixer.trim = db;
+  localStorage.trim = db;
+  app?.setTrim(db);
+}
+/** Saved scenes (pf-core's shapes, `localStorage.scenes`: a scene is the inputs and Protect, as on the computer). The web has
+ * one input, the To call mic: its Trim and Mute. Saving fails (false) at 12 scenes or when pf-core rejects the scene. */
+export const scenes = $state({ list: [] }); // read in start(), once pf-wasm is up
+const uuid = () => {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+};
+const keepScenes = (list) => {
+  const kept = JSON.parse(scenesFrom(JSON.stringify(list)));
+  if (kept.length !== list.length) return false;
+  scenes.list = kept;
+  localStorage.scenes = JSON.stringify(kept);
+  return true;
+};
+export const saveScene = (name) => {
+  const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: true };
+  return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input] }]);
+};
+export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
+export function loadScene(id) {
+  const inputs = scenes.list.find((s) => s.id === id)?.inputs ?? [];
+  const i = inputs.find((x) => x.label === 'To call') ?? inputs.find((x) => x.send);
+  if (!i) return;
+  setTrim(i.trim ?? 0);
+  if (i.muted && !me()?.muted) send('setMic', { muted: !!i.muted, deafened: !!me()?.deafened });
+}
+export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
+/** The camera: on in a call (its own tap), sent to every friend; a refusal says so as a notice. */
+export const camera = $state({ on: false });
+export async function setCamera(on) {
+  try {
+    if (on) await app.openCamera();
+    else app.closeCamera();
+    camera.on = on;
+    if (on && !me()?.voice) setCamera(false); // left the call while the browser asked
+  } catch (e) {
+    notice(`Camera: ${e?.message || e}`);
+  }
+}
+/** Screen share (#978): a browser with getDisplayMedia sends its screen (not an iPhone's, which has none) to the friends who
+ * watch it; res and fps are the chips' choices, kept per device. */
+export const canShare = !iphone && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+export const SHARE_SIZES = { 720: [1280, 720], 1080: [1920, 1080], 1440: [2560, 1440], source: [0, 0] };
+export const share = $state({
+  on: false,
+  /** the share has sound: the browser offered it (a tab or the whole screen on Chrome, not a window) */
+  sound: false,
+  include: localStorage.shareSound !== 'off',
+  res: localStorage.shareRes in SHARE_SIZES ? localStorage.shareRes : '1080',
+  fps: ['15', '30', '60'].includes(localStorage.shareFps) ? localStorage.shareFps : '60'
+});
+export function setShare(change) {
+  Object.assign(share, change);
+  localStorage.shareRes = share.res;
+  localStorage.shareFps = share.fps;
+  localStorage.shareSound = share.include ? 'on' : 'off';
+}
+/** Opens the browser's screen picker (in a tap) and sends the pick to the friends who watch; a refusal says so. */
+export async function startShare() {
+  try {
+    const [w, h] = SHARE_SIZES[share.res];
+    share.sound = await app.openShare(w, h, +share.fps, share.include, () => (share.on = share.sound = false));
+    share.on = true;
+    if (!me()?.voice) stopShare(); // left the call while the browser asked
+  } catch (e) {
+    if (e?.name !== 'NotAllowedError') notice(`Share: ${e?.message || e}`); // Cancel in the picker is no error
+  }
+}
+export function stopShare() {
+  app?.closeShare();
+  share.on = share.sound = false;
+}
+/** The friends whose share we watch (they send it only to those who do). */
+export const watching = $state({ ids: [] });
+export function watch(id, on) {
+  app.watch(id, on);
+  watching.ids = on ? [...watching.ids, id] : watching.ids.filter((i) => i !== id);
+}
+export const myShare = () => app.myShare();
+export const shareOf = (id) => app.share(id);
+/** The mic's peak now, 0 to 1 (the mixer's meter). */
+export const micLevel = () => app.micLevel();
+export const myCamera = () => app.myCamera();
+export const cameraOf = (id) => app.camera(id);
+
+// who made what (jam songs and takes), per install, as today's connect.ts ownerKey
+const ownerKey = () =>
+  (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_'));
+
+/** Joins `address` (a room name); throws the Room box's reason when it can't be joined from a browser. */
+export function join(address, name, password, retry = false) {
+  const url = roomUrl(location.origin, address);
+  Object.assign(session, { address: address.trim().toLowerCase(), url, password });
+  localStorage.name = name;
+  localStorage.address = session.address;
+  send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, ownerKey: ownerKey(), retry });
+}
+
+// Rooms joined on this device, newest first, with the password that worked (today's localStorage.rooms)
+const stored = () => {
+  try {
+    const r = JSON.parse(localStorage.rooms ?? '[]');
+    return Array.isArray(r) ? r.filter((x) => typeof x?.address === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+export const saved = $state({ rooms: stored() });
+const keep = (rooms) => {
+  saved.rooms = rooms;
+  localStorage.rooms = JSON.stringify(rooms);
+};
+export const saveRoom = (address, password) => keep([{ address, password, t: Date.now() }, ...saved.rooms.filter((r) => r.address !== address)].slice(0, 10));
+export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
+
+export const me = () => core.people.members.find((m) => m.isMe);
+/** The voice channel we're in, or null. */
+export const myVoice = () => {
+  const v = me()?.voice;
+  return v === undefined || v === false ? null : v;
+};

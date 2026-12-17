@@ -1,0 +1,135 @@
+//! `JamVm` (ADR-026): what the jam room's UI draws. The playhead, meters and peaks come by their own feeds (jam-next.md
+//! §1.1); this is the list, the open song as predicted, its locks, news, storage, transfers and the layout.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::news::Change;
+use super::storage::{Meter, Unused};
+
+/// The bottom pane (Logic's X for the mixer, E for the editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Bottom {
+    Mixer,
+    Editor,
+}
+
+/// Every track's height, or the default (S M L XL, as today's `HEIGHTS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TrackSize {
+    S,
+    #[default]
+    M,
+    L,
+    Xl,
+}
+
+/// The room's panes, remembered per user (the app keeps it: `JamEvent::Layout`, given back at `JamCmd::Init`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    /// Open by default, as in Logic (#958's decision 1).
+    pub inspector: bool,
+    pub bottom: Option<Bottom>,
+    pub size: TrackSize,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            inspector: true,
+            bottom: None,
+            size: TrackSize::M,
+        }
+    }
+}
+
+/// A row of the song list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SongRowVm {
+    pub id: String,
+    pub name: String,
+    pub by: String,
+    pub changed: f64,
+    pub tracks: u32,
+    /// Changed since you last closed it here.
+    pub news: bool,
+    /// Kept on this device: it opens offline.
+    pub kept: bool,
+}
+
+/// Someone's record lock on the open song.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LockVm {
+    pub name: String,
+    /// The tracks it holds; `None` the whole song (an older app's).
+    pub tracks: Option<Vec<Value>>,
+    pub mine: bool,
+}
+
+/// The open song.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SongVm {
+    pub id: String,
+    /// Today's song JSON with every pending edit applied (what the room will say, predicted); `None` until it comes.
+    pub song: Option<Arc<Value>>,
+    /// From this device's copy: edits wait for the room.
+    pub offline: bool,
+    /// Edits sent or waiting.
+    pub pending: usize,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub locks: Vec<LockVm>,
+    /// What's new since you were here, in timeline order.
+    pub news: Vec<Change>,
+    pub meter: Meter,
+    /// Your takes nothing plays ("Free up space").
+    pub unused: Vec<Unused>,
+    /// Takes in the room's own storage that "Move N takes to Google Drive" would move (shown with a Drive linked).
+    pub movable: usize,
+}
+
+/// A file going up or down.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransferVm {
+    pub id: String,
+    pub name: String,
+    pub up: bool,
+    /// Waiting to retry, with the room's words for why it didn't go.
+    pub error: Option<String>,
+    /// The take's file on this computer, for Save to a file.
+    pub path: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct JamVm {
+    pub revision: u64,
+    pub songs: Vec<SongRowVm>,
+    pub open: Option<SongVm>,
+    pub layout: Layout,
+    pub transfers: Vec<TransferVm>,
+    /// The one status line: a refusal, an edit someone's change undid, "Offline: …".
+    pub status: Option<String>,
+    /// Moving takes to Google Drive: "Moving `at` of `total`…", and whether Cancel was pressed.
+    pub moving: Option<MovingVm>,
+    /// The room clock, the click and the play for everyone.
+    pub together: super::together::TogetherVm,
+}
+
+/// A move to Google Drive under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovingVm {
+    /// The take under way, from 1.
+    pub at: usize,
+    pub total: usize,
+    /// Cancel was pressed: it stops after this take ("Stopping after this take…").
+    pub cancel: bool,
+}
+
+impl crate::vm::Revised for JamVm {
+    fn revision_mut(&mut self) -> &mut u64 {
+        &mut self.revision
+    }
+}

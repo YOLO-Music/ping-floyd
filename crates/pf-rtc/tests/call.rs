@@ -1,0 +1,549 @@
+//! Next ↔ Next, headless: two `Calls` in one process on localhost, signalled through each other as the room would
+//! relay them. Each sends a tone from a fake engine call bus; each must hear the other's, both ways, and the
+//! instrument track must arrive labelled as the instrument. Nothing is played: the audio only goes into rings.
+#![cfg(any(windows, target_os = "macos"))]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use pf_proto::{ClientMsg, MemberId, ServerMsg, SessionDescription, Signal};
+use pf_rtc::{
+    CHANNELS, Calls, Config, FRAME, Frame, Incoming, Input, Link, Mode, Output, Path, Picture, Pixels, TARGET,
+    TrackKind, VideoFeed, VideoKind, VideoSend, ring,
+};
+use rtrb::{Producer, RingBuffer};
+
+/// Pushes `hz` into the ring 10 ms at a time, in real time, like the engine's callback would.
+fn tone(mut ring: Producer<f32>, hz: f32, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let (mut phase, mut next) = (0f32, Instant::now());
+        while !stop.load(Ordering::Relaxed) {
+            next += Duration::from_millis(10);
+            if let Some(wait) = next.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            for _ in 0..FRAME {
+                let s = phase.sin() * 0.3;
+                phase = (phase + TAU * hz / 48_000.0) % TAU;
+                let _ = ring.push(s);
+                let _ = ring.push(s);
+            }
+        }
+    });
+}
+
+/// Amplitude of `hz` in channel 0 of interleaved stereo (Goertzel).
+fn level(x: &[f32], hz: f32) -> f32 {
+    let k = 2.0 * (TAU * hz / 48_000.0).cos();
+    let (mut s1, mut s2, mut n) = (0f32, 0f32, 0f32);
+    for f in x.chunks(CHANNELS) {
+        let s0 = f[0] + k * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+        n += 1.0;
+    }
+    2.0 * (s1 * s1 + s2 * s2 - k * s1 * s2).max(0.0).sqrt() / n
+}
+
+/// Takes 2 s of what a received track has delivered, as it arrives. Not by the clock: under load WebRTC's
+/// frames come late, and a clocked reader with ~15 ms in hand plays that lateness as silence (#1109).
+fn listen(incoming: &mut Incoming) -> Vec<f32> {
+    let mut all = Vec::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    while all.len() < 96_000 * CHANNELS && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+        // `read` plays only from a primed ring: waiting for the prime, it never pads with silence
+        let frames = incoming.frames();
+        if frames >= TARGET {
+            let mut block = vec![0f32; frames * CHANNELS];
+            incoming.read(&mut block);
+            all.extend_from_slice(&block);
+        }
+    }
+    all
+}
+
+/// The median of `hz`'s level over 20 ms windows: a gap or a phase jump spoils only its own window.
+fn median_level(x: &[f32], hz: f32) -> f32 {
+    let mut levels: Vec<f32> = x
+        .as_chunks::<{ 960 * CHANNELS }>()
+        .0
+        .iter()
+        .map(|w| level(w, hz))
+        .collect();
+    levels.sort_by(f32::total_cmp);
+    levels[levels.len() / 2]
+}
+
+/// One test's calls at a time, as the app runs one `Calls` per process: four tests making seven factories at once
+/// segfaulted the macOS runner within half a second (run 49967703041), where one test alone had passed.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner) // a failed test mustn't fail the rest
+}
+
+type Heard = mpsc::Sender<(u32, MemberId, TrackKind, Incoming)>;
+
+fn side(
+    me: u32,
+    hz: f32,
+    stop: &Arc<AtomicBool>,
+    tracks: Heard,
+) -> (Calls, tokio::sync::mpsc::UnboundedReceiver<Output>) {
+    let (bus, voice) = RingBuffer::new(FRAME * CHANNELS * 10);
+    tone(bus, hz, Arc::clone(stop));
+    let config = Config {
+        me: MemberId(me),
+        ice_servers: Vec::new(),
+        voice: Box::new(voice),
+        reference: None,
+        // in-process rings, as the engine's shared memory would be (#947)
+        received: Box::new(move |from, kind| {
+            let (sink, incoming) = ring();
+            let _ = tracks.send((me, from.clone(), kind, incoming));
+            Box::new(sink)
+        }),
+        mode: Mode::Music,
+        field_trials: pf_rtc::FIELD_TRIALS.into(),
+        loopback: true,
+    };
+    Calls::start(config).unwrap()
+}
+
+#[test]
+fn next_calls_next_both_ways_with_an_instrument_track() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks_tx, tracks) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks_tx.clone());
+    let (b, b_out) = side(2, 880.0, &stop, tracks_tx);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let open = Arc::new(AtomicBool::new(true));
+    let relays = vec![
+        relay(&runtime, a_out, 1, Some(Arc::clone(&b)), (&open, &stop), None),
+        relay(&runtime, b_out, 2, Some(Arc::clone(&a)), (&open, &stop), None),
+    ];
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    b.send(Input::Members(vec![MemberId(1)])).unwrap();
+    let (instrument, instrument_bus) = RingBuffer::new(FRAME * CHANNELS * 10);
+    tone(instrument, 660.0, Arc::clone(&stop));
+    a.send(Input::Instrument(Box::new(instrument_bus))).unwrap();
+
+    let mut got = Vec::new();
+    while got.len() < 3 {
+        got.push(
+            tracks
+                .recv_timeout(Duration::from_secs(20))
+                .expect("a track within 20 s"),
+        );
+    }
+    std::thread::sleep(Duration::from_millis(500)); // past the jitter buffer's start
+    for (at, from, kind, mut incoming) in got {
+        let heard = listen(&mut incoming);
+        let (want, not) = match (at, kind) {
+            (2, TrackKind::Voice) => (440.0, 880.0),
+            (2, TrackKind::Instrument) => (660.0, 440.0),
+            (1, TrackKind::Voice) => (880.0, 440.0),
+            other => panic!("unexpected track {other:?}"),
+        };
+        assert_eq!(from, MemberId(3 - at));
+        let (yes, no) = (median_level(&heard, want), median_level(&heard, not));
+        // sent at 0.3; Opus at 510 kbps keeps it within a dB or two
+        assert!(
+            yes > 0.15 && no < 0.05,
+            "{at} heard {want} Hz at {yes:.3} and {not} Hz at {no:.3}"
+        );
+    }
+    hang_up(&runtime, &stop, relays, vec![a, b]);
+}
+
+/// What a side did, for the tests that watch its signalling.
+#[derive(Debug)]
+enum Seen {
+    Signal(Signal),
+    Connected,
+    Track(TrackKind),
+    Stats(Link),
+    Video(VideoKind, tokio::sync::mpsc::Receiver<Picture>),
+    Watching(bool),
+}
+
+/// The room's relay: what `out`'s side sends `to` the other arrives at `other` `from` it. While `open` is off it
+/// holds what comes, in order, and lets it all through once it's on again. `seen` gets a copy of everything. It
+/// ends with `stop`, letting go of `other` so the test can hang up.
+fn relay(
+    runtime: &tokio::runtime::Runtime,
+    mut out: tokio::sync::mpsc::UnboundedReceiver<Output>,
+    me: u32,
+    other: Option<Arc<Calls>>,
+    (open, stop): (&Arc<AtomicBool>, &Arc<AtomicBool>),
+    seen: Option<mpsc::Sender<Seen>>,
+) -> tokio::task::JoinHandle<()> {
+    let (open, stop) = (Arc::clone(open), Arc::clone(stop));
+    runtime.spawn(async move {
+        let mut held = Vec::new();
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        while !stop.load(Ordering::Relaxed) {
+            tokio::select! {
+                o = out.recv() => {
+                    let Some(o) = o else { break };
+                    let copy = match &o {
+                        Output::Send(ClientMsg::Signal { data, .. }) => Some(Seen::Signal(data.clone())),
+                        Output::Connected(_) => Some(Seen::Connected),
+                        Output::Track { kind, .. } => Some(Seen::Track(*kind)),
+                        Output::Stats { link, .. } => Some(Seen::Stats(*link)),
+                        Output::Watching { watching, .. } => Some(Seen::Watching(*watching)),
+                        _ => None,
+                    };
+                    let o = match o {
+                        Output::Video { kind, frames, .. } => {
+                            if let Some(seen) = &seen {
+                                let _ = seen.send(Seen::Video(kind, frames));
+                            }
+                            continue;
+                        }
+                        o => o,
+                    };
+                    if let (Some(seen), Some(copy)) = (&seen, copy) {
+                        let _ = seen.send(copy);
+                    }
+                    if let Output::Send(ClientMsg::Signal { data, .. }) = o {
+                        held.push(data);
+                    }
+                }
+                _ = tick.tick() => {}
+            }
+            if open.load(Ordering::Relaxed)
+                && let Some(other) = &other
+            {
+                for data in held.drain(..) {
+                    let _ = other.send(Input::Server(ServerMsg::Signal {
+                        from: MemberId(me),
+                        data,
+                    }));
+                }
+            }
+        }
+    })
+}
+
+/// Ends a test as the app ends its calls: the tones and relays stop, then each `Calls` closes and waits until its
+/// peers, call thread and factory are gone. Only dropped, the runtime's end cancelled the calls tasks mid-teardown
+/// (the relays held each side, so nothing else ended them), and the next test's factory came up beside the old one:
+/// a segfault every few dozen runs (#1109).
+fn hang_up(
+    runtime: &tokio::runtime::Runtime,
+    stop: &AtomicBool,
+    relays: Vec<tokio::task::JoinHandle<()>>,
+    calls: Vec<Arc<Calls>>,
+) {
+    stop.store(true, Ordering::Relaxed);
+    runtime.block_on(async {
+        for r in relays {
+            r.await.unwrap();
+        }
+        for c in calls {
+            Arc::into_inner(c).expect("only the test holds it").close().await;
+        }
+    });
+}
+
+fn offer(s: &Seen) -> bool {
+    matches!(s, Seen::Signal(Signal::Description { description }) if description.kind == "offer")
+}
+
+fn next(seen: &mpsc::Receiver<Seen>, secs: u64, what: &str, f: impl Fn(&Seen) -> bool) -> Instant {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if let Ok(s) = seen.recv_timeout(left)
+            && f(&s)
+        {
+            return Instant::now();
+        }
+    }
+    panic!("no {what} within {secs} s");
+}
+
+/// The starter's 10 s watchdog: a friend that never answers gets `{reset}` and a fresh offer.
+#[test]
+fn the_starter_rebuilds_a_call_that_never_connects() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks, _) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks);
+    let (seen_tx, seen) = mpsc::channel();
+    let relays = vec![relay(
+        &runtime,
+        a_out,
+        1,
+        None,
+        (&Arc::new(AtomicBool::new(true)), &stop),
+        Some(seen_tx),
+    )];
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    let first = next(&seen, 5, "first offer", offer);
+    let reset = next(&seen, 15, "reset", |s| {
+        matches!(s, Seen::Signal(Signal::Reset { reset: true }))
+    });
+    assert!(
+        reset - first >= Duration::from_secs(9),
+        "reset after {:?}",
+        reset - first
+    );
+    next(&seen, 5, "the rebuilt call's offer", offer);
+    hang_up(&runtime, &stop, relays, vec![Arc::new(a)]);
+}
+
+/// Only an offer from a member of our voice channel opens our end; a stray answer does nothing.
+#[test]
+fn a_non_member_offer_and_a_stray_answer_are_refused() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks, _) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
+    let (b, b_out) = side(2, 880.0, &stop, tracks);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (seen_tx, seen) = mpsc::channel();
+    let open = Arc::new(AtomicBool::new(true));
+    let relays = vec![
+        relay(&runtime, a_out, 1, Some(Arc::clone(&b)), (&open, &stop), None),
+        relay(&runtime, b_out, 2, None, (&open, &stop), Some(seen_tx)),
+    ];
+    b.send(Input::Members(vec![])).unwrap(); // b isn't in a's voice channel
+    b.send(Input::Server(ServerMsg::Signal {
+        from: MemberId(1),
+        data: Signal::Description {
+            description: SessionDescription {
+                kind: "answer".into(),
+                sdp: "v=0\r\n".into(),
+            },
+        },
+    }))
+    .unwrap();
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    let said: Vec<Seen> = std::iter::from_fn(|| seen.recv_timeout(Duration::from_secs(3)).ok()).collect();
+    assert!(said.is_empty(), "b answered: {said:?}");
+    hang_up(&runtime, &stop, relays, vec![a, b]);
+}
+
+/// Both sides add their instrument track at once, so both offer at once: the polite side (the higher id) rolls
+/// its offer back and answers, and both instrument tracks still arrive.
+#[test]
+fn an_offer_collision_rolls_back_the_polite_side() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks, _) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
+    let (b, b_out) = side(2, 880.0, &stop, tracks);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (a_seen_tx, a_seen) = mpsc::channel();
+    let (b_seen_tx, b_seen) = mpsc::channel();
+    let open = Arc::new(AtomicBool::new(true));
+    let relays = vec![
+        relay(
+            &runtime,
+            a_out,
+            1,
+            Some(Arc::clone(&b)),
+            (&open, &stop),
+            Some(a_seen_tx),
+        ),
+        relay(
+            &runtime,
+            b_out,
+            2,
+            Some(Arc::clone(&a)),
+            (&open, &stop),
+            Some(b_seen_tx),
+        ),
+    ];
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    b.send(Input::Members(vec![MemberId(1)])).unwrap();
+    next(&a_seen, 20, "a connected", |s| matches!(s, Seen::Connected));
+    next(&b_seen, 20, "b connected", |s| matches!(s, Seen::Connected));
+    // the real report fills what the link needs: a loopback call is host to host
+    next(
+        &a_seen,
+        5,
+        "a's link",
+        |s| matches!(s, Seen::Stats(l) if l.connected && l.path == Some(Path::DirectHost)),
+    );
+
+    open.store(false, Ordering::Relaxed); // hold both offers so each lands while the other's is out
+    for side in [&a, &b] {
+        let (bus, ring) = RingBuffer::new(FRAME * CHANNELS * 10);
+        tone(bus, 660.0, Arc::clone(&stop));
+        side.send(Input::Instrument(Box::new(ring))).unwrap();
+    }
+    next(&a_seen, 5, "a's offer", offer);
+    next(&b_seen, 5, "b's offer", offer);
+    open.store(true, Ordering::Relaxed);
+    let instrument = |s: &Seen| matches!(s, Seen::Track(TrackKind::Instrument));
+    next(&a_seen, 20, "b's instrument at a", instrument);
+    next(&b_seen, 20, "a's instrument at b", instrument);
+    hang_up(&runtime, &stop, relays, vec![a, b]);
+}
+
+/// Pushes a 640×360 frame of one colour at 30 fps until stopped: NV12 grey (a shade lighter every other frame: a
+/// screencast sends nothing while the screen stays still), or BGRA blue.
+fn frames(feed: VideoFeed, nv12: bool, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let (w, h) = (640u32, 360u32);
+        let grey = |y: u8| [vec![y; (w * h) as usize], vec![128u8; (w * h / 2) as usize]].concat();
+        let greys = [grey(198), grey(204)];
+        let blue: Vec<u8> = [255u8, 0, 0, 255].repeat((w * h) as usize);
+        let mut n = 0;
+        while !stop.load(Ordering::Relaxed) {
+            n += 1;
+            let pixels = if nv12 {
+                Pixels::Nv12 {
+                    stride: w,
+                    data: &greys[n % 2],
+                }
+            } else {
+                Pixels::Bgra {
+                    stride: w * 4,
+                    data: &blue,
+                }
+            };
+            feed.push(&Frame {
+                width: w,
+                height: h,
+                pixels,
+            });
+            std::thread::sleep(Duration::from_millis(33));
+        }
+    });
+}
+
+/// The next picture within 20 s, or `None` once the video ended.
+fn picture(frames: &mut tokio::sync::mpsc::Receiver<Picture>) -> Option<Picture> {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        match frames.try_recv() {
+            Ok(p) => return Some(p),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return None,
+            Err(_) => {
+                assert!(Instant::now() < end, "no picture within 20 s");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+fn watch(from: u32, on: bool) -> Input {
+    Input::Server(ServerMsg::Signal {
+        from: MemberId(from),
+        data: Signal::Watch { watch: on },
+    })
+}
+
+/// Video (#1002): a's share and camera reach b as a screen and a camera (by the camera's label), as pictures of the
+/// colours sent; b's `{watch: false}` reaches a; stopping the share ends b's pictures of it, the camera goes on.
+#[test]
+fn a_share_and_a_camera_arrive_as_pictures_and_a_stopped_share_ends() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks, _) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
+    let (b, b_out) = side(2, 880.0, &stop, tracks);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (a_seen_tx, a_seen) = mpsc::channel();
+    let (b_seen_tx, b_seen) = mpsc::channel();
+    let open = Arc::new(AtomicBool::new(true));
+    let relays = vec![
+        relay(
+            &runtime,
+            a_out,
+            1,
+            Some(Arc::clone(&b)),
+            (&open, &stop),
+            Some(a_seen_tx),
+        ),
+        relay(
+            &runtime,
+            b_out,
+            2,
+            Some(Arc::clone(&a)),
+            (&open, &stop),
+            Some(b_seen_tx),
+        ),
+    ];
+    let (screen, camera) = (VideoFeed::default(), VideoFeed::default());
+    frames(screen.clone(), true, Arc::clone(&stop));
+    frames(camera.clone(), false, Arc::clone(&stop));
+    let send = |feed: &VideoFeed| {
+        Some(VideoSend {
+            feed: feed.clone(),
+            bitrate: 2_000_000,
+            fps: 30,
+        })
+    };
+    let kinds = [(VideoKind::Screen, &screen), (VideoKind::Camera, &camera)];
+    for (kind, feed) in kinds {
+        a.send(Input::Video { kind, send: send(feed) }).unwrap();
+    }
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    b.send(Input::Members(vec![MemberId(1)])).unwrap();
+
+    let mut got = std::collections::HashMap::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    while got.len() < 2 {
+        let left = end
+            .checked_duration_since(Instant::now())
+            .expect("both videos within 20 s");
+        if let Ok(Seen::Video(kind, frames)) = b_seen.recv_timeout(left) {
+            got.insert(kind, frames);
+        }
+    }
+    let mut screen_frames = got.remove(&VideoKind::Screen).expect("a screen");
+    let mut camera_frames = got.remove(&VideoKind::Camera).expect("a camera");
+    std::thread::sleep(Duration::from_secs(2)); // past the black frames a source sends before its first capture
+    let _ = (screen_frames.try_recv(), camera_frames.try_recv());
+    let mid = |p: &Picture| {
+        let i = ((p.height / 2 * p.width + p.width / 2) * 4) as usize;
+        [p.bgra[i], p.bgra[i + 1], p.bgra[i + 2]]
+    };
+    let s = picture(&mut screen_frames).expect("a screen picture");
+    assert_eq!((s.width, s.height), (640, 360));
+    let grey = mid(&s);
+    assert!(grey.iter().all(|c| (190..=235).contains(c)), "grey: {grey:?}");
+    let c = picture(&mut camera_frames).expect("a camera picture");
+    let [bl, gr, re] = mid(&c);
+    assert!(bl > 180 && gr < 70 && re < 70, "blue: {:?}", [bl, gr, re]);
+
+    a.send(watch(2, false)).unwrap();
+    next(&a_seen, 5, "a hears b isn't watching", |s| {
+        matches!(s, Seen::Watching(false))
+    });
+    a.send(watch(2, true)).unwrap();
+
+    a.send(Input::Video {
+        kind: VideoKind::Screen,
+        send: None,
+    })
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    while picture(&mut screen_frames).is_some() {
+        assert!(
+            Instant::now() < end,
+            "the share still sends pictures 15 s after it stopped"
+        );
+    }
+    assert!(picture(&mut camera_frames).is_some(), "the camera goes on");
+    hang_up(&runtime, &stop, relays, vec![a, b]);
+}

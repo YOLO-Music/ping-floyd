@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>app.pingfloyd.next</string>
+	<key>CFBundleName</key>
+	<string>Ping Floyd Next</string>
+	<key>CFBundleDisplayName</key>
+	<string>Ping Floyd Next</string>
+	<key>CFBundleExecutable</key>
+	<string>pf-desktop</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>VERSION</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.pingfloyd.next</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>pingfloyd</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Ping Floyd Next uses your microphone for voice chat.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Ping Floyd Next shows your camera to friends when you turn it on.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Ping Floyd Next captures system audio when you share your screen.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Ping Floyd Next connects directly to your friends for voice and screen sharing.</string>
+</dict>
+</plist>

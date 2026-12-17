@@ -1,0 +1,4 @@
+[
+  {"t":"emoji","do":"add","name":"party","pic":"data:image/png;base64,AAAA"},
+  {"t":"emoji","do":"remove","name":"party"}
+]

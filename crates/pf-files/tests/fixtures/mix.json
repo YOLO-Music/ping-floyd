@@ -1,0 +1,121 @@
+{
+ "from": 1000,
+ "to": 4000,
+ "buffers": {
+  "s1": [
+   2,
+   2500,
+   10
+  ],
+  "s2": [
+   2,
+   2000,
+   11
+  ],
+  "m1": [
+   1,
+   1500,
+   12
+  ],
+  "m2": [
+   1,
+   1500,
+   13
+  ]
+ },
+ "tracks": [
+  {
+   "gain": 0.8,
+   "pan": -0.3,
+   "stereo": true,
+   "clips": [
+    {
+     "blob": "s1",
+     "start": 500,
+     "in": 100,
+     "length": 2000,
+     "gain": 1.5,
+     "fadeIn": 300,
+     "fadeOut": 400
+    },
+    {
+     "blob": "m1",
+     "start": 2600,
+     "in": 0,
+     "length": 5000,
+     "gain": 1,
+     "fadeIn": 0,
+     "fadeOut": 0
+    }
+   ]
+  },
+  {
+   "gain": 1.2,
+   "pan": 0.5,
+   "stereo": false,
+   "clips": [
+    {
+     "blob": "s2",
+     "start": 1200,
+     "in": 0,
+     "length": 1800,
+     "gain": 1,
+     "fadeIn": 0,
+     "fadeOut": 250
+    },
+    {
+     "blob": "m2",
+     "start": 1500,
+     "in": 50,
+     "length": 1000,
+     "gain": 0.7,
+     "fadeIn": 100,
+     "fadeOut": 0
+    },
+    {
+     "blob": "s1",
+     "start": 2800,
+     "in": 0,
+     "length": 720,
+     "gain": 1,
+     "fadeIn": 50,
+     "fadeOut": 240
+    },
+    {
+     "blob": "s2",
+     "start": 3280,
+     "in": 480,
+     "length": 720,
+     "gain": 1,
+     "fadeIn": 240,
+     "fadeOut": 80
+    }
+   ]
+  },
+  {
+   "gain": 0.9,
+   "pan": 0.2,
+   "stereo": true,
+   "clips": [
+    {
+     "blob": "m2",
+     "start": 1000,
+     "in": 0,
+     "length": 4800,
+     "gain": 1,
+     "fadeIn": 2000,
+     "fadeOut": 0
+    },
+    {
+     "blob": "s2",
+     "start": 3000,
+     "in": 0,
+     "length": 4000,
+     "gain": 1,
+     "fadeIn": 1500,
+     "fadeOut": 1500
+    }
+   ]
+  }
+ ]
+}

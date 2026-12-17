@@ -1,0 +1,309 @@
+//! The jam engine as the jam room drives it (#1023): the core's plan (`EngineCmd::SongLoad`/`SongPatch`) kept and sent
+//! whole as pf-engine's `JamSong` (the engine decodes only files new to it), the transport's Play, Stop, seek and
+//! cycle, and the playhead read back from the engine's shared memory.
+
+use std::collections::HashSet;
+
+use pf_core::jam::engine::{EngineCmd, TrackPlan};
+use pf_core::jam::together::Grid;
+use pf_core::{MixerCommand, MixerVm};
+use pf_engine::{JamArmTake, JamHandle, JamPiece, JamTrack, Request};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
+
+/// The song as the engine has it, and where its commands go (`None`: no engine, the playhead runs on the clock).
+#[derive(Default)]
+pub struct Player {
+    engine: Option<JamHandle>,
+    /// The mixer, which opens the device while a song is open.
+    mixer: Option<UnboundedSender<MixerCommand>>,
+    /// The mixer's strips, in the engine's order: what a take can record.
+    strips: Option<watch::Receiver<MixerVm>>,
+    /// The click the engine was last told.
+    clicked: Option<(bool, f64, u32)>,
+    plan: Vec<TrackPlan>,
+    /// The cycle the engine was last told.
+    looped: Option<(f64, f64)>,
+    /// Your solo (track ids): only these play while any is soloed.
+    solo: Vec<serde_json::Value>,
+    /// Mix mode: each track (its id as JSON text) with a rack plays into this stem.
+    stems: Vec<(String, usize)>,
+}
+
+impl Player {
+    /// The engine's jam side and the mixer, either `None` (a test, or no engine started).
+    pub fn new(
+        engine: Option<JamHandle>,
+        mixer: Option<UnboundedSender<MixerCommand>>,
+        strips: Option<watch::Receiver<MixerVm>>,
+    ) -> Self {
+        Self {
+            engine,
+            mixer,
+            strips,
+            ..Self::default()
+        }
+    }
+
+    /// The core's plan changed: the song goes to the engine whole.
+    pub fn plan(&mut self, cmd: EngineCmd) {
+        if apply(&mut self.plan, cmd) {
+            self.send_song();
+        }
+    }
+
+    /// Your solo (it's your own, never the song's): the song goes again when it changed.
+    pub fn solo(&mut self, ids: Vec<serde_json::Value>) {
+        if ids != self.solo {
+            self.solo = ids;
+            self.send_song();
+        }
+    }
+
+    fn send_song(&self) {
+        let tracks = self
+            .plan
+            .iter()
+            .map(|t| {
+                let mut j = track(t);
+                j.mute |= !self.solo.is_empty() && !self.solo.contains(&t.id);
+                let id = t.id.to_string();
+                j.stem = self.stems.iter().find(|(k, _)| *k == id).map(|&(_, n)| n);
+                j
+            })
+            .collect();
+        self.send(&Request::JamSong { tracks });
+    }
+
+    /// Mix mode's stems (track id as JSON text, stem): the song goes again when they changed.
+    pub fn stems(&mut self, stems: Vec<(String, usize)>) {
+        if stems != self.stems {
+            self.stems = stems;
+            self.send_song();
+        }
+    }
+
+    /// The song's tracks as the engine plays them.
+    pub fn tracks(&self) -> &[TrackPlan] {
+        &self.plan
+    }
+
+    /// Tells the mixer (Mix mode's racks, its slots).
+    pub fn mixer(&self, cmd: MixerCommand) {
+        if let Some(m) = &self.mixer {
+            let _ = m.send(cmd);
+        }
+    }
+
+    /// The mixer's view, as it changes.
+    pub fn mixer_vms(&self) -> Option<watch::Receiver<MixerVm>> {
+        self.strips.clone()
+    }
+
+    /// A song opened (or closed): the device opens for it (or may close).
+    pub fn hold(&self, open: bool) {
+        if let Some(m) = &self.mixer {
+            let _ = m.send(MixerCommand::Jam(open));
+        }
+    }
+
+    /// Play from sample `from`.
+    pub fn play(&self, from: f64) {
+        self.play_lead(from, 0.0);
+    }
+
+    /// Play from sample `from` after `lead` samples of the click alone (a count-in before the song's start).
+    pub fn play_lead(&self, from: f64, lead: f64) {
+        self.send(&Request::JamPlay { from, lead });
+    }
+
+    /// Play from sample `from` so it is heard at `at` (ms since the epoch on this computer): a play for everyone.
+    pub fn play_at(&self, from: f64, at: f64) {
+        self.send(&Request::JamPlayAt { from, at });
+    }
+
+    /// The click for everyone on its grid (`None`: stopped).
+    pub fn group_click(&self, grid: Option<Grid>) {
+        self.send(&Request::JamGroupClick {
+            on: grid.is_some(),
+            at: grid.map_or(0.0, |g| g.at),
+            bpm: grid.map_or(120.0, |g| g.bpm),
+            beats: grid.map_or(4, |g| g.beats),
+            level: 0.5,
+        });
+    }
+
+    /// Whether there's an engine to record with.
+    pub fn can_record(&self) -> bool {
+        self.engine.is_some()
+    }
+
+    /// The mixer's strips as (key, name), in the engine's order.
+    pub fn strips(&self) -> Vec<(String, String)> {
+        self.strips.as_ref().map_or_else(Vec::new, |s| {
+            s.borrow()
+                .strips
+                .iter()
+                .map(|s| (s.id.0.to_string(), s.name.clone()))
+                .collect()
+        })
+    }
+
+    /// Arms these strips (by place), each into its file.
+    pub fn arm(&self, takes: Vec<JamArmTake>) {
+        self.send(&Request::JamArm { takes, adjust: 0.0 });
+    }
+
+    /// Records the armed strips while the song plays, or ends the take.
+    pub fn record(&self, on: bool) {
+        self.send(&Request::JamRecord { on });
+    }
+
+    /// The metronome (and the count-in's tempo), sent only when it changed.
+    pub fn click(&mut self, on: bool, bpm: f64, beats: u32) {
+        if self.clicked != Some((on, bpm, beats)) {
+            self.clicked = Some((on, bpm, beats));
+            self.send(&Request::JamClick {
+                on,
+                bpm,
+                beats,
+                level: 0.5,
+            });
+        }
+    }
+
+    /// Stop where it is.
+    pub fn stop(&self) {
+        self.send(&Request::JamStop);
+    }
+
+    /// Jump to sample `to` while playing.
+    pub fn seek(&self, to: f64) {
+        self.send(&Request::JamSeek { to });
+    }
+
+    /// The cycle (`None`: off), sent only when it changed.
+    pub fn cycle(&mut self, span: Option<(f64, f64)>) {
+        if span != self.looped {
+            self.looped = span;
+            self.send(&Request::JamLoop { span });
+        }
+    }
+
+    /// Where the engine plays, while it plays (a device that isn't open never does).
+    pub fn playing_at(&self) -> Option<f64> {
+        let (at, on) = self.engine.as_ref()?.position();
+        on.then_some(at)
+    }
+
+    fn send(&self, r: &Request) {
+        if let Some(e) = &self.engine {
+            e.send(r);
+        }
+    }
+}
+
+/// `cmd` onto `plan`; false for an engine command that isn't the song's.
+fn apply(plan: &mut Vec<TrackPlan>, cmd: EngineCmd) -> bool {
+    match cmd {
+        EngineCmd::SongLoad { tracks, .. } => *plan = tracks,
+        EngineCmd::SongPatch { upsert, remove, mix } => {
+            let gone: HashSet<&str> = remove.iter().map(String::as_str).collect();
+            for t in plan.iter_mut() {
+                t.pieces.retain(|p| !gone.contains(p.id.as_str()));
+            }
+            for (id, p) in upsert {
+                if let Some(t) = plan.iter_mut().find(|t| t.id == id) {
+                    t.pieces.retain(|q| q.id != p.id);
+                    t.pieces.push(p);
+                }
+            }
+            for (id, m) in mix {
+                if let Some(t) = plan.iter_mut().find(|t| t.id == id) {
+                    t.mix = m;
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn track(t: &TrackPlan) -> JamTrack {
+    JamTrack {
+        gain: t.mix.gain,
+        pan: t.mix.pan,
+        mono: t.mix.mono,
+        mute: t.mix.mute,
+        stem: None,
+        pieces: t
+            .pieces
+            .iter()
+            .map(|p| JamPiece {
+                path: p.path.clone().into(),
+                start: p.start,
+                at: p.at,
+                len: p.len,
+                gain: p.gain,
+                fade_in: p.fade_in,
+                fade_out: p.fade_out,
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp)]
+mod tests {
+    use super::*;
+    use pf_core::jam::engine::{Mix, plan};
+    use serde_json::{Value, json};
+
+    fn song(start: u32, gain: f64, mute: bool) -> Value {
+        json!({ "id": "s", "tracks": [
+            { "id": 1, "gain": gain, "mute": mute, "clips": [{ "id": 2, "blob": "b1", "ext": "wav", "start": start, "in": 0, "length": 480 }] },
+            { "id": 3, "clips": [{ "id": 4, "blob": "b2", "ext": "wav", "start": 0, "in": 0, "length": 480 }] },
+        ] })
+    }
+
+    /// A patch applied to the kept plan gives the plan the core has: what the engine plays matches the song.
+    #[test]
+    fn a_patch_keeps_the_plan_the_cores() {
+        let path = |p: &pf_core::jam::pass::Played| Some(format!("cache/{}.wav", p.blob));
+        let (a, b) = (
+            plan(&song(0, 1.0, false), &[], path),
+            plan(&song(960, 0.5, true), &[], path),
+        );
+        let mut kept = Vec::new();
+        assert!(apply(
+            &mut kept,
+            EngineCmd::SongLoad {
+                key: "s".into(),
+                tracks: a.clone()
+            }
+        ));
+        assert_eq!(kept, a);
+        let moved = pf_core::jam::engine::patch(&a, &b).unwrap();
+        assert!(apply(&mut kept, moved));
+        assert_eq!(kept, b);
+        assert!(!apply(&mut kept, EngineCmd::Stop), "not the song's");
+
+        let first = track(&kept[0]);
+        assert_eq!((first.gain, first.mute, first.pieces.len()), (0.5, true, 1));
+        assert_eq!(
+            (first.pieces[0].start, first.pieces[0].path.to_str()),
+            (960.0, Some("cache/b1.wav"))
+        );
+        // a track the patch doesn't name keeps its mix
+        assert_eq!(
+            kept[1].mix,
+            Mix {
+                gain: 1.0,
+                pan: 0.0,
+                mono: false,
+                mute: false,
+                eq: None
+            }
+        );
+    }
+}

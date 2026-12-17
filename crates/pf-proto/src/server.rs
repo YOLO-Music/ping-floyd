@@ -1,0 +1,363 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{
+    ChatMessage, DirectMessage, Emoji, Fx, GifResult, Grant, IceServer, JamChat, JamListItem, JamTicket, Loop,
+    MagicWords, Member, MemberId, Ms, MsgId, OfflineMember, Profile, RoomEvent, SearchHit, Signal, SongBody, SongId,
+    Sound,
+};
+
+/// A full welcome: `createRoom().welcome` in `shared/room-core.ts`. Fields marked optional are the ones an older server
+/// lacks (no `resume`, no `voiceChannels`, ...) or that only the room server sends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct FullWelcome {
+    pub v: u32,
+    pub id: MemberId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<bool>,
+    pub channels: Vec<String>,
+    pub topics: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_channels: Option<Vec<String>>,
+    pub history: BTreeMap<String, Vec<ChatMessage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mine: Option<Vec<MsgId>>,
+    pub pics: BTreeMap<String, String>,
+    pub profiles: BTreeMap<String, Profile>,
+    pub board: Vec<Sound>,
+    pub emoji: Vec<Emoji>,
+    pub jams: Vec<JamListItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jam_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ee: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub babytalk: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baby_seed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ice_servers: Option<Vec<IceServer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<Vec<OfflineMember>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_max: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// A lite welcome (`lite: true`): no resume, TURN, pictures, profiles, events or peek key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct LiteWelcome {
+    pub v: u32,
+    pub id: MemberId,
+    pub lite: bool,
+    pub channels: Vec<String>,
+    pub voice_channels: Vec<String>,
+    pub history: BTreeMap<String, Vec<ChatMessage>>,
+    pub mine: Vec<MsgId>,
+    pub latest: BTreeMap<String, Ms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// The lite welcome has `lite` and a full one doesn't, so the lite one is tried first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+#[serde(untagged)]
+pub enum Welcome {
+    Lite(LiteWelcome),
+    Full(Box<FullWelcome>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorCode {
+    PrivateServer,
+    Deleted,
+}
+
+/// Search, sounds, GIFs and previews answer with their `results`, or an `error`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct SearchAnswer {
+    pub q: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<Vec<SearchHit>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct SoundsAnswer {
+    pub q: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<Vec<Sound>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Worker: `results` come from KLIPY; the host answers `error`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct GifsAnswer {
+    pub q: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<Vec<GifResult>>,
+    /// KLIPY's next-page token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A link preview as the worker found it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct LinkPreview {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    // The thumb is a video (a GIF as mp4/webm), not an image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<bool>,
+}
+
+/// Worker: a preview (none for a page without one), or an error. The host answers `error` only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PreviewAnswer {
+    pub url: String,
+    /// `null` with an `error` is the worker's "no preview for that link" (cached); absent is a retry later or a host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(with = "crate::double_option")]
+    #[ts(type = "import('./LinkPreview').LinkPreview | null", optional)]
+    pub preview: Option<Option<LinkPreview>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Worker: whether the room's Google Drive is linked, or (after `link`) the consent page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct DriveAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// `{t:'click'}` as relayed: all of `bpm`, `beats`, `at` and `id`, or none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ClickMsg {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<MemberId>,
+}
+
+/// `{t:'play'}` as relayed: a song, where in it, and when, or none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PlayMsg {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub song: Option<SongId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Ms>,
+    #[serde(rename = "loop")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_: Option<Loop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<MemberId>,
+}
+
+/// A message from a room server to a client, `{t, ...fields}`. Use `parse_server` to skip a `t` we don't know.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(tag = "t")]
+pub enum ServerMsg {
+    Welcome(Welcome),
+    Members {
+        members: Vec<Member>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gone: Option<MemberId>,
+    },
+    Error {
+        msg: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<ErrorCode>,
+    },
+    Notice {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<String>,
+    },
+    /// Worker: you were made admin.
+    Key {
+        key: String,
+    },
+    /// Worker: the key for this room's peek URL (64 hex characters).
+    Peek {
+        peek: String,
+    },
+    Offline {
+        who: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pic: Option<String>,
+        seen: Ms,
+    },
+    /// Your account joined voice on another device.
+    Moved,
+    Open {
+        open: bool,
+    },
+    Babytalk {
+        on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+    },
+    Channels {
+        channels: Vec<String>,
+        topics: BTreeMap<String, String>,
+    },
+    VoiceChannels {
+        voice_channels: Vec<String>,
+    },
+    Jams {
+        jams: Vec<JamListItem>,
+    },
+    /// A new message; the sender's own copy carries `nonce`.
+    Chat {
+        msg: ChatMessage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fx: Option<Vec<Fx>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<String>,
+    },
+    /// A stored message changed (reaction, edit, tombstone, pin, vote, a chat file's copy).
+    Update {
+        msg: ChatMessage,
+    },
+    Dm {
+        msg: DirectMessage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<String>,
+    },
+    Pins {
+        channel: String,
+        msgs: Vec<ChatMessage>,
+    },
+    Search(SearchAnswer),
+    Typing {
+        id: MemberId,
+        channel: String,
+    },
+    Read {
+        reads: BTreeMap<String, Ms>,
+    },
+    Avatar {
+        id: MemberId,
+        #[ts(optional = false)]
+        pic: Option<String>,
+    },
+    Profile {
+        id: MemberId,
+        profile: Profile,
+    },
+    Click(ClickMsg),
+    Play(PlayMsg),
+    Time {
+        c: f64,
+        s: f64,
+    },
+    Signal {
+        from: MemberId,
+        data: Signal,
+    },
+    Ee {
+        ee: Vec<String>,
+    },
+    Ring {
+        from: MemberId,
+        channel: String,
+    },
+    Sound {
+        from: MemberId,
+        name: String,
+        url: String,
+    },
+    Sounds(SoundsAnswer),
+    Board {
+        sounds: Vec<Sound>,
+    },
+    Emoji {
+        emoji: Vec<Emoji>,
+    },
+    Events {
+        events: Vec<RoomEvent>,
+        mine: Vec<String>,
+    },
+    Gifs(GifsAnswer),
+    Preview(PreviewAnswer),
+    Drive(DriveAnswer),
+    Magic {
+        magic: MagicWords,
+    },
+    Access {
+        grants: Vec<Grant>,
+        invites: crate::Invites,
+    },
+    JamChat(JamChat),
+    JamSong {
+        song: SongBody,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<MemberId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created: Option<bool>,
+    },
+    JamTicket(JamTicket),
+}

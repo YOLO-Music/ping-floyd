@@ -1,0 +1,617 @@
+// node apps/web/test/phone.mjs: the web app on pf-wasm at phone size, in headless Chrome (muted, fake mic) against local
+// wrangler dev (never a deploy). Tab A is a 390 px touch phone, tab B a computer. Ports: 8987, 8988, 8989 (a fake KLIPY
+// for GIF search), 8990 and 8991 (the Next test site's two Workers, for Sign in with Discord against a fake Discord) and
+// 9581 plus PF_PORT_OFFSET. NO_BUILD=1 reuses apps/web/dist; CHROME: Chrome's path if it isn't in the usual place;
+// SHOTS=<dir> saves phone-size screenshots of the sign-in screens there.
+// Ported checks (parity.md "The web app" and "Phones"): the names are today's web-e2e ones where there is one.
+import { spawn, execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+const ROOT = path.resolve(import.meta.dirname, '../../..');
+const DIST = path.join(ROOT, 'apps/web/dist');
+const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
+const [WR, INSP, CDP, KLIPY, NWR, NINSP] = [8987, 8988, 9581, 8989, 8990, 8991].map((p) => p + OFF);
+const SITE = `http://127.0.0.1:${WR}`;
+const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const errors = [];
+const check = (name, ok, detail = '') => {
+  if (!ok) failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+};
+
+if (!process.env.NO_BUILD) execFileSync(process.execPath, [path.join(ROOT, 'apps/web/build.mjs')], { stdio: 'inherit', env: { ...process.env, PF_BUILD: 'one' } });
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-web-'));
+const kids = [];
+const start = (cmd, args, opts = {}) => {
+  const p = spawn(cmd, args, { detached: true, stdio: 'ignore', ...opts });
+  kids.push(p);
+  return p;
+};
+const stop = (p) => {
+  try {
+    process.kill(-p.pid, 'SIGTERM'); // the whole group: npx, wrangler and workerd
+  } catch {}
+};
+const cleanup = () => kids.forEach(stop);
+process.on('exit', cleanup);
+process.on('SIGINT', () => process.exit(130));
+process.on('SIGTERM', () => process.exit(143));
+
+const up = async (url, ms = 60000) => {
+  for (const t = Date.now(); Date.now() - t < ms; await sleep(300)) if (await fetch(url).then((r) => r.ok, () => false)) return true;
+  return false;
+};
+const wrangler = () =>
+  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`], {
+    cwd: path.join(ROOT, 'server')
+  });
+// a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
+const TINY_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+const klipy = http
+  .createServer((req, res) => {
+    const q = new URL(req.url, 'http://x').searchParams.get('q') ?? 'top';
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ results: Array.from({ length: 6 }, (_, i) => ({ content_description: `${q} ${i}`, media_formats: { tinygif: { url: TINY_GIF }, mediumgif: { url: `https://static.klipy.com/ii/${q}${i}.gif`, dims: [200, 150] } } })) }));
+  })
+  .listen(KLIPY, '127.0.0.1');
+process.on('exit', () => klipy.close());
+let wr = wrangler();
+if (!(await up(SITE))) throw new Error('wrangler dev did not start');
+start(CHROME, [
+  '--headless=new', `--remote-debugging-port=${CDP}`, `--user-data-dir=${path.join(tmp, 'chrome')}`, '--mute-audio',
+  '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--no-first-run', '--no-default-browser-check', 'about:blank'
+]);
+if (!(await up(`http://127.0.0.1:${CDP}/json/version`))) throw new Error('Chrome did not start');
+
+// Chrome itself over the DevTools protocol (to open windows)
+const bws = new WebSocket((await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).webSocketDebuggerUrl);
+await new Promise((r) => bws.addEventListener('open', r, { once: true }));
+let bn = 0;
+const browser = (method, params) =>
+  new Promise((r) => {
+    const k = ++bn;
+    const on = (e) => JSON.parse(e.data).id === k && (bws.removeEventListener('message', on), r(JSON.parse(e.data)));
+    bws.addEventListener('message', on);
+    bws.send(JSON.stringify({ id: k, method, params }));
+  });
+
+// A page over the DevTools protocol: evaluate(expr) runs an async body in it and returns its value.
+async function page(phone) {
+  // each page in its own window: a background tab is hidden (no reads, no visibility checks) and gets no input
+  const id = (await browser('Target.createTarget', { url: 'about:blank', newWindow: true })).result.targetId;
+  const ws = new WebSocket(`ws://127.0.0.1:${CDP}/devtools/page/${id}`);
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+  let n = 0;
+  const waiting = new Map();
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data);
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map((x) => x.value ?? x.description).join(' '));
+    waiting.get(m.id)?.(m);
+    waiting.delete(m.id);
+  });
+  const send = (method, params = {}) =>
+    new Promise((r, j) => {
+      const k = ++n;
+      const t = setTimeout(() => (waiting.delete(k), j(new Error(`${method} got no answer`))), 20000);
+      waiting.set(k, (m) => (clearTimeout(t), r(m)));
+      ws.send(JSON.stringify({ id: k, method, params }));
+    });
+  const evaluate = async (body) => {
+    const m = await send('Runtime.evaluate', { expression: `(async () => { const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)]; ${body} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description ?? m.result.exceptionDetails.text);
+    return m.result?.result?.value;
+  };
+  const until = async (body, ms = 8000) => {
+    for (const t = Date.now(); ; await sleep(100)) {
+      const v = await evaluate(body).catch(() => null);
+      if (v || Date.now() - t > ms) return v;
+    }
+  };
+  await send('Runtime.enable');
+  // the test reads each call's WebRTC stats (packets and levels), never its sound
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
+  if (phone) {
+    // an iPhone: friends play through Web Audio (the loudspeaker), the Speaker button switches to the earpiece
+    await send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  } else await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  const touch = (type, x, y) => send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const key = async (k) => {
+    const code = { Escape: 27 }[k];
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code: k, windowsVirtualKeyCode: code });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: code });
+  };
+  const tap = async (sel) => {
+    const [x, y] = await evaluate(`const r = $(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    await touch('touchStart', x, y);
+    await touch('touchEnd', x, y);
+  };
+  const go = async (url) => {
+    await send('Page.enable');
+    await send('Page.navigate', { url });
+    await until(`return document.readyState === 'complete'`);
+  };
+  const shot = async (name) => {
+    if (!process.env.SHOTS) return;
+    const { result } = await send('Page.captureScreenshot', { format: 'png' });
+    fs.mkdirSync(process.env.SHOTS, { recursive: true });
+    fs.writeFileSync(path.join(process.env.SHOTS, `${name}.png`), Buffer.from(result.data, 'base64'));
+  };
+  return { send, evaluate, until, touch, tap, key, go, shot };
+}
+const join = (p, room, name) =>
+  p.evaluate(`const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    await (async () => { for (let i = 0; i < 100 && $('.join-card button.primary')?.disabled; i++) await new Promise((r) => setTimeout(r, 100)); })();
+    const [room, name, pw] = $$('.join-card input'); set(room, ${JSON.stringify(room)}); set(name, ${JSON.stringify(name)}); set(pw, 'pf-web-test-pw');
+    $('.join-card button.primary').click()`);
+
+try {
+  const room = `web${Date.now().toString(36)}`;
+  const a = await page(true);
+  const b = await page(false);
+
+  // --- The web app ---
+  const h = await fetch(SITE);
+  check('the web app can\'t be shown inside another site', h.headers.get('x-frame-options') === 'DENY' && /frame-ancestors 'none'/.test(h.headers.get('content-security-policy') ?? ''), `${h.headers.get('x-frame-options')}`);
+  await a.go(SITE);
+  const card = await a.until(`return $('.join-card button.primary')?.textContent === 'Join' && $('.join-card').getBoundingClientRect().width <= 390`);
+  check('connect card fits a 390 px phone (Loading… until the core is up, then Join)', card);
+  await join(a, '192.168.1.20', 'ann');
+  check('an IP address is refused with a clear message', await a.until(`return /desktop app/.test($('.join-status').textContent)`));
+  check('browser mode: no Host, zoom or Add app', await a.evaluate(`return !/Host|Zoom|Add app/.test(document.body.textContent)`));
+
+  await join(a, room, 'ann');
+  check('a phone joins a room by name', await a.until(`return !!$('.tabs')`, 15000), await a.evaluate(`return $('.join-status')?.textContent ?? ''`));
+  check(
+    "phone layout (#1124): the top bar on top, the messages, the message box right above the tabs, the tabs at the bottom",
+    await a.until(`const t = $('.top').getBoundingClientRect(), m = $('.messages').getBoundingClientRect(), c = $('.composer').getBoundingClientRect(), b = $('.tabs').getBoundingClientRect();
+      return t.top === 0 && m.top >= t.bottom && m.height > 300 && Math.abs(c.bottom - b.top) < 2 && Math.abs(b.bottom - innerHeight) < 1`),
+    await a.evaluate(`return ['.top', '.messages', '.composer', '.tabs'].map((s) => { const r = $(s)?.getBoundingClientRect(); return r ? s + ' ' + (r.top | 0) + '-' + (r.bottom | 0) : s + ' none'; }).join(', ')`)
+  );
+  check('phone: Send is an icon (send-horizontal), GIF the word as today', await a.evaluate(`const s = $('.composer button[type=submit]'); return !!s.querySelector('svg') && s.textContent.trim() === '' && $('.gif-btn').textContent === 'GIF'`));
+  await a.shot('web-phone-chat');
+  await b.go(SITE);
+  await join(b, room, 'bob');
+  await b.until(`return !!$('.top')`, 15000);
+
+  // --- Phones ---
+  check('#649 phone shell: four tabs, a computer has none', (await a.evaluate(`return $$('.tabs .tab').map((t) => t.textContent).join()`)) === 'Chat,Voice,Jams,People' && !(await b.evaluate(`return !!$('.tabs') || !!$('.menu-btn')`)));
+  check('Chat tab: ☰, the channel and ⋯ on top', await a.evaluate(`return !!$('.menu-btn') && /^# /.test($('.top .title').textContent) && !!$('.top [aria-label="More"]')`));
+  check('phone: joining leaves the message box unfocused', await a.evaluate(`return document.activeElement?.tagName !== 'INPUT'`));
+
+  // untrusted text is text
+  await b.until(`return !!$('.composer input')`);
+  await b.evaluate(`const i = $('.composer input'); i.value = '<b id=x>hi</b>'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check('a message from a friend shows as text, never markup', await a.until(`return $$('.msg .text').some((t) => t.textContent.includes('<b id=x>hi</b>')) && !document.getElementById('x')`));
+
+  // the dot on ☰ and the Chat tab while away
+  await a.tap('.tab:nth-child(4)');
+  await b.evaluate(`const i = $('.composer input'); i.value = 'news'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check('phone: a dot on the Chat tab and on ☰ while away', await a.until(`return $('.tab.dot') && $('.menu-btn.dot')`));
+  check('People tab: ☰ and People on top', await a.evaluate(`return $('.top .title').textContent === 'People' && !!$('.menu-btn')`));
+  await a.tap('.tab:nth-child(1)');
+  check('phone: the dot clears on return', await a.until(`return !$('.tab.dot') && !$('.menu-btn.dot')`));
+
+  // the drawer
+  await a.tap('.menu-btn');
+  check('phone: ☰ opens the drawer', await a.until(`return $('.drawer.open') && $('.drawer').contains(document.activeElement)`));
+  check('phone: the drawer takes the focus (what\'s behind it inert)', await a.evaluate(`return $('.behind').inert`));
+  await a.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  check('phone: Escape closes the drawer, the focus back on ☰', await a.until(`return !$('.drawer.open') && document.activeElement === $('.menu-btn')`));
+  for (const [x, step] of [[4, 0], [30, 1], [70, 2], [120, 3]]) await a.touch(step ? 'touchMove' : 'touchStart', x, 400);
+  await a.touch('touchEnd', 120, 400);
+  check('phone: a swipe right from the left edge opens the drawer', await a.until(`return !!$('.drawer.open')`));
+  await a.evaluate(`$('.drawer-scrim').click()`);
+  check('phone: the scrim closes the drawer', await a.until(`return !$('.drawer.open')`));
+
+  // the Voice tab
+  const vc = await a.evaluate(`return $$('.drawer .chan').filter((c) => c.textContent.includes('🔊')).length`);
+  await a.tap('.tab:nth-child(2)');
+  check('Voice tab before joining: a card per voice channel with Join', vc > 0 && (await a.until(`return $$('.voice-card .join-voice').length === ${vc}`)), `${vc} channels`);
+  await a.tap('.menu-btn');
+  await a.until(`return !!$('.drawer.open')`);
+  await a.evaluate(`$$('.drawer .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  check('phone: a voice channel tapped in the drawer only previews it', await a.until(`return $('.voice-card.picked') && document.activeElement === $('.voice-card.picked .join-voice') && !$('.voice-bar')`));
+  await a.evaluate(`$('.voice-card.picked .join-voice').click()`);
+  check('phone: Join on the card joins it', await a.until(`return !!$('.voice-bar')`));
+  check('Voice tab: ☰ and the voice channel on top, a green dot on the tab', await a.until(`return $('.top .title').textContent !== 'Voice' && !!$('.menu-btn') && !!$('.tab.live')`));
+  check('the voice bar: Lucide icons in round buttons (Mute, Deafen, Leave), none a text glyph', await a.evaluate(`const b = $$('.voice-bar button'); return b.length >= 3 && b.every((x) => x.querySelector('svg') && !x.textContent.trim() && getComputedStyle(x).borderRadius === '50%' && x.getBoundingClientRect().width >= 44)`));
+
+  // --- Web voice audio (pf-wasm's calls): B joins A's call; WebRTC stats, never sound ---
+  await b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  await b.until(`return !!$('.voice-card.picked .join-voice')`);
+  await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
+  // packets sent and received, and the loudest received level, over every live call on the page
+  const STATS = `let s = { sent: 0, recv: 0, level: 0 };
+    for (const pc of __pcs.filter((p) => p.connectionState === 'connected'))
+      (await pc.getStats()).forEach((r) => {
+        if (r.kind !== 'audio') return;
+        if (r.type === 'outbound-rtp') s.sent += r.packetsSent;
+        if (r.type === 'inbound-rtp') (s.recv += r.packetsReceived), (s.level = Math.max(s.level, r.audioLevel ?? 0));
+      });
+    return s;`;
+  const flow = async (p) => {
+    const s0 = await p.evaluate(STATS);
+    await sleep(1500);
+    const s1 = await p.evaluate(STATS);
+    return { sent: s1.sent - s0.sent, recv: s1.recv - s0.recv, level: s1.level };
+  };
+  check('web call: the two pages connect', (await a.until(`return __pcs.some((p) => p.connectionState === 'connected')`, 20000)) && (await b.until(`return __pcs.some((p) => p.connectionState === 'connected')`, 5000)));
+  await sleep(1000);
+  const [fa, fb] = [await flow(a), await flow(b)];
+  // the computer's level: desktop Chrome pulls a received track into Web Audio (the iPhone's path) only for a media element
+  check('web call: audio packets and levels flow both ways', fa.sent > 50 && fa.recv > 50 && fb.sent > 50 && fb.recv > 50 && fb.level > 0, JSON.stringify({ fa, fb }));
+  check(
+    "web call: both descriptions carry desktop's Opus munge (stereo, cbr, 10 ms)",
+    await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return [pc.localDescription.sdp, pc.remoteDescription.sdp].every((d) => ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=510000', 'cbr=1', 'a=ptime:10'].every((p) => d.includes(p)))`),
+    await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.localDescription.sdp.split('\\r\\n').filter((l) => /fmtp|ptime/.test(l)).join(' | ')`)
+  );
+  check('web call: one call each (no glare)', (await a.evaluate(`return __pcs.length`)) === 1 && (await b.evaluate(`return __pcs.length`)) === 1);
+  // the fake mic beeps, so the friend's ring lights (CallVm.speaking) and no tile still says Connecting…
+  check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000));
+  check('a connected friend no longer says Connecting…', await b.evaluate(`return !$$('.tile').some((t) => t.textContent.includes('Connecting'))`));
+  // the camera (a fake device only): A turns it on, B sees A's tile show a video with frames; off, it goes
+  await a.tap('.voice-bar .cam');
+  check('Camera on: A shows its own preview, B receives the camera', (await a.until(`return !!$('.tile video.mine')`)) && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000)));
+  check('the camera button is a Lucide icon, pressed while on', await a.evaluate(`const c = $('.voice-bar .cam'); return c.getAttribute('aria-pressed') === 'true' && !!c.querySelector('svg')`));
+  await a.tap('.voice-bar .cam');
+  check('Camera off: the friend goes back to the avatar, the light goes out', (await b.until(`return !$('.tile video')`, 10000)) && (await a.evaluate(`return !$('.tile video')`)));
+  await a.tap('.voice-bar .cam');
+  check('Camera on a second time: B receives it again', await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000));
+  await a.tap('.voice-bar .cam');
+  await b.until(`return !$('.tile video')`, 10000);
+  // the screen share (#978; a fake screen only, never kept): the iPhone has none to send, B shares, A watches it
+  await a.tap('.voice-bar .share-btn');
+  check("Screen share: an iPhone can't send one (no Share screen), and says nobody is sharing", (await a.until(`return !!$('dialog.sheet[aria-label="Screen share"]')`)) && (await a.evaluate(`return !$('.share .primary') && $('.share .card .empty')?.textContent.includes('Nobody')`)));
+  await a.key('Escape');
+  await b.tap('.voice-bar .share-btn');
+  check('Screen share: resolution and frame rate are chips (1080p and 60 fps pressed), sound is a toggle', await b.until(`const p = (l) => $$('.share ul[aria-label="' + l + '"] [aria-pressed=true]').map((x) => x.textContent.trim()).join(); return p('Resolution') === '1080p' && p('Frame rate') === '60 fps' && $('.share .toggle').getAttribute('aria-pressed') === 'true'`));
+  await b.evaluate(`$$('.share .chip').find((x) => x.textContent.trim() === '720p').click(); $$('.share .chip').find((x) => x.textContent.trim() === '30 fps').click()`);
+  check('Screen share: the choices are kept', await b.until(`return localStorage.shareRes === '720' && localStorage.shareFps === '30'`));
+  await b.tap('.share .primary');
+  check('Screen share: B shares (its preview plays, the bar button is pressed, Stop share shows)', (await b.until(`const v = $('.share video.mine'); return !!v && v.videoWidth > 0 && !!$('.share .stop')`, 15000)) && (await b.evaluate(`return $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'true'`)));
+  check('Screen share: A is told who shares (a dot on its bar button)', await a.until(`return $('.voice-bar .share-btn').classList.contains('dot')`, 10000));
+  await a.tap('.voice-bar .share-btn');
+  check("Screen share: A's sheet has a chip for B, not watched yet", await a.until(`const c = $('.share ul[aria-label=Sharing] .chip'); return !!c && c.getAttribute('aria-pressed') === 'false' && !$('.share video')`));
+  await a.tap('.share ul[aria-label=Sharing] .chip');
+  check('Screen share: a tap on the chip watches it (frames arrive), with Full screen, a dB share-sound fader and Mute', await a.until(`const v = $('.share video'); return !!v && v.videoWidth > 0 && !!$('.share [aria-label="Full screen"]') && !!$('.share input[type=range]') && !!$('.share [aria-label="Mute the share sound"]')`, 15000));
+  await a.evaluate(`const r = $('.share input[type=range]'); r.value = -12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check("Screen share: the fader sets the share sound's volume in dB", await a.until(`return $('.share output').textContent === '-12.0 dB'`));
+  check('Screen share: the sharer sends with maintain-resolution', await b.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.getSenders().some((x) => x.getParameters().degradationPreference === 'maintain-resolution')`));
+  await a.evaluate(`$$('.share button').find((x) => x.textContent.trim() === 'Stop watching').click()`);
+  check('Screen share: Stop watching ends the video', await a.until(`return !$('.share video') && $('.share ul[aria-label=Sharing] .chip').getAttribute('aria-pressed') === 'false'`));
+  await a.key('Escape');
+  await b.tap('.share .stop');
+  check('Screen share: Stop share ends it for the friend too', (await b.until(`return !!$('.share .primary') && $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'false'`)) && (await a.until(`return !$('.voice-bar .share-btn').classList.contains('dot')`, 10000)));
+  await b.key('Escape');
+  // the mixer card (phone): A's own mic meter moves with the fake beep; Friends has B's dB fader and Mute for me
+  await a.tap('.voice-bar .mixer-btn');
+  check('Mixer: a sheet with Inputs and Friends segments and a To call card', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .card[aria-label="To call"]')`));
+  check("Mixer: To call's peak readout shows the fake mic's level", await a.until(`const t = $('.mixer .peak')?.textContent ?? ''; return t.startsWith('Peak') && !t.includes('inf')`, 8000));
+  await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check('Mixer: Trim is a dB fader on To call (+12.0 dB), kept per device', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && localStorage.trim === '12'`));
+  check('Mixer: with Trim on, the voice still flows to the friend', (await flow(b)).recv > 50);
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
+  check('Mixer: Scenes starts empty, with a name box and Save current', await a.until(`return $('.mixer .chips .empty')?.textContent.includes('No scenes') && !!$('.mixer input[aria-label="Scene name"]')`));
+  await a.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'Loud'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
+  check("Mixer: a saved scene is a chip, kept in pf-core's shape (a uuid, its name, the To call input with its trim)", await a.until(`const s = JSON.parse(localStorage.scenes ?? '[]')[0]; return $$('.mixer .chip.play').some((x) => x.textContent === 'Loud') && s?.name === 'Loud' && s.inputs[0].trim === 12 && /^[0-9a-f-]{36}$/.test(s.id)`));
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
+  await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click()`);
+  check('Mixer: Reset trim goes back to 0.0 dB', await a.until(`return $('.mixer .card output').textContent === '0.0 dB' && localStorage.trim === '0'`));
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
+  await a.evaluate(`$$('.mixer .chip.play').find((x) => x.textContent === 'Loud').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
+  check('Mixer: loading the scene brings the trim back', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB'`));
+  await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
+  await a.evaluate(`$('.mixer [aria-label="Delete Loud"]').click()`);
+  check('Mixer: a deleted scene is gone', await a.until(`return !!$('.mixer .chips .empty') && JSON.parse(localStorage.scenes).length === 0`));
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
+  check('Mixer: Friends has a card for B with a dB readout', await a.until(`return /dB/.test($('.mixer .card output')?.textContent ?? '')`));
+  await a.evaluate(`const r = $('.mixer .card input[type=range]'); r.value = -20; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check("Mixer: a friend's fader sets their volume in dB", await a.until(`return $('.mixer .card output').textContent === '-20.0 dB'`));
+  await a.key('Escape');
+  // the soundboard picker: a sound added to the board shows as a chip; a tap plays it (the core relays it; the player is muted)
+  await a.tap('.voice-bar .board-btn');
+  check('Soundboard: a sheet with Board and Add sounds, an empty board says so', await a.until(`return !!$('dialog.sheet[aria-label=Soundboard] .seg') && $('.board .empty')?.textContent.includes('No sounds')`));
+  check("Soundboard: the Friends' sounds switch is a toggle, on by default", await a.evaluate(`return $('.board .toggle').getAttribute('aria-pressed') === 'true'`));
+  await a.evaluate(`$$('.board .seg button').find((x) => x.textContent === 'Add sounds').click()`);
+  check('Soundboard: Add sounds has a search box', await a.until(`return !!$('.board input[type=search]')`));
+  await a.key('Escape');
+  check('iPhone: a friend plays through Web Audio (no <audio>), the Speaker button shows', await a.evaluate(`return $$('audio').length === 0 && $('.voice-bar .speaker')?.getAttribute('aria-pressed') === 'true'`));
+  check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
+  await a.tap('.voice-bar .speaker');
+  check('iPhone Speaker off: the earpiece path (an <audio>), saved', await a.until(`return $$('audio').length === 1 && localStorage.speaker === 'off'`));
+  await a.tap('.voice-bar .speaker');
+  check('iPhone Speaker on again: back to Web Audio', await a.until(`return $$('audio').length === 0 && localStorage.speaker === 'on'`));
+  await a.tap('.voice-bar button'); // Mute
+  await sleep(500);
+  const [ma, mb] = [await flow(a), await flow(b)];
+  check('Mute: nothing is sent at all (the friend receives nothing)', ma.sent === 0 && mb.recv === 0 && mb.sent > 50, JSON.stringify({ ma, mb }));
+  await a.tap('.voice-bar button');
+  await sleep(500);
+  check('Unmute: the friend hears us again', (await flow(b)).recv > 50);
+  // the volume sheet (My ears) on the computer: ann's tile
+  await b.evaluate(`$$('.tile-body').find((t) => t.textContent.includes('ann')).click()`);
+  check("a friend's tile opens their volume sheet", await b.until(`return $('dialog.sheet')?.getAttribute('aria-label') === "ann's volume"`));
+  await b.evaluate(`const r = $('.ears input[type=range]'); r.value = 40; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check('the volume sheet sets their playback volume', await b.until(`return Math.abs($('audio').volume - 0.4) < 1e-6 && $('.ears output').textContent === '40%'`));
+  await b.evaluate(`$('.ears button').click()`);
+  check('Mute for me silences them, for me only', await b.until(`return $('audio').muted && $$('.tile-body').some((t) => t.textContent.includes('muted for you'))`));
+  check("…and leaves the friend's own call alone", (await flow(a)).sent > 50);
+  await b.evaluate(`$('.ears button').click()`);
+  await b.until(`return !$('audio').muted`);
+  await b.key('Escape');
+  await b.until(`return !$('dialog.sheet')`);
+  await b.evaluate(`$$('.voice-bar button')[1].click()`); // Deafen
+  check('Deafen silences every friend', await b.until(`return $('audio').muted && $('audio').volume === 0 && $$('.voice-bar button')[1].ariaPressed === 'true'`));
+  await b.evaluate(`$$('.voice-bar button')[1].click()`);
+  check('Undeafen brings them back at your volume', await b.until(`return !$('audio').muted && Math.abs($('audio').volume - 0.4) < 1e-6`));
+  await b.evaluate(`$('.voice-bar .leave').click()`);
+  check('Leave voice hangs up on both ends', (await b.until(`return __pcs.every((p) => p.connectionState === 'closed') && $$('audio').length === 0`)) && (await a.until(`return __pcs.every((p) => p.connectionState === 'closed')`)));
+
+  // the message action sheet
+  await a.tap('.tab:nth-child(1)');
+  await a.until(`return !!$('.msg')`);
+  const [mx, my] = await a.evaluate(`const r = $$('.msg').at(-1).getBoundingClientRect(); return [r.x + 40, r.y + 10]`);
+  await a.touch('touchStart', mx, my);
+  await sleep(600);
+  await a.touch('touchEnd', mx, my);
+  check('phone: a long press on a message opens its action sheet (six reactions and ＋, then rows)', await a.until(`return $$('.sheet .msg-reacts .react').length === 7 && $$('.sheet .rows button').length >= 3`));
+  check('phone: the lifting finger picks nothing', await a.evaluate(`return !!$('.sheet') && !$$('.msg').at(-1).querySelector('.chip')`));
+  await a.tap('.sheet .msg-reacts .react');
+  check('phone message actions (#648): 👍 in the sheet reacts', await a.until(`return !$('.sheet') && $$('.msg').at(-1).querySelector('.chip.on')?.textContent.includes('👍')`));
+  await a.touch('touchStart', mx, my);
+  await sleep(600);
+  await a.touch('touchEnd', mx, my);
+  await a.until(`return !!$('.sheet')`);
+  await a.key('Escape');
+  check('the action sheet closes on Escape, the focus back on the message', await a.until(`return !$('.sheet') && document.activeElement === $$('.msg').at(-1)`));
+  await a.touch('touchStart', mx, my);
+  await sleep(600);
+  await a.touch('touchEnd', mx, my);
+  await a.until(`return !!$('.sheet')`);
+  await a.evaluate(`history.back()`);
+  check('the action sheet closes on Back', await a.until(`return !$('.sheet')`));
+  const longPress = async () => {
+    await a.touch('touchStart', mx, my);
+    await sleep(600);
+    await a.touch('touchEnd', mx, my);
+    return a.until(`return !!$('.sheet')`);
+  };
+  await longPress();
+  const [sx, sy] = await a.evaluate(`const r = $('.sheet-body').getBoundingClientRect(); return [r.x + r.width / 2, r.y + 10]`);
+  for (const [dy, step] of [[0, 0], [40, 1], [90, 2], [140, 3]]) await a.touch(step ? 'touchMove' : 'touchStart', sx, sy + dy);
+  await a.touch('touchEnd', sx, sy + 140);
+  check('the action sheet closes on a swipe down', await a.until(`return !$('.sheet')`));
+  await longPress();
+  await a.tap('.sheet .rows button'); // Reply
+  check('Reply leaves the focus in the message box', await a.until(`return !$('.sheet') && !!$('.replying') && document.activeElement === $('.composer input')`));
+  await a.evaluate(`$('.replying button').click(); document.activeElement.blur()`);
+  await a.tap('.top [aria-label="More"]');
+  await a.until(`return !!$('.sheet')`);
+  await a.tap('.sheet .rows button:nth-child(2)'); // Mentions
+  await sleep(500);
+  check('⋯ → Mentions: a sheet opened from a sheet stays open', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Mentions'`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  check('the rail shows the room just joined', await a.evaluate(`return !!$('.room-icon.here')`));
+  // a first DM (on the computer): its conversation opens and stays
+  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  await b.until(`return !!$('.person-card')`);
+  await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Message').click()`);
+  await sleep(800);
+  check('Message on a person card opens a DM with them', await b.until(`return $('.top .title').textContent === 'ann' && /ann/.test($('.composer input').placeholder)`));
+  await b.evaluate(`$$('.sidebar .chan')[0].click()`);
+
+  // GIFs: a bottom sheet; a pick is sent and drawn as the GIF
+  await a.tap('.gif-btn');
+  check('GIFs slide up from the bottom (trending first)', await a.until(`const s = $('dialog.sheet'); return s && $$('.gif-pick').length === 6 && Math.abs(s.getBoundingClientRect().bottom - innerHeight) < 2`));
+  await a.evaluate(`const i = $('.sheet input'); i.value = 'cats'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await a.until(`return $('.gif-pick')?.title === 'cats 0'`);
+  await a.tap('.gif-pick');
+  check('a picked GIF is sent and shows as the GIF', (await a.until(`return !$('.sheet')`)) && (await b.until(`return $$('img.gif').some((g) => g.alt === 'GIF: cats' && g.getAttribute('width') === '200')`)));
+  const evil = 'https://static.klipy.com.evil.example/ii/x.gif';
+  await b.evaluate(`const i = $('.composer input'); i.value = ${JSON.stringify(evil)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check("a look-alike of KLIPY's host stays text", await b.until(`return $$('.msg .text').some((p) => p.textContent === ${JSON.stringify(evil)}) && !$$('img.gif').some((g) => g.src.includes('evil'))`));
+
+  // files in chat (#998): the paperclip sends a card, a friend downloads it straight from the sender, byte for byte
+  const pattern = '(i * 7 + Math.floor(i / 512)) % 256';
+  await b.evaluate(`const bytes = Uint8Array.from({ length: 300000 }, (_, i) => ${pattern});
+    const dt = new DataTransfer(); dt.items.add(new File([bytes], 'take one.bin', { type: 'application/octet-stream' }));
+    const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
+  check(
+    "web files: the paperclip's file is a card (name, size; yours says it stays available, a friend's has Download)",
+    (await b.until(`return $$('.file-card').some((c) => c.textContent.includes('take one.bin') && /Stays available/.test(c.textContent))`)) &&
+      (await a.until(`return $$('.file-card').some((c) => c.querySelector('.file-name').textContent === 'take one.bin' && c.querySelector('.file-size').textContent === '300 KB' && !!c.querySelector('.file-get'))`))
+  );
+  // the page saves through a link to a Blob: the test reads that Blob instead of saving it (the page's CSP has no blob: fetch)
+  await a.evaluate(`window.__saved = null; const click = HTMLAnchorElement.prototype.click;
+    const blobs = new Map(), url = URL.createObjectURL; URL.createObjectURL = (o) => { const u = url(o); blobs.set(u, o); return u; };
+    HTMLAnchorElement.prototype.click = function () { if (!this.download) return click.call(this); blobs.get(this.href).arrayBuffer().then((b) => (window.__saved = { name: this.download, bytes: new Uint8Array(b) })); };
+    $$('.file-card').find((c) => c.textContent.includes('take one.bin')).querySelector('.file-get').click()`);
+  const saved = await a.until(`const s = window.__saved; return s && { name: s.name, n: s.bytes.length, ok: s.bytes.every((x, i) => x === ${pattern}) }`, 20000);
+  check('web files: the download arrives byte for byte under the name shown', saved?.name === 'take one.bin' && saved.n === 300000 && saved.ok, JSON.stringify(saved));
+  check('web files: its status says Downloaded', await a.until(`return $$('.file-card .file-status').some((s) => s.textContent === 'Downloaded')`));
+  await b.evaluate(`const c = Object.assign(document.createElement('canvas'), { width: 2000, height: 1000 }); const g = c.getContext('2d');
+    g.fillStyle = '#c83'; g.fillRect(0, 0, 2000, 1000); g.fillStyle = '#38c'; g.fillRect(500, 200, 900, 500);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([blob], 'shot.png', { type: 'image/png' }));
+    $('.composer input:not([type=file])').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))`);
+  check(
+    'web files: a pasted picture goes with its preview (a JPEG of 800 px under 100 KB), the card its caption',
+    await a.until(`return $$('.msg').some((m) => m.querySelector('.file-name')?.textContent === 'shot.png' && /^data:image\\/jpeg;/.test(m.querySelector('img.pic')?.src) && m.querySelector('img.pic').getAttribute('width') === '800' && m.querySelector('img.pic').src.length <= 100000)`, 15000)
+  );
+
+  // a room's menu in the rail and a voice channel's in the drawer: a long press, a bottom sheet
+  await a.tap('.menu-btn');
+  await a.until(`return !!$('.drawer.open')`);
+  const hold = async (sel) => {
+    const [x, y] = await a.evaluate(`const r = $(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    await a.touch('touchStart', x, y);
+    await sleep(600);
+    await a.touch('touchEnd', x, y);
+  };
+  await sleep(400); // the drawer slides in (0.2 s)
+  await hold('.room-icon.here');
+  check('phone: a long press on a room opens its menu (Mark as read, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Leave room,Forget room'`));
+  await a.evaluate(`$$('.sheet .rows button').at(-1).click()`);
+  check('Forget room asks first', await a.until(`return /^Forget web/.test($('.sheet .confirm')?.textContent ?? '')`));
+  await a.evaluate(`$$('.sheet .rows button').at(-1).click()`); // Cancel
+  await a.until(`return !$('.sheet')`);
+  await hold('.voice-chan.here');
+  check('phone: a long press on a voice channel opens its menu', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice'`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  check("Escape closes a drawer menu's sheet, not the drawer", await a.evaluate(`return !!$('.drawer.open')`));
+  await a.key('Escape');
+  await a.until(`return !$('.drawer.open')`);
+
+  // finger-sized controls
+  const small = await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
+  check('phone targets (#633): every tap target 44 px or more', small.length === 0, small.join('; '));
+  const tiny = await a.evaluate(`return [...new Set($$('body *').filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.className))]`);
+  check('the smallest text is 12 px', tiny.length === 0, tiny.join('; '));
+
+  // the keyboard: the tabs and voice bar hide
+  await a.evaluate(`$('.composer input').focus()`);
+  check('phone: typing hides the tabs and the voice bar', await a.until(`return document.body.classList.contains('typing-open') && getComputedStyle($('.tabs')).display === 'none' && getComputedStyle($('.voice-bar')).display === 'none'`));
+  check(
+    'phone: typing keeps the top bar on top and the message box at the bottom of what shows (headless has no keyboard: on an iPhone it is a hands-on check)',
+    await a.until(`const c = $('.composer').getBoundingClientRect(); return scrollY === 0 && $('.top').getBoundingClientRect().top === 0 && Math.abs(c.bottom - visualViewport.height) < 2`)
+  );
+  await a.evaluate(`document.activeElement.blur()`);
+
+  // a channel with history opens at its newest message (a third phone joins after 30 more)
+  await b.evaluate(`const i = $('.composer input'), f = $('.composer');
+    for (let n = 1; n <= 6; n++) { i.value = 'line ' + n + ' ' + 'long words '.repeat(30); i.dispatchEvent(new Event('input', { bubbles: true })); f.requestSubmit(); await new Promise((r) => setTimeout(r, 700)); }`);
+  await b.until(`return $$('.msg .text').some((t) => t.textContent.startsWith('line 6 '))`, 15000);
+  const c = await page(true);
+  await c.go(SITE);
+  await join(c, room, 'cy');
+  check('a channel with history opens at its newest message', await c.until(`const l = $('.messages'); return l && l.scrollHeight > l.clientHeight && l.scrollHeight - l.scrollTop - l.clientHeight < 4 && $$('.msg .text').some((t) => t.textContent.startsWith('line 6 '))`, 15000), await c.evaluate(`const l = $('.messages'); return l ? [l.scrollHeight, l.clientHeight, l.scrollTop, $$('.msg').length].join() : 'no list'`));
+
+  // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
+  fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));
+  await a.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
+  check('web app: a new deploy during a call shows "New version. Tap to reload"', await a.until(`return $('.web-update')?.textContent === 'New version. Tap to reload'`));
+  await b.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
+  check('web app: a new deploy out of a call reloads and rejoins', await b.until(`return $('meta[name=build]').content === 'two' && !!$('.top')`, 20000));
+
+  // reconnect: the room server restarts mid-session
+  stop(wr);
+  check('a dropped room server shows Reconnecting…', await a.until(`return !!$('.pill')`, 20000));
+  wr = wrangler();
+  await up(SITE);
+  check('…and the page rejoins by itself, still in voice', await a.until(`return !$('.pill') && !!$('.voice-bar')`, 70000));
+
+  // --- Sign in with Discord (#1094): the Next test site's Worker (wrangler.next.toml: private, the accounts in another
+  // Worker) beside a stand-in for the real one, as server/next-test.test.js, with a fake Discord; only dev.one is listed ---
+  const dc = await createRequire(import.meta.url)(path.join(ROOT, 'scripts/fake-discord.js'))();
+  process.on('exit', () => dc.server.close());
+  const NSITE = `http://127.0.0.1:${NWR}`;
+  const srv = path.join(ROOT, 'server'),
+    slash = (p) => p.replace(/\\/g, '/'),
+    main = `main = "${slash(path.join(srv, 'worker.ts'))}"`;
+  const nextToml = fs
+    .readFileSync(path.join(srv, 'wrangler.next.toml'), 'utf8')
+    .replace('main = "worker.ts"', main)
+    .replace('directory = "../apps/web/dist"', `directory = "${slash(DIST)}"`)
+    .replace(/^routes = .*$/m, '') // the page's own origin, which signed identities name
+    .replace('https://next.shittydev.com/auth/discord', `${NSITE}/auth/discord`)
+    .replaceAll('"ping-floyd"', '"pf-next-accounts"');
+  const vars = { DISCORD_CLIENT_ID: 'dcid', DISCORD_CLIENT_SECRET: 'dsecret', DISCORD_AUTH: `${dc.url}/oauth2/authorize`, DISCORD_API: `${dc.url}/api`, ALLOWED_DISCORD: 'dev.one' };
+  const realToml = `${fs
+    .readFileSync(path.join(srv, 'wrangler.toml'), 'utf8')
+    .replace('name = "ping-floyd"', 'name = "pf-next-accounts"')
+    .replace('main = "worker.ts"', main)
+    .replace(/^directory = .*$/m, `directory = "${slash(path.join(ROOT, 'out/renderer'))}"`)
+    .replace(/^routes = .*$/m, '')}\n[vars]\n${Object.entries(vars)
+    .map(([k, v]) => `${k} = ${JSON.stringify(v)}`)
+    .join('\n')}\n`;
+  fs.writeFileSync(path.join(tmp, 'next.toml'), nextToml);
+  fs.writeFileSync(path.join(tmp, 'real.toml'), realToml);
+  start('npx', ['wrangler', 'dev', '-c', path.join(tmp, 'next.toml'), '-c', path.join(tmp, 'real.toml'), '--ip', '127.0.0.1', '--port', `${NWR}`, '--inspector-port', `${NINSP}`, '--persist-to', path.join(tmp, 'next-state')], { cwd: srv });
+  if (!(await up(`${NSITE}/account/discord`))) throw new Error('the test site did not start');
+  const nroom = `next${Date.now().toString(36)}`;
+  const d = await page(true);
+  await d.go(NSITE);
+  check(
+    'a private server, signed out: Sign in with Discord (blurple) leads, the room fields folded under "Join a room another way"',
+    await d.until(`const b = $('.discord-btn'); return b && getComputedStyle(b).backgroundColor === 'rgb(88, 101, 242)' && !$('.join-card input') && $$('.join-card button').map((x) => x.textContent.trim()).join() === 'Sign in with Discord,Join a room another way'`, 15000)
+  );
+  await d.shot('web-signin');
+  await d.tap('.who .text-link');
+  await d.until(`return $$('.join-card input').length === 3`);
+  await d.evaluate(`const [room, , pw] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [pw, 'pf-web-test-pw']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }`);
+  dc.user = { id: '7000000000000001', username: 'Dev.One' };
+  await d.tap('.discord-btn');
+  check(
+    "Sign in with Discord from the join card with a room filled in lands in that room (a newcomer under the account's name): the signed identity lets a listed name in",
+    await d.until(`return !!$('.tabs')`, 20000),
+    await d.evaluate(`return $('.join-status')?.textContent ?? ''`)
+  );
+  check(
+    'back from Discord: the session kept (localStorage.account, as today\'s web app), the address bar clean, the toast says who',
+    await d.evaluate(`return !!localStorage.account && location.search === '' && !sessionStorage.discordFlow && localStorage.name === 'dev.one' && $('.toast')?.textContent === 'Signed in with Discord as dev.one'`)
+  );
+  // GIFs on a server without a KLIPY key (the test site): the picker says so, and a search ends with it too
+  await d.evaluate(`$('.gif-btn').click()`);
+  check('GIFs without a key: the picker says GIF search isn\'t set up', await d.until(`return /isn't set up/.test($('dialog.sheet')?.textContent ?? '') && !/Searching/.test($('dialog.sheet').textContent)`, 10000));
+  await d.evaluate(`const i = $('.sheet input'); i.value = 'Test'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await sleep(1500);
+  check(
+    'GIFs without a key: a search ("Test") ends with the same message, never "Searching…" for ever (#1124)',
+    await d.until(`return /isn't set up/.test($('dialog.sheet').textContent) && !/Searching/.test($('dialog.sheet').textContent)`, 5000),
+    await d.evaluate(`return $('dialog.sheet').textContent.trim().slice(0, 120)`)
+  );
+  await d.shot('web-gifs-off');
+  await d.key('Escape');
+  await d.until(`return !$('dialog.sheet')`);
+  await d.go(NSITE);
+  check(
+    'signed in: the join card says "Signed in as" the account with Sign out; no Discord choice',
+    await d.until(`return $('.acct-line strong')?.textContent === 'dev.one' && !!$('.acct-line .text-link') && !$('.discord-btn')`, 15000)
+  );
+  await sleep(5000); // the account's sync sends the name the join saved (a scan every 2 s, sent at the next)
+  await d.evaluate(`$('.acct-line .text-link').click()`);
+  check('Sign out: the join card again, the session gone, nothing joined', await d.until(`return !!$('.discord-btn') && !localStorage.account && !$('.tabs')`, 10000));
+  await d.evaluate(`$('.join-card button.primary').click()`);
+  check("a guest is refused on a private server, in the server's words (Host is in the desktop app)", await d.until(`return /^This server is private.*desktop app.$/.test($('.join-status').textContent)`, 10000), await d.evaluate(`return $('.join-status').textContent`));
+  dc.user = { id: '7000000000000002', username: 'Out.Sider' };
+  await d.evaluate(`$('.discord-btn').click()`); // a click: after a while idle, headless Chrome stops acking this window's touches
+  check(
+    'a private server: a Discord user not on the list gets the "not on this server\'s list" card naming them; no session kept',
+    await d.until(`return $('.not-listed strong')?.textContent === 'Out.Sider' && /^You're not on this server's list\. Ask an admin to add Out.Sider, or host your own room\.$/.test($('.not-listed').textContent.trim())`, 20000),
+    await d.evaluate(`return ($('.not-listed')?.textContent ?? '') + ' | ' + $('.join-status').textContent`)
+  );
+  check('…nothing stored for them', await d.evaluate(`return !localStorage.account && !$('.tabs')`));
+  await d.shot('web-not-listed');
+  const small2 = await d.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
+  check('the sign-in card: every tap target 44 px or more', small2.length === 0, small2.join('; '));
+  // a returning account on a device with another name: the account's settings win, the page reloads and joins the room
+  await d.evaluate(`const [room, name] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [name, 'other']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } localStorage.name = 'other';`);
+  dc.user = { id: '7000000000000001', username: 'Dev.One' };
+  await d.evaluate(`$('.discord-btn').click()`);
+  check(
+    "Discord sign-in, an existing account: its settings come down (a reload), then it lands in the room under the account's name, the toast kept across the reload",
+    await d.until(`return !!$('.tabs') && localStorage.name === 'dev.one' && $('.toast')?.textContent === 'Signed in with Discord as dev.one'`, 25000),
+    await d.evaluate(`return [localStorage.name, $('.join-status')?.textContent, $('.toast')?.textContent].join(' | ')`)
+  );
+  check('no page errors', errors.length === 0, errors.join(' | '));
+} catch (e) {
+  failed++;
+  console.log(`FAIL  ${e.stack}`, errors.join(' | '));
+} finally {
+  cleanup();
+  await sleep(1000);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} failed` : 'all passed');
+process.exit(failed ? 1 : 0);

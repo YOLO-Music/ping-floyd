@@ -4,4 +4,11 @@ dist/
 native/engine/build/
 .dev.vars
 .claude/worktrees/
-out/
+# build output, but out/renderer/.assetsignore stays: wrangler.toml's assets folder must exist on a clean checkout (#1059)
+out/*
+!out/renderer/
+out/renderer/*
+!out/renderer/.assetsignore
+
+# Rust
+/target/
