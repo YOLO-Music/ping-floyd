@@ -2176,14 +2176,23 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 /* the console view (Mix, #738): each track is the mixer's .strip (jam-timeline.js trackRow), in the mixer's lane: its gap and
    padding, sideways scroll; only what a track's parts need on top of the mixer's rules */
 .jam.console :is(.jam-ruler-row, .jam-fill, .jam-ph) { display: none; }
-.jam.console #jam-rows { display: flex; align-items: stretch; gap: var(--s-3); padding: var(--s-4); }
-.jam-strip .strip-name { height: auto; min-height: calc(2 * 1.3em); padding: 2px var(--s-1); line-height: 1.3; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.jam.console #jam-rows { display: flex; align-items: stretch; gap: var(--s-1); padding: var(--s-4); }
+/* the strip is .strip.cs (#891): the mixer's 84 px; its name one line, cut with an ellipsis (uiHoverTip has the whole) */
+.jam-strip .strip-name { display: block; overflow: hidden; white-space: nowrap; line-height: 22px; }
+.jam-strip .jam-del { margin-left: auto; }
+.jam-strip .strip-top { flex: 1 0 auto; align-content: start; } /* takes the height left, as the mixer's inserts: the pan, faders and lamps line up */
+.jam-strip .jam-io > * { min-width: 0; max-width: 100%; }
+.jam-strip button.jam-route { flex-wrap: wrap; row-gap: 3px; width: 100%; height: auto; padding-block: 3px; border-radius: var(--r-sm); }
+.jam-strip button.jam-route .jam-in-meter { flex: 1 0 100%; width: auto; height: 4px; } /* the Input's level under its name, the strip's width */
+.jam-strip .jam-bounce.failed { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* Retry bounce: cut to the strip (its title says why) */
+.jam-strip .strip-head > .jam-chip { margin-block: 5px; } /* its line as tall as the grip's: names line up with or without one */
+.jam-strip .lamp-none { align-self: stretch; border: 1px dashed var(--line); border-radius: var(--r-sm); } /* R's cell on a track without one: empty, its place kept */
 .jam-strip .jam-more { justify-self: start; opacity: 1; }
 .jam-strip:is(:hover, :focus-within) .jam-del { display: inline-grid; }
 .jam-strip .jam-ins { grid-area: auto; min-height: 88px; padding: 0; border: 0; } /* first in .strip-top, not the head's ins column */
 .jam-strip .jam-io { max-width: 100%; min-height: 22px; }
-.jam-strip .lamps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.jam-strip .lamps .jam-tog { height: 28px; }
+.jam-strip .lamps { display: grid; } /* over .jam-ctl's flex: the three cells of .strip.cs .lamps */
+.jam-strip .lamps .jam-tog { min-width: 0; height: 24px; font-size: var(--fs-xs); }
 .jam-strip .meter b { transform: scaleY(calc(1 - var(--lv, 0))); } /* inMeter's level and peak (the mixer's drawMeter writes transforms) */
 .jam-strip .meter u { transform: translateY(calc((1 - var(--pk, 0)) * 100%)); }
 .jam-dry { position: absolute; left: 2px; bottom: 2px; z-index: 1; height: 18px; min-width: 0; }
@@ -2649,6 +2658,7 @@ button.ui-info { flex: none; display: grid; place-items: center; width: 20px; he
 button.ui-info:is(:hover, [aria-expanded="true"]) { color: var(--text); background: var(--wash-2); filter: none; }
 .ui-info .icon { width: 14px; height: 14px; }
 .ui-pop.ui-tip { width: max-content; max-width: min(280px, calc(100vw - 16px)); padding: 10px var(--s-3); font-size: var(--fs-sm); line-height: var(--lh); color: var(--text-2); }
+.ui-pop.ui-hover-tip { white-space: pre-line; pointer-events: none; } /* uiHoverTip: a name's lines; never in the pointer's way */
 /* setting row: the label and one line on the left, the control on the right */
 .ui-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--s-3); padding: var(--s-2) 0; } /* the control drops under its label when both don't fit */
 .ui-row-text { flex: 1 1 100px; min-width: 0; }
@@ -2830,6 +2840,10 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .strip.cs .strip-head { flex-wrap: wrap; gap: 2px; }
 .strip.cs .strip-name { order: 1; flex: 1 0 100%; padding: 0 2px; }
 .strip.cs .strip-remove { margin-left: auto; }
+/* its number in a ring of its colour, not a filled dot: a red dot with a number read as an unread badge (#891) */
+.strip.cs .strip-head .swatch::before { background: none; box-shadow: inset 0 0 0 2px var(--strip-color, var(--line-2)); }
+.strip.cs .strip-head .swatch:hover::before { box-shadow: inset 0 0 0 2px var(--strip-color, var(--line-2)), 0 0 0 2px var(--line-2); }
+.strip.cs[style*="--strip-color"] .strip-num { color: var(--text-2); }
 .strip.cs .tape { padding: 0 14px 0 var(--s-1); background-position: right 4px center; }
 .strip.cs .lamp { gap: var(--s-1); padding: 0 2px; }
 /* compact with a mouse only: touch keeps its 40 px targets and phones their 16 px fields (iOS zooms in on smaller) */
@@ -2840,10 +2854,10 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
   .strip.cs .lamp { height: 24px; font-size: var(--fs-xs); }
   .strip.cs .set-slot { height: 24px; }
 }
-.strip.cs :is(.cs-source, .cs-inserts, .cs-sends, .cs-output) { display: grid; gap: var(--s-1); min-width: 0; }
+.strip.cs :is(.cs-source, .cs-inserts, .cs-sends, .cs-output) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1); min-width: 0; } /* one column the strip's width: a long device name is cut, never widens it (#891) */
 .strip.cs .cs-inserts { flex: 1 0 auto; align-content: start; }
-.strip.cs .low-row { gap: 2px; }
-.strip.cs .lamp.low { min-width: 0; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-xs); }
+.strip.cs .low-row { flex-wrap: wrap; gap: 2px; } /* Low latency on its own line, its ? and DRY under it: all inside the strip (#891) */
+.strip.cs .lamp.low { flex: 1 0 100%; min-width: 0; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-xs); }
 .strip.cs .strip-top { gap: 2px; padding: 2px; }
 .strip.cs .set-slot { gap: var(--s-1); min-width: 0; padding: 0 var(--s-1); font-size: var(--fs-xs); }
 .strip.cs .set-slot > :is(span, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

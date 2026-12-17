@@ -10,6 +10,8 @@
   {"t":"jam","do":"deltrack","song":"song-1","track":1},
   {"t":"jam","do":"order","song":"song-1","tracks":[2,1]},
   {"t":"jam","do":"clip","song":"song-1","track":1,"clip":4,"start":96000,"in":0,"length":192000,"lane":1,"comp":[{"lane":0,"from":0},{"lane":1,"from":48000}],"gain":1.5,"fadeIn":480,"fadeOut":960,"notes":[0,480,60,100]},
+  {"t":"jam","do":"clip","song":"song-1","track":1,"clip":4,"start":96000,"to":2},
+  {"t":"jam","do":"copy","song":"song-1","track":1,"clip":4,"start":288000,"to":2},
   {"t":"jam","do":"split","song":"song-1","track":1,"clip":4,"at":144000},
   {"t":"jam","do":"join","song":"song-1","track":1,"clip":4,"with":5},
   {"t":"jam","do":"delclip","song":"song-1","track":1,"clip":4},

@@ -337,6 +337,21 @@ impl JamState {
         self.db_ok(r);
     }
 
+    /// A rebounce into the outbox: the room's `upload` with `into`, a new take in that region's folder.
+    pub(super) fn rebounce(&mut self, path: &std::path::Path, track: &Value, into: &Value, start: f64, length: f64) {
+        let Some(song) = self.open.as_ref().map(|o| o.id.clone()) else {
+            return;
+        };
+        let size = disk::size(path).unwrap_or(0);
+        let msg = json!({
+            "track": track, "into": into, "ext": "wav", "size": size, "start": start.round(), "in": 0,
+            "length": length.round(),
+        });
+        let payload = json!({ "import": true, "song": song, "ext": "wav", "path": path.to_string_lossy(), "msg": msg });
+        let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "file", &payload, 0));
+        self.db_ok(r);
+    }
+
     /// The next outbox row due for this room gets its ticket asked, one at a time.
     pub(super) fn pump_out(&mut self, now: u64, fx: &mut Effects) {
         if !self.online || self.up.is_some() || self.room.is_empty() {

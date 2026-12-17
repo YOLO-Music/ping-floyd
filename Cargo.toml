@@ -5,6 +5,15 @@ members = ["crates/*", "apps/desktop", "tools/depcheck", "tools/bench"]
 # vendored and patched (ADR-014), not workspace members
 exclude = ["third_party"]
 
+# the browser's wasm (apps/web/build.mjs --profile wasm): small first, for the 3G load (#1003)
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"

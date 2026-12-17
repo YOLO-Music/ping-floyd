@@ -13,6 +13,7 @@ mod insert;
 mod jam;
 mod null;
 mod os;
+mod render;
 mod shm;
 mod voices;
 mod wire;
@@ -28,7 +29,8 @@ pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES, VOICES};
 pub use voices::{Kind, Played, Sound, Voices};
 pub use wire::{
     AuxSource, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec,
-    JamArmTake, JamPiece, JamTakeDone, JamTrack, MixSpec, OutputSpec, Request, SlotSpec, StripSpec, loopback_pair,
+    JamArmTake, JamPiece, JamRender, JamTakeDone, JamTrack, MixSpec, OutputSpec, Request, SlotSpec, StripSpec,
+    loopback_pair,
 };
 
 #[cfg(test)]

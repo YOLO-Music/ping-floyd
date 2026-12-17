@@ -143,6 +143,9 @@ function launch() {
   const last = !sessionStorage.left && localStorage.name && isRoom(localStorage.address ?? '') && savedRoom(localStorage.address ?? '');
   const resume = storedJson('retry', null, sessionStorage) ?? (last && { address: last.address, password: last.password, n: 0 });
   $('connect').classList.toggle('joining', !!resume);
+  // --bench-log (main.ts): the join screen's first frame (a task after its rAF runs once it's drawn); joining at launch,
+  // the room view's (connect.ts, on the welcome)
+  if (!resume) requestAnimationFrame(() => setTimeout(() => window.pingFloyd?.benchLog?.('interactive')));
   if (resume) {
     sessionStorage.retry = JSON.stringify(resume);
     $('password').value = resume.password;
