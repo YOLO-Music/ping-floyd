@@ -35,8 +35,10 @@ jobs:
           cp -r "$d" "$d-lgpl"; printf '# planted\n```\nGNU LESSER GENERAL PUBLIC LICENSE\n```\n' >> "$d-lgpl/LICENSE.md"
           cp -r "$d" "$d-ffmpeg"; printf 'FFmpeg version git-2026' >> "$d-ffmpeg/lib/webrtc.lib"
           cp -r "$d" "$d-h264"; printf 'rtc_use_h264 = true\n' >> "$d-h264/args.gn"
-          cp -r "$d" "$d-sym"; printf '_avcodec_send_packet\0_WelsCreateSVCEncoder' >> "$d-sym/lib/webrtc.lib"
-          for bad in lgpl ffmpeg h264 sym; do
+          for sym in avcodec_open2 avcodec_send_packet avcodec_receive_frame avcodec_alloc_context3 av_malloc av_frame_alloc av_packet_alloc WelsCreateSVCEncoder WelsCreateDecoder WelsDestroySVCEncoder; do
+            cp -r "$d" "$d-$sym"; printf '_%s' "$sym" >> "$d-$sym/lib/webrtc.lib"
+          done
+          for bad in lgpl ffmpeg h264 avcodec_open2 avcodec_send_packet avcodec_receive_frame avcodec_alloc_context3 av_malloc av_frame_alloc av_packet_alloc WelsCreateSVCEncoder WelsCreateDecoder WelsDestroySVCEncoder; do
             if bash "$gate" "$d-$bad"; then echo "::error::the gate passed a planted $bad entry"; exit 1; fi
           done
           echo "gate fails on each planted entry"

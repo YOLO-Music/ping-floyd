@@ -2,7 +2,7 @@
 # Exit immediately if any command fails. This ensures CI properly reports build
 # failures instead of continuing to create empty/broken artifacts.
 set -e
-# Modified by Ping Floyd (2026, #983): no H.264 or FFmpeg (LGPL), and a failed licence list stops the build.
+# Modified by Ping Floyd (2026, #983): no H.264 or FFmpeg (LGPL; H.265 stays on, the ObjC codec factories need it to link), and a failed licence list stops the build.
 
 # Copyright 2023 LiveKit, Inc.
 #
