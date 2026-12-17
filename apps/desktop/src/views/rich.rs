@@ -117,6 +117,22 @@ impl Rich {
                 .into_any_element(),
         )
     }
+
+    /// A picture from a link (a GIF result's preview) in a `w` x `h` px box, loading it first; `None` while it loads.
+    pub(crate) fn thumb(&mut self, src: &str, w: f32, h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.want(src, cx);
+        let Some(Load::Ready(image)) = self.images.get(src) else {
+            return None;
+        };
+        Some(
+            img(gpui::ImageSource::Render(image.clone()))
+                .w(px(w))
+                .h(px(h))
+                .object_fit(ObjectFit::Cover)
+                .rounded_md()
+                .into_any_element(),
+        )
+    }
 }
 
 /// A room emoji's picture beside the shell's other views (a reaction chip), or `None`.

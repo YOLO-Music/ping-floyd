@@ -47,6 +47,7 @@ impl Slider {
 }
 
 /// A slider named `label` showing `value`; `on_change` gets each new value.
+#[allow(clippy::too_many_lines)] // one element tree
 pub fn slider(
     id: impl Into<ElementId>,
     label: &str,
@@ -90,8 +91,8 @@ pub fn slider(
         .read(cx)
         .clone();
     let (up, down, set, keys) = (cb.clone(), cb.clone(), cb.clone(), cb.clone());
-    div()
-        .id(id)
+    // a 24 px target around a 4 px well, an accent fill and a 14 px round thumb (today's .slider)
+    crate::widgets::a11y::focus_ring(div().id(id))
         .role(Role::Slider)
         .aria_label(label.to_string())
         .aria_numeric_value(value)
@@ -132,7 +133,12 @@ pub fn slider(
         })
         .w(gpui::rems(200. / 16.))
         .h(gpui::rems(24. / 16.))
-        .bg(rgb(crate::palette::pal().row))
+        .relative()
+        .flex()
+        .items_center()
+        .rounded(gpui::rems(4. / 16.))
+        .border_2()
+        .border_color(gpui::transparent_black())
         .child(
             canvas(
                 move |b, _, _| track.set(b),
@@ -152,9 +158,26 @@ pub fn slider(
         )
         .child(
             div()
-                .h_full()
-                .w(gpui::relative(frac as f32))
-                .bg(rgb(crate::palette::pal().accent)),
+                .w_full()
+                .h(gpui::rems(4. / 16.))
+                .rounded_full()
+                .bg(rgb(crate::palette::pal().row))
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(frac as f32))
+                        .rounded_full()
+                        .bg(rgb(crate::palette::pal().accent)),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(gpui::relative(frac as f32))
+                .ml(gpui::rems(-7. / 16.))
+                .size(gpui::rems(14. / 16.))
+                .rounded_full()
+                .bg(rgb(crate::palette::pal().text)),
         )
 }
 

@@ -20,6 +20,7 @@ mod composer;
 mod dms;
 mod effects;
 mod files;
+mod find;
 mod notify;
 mod people;
 mod profile;
@@ -216,6 +217,7 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
             .tab_stop(true)
             .px_3()
             .py_1()
+            .rounded(gpui::rems(6. / 16.))
             .bg(rgb(pal().accent))
             .text_color(rgb(pal().on_accent)),
     )
@@ -239,6 +241,7 @@ fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -
             .tab_stop(true)
             .px_3()
             .py_1()
+            .rounded(gpui::rems(6. / 16.))
             .bg(rgb(pal().row))
             .text_color(rgb(pal().text)),
     )
