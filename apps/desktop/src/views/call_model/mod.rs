@@ -9,6 +9,8 @@ use pf_proto::{AdminReq, MemberId, Voice};
 
 use super::ears::{Ears, Track};
 
+pub mod clip;
+pub mod cues;
 mod ring;
 pub use ring::{RingVm, Ringing, can_ring, ring_vm};
 
@@ -110,6 +112,9 @@ pub struct CallFeed {
     /// The live level of what each friend sends, per track, in dB (the meters under My ears' faders).
     /// shortcut: carried in the feed; ADR-026's 30 Hz meter feed replaces it when #978 wires the meters.
     pub levels: BTreeMap<(MemberId, Track), f32>,
+    /// Who keeps a clip buffer (their tile says so, so nobody is recorded without knowing).
+    /// shortcut: carried in the feed until the roster has `PersonVm.clip` (asked on #978)
+    pub clip: BTreeSet<MemberId>,
 }
 
 /// Someone's own Mute or Deafen, as the crossed-out mic or headphones show it.
@@ -158,6 +163,8 @@ pub struct TileVm {
     pub connecting: bool,
     pub mic: Mic,
     pub muted_for_me: bool,
+    /// "● clip buffer on".
+    pub clip: bool,
     /// "42 ms", with `bars` and its tooltip; only for a friend we have a call with.
     pub delay: Option<String>,
     pub bars: Option<u8>,
@@ -344,6 +351,11 @@ pub(super) fn my_channel(people: &PeopleVm) -> Option<&str> {
     }
 }
 
+/// Our own `(muted, deafened)`, as the dock shows it.
+pub(super) fn my_mic(people: &PeopleVm, feed: &CallFeed) -> Option<(bool, bool)> {
+    me(people).map(|p| mic_of(p, feed))
+}
+
 /// Someone's own `(muted, deafened)`: ours as pressed when the feed has it, else the roster's.
 fn mic_of(p: &PersonVm, feed: &CallFeed) -> (bool, bool) {
     match (p.is_me, feed.mic) {
@@ -374,6 +386,7 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         connecting: with_me && !p.is_me && !link.is_some_and(|l| l.connected),
         mic: Mic::of(muted, deafened),
         muted_for_me: !p.is_me && feed.ears.get(&p.name).is_some_and(|e| e.muted),
+        clip: feed.clip.contains(&p.id),
         delay: link.map(|l| format!("{} ms", l.delay_ms())),
         bars: link.map(Link::bars),
         tip: link.map(Link::tip),
@@ -626,10 +639,12 @@ pub(super) mod tests {
                     )
                 })
                 .into(),
+            clip: [MemberId(2)].into(),
             ..CallFeed::default()
         };
         let s = call_screen(&r, &feed).unwrap();
         let (ann, bob) = (&s.tiles[0], &s.tiles[1]);
+        assert!(!ann.clip && bob.clip, "the clip buffer shows on its keeper's tile");
         assert!(ann.speaking && !bob.speaking);
         assert_eq!((ann.mic, bob.mic), (Mic::Muted, Mic::Deafened));
         assert_eq!(bob.mic.label(), Some("Deafened"));

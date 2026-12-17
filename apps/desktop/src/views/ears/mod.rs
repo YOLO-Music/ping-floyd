@@ -272,12 +272,11 @@ pub fn card_voice(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64
 /// `ears` after a fader moved to `db`: moving it unmutes (as today).
 #[must_use]
 pub fn with_db(mut ears: Ears, track: Track, db: f32) -> Ears {
+    // snapped to the fader's 0.5 dB steps, so a drag to the bottom is silence, as it shows
+    let g = db_gain((db * 2.0).round() / 2.0);
     match track {
-        // snapped to the fader's 0.5 dB steps, so a drag to the bottom is silence, as it shows
-        Track::Voice => (ears.volume, ears.muted) = (db_gain((db * 2.0).round() / 2.0), false),
-        Track::Instrument => {
-            (ears.instrument_volume, ears.instrument_muted) = (db_gain((db * 2.0).round() / 2.0), false);
-        }
+        Track::Voice => (ears.volume, ears.muted) = (g, false),
+        Track::Instrument => (ears.instrument_volume, ears.instrument_muted) = (g, false),
     }
     ears
 }
