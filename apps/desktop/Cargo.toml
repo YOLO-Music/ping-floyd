@@ -10,7 +10,8 @@ license = "MIT"
 mac-notification-sys = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+pf-win = { path = "../../crates/pf-win" }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 # the tray, taskbar and toasts (MIT OR Apache-2.0; already in the tree through gpui)
 [target.'cfg(windows)'.dependencies.windows]

@@ -18,6 +18,8 @@ pub const FLOOR_DB: f64 = -60.0;
 pub const FADER_W: f32 = 34.0;
 /// Its height.
 pub const FADER_H: f32 = 240.0;
+/// The dB scale's width.
+pub const SCALE_W: f32 = 26.0;
 const STEP: f64 = 0.5;
 const FINE: f64 = 0.1;
 
@@ -87,6 +89,7 @@ pub fn fader(
     let (up, down, set, keys, reset) = (cb.clone(), cb.clone(), cb.clone(), cb.clone(), cb.clone());
     let frac = fraction(value, max) as f32;
     let zero = 1.0 - fraction(0.0, max) as f32;
+    let held = dragging.get();
     div()
         .id(id)
         .role(Role::Slider)
@@ -132,10 +135,12 @@ pub fn fader(
                 at(e.position.y, w, cx);
             }
         })
+        .focus_visible(|s| s.shadow(vec![look::ring()]))
         .w(px(FADER_W))
         .h(px(FADER_H))
         .flex_none()
         .relative()
+        .rounded(px(5.))
         .child(
             canvas(
                 move |b, _, _| track.set(b),
@@ -188,11 +193,12 @@ pub fn fader(
                 .h(px(1.))
                 .bg(rgb(crate::palette::pal().muted)),
         )
-        .child(cap(frac))
+        .child(cap(frac, held))
 }
 
-/// The cap: 34 × 22, a metal gradient with a grip texture and a dark reading line on the value.
-fn cap(frac: f32) -> impl IntoElement {
+/// The cap: 34 × 22, a metal gradient with a grip texture and a dark reading line on the value. Held, its shadow grows
+/// and it brightens (not when motion is reduced).
+fn cap(frac: f32, held: bool) -> impl IntoElement {
     let light = look::light();
     let (top, bottom) = if light {
         (0xff_ffff, 0xd5_d8dd)
@@ -200,6 +206,12 @@ fn cap(frac: f32) -> impl IntoElement {
         (0xe9_ebee, 0x9a_a0a8)
     };
     let rim = if light { 0x8a_9099 } else { 0x2a_2c30 };
+    let lift = held && !look::calm();
+    let (top, bottom) = if lift {
+        (look::mix(top, 0xff_ffff, 0.1), look::mix(bottom, 0xff_ffff, 0.1))
+    } else {
+        (top, bottom)
+    };
     let mut c = div()
         .absolute()
         .left_0()
@@ -215,7 +227,11 @@ fn cap(frac: f32) -> impl IntoElement {
             gpui::linear_color_stop(rgb(top), 0.),
             gpui::linear_color_stop(rgb(bottom), 1.),
         ))
-        .shadow(vec![look::shadow(4., 8., if light { 0.25 } else { 0.45 }, false)]);
+        .shadow(vec![if lift {
+            look::shadow(6., 12., if light { 0.3 } else { 0.5 }, false)
+        } else {
+            look::shadow(4., 8., if light { 0.25 } else { 0.45 }, false)
+        }]);
     for y in [3.0, 6.0, 9.0] {
         c = c.child(
             div()
@@ -242,7 +258,7 @@ fn cap(frac: f32) -> impl IntoElement {
 /// one already kept is dropped, as fitFaders does.
 pub fn scale(max: f64) -> impl IntoElement {
     let muted = crate::palette::pal().muted;
-    let mut s = div().w(px(26.)).h(px(FADER_H)).flex_none().relative();
+    let mut s = div().w(px(SCALE_W)).h(px(FADER_H)).flex_none().relative();
     let mut last = f32::MIN;
     for (db, text) in [
         (6.0, "+6"),

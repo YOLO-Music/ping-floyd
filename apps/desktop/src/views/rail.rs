@@ -6,7 +6,7 @@ use gpui::{
 use pf_core::Command;
 use pf_proto::Voice;
 
-use super::{Confirm, Shell, pal, quiet};
+use super::{Confirm, Shell, Then, pal, quiet};
 use crate::invite::{invite_link, invite_of};
 use crate::rooms::{is_room, room_id};
 use crate::settings_nav::Section;
@@ -49,7 +49,20 @@ impl Shell {
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.ask_or(text, yes, then, None, cx);
+    }
+
+    /// [`Self::ask`] where Cancel (or Escape) also does something: `declined`.
+    pub(super) fn ask_or(
+        &mut self,
+        text: impl Into<String>,
+        yes: &'static str,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        declined: Option<Then>,
+        cx: &mut Context<Self>,
+    ) {
         self.confirm = Some(Confirm {
+            declined,
             text: text.into(),
             yes,
             then: Box::new(then),
@@ -132,6 +145,7 @@ impl Shell {
                 if let Err(e) = s.saved.forget(&a) {
                     tracing::warn!("forgetting the room: {e}");
                 }
+                s.acct.forgot(&a); // signed in, it reaches your other devices
                 cx.notify();
             },
             cx,
@@ -361,7 +375,9 @@ impl Shell {
                 }
             }));
         let no = quiet("confirm-no", "Cancel").on_click(cx.listener(move |s, _, w, cx| {
-            close(s, w, cx);
+            if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
+                d(s, cx);
+            }
         }));
         Some(
             div()
@@ -378,7 +394,9 @@ impl Shell {
                 .bg(gpui::rgba(0x0000_0099))
                 .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "escape" {
-                        close(s, w, cx);
+                        if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
+                            d(s, cx);
+                        }
                         cx.stop_propagation();
                     }
                 }))

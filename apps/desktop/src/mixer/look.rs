@@ -13,6 +13,17 @@ pub const LED_GREEN: u32 = P_GREEN;
 pub const LED_AMBER: u32 = P_AMBER;
 pub const LED_RED: u32 = P_RED;
 pub const LED_LISTEN: u32 = 0x4e_a1ff;
+/// A lamp's, and the name plate's, height.
+pub const LAMP_H: f32 = 26.0;
+/// The strip's rows share these heights so every strip, and the To call bus, lines up on the same rows.
+pub const PAN_H: f32 = 34.0;
+/// The peak and gain readouts.
+pub const READOUT_H: f32 = 16.0;
+/// The foot below the fader: a 4 px lead, the gain readout, two lamp rows, the name plate (4 px gaps).
+pub const FOOT_H: f32 = READOUT_H + LAMP_H * 3. + 4. * 4.;
+/// The meter's width and the gap between fader, scale and meter.
+pub const METER_W: f32 = 12.0;
+pub const FADER_GAP: f32 = 4.0;
 /// The meter's colour zones in dBFS: green to `GREEN_TO`, a blend to `AMBER_FROM`, amber to `RED_FROM`, red above.
 const GREEN_TO: f64 = -18.0;
 const AMBER_FROM: f64 = -6.0;
@@ -42,11 +53,23 @@ pub fn tint(c: u32, alpha: f32) -> Hsla {
     Hsla::from(rgb(c)).opacity(alpha)
 }
 
-/// A soft glow of `c` (`0 0 blur`), the lit lamps' and the colour bar's.
+/// Reduced motion: glows go off, nothing grows or moves. Set by the window each frame.
+static CALM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_calm(on: bool) {
+    CALM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[must_use]
+pub fn calm() -> bool {
+    CALM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A soft glow of `c` (`0 0 blur`), the lit lamps' and the colour bar's; none when motion is reduced.
 #[must_use]
 pub fn glow(c: u32, blur: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
-        color: tint(c, alpha),
+        color: tint(c, if calm() { 0.0 } else { alpha }),
         offset: point(px(0.), px(0.)),
         blur_radius: px(blur),
         spread_radius: px(0.),
@@ -84,7 +107,7 @@ pub fn lamp_text(c: u32) -> u32 {
     reach_contrast(c, pal().panel, 4.5, if light() { 0x00_0000 } else { 0xff_ffff })
 }
 
-/// A meter bar `h` px tall at `w` rem px wide: zones coloured by position, a peak line and the clip LED. `max` is
+/// A meter bar `h` px tall at `w` px wide: zones coloured by position, a segment mask, a peak line and the clip LED. `max` is
 /// the fader's top, so meter and fader share one scale. Built per render (a few small allocations); the paint itself allocates nothing.
 #[allow(clippy::too_many_arguments, clippy::many_single_char_names)] // one call per meter: a struct would only rename these
 pub fn meter(
@@ -145,6 +168,23 @@ pub fn meter(
                 .overflow_hidden()
                 .rounded_b(px(2.))
                 .child(stack),
+        )
+        // the segment mask: 2 px gaps every 3 px over the whole bar, one cheap quad each
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |b, (), window, _| {
+                    let gap = rgb(mix(well_color(), 0x00_0000, 0.4));
+                    let size = gpui::size(b.size.width - px(2.), px(2.));
+                    let mut y = b.bottom() - px(4.);
+                    while y > b.top() {
+                        window.paint_quad(gpui::fill(gpui::Bounds::new(point(b.left() + px(1.), y), size), gap));
+                        y -= px(3.);
+                    }
+                },
+            )
+            .size_full()
+            .absolute(),
         );
     if held_db > FLOOR_DB {
         bar = bar.child(
@@ -176,6 +216,18 @@ pub fn meter(
     bar.child(led)
 }
 
+/// The keyboard focus ring as a shadow layer: 2 px outside the control, so no parent's clip or layout sees it.
+#[must_use]
+pub fn ring() -> BoxShadow {
+    BoxShadow {
+        color: tint(pal().focus, 1.0),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }
+}
+
 /// A rounded recess for slots and readouts.
 pub fn well() -> gpui::Div {
     div()
@@ -196,6 +248,17 @@ mod tests {
             let at = |db: f64| fraction(db, max);
             assert!(at(GREEN_TO) < at(AMBER_FROM) && at(AMBER_FROM) < at(RED_FROM) && at(RED_FROM) < 1.0);
         }
+    }
+
+    #[test]
+    fn fader_then_gap_then_meter_without_overlap() {
+        use crate::widgets::fader::{FADER_W, SCALE_W};
+        let fader = (0.0, FADER_W);
+        let scale = (fader.1 + FADER_GAP, fader.1 + FADER_GAP + SCALE_W);
+        let meter = (scale.1 + FADER_GAP, scale.1 + FADER_GAP + METER_W);
+        assert!(fader.1 < scale.0 && scale.1 < meter.0, "fader, gap, scale, gap, meter");
+        // the strip's inner width: 116 px less its padding and border
+        assert!(meter.1 <= crate::mixer::strip::WIDTH - 2.0 * 4.0 - 2.0);
     }
 
     #[test]

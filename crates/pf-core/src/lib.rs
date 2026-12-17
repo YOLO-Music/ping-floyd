@@ -21,6 +21,7 @@ pub mod notify;
 /// People and status rules the UIs share (#998).
 pub mod people;
 mod platform;
+pub mod schedule;
 mod share;
 mod store;
 pub mod testing;
@@ -53,5 +54,5 @@ pub use share::{
 pub use store::{Core, spawn, spawn_with, spawn_with_reads};
 pub use vm::{
     ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
-    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, RoomVm, SearchVm, SoundsVm,
+    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, RiffVm, RoomVm, SearchVm, SoundsVm,
 };

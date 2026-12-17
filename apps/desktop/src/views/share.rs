@@ -21,6 +21,7 @@ use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
 use crate::media::{CallMedia, Remote};
 use crate::platform::Permission;
+use crate::widgets::{Slider, slider};
 
 const LIVE: u32 = 0x00fa_777c;
 
@@ -33,6 +34,8 @@ pub(super) struct ShareView {
     /// The picker's thumbnails, by source.
     thumbs: Vec<(SourceId, Arc<RenderImage>)>,
     popout: Option<WindowHandle<PopOut>>,
+    /// A friend's share in a window of its own (a pop-out or full screen), and whose it is.
+    friend_win: Option<(MemberId, WindowHandle<FriendWin>)>,
     /// The pop-out window is on its way (opening is async).
     opening: bool,
     /// Friends' shares and cameras, and who watches ours.
@@ -81,6 +84,7 @@ impl ShareView {
             camera: None,
             thumbs: Vec::new(),
             popout: None,
+            friend_win: None,
             opening: false,
             media: previews.media,
             remote: Remote::default(),
@@ -167,6 +171,33 @@ fn error(id: &'static str, e: Option<&String>, allow: Option<Allow>) -> Option<g
     })
 }
 
+/// A friend's share sound level: 0 to 100 %, in 5 % steps.
+const SHARE_VOLUME: Slider = Slider {
+    min: 0.0,
+    max: 1.0,
+    step: 0.05,
+};
+
+/// `ears` with the share's sound at `v` (0 to 1) and not muted.
+fn with_share_volume(ears: pf_core::Ears, v: f64) -> pf_core::Ears {
+    pf_core::Ears {
+        share_volume: SHARE_VOLUME.clamp(v) as f32,
+        share_muted: false,
+        ..ears
+    }
+}
+
+/// A click handler that opens a friend's share in its own window, or full screen.
+fn open_friend(
+    id: &MemberId,
+    full: bool,
+    cx: &mut Context<Shell>,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<> {
+    let (id, this) = (id.clone(), cx.weak_entity());
+    move |_, _, cx| {
+        this.update(cx, |s, cx| s.open_friend_win(id.clone(), full, cx)).ok();
+    }
+}
 /// A video picture, or what to say instead.
 fn video(p: &Preview, instead: &'static str) -> AnyElement {
     match p {
@@ -240,6 +271,22 @@ impl Shell {
             }
         }
         self.share.remote = r;
+        if let Some((who, h)) = &self.share.friend_win {
+            let key = (who.clone(), VideoKind::Screen);
+            let watching = self.share.remote.watched.contains(who) && self.share.remote.live.contains_key(&key);
+            let picture = self.share.remote.pictures.get(&key).cloned();
+            // gone (they stopped, or we did) or its window closed: no window
+            let kept = watching
+                && h.update(cx, |w, _, cx| {
+                    w.picture = picture;
+                    cx.notify();
+                })
+                .is_ok();
+            if !kept {
+                h.update(cx, |_, w, _| w.remove_window()).ok();
+                self.share.friend_win = None;
+            }
+        }
         cx.notify();
     }
 
@@ -260,7 +307,7 @@ impl Shell {
     }
 
     /// What the call view adds for screen share and camera: the stage, cameras on the tiles, LIVE, your Flip.
-    pub(super) fn call_extras(&self, me: Option<MemberId>, cx: &mut Context<Self>) -> Extras {
+    pub(super) fn call_extras(&self, me: Option<MemberId>, window: &mut Window, cx: &mut Context<Self>) -> Extras {
         let vm = &self.share.vm;
         let r = &self.share.remote;
         let mut cameras: std::collections::BTreeMap<_, _> = (r.pictures.iter())
@@ -284,7 +331,7 @@ impl Shell {
                 .into_any_element()
         });
         Extras {
-            stage: self.stage(true, cx).map(IntoElement::into_any_element),
+            stage: self.stage(true, window, cx).map(IntoElement::into_any_element),
             cameras,
             live,
             flip,
@@ -350,6 +397,62 @@ impl Shell {
         .detach();
     }
 
+    /// Opens a friend's share in a window of its own, or full screen.
+    fn open_friend_win(&mut self, who: MemberId, full: bool, cx: &mut Context<Self>) {
+        self.close_friend_win(cx);
+        let picture = self
+            .share
+            .remote
+            .pictures
+            .get(&(who.clone(), VideoKind::Screen))
+            .cloned();
+        let title: SharedString = format!("{}'s share", self.name_of(&who)).into();
+        let bounds = gpui::Bounds::centered(None, size(px(960.), px(540.)), cx);
+        let opts = WindowOptions {
+            window_bounds: Some(if full {
+                WindowBounds::Fullscreen(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            }),
+            titlebar: Some(crate::widgets::title_bar::options(title.clone())),
+            ..Default::default()
+        };
+        let this = cx.weak_entity();
+        let opening = cx.open_window(opts, move |window, cx| {
+            let gone = this.clone();
+            // its × puts the share back on its card
+            window.on_window_should_close(cx, move |_, cx| {
+                gone.update(cx, |s, cx| {
+                    s.share.friend_win = None;
+                    cx.notify();
+                })
+                .ok();
+                true
+            });
+            cx.new(|_| FriendWin {
+                picture,
+                title,
+                shell: this,
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |s, _| match opened {
+                Ok(h) => s.share.friend_win = Some((who, h)),
+                Err(e) => tracing::warn!("opening the friend's share window: {e:#}"),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close_friend_win(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, h)) = self.share.friend_win.take() {
+            h.update(cx, |_, w, _| w.remove_window()).ok();
+        }
+        cx.notify();
+    }
+
     /// Our voice ended (left the room, or the roster has us out of voice): nothing of ours stays shared.
     pub(super) fn left_voice(&self) {
         self.share_cmd(ShareCommand::LeftVoice);
@@ -413,12 +516,12 @@ impl Shell {
     }
 
     /// The shares, above the messages while one is live (cameras are on the call's tiles).
-    pub(super) fn render_stage(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        self.stage(false, cx)
+    pub(super) fn render_stage(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.stage(false, window, cx)
     }
 
     /// Your share and friends' side by side; `fill`: the call view's, filling its area.
-    fn stage(&self, fill: bool, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    fn stage(&self, fill: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let vm = &self.share.vm;
         let sharers = self.sharers();
         if vm.screen.is_none() && sharers.is_empty() {
@@ -488,14 +591,14 @@ impl Shell {
             );
         }
         for id in sharers {
-            stage = stage.child(self.friend_share(&id, cx));
+            stage = stage.child(self.friend_share(&id, window, cx));
         }
         Some(stage)
     }
 
     /// A friend's share: a Watch card until you watch it (today's: nothing is sent to you before), then its picture
     /// with Stop watching and its sound's own volume and mute.
-    fn friend_share(&self, id: &MemberId, cx: &mut Context<Self>) -> AnyElement {
+    fn friend_share(&self, id: &MemberId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let name = self.name_of(id);
         let card = div()
             .id(gpui::ElementId::Name(format!("share-of-{}", id.0).into()))
@@ -525,6 +628,7 @@ impl Shell {
             .pictures
             .get(&(id.clone(), VideoKind::Screen))
             .cloned();
+        let windowed = self.share.friend_win.as_ref().is_some_and(|(w, _)| w == id);
         let bar = div()
             .flex()
             .flex_wrap()
@@ -536,25 +640,31 @@ impl Shell {
                     .text_color(rgb(LIVE))
                     .child(format!("LIVE · {name}'s screen")),
             )
-            .children(self.share_sound(id, cx))
+            .children(self.share_sound(id, window, cx))
+            .child(if windowed {
+                button("friend-put-back", "Put back").on_click(cx.listener(|s, _, _, cx| s.close_friend_win(cx)))
+            } else {
+                button("friend-pop-out", "Pop out").on_click(open_friend(id, false, cx))
+            })
+            .child(button("friend-full-screen", "Full screen").on_click(open_friend(id, true, cx)))
             .child(button("stop-watching", "Stop watching").on_click(watch));
+        let shown = if windowed {
+            video(&None, "This share is in its own window.")
+        } else {
+            video(&picture, "Waiting for their picture…")
+        };
         card.child(bar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .bg(rgb(0x0011_111b))
-                    .child(video(&picture, "Waiting for their picture…")),
-            )
+            .child(div().flex_1().min_h(px(0.)).bg(rgb(0x0011_111b)).child(shown))
             .into_any_element()
     }
 
     /// A friend's share sound: its own mute and volume (today's `shareVolume`/`shareMuted`); Deafen still wins.
-    fn share_sound(&self, id: &MemberId, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn share_sound(&self, id: &MemberId, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let p = self.people.members.iter().find(|p| p.id == *id)?;
         let (name, ears) = (p.name.clone(), p.ears);
+        let this = cx.weak_entity();
         let set = |ears: pf_core::Ears| {
-            let (this, name) = (cx.weak_entity(), name.clone());
+            let (this, name) = (this.clone(), name.clone());
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
                 let c = Command::SetEars {
                     name: name.clone(),
@@ -567,14 +677,29 @@ impl Shell {
             share_muted: !ears.share_muted,
             ..ears
         };
-        let levels = [(25, 0.25), (50, 0.5), (100, 1.0)].map(|(pct, v)| {
-            let on = !ears.share_muted && (ears.share_volume - v).abs() < 0.01;
-            choice(format!("share-vol-{pct}"), format!("{pct}%"), on).on_click(set(pf_core::Ears {
-                share_volume: v,
-                share_muted: false,
-                ..ears
-            }))
-        });
+        let fader = slider(
+            "share-vol",
+            &format!("{name}'s share volume"),
+            if ears.share_muted {
+                0.0
+            } else {
+                f64::from(ears.share_volume)
+            },
+            SHARE_VOLUME,
+            {
+                let (this, name) = (cx.weak_entity(), name.clone());
+                move |v, _, cx| {
+                    let c = Command::SetEars {
+                        name: name.clone(),
+                        ears: with_share_volume(ears, v),
+                    };
+                    this.update(cx, |s, _| s.send_command(c)).ok();
+                }
+            },
+            window,
+            cx,
+        )
+        .w(px(120.));
         Some(
             div()
                 .id("share-sound-level")
@@ -592,7 +717,7 @@ impl Shell {
                     .role(Role::Switch)
                     .on_click(set(mute)),
                 )
-                .children(levels),
+                .child(fader),
         )
     }
 
@@ -868,5 +993,63 @@ impl Render for PopOut {
                         let _ = tx.send(ShareCommand::PopOut(false));
                     })),
             )
+    }
+}
+
+/// A friend's share in its own window (or full screen), with its picture; Put back closes it.
+pub(super) struct FriendWin {
+    picture: Preview,
+    title: SharedString,
+    shell: gpui::WeakEntity<Shell>,
+}
+
+impl Render for FriendWin {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let shell = self.shell.clone();
+        let full = window.is_fullscreen();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x0011_111b))
+            .text_color(rgb(pal().text))
+            .child(crate::widgets::title_bar::title_bar(self.title.clone(), window))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(video(&self.picture, "Waiting for their picture…")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .p_2()
+                    .child(
+                        button("friend-win-full", if full { "Exit full screen" } else { "Full screen" })
+                            .on_click(|_, w, _| w.toggle_fullscreen()),
+                    )
+                    .child(button("friend-win-back", "Put back").on_click(move |_, _, cx| {
+                        shell.update(cx, super::Shell::close_friend_win).ok();
+                    })),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_share_slider_sets_the_gain_and_unmutes() {
+        let ears = pf_core::Ears {
+            share_muted: true,
+            ..pf_core::Ears::default()
+        };
+        let e = with_share_volume(ears, 0.4);
+        assert!((e.share_volume - 0.4).abs() < 1e-6 && !e.share_muted);
+        assert!((with_share_volume(ears, 3.0).share_volume - 1.0).abs() < 1e-6);
+        assert!(with_share_volume(ears, f64::NAN).share_volume.abs() < 1e-6);
     }
 }

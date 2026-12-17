@@ -228,6 +228,7 @@ impl Shell {
                 self.voice_ui.show_chat = true;
                 self.open_dm(with, cx);
             }
+            Target::Schedule => self.events_ui.want = true,
         }
         self.show_main(cx); // from the tray too
         cx.notify();
@@ -514,6 +515,11 @@ impl Shell {
                 tool("saved-btn", "Saved".into())
                     .child(crate::widgets::icon("bookmark", 18., rgb(pal().muted)))
                     .on_click(cx.listener(|s, _, w, cx| s.saved_dialog(w, cx))),
+            )
+            .child(
+                tool("search-btn", "Search".into())
+                    .child(crate::widgets::icon("search", 18., rgb(pal().muted)))
+                    .on_click(cx.listener(|s, _, w, cx| s.search_dialog(w, cx))),
             )
     }
 

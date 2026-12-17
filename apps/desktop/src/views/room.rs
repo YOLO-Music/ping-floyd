@@ -38,6 +38,10 @@ impl Shell {
                 super::frame::icon_btn("pins-btn", "pin", "Pinned messages", None)
                     .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
             )
+            .children(self.room.schedule.known.then(|| {
+                super::frame::icon_btn("events-btn", "calendar-days", "Scheduled jams", None)
+                    .on_click(cx.listener(|s, _, w, cx| s.events_dialog(w, cx)))
+            }))
             .child(self.render_header_tools(cx));
         let messages = self.render_messages(cx);
         let mut chat = div()
@@ -45,7 +49,7 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
-            .children(self.render_stage(cx))
+            .children(self.render_stage(window, cx))
             .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(messages));
         if let Some(n) = &self.notice {
             chat = chat.child(
@@ -57,7 +61,12 @@ impl Shell {
                     .child(n.clone()),
             );
         }
-        chat = chat.child(div().px_4().pb(gpui::rems(20. / 16.)).child(self.render_composer(cx)));
+        chat = chat.child(
+            div()
+                .px_4()
+                .pb(gpui::rems(20. / 16.))
+                .child(self.render_composer(window, cx)),
+        );
         let dm = self
             .people_ui
             .dm
@@ -65,6 +74,7 @@ impl Shell {
             .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w))
             .cloned();
         self.read_dm_if_seen(window);
+        self.events_if_wanted(window, cx);
         let chat = match dm {
             Some(d) => self.render_dm(&d, cx).into_any_element(),
             None => chat.into_any_element(),
@@ -73,7 +83,7 @@ impl Shell {
         let main = if self.pane == super::Pane::Jam {
             div().size_full().child(self.jam.clone()).into_any_element()
         } else {
-            self.render_call(cx).map_or(chat, IntoElement::into_any_element)
+            self.render_call(window, cx).map_or(chat, IntoElement::into_any_element)
         };
         let sidebar = self.render_sidebar(cx);
         // the jam room keeps the width for the timeline (#1147)

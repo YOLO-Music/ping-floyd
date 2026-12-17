@@ -77,6 +77,8 @@ pub struct RoomVm {
     pub sounds: Option<SoundsVm>,
     /// Baby talk's seed while it's on: everyone's baby picture comes from it and the name.
     pub baby_seed: Option<u32>,
+    /// The room's scheduled jams.
+    pub schedule: crate::schedule::ScheduleVm,
 }
 revised!(RoomVm);
 
@@ -125,6 +127,20 @@ pub struct MessageVm {
     pub mentions_me: bool,
     /// A file shared in chat: its card's data (the transfer itself is the data channel's).
     pub file: Option<FileVm>,
+    /// A riff: its player's data (the bytes come from `url`).
+    pub riff: Option<RiffVm>,
+}
+
+/// A riff's player: its length and 100 peaks, and where its audio downloads from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiffVm {
+    pub blob: String,
+    pub ext: String,
+    /// Seconds.
+    pub length: f64,
+    pub peaks: Vec<f64>,
+    pub url: String,
 }
 
 /// A file card's data, from the message's `📎 name (size)` line and `[file:id]` tag.
@@ -332,4 +348,6 @@ pub enum Event {
     Effects(Vec<crate::helpers::beth::Effect>),
     /// An admin turned baby talk on or off just now (never the welcome): its fanfare.
     Babytalk(bool),
+    /// A scheduled jam you're going to (or may) starts in 10 minutes: a chat notice and a notification.
+    Reminder(crate::schedule::Reminder),
 }

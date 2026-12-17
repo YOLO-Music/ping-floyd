@@ -18,7 +18,7 @@ use crate::widgets::fader::{fader, scale};
 use crate::widgets::{Slider, TextInput, slider};
 
 /// A strip's width: every strip is this wide, so they line up.
-const WIDTH: f32 = 116.0;
+pub(super) const WIDTH: f32 = 116.0;
 
 impl MixerWindow {
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one strip's element tree, top to bottom
@@ -45,8 +45,8 @@ impl MixerWindow {
             .px_1()
             .text_color(rgb(pal().muted))
             .child("⠿")
-            .on_drag(DragStrip(id, s.name.clone().into()), |d, _, _, cx| {
-                cx.new(|_| Ghost(d.1.clone()))
+            .on_drag(DragStrip(id, s.name.clone().into(), i, hex(&s.color)), |d, _, _, cx| {
+                cx.new(|_| Ghost(d.1.clone(), d.3))
             })
             .on_key_down(move |e, _, cx| {
                 let to = match e.keystroke.key.as_str() {
@@ -54,7 +54,7 @@ impl MixerWindow {
                     "right" if i + 1 < count => i + 1,
                     _ => return,
                 };
-                t.update(cx, |m, _| m.send(C::Move { strip: id, to })).ok();
+                t.update(cx, |m, cx| m.move_strip(id, to, cx)).ok();
                 cx.stop_propagation();
             });
         let mut head = div().flex().items_center().gap_1();
@@ -131,10 +131,17 @@ impl MixerWindow {
                     .bg(rgb(hex(&s.color)))
                     .shadow(vec![look::glow(hex(&s.color), 12., 0.55)]),
             )
-            .drag_over::<DragStrip>(|st, _, _, _| st.bg(rgb(pal().row)))
-            .on_drop(cx.listener(move |m, d: &DragStrip, _, _| {
-                m.send(C::Move { strip: d.0, to: i });
-            }))
+            // the others make room: a gap opens on the side the dragged strip will land
+            .drag_over::<DragStrip>(move |st, d, _, _| {
+                if d.0 == id {
+                    st.opacity(0.4) // the lifted strip's place
+                } else if d.2 < i {
+                    st.mr(px(32.))
+                } else {
+                    st.ml(px(32.))
+                }
+            })
+            .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
             .child(head)
             .child(
                 look::well()
@@ -229,40 +236,55 @@ impl MixerWindow {
             }
         }
         // the lower half sits on the strip's foot, so every fader lines up whatever each rack holds
-        col = col.child(rack).child(div().flex_1());
+        col = col.child(rack);
+        if let Some(note) = &s.note {
+            col = col.child(
+                div()
+                    .id(("note", id.0))
+                    .role(Role::Status)
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(AMBER))
+                    .child(note.clone()),
+            );
+        }
+        if let Some(d) = &s.device {
+            col = col.child(device_line(d, n, this));
+        }
+        col = col.child(div().flex_1());
 
         // pan, then the fader with its meter on the same scale
         let t = this.clone();
         col = col.child(
-            slider(
-                ("pan", id.0),
-                &format!("Input {n} pan"),
-                f64::from(s.pan),
-                Slider {
-                    min: -1.0,
-                    max: 1.0,
-                    step: 0.05,
-                },
-                move |v, _, cx| {
-                    t.update(cx, |m, _| {
-                        m.send(C::Pan {
-                            strip: id,
-                            pan: v as f32,
-                        });
-                    })
-                    .ok();
-                },
-                window,
-                cx,
-            )
-            .w(px(WIDTH - 8.))
-            .h(gpui::rems(12. / 16.)),
-        );
-        col = col.child(
             div()
-                .text_size(gpui::rems(10. / 16.))
-                .text_color(rgb(pal().muted))
-                .child(s.pan_text.clone()),
+                .h(px(look::PAN_H))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(super::knob::knob(
+                    ("pan", id.0),
+                    &format!("Input {n} pan"),
+                    f64::from(s.pan),
+                    move |v, _, cx| {
+                        t.update(cx, |m, _| {
+                            m.send(C::Pan {
+                                strip: id,
+                                pan: v as f32,
+                            });
+                        })
+                        .ok();
+                    },
+                    window,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .w(px(46.))
+                        .text_size(gpui::rems(11. / 16.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().muted))
+                        .child(s.pan_text.clone()),
+                ),
         );
         let meter = &self.meters[i];
         let (peak, tone) = meter.readout();
@@ -275,7 +297,7 @@ impl MixerWindow {
             meter.held_db,
             meter.clipping(now),
             f64::from(s.fader_max_db),
-            12.,
+            look::METER_W,
             crate::widgets::fader::FADER_H,
         );
         col = col
@@ -284,6 +306,8 @@ impl MixerWindow {
                     .id(("peak", id.0))
                     .role(Role::Button)
                     .aria_label(format!("Input {n} peak {peak} dB, click to reset"))
+                    .h(px(look::READOUT_H))
+                    .flex_none()
                     .text_color(rgb(readout_color(tone)))
                     .child(peak)
                     .on_click(cx.listener(move |m, _, _, cx| {
@@ -296,10 +320,9 @@ impl MixerWindow {
             .child(
                 div()
                     .flex()
-                    .gap_1()
+                    .flex_none()
+                    .gap(px(look::FADER_GAP))
                     .justify_center()
-                    .child(scale(f64::from(s.fader_max_db)))
-                    .child(bar)
                     .child(fader(
                         ("fader", id.0),
                         &format!("Input {n} level"),
@@ -319,81 +342,102 @@ impl MixerWindow {
                         },
                         window,
                         cx,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .text_size(gpui::rems(11. / 16.))
-                    .child(s.fader_text.clone()),
+                    ))
+                    // the scale sits between them, so it reads for both
+                    .child(scale(f64::from(s.fader_max_db)))
+                    .child(bar),
             );
-
-        // the lamps: Send and Mute (friends), Hear and Solo (you)
-        col = col
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(
-                        lamp(
-                            ("send", id.0),
-                            format!("Input {n} send to call"),
-                            "Send",
-                            s.send,
-                            look::LED_GREEN,
+        let c = hex(&s.color);
+        // the foot: the same rows at the same heights on every strip (and the bus), whatever sits above
+        col = col.child(
+            div()
+                .h(px(look::FOOT_H))
+                .flex_none()
+                .pt_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .h(px(look::READOUT_H))
+                        .flex()
+                        .justify_center()
+                        .text_size(gpui::rems(11. / 16.))
+                        .child(s.fader_text.clone()),
+                )
+                // the lamps: Send and Mute (friends), Hear and Solo (you)
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(
+                            lamp(
+                                ("send", id.0),
+                                format!("Input {n} send to call"),
+                                "Send",
+                                s.send,
+                                look::LED_GREEN,
+                            )
+                            .on_click(sends(this, C::Send { strip: id, on: !s.send })),
                         )
-                        .on_click(sends(this, C::Send { strip: id, on: !s.send })),
-                    )
-                    .child(
-                        lamp(
-                            ("mute", id.0),
-                            format!("Input {n} mute"),
-                            "Mute",
-                            s.mute,
-                            look::LED_AMBER,
+                        .child(
+                            lamp(
+                                ("mute", id.0),
+                                format!("Input {n} mute"),
+                                "Mute",
+                                s.mute,
+                                look::LED_AMBER,
+                            )
+                            .on_click(sends(this, C::Mute { strip: id, on: !s.mute })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(
+                            lamp(
+                                ("hear", id.0),
+                                format!("Input {n} hear"),
+                                "Hear",
+                                s.listen,
+                                look::LED_LISTEN,
+                            )
+                            .on_click(sends(
+                                this,
+                                C::Listen {
+                                    strip: id,
+                                    on: !s.listen,
+                                },
+                            )),
                         )
-                        .on_click(sends(this, C::Mute { strip: id, on: !s.mute })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(
-                        lamp(
-                            ("hear", id.0),
-                            format!("Input {n} hear"),
-                            "Hear",
-                            s.listen,
-                            look::LED_LISTEN,
-                        )
-                        .on_click(sends(
-                            this,
-                            C::Listen {
-                                strip: id,
-                                on: !s.listen,
-                            },
-                        )),
-                    )
-                    .child(
-                        lamp(("solo", id.0), format!("Input {n} solo"), "Solo", s.solo, pal().accent)
-                            .on_click(sends(this, C::Solo { strip: id, on: !s.solo })),
-                    ),
-            );
-        if let Some(note) = &s.note {
-            col = col.child(
-                div()
-                    .id(("note", id.0))
-                    .role(Role::Status)
-                    .text_size(gpui::rems(11. / 16.))
-                    .text_color(rgb(AMBER))
-                    .child(note.clone()),
-            );
-        }
-        if let Some(d) = &s.device {
-            col = col.child(device_line(d, n, this));
-        }
+                        .child(
+                            lamp(("solo", id.0), format!("Input {n} solo"), "Solo", s.solo, pal().accent)
+                                .on_click(sends(this, C::Solo { strip: id, on: !s.solo })),
+                        ),
+                )
+                // the name plate at the very bottom: the strip's colour over the surface
+                .child(
+                    div()
+                        .h(px(look::LAMP_H))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px_2()
+                        .rounded(px(6.))
+                        .bg(rgb(look::mix(pal().panel, c, 0.22)))
+                        .border_1()
+                        .border_color(look::tint(c, 0.4))
+                        .text_size(gpui::rems(11. / 16.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().text))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(s.name.clone()),
+                ),
+        );
         col.into_any_element()
     }
 
@@ -441,6 +485,42 @@ impl MixerWindow {
         if let Some((_, field)) = self.name.as_ref().filter(|(s, _)| *s == id) {
             p = p.child(field.clone());
         }
+        let t = this.clone();
+        let count = self.vm.strips.len();
+        p = p.child(
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    chip(
+                        ("move-left", id.0),
+                        format!("Move input {n} left"),
+                        "◀ Move left".into(),
+                    )
+                    .aria_disabled(i == 0)
+                    .on_click({
+                        let t = t.clone();
+                        move |_, _, cx| {
+                            if i > 0 {
+                                t.update(cx, |m, cx| m.move_strip(id, i - 1, cx)).ok();
+                            }
+                        }
+                    }),
+                )
+                .child(
+                    chip(
+                        ("move-right", id.0),
+                        format!("Move input {n} right"),
+                        "Move right ▶".into(),
+                    )
+                    .aria_disabled(i + 1 >= count)
+                    .on_click(move |_, _, cx| {
+                        if i + 1 < count {
+                            t.update(cx, |m, cx| m.move_strip(id, i + 1, cx)).ok();
+                        }
+                    }),
+                ),
+        );
         let mut colors = div().flex().flex_wrap().gap(gpui::rems(2. / 16.));
         for (name, c) in COLORS {
             let picked = s.color_name.as_deref() == Some(*name);
@@ -741,7 +821,7 @@ impl MixerWindow {
                 .bg(rgb(if slot.problem.is_some() { 0x0045_2a2f } else { pal().row }))
                 .text_color(rgb(if slot.bypass { pal().muted } else { pal().text }))
                 .child(name.clone())
-                .on_drag(DragSlot(at, ghost), |d, _, _, cx| cx.new(|_| Ghost(d.1.clone())))
+                .on_drag(DragSlot(at, ghost), |d, _, _, cx| cx.new(|_| Ghost(d.1.clone(), BLUE)))
                 // a click opens its editor; the keyboard opens its menu (the same actions)
                 .on_click(sends(this, C::OpenEditor(at)))
                 .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, _, cx| {

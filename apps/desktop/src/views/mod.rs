@@ -19,9 +19,12 @@ pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod dms;
 mod effects;
+mod events;
 mod files;
+mod find;
 mod notify;
 mod people;
+mod player;
 mod profile;
 mod rich;
 mod sounds;
@@ -81,6 +84,8 @@ pub struct Wiring {
     pub updater: Box<dyn Updater>,
     /// The account (optional): Sign in with Discord on the join screen.
     pub account: pf_core::AccountCore,
+    /// What the account stores: it syncs this device's rooms and name through it, so a forgotten room is noted there.
+    pub account_store: crate::account_store::SyncStorage,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
     pub server: String,
     /// The settings folder.
@@ -216,6 +221,7 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
             .tab_stop(true)
             .px_3()
             .py_1()
+            .rounded(gpui::rems(6. / 16.))
             .bg(rgb(pal().accent))
             .text_color(rgb(pal().on_accent)),
     )
@@ -239,6 +245,7 @@ fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -
             .tab_stop(true)
             .px_3()
             .py_1()
+            .rounded(gpui::rems(6. / 16.))
             .bg(rgb(pal().row))
             .text_color(rgb(pal().text)),
     )
@@ -255,6 +262,8 @@ struct Confirm {
     focus: FocusHandle,
     focused: bool,
     back: Option<FocusHandle>,
+    /// Runs when it is closed with Cancel or Escape (a question something waits on).
+    declined: Option<Then>,
 }
 
 /// The text boxes of Room settings.
@@ -283,6 +292,7 @@ pub struct Shell {
     people: Rc<PeopleVm>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
+    player: player::Player,
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
     current: Option<String>,
@@ -364,6 +374,7 @@ pub struct Shell {
     people_ui: people::PeopleUi,
     /// Notifications, the unread look and the room effects (#998).
     notify_ui: notify::NotifyUi,
+    events_ui: events::EventsUi,
     /// The tray and the close button, once the window exists (#1082).
     tray_ui: Option<tray::TrayUi>,
     /// Files in chat (#998).
@@ -526,6 +537,7 @@ impl Shell {
             people: Rc::default(),
             share,
             voice_ui: call_view::VoiceUi::default(),
+            player: player::Player::default(),
             joining: None,
             current: None,
             current_url: None,
@@ -536,7 +548,7 @@ impl Shell {
             form_error: None,
             channel: 0,
             selected_key: None,
-            acct: join::JoinAccount::start(w.account, launch.clone(), cx),
+            acct: join::JoinAccount::start(w.account, w.account_store, launch.clone(), cx),
             rows: Rc::default(),
             list: chat::new_list(),
             new_since: None,
@@ -583,6 +595,7 @@ impl Shell {
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(&w.settings, cx),
+            events_ui: events::EventsUi::default(),
             tray_ui: None,
             files_ui: files::FilesUi::default(),
         };
@@ -712,10 +725,11 @@ impl Shell {
                 }
             }
             Event::Ring { from, channel } => self.rang(from, channel, cx),
+            Event::Reminder(r) => self.reminded(&r.text, cx),
             // the jam room's file transfers and engine commands: its view runs them
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
-            // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
-            Event::Moved | Event::Sound { .. } => {}
+            Event::Sound { url, .. } => self.board_play(url, cx),
+            Event::Moved => {}
             Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
                 let sounds = self.notify_ui.fx.play(&e);
