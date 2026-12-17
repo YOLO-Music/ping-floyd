@@ -28,7 +28,7 @@ use gpui::{
 use pf_core::Command;
 use pf_core::jam::edit::Edge;
 use pf_core::jam::files::peak_file;
-use pf_core::jam::rules::EXTS;
+use pf_core::jam::rules::{DRIVE_MAX, EXTS};
 use pf_core::jam::state::{JamCmd, JamEvent};
 use pf_core::jam::vm::{JamVm, Layout};
 use serde_json::Value;
@@ -47,8 +47,6 @@ use crate::widgets::a11y::focus_ring;
 use crate::widgets::{Menu, MenuItem, Slider, slider};
 
 const HEAD_W: f32 = 236.;
-/// The biggest file Import takes (today's; the room may take less).
-const IMPORT_MAX: u64 = 500 * 1_048_576;
 /// Text on a lit lamp and the waveforms' shade: dark on the light lamp and track colours in every theme.
 const INK: u32 = 0x001e_1f22;
 const LIT: u32 = 0x0089_b4fa;
@@ -809,8 +807,9 @@ impl JamView {
             Self::off_thread(
                 move || {
                     let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-                    if size > IMPORT_MAX {
-                        return Err(format!("{name} is too big: a file can be up to 500 MB."));
+                    #[allow(clippy::cast_precision_loss)] // a file size
+                    if size as f64 > DRIVE_MAX {
+                        return Err(format!("{name} is too big for the room."));
                     }
                     let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
                     let ch =
@@ -1417,9 +1416,12 @@ impl JamView {
         };
         let tempo = div()
             .flex()
+            .items_center()
             .gap_0p5()
+            .child(div().text_color(rgb(pal().muted)).pr_1().child("Tempo"))
             .child(edit("jam-bpm-down", "−", "Tempo down (Shift: 10)", "bpm", -1.0))
             .child(edit("jam-bpm-up", "+", "Tempo up (Shift: 10)", "bpm", 1.0))
+            .child(div().text_color(rgb(pal().muted)).pl_2().pr_1().child("Meter"))
             .child(edit("jam-beats-down", "−", "Fewer beats in a bar", "beats", -1.0))
             .child(edit("jam-beats-up", "+", "More beats in a bar", "beats", 1.0));
         let mut row = div()
@@ -1479,6 +1481,7 @@ impl JamView {
                     },
                 )),
             )
+            .child(div().text_color(rgb(pal().muted)).child("Zoom"))
             .child(
                 btn("jam-zoom-out", "−", "Zoom out (Ctrl/⌘ + ←)")
                     .on_click(cx.listener(|s, _, _, cx| s.zoom(1.0 / 1.5, cx))),
@@ -2306,11 +2309,11 @@ impl Render for JamView {
             )
             .child(self.render_heads(&shown, &rows, window, cx));
         let bar = self.render_bar(&shown, pos, cx);
-        // Export's popover under the control bar, the open menu where it was opened
+        // Export's popover over the tracks' top-left, the open menu where it was opened
         let export = self.export.clone().map(|p| {
             deferred(
                 anchored()
-                    .position(point(px(HEAD_W), px(44.)))
+                    .position(self.bounds.get().origin + point(px(8.), px(RULER_H)))
                     .snap_to_window()
                     .child(p),
             )
@@ -2321,9 +2324,10 @@ impl Render for JamView {
             .as_ref()
             .map(|m| deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone())).with_priority(2));
         root.child(bar)
-            .children(self.render_region_bar(&shown, cx))
             .children(self.render_ask(cx))
             .child(div().flex_1().min_h(px(0.)).flex().child(heads).child(lanes))
+            // under the tracks, so a selection never moves them (a click lands where it was aimed)
+            .children(self.render_region_bar(&shown, cx))
             .children(self.render_status())
             .children(export)
             .children(menu)
