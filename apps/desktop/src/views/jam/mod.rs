@@ -42,24 +42,18 @@ use model::{
 
 use crate::jam_export::drag::{self, DragNote, DragOut};
 use crate::jam_export::{ExportFor, ExportPopover};
-use crate::theme;
+use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::{Menu, MenuItem, Slider, slider};
 
 const HEAD_W: f32 = 236.;
 /// The biggest file Import takes (today's; the room may take less).
 const IMPORT_MAX: u64 = 500 * 1_048_576;
-/// The lanes' well, darker than the panels (Logic's).
-const BG: u32 = 0x001e_1f22;
-const PANEL: u32 = theme::PANEL;
-const LINE: u32 = theme::SURFACE;
-const TEXT: u32 = theme::TEXT;
-const MUTED: u32 = theme::MUTED;
+/// Text on a lit lamp and the waveforms' shade: dark on the light lamp and track colours in every theme.
+const INK: u32 = 0x001e_1f22;
 const LIT: u32 = 0x0089_b4fa;
 const CYCLE: u32 = 0x00f5_c542;
 const HEAD: u32 = 0x00f3_8ba8;
-/// The punch brace and the REC badges.
-const PUNCH: u32 = theme::ERROR;
 /// Track colors (today's `JAM_COLORS`): a track's own `color`, else one picked by its maker's name.
 const COLORS: [u32; 12] = [
     0x00ff_7b7b,
@@ -1210,8 +1204,8 @@ fn btn(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, tip: &str
         .px_2()
         .py_0p5()
         .rounded_sm()
-        .bg(rgb(LINE))
-        .hover(|s| s.bg(rgb(0x0058_5b70)))
+        .bg(rgb(pal().row))
+        .hover(|s| s.bg(rgb(pal().hover)))
         .child(label.into())
 }
 
@@ -1225,7 +1219,7 @@ fn lamp(
 ) -> gpui::Stateful<gpui::Div> {
     btn(id, label, tip)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .when(on, |d| d.bg(rgb(lit)).text_color(rgb(BG)))
+        .when(on, |d| d.bg(rgb(lit)).text_color(rgb(INK)))
 }
 
 type Step = fn(&Song, &BTreeSet<String>, f64) -> Vec<Value>;
@@ -1306,7 +1300,7 @@ impl JamView {
             .child(bar)
             .child(if labels.is_empty() {
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child("No songs yet. + New song starts one.")
                     .into_any_element()
             } else {
@@ -1334,7 +1328,7 @@ impl JamView {
                 .id("jam-status")
                 .role(Role::Status)
                 .px_2()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(lines.join("  ·  "))
         })
     }
@@ -1351,7 +1345,7 @@ impl JamView {
                 .gap_2()
                 .items_center()
                 .p_2()
-                .bg(rgb(PANEL))
+                .bg(rgb(pal().panel))
                 .child(div().id("jam-ask").role(Role::Alert).child(q))
                 .child(
                     btn("jam-ask-cancel", "Cancel", "Cancel").on_click(cx.listener(|s, _, _, cx| {
@@ -1435,7 +1429,7 @@ impl JamView {
             .gap_2()
             .px_2()
             .py_1()
-            .bg(rgb(PANEL))
+            .bg(rgb(pal().panel))
             .child(
                 btn("jam-close", "‹ Songs", "Back to the songs").on_click(cx.listener(|s, _, _, _| {
                     s.transport.stop(Instant::now(), None);
@@ -1524,7 +1518,7 @@ impl JamView {
             );
         }
         if pending > 0 {
-            row = row.child(div().text_color(rgb(MUTED)).child("Saving…"));
+            row = row.child(div().text_color(rgb(pal().muted)).child("Saving…"));
         }
         row
     }
@@ -1549,7 +1543,7 @@ impl JamView {
                 };
                 // the engine and the call run off the UI thread here: a drag's modal loop pauses neither
                 drag::grip(out, "jam-grip", r, false, &first.by)
-                    .bg(rgb(LINE))
+                    .bg(rgb(pal().row))
                     .rounded_sm()
             }),
             _ => None,
@@ -1562,8 +1556,8 @@ impl JamView {
                 .gap_2()
                 .px_2()
                 .py_1()
-                .bg(rgb(PANEL))
-                .child(div().text_color(rgb(MUTED)).child(if picked.len() == 1 {
+                .bg(rgb(pal().panel))
+                .child(div().text_color(rgb(pal().muted)).child(if picked.len() == 1 {
                     format!("Take by {}", first.by)
                 } else {
                     format!("{} takes", picked.len())
@@ -1586,14 +1580,14 @@ impl JamView {
                 .child(step("jam-gain-0", "0 dB", "Gain back to 0 dB", |s, sel, _| {
                     gain_ops(s, sel, None)
                 }))
-                .child(div().text_color(rgb(MUTED)).child("Fade in"))
+                .child(div().text_color(rgb(pal().muted)).child("Fade in"))
                 .child(step("jam-fi-down", "−", "Shorter fade in", |s, sel, _| {
                     fade_ops(s, sel, false, -s.beat() / 4.0)
                 }))
                 .child(step("jam-fi-up", "+", "Longer fade in", |s, sel, _| {
                     fade_ops(s, sel, false, s.beat() / 4.0)
                 }))
-                .child(div().text_color(rgb(MUTED)).child("Fade out"))
+                .child(div().text_color(rgb(pal().muted)).child("Fade out"))
                 .child(step("jam-fo-down", "−", "Shorter fade out", |s, sel, _| {
                     fade_ops(s, sel, true, -s.beat() / 4.0)
                 }))
@@ -1622,7 +1616,7 @@ impl JamView {
                 .children(grip)
                 .child(
                     btn("jam-delete", "Delete…", "Delete (Delete)")
-                        .text_color(rgb(PUNCH))
+                        .text_color(rgb(pal().error))
                         .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
                 ),
         )
@@ -1712,8 +1706,8 @@ impl JamView {
                 div()
                     .px_1()
                     .rounded_sm()
-                    .bg(rgb(PUNCH))
-                    .text_color(rgb(BG))
+                    .bg(rgb(pal().error))
+                    .text_color(rgb(INK))
                     .text_size(px(10.))
                     .child("REC")
             });
@@ -1728,8 +1722,8 @@ impl JamView {
                     .gap_2()
                     .p_1()
                     .border_b_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(PANEL))
+                    .border_color(rgb(pal().row))
+                    .bg(rgb(pal().panel))
                     .child(div().w(px(5.)).h_full().rounded_sm().bg(rgb(color_of(t))))
                     .child(
                         div()
@@ -1745,7 +1739,7 @@ impl JamView {
                                     .gap_1()
                                     .overflow_hidden()
                                     .child(div().flex_shrink_0().child(t.name.clone()))
-                                    .child(div().flex_1().min_w(px(0.)).text_color(rgb(MUTED)).child(who))
+                                    .child(div().flex_1().min_w(px(0.)).text_color(rgb(pal().muted)).child(who))
                                     .children(rec),
                             )
                             .child(
@@ -1757,14 +1751,14 @@ impl JamView {
                                     .child(solo)
                                     .children(self.track_arm(t, i, cx))
                                     .when(t.instrument, |d| {
-                                        d.child(div().text_color(rgb(MUTED)).child("instrument"))
+                                        d.child(div().text_color(rgb(pal().muted)).child("instrument"))
                                     })
                                     .child(volume)
                                     .child(
                                         div()
                                             .w(px(34.))
                                             .text_size(px(11.))
-                                            .text_color(rgb(MUTED))
+                                            .text_color(rgb(pal().muted))
                                             .child(db_text),
                                     ),
                             ),
@@ -1791,9 +1785,9 @@ impl JamView {
                         .flex_col()
                         .text_size(px(11.))
                         .line_height(px(11.))
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(pal().text))
                         .child(label?.to_string())
-                        .child(div().text_size(px(9.)).text_color(rgb(MUTED)).child(format!(
+                        .child(div().text_size(px(9.)).text_color(rgb(pal().muted)).child(format!(
                             "{}:{:02}",
                             secs / 60,
                             secs % 60
@@ -1842,7 +1836,7 @@ impl JamView {
                         .h(px(NAME_H - 2.))
                         .overflow_hidden()
                         .text_size(px(11.))
-                        .text_color(rgb(BG))
+                        .text_color(rgb(INK))
                         .id(SharedString::from(format!("jam-take-{}", c.key)))
                         .role(Role::ListItem)
                         .aria_label(SharedString::from(format!(
@@ -1910,31 +1904,37 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let g = p.geo;
     let mut q = |r: Bounds<Pixels>, c: Rgba| window.paint_quad(fill(r, c));
-    q(a.r(0., 0., w, h), rgb(BG));
-    q(a.r(0., 0., w, CYCLE_H + PUNCH_H), rgb(0x0018_1a1e));
-    q(a.r(0., CYCLE_H + PUNCH_H, w, RULER_H - CYCLE_H - PUNCH_H), rgb(PANEL));
-    q(a.r(0., RULER_H - 1., w, 1.), rgb(LINE));
+    q(a.r(0., 0., w, h), rgb(pal().deep));
+    q(a.r(0., 0., w, CYCLE_H + PUNCH_H), rgb(pal().panel));
+    q(
+        a.r(0., CYCLE_H + PUNCH_H, w, RULER_H - CYCLE_H - PUNCH_H),
+        rgb(pal().panel),
+    );
+    q(a.r(0., RULER_H - 1., w, 1.), rgb(pal().row));
     // the grid: bars across the tracks, beats in the ruler
     for (s, _, on_bar) in ticks(&p.song, &g) {
         let x = g.x(s) as f32;
         if on_bar {
-            q(a.r(x, RULER_H, 1., h - RULER_H), alpha(LINE, 0.7));
-            q(a.r(x, CYCLE_H + PUNCH_H, 1., RULER_H - CYCLE_H - PUNCH_H), rgb(MUTED));
+            q(a.r(x, RULER_H, 1., h - RULER_H), alpha(pal().row, 0.7));
+            q(
+                a.r(x, CYCLE_H + PUNCH_H, 1., RULER_H - CYCLE_H - PUNCH_H),
+                rgb(pal().muted),
+            );
         } else {
-            q(a.r(x, RULER_H - 6., 1., 6.), rgb(LINE));
+            q(a.r(x, RULER_H - 6., 1., 6.), rgb(pal().row));
         }
     }
     if let Some((p0, p1)) = p.punch {
         // Punch's own brace under the cycle's, and its span tinted red across the tracks (Logic's)
         let (xa, xb) = (g.x(p0) as f32, g.x(p1) as f32);
-        q(a.r(xa, CYCLE_H + 1., xb - xa, PUNCH_H - 2.), rgb(PUNCH));
-        q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(PUNCH, 0.07));
+        q(a.r(xa, CYCLE_H + 1., xb - xa, PUNCH_H - 2.), rgb(pal().error));
+        q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(pal().error, 0.07));
     }
     if let Some((c0, c1)) = p.cycle {
         let (xa, xb) = (g.x(c0) as f32, g.x(c1) as f32);
         q(
             a.r(xa, 2., xb - xa, CYCLE_H - 4.),
-            if p.cycle_on { rgb(CYCLE) } else { rgb(0x0058_5b70) },
+            if p.cycle_on { rgb(CYCLE) } else { rgb(pal().muted) },
         );
         if p.cycle_on {
             q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(CYCLE, 0.06));
@@ -1945,7 +1945,7 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         if top + r.h < RULER_H || top > h {
             continue;
         }
-        q(a.r(0., top + r.h - 1., w, 1.), rgb(LINE));
+        q(a.r(0., top + r.h - 1., w, 1.), rgb(pal().row));
         let hue = color_of(t);
         for (ci, c) in t.clips.iter().enumerate() {
             let (x0, x1) = (g.x(c.start), g.x(c.end()));
@@ -1971,7 +1971,7 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             }
             for (row, k) in (0..c.lanes.len()).rev().enumerate() {
                 let ly = top + r.base + row as f32 * LANE_H;
-                q(a.r(l, ly, rr - l, LANE_H - 1.), rgb(0x0024_2436));
+                q(a.r(l, ly, rr - l, LANE_H - 1.), rgb(pal().panel));
                 // the comp lit on each lane: where this pass plays
                 for x in (l as i32)..(rr as i32) {
                     if c.lane_at(g.at(f64::from(x)) - c.start) == Some(k) {
@@ -2043,7 +2043,7 @@ fn wave(
         let top = (f32::from(hi) / 127. * gain).clamp(-1., 1.);
         let bot = (f32::from(lo) / 127. * gain).clamp(-1., 1.);
         let (y0, y1) = (mid - top * hh / 2., mid - bot * hh / 2.);
-        q(a.r(x as f32, y0, 1., (y1 - y0).max(1.)), alpha(BG, 0.75));
+        q(a.r(x as f32, y0, 1., (y1 - y0).max(1.)), alpha(INK, 0.75));
     }
 }
 
@@ -2069,7 +2069,7 @@ fn fades(
         };
         let k = k_in.min(k_out).clamp(0.0, 1.0) as f32;
         if k < 1.0 {
-            q(a.r(x as f32, y, 1., hh * (1. - k)), alpha(BG, 0.55));
+            q(a.r(x as f32, y, 1., hh * (1. - k)), alpha(INK, 0.55));
         }
     }
 }
@@ -2164,8 +2164,8 @@ impl Render for JamView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(pal().deep))
+            .text_color(rgb(pal().text))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up));
         let root = Self::keyed(root, cx);
@@ -2283,7 +2283,7 @@ impl Render for JamView {
                     .absolute()
                     .top(px(RULER_H + 16.))
                     .left(px(16.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child("An empty song: its tracks show here once someone records or imports one."),
             );
         }
@@ -2293,7 +2293,7 @@ impl Render for JamView {
             .flex()
             .flex_col()
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(pal().row))
             .child(
                 div()
                     .h(px(RULER_H))
@@ -2301,7 +2301,7 @@ impl Render for JamView {
                     .items_center()
                     .px_1()
                     .text_size(px(11.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child(format!("{} tracks", shown.tracks.len())),
             )
             .child(self.render_heads(&shown, &rows, window, cx));

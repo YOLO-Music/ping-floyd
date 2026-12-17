@@ -17,7 +17,7 @@ use pf_engine::{JamArmTake, JamTakeDone};
 use serde_json::Value;
 
 use super::model::Track;
-use super::{BG, JamView, btn, lamp};
+use super::{INK as BG, JamView, btn, lamp};
 use crate::widgets::MenuItem;
 
 const REC: u32 = 0x00f3_8ba8;
