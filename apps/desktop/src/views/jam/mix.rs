@@ -3,13 +3,18 @@
 //! Console under the tracks shows a strip per track: its inserts (add, swap, bypass, its editor, remove) and its
 //! volume. Your own view: the others hear the song as it is.
 
-use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, rgb};
+use std::time::{Duration, Instant};
+
+use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb};
 use pf_core::{JamRack, JamStripVm, MixerCommand, MixerVm, Plugin, SlotAt, StripId};
 use serde_json::Value;
 
+use super::model::{volume_db, volume_op};
 use super::{INK, JamView, LIT, bar_well, btn, ibtn, lamp};
-use crate::mixer::look::glow;
+use crate::mixer::look::{self, glow};
+use crate::mixer::meter::Meter;
 use crate::palette::pal;
+use crate::widgets::fader::{FADER_H, fader, scale};
 
 /// Mix mode's state in the jam view.
 #[derive(Default)]
@@ -22,7 +27,21 @@ pub(super) struct Mix {
     plugins: Vec<Plugin>,
     /// The slot whose plug-in picker is open.
     picking: Option<(StripId, usize)>,
+    /// The engine's place of rack 0: right after the mixer's own strips.
+    first: usize,
+    /// A meter per rack, fed at 30 Hz while Mix is on.
+    meters: Vec<Meter>,
+    /// A rebounce under way (its region).
+    pub(super) rebouncing: Option<Value>,
 }
+
+/// A rebounce's tail past the region, for the rack's echoes (trim the region out to hear it).
+const TAIL: u64 = 2 * 48_000;
+/// How long a rebounce may take.
+const RENDER_MAX: Duration = Duration::from_secs(600);
+
+/// The Console's top: the room's volume reaches +6 dB (a gain of 2).
+const TOP_DB: f64 = 6.0;
 
 /// A track's gain (linear) in dB, the floor for silence.
 fn db(gain: f64) -> f32 {
@@ -61,10 +80,34 @@ impl JamView {
         .detach();
     }
 
+    /// Feeds the Console's meters at 30 Hz while it shows (each rack's strip, read from the engine).
+    pub(super) fn meter_loop(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(33)).await;
+                let gone = this.update(cx, |s, cx| {
+                    if s.mix.on && !s.mix.racks.is_empty() {
+                        let (now, calm) = (Instant::now(), cx.reduce_motion());
+                        for (k, m) in s.mix.meters.iter_mut().enumerate() {
+                            m.feed(s.player.peak(s.mix.first + k), now, calm);
+                        }
+                        cx.notify();
+                    }
+                });
+                if gone.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn mix_vm(&mut self, v: &MixerVm, cx: &mut Context<Self>) {
+        self.mix.first = v.strips.len();
         if v.jam != self.mix.racks || v.plugins != self.mix.plugins {
             self.mix.racks.clone_from(&v.jam);
             self.mix.plugins.clone_from(&v.plugins);
+            self.mix.meters.resize_with(v.jam.len(), Meter::default);
             let stems = (self.mix.racks.iter().enumerate())
                 .map(|(n, r)| (r.track.clone(), n))
                 .collect();
@@ -105,6 +148,7 @@ impl JamView {
 
     fn set_mix(&mut self, on: bool, cx: &mut Context<Self>) {
         self.mix.on = on;
+        self.mix.meters.fill_with(Meter::default); // no stale peak from the last time it showed
         self.mix.picking = None;
         self.mix_sync();
         cx.notify();
@@ -137,7 +181,7 @@ impl JamView {
     }
 
     /// The Console: a strip per track with a rack, under the tracks while Mix is on.
-    pub(super) fn render_console(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_console(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if !self.mix.on {
             return None;
         }
@@ -146,7 +190,7 @@ impl JamView {
             .flex()
             .gap(px(8.))
             .p_2()
-            .h(px(220.))
+            .h(px(FADER_H + 60.))
             .flex_none()
             .overflow_x_scroll()
             .bg(rgb(pal().panel))
@@ -161,34 +205,23 @@ impl JamView {
             row = row.child(div().text_color(rgb(pal().muted)).child(text));
         }
         for (n, r) in self.mix.racks.iter().enumerate() {
-            row = row.child(self.console_strip(n, r, cx));
+            row = row.child(self.console_strip(n, r, window, cx));
         }
         Some(row)
     }
 
-    fn console_strip(&self, n: usize, r: &JamStripVm, cx: &mut Context<Self>) -> impl IntoElement {
-        let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
-        let gain = (self.player.tracks().iter())
-            .find(|t| t.id == id)
-            .map_or(1.0, |t| t.mix.gain);
+    fn console_strip(&self, n: usize, r: &JamStripVm, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (level, text) = self.console_level(n, r, window, cx);
         let mut col = div()
             .id(("jam-strip", n))
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .w(px(150.))
-            .flex_none()
-            .p_1()
-            .rounded(px(6.))
-            .bg(rgb(pal().row))
+            .flex_1()
+            .min_w(px(0.))
             .child(div().text_size(px(12.)).truncate().child(r.name.clone()))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(pal().muted))
-                    .child(crate::views::ears::db_text(db(gain))),
-            );
+            .child(div().text_size(px(11.)).text_color(rgb(pal().muted)).child(text));
         for slot in r.slots.iter().take(r.slots_shown) {
             let at = SlotAt {
                 strip: r.id,
@@ -245,7 +278,186 @@ impl JamView {
                 col = col.child(self.picker(at, cx));
             }
         }
-        col
+        div()
+            .flex()
+            .gap(px(4.))
+            .w(px(230.))
+            .flex_none()
+            .p_1()
+            .rounded(px(6.))
+            .bg(rgb(pal().row))
+            .child(col)
+            .child(level)
+    }
+
+    /// A Console strip's fader (the track's volume for everyone), the dB scale and its meter; and the volume's text.
+    fn console_level(
+        &self,
+        n: usize,
+        r: &JamStripVm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (gpui::Div, String) {
+        let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
+        let track = (self.song.as_ref()).and_then(|s| s.tracks.iter().find(|t| t.id == id).cloned());
+        let vol = track.as_ref().map_or(0.0, volume_db).max(-60.0);
+        let text = crate::views::ears::db_text(vol as f32);
+        let me = cx.weak_entity();
+        let fader = fader(
+            ("jam-fader", n),
+            &format!("{} volume for everyone", r.name),
+            vol,
+            TOP_DB,
+            &text,
+            None,
+            LIT,
+            move |v, _, cx| {
+                me.update(cx, |s, _| {
+                    if let Some(t) = track.as_ref().filter(|_| !s.read_only()) {
+                        s.send(pf_core::jam::state::JamCmd::Op(volume_op(t, v)));
+                    }
+                })
+                .ok();
+            },
+            window,
+            cx,
+        );
+        let m = self.mix.meters.get(n).cloned().unwrap_or_default();
+        let bar = look::meter(
+            ("jam-meter", n),
+            format!("{} level", r.name),
+            m.now_db,
+            m.held_db,
+            m.clipping(Instant::now()),
+            TOP_DB,
+            look::METER_W,
+            FADER_H,
+        );
+        let level = div()
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .child(fader)
+            .child(scale(TOP_DB))
+            .child(bar);
+        (level, text)
+    }
+
+    /// Rebounce (today's #514): the region through its track's rack, offline, into a new take of its folder. It
+    /// plays one take's file as is; its gain and fades stay the region's, after the rack.
+    pub(super) fn rebounce(&mut self, track: &Value, clip: &Value, cx: &mut Context<Self>) {
+        if self.mix.rebouncing.is_some() {
+            self.status = Some("A rebounce is under way: one at a time.".into());
+            return cx.notify();
+        }
+        let (Some(dir), Some(song)) = (self.dir.clone(), self.song.as_ref()) else {
+            return;
+        };
+        let Some(c) = (song.tracks.iter())
+            .find(|t| t.id == *track)
+            .and_then(|t| t.clips.iter().find(|c| c.id == *clip))
+        else {
+            return;
+        };
+        let (start, end) = (c.start, c.end());
+        let key = track.to_string();
+        let Some(k) = self.mix.racks.iter().position(|r| r.track == key) else {
+            self.status = Some("That track has no rack yet: Mix gives it one once it has a region.".into());
+            return cx.notify();
+        };
+        let plan = self.player.tracks().iter().find(|t| t.id == *track);
+        let pieces: Vec<_> = plan
+            .into_iter()
+            .flat_map(|t| &t.pieces)
+            .filter(|p| p.start >= start && p.start < end)
+            .collect();
+        let [p] = pieces[..] else {
+            self.status = Some("A rebounce plays one take as is: pick a region with a single take, not a comp.".into());
+            return cx.notify();
+        };
+        let folder = dir.join("bounces");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let out = folder.join(format!("rb-{k}-{stamp}.wav"));
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            self.status = Some(format!("Couldn't rebounce: {e}"));
+            return cx.notify();
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // samples, whole and positive
+        self.player.render(pf_engine::JamRender {
+            strip: self.mix.first + k,
+            source: p.path.clone().into(),
+            from: p.at.max(0.0) as u64,
+            length: p.len.max(1.0) as u64,
+            tail: TAIL,
+            out: out.clone(),
+        });
+        let (track, into, start, length) = (track.clone(), clip.clone(), p.start, p.len);
+        let song = self.player.song().to_owned();
+        self.mix.rebouncing = Some(into.clone());
+        self.status = Some("Rebouncing…".into());
+        cx.notify();
+        let err = {
+            let mut e = out.clone().into_os_string();
+            e.push(".err");
+            std::path::PathBuf::from(e)
+        };
+        cx.spawn(async move |this, cx| {
+            let until = Instant::now() + RENDER_MAX;
+            let said = loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                if out.exists() {
+                    break None;
+                }
+                if let Ok(why) = std::fs::read_to_string(&err) {
+                    let _ = std::fs::remove_file(&err);
+                    break Some(format!("Couldn't rebounce: {why}"));
+                }
+                if Instant::now() > until {
+                    break Some("Couldn't rebounce: the render took too long.".into());
+                }
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.mix.rebouncing = None;
+                if said.is_none() {
+                    s.send(pf_core::jam::state::JamCmd::Rebounce {
+                        song,
+                        path: out,
+                        track,
+                        into,
+                        start,
+                        length,
+                    });
+                }
+                s.status = said;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Rebounce on the region bar: one audio region, while Mix is on.
+    pub(super) fn rebounce_button(
+        &self,
+        t: &super::model::Track,
+        c: &super::model::Clip,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if !self.mix.on || c.midi {
+            return None;
+        }
+        let (t, c) = (t.id.clone(), c.id.clone());
+        Some(
+            ibtn(
+                "jam-rebounce",
+                "refresh-cw",
+                "Rebounce: this take through its track's rack, into a new take of its folder",
+                self.mix.rebouncing.as_ref() == Some(&c),
+                LIT,
+            )
+            .on_click(cx.listener(move |s, _, _, cx| s.rebounce(&t, &c, cx))),
+        )
     }
 
     fn slot_bypassed(&self, at: SlotAt) -> bool {

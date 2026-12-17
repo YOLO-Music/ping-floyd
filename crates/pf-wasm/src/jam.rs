@@ -21,7 +21,14 @@ mod tests {
     fn a_song_plans_its_pieces_per_track_and_junk_plans_none() {
         let song = r#"{"tracks":[{"id":1,"clips":[{"id":2,"blob":"b1","ext":"flac","start":0,"in":10,"length":96000}]},{"id":3,"clips":[]}]}"#;
         let v: serde_json::Value = serde_json::from_str(&super::plan(song)).unwrap();
-        assert_eq!((v[0][0]["blob"].as_str(), v[0][0]["in"].as_f64(), v[1].as_array().map(Vec::len)), (Some("b1"), Some(10.0), Some(0)));
+        assert_eq!(
+            (
+                v[0][0]["blob"].as_str(),
+                v[0][0]["in"].as_f64(),
+                v[1].as_array().map(Vec::len)
+            ),
+            (Some("b1"), Some(10.0), Some(0))
+        );
         assert_eq!(super::plan("nope"), "[]");
     }
 }

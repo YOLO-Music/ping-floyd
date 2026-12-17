@@ -95,21 +95,7 @@ impl Handle {
         if self.media.borrow().mic.as_ref().is_some_and(live) {
             return Ok(());
         }
-        let constraints = js_sys::JSON::parse(
-            r#"{"audio":{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":true,"autoGainControl":true}}"#,
-        )?;
-        let mic_id = self.media.borrow().mic_id.clone();
-        if !mic_id.is_empty() {
-            // ideal, not exact: a device that was unplugged falls back to the default instead of failing the join
-            let audio = js_sys::Reflect::get(&constraints, &"audio".into())?;
-            let ideal = js_sys::Object::new();
-            js_sys::Reflect::set(&ideal, &"ideal".into(), &mic_id.into())?;
-            js_sys::Reflect::set(&audio, &"deviceId".into(), &ideal)?;
-        }
-        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
-        let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
-            .await?
-            .unchecked_into();
+        let stream = self.get_mic().await?;
         let mut media = self.media.borrow_mut();
         match media.mic.take() {
             // two joins raced: the first one's mic may already be on the calls
@@ -125,6 +111,63 @@ impl Handle {
                 media.mic = Some(stream);
             }
         }
+        Ok(())
+    }
+
+    /// The browser's mic with today's voice mode processing, from the chosen device.
+    async fn get_mic(&self) -> Result<MediaStream, JsValue> {
+        let constraints = js_sys::JSON::parse(
+            r#"{"audio":{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":true,"autoGainControl":true}}"#,
+        )?;
+        let mic_id = self.media.borrow().mic_id.clone();
+        if !mic_id.is_empty() {
+            // ideal, not exact: a device that was unplugged falls back to the default instead of failing the join
+            let audio = js_sys::Reflect::get(&constraints, &"audio".into())?;
+            let ideal = js_sys::Object::new();
+            js_sys::Reflect::set(&ideal, &"ideal".into(), &mic_id.into())?;
+            js_sys::Reflect::set(&audio, &"deviceId".into(), &ideal)?;
+        }
+        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
+        Ok(
+            JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
+                .await?
+                .unchecked_into(),
+        )
+    }
+
+    /// Settings: the chosen mic, now. In a call the new one replaces the old on every call (`replaceTrack`, no
+    /// renegotiation), keeping Mute and Trim: the Trim gain and the meter listen to the new mic. A refusal keeps the old.
+    pub(crate) async fn switch_mic(self) -> Result<(), JsValue> {
+        let Some(old) = self.media.borrow().mic.clone().filter(live) else {
+            return Ok(()); // no call: the next join opens it
+        };
+        let stream = self.get_mic().await?;
+        let enabled = old
+            .get_audio_tracks()
+            .get(0)
+            .dyn_into::<MediaStreamTrack>()
+            .is_ok_and(|t| t.enabled());
+        for t in stream.get_audio_tracks().iter() {
+            t.unchecked_into::<MediaStreamTrack>().set_enabled(enabled);
+        }
+        let mut m = self.media.borrow_mut();
+        if !m.mic.as_ref().is_some_and(live) {
+            stop(&stream); // left the call while the browser asked
+            return Ok(());
+        }
+        if let Some((c, _)) = m.meter.take() {
+            let _ = c.close(); // it listened to the old mic: made again on the next ask
+        }
+        if let Some((ctx, ..)) = m.trimmed.take() {
+            let _ = ctx.close();
+        }
+        let db = m.trim_db;
+        if let Some(old) = m.mic.replace(stream) {
+            stop(&old);
+        }
+        drop(m);
+        self.set_trim(db); // the gain graph again, on the new mic
+        let _ = self.tx.send(In::Trim);
         Ok(())
     }
 
@@ -322,7 +365,9 @@ impl Handle {
         self.close_camera(); // the camera and a share are only for a call
         self.close_share();
         let mut m = self.media.borrow_mut();
-        m.meter = None; // it listened to this mic
+        if let Some((c, _)) = m.meter.take() {
+            let _ = c.close(); // it listened to this mic
+        }
         if let Some((ctx, ..)) = m.trimmed.take() {
             let _ = ctx.close();
         }
@@ -343,10 +388,10 @@ impl Handle {
         let _ = self.tx.send(In::Speaker);
     }
 
-    /// The microphone the next join opens (settings; empty: the default). shortcut: a mic already open stays until the
-    /// next join, switch it live if people ask.
-    pub(crate) fn set_input(&self, id: &str) {
+    /// The microphone to use (settings; empty: the default): the next join opens it, and a call in progress switches now.
+    pub(crate) async fn set_input(self, id: &str) -> Result<(), JsValue> {
         id.clone_into(&mut self.media.borrow_mut().mic_id);
+        self.switch_mic().await
     }
 
     /// Where friends are heard (settings; empty: the default): what plays now moves, and what comes later starts there.

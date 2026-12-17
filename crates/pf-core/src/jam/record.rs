@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::js::{get, list, same};
 use super::pass::{Pass, Span, passes_of, punch_ends};
-use super::rules::{CLIPS, HOUR, RATE, TRACKS};
+use super::rules::{CLIPS, HOUR, TRACKS};
 use super::vm::LockVm;
 
 /// How a take starts, from the transport as it's set.
@@ -77,13 +77,11 @@ pub fn start(t: &Transport) -> Start {
     }
 }
 
-/// When a punched take ends itself (playing on): half a second and the armed strips' slowest latency past the
-/// punch-out, as the playhead is seen; the landing cuts it exactly. `None`: no punch, or it overlaps a running
+/// Where a punched take ends itself (playing on): the punch-out, which the engine waits past by the armed strips'
+/// slowest latency, sample for sample; the landing cuts it exactly. `None`: no punch, or it overlaps a running
 /// cycle (a loop take inside the punch).
-pub fn punch_out_at(punch: Option<Span>, cycle: Option<Span>, latency: f64) -> Option<f64> {
-    punch
-        .filter(|p| punch_ends(*p, cycle))
-        .map(|p| p.end + RATE / 2.0 + latency.max(0.0))
+pub fn punch_out(punch: Option<Span>, cycle: Option<Span>) -> Option<f64> {
+    punch.filter(|p| punch_ends(*p, cycle)).map(|p| p.end)
 }
 
 /// What the room would refuse anyway, said before taking the lock (jam-take.ts `recordRefusal`, and someone
@@ -215,30 +213,28 @@ mod tests {
         assert_eq!((s.from, s.lead, s.restart), (0.0, 0.0, true));
         assert_eq!(s.cut, punch);
         // it ends itself past the punch-out, unless it overlaps a running cycle
-        assert_eq!(punch_out_at(punch, None, 300.0), Some(2.0 * BAR + 24_000.0 + 300.0));
+        assert_eq!(punch_out(punch, None), Some(2.0 * BAR));
         assert_eq!(
-            punch_out_at(
+            punch_out(
                 punch,
                 Some(Span {
                     start: 0.0,
                     end: 4.0 * BAR
-                }),
-                0.0
+                })
             ),
             None
         );
         assert!(
-            punch_out_at(
+            punch_out(
                 punch,
                 Some(Span {
                     start: 3.0 * BAR,
                     end: 4.0 * BAR
-                }),
-                0.0
+                })
             )
             .is_some()
         );
-        assert_eq!(punch_out_at(None, None, 0.0), None);
+        assert_eq!(punch_out(None, None), None);
         // the engine recorded from 0 (the pre-roll) to past the punch-out, 400 samples late: cut to exactly bar 2
         let p = passes(0.0, 0.0, 2.0 * BAR + 30_000.0, 400.0, None);
         let landed = take_place(&p, s.cut).place.unwrap();

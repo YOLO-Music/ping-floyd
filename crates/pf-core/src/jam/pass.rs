@@ -363,6 +363,18 @@ pub struct BounceJob {
 pub fn bounce_jobs(was: Option<&Value>, song: &Value, me: &str) -> Vec<BounceJob> {
     let empty = json!({ "id": get(song, "id").cloned(), "tracks": [] });
     let due = bounce_due(Some(was.unwrap_or(&empty)), Some(song));
+    jobs_where(song, |c| {
+        str_of(c, "by") == Some(me) && due.iter().any(|d| same(Some(d), get(c, "id")))
+    })
+}
+
+/// Bounce now and Retry: region `clip`'s bounce, whoever's it is, if it plays a built-in sound.
+pub fn bounce_job(song: &Value, clip: &Value) -> Option<BounceJob> {
+    jobs_where(song, |c| same(get(c, "id"), Some(clip))).pop()
+}
+
+/// The jobs for the regions `keep` picks, on tracks with a built-in sound (a plug-in instrument's aren't here).
+fn jobs_where(song: &Value, keep: impl Fn(&Value) -> bool) -> Vec<BounceJob> {
     let bpm = num(song, "bpm").unwrap_or(120.0);
     let mut jobs = Vec::new();
     for t in list(song, "tracks") {
@@ -373,13 +385,15 @@ pub fn bounce_jobs(was: Option<&Value>, song: &Value, me: &str) -> Vec<BounceJob
             continue;
         };
         for c in list(t, "clips") {
-            if str_of(c, "by") != Some(me) || !due.iter().any(|d| same(Some(d), get(c, "id"))) {
+            let v = nan(c, "v");
+            // the room places a bounce by its region's version: a region without one can't take it
+            if !v.is_finite() || !keep(c) {
                 continue;
             }
             jobs.push(BounceJob {
                 track: get(t, "id").cloned().unwrap_or(Value::Null),
                 clip: get(c, "id").cloned().unwrap_or(Value::Null),
-                v: nan(c, "v"),
+                v,
                 name: str_of(t, "name").unwrap_or("MIDI").to_owned(),
                 kind: kind.to_owned(),
                 notes: render_notes(c, bpm),

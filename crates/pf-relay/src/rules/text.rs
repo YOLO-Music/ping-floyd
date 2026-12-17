@@ -186,7 +186,7 @@ pub struct MagicBuiltin {
     pub re: Option<Regex>,
 }
 
-const MAGIC_DEFS: &[(&str, &[&str])] = &[
+pub const MAGIC_DEFS: &[(&str, &[&str])] = &[
     ("rain", &["rain", "rainy", "raining", "rainfall"]),
     ("storm", &["storm", "stormy", "thunder", "thunderstorm", "lightning"]),
     ("snow", &["snow", "snowy", "snowing", "snowflake", "snowfall"]),

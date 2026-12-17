@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use pf_proto::{AdminReq, BoardReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src};
+use pf_proto::{AdminReq, BoardReq, EmojiReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src};
 
 use crate::call::{AudioQuality, Ears, VoiceBuffer};
 
@@ -204,6 +204,8 @@ pub enum Command {
     },
     /// Add a sound to the board or remove one (anyone may).
     Board(BoardReq),
+    /// Add or remove a room emoji (admins; the room says why it can't).
+    Emoji(EmojiReq),
     /// Ring a friend into our voice channel (the room checks we're in voice and limits how often).
     Ring {
         to: MemberId,
@@ -219,8 +221,6 @@ pub enum Command {
         /// Friends whose screen share we're receiving.
         shares: Vec<MemberId>,
     },
-    /// The room emoji: an admin adds or removes one (the list is `ChatVm.emoji`).
-    Emoji(pf_proto::EmojiReq),
     /// Scheduled jams: add, edit, answer, delete (the list is `RoomVm.schedule`).
     Schedule(crate::schedule::ScheduleCmd),
 }

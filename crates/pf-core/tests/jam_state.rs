@@ -495,3 +495,97 @@ fn a_song_past_the_rooms_limits_is_not_taken() {
     );
     assert_eq!(r.shown()["tracks"][0]["clips"].as_array().unwrap().len(), 2);
 }
+
+/// The song with a second, empty track (id 4) on top of `song()`.
+fn two_tracks(r: &mut Room) {
+    r.song["tracks"].as_array_mut().unwrap().push(
+        json!({ "id": 4, "name": "Bass", "by": "ann", "gain": 1, "pan": 0, "stereo": true, "mute": false, "clips": [] }),
+    );
+    r.jam_song(None, None);
+}
+
+fn on_track(s: &Value, track: usize) -> Vec<Value> {
+    s["tracks"][track]["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].clone())
+        .collect()
+}
+
+#[test]
+fn a_move_to_another_track_undoes_and_redoes_with_its_start() {
+    let (mut r, _) = Room::new();
+    two_tracks(&mut r);
+    let s = r.cmd(JamCmd::Op(
+        json!({ "do": "clip", "track": 1, "clip": 2, "start": 48000, "to": 4 }),
+    ));
+    assert_eq!(on_track(&r.shown(), 0), [json!(3)]);
+    assert_eq!(on_track(&r.shown(), 1), [json!(2)]);
+    assert_eq!(r.shown()["tracks"][1]["clips"][0]["start"], 48000);
+    r.song = r.shown();
+    r.jam_song(Some(ME), Some(req_of(&s)));
+    let u = r.cmd(JamCmd::Undo);
+    assert_eq!(
+        (
+            u.send[0]["track"].clone(),
+            u.send[0]["to"].clone(),
+            u.send[0]["start"].clone()
+        ),
+        (json!(4), json!(1), json!(0))
+    );
+    r.song = r.shown();
+    r.jam_song(Some(ME), Some(req_of(&u)));
+    assert_eq!(on_track(&r.shown(), 1), Vec::<Value>::new());
+    let d = r.cmd(JamCmd::Redo);
+    assert_eq!(
+        (
+            d.send[0]["track"].clone(),
+            d.send[0]["to"].clone(),
+            d.send[0]["start"].clone()
+        ),
+        (json!(1), json!(4), json!(48000))
+    );
+}
+
+#[test]
+fn a_copy_shares_the_file_and_undoes_as_a_delete_and_redoes_as_a_copy() {
+    let (mut r, _) = Room::new();
+    two_tracks(&mut r);
+    let s = r.cmd(JamCmd::Op(
+        json!({ "do": "copy", "track": 1, "clip": 2, "start": 200_000, "to": 4 }),
+    ));
+    let made = r.shown();
+    assert_eq!(on_track(&made, 1), [json!(10)]);
+    assert_eq!(
+        made["tracks"][1]["clips"][0]["blob"], "b1",
+        "the same file: nothing uploaded"
+    );
+    assert_eq!(made["next"], 11);
+    r.song = made;
+    r.song["mine"] = json!(["s1", 1, 2, 10]); // a copy keeps its maker: deleting it is for them
+    r.jam_song(Some(ME), Some(req_of(&s)));
+    let u = r.cmd(JamCmd::Undo);
+    assert_eq!(
+        (
+            u.send[0]["do"].clone(),
+            u.send[0]["track"].clone(),
+            u.send[0]["clip"].clone()
+        ),
+        (json!("delclip"), json!(4), json!(10))
+    );
+    r.song = r.shown();
+    r.jam_song(Some(ME), Some(req_of(&u)));
+    assert_eq!(on_track(&r.shown(), 1), Vec::<Value>::new());
+    let d = r.cmd(JamCmd::Redo);
+    assert_eq!(d.send[0]["do"], "copy");
+    assert_eq!(
+        (
+            d.send[0]["track"].clone(),
+            d.send[0]["clip"].clone(),
+            d.send[0]["to"].clone(),
+            d.send[0]["start"].clone()
+        ),
+        (json!(1), json!(2), json!(4), json!(200_000))
+    );
+}

@@ -159,6 +159,14 @@ fn failed_install(located: &VelopackLocator) -> Option<String> {
 }
 
 impl Updater for VelopackUpdater {
+    fn whats_new(&self, settings: &Path) -> Option<WhatsNew> {
+        Self::whats_new(self, settings)
+    }
+
+    fn mark_seen(&self, settings: &Path) {
+        Self::mark_seen(self, settings);
+    }
+
     fn check(&self) {
         if self.0.begin() {
             let inner = self.0.clone();

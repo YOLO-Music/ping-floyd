@@ -2,14 +2,14 @@
 //! in and view models out as JSON (pf-core's own serde forms). `apps/web` is the page.
 
 mod address;
-#[cfg(any(target_arch = "wasm32", test))]
-mod jam;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
 mod calls;
 #[cfg(target_arch = "wasm32")]
 mod files;
+#[cfg(any(target_arch = "wasm32", test))]
+mod jam;
 #[cfg(target_arch = "wasm32")]
 mod notify;
 
@@ -162,7 +162,10 @@ mod tests {
         use pf_core::schedule::{Rsvp, ScheduleCmd};
         use pf_proto::{AdminReq, EmojiReq, MagicOp};
         let cmd = |v| from_value::<Command>(v).unwrap();
-        assert_eq!(cmd(json!({"t": "jam", "c": {"Open": "s1"}})), Command::Jam(JamCmd::Open("s1".into())));
+        assert_eq!(
+            cmd(json!({"t": "jam", "c": {"Open": "s1"}})),
+            Command::Jam(JamCmd::Open("s1".into()))
+        );
         assert_eq!(cmd(json!({"t": "jam", "c": "Close"})), Command::Jam(JamCmd::Close));
         assert!(matches!(
             cmd(json!({"t": "jam", "c": {"New": {"name": null, "bpm": null, "beats": null}}})),
@@ -170,7 +173,10 @@ mod tests {
         ));
         assert_eq!(
             cmd(json!({"t": "schedule", "c": {"t": "rsvp", "c": {"id": "e1", "rsvp": "Going"}}})),
-            Command::Schedule(ScheduleCmd::Rsvp { id: "e1".into(), rsvp: Rsvp::Going })
+            Command::Schedule(ScheduleCmd::Rsvp {
+                id: "e1".into(),
+                rsvp: Rsvp::Going
+            })
         );
         assert!(matches!(
             cmd(json!({"t": "schedule", "c": {"t": "add", "c": {"title": "t", "when": 5, "voice": null}}})),
@@ -178,7 +184,10 @@ mod tests {
         ));
         assert_eq!(
             cmd(json!({"t": "emoji", "c": {"do": "remove", "name": "pf"}})),
-            Command::Emoji(EmojiReq::Remove { name: "pf".into(), pic: None })
+            Command::Emoji(EmojiReq::Remove {
+                name: "pf".into(),
+                pic: None
+            })
         );
         assert_eq!(
             cmd(json!({"t": "admin", "c": {"do": "kick", "id": 3}})),
@@ -188,22 +197,43 @@ mod tests {
             cmd(json!({"t": "admin", "c": {"do": "newvoice", "name": "booth"}})),
             Command::Admin(AdminReq::NewVoice { name: "booth".into() })
         );
-        let Command::Admin(AdminReq::Magic(m)) =
-            cmd(json!({"t": "admin", "c": {"do": "magic", "op": "save", "word": "gg", "style": "burst", "emoji": ["🎸"], "sound": ""}}))
-        else {
+        let Command::Admin(AdminReq::Magic(m)) = cmd(
+            json!({"t": "admin", "c": {"do": "magic", "op": "save", "word": "gg", "style": "burst", "emoji": ["🎸"], "sound": ""}}),
+        ) else {
             panic!("magic")
         };
-        assert_eq!((m.op, m.word.as_deref(), m.emoji), (MagicOp::Save, Some("gg"), Some(vec!["🎸".to_owned()])));
+        assert_eq!(
+            (m.op, m.word.as_deref(), m.emoji),
+            (MagicOp::Save, Some("gg"), Some(vec!["🎸".to_owned()]))
+        );
         // the view models the Jams tab and Room settings read
         let vm = JamVm {
             blob_url: "https://x/room/a/jam/blob/{blob}?key=k".into(),
-            songs: vec![SongRowVm { id: "s".into(), name: "n".into(), by: "b".into(), changed: 1.0, tracks: 2, news: true, kept: false }],
+            songs: vec![SongRowVm {
+                id: "s".into(),
+                name: "n".into(),
+                by: "b".into(),
+                changed: 1.0,
+                tracks: 2,
+                news: true,
+                kept: false,
+            }],
             ..JamVm::default()
         };
         let v = to_value(&vm).unwrap();
         assert_eq!(
-            (v["blobUrl"].as_str(), v["songs"][0]["tracks"].as_u64(), v["songs"][0]["news"].as_bool(), v["open"].is_null()),
-            (Some("https://x/room/a/jam/blob/{blob}?key=k"), Some(2), Some(true), true)
+            (
+                v["blobUrl"].as_str(),
+                v["songs"][0]["tracks"].as_u64(),
+                v["songs"][0]["news"].as_bool(),
+                v["open"].is_null()
+            ),
+            (
+                Some("https://x/room/a/jam/blob/{blob}?key=k"),
+                Some(2),
+                Some(true),
+                true
+            )
         );
         assert!(to_value(RoomVm::default()).unwrap()["magic"].is_null());
         let ev = to_value(pf_core::schedule::ScheduleVm::default()).unwrap();

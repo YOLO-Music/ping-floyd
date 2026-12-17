@@ -64,6 +64,37 @@ function uiPopover(btn: HTMLButtonElement, pop: HTMLElement, opened: () => void)
   });
   btn.ariaExpanded = 'false';
 }
+// A hover tip: the whole of a text its place cuts off (a track's name on a Console strip), drawn by the page and kept inside
+// the window (#891: the native title's tooltip was cut off at the window's edge on Windows). One per document, in the top
+// layer (over the dialog, out of the lane's scroll box), after 400 ms; the pointer moving off the node (or the node remade
+// under it) hides it.
+let tipOn: Node | null = null; // the node the hover tip shows for
+const hoverTip = (doc: Document) => {
+  const tip: HTMLElement = el('div', { className: 'ui-pop ui-tip ui-hover-tip', popover: 'manual', ariaHidden: 'true' });
+  doc.addEventListener('pointerover', (e) => tipOn?.contains(e.target as Node) || (tip.matches(':popover-open') && tip.hidePopover()));
+  return doc.body.appendChild(tip);
+};
+function uiHoverTip(node: HTMLElement, text: string) {
+  let timer = 0;
+  node.addEventListener('pointerenter', () => {
+    timer = window.setTimeout(() => {
+      if (!node.isConnected || (node.scrollWidth <= node.clientWidth && node.textContent === text)) return; // remade since, or it shows whole: nothing to add
+      const doc = node.ownerDocument,
+        w = doc.defaultView!,
+        r = node.getBoundingClientRect();
+      const tip = doc.querySelector<HTMLElement>('.ui-hover-tip') ?? hoverTip(doc);
+      tipOn = node;
+      tip.textContent = text;
+      if (!tip.matches(':popover-open')) tip.showPopover();
+      const below = r.bottom + 4 + tip.offsetHeight <= w.innerHeight - 8;
+      Object.assign(tip.style, {
+        left: `${Math.max(8, Math.min(r.left, w.innerWidth - tip.offsetWidth - 8))}px`,
+        top: `${Math.max(8, below ? r.bottom + 4 : r.top - 4 - tip.offsetHeight)}px`
+      });
+    }, 400);
+  });
+  node.addEventListener('pointerleave', () => clearTimeout(timer));
+}
 // Escape and Tab close it back on its button: only it, not the strip's settings or the dialog under it
 const uiEscape = (e: KeyboardEvent, pop: HTMLElement) => {
   if (e.key !== 'Escape' && e.key !== 'Tab') return false;
@@ -291,4 +322,4 @@ function uiToast(what: (string | Node)[], gone: () => void = () => {}) {
   }, 5000);
 }
 
-export { uiToast, uiToggle, uiRow, uiSegments, uiInfo, uiMenu, uiPicker, uiChip, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };
+export { uiToast, uiHoverTip, uiToggle, uiRow, uiSegments, uiInfo, uiMenu, uiPicker, uiChip, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };

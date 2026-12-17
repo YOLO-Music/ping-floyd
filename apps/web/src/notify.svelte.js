@@ -26,8 +26,34 @@ export function show({ title, body, target, silent = false }) {
 export const dismiss = (id) => toasts.splice(0, toasts.length, ...toasts.filter((t) => t.id !== id));
 export const pick = (t) => (dismiss(t.id), open(t.target));
 
+// The message cue (Classic: two soft sine blips). Web Audio only: the context is made in a user's tap or key and plays
+// only while running, so a page nobody touched stays silent. pf-core's rules (the switch, Do Not Disturb, deafened,
+// muted channels, one a second) already decided `sound`; `cue.scheduled` counts the cues handed to the audio clock.
+export const cue = { scheduled: 0 };
+let actx;
+for (const e of ['pointerup', 'touchend', 'click', 'keydown'])
+  addEventListener(e, () => ((actx ??= new AudioContext()), actx.state !== 'running' && actx.resume().catch(() => {})), { capture: true });
+function ping() {
+  if (actx?.state !== 'running') return;
+  const t = actx.currentTime;
+  [660, 880].forEach((hz, i) => {
+    const o = actx.createOscillator(),
+      g = actx.createGain(),
+      at = t + i * 0.11;
+    o.frequency.value = hz;
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(0.04, at + 0.01); // about -28 dBFS: a nudge, not a bell
+    g.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+    o.connect(g).connect(actx.destination);
+    o.start(at);
+    o.stop(at + 0.18);
+  });
+  cue.scheduled++;
+}
+
 export function showAlerts(a) {
-  for (const t of a.toasts) show({ ...t, silent: false }); // the web plays no message sound of its own
+  for (const t of a.toasts) show({ ...t, silent: a.sound }); // our own cue plays beside it
+  if (a.sound) ping();
 }
 
 /** The title's count and the icon's badge (where the browser has one). */
