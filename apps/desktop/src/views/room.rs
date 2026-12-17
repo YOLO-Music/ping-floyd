@@ -76,7 +76,8 @@ impl Shell {
             self.render_call(cx).map_or(chat, IntoElement::into_any_element)
         };
         let sidebar = self.render_sidebar(cx);
-        let members = self.render_member_column(cx);
+        // the jam room keeps the width for the timeline (#1147)
+        let members = (self.pane != super::Pane::Jam).then(|| self.render_member_column(cx));
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);
@@ -88,7 +89,7 @@ impl Shell {
             .bg(rgb(p.bg))
             .child(sidebar)
             .child(div().flex_1().min_w(px(0.)).h_full().child(main))
-            .child(members)
+            .children(members)
             .children(dialogs)
             .children(card)
     }
