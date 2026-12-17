@@ -100,7 +100,7 @@ impl MixerWindow {
             .child(
                 div()
                     .text_color(rgb(pal().muted))
-                    .text_size(px(11.))
+                    .text_size(gpui::rems(11. / 16.))
                     .overflow_hidden()
                     .child(s.source.clone()),
             );
@@ -125,7 +125,7 @@ impl MixerWindow {
         }
         col = col.child(
             div()
-                .text_size(px(10.))
+                .text_size(gpui::rems(10. / 16.))
                 .text_color(rgb(pal().muted))
                 .child(s.track_text.clone()),
         );
@@ -165,7 +165,7 @@ impl MixerWindow {
             .aria_label(format!("Input {n} inserts"))
             .flex()
             .flex_col()
-            .gap(px(2.));
+            .gap(gpui::rems(2. / 16.));
         for slot in s.slots.iter().take(s.slots_shown) {
             let at = SlotAt {
                 strip: id,
@@ -206,11 +206,11 @@ impl MixerWindow {
                 cx,
             )
             .w(px(WIDTH - 8.))
-            .h(px(12.)),
+            .h(gpui::rems(12. / 16.)),
         );
         col = col.child(
             div()
-                .text_size(px(10.))
+                .text_size(gpui::rems(10. / 16.))
                 .text_color(rgb(pal().muted))
                 .child(s.pan_text.clone()),
         );
@@ -227,8 +227,8 @@ impl MixerWindow {
             .aria_numeric_value(meter.now_db.max(FLOOR_DB))
             .aria_min_numeric_value(FLOOR_DB)
             .aria_max_numeric_value(f64::from(s.fader_max_db))
-            .w(px(10.))
-            .h(px(240.))
+            .w(gpui::rems(10. / 16.))
+            .h(gpui::rems(240. / 16.))
             .relative()
             .bg(rgb(pal().bg))
             .child(
@@ -246,7 +246,7 @@ impl MixerWindow {
                     .left_0()
                     .right_0()
                     .bottom(gpui::relative(hold))
-                    .h(px(1.))
+                    .h(gpui::rems(1. / 16.))
                     .bg(rgb(AMBER)),
             )
             .child(
@@ -255,7 +255,7 @@ impl MixerWindow {
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(4.))
+                    .h(gpui::rems(4. / 16.))
                     .bg(rgb(if meter.clipping(now) { RED } else { pal().bg })),
             );
         col = col
@@ -296,7 +296,7 @@ impl MixerWindow {
                 div()
                     .flex()
                     .justify_center()
-                    .text_size(px(11.))
+                    .text_size(gpui::rems(11. / 16.))
                     .child(s.fader_text.clone()),
             );
 
@@ -338,7 +338,7 @@ impl MixerWindow {
                 div()
                     .id(("note", id.0))
                     .role(Role::Status)
-                    .text_size(px(11.))
+                    .text_size(gpui::rems(11. / 16.))
                     .text_color(rgb(AMBER))
                     .child(note.clone()),
             );
@@ -393,7 +393,7 @@ impl MixerWindow {
         if let Some((_, field)) = self.name.as_ref().filter(|(s, _)| *s == id) {
             p = p.child(field.clone());
         }
-        let mut colors = div().flex().flex_wrap().gap(px(2.));
+        let mut colors = div().flex().flex_wrap().gap(gpui::rems(2. / 16.));
         for (name, c) in COLORS {
             let picked = s.color_name.as_deref() == Some(*name);
             colors = colors.child(
@@ -408,7 +408,7 @@ impl MixerWindow {
                     })
                     .focusable()
                     .tab_stop(true)
-                    .size(px(14.))
+                    .size(gpui::rems(14. / 16.))
                     .bg(rgb(hex(c)))
                     .when(picked, |d| d.border_2().border_color(rgb(pal().text)))
                     .on_click(sends(
@@ -423,7 +423,11 @@ impl MixerWindow {
         p = p.child(colors);
         let t = this.clone();
         p = p
-            .child(div().text_size(px(11.)).child(format!("Trim {}", s.trim_text)))
+            .child(
+                div()
+                    .text_size(gpui::rems(11. / 16.))
+                    .child(format!("Trim {}", s.trim_text)),
+            )
             .child(
                 slider(
                     ("trim-slider", id.0),
@@ -447,7 +451,7 @@ impl MixerWindow {
                     cx,
                 )
                 .w(px(WIDTH - 16.))
-                .h(px(12.)),
+                .h(gpui::rems(12. / 16.)),
             );
         if let Some(g) = &s.gate {
             let t = this.clone();
@@ -466,7 +470,7 @@ impl MixerWindow {
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(gpui::rems(11. / 16.))
                         .child(format!("Threshold {}", g.threshold_text)),
                 )
                 // the threshold over the live input level, like Discord's input sensitivity
@@ -478,7 +482,7 @@ impl MixerWindow {
                                 .absolute()
                                 .left_0()
                                 .top_0()
-                                .h(px(12.))
+                                .h(gpui::rems(12. / 16.))
                                 .w(gpui::relative(((input + 100.0) / 100.0).clamp(0.0, 1.0) as f32))
                                 .bg(rgb(0x0040_a02b)),
                         )
@@ -505,7 +509,7 @@ impl MixerWindow {
                                 cx,
                             )
                             .w(px(WIDTH - 16.))
-                            .h(px(12.))
+                            .h(gpui::rems(12. / 16.))
                             .opacity(0.7),
                         ),
                 );
@@ -527,9 +531,9 @@ impl MixerWindow {
             .role(Role::ListItem)
             .aria_label(slot.label.clone())
             .flex()
-            .gap(px(2.))
-            .h(px(20.))
-            .text_size(px(11.))
+            .gap(gpui::rems(2. / 16.))
+            .h(gpui::rems(20. / 16.))
+            .text_size(gpui::rems(11. / 16.))
             .drag_over::<DragSlot>(|st, _, _, _| st.bg(rgb(BLUE)))
             .on_drop(cx.listener(move |m, d: &DragSlot, w, _| {
                 m.send(C::MoveInsert {
@@ -565,7 +569,7 @@ impl MixerWindow {
                 LIT,
             )
             .flex_none()
-            .w(px(18.))
+            .w(gpui::rems(18. / 16.))
             .on_click(sends(this, C::Bypass { at, on: !slot.bypass })),
         )
         .child(
@@ -611,13 +615,13 @@ impl MixerWindow {
             .aria_label(format!("Input {n} slot {}: pick a plug-in", at.slot + 1))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(gpui::rems(2. / 16.))
             .p_1()
             .bg(rgb(pal().bg));
         if self.vm.plugins.is_empty() {
             p = p.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(gpui::rems(11. / 16.))
                     .text_color(rgb(pal().muted))
                     .child("No plug-ins found yet (VST3)"),
             );
@@ -655,7 +659,7 @@ fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> i
         div()
             .id((id, n))
             .role(Role::Status)
-            .text_size(px(11.))
+            .text_size(gpui::rems(11. / 16.))
             .text_color(rgb(color))
             .child(text)
     };
@@ -691,7 +695,7 @@ fn actions(slot: &SlotVm, at: SlotAt, n: usize, this: &WeakEntity<MixerWindow>) 
         .aria_label(label("actions"))
         .flex()
         .flex_wrap()
-        .gap(px(2.))
+        .gap(gpui::rems(2. / 16.))
         .child(
             chip(
                 (SharedId::actions(at), 0),
@@ -765,17 +769,17 @@ fn set_slot(
         .flex_1()
         .flex()
         .flex_col()
-        .p(px(2.))
+        .p(gpui::rems(2. / 16.))
         .bg(rgb(pal().bg))
-        .text_size(px(10.))
+        .text_size(gpui::rems(10. / 16.))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(3.))
+                .gap(gpui::rems(3. / 16.))
                 .child(
                     div()
-                        .size(px(6.))
+                        .size(gpui::rems(6. / 16.))
                         .rounded_full()
                         .bg(rgb(if lit { LIT } else { pal().row })),
                 )

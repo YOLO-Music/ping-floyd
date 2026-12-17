@@ -232,7 +232,7 @@ impl Rich {
                         div()
                             .flex()
                             .gap_2()
-                            .child(div().min_w(px(16.)).text_color(rgb(pal().muted)).child(mark))
+                            .child(div().min_w(gpui::rems(1.)).text_color(rgb(pal().muted)).child(mark))
                             .child(
                                 div()
                                     .flex_1()
@@ -384,7 +384,7 @@ impl Rich {
                     .justify_between()
                     .px_2()
                     .pt_1()
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .child(div().text_color(rgb(pal().muted)).child(lang.to_lowercase()))
                     .child(copy),
             )
@@ -496,15 +496,20 @@ impl Rich {
             .flex()
             .flex_col()
             .gap_1()
-            .max_w(px(432.))
+            .max_w(gpui::rems(432. / 16.))
             .p_2()
             .rounded_md()
             .bg(rgb(pal().deep))
             .border_l_4()
             .border_color(rgb(color))
-            .child(div().text_size(px(12.)).text_color(rgb(pal().muted)).child(site));
+            .child(
+                div()
+                    .text_size(gpui::rems(12. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(site),
+            );
         if let Some(a) = &p.author {
-            card = card.child(div().text_size(px(12.)).child(a.clone()));
+            card = card.child(div().text_size(gpui::rems(12. / 16.)).child(a.clone()));
         }
         card = card.child(
             div()
@@ -582,13 +587,13 @@ fn off(host: &str, grid: bool, id: ElementId) -> AnyElement {
         .role(Role::Image)
         .aria_label("The picture didn't load")
         .child("⊘")
-        .child(div().text_size(px(12.)).child(site))
+        .child(div().text_size(gpui::rems(12. / 16.)).child(site))
         .into_any_element()
 }
 
 fn caption(s: &str) -> AnyElement {
     div()
-        .text_size(px(12.))
+        .text_size(gpui::rems(12. / 16.))
         .text_color(rgb(pal().muted))
         .child(s.to_string())
         .into_any_element()

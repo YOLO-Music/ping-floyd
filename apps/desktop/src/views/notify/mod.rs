@@ -84,7 +84,7 @@ impl NotifyUi {
 fn segment(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
     toggle(id, label, on)
         .py_1()
-        .rounded(px(6.))
+        .rounded(gpui::rems(6. / 16.))
         .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
 }
 
@@ -268,12 +268,12 @@ impl Shell {
                 .aria_size_of_set(count)
                 .aria_selected(i == selected)
                 .relative()
-                .py(px(5.))
-                .rounded(px(4.))
+                .py(gpui::rems(5. / 16.))
+                .rounded(gpui::rems(4. / 16.))
                 .px_2()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(gpui::rems(6. / 16.))
                 .hover(|s| s.bg(rgb(pal().row)))
                 .when(i == selected, |d| d.bg(rgb(pal().row)))
                 .text_color(rgb(if unread || i == selected {
@@ -286,11 +286,11 @@ impl Shell {
                     d.font_weight(gpui::FontWeight::BOLD).child(
                         div()
                             .absolute()
-                            .left(px(-8.))
-                            .top(px(12.))
-                            .w(px(4.))
-                            .h(px(8.))
-                            .rounded_r(px(4.))
+                            .left(gpui::rems(-8. / 16.))
+                            .top(gpui::rems(12. / 16.))
+                            .w(gpui::rems(4. / 16.))
+                            .h(gpui::rems(8. / 16.))
+                            .rounded_r(gpui::rems(4. / 16.))
                             .bg(rgb(pal().text)),
                     )
                 })
@@ -461,7 +461,7 @@ impl Shell {
                         .id("babytalk-chip")
                         .role(Role::Status)
                         .px_2()
-                        .rounded(px(10.))
+                        .rounded(gpui::rems(10. / 16.))
                         .bg(rgb(pal().row))
                         .aria_label("Baby talk is on")
                         .child("🍼 Baby talk"),
@@ -484,7 +484,7 @@ impl Shell {
                             .absolute()
                             .right_0()
                             .top_0()
-                            .size(px(7.))
+                            .size(gpui::rems(7. / 16.))
                             .rounded_full()
                             .bg(rgb(crate::palette::DND)),
                     )
@@ -626,7 +626,7 @@ impl Shell {
                     .tab_stop(true),
             )
             .px_2()
-            .rounded(px(10.))
+            .rounded(gpui::rems(10. / 16.))
             .bg(rgb(pal().row))
             .child(label)
             .on_click(cx.listener(set(Some(ms))))
@@ -747,7 +747,7 @@ impl Shell {
                             .tab_stop(true),
                     )
                     .p_1()
-                    .rounded(px(6.))
+                    .rounded(gpui::rems(6. / 16.))
                     .when(r.new, |d| d.bg(rgb(pal().row)).font_weight(gpui::FontWeight::BOLD))
                     .child(label)
                     .on_click(cx.listener(move |s, _, w, cx| {

@@ -272,7 +272,7 @@ fn bar(link: &str, scale: f32, this: &WeakEntity<Rich>) -> impl IntoElement {
     };
     let mut row = div()
         .absolute()
-        .bottom(px(12.))
+        .bottom(gpui::rems(12. / 16.))
         .left_0()
         .w_full()
         .flex()
@@ -286,7 +286,7 @@ fn bar(link: &str, scale: f32, this: &WeakEntity<Rich>) -> impl IntoElement {
         );
     if !link.is_empty() {
         row = row
-            .child(div().max_w(px(600.)).truncate().child(link.to_string()))
+            .child(div().max_w(gpui::rems(600. / 16.)).truncate().child(link.to_string()))
             .child(
                 button("viewer-copy", "Copy link")
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),

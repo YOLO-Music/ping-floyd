@@ -960,11 +960,11 @@ impl Render for Editor {
             )
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .max_h(px(220.))
+            .max_h(gpui::rems(220. / 16.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .px_4()
-            .py(px(11.))
+            .py(gpui::rems(11. / 16.))
             .child(EditorElement { editor: cx.entity() })
     }
 }

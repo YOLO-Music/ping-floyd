@@ -159,7 +159,7 @@ pub fn fader(
                 .left_0()
                 .right_0()
                 .top(gpui::relative(zero))
-                .h(px(1.))
+                .h(gpui::rems(1. / 16.))
                 .bg(rgb(crate::palette::pal().muted)),
         )
         .child(
@@ -168,8 +168,8 @@ pub fn fader(
                 .left_0()
                 .right_0()
                 .bottom(gpui::relative(frac))
-                .h(px(8.))
-                .mb(px(-4.))
+                .h(gpui::rems(8. / 16.))
+                .mb(gpui::rems(-4. / 16.))
                 .bg(rgb(crate::palette::pal().text)),
         )
 }

@@ -317,10 +317,10 @@ impl RoomFx {
                         div()
                             .px_4()
                             .py_2()
-                            .rounded(px(12.))
+                            .rounded(gpui::rems(12. / 16.))
                             .bg(rgba(0xffff_ffe6))
                             .text_color(rgb(0x002a_1a3a))
-                            .text_size(px(28.))
+                            .text_size(gpui::rems(28. / 16.))
                             .font_weight(gpui::FontWeight::BOLD)
                             .child(text.clone()),
                     ),

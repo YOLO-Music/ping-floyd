@@ -106,10 +106,15 @@ fn bars(id: SharedString, level: u8, text: &str) -> gpui::Stateful<gpui::Div> {
         .flex()
         .items_end()
         .gap_px()
-        .h(px(10.));
+        .h(gpui::rems(10. / 16.));
     for (i, h) in [4.0, 7.0, 10.0].into_iter().enumerate() {
         let on = i < usize::from(level);
-        b = b.child(div().w(px(3.)).h(px(h)).bg(rgb(if on { color } else { pal().row })));
+        b = b.child(
+            div()
+                .w(gpui::rems(3. / 16.))
+                .h(px(h))
+                .bg(rgb(if on { color } else { pal().row })),
+        );
     }
     b
 }
@@ -208,8 +213,8 @@ fn tile(t: &TileVm, w: f32, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         .child(
             div()
                 .absolute()
-                .left(px(8.))
-                .bottom(px(8.))
+                .left(gpui::rems(8. / 16.))
+                .bottom(gpui::rems(8. / 16.))
                 .max_w(px(w - 16.))
                 .flex()
                 .items_center()
@@ -250,7 +255,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
-        .size(px(44.))
+        .size(gpui::rems(44. / 16.))
         .rounded_full()
         .flex()
         .items_center()
@@ -363,7 +368,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
         .px_2()
         .pt_4()
         .pb_1()
-        .text_size(px(12.))
+        .text_size(gpui::rems(12. / 16.))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(crate::palette::current().muted))
         .child("VOICE CHANNELS");
@@ -379,10 +384,10 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(gpui::rems(6. / 16.))
                 .px_2()
-                .py(px(5.))
-                .rounded(px(4.))
+                .py(gpui::rems(5. / 16.))
+                .rounded(gpui::rems(4. / 16.))
                 .on_click(move |_, w, cx| a(CallAction::AskVoiceName, w, cx))
                 .child(crate::widgets::icon("plus", 16., rgb(pal().muted))),
         );
@@ -406,10 +411,10 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(gpui::rems(6. / 16.))
                 .px_2()
-                .py(px(5.))
-                .rounded(px(4.))
+                .py(gpui::rems(5. / 16.))
+                .rounded(gpui::rems(4. / 16.))
                 .hover(|s| s.bg(rgb(pal().row)))
                 .text_color(rgb(if c.here { pal().text } else { pal().muted }))
                 .on_click(move |_, w, cx| a(CallAction::JoinVoice(name.clone()), w, cx))
@@ -433,8 +438,8 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
         for p in &c.people {
             let row = div()
                 .id(("voice-row", p.id.0))
-                .pl(px(26.))
-                .py(px(3.))
+                .pl(gpui::rems(26. / 16.))
+                .py(gpui::rems(3. / 16.))
                 .flex()
                 .items_center()
                 .gap_2()

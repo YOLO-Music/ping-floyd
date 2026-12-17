@@ -440,8 +440,8 @@ impl Shell {
                     .aria_label(look::jump_text(self.below))
                     .child(look::jump_text(self.below))
                     .absolute()
-                    .bottom(px(8.))
-                    .right(px(16.))
+                    .bottom(gpui::rems(8. / 16.))
+                    .right(gpui::rems(1.))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.list.scroll_to_end();
                         s.list.set_follow_mode(gpui::FollowMode::Tail);
@@ -461,8 +461,8 @@ impl Shell {
             div()
                 .id("typing")
                 .role(Role::Status)
-                .h(px(18.))
-                .text_size(px(12.))
+                .h(gpui::rems(18. / 16.))
+                .text_size(gpui::rems(12. / 16.))
                 .text_color(rgb(pal().muted))
                 .children(typing),
         );
@@ -597,7 +597,7 @@ fn pick_row(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpu
         .tab_stop(true)
         .px_2()
         .py_1()
-        .rounded(px(4.))
+        .rounded(gpui::rems(4. / 16.))
         .hover(|s| s.bg(rgb(pal().row)))
         .child(label)
 }
@@ -614,12 +614,12 @@ fn divider(id: impl Into<gpui::ElementId>, text: String, color: u32) -> AnyEleme
         .gap_2()
         .px_4()
         .py_1()
-        .text_size(px(12.))
+        .text_size(gpui::rems(12. / 16.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(color))
-        .child(div().flex_1().h(px(1.)).bg(rgb(line)))
+        .child(div().flex_1().h(gpui::rems(1. / 16.)).bg(rgb(line)))
         .child(text)
-        .child(div().flex_1().h(px(1.)).bg(rgb(line)))
+        .child(div().flex_1().h(gpui::rems(1. / 16.)).bg(rgb(line)))
         .into_any_element()
 }
 
@@ -636,7 +636,7 @@ fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &mut App) -> 
             .gap_1()
             .child(
                 div()
-                    .size(px(68.))
+                    .size(gpui::rems(68. / 16.))
                     .mb_2()
                     .rounded_full()
                     .flex()
@@ -647,7 +647,7 @@ fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &mut App) -> 
             )
             .child(
                 div()
-                    .text_size(px(28.))
+                    .text_size(gpui::rems(28. / 16.))
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(format!("Welcome to #{}!", ch.name)),
             )
@@ -685,10 +685,10 @@ fn message_row(
         .role(Role::ListItem)
         .aria_label(SharedString::from(format!("{}: {}", m.name, m.text)))
         .relative()
-        .pl(px(72.))
+        .pl(gpui::rems(72. / 16.))
         .pr_4()
         .pt(px(if cont { 1. } else { 16. }))
-        .pb(px(1.))
+        .pb(gpui::rems(1. / 16.))
         .flex()
         .flex_col()
         .when(lit || hovered, |d| d.bg(rgb(pal().hover)))
@@ -739,7 +739,7 @@ fn message_row(
                 .id(SharedString::from(format!("quote-{key}")))
                 .role(Role::Button)
                 .aria_label("Show the message this replies to")
-                .text_size(px(12.))
+                .text_size(gpui::rems(12. / 16.))
                 .text_color(rgb(pal().muted))
                 .child(format!("↪ {}: {}", r.name, r.text))
                 .on_click(move |_, _, cx| {
@@ -762,12 +762,17 @@ fn message_row(
             ))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .text_color(rgb(pal().muted))
                     .child(time::clock(&m.ts)),
             );
         if m.edited {
-            by = by.child(div().text_size(px(12.)).text_color(rgb(pal().muted)).child("(edited)"));
+            by = by.child(
+                div()
+                    .text_size(gpui::rems(12. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child("(edited)"),
+            );
         }
         if m.pinned {
             by = by.child(crate::widgets::icon("pin", 14., rgb(pal().muted)));
@@ -777,7 +782,7 @@ fn message_row(
     if let Some(f) = &m.fwd {
         row = row.child(
             div()
-                .text_size(px(12.))
+                .text_size(gpui::rems(12. / 16.))
                 .text_color(rgb(pal().muted))
                 .child(format!("Forwarded from {} in #{}", f.name, f.channel)),
         );
@@ -803,13 +808,13 @@ fn message_row(
                 ))
                 .child(
                     div()
-                        .rounded(px(8.))
+                        .rounded(gpui::rems(8. / 16.))
                         .bg(rgb(super::pal().input))
                         .child(ctx.edit.clone()),
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(gpui::rems(12. / 16.))
                         .text_color(rgb(pal().muted))
                         .child("Enter saves, Esc cancels"),
                 ),
@@ -824,7 +829,7 @@ fn message_row(
         row = row.child(
             div()
                 .p_2()
-                .rounded(px(6.))
+                .rounded(gpui::rems(6. / 16.))
                 .bg(rgb(pal().panel))
                 .child(format!("📎 {} ({})", f.name, f.size)),
         );
@@ -841,7 +846,7 @@ fn message_row(
                     .aria_toggled(r.mine.into())
                     .focusable()
                     .px_2()
-                    .rounded(px(8.))
+                    .rounded(gpui::rems(8. / 16.))
                     .border_1()
                     .border_color(rgb(if r.mine { pal().link } else { pal().row }))
                     .flex()
@@ -909,7 +914,7 @@ fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm)
     let total: usize = p.options.iter().map(|o| o.who.len()).sum();
     let mut card = div()
         .p_2()
-        .rounded(px(6.))
+        .rounded(gpui::rems(6. / 16.))
         .bg(rgb(pal().panel))
         .flex()
         .flex_col()
@@ -934,7 +939,7 @@ fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm)
             .relative()
             .px_2()
             .py_1()
-            .rounded(px(4.))
+            .rounded(gpui::rems(4. / 16.))
             .border_1()
             .border_color(rgb(if mine { pal().link } else { pal().row }))
             .child(
@@ -977,8 +982,13 @@ fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm)
     } else {
         format!("{total} vote{}", if total == 1 { "" } else { "s" })
     };
-    card.child(div().text_size(px(12.)).text_color(rgb(pal().muted)).child(foot))
-        .into_any_element()
+    card.child(
+        div()
+            .text_size(gpui::rems(12. / 16.))
+            .text_color(rgb(pal().muted))
+            .child(foot),
+    )
+    .into_any_element()
 }
 
 /// The bar over a hovered or selected message: your three reactions, add one, Reply, Edit (else Forward), ⋯ More.
@@ -993,11 +1003,11 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyElement {
             .role(Role::Button)
             .aria_label(SharedString::from(label))
             .focusable()
-            .size(px(32.))
+            .size(gpui::rems(32. / 16.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded(gpui::rems(4. / 16.))
             .hover(move |s| s.bg(rgb(theme.row)))
             .child(face)
             .on_click(move |e, w, cx| {
@@ -1013,11 +1023,11 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyElement {
     };
     let mut bar = div()
         .absolute()
-        .top(px(-16.))
-        .right(px(16.))
+        .top(gpui::rems(-16. / 16.))
+        .right(gpui::rems(1.))
         .flex()
-        .p(px(2.))
-        .rounded(px(8.))
+        .p(gpui::rems(2. / 16.))
+        .rounded(gpui::rems(8. / 16.))
         .bg(rgb(theme.bg))
         .border_1()
         .border_color(rgb(theme.row));

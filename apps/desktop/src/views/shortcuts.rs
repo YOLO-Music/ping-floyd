@@ -2,7 +2,7 @@
 //! (Ctrl/⌘ + /) where the global hotkeys and push-to-talk are set. Today's `renderer/shortcuts.ts`.
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, rgb,
 };
 
 use super::{Shell, pal};
@@ -318,7 +318,7 @@ impl Shell {
                 .size_full()
                 .flex()
                 .justify_center()
-                .pt(px(80.))
+                .pt(gpui::rems(80. / 16.))
                 .bg(gpui::rgba(0x0000_0088))
                 .on_click(move |_, _, cx| {
                     t.update(cx, Self::close_dialog).ok();
@@ -362,8 +362,8 @@ impl Shell {
                 .aria_label("Quick switcher")
                 .key_context("Dialog Switcher")
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .w(px(480.))
-                .max_h(px(420.))
+                .w(gpui::rems(480. / 16.))
+                .max_h(gpui::rems(420. / 16.))
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -421,7 +421,7 @@ impl Shell {
         let mut row = div()
             .flex()
             .gap_2()
-            .child(div().w(px(160.)).child(label.to_string()))
+            .child(div().w(gpui::rems(160. / 16.)).child(label.to_string()))
             .child(set);
         if let Some(clear) = on_clear {
             let t = cx.weak_entity();
@@ -480,8 +480,8 @@ impl Shell {
             .key_context(if recording { "Dialog Recording" } else { "Dialog" })
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| s.record(ev, cx)))
-            .w(px(520.))
-            .max_h(px(480.))
+            .w(gpui::rems(520. / 16.))
+            .max_h(gpui::rems(480. / 16.))
             .flex()
             .flex_col()
             .gap_1()
@@ -493,7 +493,7 @@ impl Shell {
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().w(px(160.)).child(combo_text(Some(acc), MAC)))
+                    .child(div().w(gpui::rems(160. / 16.)).child(combo_text(Some(acc), MAC)))
                     .child(what),
             );
         }

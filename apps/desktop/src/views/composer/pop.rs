@@ -2,7 +2,7 @@
 //! ↑ ↓ move, Tab or Enter picks, Escape hides it (admin.ts `showSuggest`).
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
-    Window, div, px, rgb,
+    Window, div, rgb,
 };
 use pf_core::chat::{slash, suggest};
 
@@ -188,7 +188,7 @@ impl Shell {
                 .left_0()
                 .right_0()
                 .occlude()
-                .rounded(px(6.))
+                .rounded(gpui::rems(6. / 16.))
                 .bg(rgb(pal().deep))
                 .children(rows)
                 .into_any_element(),

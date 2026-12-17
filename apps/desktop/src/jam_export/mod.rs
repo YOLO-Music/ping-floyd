@@ -18,7 +18,7 @@ use std::sync::Arc;
 use gpui::{
     App, Context, DismissEvent, ElementId, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Toggled, Window, div, px, rgb,
+    Toggled, Window, div, rgb,
 };
 use pf_core::jam::export::{Format, cycle, file_name, jobs, song_end};
 use serde_json::Value;
@@ -297,7 +297,7 @@ fn row(label: &'static str, items: Vec<gpui::Stateful<gpui::Div>>) -> gpui::Div 
         .flex()
         .items_center()
         .gap_2()
-        .child(div().w(px(64.)).child(label))
+        .child(div().w(gpui::rems(64. / 16.)).child(label))
         .child(
             div()
                 .id(label)
@@ -336,11 +336,13 @@ impl Render for ExportPopover {
             .flex()
             .gap_2()
             .items_center()
-            .child(div().w(px(28.)).h(px(16.)).rounded_full().bg(rgb(if self.normalize {
-                pal().accent
-            } else {
-                pal().row
-            })))
+            .child(
+                div()
+                    .w(gpui::rems(28. / 16.))
+                    .h(gpui::rems(1.))
+                    .rounded_full()
+                    .bg(rgb(if self.normalize { pal().accent } else { pal().row })),
+            )
             .child("Normalize to −1 dBFS")
             .on_click(cx.listener(|p, _, _, cx| {
                 if !p.busy() {
@@ -380,7 +382,7 @@ impl Render for ExportPopover {
                     p.dismiss(cx);
                 }
             }))
-            .w(px(420.))
+            .w(gpui::rems(420. / 16.))
             .p_3()
             .flex()
             .flex_col()

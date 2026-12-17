@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels,
-    Point, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
+    Point, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, rgb,
 };
 use pf_core::people::{
     self, ABOUT_MAX, CHAT_FONTS, ClearAfter, DND_FOR, NAME_COLORS, NAME_FONTS, Shown, band_of, chips,
@@ -66,7 +66,7 @@ fn section(title: impl Into<SharedString>) -> gpui::Div {
     div()
         .pt_2()
         .text_color(rgb(pal().muted))
-        .text_size(px(12.))
+        .text_size(gpui::rems(12. / 16.))
         .child(title.into())
 }
 
@@ -425,7 +425,7 @@ impl Shell {
                 .rounded_md()
                 .bg(rgb(pal().bg))
                 .text_color(rgb(fg))
-                .text_size(px(12.))
+                .text_size(gpui::rems(12. / 16.))
                 .child(c.text)
         });
         let line = people::shown_line(&p);
@@ -451,20 +451,20 @@ impl Shell {
         });
         let voice = super::ears::card_voice(&self.people, &self.voice_ui.feed, &p.id, now_ms())
             .map(|vm| super::ears::draw_card_voice(&vm, &p.id, &p.name, &on, window, cx));
-        let ring = div().p_1().rounded_full().bg(rgb(pal().panel)).w(px(80.)).child(avatar(
-            &p.name,
-            p.pic.as_deref(),
-            Some(shown),
-            72.,
-        ));
+        let ring = div()
+            .p_1()
+            .rounded_full()
+            .bg(rgb(pal().panel))
+            .w(gpui::rems(80. / 16.))
+            .child(avatar(&p.name, p.pic.as_deref(), Some(shown), 72.));
         let body = div()
             .px_3()
-            .mt(px(-36.))
+            .mt(gpui::rems(-36. / 16.))
             .flex()
             .flex_col()
             .gap_1()
             .child(ring)
-            .child(styled_name(&p.name, p.profile.as_ref()).text_size(px(18.)))
+            .child(styled_name(&p.name, p.profile.as_ref()).text_size(gpui::rems(18. / 16.)))
             .when(!line.is_empty() && shown != Shown::Offline, |d| {
                 d.child(div().text_color(rgb(pal().muted)).child(line))
             })
@@ -478,9 +478,9 @@ impl Shell {
             .aria_label(p.name.clone())
             .track_focus(&self.people_ui.card_focus.first)
             .absolute()
-            .top(px(48.))
-            .left(px(210.))
-            .w(px(300.))
+            .top(gpui::rems(48. / 16.))
+            .left(gpui::rems(210. / 16.))
+            .w(gpui::rems(300. / 16.))
             .pb_2()
             .rounded_lg()
             .bg(rgb(pal().panel))
@@ -500,7 +500,7 @@ impl Shell {
             }))
             .child(
                 div()
-                    .h(px(48.))
+                    .h(gpui::rems(48. / 16.))
                     .rounded_t_lg()
                     .bg(rgb(band_of(&p.name, p.profile.as_ref()))),
             )
@@ -601,11 +601,11 @@ impl Shell {
                         .focusable()
                         .tab_stop(true),
                 )
-                .size(px(32.))
+                .size(gpui::rems(32. / 16.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(20.))
+                .text_size(gpui::rems(20. / 16.))
                 .rounded_md()
                 .when(on, |d| d.bg(rgb(pal().accent)))
                 .hover(|d| d.bg(rgb(pal().row)))
@@ -625,11 +625,11 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(24.))
-                            .child(if pick.is_empty() { "—".to_string() } else { pick }),
-                    )
+                    .child(div().text_size(gpui::rems(24. / 16.)).child(if pick.is_empty() {
+                        "—".to_string()
+                    } else {
+                        pick
+                    }))
                     .child(none),
             )
             .child(self.people_ui.emoji_search.clone())
@@ -638,7 +638,7 @@ impl Shell {
                     .id("status-emoji-grid")
                     .flex()
                     .flex_wrap()
-                    .max_h(px(120.))
+                    .max_h(gpui::rems(120. / 16.))
                     .overflow_y_scroll()
                     .children(grid),
             )
@@ -655,7 +655,7 @@ impl Shell {
                 .focusable()
                 .tab_stop(true),
         )
-        .size(px(24.))
+        .size(gpui::rems(24. / 16.))
         .rounded_full()
         .bg(rgb(color))
         .when(on, |d| d.border_2().border_color(rgb(pal().text)))
@@ -709,7 +709,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_1()
-            .child(styled_name(&name, me.profile.as_ref()).text_size(px(18.)))
+            .child(styled_name(&name, me.profile.as_ref()).text_size(gpui::rems(18. / 16.)))
             .child(choose)
             .when(me.pic.is_some(), |d| {
                 d.child(
@@ -752,7 +752,7 @@ impl Shell {
             .child(daw)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .text_color(rgb(pal().muted))
                     .child("Friends see \"In Reaper\" (or whichever known DAW is open) under your name."),
             )

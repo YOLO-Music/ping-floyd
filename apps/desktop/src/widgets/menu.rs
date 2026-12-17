@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, rgb,
 };
 
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -188,16 +188,16 @@ impl Render for Menu {
                 .aria_label(label.clone())
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
-                .h(px(32.))
+                .h(gpui::rems(32. / 16.))
                 .px_2()
                 .flex()
                 .items_center()
                 .gap_2()
-                .rounded(px(4.))
+                .rounded(gpui::rems(4. / 16.))
                 .text_color(rgb(if danger { 0x00f3_8ba8 } else { 0x00cd_d6f4 }))
                 .when(lit, |d| d.bg(rgb(crate::palette::pal().row)))
                 .hover(|s| s.bg(rgb(crate::palette::pal().row)))
-                .child(div().w(px(16.)).child(match check {
+                .child(div().w(gpui::rems(1.)).child(match check {
                     Some(true) => "✓",
                     _ => "",
                 }))
@@ -248,10 +248,10 @@ impl Render for Menu {
                 cx.stop_propagation();
             }))
             .on_mouse_down_out(cx.listener(|m, _, w, cx| (m.on_close)(w, cx)))
-            .min_w(px(200.))
-            .max_w(px(320.))
-            .p(px(6.))
-            .rounded(px(8.))
+            .min_w(gpui::rems(200. / 16.))
+            .max_w(gpui::rems(320. / 16.))
+            .p(gpui::rems(6. / 16.))
+            .rounded(gpui::rems(8. / 16.))
             .bg(rgb(crate::palette::pal().deep))
             .border_1()
             .border_color(rgb(crate::palette::pal().row))

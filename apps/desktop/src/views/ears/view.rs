@@ -121,7 +121,7 @@ fn fader_row(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().w(px(76.)).child(f.title))
+                .child(div().w(gpui::rems(76. / 16.)).child(f.title))
                 .child(mute)
                 .child(div().flex_1())
                 .child(div().text_xs().text_color(rgb(pal().muted)).child(f.value.clone())),
@@ -131,8 +131,8 @@ fn fader_row(
         .when(level_db.is_some(), |d| {
             d.child(
                 div()
-                    .w(px(200.))
-                    .h(px(2.))
+                    .w(gpui::rems(200. / 16.))
+                    .h(gpui::rems(2. / 16.))
                     .bg(rgb(pal().row))
                     .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
             )
@@ -220,7 +220,7 @@ fn ears_popover(
         .role(Role::Dialog)
         .aria_label(format!("{}: volume, mute", vm.name))
         .occlude()
-        .w(px(240.))
+        .w(gpui::rems(240. / 16.))
         .rounded_lg()
         .overflow_hidden()
         .bg(rgb(pal().panel))
@@ -237,7 +237,7 @@ fn ears_popover(
                 cx.stop_propagation();
             }
         })
-        .child(div().h(px(6.)).bg(rgb(vm.color)))
+        .child(div().h(gpui::rems(6. / 16.)).bg(rgb(vm.color)))
         .child(
             div()
                 .p_2()
@@ -246,7 +246,7 @@ fn ears_popover(
                 .gap_2()
                 .child(
                     div()
-                        .size(px(28.))
+                        .size(gpui::rems(28. / 16.))
                         .rounded_full()
                         .flex()
                         .items_center()

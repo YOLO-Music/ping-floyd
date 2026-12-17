@@ -172,7 +172,7 @@ impl Shell {
             .gap_1()
             .pb_2()
             .child(avatar(&d.name, pic, None, 64.))
-            .child(styled_name(&d.name, profile).text_size(px(20.)))
+            .child(styled_name(&d.name, profile).text_size(gpui::rems(20. / 16.)))
             .child(format!(
                 "This is the beginning of your direct message history with {}.",
                 d.name
@@ -233,12 +233,12 @@ impl Shell {
             .flex_col()
             .min_w(px(0.))
             .when(m.delivery == Delivery::Pending, |b| b.opacity(0.6))
-            .child(styled_name(&m.name, who.and_then(|p| p.profile.as_ref())).text_size(px(13.)));
+            .child(styled_name(&m.name, who.and_then(|p| p.profile.as_ref())).text_size(gpui::rems(13. / 16.)));
         if !m.text.is_empty() {
             body = body.child(m.text.clone());
         }
         if let Some(i) = m.image.as_ref().and_then(|i| pic_image(&i.src)) {
-            body = body.child(img(i).max_w(px(240.)).max_h(px(240.)));
+            body = body.child(img(i).max_w(gpui::rems(240. / 16.)).max_h(gpui::rems(240. / 16.)));
         }
         if m.delivery == Delivery::Failed {
             let (t, to, key) = (cx.weak_entity(), d.with.clone(), m.key.clone());
