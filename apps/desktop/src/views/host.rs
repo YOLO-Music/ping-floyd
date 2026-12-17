@@ -13,10 +13,14 @@ use crate::widgets::TextInput;
 
 /// The dialog's state.
 pub(super) struct HostUi {
-    host: Host,
+    pub(super) host: Host,
     password: Entity<TextInput>,
     port: Entity<TextInput>,
     error: Option<String>,
+    /// What the running host started with (the field may be edited since).
+    started_pw: String,
+    /// The addresses to share, found when hosting starts.
+    addrs: Vec<String>,
 }
 
 impl HostUi {
@@ -31,6 +35,8 @@ impl HostUi {
                 t
             }),
             error: None,
+            started_pw: String::new(),
+            addrs: Vec::new(),
         }
     }
 }
@@ -56,13 +62,22 @@ impl Shell {
         let ui = &mut self.host_ui;
         if ui.host.port().is_some() {
             ui.host.stop();
+            ui.password.update(cx, |t, cx| t.set_text("", cx));
             ui.error = None;
         } else {
-            let pw = ui.password.read(cx).text().to_string();
+            let pw = ui.password.read(cx).text().trim().to_string();
             let port = ui.port.read(cx).text().trim().parse::<u16>().ok().filter(|p| *p > 0);
             ui.error = match port {
                 None => Some("The port is a number from 1 to 65535.".into()),
-                Some(p) => ui.host.start(&pw, p).err(),
+                Some(p) => {
+                    ui.started_pw.clone_from(&pw);
+                    let e = ui.host.start(&pw, p);
+                    ui.addrs = e
+                        .as_ref()
+                        .ok()
+                        .map_or_else(Vec::new, |&b| share_addresses(local_ips(), b));
+                    e.err()
+                }
             };
         }
         cx.notify();
@@ -71,7 +86,7 @@ impl Shell {
     /// Joins the hosted room from this computer (you are its admin).
     fn host_join_own(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(port) = self.host_ui.host.port() else { return };
-        let pw = self.host_ui.password.read(cx).text().to_string();
+        let pw = self.host_ui.started_pw.clone();
         self.address
             .update(cx, |t, cx| t.set_text(&format!("127.0.0.1:{port}"), cx));
         self.password.update(cx, |t, cx| t.set_text(&pw, cx));
@@ -120,7 +135,7 @@ impl Shell {
             let addrs = if ui.host.loopback_only() {
                 Vec::new()
             } else {
-                share_addresses(local_ips(), port)
+                ui.addrs.clone()
             };
             let mut chips = div().id("host-addrs").flex().flex_wrap().gap_2();
             for a in addrs.into_iter().chain(std::iter::once(format!("127.0.0.1:{port}"))) {

@@ -550,7 +550,14 @@ impl Shell {
         }
         let t = this.clone();
         row = row.child(
-            quiet("host", "Or host a server on this computer").on_click(move |_, w, cx| {
+            quiet(
+                "host",
+                self.host_ui.host.port().map_or_else(
+                    || "Or host a server on this computer".to_string(),
+                    |p| format!("Hosting on port {p}"),
+                ),
+            )
+            .on_click(move |_, w, cx| {
                 t.update(cx, |s, cx| s.open_host(w, cx)).ok();
             }),
         );
