@@ -587,6 +587,7 @@ impl Host {
                     path,
                     refused: opened.refused,
                 });
+                self.shared.meters.put_dropouts(0); // the new stream counts from 0
                 self.emit(&EngineEvent::Opened {
                     reported_latency_frames,
                     sample_rate: rate,

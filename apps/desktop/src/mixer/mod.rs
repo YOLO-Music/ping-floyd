@@ -854,7 +854,9 @@ impl MixerWindow {
                 let n = self.drops.0 - self.drops.2;
                 chip(
                     "dropouts",
-                    format!("{n} audio dropouts: the buffer was too small for this computer. Tap to clear"),
+                    format!(
+                        "{n} audio dropouts: the device missed its deadline (a larger buffer may help). Tap to clear"
+                    ),
                     format!("{n} dropouts"),
                 )
                 .text_color(rgb(AMBER))

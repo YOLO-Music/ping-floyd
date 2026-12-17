@@ -334,6 +334,7 @@ pub enum EngineEvent {
         /// What its driver reports as input plus output latency, if anything.
         reported_latency_frames: Option<u32>,
         /// The rate those frames are at, in hertz.
+        #[serde(default = "engine_rate")]
         sample_rate: u32,
     },
     /// Which device an open picked and how it runs, for "Running on …"; `Opened` follows.
@@ -765,6 +766,10 @@ pub(crate) fn read<T: for<'de> Deserialize<'de>>(input: &mut impl Read) -> io::R
     serde_json::from_slice(&body)
         .map(Some)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn engine_rate() -> u32 {
+    48_000
 }
 
 #[cfg(test)]
