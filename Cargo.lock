@@ -5083,7 +5083,7 @@ dependencies = [
  "uuid",
  "wait-timeout",
  "waitpid-any",
- "windows",
+ "windows 0.62.2",
  "xml",
  "zip",
 ]
