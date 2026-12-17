@@ -851,7 +851,7 @@ impl Shell {
                             .flex_1()
                             .child(platform::how_to_allow(platform::Permission::Notifications)),
                     )
-                    .when(cfg!(target_os = "macos"), |d| {
+                    .when(cfg!(any(target_os = "macos", windows)), |d| {
                         d.child(
                             super::button("notify-open-settings", "Open settings").on_click(|_, _, cx| {
                                 platform::open_settings(platform::Permission::Notifications, cx);
