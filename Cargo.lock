@@ -6940,7 +6940,7 @@ dependencies = [
  "reqwest",
  "scratch",
  "semver",
- "sha2",
+ "sha2 0.11.3",
  "zip",
 ]
 
