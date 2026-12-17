@@ -60,7 +60,7 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .members { background: var(--bg-2); overflow-y: auto; }
 .voice-pane { border-top: 1px solid var(--bg-3); max-height: 45%; overflow: auto; }
 .voice-bar { grid-column: 1 / -1; display: flex; justify-content: center; align-items: center; gap: 12px; padding: 6px; background: var(--bg-3); }
-.voice-bar button { border-radius: 50%; display: grid; place-items: center; }
+.voice-bar button { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; }
 .voice-bar .leave { background: var(--red); color: #fff; }
 .voice-bar [aria-pressed='true'] { color: var(--red); }
 
