@@ -511,12 +511,23 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
     assert_eq!(p.members[1].devices, Vec::<String>::new());
 
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    // the join goes out before the server moves us (else the two race in the store's select)
+    let mut voice = Vec::new();
+    while voice.is_empty() {
+        let t = tokio::time::timeout(Duration::from_secs(5), s.from_client.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let v: Value = serde_json::from_str(&t).unwrap_or_default();
+        if v["t"] == "voice" {
+            voice.push(v["joined"].clone());
+        }
+    }
     s.to_client.send(json!({"t":"moved"}).to_string()).unwrap();
     let ev = tokio::time::timeout(Duration::from_secs(5), core.events.recv())
         .await
         .unwrap();
     assert_eq!(ev, Some(pf_core::Event::Moved));
-    let mut voice = Vec::new();
     while let Ok(t) = s.from_client.try_recv() {
         let v: Value = serde_json::from_str(&t).unwrap_or_default();
         if v["t"] == "voice" {
