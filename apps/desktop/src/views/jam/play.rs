@@ -206,6 +206,7 @@ fn track(t: &TrackPlan) -> JamTrack {
         pan: t.mix.pan,
         mono: t.mix.mono,
         mute: t.mix.mute,
+        stem: None,
         pieces: t
             .pieces
             .iter()

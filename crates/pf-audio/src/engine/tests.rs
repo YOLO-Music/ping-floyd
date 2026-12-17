@@ -923,3 +923,45 @@ fn a_strong_strip_warms_its_thread_as_it_arrives() {
     .join()
     .unwrap();
 }
+
+#[test]
+fn a_jam_tracks_rack_is_heard_with_the_monitor_off_never_sent_and_never_delays_the_call() {
+    let send_mix = Mix {
+        send: true,
+        listen: true,
+        ..Mix::default()
+    };
+    let voice = Strip::new(InputRoute::Mono(0), send_mix);
+    let jam = Strip::new(InputRoute::Mono(1), send_mix)
+        .with_insert(0, Box::new(Latent::new(64)))
+        .on_jam_track();
+    let (mut engine, mut c) = engine_with(vec![voice, jam]);
+    send(
+        &mut c,
+        Command::Monitor {
+            on: false,
+            first_output: 0,
+        },
+    );
+    let mut heard = Vec::new();
+    for _ in 0..8 {
+        let mut input = [vec![0.25_f32; N], vec![0.5_f32; N]].concat();
+        heard.extend(block(&mut engine, &mut input, 2));
+    }
+    let call = call_left(&mut c);
+    assert!(
+        call[..N].iter().all(|&x| x > 0.0),
+        "the voice isn't delayed by the jam rack's 64 frames"
+    );
+    assert!(
+        call[4 * N..].iter().all(|&x| (x - call[4 * N]).abs() < 1e-6),
+        "only the voice on the call"
+    );
+    assert!(
+        heard[7 * N..]
+            .iter()
+            .all(|&x| (x - heard[7 * N]).abs() < 1e-6 && x > 0.4),
+        "the jam track is heard with the monitor off, the voice isn't: {}",
+        heard[7 * N]
+    );
+}
