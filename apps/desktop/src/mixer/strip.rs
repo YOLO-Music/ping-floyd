@@ -177,7 +177,7 @@ impl MixerWindow {
             .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
             .child(head);
         // the secondary rows: hidden on a compact strip until its settings open
-        let mut mid = div().flex().flex_col().gap_1().when(!full, |d| d.hidden()).child(
+        let mut mid = div().flex().flex_col().gap_1().when(!full, gpui::Styled::hidden).child(
             look::well()
                 .px_2()
                 .h(px(24.))
@@ -388,7 +388,7 @@ impl MixerWindow {
                 .flex()
                 .items_center()
                 .gap_2()
-                .when(!full, |d| d.hidden()) // after .flex(), which would undo it
+                .when(!full, gpui::Styled::hidden) // after .flex(), which would undo it
                 .child(super::knob::knob(
                     ("pan", id.0),
                     &format!("Input {n} pan"),
@@ -494,7 +494,7 @@ impl MixerWindow {
             look::LED_AMBER,
         )
         .on_click(sends(this, C::Mute { strip: id, on: !s.mute }));
-        let hear = lamp(
+        let ear = lamp(
             ("hear", id.0),
             format!("Input {n} hear"),
             "Hear",
@@ -529,7 +529,7 @@ impl MixerWindow {
             );
         foot = if full {
             // the lamps: Send and Mute (friends), Hear and Solo (you), then the name plate in the strip's colour
-            foot.child(row(send, mute)).child(row(hear, solo)).child(
+            foot.child(row(send, mute)).child(row(ear, solo)).child(
                 div()
                     .h(px(look::LAMP_H))
                     .flex_none()
@@ -587,7 +587,7 @@ impl MixerWindow {
                     let why = s.note.clone().or_else(|| s.status.clone()).unwrap_or_default();
                     d.child(tag(("t-warn", id.0), format!("Input {n}: {why}"), "!", AMBER))
                 });
-            foot.child(row(mute, hear)).child(tags)
+            foot.child(row(mute, ear)).child(tags)
         };
         col = col.child(foot);
         col.into_any_element()

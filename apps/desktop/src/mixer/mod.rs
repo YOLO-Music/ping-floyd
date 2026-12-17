@@ -1045,7 +1045,7 @@ impl MixerWindow {
                 div()
                     .text_color(rgb(pal().muted))
                     .text_size(gpui::rems(11. / 16.))
-                    .when(compact, |d| d.hidden()) // the notes fold away with the strips' rows
+                    .when(compact, gpui::Styled::hidden) // the notes fold away with the strips' rows
                     .child(m.protect_text.clone()),
             )
             // a quiet warning, as the dropouts chip
@@ -1059,7 +1059,7 @@ impl MixerWindow {
                     .flex()
                     .flex_wrap()
                     .gap_1()
-                    .when(compact, |d| d.hidden())
+                    .when(compact, gpui::Styled::hidden)
                     .child(track_chip("Voice track", m.voice_strips))
                     .child(track_chip("Instrument track", m.instrument_strips)),
             )
@@ -1067,7 +1067,7 @@ impl MixerWindow {
                 div()
                     .text_color(rgb(pal().muted))
                     .text_size(gpui::rems(11. / 16.))
-                    .when(compact, |d| d.hidden())
+                    .when(compact, gpui::Styled::hidden)
                     .child(m.fader_note.clone()),
             )
             .child(div().flex_1())
