@@ -34,6 +34,9 @@ pub enum UpdateState {
     Failed {
         /// What went wrong, in words for the user.
         reason: String,
+        /// The release page to download from by hand, when this copy can't update itself. The updater builds it
+        /// from our repo and the release's version, never from the feed's text.
+        download: Option<String>,
     },
 }
 
@@ -80,6 +83,11 @@ impl FakeUpdater {
             },
             "failed" => UpdateState::Failed {
                 reason: "offline".into(),
+                download: None,
+            },
+            "cantupdate" => UpdateState::Failed {
+                reason: "Move Ping Floyd Next to your Applications folder to update it in the app.".into(),
+                download: Some("https://github.com/YOLO-Music/ping-floyd/releases/latest".into()),
             },
             _ => return None,
         })
@@ -146,7 +154,7 @@ impl UpdateBox {
             UpdateState::UpToDate => ("You're up to date.".to_string(), Some("Check for updates")),
             UpdateState::Downloading { percent } => (format!("Downloading the update… {percent}%"), None),
             UpdateState::Ready { version } => (format!("Version {version} is ready."), Some("Restart to update")),
-            UpdateState::Failed { reason } => (format!("Couldn't update: {reason}"), Some("Check for updates")),
+            UpdateState::Failed { reason, .. } => (format!("Couldn't update: {reason}"), Some("Check for updates")),
         };
         Self { text, button }
     }
@@ -199,6 +207,7 @@ mod tests {
             },
             UpdateState::Failed {
                 reason: "offline".into(),
+                download: None,
             },
         ]
     }

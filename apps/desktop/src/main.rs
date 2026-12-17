@@ -71,9 +71,18 @@ fn main() -> anyhow::Result<()> {
             }),
             ..Default::default()
         };
-        let updater: Box<dyn Updater> = match args.fake_update.as_deref().and_then(FakeUpdater::parse) {
-            Some(state) => Box::new(FakeUpdater::starting_in(state)),
-            None => Box::new(VelopackUpdater::start()),
+        let updater: Box<dyn Updater> = if let Some(state) = args.fake_update.as_deref().and_then(FakeUpdater::parse) {
+            Box::new(FakeUpdater::starting_in(state))
+        } else {
+            let updater = VelopackUpdater::start();
+            let on_quit = updater.clone();
+            // a downloaded update installs as the app quits (today's install on quit)
+            cx.on_app_quit(move |_| {
+                on_quit.install_on_quit();
+                async {}
+            })
+            .detach();
+            Box::new(updater)
         };
         let wiring = Wiring {
             updater,
