@@ -4,8 +4,8 @@
 
 use gpui::{
     AnyElement, App, ClipboardItem, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role, ScrollEvent, Size,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, point, px, rgb, rgba,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role, ScrollEvent, Size, StatefulInteractiveElement,
+    Styled, WeakEntity, Window, div, img, point, px, rgb, rgba,
 };
 
 use super::rich::{Rich, open_link};
@@ -26,7 +26,14 @@ pub(crate) struct Viewer {
 
 impl Viewer {
     pub(crate) fn new(src: String, link: String) -> Self {
-        Self { src, link, scale: None, offset: point(0., 0.), down: None, moved: false }
+        Self {
+            src,
+            link,
+            scale: None,
+            offset: point(0., 0.),
+            down: None,
+            moved: false,
+        }
     }
 }
 
@@ -40,13 +47,18 @@ struct Frame {
 impl Frame {
     /// Fitted: 94% of the width, 86% of the height (room for the link), never upscaled.
     fn fit(self) -> f32 {
-        (self.view.width * 0.94 / self.natural.width).min(self.view.height * 0.86 / self.natural.height).min(1.)
+        (self.view.width * 0.94 / self.natural.width)
+            .min(self.view.height * 0.86 / self.natural.height)
+            .min(1.)
     }
 
     /// The picture's top-left and size at `scale` and `offset`.
     fn rect(self, scale: f32, offset: Point<f32>) -> (Point<f32>, Size<f32>) {
         let (w, h) = (self.natural.width * scale, self.natural.height * scale);
-        let at = point(self.view.width / 2. + offset.x - w / 2., self.view.height / 2. + offset.y - h / 2.);
+        let at = point(
+            self.view.width / 2. + offset.x - w / 2.,
+            self.view.height / 2. + offset.y - h / 2.,
+        );
         (at, Size { width: w, height: h })
     }
 
@@ -55,14 +67,20 @@ impl Frame {
         let (at, size) = self.rect(old, offset);
         let (fx, fy) = ((p.x - at.x) / size.width, (p.y - at.y) / size.height);
         let (w, h) = (self.natural.width * new, self.natural.height * new);
-        let wanted = point(p.x - fx * w + w / 2. - self.view.width / 2., p.y - fy * h + h / 2. - self.view.height / 2.);
+        let wanted = point(
+            p.x - fx * w + w / 2. - self.view.width / 2.,
+            p.y - fy * h + h / 2. - self.view.height / 2.,
+        );
         self.held(new, wanted)
     }
 
     /// Like a scrolled box: a picture smaller than the window stays centred, a bigger one can't move past its edges.
     fn held(self, scale: f32, o: Point<f32>) -> Point<f32> {
         let room = |len: f32, view: f32| ((len - view) / 2.).max(0.);
-        let (rx, ry) = (room(self.natural.width * scale, self.view.width), room(self.natural.height * scale, self.view.height));
+        let (rx, ry) = (
+            room(self.natural.width * scale, self.view.width),
+            room(self.natural.height * scale, self.view.height),
+        );
         point(o.x.clamp(-rx, rx), o.y.clamp(-ry, ry))
     }
 }
@@ -111,10 +129,14 @@ fn with(this: &WeakEntity<Rich>, f: Frame, cx: &mut App, go: impl FnOnce(&mut Vi
 }
 
 /// The viewer over the window, or `None` when no picture is open.
+#[allow(clippy::many_single_char_names)] // r, v, f, p: the viewer, its frame, a point
 pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) -> Option<AnyElement> {
     let v = r.viewer.as_ref()?;
     let vp = window.viewport_size();
-    let view = Size { width: f32::from(vp.width), height: f32::from(vp.height) };
+    let view = Size {
+        width: f32::from(vp.width),
+        height: f32::from(vp.height),
+    };
     let picture = match r.images.get(&v.src) {
         Some(Load::Ready(image)) => Some((image.clone(), size_of(image))),
         _ => None,
@@ -123,7 +145,8 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
     let f = Frame { view, natural };
     let scale = v.scale(f);
     let (at, size) = f.rect(scale, v.offset);
-    let inside = move |p: Point<f32>| p.x >= at.x && p.x <= at.x + size.width && p.y >= at.y && p.y <= at.y + size.height;
+    let inside =
+        move |p: Point<f32>| p.x >= at.x && p.x <= at.x + size.width && p.y >= at.y && p.y <= at.y + size.height;
     let link = v.link.clone();
     let (t1, t2, t3, t4, t5) = (this.clone(), this.clone(), this.clone(), this.clone(), this.clone());
 
@@ -191,27 +214,28 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
             });
         });
     if let Some((image, _)) = picture {
-        let open = link.clone();
-        root = root.child(
-            div()
-                .id("viewer-img")
-                .role(gpui::Role::Image)
-                .aria_label("Image")
-                .absolute()
-                .left(px(at.x))
-                .top(px(at.y))
-                .w(px(size.width))
-                .h(px(size.height))
-                .child(img(gpui::ImageSource::Render(image)).size_full())
-                // a sent picture (data:) has no web address
-                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
-                    if open.starts_with("https://") {
-                        open_link(&open, cx);
-                    }
-                }),
-        );
+        root = root.child(shown(image, at, size, link.clone()));
     }
     Some(root.child(bar(&link, scale, this)).into_any_element())
+}
+
+/// The picture at its place and size; a right-click opens its link (a sent picture, data:, has none).
+fn shown(image: std::sync::Arc<gpui::RenderImage>, at: Point<f32>, size: Size<f32>, link: String) -> impl IntoElement {
+    div()
+        .id("viewer-img")
+        .role(Role::Image)
+        .aria_label("Image")
+        .absolute()
+        .left(px(at.x))
+        .top(px(at.y))
+        .w(px(size.width))
+        .h(px(size.height))
+        .child(img(gpui::ImageSource::Render(image)).size_full())
+        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+            if link.starts_with("https://") {
+                open_link(&link, cx);
+            }
+        })
 }
 
 /// The bottom bar: the link (Copy link), the zoom, ×.
@@ -239,12 +263,18 @@ fn bar(link: &str, scale: f32, this: &WeakEntity<Rich>) -> impl IntoElement {
         .justify_center()
         .items_center()
         .gap_2()
-        .child(div().text_color(rgb(0x00a6_adc8)).child(format!("{}%", (scale * 100.).round())));
-    if !link.is_empty() {
-        row = row.child(div().max_w(px(600.)).truncate().child(link.to_string())).child(
-            button("viewer-copy", "Copy link")
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+        .child(
+            div()
+                .text_color(rgb(0x00a6_adc8))
+                .child(format!("{}%", (scale * 100.).round())),
         );
+    if !link.is_empty() {
+        row = row
+            .child(div().max_w(px(600.)).truncate().child(link.to_string()))
+            .child(
+                button("viewer-copy", "Copy link")
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+            );
     }
     row.child(button("viewer-close", "Close").on_click(move |_, _, cx| {
         t.update(cx, |r, cx| {
@@ -260,14 +290,29 @@ mod tests {
     use super::*;
 
     fn frame() -> Frame {
-        Frame { view: Size { width: 1000., height: 800. }, natural: Size { width: 2000., height: 1000. } }
+        Frame {
+            view: Size {
+                width: 1000.,
+                height: 800.,
+            },
+            natural: Size {
+                width: 2000.,
+                height: 1000.,
+            },
+        }
     }
 
     #[test]
     fn fitted_never_upscaled_and_toggled_to_actual_size() {
         let f = frame();
         assert!((f.fit() - 0.47).abs() < 1e-6);
-        let small = Frame { natural: Size { width: 100., height: 100. }, ..f };
+        let small = Frame {
+            natural: Size {
+                width: 100.,
+                height: 100.,
+            },
+            ..f
+        };
         assert!((small.fit() - 1.).abs() < f32::EPSILON);
         let mut v = Viewer::new("s".into(), String::new());
         v.toggle(f, point(500., 400.));
@@ -283,7 +328,7 @@ mod tests {
     fn zoom_keeps_the_point_under_the_pointer_and_stays_in_bounds() {
         let f = frame();
         let mut v = Viewer::new("s".into(), String::new());
-        let p = point(700., 500.);
+        let p = point(600., 420.); // near the middle: at 100% nothing is held at an edge
         let (at, size) = f.rect(v.scale(f), v.offset);
         let before = ((p.x - at.x) / size.width, (p.y - at.y) / size.height);
         v.zoom_to(f, 1., p);

@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, Entity, FocusHandle, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, InteractiveText, IntoElement, ObjectFit, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle, WeakEntity, Window,
-    div, img, px, rgb, rgba,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle, WeakEntity,
+    Window, div, img, px, rgb, rgba,
 };
 use pf_core::chat::media::{self, Pic, Shown};
 use pf_core::chat::{Block, Names, Span};
@@ -92,7 +92,13 @@ pub(crate) fn message_body(m: &MessageVm, ctx: &BodyCtx<'_>, rich: &Entity<Rich>
 }
 
 impl Rich {
-    fn body(&mut self, m: &MessageVm, ctx: &BodyCtx<'_>, this: &WeakEntity<Self>, cx: &mut Context<Self>) -> AnyElement {
+    fn body(
+        &mut self,
+        m: &MessageVm,
+        ctx: &BodyCtx<'_>,
+        this: &WeakEntity<Self>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let pics: Vec<(Pic, Shown)> = media::pics_of(&m.text, m.image.as_ref())
             .into_iter()
             .map(|p| {
@@ -135,7 +141,11 @@ impl Rich {
                     2 => 17.,
                     _ => 15.,
                 };
-                div().text_size(px(size)).font_weight(FontWeight::BOLD).child(self.text(spans, key, n, this)).into_any_element()
+                div()
+                    .text_size(px(size))
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.text(spans, key, n, this))
+                    .into_any_element()
             }
             Block::Quote(inner) => div()
                 .flex()
@@ -264,22 +274,37 @@ impl Rich {
 
     fn pictures(&self, pics: &[(Pic, Shown)], only: bool, key: &str, this: &WeakEntity<Self>) -> AnyElement {
         let grid = pics.iter().filter(|(_, s)| !matches!(s, Shown::Gone)).count() > 1;
-        let figs = pics.iter().enumerate().filter(|(_, (_, s))| !matches!(s, Shown::Gone)).map(|(i, (p, s))| {
-            let mut fig = div().flex().flex_col().gap_0p5().child(self.picture(p, s, grid, (key, i), this));
-            if only && !p.gif && !matches!(s, Shown::Off) {
-                fig = fig.child(caption(&p.host));
-            }
-            if !p.q.is_empty() {
-                fig = fig.child(caption(&p.q));
-            }
-            fig
-        });
+        let figs = pics
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, s))| !matches!(s, Shown::Gone))
+            .map(|(i, (p, s))| {
+                let mut fig = div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(self.picture(p, s, grid, (key, i), this));
+                if only && !p.gif && !matches!(s, Shown::Off) {
+                    fig = fig.child(caption(&p.host));
+                }
+                if !p.q.is_empty() {
+                    fig = fig.child(caption(&p.q));
+                }
+                fig
+            });
         div().flex().flex_wrap().gap_1().children(figs).into_any_element()
     }
 
+    #[allow(clippy::many_single_char_names)] // pics.ts names: p, s, w, h
     fn picture(&self, p: &Pic, s: &Shown, grid: bool, (key, i): (&str, usize), this: &WeakEntity<Self>) -> AnyElement {
         let id = ElementId::NamedInteger(format!("pic-{key}").into(), i as u64);
-        let hint = |w: u32, h: u32| if w > 0 && h > 0 { (w as f32, h as f32) } else { (200., 150.) };
+        let hint = |w: u32, h: u32| {
+            if w > 0 && h > 0 {
+                (w as f32, h as f32)
+            } else {
+                (200., 150.)
+            }
+        };
         let (src, video, w, h) = match s {
             Shown::Picture { src, video, w, h } => (src, *video, *w, *h),
             Shown::Off => return off(&p.host, grid, id),
@@ -295,7 +320,11 @@ impl Rich {
             .h(px(bh))
             .object_fit(if grid { ObjectFit::Cover } else { ObjectFit::Contain })
             .rounded_md();
-        let label = if p.q.is_empty() { if p.gif { "GIF".to_string() } else { "Image".to_string() } } else { format!("GIF: {}", p.q) };
+        let label = if p.q.is_empty() {
+            if p.gif { "GIF".to_string() } else { "Image".to_string() }
+        } else {
+            format!("GIF: {}", p.q)
+        };
         let mut el = div().id(id).role(Role::Image).aria_label(label).child(picture);
         if !video {
             let (this, src, link) = (this.clone(), src.clone(), p.link.clone());
@@ -311,8 +340,14 @@ impl Rich {
         el.into_any_element()
     }
 
-    /// The first YouTube, Spotify, SoundCloud or Bandcamp link's card: site colour bar, site, author, title, thumbnail.
-    fn card(&mut self, text: &str, previews: &BTreeMap<String, PreviewVm>, key: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The first preview site's link as a card: site colour bar, site, author, title, thumbnail.
+    fn card(
+        &mut self,
+        text: &str,
+        previews: &BTreeMap<String, PreviewVm>,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let link = media::preview_link(text)?;
         let Some(got) = previews.get(&link) else {
             self.ask(&link);
@@ -320,7 +355,10 @@ impl Rich {
         };
         let PreviewVm::Card(p) = got else { return None };
         let ((site, color), title) = (media::preview_look(&p.provider)?, p.title.clone()?);
-        let thumb = p.thumb.as_deref().filter(|t| t.starts_with("https://") && !self.images.failed(t));
+        let thumb = p
+            .thumb
+            .as_deref()
+            .filter(|t| t.starts_with("https://") && !self.images.failed(t));
         if let Some(t) = thumb {
             self.want(t, cx);
         }
@@ -342,11 +380,21 @@ impl Rich {
         if let Some(a) = &p.author {
             card = card.child(div().text_size(px(12.)).child(a.clone()));
         }
-        card = card.child(div().text_color(rgb(ACCENT)).font_weight(FontWeight::SEMIBOLD).child(title));
+        card = card.child(
+            div()
+                .text_color(rgb(ACCENT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        );
         if let Some(Load::Ready(image)) = thumb.and_then(|t| self.images.get(t)) {
             let s = size_of(image);
             let (w, h) = fit_box((s.width, s.height), false);
-            card = card.child(img(gpui::ImageSource::Render(image.clone())).w(px(w)).h(px(h)).rounded_md());
+            card = card.child(
+                img(gpui::ImageSource::Render(image.clone()))
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded_md(),
+            );
         }
         Some(card.on_click(move |_, _, cx| open_link(&link, cx)).into_any_element())
     }
@@ -376,13 +424,22 @@ fn fit_box((w, h): (f32, f32), grid: bool) -> (f32, f32) {
 }
 
 fn shimmer((w, h): (f32, f32)) -> AnyElement {
-    div().w(px(w)).h(px(h)).rounded_md().bg(rgba(0xffff_ff10)).into_any_element()
+    div()
+        .w(px(w))
+        .h(px(h))
+        .rounded_md()
+        .bg(rgba(0xffff_ff10))
+        .into_any_element()
 }
 
 /// A picture that didn't load: the image-off mark and its site.
 fn off(host: &str, grid: bool, id: ElementId) -> AnyElement {
     let (w, h) = if grid { (TILE, TILE) } else { (200., 80.) };
-    let site = if host.is_empty() { "Couldn't load".to_string() } else { host.to_string() };
+    let site = if host.is_empty() {
+        "Couldn't load".to_string()
+    } else {
+        host.to_string()
+    };
     div()
         .id(id)
         .w(px(w))
@@ -404,7 +461,11 @@ fn off(host: &str, grid: bool, id: ElementId) -> AnyElement {
 }
 
 fn caption(s: &str) -> AnyElement {
-    div().text_size(px(12.)).text_color(rgb(MUTED)).child(s.to_string()).into_any_element()
+    div()
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(s.to_string())
+        .into_any_element()
 }
 
 /// highlight.rs's classes, today's dark colours (style.css `.tok-*`).
@@ -471,12 +532,21 @@ impl Flat {
 }
 
 fn style_of(l: Look) -> HighlightStyle {
-    let line = || Some(UnderlineStyle { thickness: px(1.), color: None, wavy: false });
+    let line = || {
+        Some(UnderlineStyle {
+            thickness: px(1.),
+            color: None,
+            wavy: false,
+        })
+    };
     let mut s = HighlightStyle {
         font_weight: l.bold.then_some(FontWeight::BOLD),
         font_style: l.italic.then_some(FontStyle::Italic),
         underline: if l.under || l.link { line() } else { None },
-        strikethrough: l.strike.then_some(StrikethroughStyle { thickness: px(1.), color: None }),
+        strikethrough: l.strike.then_some(StrikethroughStyle {
+            thickness: px(1.),
+            color: None,
+        }),
         ..HighlightStyle::default()
     };
     if l.code {
@@ -511,7 +581,16 @@ fn flatten(spans: &[Span], look: Look, f: &mut Flat, spoilers: &mut usize, shown
                 let i = *spoilers;
                 *spoilers += 1;
                 let start = f.text.len();
-                flatten(v, Look { hidden: look.hidden || !shown(i), ..look }, f, spoilers, shown);
+                flatten(
+                    v,
+                    Look {
+                        hidden: look.hidden || !shown(i),
+                        ..look
+                    },
+                    f,
+                    spoilers,
+                    shown,
+                );
                 f.spoilers.push((start..f.text.len(), i));
             }
             Span::Code(c) | Span::CodeBlock { code: c, .. } => {
@@ -522,7 +601,13 @@ fn flatten(spans: &[Span], look: Look, f: &mut Flat, spoilers: &mut usize, shown
                 f.links.push((r, url.clone()));
             }
             Span::Mention { name, me } => {
-                f.push(&format!("@{name}"), Look { mention: Some(*me), ..look });
+                f.push(
+                    &format!("@{name}"),
+                    Look {
+                        mention: Some(*me),
+                        ..look
+                    },
+                );
             }
             // room emoji, channel, message and jam links: their own rows draw chips; here the text as written
             other => {
@@ -544,8 +629,16 @@ mod tests {
     use super::*;
 
     fn flat_of(text: &str, shown: &dyn Fn(usize) -> bool) -> Flat {
-        let blocks = pf_core::chat::format(text, Names { me: "me", members: &["Ann"] });
-        let Block::Para(spans) = &blocks[0] else { panic!("{blocks:?}") };
+        let blocks = pf_core::chat::format(
+            text,
+            Names {
+                me: "me",
+                members: &["Ann"],
+            },
+        );
+        let Block::Para(spans) = &blocks[0] else {
+            panic!("{blocks:?}")
+        };
         let mut f = Flat::default();
         flatten(spans, Look::default(), &mut f, &mut 0, shown);
         f
@@ -559,7 +652,12 @@ mod tests {
         assert_eq!(f.mono, vec![4..5]);
         let bold = f.runs.iter().find(|(r, _)| *r == (2..3)).unwrap();
         assert_eq!(bold.1.font_weight, Some(FontWeight::BOLD));
-        assert!(f.runs.iter().any(|(r, s)| *r == (11..15) && s.background_color.is_some()), "a mention chip");
+        assert!(
+            f.runs
+                .iter()
+                .any(|(r, s)| *r == (11..15) && s.background_color.is_some()),
+            "a mention chip"
+        );
         // runs never overlap and are in order (GPUI's highlights need that)
         assert!(f.runs.windows(2).all(|w| w[0].0.end <= w[1].0.start));
     }

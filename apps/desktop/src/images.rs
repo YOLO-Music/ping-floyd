@@ -66,7 +66,10 @@ impl Images {
             let got = cx
                 .background_spawn(async move {
                     let bytes = fetch(&s)?;
-                    let limits = ImageDecodeLimits { max_image_bytes: 256 << 20, max_frame_bytes: 64 << 20 };
+                    let limits = ImageDecodeLimits {
+                        max_image_bytes: 256 << 20,
+                        max_frame_bytes: 64 << 20,
+                    };
                     decoder.decode(&bytes, None, limits)?.context("not a picture")
                 })
                 .await;
@@ -79,8 +82,9 @@ impl Images {
             };
             this.update(cx, |t, cx| {
                 let c = cache(t);
-                if c.map.contains_key(&src) {
-                    c.map.insert(src, load);
+                // evicted meanwhile: dropped
+                if let Some(slot) = c.map.get_mut(&src) {
+                    *slot = load;
                     cx.notify();
                 }
             })
@@ -93,7 +97,10 @@ impl Images {
 /// The natural size of a loaded picture, in pixels.
 pub(crate) fn size_of(img: &RenderImage) -> Size<f32> {
     let s = img.size(0);
-    Size { width: s.width.0.max(1) as f32, height: s.height.0.max(1) as f32 }
+    Size {
+        width: s.width.0.max(1) as f32,
+        height: s.height.0.max(1) as f32,
+    }
 }
 
 /// A source for the log: a data URL's head, never its bytes.
@@ -139,7 +146,10 @@ mod tests {
     #[test]
     fn a_gif_sites_clip_loads_as_its_gif() {
         assert_eq!(loadable("https://i.imgur.com/abc.mp4"), "https://i.imgur.com/abc.gif");
-        assert_eq!(loadable("https://media2.giphy.com/media/x/giphy.mp4"), "https://media2.giphy.com/media/x/giphy.gif");
+        assert_eq!(
+            loadable("https://media2.giphy.com/media/x/giphy.mp4"),
+            "https://media2.giphy.com/media/x/giphy.gif"
+        );
         assert_eq!(loadable("https://x.io/a.mp4"), "https://x.io/a.mp4");
         assert_eq!(loadable("https://x.io/a.png"), "https://x.io/a.png");
     }
