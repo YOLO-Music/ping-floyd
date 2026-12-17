@@ -293,7 +293,7 @@ impl Client {
         self.instrument.take()
     }
 
-    /// What the output pair played, for voice mode's echo cancelling; `None` once taken.
+    /// What the output pair played but our own monitor, for voice mode's echo cancelling; `None` once taken.
     pub fn played_reader(&mut self) -> Option<CallReader> {
         let reader = self.played.take()?;
         reader.shared.played.pop_with(usize::MAX, |_, _| {}); // what played before anyone listened: no reference
@@ -318,6 +318,12 @@ impl Client {
     /// The louder of the two tracks to friends' peak since the last read.
     pub fn call_peak(&self) -> f32 {
         self.shared.meters.call_peak()
+    }
+
+    /// [`Self::call_peak`] for the mixer's master meter: read apart, so the speaking rings and the meter don't take
+    /// each other's peaks.
+    pub fn call_meter_peak(&self) -> f32 {
+        self.shared.meters.call_view()
     }
 
     /// The monitor's peak since the last read.

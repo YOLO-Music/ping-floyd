@@ -49,7 +49,8 @@ pub(crate) struct Shared {
     pub(crate) call: Ring,
     /// Engine → app: the instrument track (every Low latency strip).
     pub(crate) instrument: Ring,
-    /// Engine → app: what the output pair played (friends and the monitor), voice mode's echo reference.
+    /// Engine → app: what the output pair played but our own monitor (friends, cues, the jam song), voice mode's echo
+    /// reference.
     pub(crate) played: Ring,
     /// App → engine: each received track, played on the monitor pair at its own gain.
     pub(crate) friends: [Friend; FRIENDS],
@@ -103,6 +104,9 @@ pub(crate) struct Ring<const N: usize = RING> {
 pub(crate) struct SharedMeters {
     strips: [[AtomicU32; 3]; MAX_STRIPS],
     call_peak: AtomicU32,
+    /// The same peak for the mixer's master meter: its own, because reading starts a peak over and the speaking
+    /// rings (`call_peak`) would otherwise take what the meter should show, and the other way round.
+    call_view: AtomicU32,
     monitor_peak: AtomicU32,
     /// Protect's largest gain reduction, as a positive dB figure (bits order like the float).
     protect_reduction: AtomicU32,
@@ -203,6 +207,7 @@ impl SharedMeters {
 
     pub(crate) fn put_buses(&self, call: f32, monitor: f32) {
         self.call_peak.fetch_max(call.to_bits(), Relaxed);
+        self.call_view.fetch_max(call.to_bits(), Relaxed);
         self.monitor_peak.fetch_max(monitor.to_bits(), Relaxed);
     }
 
@@ -214,6 +219,10 @@ impl SharedMeters {
             rms: f32::from_bits(rms.load(Relaxed)),
             input_peak: f32::from_bits(input.swap(0, Relaxed)),
         })
+    }
+
+    pub(crate) fn call_view(&self) -> f32 {
+        f32::from_bits(self.call_view.swap(0, Relaxed))
     }
 
     pub(crate) fn call_peak(&self) -> f32 {
@@ -240,7 +249,7 @@ impl SharedMeters {
 mod tests {
     use std::sync::atomic::Ordering::Relaxed;
 
-    use super::{RING, Ring};
+    use super::{RING, Ring, SharedMeters};
 
     fn ring() -> Box<Ring> {
         Box::new(Ring {
@@ -249,6 +258,24 @@ mod tests {
             dropped: 0.into(),
             data: std::array::from_fn(|_| 0.into()),
         })
+    }
+
+    #[test]
+    fn the_call_peak_is_read_by_the_rings_and_the_meter_each_on_its_own() {
+        let m = SharedMeters {
+            strips: std::array::from_fn(|_| std::array::from_fn(|_| 0.into())),
+            call_peak: 0.into(),
+            call_view: 0.into(),
+            monitor_peak: 0.into(),
+            protect_reduction: 0.into(),
+        };
+        m.put_buses(0.5, 0.0);
+        assert!((m.call_peak() - 0.5).abs() < f32::EPSILON, "the speaking rings read it");
+        assert!((m.call_view() - 0.5).abs() < f32::EPSILON, "and the meter still has it");
+        assert!(
+            m.call_view() == 0.0 && m.call_peak() == 0.0,
+            "each read starts its own over"
+        );
     }
 
     #[test]
