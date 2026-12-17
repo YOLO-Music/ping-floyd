@@ -137,7 +137,7 @@ pub enum IceUrls {
 pub struct ClickState {
     pub bpm: f64,
     pub beats: u32,
-    pub at: Ms,
+    pub at: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<MemberId>,
 }

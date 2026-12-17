@@ -74,24 +74,10 @@ pub enum FileError {
 #[ts(export, optional_fields)]
 #[serde(untagged)]
 pub enum Signal {
-    Description {
-        description: SessionDescription,
-    },
-    Reset {
-        reset: bool,
-    },
-    Label {
-        label: StreamLabel,
-    },
-    Watch {
-        watch: bool,
-    },
-    File {
-        file: FileSignal,
-    },
-    // last: its only field may be null, so it would match any other shape that is tried after it
-    Candidate {
-        #[ts(optional = false)]
-        candidate: Option<IceCandidate>,
-    },
+    Description { description: SessionDescription },
+    Reset { reset: bool },
+    Label { label: StreamLabel },
+    Watch { watch: bool },
+    File { file: FileSignal },
+    Candidate { candidate: IceCandidate },
 }

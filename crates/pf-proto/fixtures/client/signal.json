@@ -1,7 +1,6 @@
 [
   {"t":"signal","to":3,"data":{"description":{"type":"offer","sdp":"v=0\r\n"}}},
   {"t":"signal","to":3,"data":{"candidate":{"candidate":"candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host","sdpMid":"0","sdpMLineIndex":0,"usernameFragment":"abcd"}}},
-  {"t":"signal","to":3,"data":{"candidate":null}},
   {"t":"signal","to":3,"data":{"reset":true}},
   {"t":"signal","to":3,"data":{"label":{"stream":"s1","kind":"guitar"}}},
   {"t":"signal","to":3,"data":{"label":{"stream":"s2","kind":"camera"}}},
