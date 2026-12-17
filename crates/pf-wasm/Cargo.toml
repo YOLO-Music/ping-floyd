@@ -24,7 +24,7 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "AudioContext", "AudioDestinationNode", "AudioParam", "CloseEvent", "console", "Document", "GainNode",
     "HtmlAudioElement", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints",
-    "MediaStreamTrack", "MessageEvent", "Navigator", "RtcConfiguration", "RtcIceCandidate", "RtcIceCandidateInit",
+    "MediaStreamTrack", "MediaStreamTrackState", "MessageEvent", "Navigator", "RtcConfiguration", "RtcIceCandidate", "RtcIceCandidateInit",
     "RtcOfferOptions", "RtcPeerConnection", "RtcPeerConnectionIceEvent", "RtcPeerConnectionState",
     "RtcRtpEncodingParameters", "RtcRtpParameters", "RtcRtpReceiver", "RtcRtpSender", "RtcRtpTransceiver", "RtcSdpType",
     "RtcSessionDescriptionInit", "RtcSignalingState", "RtcTrackEvent", "Storage", "WebSocket", "Window",
