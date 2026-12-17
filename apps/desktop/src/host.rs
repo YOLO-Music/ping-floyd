@@ -3,9 +3,20 @@
 //! addresses to share.
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use pf_relay::{Options, Relay};
 use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
+
+/// What the host is doing off the UI thread.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Busy {
+    /// The relay is binding.
+    Starting,
+    /// The relay is closing.
+    Stopping,
+}
 
 /// The hosted room, if any. The chat is kept in `<dir>/chat.db`, so it survives stopping and starting.
 pub struct Host {
@@ -13,7 +24,11 @@ pub struct Host {
     dir: PathBuf,
     /// A test copy (`--mute-audio`) listens on this computer only.
     loopback_only: bool,
-    relay: Option<Relay>,
+    /// Filled by the start task, emptied by `stop`.
+    relay: Arc<Mutex<Option<Relay>>>,
+    busy: Option<Busy>,
+    /// Held by a start or stop task while it runs, so quitting waits for it.
+    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Host {
@@ -24,14 +39,27 @@ impl Host {
             rt,
             dir,
             loopback_only,
-            relay: None,
+            relay: Arc::default(),
+            busy: None,
+            gate: Arc::default(),
         }
     }
 
     /// The port it listens on while it runs.
     #[must_use]
     pub fn port(&self) -> Option<u16> {
-        self.relay.as_ref().map(|r| r.addr.port())
+        slot(&self.relay).as_ref().map(|r| r.addr.port())
+    }
+
+    /// Starting or stopping, until `settled` is called (the dialog shows it and ignores the switch).
+    #[must_use]
+    pub fn busy(&self) -> Option<Busy> {
+        self.busy
+    }
+
+    /// The caller saw a start or stop task finish.
+    pub fn settled(&mut self) {
+        self.busy = None;
     }
 
     /// Whether it listens on this computer only.
@@ -40,44 +68,71 @@ impl Host {
         self.loopback_only
     }
 
-    /// Starts hosting on `port` (0 picks a free one) and returns the port. The words are the app's own.
-    pub fn start(&mut self, password: &str, port: u16) -> Result<u16, String> {
-        if self.relay.is_some() {
-            return Err("Already hosting.".into());
+    /// Starts hosting on `port` (0 picks a free one) on the runtime; the task yields the port. The words are the
+    /// app's own. Call `settled` when it finishes.
+    pub fn start(&mut self, password: &str, port: u16) -> JoinHandle<Result<u16, String>> {
+        if self.busy.is_some() || self.port().is_some() {
+            return self.rt.spawn(async { Err("Already hosting.".to_string()) });
         }
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("Could not make the server's folder: {e}"))?;
+        self.busy = Some(Busy::Starting);
         let opts = Options {
             port,
             host: self.loopback_only.then_some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             password: password.to_string(),
             data_file: self.dir.join("chat.json"),
         };
-        // the relay's tasks run on the core's runtime; the UI thread waits for the bind, which is quick
-        let relay = self.rt.block_on(Relay::start(opts)).map_err(|e| match e {
-            pf_relay::StartError::Listen(e) => format!("Could not host on port {port}: {e}"),
-            e => e.to_string(),
-        })?;
-        let bound = relay.addr.port();
-        self.relay = Some(relay);
-        Ok(bound)
+        let (dir, held) = (self.dir.clone(), self.relay.clone());
+        let guard = self.gate.clone().try_lock_owned();
+        self.rt.spawn(async move {
+            let _guard = guard;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the server's folder: {e}"))?;
+            let relay = Relay::start(opts).await.map_err(|e| match e {
+                pf_relay::StartError::Listen(e) => format!("Could not host on port {port}: {e}"),
+                e => e.to_string(),
+            })?;
+            let bound = relay.addr.port();
+            *slot(&held) = Some(relay);
+            Ok(bound)
+        })
     }
 
-    /// Stops hosting; the chat is on disk when this returns.
-    pub fn stop(&mut self) {
-        if let Some(r) = self.relay.take()
-            && Handle::try_current().is_err()
-        {
-            // a slow disk must not freeze the window for long
-            let _ = self
-                .rt
-                .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), r.close()).await });
-        }
+    /// Stops hosting on the runtime; the chat is on disk when the task finishes. A slow disk is given 5 s.
+    /// Call `settled` when it finishes.
+    pub fn stop(&mut self) -> JoinHandle<()> {
+        let relay = slot(&self.relay).take();
+        self.busy = Some(Busy::Stopping);
+        let guard = self.gate.clone().try_lock_owned();
+        self.rt.spawn(async move {
+            let _guard = guard;
+            if let Some(r) = relay {
+                let _ = tokio::time::timeout(STOP_TIMEOUT, r.close()).await;
+            }
+        })
     }
 }
 
+fn slot(m: &Mutex<Option<Relay>>) -> std::sync::MutexGuard<'_, Option<Relay>> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Drop for Host {
     fn drop(&mut self) {
-        self.stop();
+        // quitting: the chat must reach the disk, so wait (briefly) here, off any runtime
+        if Handle::try_current().is_err() {
+            let gate = self.gate.clone();
+            let _ = self
+                .rt
+                .block_on(async { tokio::time::timeout(STOP_TIMEOUT, gate.lock()).await });
+        }
+        if let Some(r) = slot(&self.relay).take()
+            && Handle::try_current().is_err()
+        {
+            let _ = self
+                .rt
+                .block_on(async { tokio::time::timeout(STOP_TIMEOUT, r.close()).await });
+        }
     }
 }
 
@@ -145,16 +200,24 @@ mod tests {
     fn a_blank_password_is_refused_and_a_test_copy_hosts_on_loopback_only() {
         let rt = rt();
         let mut h = host(&rt, "start");
-        assert_eq!(h.start("", 0).unwrap_err(), "Set a room password to host.");
+        assert_eq!(
+            rt.block_on(h.start("", 0)).unwrap().unwrap_err(),
+            "Set a room password to host."
+        );
+        h.settled();
         assert_eq!(h.port(), None);
-        let port = h.start("pw", 0).unwrap();
+        let port = rt.block_on(h.start("pw", 0)).unwrap().unwrap();
+        h.settled();
         assert_eq!(h.port(), Some(port));
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
-        assert!(h.start("pw", 0).is_err()); // not twice
-        h.stop();
+        assert!(rt.block_on(h.start("pw", 0)).unwrap().is_err()); // not twice
+        assert_eq!(h.busy(), None); // refused without starting anything
+        rt.block_on(h.stop()).unwrap();
+        assert_eq!(h.busy(), Some(Busy::Stopping));
+        h.settled();
         assert_eq!(h.port(), None);
         // the port is free again, and the chat folder is kept
-        assert!(h.start("pw", port).is_ok());
+        assert!(rt.block_on(h.start("pw", port)).unwrap().is_ok());
     }
 
     #[test]
@@ -162,7 +225,8 @@ mod tests {
         let rt = rt();
         let mut h = host(&rt, "bad");
         std::fs::create_dir_all(h.dir.join("chat.db")).unwrap(); // a folder where the database should be
-        assert!(h.start("pw", 0).is_err());
+        assert!(rt.block_on(h.start("pw", 0)).unwrap().is_err());
+        h.settled();
         assert_eq!(h.port(), None);
         assert!(h.dir.join("chat.db").is_dir()); // left as it was
     }
