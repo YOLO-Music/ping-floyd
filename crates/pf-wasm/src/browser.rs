@@ -339,6 +339,11 @@ impl App {
         self.calls.share(id)
     }
 
+    /// The friends (their ids) watching our share now.
+    pub fn watchers(&self) -> Vec<u32> {
+        self.calls.watchers()
+    }
+
     /// Watches a friend's share (or stops): they send it only to those who do.
     pub fn watch(&self, id: u32, on: bool) {
         self.calls.watch(id, on);
