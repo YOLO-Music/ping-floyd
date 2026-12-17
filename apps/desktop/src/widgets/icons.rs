@@ -15,7 +15,10 @@ macro_rules! icons {
 
 icons!(
     "arrow-left",
+    "at-sign",
+    "bell",
     "bell-off",
+    "bookmark",
     "chevron-down",
     "chevron-right",
     "copy",
@@ -45,6 +48,7 @@ icons!(
     "reply",
     "screen-share",
     "screen-share-off",
+    "search",
     "settings",
     "signal",
     "sliders-vertical",
