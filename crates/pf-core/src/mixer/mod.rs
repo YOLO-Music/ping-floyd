@@ -817,7 +817,7 @@ impl Mixer {
                 let (EngineInput::Mono(input) | EngineInput::Stereo(input)) =
                     self.engine_strip(&self.strips[lead]).input;
                 self.device.round_trip = Some("Measuring…".into());
-                // shortcut: Out 1, where the monitor plays; an output picker lands with device settings
+                // shortcut: the click goes out on Out 1 whatever pair the monitor plays on
                 vec![EngineChange::Measure {
                     output: 0,
                     input: usize::from(input),

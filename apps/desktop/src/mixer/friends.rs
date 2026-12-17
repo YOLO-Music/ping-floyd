@@ -60,9 +60,7 @@ impl MixerWindow {
     }
 
     fn to_core(&self, c: Command) {
-        if let Some(l) = &self.link {
-            let _ = l.commands.send(c); // the Store runs until quit
-        }
+        let _ = self.link.commands.send(c); // the Store runs until quit
     }
 
     /// The top row: where friends play, Mute instr. and Deafen.
@@ -167,10 +165,10 @@ impl MixerWindow {
             instruments_off: call.instruments_off,
             ..CallFeed::default()
         };
-        let link = self.link.as_ref().map(|l| l.commands.clone());
+        let link = self.link.commands.clone();
         let on: OnAction = Rc::new(move |a: CallAction, _, _| {
-            if let (Some(c), Some(l)) = (a.command(), &link) {
-                let _ = l.send(c);
+            if let Some(c) = a.command() {
+                let _ = link.send(c);
             }
         });
         let mut strips = div().flex().flex_wrap().gap_2();

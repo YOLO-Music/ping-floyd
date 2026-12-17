@@ -45,8 +45,8 @@ pub struct MixerWiring {
     pub mute_audio: bool,
     /// Where the window's size and place are kept.
     pub saved: FileStorage,
-    /// The room, for the Friends view (`None`: Inputs only).
-    pub friends: Option<FriendsLink>,
+    /// The room, for the Friends view.
+    pub friends: FriendsLink,
 }
 
 pub use friends::FriendsLink;
@@ -102,7 +102,7 @@ pub struct MixerWindow {
     /// The Friends view is shown (else Inputs).
     pub(crate) friends_view: bool,
     pub(crate) friends: friends::Friends,
-    pub(crate) link: Option<FriendsLink>,
+    pub(crate) link: FriendsLink,
     pub(crate) saved: FileStorage,
     /// The Scenes panel, when open.
     scenes: Option<scenes::Scenes>,
@@ -236,9 +236,7 @@ impl MixerWindow {
             let _ = closed.send(MixerCommand::Closed);
         })
         .detach();
-        if let Some(link) = &w.friends {
-            Self::follow_friends(link, cx);
-        }
+        Self::follow_friends(&w.friends, cx);
         let n = first.strips.len();
         Self {
             commands: w.commands,

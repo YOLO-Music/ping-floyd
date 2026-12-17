@@ -79,8 +79,9 @@ impl Mixer {
             }
         }
         self.save_inputs(st);
+        self.device.name = None; // the engine reopens on `d` now: its channel counts, not the last device's
         let mut out = vec![self.layout()];
-        if self.first_output + 1 >= d.outputs.min(CHANNELS) {
+        if self.first_output + 1 >= self.open_outputs() {
             self.first_output = 0;
             st.set("monitorOutput", "0");
             out.push(self.monitor_change());

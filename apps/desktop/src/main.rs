@@ -49,6 +49,7 @@ fn start_audio(
     calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
     commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
     media: pf_desktop::media::CallMedia,
+    friends: pf_desktop::mixer::FriendsLink,
 ) -> (MixerWiring, Option<call::CallView>) {
     let mut saved = FileStorage::open(settings.join("mixer.json"));
     if let Some(base) = pf_desktop::settings_base() {
@@ -85,7 +86,7 @@ fn start_audio(
         engine,
         mute_audio,
         saved,
-        friends: None,
+        friends,
     };
     (wiring, call)
 }
@@ -143,16 +144,12 @@ fn main() -> anyhow::Result<()> {
         core.calls,
         core.commands.clone(),
         media.clone(),
+        pf_desktop::mixer::FriendsLink {
+            commands: core.commands.clone(),
+            people: core.people.clone(),
+            room: core.room.clone(),
+        },
     );
-    let friends = pf_desktop::mixer::FriendsLink {
-        commands: core.commands.clone(),
-        people: core.people.clone(),
-        room: core.room.clone(),
-    };
-    let mixer = pf_desktop::mixer::MixerWiring {
-        friends: Some(friends),
-        ..mixer
-    };
     let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture, media);
     let (share, share_task) = pf_core::spawn_share(capture);
     runtime.spawn(share_task);

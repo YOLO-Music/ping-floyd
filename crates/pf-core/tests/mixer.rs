@@ -1029,6 +1029,15 @@ fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_
         outputs,
     };
     m.apply(C::Devices(vec![dev("18i20", 10), dev("2i2", 2)]), &st);
+    m.apply(C::Device("2i2".into()), &st);
+    m.apply(
+        C::Picked {
+            device: "2i2".into(),
+            path: "2i2".into(),
+            refused: None,
+        },
+        &st,
+    );
     let out = m.apply(C::Device("18i20".into()), &st);
     assert!(
         out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.outputs == 8)),
