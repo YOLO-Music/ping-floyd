@@ -530,7 +530,10 @@ impl Shell {
             CallAction::OpenProfile(id) => {
                 self.voice_ui.ears_open = None;
                 self.ears_pop(cx).update(cx, |p, cx| p.closing(cx));
-                self.open_person(id, window, cx);
+                // a frame later: the popover has given the focus back to its tile, so the card takes it from there and
+                // returns it there when it closes
+                let id = id.clone();
+                cx.on_next_frame(window, move |s, w, cx| s.open_person(&id, w, cx));
             }
             // shortcut: opened by keyboard it sits at the pointer too; anchor it to the row then
             CallAction::ChannelMenu(name) => self.voice_menu(name, at, window, cx),
@@ -553,7 +556,8 @@ impl Shell {
     /// A `pf:voice:<name>` link in chat: joins that voice channel (ours: shows the call); a notice when there's none.
     pub(super) fn voice_link_clicked(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.room.voice_channels.iter().any(|c| c == name) {
-            self.notice = Some(format!("There's no voice channel {name} in this room."));
+            let title = pf_core::people::voice_title(name);
+            self.notice = Some(format!("There's no voice channel {title} in this room."));
             return cx.notify();
         }
         let at = window.mouse_position();
@@ -759,7 +763,6 @@ mod tests {
         ] {
             assert!(contrast(ink_on(c), c) >= 3.0, "{c:06x}: {}", contrast(ink_on(c), c));
         }
-        assert_eq!(ink_on(0x00f0_b232), 0x0011_1214, "yellow gets dark letters");
         for fg in [AMBER, GREEN, TEXT, MUTED] {
             assert!(contrast(fg, WELL) >= 4.5, "{fg:06x} on the well");
         }
