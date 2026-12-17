@@ -88,7 +88,10 @@ pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
                 }
                 MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => end(key.as_int(), &mut held),
                 MidiMessage::ProgramChange { program } => chans.entry(ch).or_default().1 = program.as_int(),
-                _ => controls = true,
+                // sustain, the mod wheel and bends change what's heard; volume, pan and bank selects don't matter here
+                MidiMessage::PitchBend { .. } => controls = true,
+                MidiMessage::Controller { controller, .. } if matches!(controller.as_int(), 1 | 64) => controls = true,
+                _ => {}
             }
         }
         // a note still on at the track's end stops there
@@ -122,12 +125,7 @@ pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
                 _ if n_ch > 1 => format!("Part {}.{k}", ti + 1),
                 _ => format!("Part {}", ti + 1),
             };
-            let kind = match (drums, program) {
-                (true, _) => "drums",
-                (_, 32..=39) => "bass",
-                (_, 88..=95) => "pad",
-                _ => "keys",
-            };
+            let kind = kind_of(drums, program);
             out.push(Part {
                 name,
                 drums,
@@ -143,6 +141,16 @@ pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
     Ok(finish(out, tempos, beats, controls))
 }
 
+/// The sound a part gets from its General MIDI program.
+fn kind_of(drums: bool, program: u8) -> &'static str {
+    match (drums, program) {
+        (true, _) => "drums",
+        (_, 32..=39) => "bass",
+        (_, 88..=95) => "pad",
+        _ => "keys",
+    }
+}
+
 /// The file's parts with its first tempo and meter, naming what it had that the room has no word for.
 fn finish(parts: Vec<Part>, mut tempos: Vec<(u64, u32)>, beats: Option<u32>, controls: bool) -> MidiFile {
     tempos.sort_unstable();
@@ -154,7 +162,7 @@ fn finish(parts: Vec<Part>, mut tempos: Vec<(u64, u32)>, beats: Option<u32>, con
         left_out.push("tempo changes (it plays at its first tempo)".to_owned());
     }
     if controls {
-        left_out.push("pitch bends and controllers such as sustain".to_owned());
+        left_out.push("pitch bends, the sustain pedal and the mod wheel".to_owned());
     }
     MidiFile {
         parts,

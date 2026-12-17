@@ -36,7 +36,11 @@ impl JamView {
             && let Some(b) = file.bpm
         {
             bpm = b;
-            ops.push(json!({"do": "edit", "bpm": b, "beats": file.beats.unwrap_or(4)}));
+            let mut edit = json!({"do": "edit", "bpm": b});
+            if let Some(beats) = file.beats {
+                edit["beats"] = json!(beats);
+            }
+            ops.push(edit);
         }
         ops.extend(file.parts.iter().map(|p| {
             json!({
