@@ -15,7 +15,7 @@ use super::model::{Marker, Note, Song};
 use super::side::Side;
 use super::{JamView, LIT, MARK_H, RATE, RULER_H, btn, ibtn, u};
 use crate::palette::pal;
-use crate::widgets::{MenuItem, TextInput};
+use crate::widgets::{Editor, MenuItem, TextInput};
 
 /// Which notes the panel lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -44,6 +44,10 @@ pub(super) struct NotesState {
     pub filter: Filter,
     pub input: gpui::Entity<TextInput>,
     pub mode: Mode,
+    /// The song's lyrics box, shown while `editing`.
+    pub lyrics: gpui::Entity<Editor>,
+    /// The song whose lyrics are being edited (another song opened: the box is closed).
+    pub editing: Option<String>,
 }
 
 impl NotesState {
@@ -55,10 +59,19 @@ impl NotesState {
                 me.update(cx, |s, cx| s.note_submit(&t, cx)).ok();
             })
         });
+        let me = cx.weak_entity();
+        let lyrics = cx.new(|cx| {
+            Editor::new("Song lyrics", "Lyrics, chords, structure", cx).on_submit(move |t, _, _, cx| {
+                let t = t.to_owned();
+                me.update(cx, |s, cx| s.lyrics_save(&t, cx)).ok();
+            })
+        });
         Self {
             filter: Filter::Open,
             input,
             mode: Mode::New,
+            lyrics,
+            editing: None,
         }
     }
 }
@@ -115,7 +128,19 @@ impl JamView {
                     Some((a, b)) => (a, (b - a).max(0.0)),
                     None => (self.now(), 0.0),
                 };
-                let mut op = json!({ "do": "comment", "at": at.max(0.0).round(), "text": text });
+                let at = at.max(0.0).round();
+                let mut op = json!({ "do": "comment", "at": at, "text": text });
+                // one selected region: the note belongs to it, and travels with it (its `at` counts from the start)
+                if let Some((track, clip, start, length)) = self.anchor() {
+                    let at = if (start..start + length).contains(&at) {
+                        at
+                    } else {
+                        start
+                    };
+                    op["track"] = track;
+                    op["clip"] = clip;
+                    op["at"] = json!((at - start).round());
+                }
                 if len > 0.0 {
                     op["len"] = json!(len.round());
                 }
@@ -130,6 +155,23 @@ impl JamView {
         let input = self.nt.input.clone();
         cx.defer(move |cx| input.update(cx, |t, cx| t.set_text("", cx)));
         cx.notify();
+    }
+
+    /// Saves the song's lyrics (the room trims, limits to 4000 characters and clears on empty).
+    pub(super) fn lyrics_save(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.read_only() {
+            self.send(JamCmd::Op(json!({ "do": "edit", "text": text })));
+        }
+        self.nt.editing = None;
+        cx.notify();
+    }
+
+    /// The one selected region a new note is anchored to: its track and region ids, start and length.
+    fn anchor(&self) -> Option<(Value, Value, f64, f64)> {
+        let s = self.song.as_ref()?;
+        let picked = super::model::picked(s, &self.sel);
+        let [(t, c)] = picked.as_slice() else { return None };
+        Some((t.id.clone(), c.id.clone(), c.start, c.length))
     }
 
     /// A marker at the playhead's nearest beat, named "Marker N" (rename it in the Notes panel).
@@ -354,7 +396,7 @@ impl JamView {
             list = list.child(div().p_2().text_color(rgb(pal().muted)).child("No notes here yet."));
         }
         let what = match &self.nt.mode {
-            Mode::New => None,
+            Mode::New => self.anchor().map(|_| "On the selected region"),
             Mode::Reply(_) => Some("Replying to a note"),
             Mode::Edit(_) => Some("Editing your note"),
             Mode::Rename(_) => Some("Naming the marker"),
@@ -380,8 +422,10 @@ impl JamView {
                     .h(u(34.))
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Notes"))
                     .child(
-                        ibtn("jam-notes-x", "x", "Close the notes", false, LIT)
-                            .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx))),
+                        div().flex().child(Self::bell_button(cx)).child(
+                            ibtn("jam-notes-x", "x", "Close the notes", false, LIT)
+                                .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx))),
+                        ),
                     ),
             )
             .child(bar)
@@ -422,6 +466,7 @@ impl JamView {
                         }))
                     })),
             )
+            .child(self.lyrics_block(&s.text, cx))
             .child(list)
             .children(what.map(|w| {
                 div()
@@ -441,6 +486,68 @@ impl JamView {
                     )
             }))
             .child(div().p_2().child(self.nt.input.clone()))
+    }
+
+    /// The song's lyrics: the text with an Edit chip, or the box with Save and Cancel (plain text, no markup).
+    fn lyrics_block(&self, text: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let head = div().flex().items_center().gap_1().px_2().pb_1();
+        if self.nt.editing.is_some() && self.nt.editing.as_deref() == self.song.as_ref().map(|s| s.id.as_str()) {
+            return div()
+                .flex()
+                .flex_col()
+                .px_2()
+                .pb_1()
+                .child(self.nt.lyrics.clone())
+                .child(
+                    head.child(btn("jam-lyrics-save", "Save", "Save the lyrics").on_click(cx.listener(
+                        |s, _, _, cx| {
+                            let t = s.nt.lyrics.read(cx).text().to_owned();
+                            s.lyrics_save(&t, cx);
+                        },
+                    )))
+                    .child(
+                        btn("jam-lyrics-cancel", "Cancel", "Keep the old lyrics").on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.nt.editing = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+                );
+        }
+        let (text, ro) = (text.to_owned(), self.read_only());
+        let shown = text.clone();
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                head.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Lyrics"))
+                    .when(!ro, |d| {
+                        d.child(
+                            btn("jam-lyrics-edit", "Edit", "Edit the song's lyrics").on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    let t = text.clone();
+                                    s.nt.editing = s.song.as_ref().map(|x| x.id.clone());
+                                    s.nt.lyrics.update(cx, |e, cx| e.set_text(&t, cx));
+                                    let h = gpui::Focusable::focus_handle(s.nt.lyrics.read(cx), cx);
+                                    window.focus(&h, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    }),
+            )
+            .when(!shown.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("jam-lyrics-text")
+                        .px_2()
+                        .pb_1()
+                        .max_h(u(120.))
+                        .overflow_y_scroll()
+                        .child(shown),
+                )
+            })
     }
 
     /// The Notes button for the control bar, with the open count.

@@ -264,6 +264,7 @@ fn alert(kind: JamAlertKind) -> JamAlert {
         kind,
         song: "s1".into(),
         title: "Ann started jamming on Riff".into(),
+        ping: true,
     }
 }
 
@@ -301,4 +302,65 @@ fn jam_alerts_follow_the_switches_away_dnd_and_mutes() {
     n.set_room_level(URL, Level::All);
     n.set_switch(Switch::Toast, false);
     assert!(n.jam(&note, T0).is_none(), "desktop notifications are off");
+}
+
+#[test]
+fn a_songs_chat_alerts_by_its_own_bell_and_its_history_never_does() {
+    let mut n = Notifier::new(MemStorage::default());
+    let with = |songs: Vec<ChannelVm>| ChatVm {
+        channels: vec![channel("general", vec![], 0, 0)],
+        songs,
+        ..ChatVm::default()
+    };
+    n.feed(URL, &with(vec![]), T0); // the welcome
+    n.view.away = true;
+    let old = vec![msg(T0 - 5, "ann", "earlier", false)];
+    assert_eq!(
+        n.feed(URL, &with(vec![channel("jam:s1", old.clone(), 1, 0)]), T0),
+        Alerts::default()
+    );
+    let mut now = old;
+    now.push(msg(T0 + 10, "ann", "nice take", false));
+    let a = n.feed(URL, &with(vec![channel("jam:s1", now.clone(), 2, 0)]), T0 + 10);
+    assert_eq!(a.toasts.len(), 1, "song chats are All unless set");
+    assert_eq!(a.toasts[0].target, Target::Song("s1".into()));
+    // its bell: Only @mentions leaves a plain message quiet
+    n.set_level(URL, "jam:s1", Level::Mentions);
+    now.push(msg(T0 + 10_000, "ann", "more", false));
+    assert_eq!(
+        n.feed(URL, &with(vec![channel("jam:s1", now.clone(), 3, 0)]), T0 + 10_000),
+        Alerts::default()
+    );
+    now.push(msg(T0 + 20_000, "ann", "@me look", true));
+    assert_eq!(
+        n.feed(URL, &with(vec![channel("jam:s1", now, 4, 1)]), T0 + 20_000)
+            .toasts
+            .len(),
+        1
+    );
+    // the song default (User settings' Song chats)
+    n.st.set("songLevel", "none");
+    assert_eq!(n.level_of(URL, "jam:s2"), Level::Nothing);
+    assert_eq!(n.level_of(URL, "general"), Level::Mentions);
+}
+
+#[test]
+fn a_notes_alert_follows_the_songs_bell() {
+    let mut n = Notifier::new(MemStorage::default());
+    n.feed(URL, &ChatVm::default(), T0);
+    n.view.away = true;
+    let news = JamAlert {
+        ping: false,
+        ..alert(JamAlertKind::Note)
+    };
+    let ping = alert(JamAlertKind::Note);
+    assert!(n.jam(&news, T0).is_some(), "song chats and notes are All unless set");
+    n.set_level(URL, "jam:s1", Level::Mentions);
+    assert!(n.jam(&news, T0).is_none(), "plain news at Only @mentions");
+    assert!(n.jam(&ping, T0).is_some(), "a note for you still comes");
+    n.set_level(URL, "jam:s1", Level::Nothing);
+    assert!(n.jam(&ping, T0).is_none());
+    n.set_level(URL, "jam:s1", Level::All);
+    n.mute(URL, Some("jam:s1"), Some(3_600_000), T0);
+    assert!(n.jam(&ping, T0).is_none(), "the song is muted");
 }

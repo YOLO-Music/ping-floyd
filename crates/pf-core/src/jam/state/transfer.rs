@@ -680,9 +680,19 @@ impl JamState {
     }
 
     pub(super) fn transfers(&self) -> Vec<TransferVm> {
-        let Some(Ok(rows)) = self.db.0.as_ref().map(JamDb::outbox) else {
-            return Vec::new();
-        };
+        let rows = self
+            .db
+            .0
+            .as_ref()
+            .and_then(|d| JamDb::outbox(d).ok())
+            .unwrap_or_default();
+        let failed = self.fetch_failed.iter().map(|(blob, why)| TransferVm {
+            id: format!("fetch:{blob}"),
+            name: "A file of this song".into(),
+            up: false,
+            error: Some(why.clone()),
+            path: None,
+        });
         rows.iter()
             .filter(|r| r.room == self.room)
             .map(|r| TransferVm {
@@ -695,6 +705,7 @@ impl JamState {
                 error: self.stuck.get(&r.id).cloned(),
                 path: str_of(&r.payload, "path").map(PathBuf::from),
             })
+            .chain(failed)
             .collect()
     }
 

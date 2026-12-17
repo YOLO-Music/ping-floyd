@@ -7,6 +7,7 @@
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
   import Gifs from './Gifs.svelte';
+  import Linked from './Linked.svelte';
 
   const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
   const MORE = '😀 😁 🤣 😊 😍 🤩 😘 😎 🤔 🙄 😴 🥳 😭 😡 🤯 🥺 🙏 👏 🙌 💪 👀 🔥 ✨ 💯 ✅ ❌ 🎸 🥁 🎹 🎤 🎧 🎶 🍕 🍺 ☕ 💜'.split(' ');
@@ -226,7 +227,7 @@
         {#if m.fwd}<p class="fwd">Forwarded from {m.fwd.name}</p>{/if}
         {#if g}
           <img class="pic gif" src={g.src} width={g.w} height={g.h} alt={g.q ? `GIF: ${g.q}` : 'GIF'} loading="lazy" referrerpolicy="no-referrer" />
-        {:else if m.text && !m.file}<p class="text">{m.text}{#if m.edited}<span class="edited"> (edited)</span>{/if}</p>{/if}
+        {:else if m.text && !m.file}<p class="text"><Linked text={m.text} />{#if m.edited}<span class="edited"> (edited)</span>{/if}</p>{/if}
         {#if m.image && /^data:image\/(jpeg|gif);/.test(m.image.src)}
           <img class="pic" src={m.image.src} width={m.image.w} height={m.image.h} alt="" />
         {/if}

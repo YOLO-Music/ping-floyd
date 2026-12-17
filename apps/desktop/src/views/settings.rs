@@ -6,7 +6,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
 use pf_core::Command;
-use pf_proto::{AdminReq, EmojiReq, Invites, MagicChange, MagicOp};
+use pf_proto::{AdminReq, DriveReq, EmojiReq, Invites, MagicChange, MagicOp};
 
 use super::{Shell, pal, quiet};
 use crate::palette::{self, ACCENTS, Palette, Theme};
@@ -44,6 +44,8 @@ pub struct SettingsUi {
     magic_emoji: Entity<TextInput>,
     magic_style: usize,
     magic_sound: usize,
+    /// The custom word being edited (its old name: Save sends `was`).
+    magic_was: Option<String>,
     search: Entity<TextInput>,
     hit: Option<usize>,
     hex: Entity<TextInput>,
@@ -59,6 +61,7 @@ impl SettingsUi {
             magic_emoji: cx.new(|cx| TextInput::new("Emoji", "one to three, with spaces", cx)),
             magic_style: 0,
             magic_sound: 0,
+            magic_was: None,
             search: cx.new(|cx| TextInput::new("Search settings", "Search settings", cx)),
             hit: None,
             hex: cx.new(|cx| TextInput::new("Custom accent colour", "#rrggbb", cx)),
@@ -144,13 +147,8 @@ impl Shell {
     /// Today's packet-loss hint: a friend keeps losing over 5% of our audio, so it suggests the next lower Audio
     /// quality (it never switches by itself). Shown in settings and on the mixer's To call strip.
     pub(crate) fn loss_hint(&self) -> Option<String> {
-        let next = match self.room.call.quality {
-            pf_core::AudioQuality::Max => "High",
-            pf_core::AudioQuality::High => "Data saver",
-            pf_core::AudioQuality::DataSaver => return None,
-        };
-        (self.voice_ui.feed.links.values().any(|l| l.losing))
-            .then(|| format!("Audio to friends is losing packets: try {next}."))
+        let losing = self.voice_ui.feed.links.values().any(|l| l.losing);
+        pf_core::loss_hint(self.room.call.quality, losing)
     }
 
     pub(super) fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
@@ -282,6 +280,7 @@ impl Shell {
             Section::Appearance => self.appearance(&this, &hex),
             Section::Emoji => self.emoji_section(&this, cx),
             Section::Magic => self.magic_section(&this),
+            Section::Storage => self.storage_section(&this),
             Section::Notifications => card("Notifications").child(self.notify_section(cx)).into_any_element(),
             Section::App => self.app_section(&this),
             Section::Channels => self.channels_section(&this),
@@ -1012,6 +1011,50 @@ impl Shell {
         .detach();
     }
 
+    /// Room settings › Jam storage: the room's Google Drive for takes and kept files. Link opens Google's sign-in in the
+    /// system browser (the room's `drive.file` scope: only files this app makes); Unlink asks first.
+    fn storage_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let p = pal();
+        let d = &self.room.drive;
+        let state = if d.linked {
+            format!(
+                "Linked{}",
+                d.email.as_ref().map_or_else(String::new, |e| format!(" to {e}"))
+            )
+        } else if d.linking {
+            "Waiting for you to finish in your browser…".into()
+        } else if self.room.file_max.is_some() {
+            "Not linked: takes and kept files go to the room's own storage (50 MB a file).".into()
+        } else {
+            "This room's host has no Google Drive: only a room on the room server can link one.".into()
+        };
+        let mut c = card("Google Drive")
+            .child(div().text_color(rgb(p.muted)).child(
+                "Jam takes, imports and kept chat files go to a Google Drive you link, up to 1 GB a file. Ping Floyd only sees the files it makes there.",
+            ))
+            .child(state);
+        if let Some(e) = &d.error {
+            c = c.child(div().text_color(rgb(p.error)).child(e.clone()));
+        }
+        if self.room.file_max.is_some() {
+            c = c.child(if d.linked {
+                quiet("drive-unlink", "Unlink Google Drive").on_click(click(this, |s, cx| {
+                    s.ask(
+                        "Unlink Google Drive? Recordings already there stay in that Drive, but won't play here until it is linked again.",
+                        "Unlink",
+                        |s, _| s.send_command(Command::Drive(DriveReq::Unlink)),
+                        cx,
+                    );
+                }))
+            } else {
+                quiet("drive-link", "Link Google Drive").on_click(click(this, |s, _| {
+                    s.send_command(Command::Drive(DriveReq::Link));
+                }))
+            });
+        }
+        c.into_any_element()
+    }
+
     /// Room settings › Magic words: every word switched on or off, your own words (Delete) and the form that adds one.
     #[allow(clippy::too_many_lines)] // one flat element tree
     fn magic_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
@@ -1082,6 +1125,23 @@ impl Shell {
                         if c.sound.is_empty() { "silent" } else { &c.sound }
                     )))
                     .child(
+                        quiet(("magic-edit", i), "Edit")
+                            .aria_label(format!("Edit {word}"))
+                            .on_click(click(this, {
+                                let c = c.clone();
+                                move |s, cx| {
+                                    // the add form, filled with this word; Save then renames it (`was`)
+                                    let Some(u) = &mut s.settings_ui else { return };
+                                    u.magic_style = MAGIC_STYLES.iter().position(|(id, _)| *id == c.style).unwrap_or(0);
+                                    u.magic_sound = MAGIC_SOUNDS.iter().position(|(id, _)| *id == c.sound).unwrap_or(0);
+                                    u.magic_was = Some(c.word.clone());
+                                    u.magic_word.update(cx, |t, cx| t.set_text(&c.word, cx));
+                                    u.magic_emoji.update(cx, |t, cx| t.set_text(&c.emoji.join(" "), cx));
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
                         quiet(("magic-del", i), "Delete")
                             .aria_label(format!("Delete {word}"))
                             .on_click(click(this, move |s, cx| {
@@ -1134,53 +1194,70 @@ impl Shell {
                 }),
             ));
         }
-        let add = card("Add a magic word")
+        let editing = ui.magic_was.is_some();
+        let add = card(if editing { "Edit magic word" } else { "Add a magic word" })
             .child(ui.magic_word.clone())
             .child(styles)
             .child(ui.magic_emoji.clone())
             .child(sounds)
-            .child(quiet("magic-add", "Add magic word").on_click(click(this, |s, cx| {
-                let Some(u) = &s.settings_ui else { return };
-                let word = u
-                    .magic_word
-                    .read(cx)
-                    .text()
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_lowercase();
-                let emoji: Vec<String> = u
-                    .magic_emoji
-                    .read(cx)
-                    .text()
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect();
-                if word.chars().count() < 2 {
-                    s.notice = Some("A magic word is 2–40 letters, numbers and spaces.".into());
-                    return;
-                }
-                if emoji.is_empty() || emoji.len() > 3 {
-                    s.notice = Some("Pick one to three emoji, with spaces between them.".into());
-                    return;
-                }
-                s.notice = None;
-                let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
-                s.admin(AdminReq::Magic(MagicChange {
-                    op: MagicOp::Save,
-                    id: None,
-                    word: Some(word),
-                    on: None,
-                    was: None,
-                    style: Some(style.into()),
-                    emoji: Some(emoji),
-                    sound: Some(sound.into()),
-                }));
-                if let Some(u) = &s.settings_ui {
-                    u.magic_word.update(cx, |t, cx| t.set_text("", cx));
-                    u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
-                }
-            })));
+            .children(editing.then(|| {
+                quiet("magic-cancel", "Cancel").on_click(click(this, |s, cx| {
+                    if let Some(u) = &mut s.settings_ui {
+                        u.magic_was = None;
+                        u.magic_word.update(cx, |t, cx| t.set_text("", cx));
+                        u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
+                    }
+                    cx.notify();
+                }))
+            }))
+            .child(
+                quiet("magic-add", if editing { "Save magic word" } else { "Add magic word" }).on_click(click(
+                    this,
+                    |s, cx| {
+                        let Some(u) = &s.settings_ui else { return };
+                        let word = u
+                            .magic_word
+                            .read(cx)
+                            .text()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .to_lowercase();
+                        let emoji: Vec<String> = u
+                            .magic_emoji
+                            .read(cx)
+                            .text()
+                            .split_whitespace()
+                            .map(str::to_owned)
+                            .collect();
+                        if word.chars().count() < 2 {
+                            s.notice = Some("A magic word is 2–40 letters, numbers and spaces.".into());
+                            return;
+                        }
+                        if emoji.is_empty() || emoji.len() > 3 {
+                            s.notice = Some("Pick one to three emoji, with spaces between them.".into());
+                            return;
+                        }
+                        s.notice = None;
+                        let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
+                        s.admin(AdminReq::Magic(MagicChange {
+                            op: MagicOp::Save,
+                            id: None,
+                            word: Some(word),
+                            on: None,
+                            was: u.magic_was.clone(),
+                            style: Some(style.into()),
+                            emoji: Some(emoji),
+                            sound: Some(sound.into()),
+                        }));
+                        if let Some(u) = &mut s.settings_ui {
+                            u.magic_was = None;
+                            u.magic_word.update(cx, |t, cx| t.set_text("", cx));
+                            u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
+                        }
+                    },
+                )),
+            );
         let mut built = card("Built in");
         for (i, (id, words)) in MAGIC_DEFS.iter().enumerate() {
             let on = !m.off.iter().any(|o| o == id);

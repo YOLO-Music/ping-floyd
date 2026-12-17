@@ -197,6 +197,9 @@ impl JamView {
         let (Some(src), Some(_)) = (self.src.clone(), &self.dir) else {
             return;
         };
+        if self.mix.on {
+            self.set_mix(false, cx); // a take is recorded against the song as everyone hears it: back to Jam
+        }
         if self.armed().is_empty() {
             // nothing armed: the first strip, onto a new track (today's default arm)
             let Some((key, _)) = self.player.strips().into_iter().next() else {

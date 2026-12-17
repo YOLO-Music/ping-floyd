@@ -12,6 +12,7 @@ use ureq::Agent;
 use ureq::http::Response;
 
 use super::files::{peak_file, peaks};
+use super::idle;
 use super::rules::DRIVE_MAX;
 use super::state::{JamCmd, JamEvent};
 
@@ -36,19 +37,25 @@ fn agent(redirects: u32) -> Agent {
 pub fn answer(e: JamEvent, dir: &Path) -> Option<JamCmd> {
     match e {
         JamEvent::Fetch { file, part, to, url } => {
-            let ok = fetch(&url, &part, &to).is_ok();
+            let got = fetch(&url, &part, &to);
+            let ok = got.is_ok();
             if ok {
                 write_peaks(&to, dir, &file.blob);
+            }
+            if let Err(why) = got {
+                return Some(JamCmd::FetchFailed { blob: file.blob, why });
             }
             Some(JamCmd::Fetched { blob: file.blob, ok })
         }
         JamEvent::Upload {
             out, drive, path, url, ..
         } => {
-            let result = match drive {
-                Some(session) => drive_put(&session, &path),
-                None => post(&url, &path),
-            };
+            let p = path.clone();
+            // the server may take a while to answer after the last byte (Google finishing a big file)
+            let result = idle::watch(idle::IDLE * 3, move || match drive {
+                Some(session) => drive_put(&session, &p),
+                None => post(&url, &p),
+            });
             // the blob it lands as (a Drive file's id: a move's cached file is renamed to it)
             if let Ok(id) = &result {
                 write_peaks(&path, dir, id);
@@ -69,8 +76,22 @@ fn text_of(res: &mut Response<ureq::Body>, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// GET `url` into `part`, then renamed to `to`; a failure leaves neither.
+/// GET `url` into `part`, then renamed to `to`; a failure leaves neither. Gives up when nothing arrives for
+/// [`idle::IDLE`].
 pub fn fetch(url: &str, part: &Path, to: &Path) -> Result<(), String> {
+    fetch_idle(url, part, to, idle::IDLE)
+}
+
+fn fetch_idle(url: &str, part: &Path, to: &Path, quiet: Duration) -> Result<(), String> {
+    let (u, p, t) = (url.to_owned(), part.to_owned(), to.to_owned());
+    let r = idle::watch(quiet, move || fetch_now(&u, &p, &t));
+    if r.is_err() {
+        let _ = fs::remove_file(part); // a stalled read may still be blocked: its half-file goes now
+    }
+    r
+}
+
+fn fetch_now(url: &str, part: &Path, to: &Path) -> Result<(), String> {
     let mut res = agent(10).get(url).call().map_err(|e| e.to_string())?;
     if !res.status().is_success() {
         return Err(text_of(&mut res, "error").unwrap_or_else(|| format!("download failed ({})", res.status())));
@@ -82,7 +103,7 @@ pub fn fetch(url: &str, part: &Path, to: &Path) -> Result<(), String> {
         .and_then(|mut f| {
             // the room's file is never past the Drive's cap
             io::copy(
-                &mut res.body_mut().with_config().limit(DRIVE_MAX as u64).reader(),
+                &mut idle::Beating(res.body_mut().with_config().limit(DRIVE_MAX as u64).reader()),
                 &mut f,
             )?;
             f.sync_all()
@@ -94,22 +115,86 @@ pub fn fetch(url: &str, part: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
+/// GET `url` whole into memory, up to `max` bytes (a stored chat file the player takes).
+pub fn fetch_bytes(url: &str, max: u64) -> Result<Vec<u8>, String> {
+    let mut res = agent(10).get(url).call().map_err(|e| e.to_string())?;
+    if !res.status().is_success() {
+        return Err(text_of(&mut res, "error").unwrap_or_else(|| format!("download failed ({})", res.status())));
+    }
+    res.body_mut()
+        .with_config()
+        .limit(max)
+        .read_to_vec()
+        .map_err(|e| e.to_string())
+}
+
 /// POST the file's bytes to the room (a bare body: no Content-Type), its blob or the room's words.
 fn post(url: &str, path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("The file can't be read: {e}"))?;
-    let mut res = agent(0)
-        .post(url)
-        .send(&bytes[..])
-        .map_err(|_| "Couldn't reach the room.".to_owned())?;
-    let status = res.status();
-    let body = res.body_mut().read_to_string().unwrap_or_default();
-    let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+    let f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
+    let len = f.metadata().map_err(|e| format!("The file can't be read: {e}"))?.len();
+    post_reader(url, f, len, |_| {})
+}
+
+/// POST `len` bytes read from `body` to the room's `jam/<ticket>` (a chat file's: the room posts its message when they
+/// land), calling `progress(bytes sent so far)` as they go; the room's blob, or its words.
+pub fn post_reader(url: &str, body: impl Read, len: u64, progress: impl FnMut(u64)) -> Result<String, String> {
+    let (status, v) = send_body(url, body, len, progress)?;
     match v.get("blob").and_then(Value::as_str) {
         Some(blob) if status.is_success() => Ok(blob.to_owned()),
-        _ => Err(v
-            .get("error")
-            .and_then(Value::as_str)
-            .map_or_else(|| format!("The upload failed ({}).", status.as_u16()), str::to_owned)),
+        _ => Err(refusal(status, &v)),
+    }
+}
+
+/// POST a file to the room to keep in its Drive (`jam/file/<message id>?key=`): the room streams it on to Google, and
+/// answers ok or its words.
+pub fn keep_reader(url: &str, body: impl Read, len: u64) -> Result<(), String> {
+    let (status, v) = send_body(url, body, len, |_| {})?;
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(refusal(status, &v))
+    }
+}
+
+fn refusal(status: ureq::http::StatusCode, v: &Value) -> String {
+    v.get("error")
+        .and_then(Value::as_str)
+        .map_or_else(|| format!("The upload failed ({}).", status.as_u16()), str::to_owned)
+}
+
+fn send_body(
+    url: &str,
+    body: impl Read,
+    len: u64,
+    mut progress: impl FnMut(u64),
+) -> Result<(ureq::http::StatusCode, Value), String> {
+    let mut sent = 0u64;
+    let mut body = Counting(body, &mut |n| {
+        sent += n as u64;
+        progress(sent);
+    });
+    let mut res = agent(0)
+        .post(url)
+        .header("Content-Length", len.to_string())
+        .send(ureq::SendBody::from_reader(&mut body))
+        .map_err(|_| "Couldn't reach the room.".to_owned())?;
+    let status = res.status();
+    let text = res.body_mut().read_to_string().unwrap_or_default();
+    Ok((status, serde_json::from_str::<Value>(&text).unwrap_or_default()))
+}
+
+/// A reader that says how much each read gave.
+struct Counting<'a, R>(R, &'a mut dyn FnMut(usize));
+
+impl<R: Read> Read for Counting<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if idle::given_up() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, idle::STALLED));
+        }
+        let n = self.0.read(buf)?;
+        idle::beat(); // a watched transfer's sign of life
+        (self.1)(n);
+        Ok(n)
     }
 }
 
@@ -136,7 +221,8 @@ fn drive_put(session: &str, path: &Path) -> Result<String, String> {
         let mut res = agent
             .put(session)
             .header("Content-Range", &range)
-            .send(&buf[..n])
+            .header("Content-Length", n.to_string())
+            .send(ureq::SendBody::from_reader(&mut idle::Beating(&buf[..n])))
             .map_err(|_| "Couldn't reach Google Drive.".to_owned())?;
         if res.status().as_u16() == 308 {
             let has = res
@@ -160,6 +246,22 @@ fn drive_put(session: &str, path: &Path) -> Result<String, String> {
     Err("Google Drive kept asking for the file again.".into())
 }
 
+/// A file's whole audio, read from disk a packet at a time (the compressed file is never in memory too).
+fn decode_file(from: &Path) -> Option<pf_files::Decoded> {
+    let mut d = pf_files::Decoded {
+        samples: Vec::new(),
+        rate: 0,
+        channels: 0,
+    };
+    pf_files::decode_chunks(from, |rate, channels, s| {
+        (d.rate, d.channels) = (rate, channels);
+        d.samples.extend_from_slice(s);
+        Ok(())
+    })
+    .ok()?;
+    (d.rate != 0 && d.channels != 0).then_some(d)
+}
+
 /// Writes `blob`'s peak file from its audio at `from`, once (one there already is kept). A file that doesn't decode
 /// gets none: its region draws without a waveform.
 pub fn write_peaks(from: &Path, dir: &Path, blob: &str) {
@@ -167,10 +269,7 @@ pub fn write_peaks(from: &Path, dir: &Path, blob: &str) {
     if out.exists() {
         return;
     }
-    let ext = from.extension().and_then(|e| e.to_str());
-    let Some(d) = fs::read(from).ok().and_then(|b| pf_files::decode(b, ext).ok()) else {
-        return;
-    };
+    let Some(d) = decode_file(from) else { return };
     let bytes: Vec<u8> = peaks(&d).into_iter().map(i8::cast_unsigned).collect();
     // written aside, then renamed: the view never reads half a file
     let tmp = out.with_extension("pk.part");
@@ -327,9 +426,9 @@ mod tests {
         t.join().unwrap();
         assert_eq!(
             cmd,
-            Some(JamCmd::Fetched {
+            Some(JamCmd::FetchFailed {
                 blob: "b2".into(),
-                ok: false
+                why: "Join the room first.".into()
             })
         );
         assert!(!part.exists() && !to.exists() && !dir.join("peaks/b2.pk").exists());
@@ -379,6 +478,50 @@ mod tests {
         let err = Err("The room is full (200 MB).".into());
         assert_eq!(cmd, Some(JamCmd::Uploaded { out: 7, result: err }));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stalled_download_gives_up_and_leaves_no_file() {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/jam/x", l.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut b = [0u8; 1024];
+            let _ = c.read(&mut b);
+            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc")
+                .unwrap();
+            std::thread::sleep(Duration::from_secs(3)); // then nothing
+        });
+        let dir = folder("stall");
+        let (part, to) = (dir.join("x.part"), dir.join("x"));
+        let at = std::time::Instant::now();
+        let r = fetch_idle(&url, &part, &to, Duration::from_millis(400));
+        assert_eq!(r, Err(idle::STALLED.to_owned()));
+        assert!(at.elapsed() < Duration::from_secs(2));
+        assert!(!part.exists() && !to.exists());
+        let _ = t.join();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+
+    fn a_streamed_post_reports_progress_and_sets_the_length() {
+        let (url, t) = serve("200 OK", "", br#"{"blob":"B1"}"#.to_vec());
+        let mut seen = Vec::new();
+        let data = vec![7u8; 100_000];
+        let r = post_reader(&format!("{url}/room/x/jam/tk"), &data[..], data.len() as u64, |n| {
+            seen.push(n);
+        });
+        assert_eq!(r, Ok("B1".into()));
+        assert_eq!(seen.last(), Some(&100_000));
+        let got = t.join().unwrap();
+        assert!(
+            String::from_utf8_lossy(&got[..200])
+                .to_lowercase()
+                .contains("content-length: 100000")
+        );
+        assert!(got.ends_with(&data));
     }
 
     #[test]

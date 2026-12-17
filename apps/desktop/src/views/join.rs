@@ -391,7 +391,8 @@ impl Shell {
         }
 
         // Discord waits in the browser: its code comes back here (accounts.md, the desktop flow)
-        if self.acct.vm.discord_waiting {
+        if self.acct.vm.discord_waiting && self.settings_ui.is_none() {
+            // (with Settings open its Account page shows this same field: one focus handle, two a11y nodes, a debug panic)
             let (t1, t2) = (this.clone(), this.clone());
             card = card
                 .child(

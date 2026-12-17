@@ -58,6 +58,9 @@ fn start_audio(
     let (mixer, mixer_task) = pf_core::spawn_mixer(saved.clone());
     let (engine, taps) = Engine::start(&settings.join("engine"), mute_audio, mixer.commands.clone());
     let engine = Arc::new(engine);
+    if cfg!(target_os = "macos") && !mute_audio {
+        pf_desktop::mixer::engine::watch_dropouts(engine.clone(), mixer.commands.clone());
+    }
     runtime.spawn(mixer_task); // after the engine started: its first changes reach it
     let (feed, mut changes) = (engine.clone(), mixer.engine);
     std::thread::spawn(move || {

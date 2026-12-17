@@ -404,6 +404,7 @@ impl Shell {
     }
 
     /// The message list with its New bar, jump pill, reply bar and typing line.
+    #[allow(clippy::too_many_lines)] // one column of the chat
     pub(super) fn render_messages(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ctx = Rc::new(RowCtx {
             chat: self.chat.clone(),
@@ -457,6 +458,18 @@ impl Shell {
                         s.mark_read();
                         cx.notify();
                     })),
+            );
+        }
+        // files on their way to the room's storage (files.ts `storeFile`: a pending card, "Uploading n%")
+        for (i, line) in self.upload_lines().into_iter().enumerate() {
+            col = col.child(
+                div()
+                    .id(SharedString::from(format!("upload-{i}")))
+                    .role(Role::Status)
+                    .px_2()
+                    .text_size(gpui::rems(12. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(line),
             );
         }
         let typing = self
