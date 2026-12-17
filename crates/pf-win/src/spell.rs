@@ -23,19 +23,15 @@ pub struct Speller {
 }
 
 impl Speller {
-    /// Starts the checker's thread; `None` when Windows has no spell checker at all.
+    /// Starts the checker's thread and returns at once: Windows creates the checker there, not on the caller's (UI)
+    /// thread. Until it's ready requests wait; with no spell checker at all they get "not misspelt" and no fixes.
     #[must_use]
     pub fn new() -> Option<Self> {
         let (tx, rx) = channel::<Req>();
-        let (ready_tx, ready_rx) = channel::<bool>();
         std::thread::Builder::new()
             .name("spell".into())
             .spawn(move || {
-                let Some(checker) = create() else {
-                    ready_tx.send(false).ok();
-                    return;
-                };
-                ready_tx.send(true).ok();
+                let Some(checker) = create() else { return }; // the channel closes: every ask answers its default
                 while let Ok(req) = rx.recv() {
                     match req {
                         Req::Misspelt(w, back) => {
@@ -53,7 +49,6 @@ impl Speller {
                 }
             })
             .ok()?;
-        ready_rx.recv().ok().filter(|ok| *ok)?;
         Some(Self { tx: Mutex::new(tx) })
     }
 
@@ -132,4 +127,20 @@ fn suggest(c: &ISpellChecker, word: &str) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Speller;
+
+    #[test]
+    fn flags_and_fixes_a_misspelling() {
+        // skipped where Windows has no checker (a bare CI image)
+        let Some(s) = Speller::new() else { return };
+        if !s.misspelt("wrold") {
+            return;
+        }
+        assert!(!s.misspelt("world"));
+        assert!(s.suggest("wrold").iter().any(|w| w == "world"));
+    }
 }

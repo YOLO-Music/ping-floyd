@@ -135,7 +135,6 @@ fn main() -> anyhow::Result<()> {
     pf_desktop::platform::mark_test_copy(args.mute_audio);
     if !args.mute_audio {
         std::thread::spawn(pf_desktop::autostart::refresh); // a Run value from an older install path
-        std::thread::spawn(pf_desktop::app_link::register); // and the pingfloyd:// scheme's
     }
     if let Some(l) = &args.link {
         let _ = links.send(l.clone());
