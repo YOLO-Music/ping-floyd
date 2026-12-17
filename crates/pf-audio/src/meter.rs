@@ -8,15 +8,18 @@ use crate::StripIndex;
 pub const MAX_STRIPS: usize = 16;
 /// Frames per published RMS value: one 30 Hz meter frame at 48 kHz.
 const WINDOW: usize = 1_600;
+/// Frames a published peak stays before a lower one replaces it: 100 ms, so every reader polling at least
+/// that often sees every peak, and no reader takes one from another.
+pub(crate) const HOLD: usize = 4_800;
 
 /// One strip's levels, linear (1.0 is full scale).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Level {
-    /// Post-fader peak since the last read.
+    /// Post-fader peak, held 100 ms.
     pub peak: f32,
     /// Post-fader RMS over the last ~33 ms.
     pub rms: f32,
-    /// The raw input's peak since the last read, before the trim (the converter-clipping check).
+    /// The raw input's peak before the trim (the converter-clipping check), held 100 ms.
     pub input_peak: f32,
 }
 
@@ -28,17 +31,14 @@ pub(crate) struct StripMeter {
 }
 
 impl StripMeter {
-    // A non-negative float's bits order like the float, so fetch_max keeps the highest.
-    pub(crate) fn input(&self, peak: f32) {
-        self.input_peak.fetch_max(peak.to_bits(), Relaxed);
-    }
-
-    pub(crate) fn post(&self, peak: f32) {
-        self.peak.fetch_max(peak.to_bits(), Relaxed);
+    fn clear(&self) {
+        for a in [&self.peak, &self.rms, &self.input_peak] {
+            a.store(0, Relaxed);
+        }
     }
 }
 
-/// Every strip's and bus's levels. The engine writes, any thread reads.
+/// Every strip's and bus's levels. The engine writes, any number of readers read; reading changes nothing.
 #[derive(Default)]
 pub struct Meters {
     strips: [StripMeter; MAX_STRIPS],
@@ -47,30 +47,33 @@ pub struct Meters {
     call_dropped: AtomicU64,
 }
 
+fn load(a: &AtomicU32) -> f32 {
+    f32::from_bits(a.load(Relaxed))
+}
+
 impl Meters {
     pub(crate) fn strip_meter(&self, strip: usize) -> Option<&StripMeter> {
         self.strips.get(strip)
     }
 
-    /// A strip's levels; reading starts its peaks over.
+    /// A strip's levels. Read at least every 100 ms to see every peak.
     pub fn strip(&self, strip: StripIndex) -> Option<Level> {
         let m = self.strips.get(strip.0)?;
-        let take = |a: &AtomicU32| f32::from_bits(a.swap(0, Relaxed));
         Some(Level {
-            peak: take(&m.peak),
-            rms: f32::from_bits(m.rms.load(Relaxed)),
-            input_peak: take(&m.input_peak),
+            peak: load(&m.peak),
+            rms: load(&m.rms),
+            input_peak: load(&m.input_peak),
         })
     }
 
-    /// The call bus's peak since the last read (unclamped: over 1.0 is over full scale).
+    /// The call bus's peak, held 100 ms (unclamped: over 1.0 is over full scale).
     pub fn call_peak(&self) -> f32 {
-        f32::from_bits(self.call_peak.swap(0, Relaxed))
+        load(&self.call_peak)
     }
 
-    /// The monitor output's peak since the last read, after its ±1 clamp.
+    /// The monitor output's peak after its ±1 clamp, held 100 ms.
     pub fn monitor_peak(&self) -> f32 {
-        f32::from_bits(self.monitor_peak.swap(0, Relaxed))
+        load(&self.monitor_peak)
     }
 
     /// Frames of call audio dropped because nobody drained the call ring in time.
@@ -78,9 +81,13 @@ impl Meters {
         self.call_dropped.load(Relaxed)
     }
 
-    pub(crate) fn buses(&self, call: f32, monitor: f32) {
-        self.call_peak.fetch_max(call.to_bits(), Relaxed);
-        self.monitor_peak.fetch_max(monitor.to_bits(), Relaxed);
+    pub(crate) fn bus_peaks(&self) -> (&AtomicU32, &AtomicU32) {
+        (&self.call_peak, &self.monitor_peak)
+    }
+
+    /// Zeroes the meters of strips at `from` and past, which the graph no longer has.
+    pub(crate) fn clear_from(&self, from: usize) {
+        self.strips.iter().skip(from).for_each(StripMeter::clear);
     }
 
     pub(crate) fn dropped(&self, frames: usize) {
@@ -88,21 +95,73 @@ impl Meters {
     }
 }
 
-/// The audio thread's running RMS sum, published once per [`WINDOW`].
+/// A peak published and held for [`HOLD`] frames, unless a higher one comes.
+#[derive(Default)]
+pub(crate) struct Hold {
+    value: f32,
+    age: usize,
+}
+
+impl Hold {
+    pub(crate) fn update(&mut self, peak: f32, frames: usize, into: &AtomicU32) {
+        if peak >= self.value || self.age >= HOLD {
+            self.value = peak;
+            self.age = 0;
+        } else {
+            self.age += frames;
+        }
+        into.store(self.value.to_bits(), Relaxed);
+    }
+}
+
+/// A strip's meter state on the audio thread: the running RMS sum, published once per [`WINDOW`], and the held
+/// peaks.
 #[derive(Default)]
 pub(crate) struct Window {
     sum: f32,
     frames: usize,
+    peak: Hold,
+    input: Hold,
 }
 
 impl Window {
-    pub(crate) fn add(&mut self, l: &[f32], r: &[f32], meter: &StripMeter) {
-        self.sum += l.iter().chain(r).map(|x| x * x).sum::<f32>();
-        self.frames += l.len();
+    pub(crate) fn input(&mut self, peak: f32, frames: usize, meter: &StripMeter) {
+        self.input.update(peak, frames, &meter.input_peak);
+    }
+
+    /// One block's post-fader peak and sum of squares (both sides).
+    pub(crate) fn post(&mut self, peak: f32, squares: f32, frames: usize, meter: &StripMeter) {
+        self.peak.update(peak, frames, &meter.peak);
+        self.sum += squares;
+        self.frames += frames;
         if self.frames >= WINDOW {
             let rms = (self.sum / (2 * self.frames) as f32).sqrt();
             meter.rms.store(rms.to_bits(), Relaxed);
-            *self = Self::default();
+            self.sum = 0.0;
+            self.frames = 0;
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp)] // exact values are the point of these tests
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    use super::{HOLD, Hold};
+
+    #[test]
+    fn a_peak_holds_then_falls_and_reading_never_clears_it() {
+        let (mut hold, at) = (Hold::default(), AtomicU32::new(0));
+        let read = || f32::from_bits(at.load(Relaxed));
+        hold.update(1.0, 480, &at);
+        for _ in 0..HOLD / 480 {
+            hold.update(0.1, 480, &at);
+            assert_eq!((read(), read()), (1.0, 1.0), "held, for every reader");
+        }
+        hold.update(0.1, 480, &at);
+        assert_eq!(read(), 0.1);
+        hold.update(0.5, 480, &at);
+        assert_eq!(read(), 0.5, "a higher one replaces it at once");
     }
 }

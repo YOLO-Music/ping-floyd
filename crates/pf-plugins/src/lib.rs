@@ -3,7 +3,7 @@
 //! Plug-ins are made, initialised and restored on the UI thread ([`Plugin`]); their [`Processor`] runs on the
 //! audio thread; the scan loads each bundle in a child process ([`scan_bundle`]). ADR-030.
 //!
-//! # Rules every backend keeps (VST3 here, AU in the `au` module)
+//! # Rules every backend keeps (VST3 here, AU on Mac in the `mac` module)
 //! - **`process` gives finite output.** A block where the plug-in failed or put out any NaN or Inf goes out as
 //!   silence (counted), so the next insert never gets one: a NaN latches in its filter or reverb state for good.
 //! - **A plug-in can ask for a restart** (VST3 `restartComponent`; AU latency and stream-format property changes).
@@ -23,6 +23,8 @@ mod alloc_check;
 mod editor;
 mod error;
 mod host;
+#[cfg(target_os = "macos")]
+pub mod mac;
 mod module;
 mod plugin;
 mod processor;

@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AccessibleAction, App, Bounds, ElementId, InteractiveElement, MouseButton, ParentElement, Pixels, Role,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb,
+    AccessibleAction, App, Bounds, DispatchPhase, ElementId, InteractiveElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb,
 };
 
 /// A slider's range and step.
@@ -79,6 +79,8 @@ pub fn slider(
             cb(range.at(f32::from(x - b.left()), f32::from(b.size.width)), w, cx);
         }
     };
+    // A drag follows the pointer anywhere in the window until the button is released.
+    let dragging = Rc::new(Cell::new(false));
     let (up, down, set, keys) = (cb.clone(), cb.clone(), cb.clone(), cb.clone());
     div()
         .id(id)
@@ -114,22 +116,31 @@ pub fn slider(
             cx.stop_propagation();
         })
         .on_mouse_down(MouseButton::Left, {
-            let at = at_mouse.clone();
-            move |e, w, cx| at(e.position.x, w, cx)
-        })
-        // shortcut: dragging works only while the pointer stays over the slider; upgrade to window-level capture.
-        .on_mouse_move(move |e, w, cx| {
-            if e.dragging() {
-                at_mouse(e.position.x, w, cx);
+            let (at, dragging) = (at_mouse.clone(), dragging.clone());
+            move |e, w, cx| {
+                dragging.set(true);
+                at(e.position.x, w, cx);
             }
         })
         .w(px(200.))
         .h(px(24.))
         .bg(rgb(0x0058_5b70))
         .child(
-            canvas(move |b, _, _| track.set(b), |_, (), _, _| {})
-                .size_full()
-                .absolute(),
+            canvas(
+                move |b, _, _| track.set(b),
+                move |_, (), window, _| {
+                    let (d, at) = (dragging.clone(), at_mouse.clone());
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                        if phase == DispatchPhase::Capture && d.get() {
+                            at(e.position.x, w, cx);
+                        }
+                    });
+                    let d = dragging.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, _, _, _| d.set(false));
+                },
+            )
+            .size_full()
+            .absolute(),
         )
         .child(div().h_full().w(gpui::relative(frac as f32)).bg(rgb(0x0089_b4fa)))
 }

@@ -238,6 +238,9 @@ crates/
   pf-dsp        our own DSP: gate, EQ, compressor, reverb, RNNoise (nnnoiseless),
                 the MP3 encoder (written fresh), resampling glue. Pure Rust.
   pf-plugins    VST3 and AU hosting: scan, load, process, state, editors (unsafe allowed)
+  pf-engine     the audio engine's own process (bin `pf-engine`: device, strips, plug-ins,
+                editors) and its client for the app: pipe, shared memory, supervisor
+                (#947; unsafe allowed in its `os` module only)
   pf-rtc        calls: peers, SDP munge, tracks, NativeAudioSource bridge, AEC3
   pf-capture    screen and app capture, WASAPI process loopback, ScreenCaptureKit, MIDI
   pf-relay      the LAN/Tailscale room host (today desktop/host.ts)
@@ -257,6 +260,7 @@ server/         TypeScript Worker, unchanged; imports the generated types
 - `pf-rtc` → `pf-audio`, `pf-proto`;
 - `pf-audio` → `pf-dsp`, and `pf-plugins` (through a trait);
 - `pf-audio-io` → `pf-audio`, `pf-plugins` → nothing of ours;
+- `pf-engine` → `pf-audio`, `pf-audio-io`, `pf-plugins` (it's where they meet, in their own process);
 - `pf-proto`, `pf-dsp` → nothing of ours.
 
 No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It talks to them through traits that `pf-desktop` wires up, so the core compiles to wasm.
@@ -271,7 +275,7 @@ No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It 
 - **Web** implements them in `pf-wasm` with browser APIs.
 - **Tests** use in-memory fakes (`pf-core/src/testing/`).
 
-`#[cfg(target_os = …)]` is allowed only inside `pf-audio-io`, `pf-plugins`, `pf-capture` and `pf-desktop`.
+`#[cfg(target_os = …)]` is allowed only inside `pf-audio-io`, `pf-plugins`, `pf-capture`, `pf-engine` and `pf-desktop`.
 
 **Why.** It keeps one core for every target and testable without devices. It's also how the phone apps can be added later (ADR-002).
 
@@ -303,6 +307,8 @@ No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It 
 - **Panics.**
   - **At FFI boundaries:** a panic never crosses one. Every callback from C or C++ (audio callbacks, plug-in host callbacks, libwebrtc observers) runs inside `std::panic::catch_unwind`.
   - **On the audio thread:** a caught panic outputs silence, marks the engine faulted, and the supervisor restarts it with the last state, as `native-host.ts` restarts pf-host today (3 crashes a minute: give up and say so).
+- **The supervisor restarts a process** (#947): the engine is its own process, `pf-engine` (ADR-030 "How it runs"), so a plug-in or driver that aborts or segfaults takes down only it. The supervisor lives in the app (`pf_engine::Client`): it spawns the engine, polls it every 20 ms, and when it exits by itself restarts it after 200 ms and sends the full state again (device, strips with their racks and bypass, mixes, monitor), which the app holds. More than 3 crashes in a minute: it gives up and says so (`Notice::GaveUp`), as pf-host's supervisor does, until the app opens a device again. The call stays up throughout: its ring in shared memory outlives the engine, and the call bus resumes in it.
+- **Crash marker:** the engine sets an atomic in shared memory to a slot's number around each call into that slot's insert (and while it loads its plug-in), and keeps `last-plugins.json` (the plug-ins live in each strip) in its state folder. After a crash the supervisor reads both: a plug-in running at two crashes within a minute gets its slot bypassed for the restart (a bypassed slot isn't loaded at all), and the UI names it and offers to turn it back on. A crash with no slot marked (a driver) blames nothing.
 - **Errors the user sees** reach the UI as data, not text built in a UI: a view model field `problem: Option<Problem>` (what's wrong and what to do, the same wording rules as today's messages).
 
 ### ADR-025: Threads, async and who owns state
@@ -353,7 +359,11 @@ Four kinds of thread, and nothing else:
 - **TONE3000** stays as today: users install the official plug-in themselves, it's never bundled, it handles NAM and its tone library itself, and the "Powered by TONE3000" credit shows on any slot that holds it.
 - **No NAM inside the app** (owner, 2026-12-16): TONE3000 already handles NAM and its library, so the app doesn't embed NeuralAmpModelerCore. That's the owner's choice, not a licence block: MPL-2.0 Eigen would be allowed now (ADR-050). Phones and the web have no amp today either, so nothing regresses.
 
-**How it runs.** The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated before the stream starts.
+**How it runs.** The engine is its own process, `pf-engine` (owner, 2026-12-16, #947; this replaces in-process plug-ins), like today's pf-host: it owns the device (WASAPI, ASIO, CoreAudio), every strip, the insert chains, meters, Listen and the jam room's audio I/O. The app keeps the UI, the network, `pf-core` and `pf-rtc`, and drives it through `pf_engine::Client`: requests on the child's stdin, events on its stdout (each a `u32` length and JSON), audio and meters in shared memory (ADR-032). A plug-in or driver crash restarts only the engine (ADR-024); the call stays up. Hearing yourself never leaves the engine (input → inserts → output in one callback), so the process adds no monitor latency; the call bus crosses one shared-memory ring, written in the same callback.
+- **Editors** are windows of the engine's own, as pf-host's were: the app sends "open the editor of strip S, slot N" and the engine's main thread (which also loads the plug-ins, as the SDK wants) runs their messages.
+- **On Mac** `pf-engine` is a helper binary inside the app bundle (`Contents/MacOS`), so the app's `NSMicrophoneUsageDescription` covers it as TCC's responsible process, as pf-host's was.
+
+The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated before the stream starts.
 - **Reordering.** A reorder or move builds the new order off-thread (the plug-in instances are moved, not recreated, so their state and their editors stay). It's sent as a new 15-entry order over the command ring and applied at the next block boundary, with a 5 ms crossfade to avoid a click.
 - **Loading.** A plug-in is created, initialised and has its state restored on the UI thread, as the VST3 SDK's threading rules require (1–52 ms per plug-in in spike M0f), never on the audio thread. Only its ready processor is handed to the audio thread.
 - **Scanning** runs out of process, as pf-host's does: a plug-in that crashes or hangs the scan is skipped and can't take the app down.
@@ -401,6 +411,7 @@ Four kinds of thread, and nothing else:
 - **Allowed:** atomics, `rtrb`, pre-allocated buffers, and calling plug-ins (which are trusted to follow the same rules; a plug-in that blocks shows up in the dropout counter).
 - **Enforcement.** Every callback body runs inside `assert_no_alloc` in debug and test builds, and the CI tests run debug builds of the engine.
 - **Graph changes are prepared off-thread and swapped by message.** The old graph goes back through a "garbage" ring to a normal thread, which drops it.
+- **Between the engine process and the app** (#947): one shared block, mapped by both (a Windows file mapping; `shm_open` + `mmap` on Mac), made by the app so it outlives an engine restart. It holds only atomics: two single-producer, single-consumer rings of interleaved stereo at 48 kHz (engine → app: the call bus, written by the device callback right after the engine renders the block; app → engine: friends' received audio, mixed onto the monitor pair in the same callback, for an ASIO or exclusive device only the engine can open), the meters, and the crash marker. Samples go in as bits through relaxed stores, published by a release store of the write position; a full ring drops the block and counts it. The callback never touches the pipe, a lock, the allocator or a syscall; an `assert_no_alloc` test runs it with the shared-memory writer. Control (requests, events) goes over the pipe, on normal threads only.
 - **A NaN guard (±64) on every strip and bus,** and the monitor output clamped to ±1, as pf-host does today.
 - **Thread priority.** Windows: MMCSS "Pro Audio". Mac: join the device's audio workgroup (`os_workgroup`). The cpal fallback uses its `realtime` feature.
   - **The exception: ASIO.** The driver owns its callback thread and sets that thread's priority itself, so the ASIO backend joins nothing. Joining MMCSS from inside `bufferSwitch` would be a syscall that can block, on a thread the driver may keep after `ASIOStop`.
@@ -439,7 +450,7 @@ Four kinds of thread, and nothing else:
 - **The toolchain.** `rust-toolchain.toml` pins one stable Rust version, edition 2024. It's bumped by its own PR.
 - **Formatting:** `rustfmt` with defaults (`max_width = 120` is the only setting).
 - **Lints,** set once in the workspace `Cargo.toml` `[workspace.lints]`, which every crate inherits:
-  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture` override it to `allow`), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
+  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture` override it to `allow`; `pf-engine` only in its `os` module: shared memory and the editor windows' messages), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
   - `clippy`: `all = "deny"`, `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks`, `todo`, `dbg_macro`, `print_stdout` = deny, plus `pedantic = "warn"` with the noisy ones allowed in one list.
 - **`unsafe`.** Every `unsafe` block has a `// SAFETY:` comment saying why it holds. Each C/C++ library gets exactly one wrapper crate, which exposes a safe API; nothing else touches its raw pointers.
 
