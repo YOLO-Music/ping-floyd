@@ -17,7 +17,7 @@ use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
 use crate::vm::{
     ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
-    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RoomVm, SearchVm,
+    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RoomVm, SearchVm, SoundsVm,
 };
 
 /// How long a friend missing after our reconnect stays on the roster (as `GHOST_MS` today).
@@ -630,6 +630,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 let fx = self.jam.command(c, self.clock.now_ms());
                 self.jam_effects(fx);
             }
+            c @ (Command::PlaySound { .. } | Command::Sounds { .. } | Command::Board(_)) => self.soundboard(c),
             Command::SetProfile(p) => {
                 // ours shows at once, as today; friends get it from the room
                 if let (true, Some(me)) = (self.is_joined(), self.room.me.clone()) {
@@ -1443,8 +1444,46 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
             ServerMsg::Jams { jams } => self.jam.list(jams),
             ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
+            ServerMsg::Board { sounds } => self.room.board = sounds,
+            ServerMsg::Sounds(a) => {
+                if let Some(v) = self.room.sounds.as_mut().filter(|v| v.q == a.q) {
+                    v.loading = false;
+                    v.results = a.results.unwrap_or_default();
+                    v.error = a.error;
+                }
+            }
+            ServerMsg::Sound { from, name, url } => self.sound(from, name, url),
             // shortcut: calls and the rest are later issues' messages; dropped here (jamSong: the jam room's, above)
             _ => {}
+        }
+    }
+
+    fn soundboard(&mut self, c: Command) {
+        match c {
+            Command::PlaySound { url } => self.send(&ClientMsg::Sound { url }),
+            Command::Sounds { q } => {
+                // the servers answer with the query trimmed and lower-cased; under 2 characters is the top list
+                let q = q.trim().to_lowercase();
+                let q = if q.chars().count() >= 2 { q } else { String::new() };
+                self.room.sounds = Some(SoundsVm {
+                    q: q.clone(),
+                    loading: true,
+                    results: Vec::new(),
+                    error: None,
+                });
+                self.send(&ClientMsg::Sounds { q });
+            }
+            Command::Board(b) => self.send(&ClientMsg::Board(b)),
+            _ => {}
+        }
+    }
+
+    /// A board sound: played only in voice, not deafened, and not from someone muted for us (Mute for me covers their
+    /// sounds too, as soundboard.ts `gotSound`).
+    fn sound(&self, from: MemberId, name: String, url: String) {
+        let muted = (self.people.members.iter()).any(|p| p.id == from && p.ears.muted);
+        if self.voice.is_some() && !self.room.call.deafened && !muted {
+            self.event(Event::Sound { from, name, url });
         }
     }
 
@@ -1558,6 +1597,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.room.open = f.open == Some(true);
         self.room.voice_channels = f.voice_channels.unwrap_or_default();
         self.take_key(f.key);
+        self.room.board = f.board;
         self.mine.extend(f.mine.unwrap_or_default());
         self.set_channels(&f.channels, &f.topics);
         self.history(f.history, true);

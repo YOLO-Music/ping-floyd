@@ -102,7 +102,7 @@ impl Shell {
             .p_2()
             .child(header)
             .children(self.render_stage(cx))
-            .child(div().flex_1().min_h(px(0.)).child(messages));
+            .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(messages));
         if let Some(n) = &self.notice {
             main = main.child(
                 div()

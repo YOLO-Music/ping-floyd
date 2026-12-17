@@ -465,6 +465,7 @@ impl Shell {
             self.focus = Some(Focus::Join);
         }
         self.room = v;
+        self.sync_feed();
         cx.notify();
     }
 
@@ -532,7 +533,8 @@ impl Shell {
             }
             // shortcut: engine commands, uploads and downloads wait for the jam engine and the app's file transfers
             // (#1021, #1023); the core keeps its outbox and retries.
-            Event::Moved | Event::Jam(_) => {}
+            // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
+            Event::Moved | Event::Jam(_) | Event::Sound { .. } => {}
         }
         cx.notify();
     }
