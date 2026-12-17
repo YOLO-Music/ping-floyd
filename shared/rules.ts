@@ -1785,7 +1785,7 @@ function eventChange(events, msg, me, { admin = false, voices = [], now = Date.n
     const title = plain(typeof msg.title === 'string' ? msg.title.replace(/\s+/g, ' ') : '', EVENTS.TITLE);
     const when = typeof msg.when === 'number' ? Math.round(msg.when) : NaN;
     if (!title) return { error: 'Give the jam a title.' };
-    if (!(when >= now - 60000 && when <= now + EVENTS.AHEAD_MS)) return { error: 'Pick a time in the coming year.' };
+    if (!(when === e.when || (when >= now - 60000 && when <= now + EVENTS.AHEAD_MS))) return { error: 'Pick a time in the coming year.' }; // the same time stays, even once started
     const { voice: _old, ...rest } = e;
     const edited = { ...rest, title, when, ...(voices.includes(msg.voice) && { voice: msg.voice }) };
     return { events: events.map((x) => (x === e ? edited : x)).sort((a, b) => a.when - b.when) };

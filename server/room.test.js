@@ -106,6 +106,8 @@ test('scheduled jams: edit by its maker or an admin only; Going stays; the same 
   a.send({ t: 'event', do: 'edit', id: ev.id, title: 'Admin jam', when: Date.now() + 9000e3, voice: 'lounge' }); // an admin
   const adm = (await a.next('events')).events[0];
   assert.deepEqual([adm.title, adm.voice, adm.going], ['Admin jam', 'lounge', ['bob', 'alice']]);
+  b.send({ t: 'event', do: 'edit', id: ev.id, title: 'Same time', when: adm.when }); // an unchanged time passes whatever it is
+  assert.equal((await a.next('events')).events[0].title, 'Same time');
   for (const x of [a, b, c]) x.ws.close();
 });
 
