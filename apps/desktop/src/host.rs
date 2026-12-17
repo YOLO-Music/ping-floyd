@@ -27,6 +27,8 @@ pub struct Host {
     /// Filled by the start task, emptied by `stop`.
     relay: Arc<Mutex<Option<Relay>>>,
     busy: Option<Busy>,
+    /// Held by a start or stop task while it runs, so quitting waits for it.
+    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Host {
@@ -39,6 +41,7 @@ impl Host {
             loopback_only,
             relay: Arc::default(),
             busy: None,
+            gate: Arc::default(),
         }
     }
 
@@ -79,7 +82,9 @@ impl Host {
             data_file: self.dir.join("chat.json"),
         };
         let (dir, held) = (self.dir.clone(), self.relay.clone());
+        let guard = self.gate.clone().try_lock_owned();
         self.rt.spawn(async move {
+            let _guard = guard;
             std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the server's folder: {e}"))?;
             let relay = Relay::start(opts).await.map_err(|e| match e {
                 pf_relay::StartError::Listen(e) => format!("Could not host on port {port}: {e}"),
@@ -96,7 +101,9 @@ impl Host {
     pub fn stop(&mut self) -> JoinHandle<()> {
         let relay = slot(&self.relay).take();
         self.busy = Some(Busy::Stopping);
+        let guard = self.gate.clone().try_lock_owned();
         self.rt.spawn(async move {
+            let _guard = guard;
             if let Some(r) = relay {
                 let _ = tokio::time::timeout(STOP_TIMEOUT, r.close()).await;
             }
@@ -113,6 +120,12 @@ const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 impl Drop for Host {
     fn drop(&mut self) {
         // quitting: the chat must reach the disk, so wait (briefly) here, off any runtime
+        if Handle::try_current().is_err() {
+            let gate = self.gate.clone();
+            let _ = self
+                .rt
+                .block_on(async { tokio::time::timeout(STOP_TIMEOUT, gate.lock()).await });
+        }
         if let Some(r) = slot(&self.relay).take()
             && Handle::try_current().is_err()
         {

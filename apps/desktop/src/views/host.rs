@@ -123,6 +123,7 @@ impl Shell {
         let p = pal();
         let ui = &self.host_ui;
         let running = ui.host.port();
+        let shown = running.or_else(|| ui.host.busy().and_then(|_| ui.port.read(cx).text().parse().ok()));
         let field = |name: &'static str, input: &Entity<TextInput>| {
             div()
                 .flex()
@@ -154,7 +155,7 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(field("Server password", &ui.password))
-            .child(match running {
+            .child(match shown {
                 // the port can't change while hosting: show it, not the field
                 Some(port) => field_text("Port", port.to_string()),
                 None => field("Port", &ui.port),
