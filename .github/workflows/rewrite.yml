@@ -7,6 +7,8 @@ on:
     branches: [rewrite, 'rw/**']
   push:
     branches: [rewrite]
+  # the merge queue tests each PR on top of what's queued before it, so two PRs that pass alone can't break `rewrite` together
+  merge_group:
   workflow_dispatch: # run the installer builds on demand, e.g. on a PR branch
 
 permissions:
@@ -123,7 +125,7 @@ jobs:
   # package-mac holds a scarce macOS runner). A red one on `rewrite` is fixed forward at once by the lead.
   package-mac:
     runs-on: macos-latest
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -145,7 +147,7 @@ jobs:
 
   package-windows:
     runs-on: windows-latest
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
