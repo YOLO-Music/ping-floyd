@@ -13,10 +13,17 @@ pub use mac::{
     set_start_with_computer, start_with_computer,
 };
 
+mod overlay;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
+mod win_taskbar;
+#[cfg(windows)]
+pub mod win_toast;
+#[cfg(windows)]
 pub use win::{Tray, hide_app};
+#[cfg(windows)]
+pub use win_taskbar::{flash as flash_taskbar, reapply as reapply_badge, set_badge};
 
 /// The window's close button hides the app to a tray icon instead of quitting (#1082).
 pub const HAS_TRAY: bool = cfg!(any(target_os = "macos", windows));
@@ -153,9 +160,17 @@ pub fn dock_recents_on() -> Option<bool> {
 #[cfg(not(target_os = "macos"))]
 pub fn set_app_menu(_cx: &mut App) {}
 
-/// Shows `badge` on the Dock icon. Does nothing off Mac yet.
-#[cfg(not(target_os = "macos"))]
+/// Shows `badge` on the Dock icon. Does nothing here.
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn set_badge(_badge: Badge) {}
+
+/// Flashes the taskbar button until the window is brought forward. Windows only (the Dock bounce is GPUI's).
+#[cfg(not(windows))]
+pub fn flash_taskbar() {}
+
+/// Puts the unread badge on the taskbar button again after the window came back from the tray. Windows only.
+#[cfg(not(windows))]
+pub fn reapply_badge() {}
 
 /// Whether the app may use `what` now. Only reads it: the first use asks. Always allowed off Mac yet.
 #[cfg(not(target_os = "macos"))]
