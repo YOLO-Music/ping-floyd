@@ -369,6 +369,8 @@ pub struct JamState {
     /// The voice channel we're in (`jam:<id>` for a song's), and the room's names by member id.
     voice: Option<String>,
     names: BTreeMap<u64, String>,
+    /// Who is in each song's jam voice (`jam:<song id>`), by song id.
+    voices: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -595,6 +597,18 @@ impl JamState {
         self.admin = admin;
         let mut fx = Effects::default();
         self.names = members.iter().map(|m| (u64::from(m.id.0), m.name.clone())).collect();
+        let mut voices: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for m in members {
+            if let Voice::In(c) = &m.voice
+                && let Some(id) = c.strip_prefix("jam:")
+            {
+                voices.entry(id.to_owned()).or_default().push(m.name.clone());
+            }
+        }
+        if voices != self.voices {
+            self.voices = voices;
+            self.touch();
+        }
         let voice = members
             .iter()
             .find(|m| Some(&m.id) == self.me.as_ref())
@@ -1329,6 +1343,12 @@ impl JamState {
             transfers: self.transfers(),
             status: self.status.clone(),
             moving: self.moving_vm(),
+            voices: self.voices.clone(),
+            voice: self
+                .voice
+                .as_deref()
+                .and_then(|v| v.strip_prefix("jam:"))
+                .map(str::to_owned),
             together: self.together_vm(),
         };
     }

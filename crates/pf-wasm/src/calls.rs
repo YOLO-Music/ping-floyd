@@ -52,12 +52,33 @@ pub(crate) struct Media {
     cams: HashMap<u32, MediaStream>,
     /// The mic's level meter (its own context, resumed in taps), made the first time the mixer asks.
     meter: Option<(AudioContext, AnalyserNode)>,
+    /// Settings: the input and output device ids (empty: the browser's default).
+    mic_id: String,
+    sink: String,
     /// Our screen share while it's on, with its caps (width, height, fps) for the senders; friends' shares we receive.
     share: Option<(MediaStream, (u32, u32, u32))>,
     shares: HashMap<u32, MediaStream>,
     /// The To call strip's Trim in dB. Not 0: the mic goes through `trimmed` (a gain), else it is sent direct.
     trim_db: f64,
     trimmed: Option<(AudioContext, GainNode, MediaStreamTrack)>,
+    /// The friends watching our share now (they said so), for the sharer's chips.
+    watchers: Vec<u32>,
+}
+
+/// `setSinkId` on an `<audio>` or an `AudioContext` where the browser has it (Chrome, Edge; not Safari or Firefox's
+/// context): those keep playing from the default device.
+fn set_sink(target: &JsValue, id: &str) {
+    let f = js_sys::Reflect::get(target, &"setSinkId".into()).ok();
+    if let Some(f) = f.as_ref().and_then(|f| f.dyn_ref::<js_sys::Function>()) {
+        // a refused sink (a stale id) leaves the default device; the rejection is dropped, not left unhandled
+        if let Ok(p) = f.call1(target, &id.into())
+            && let Some(p) = p.dyn_ref::<js_sys::Promise>()
+        {
+            let nothing = Closure::once(|_: JsValue| ());
+            let _ = p.catch(&nothing);
+            nothing.forget(); // it runs after this returns
+        }
+    }
 }
 
 /// The page's end: the mic, the speaker path and the audio's resume (`App`'s methods).
@@ -77,6 +98,14 @@ impl Handle {
         let constraints = js_sys::JSON::parse(
             r#"{"audio":{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":true,"autoGainControl":true}}"#,
         )?;
+        let mic_id = self.media.borrow().mic_id.clone();
+        if !mic_id.is_empty() {
+            // ideal, not exact: a device that was unplugged falls back to the default instead of failing the join
+            let audio = js_sys::Reflect::get(&constraints, &"audio".into())?;
+            let ideal = js_sys::Object::new();
+            js_sys::Reflect::set(&ideal, &"ideal".into(), &mic_id.into())?;
+            js_sys::Reflect::set(&audio, &"deviceId".into(), &ideal)?;
+        }
         let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
         let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
             .await?
@@ -233,6 +262,11 @@ impl Handle {
         let _ = self.tx.send(In::Watch(MemberId(id), on));
     }
 
+    /// The friends (ids) watching our share now.
+    pub(crate) fn watchers(&self) -> Vec<u32> {
+        self.media.borrow().watchers.clone()
+    }
+
     /// Sets the To call strip's Trim (dB, ±24): 0 sends the mic direct (no added delay), else through a gain.
     pub(crate) fn set_trim(&self, db: f64) {
         let mut m = self.media.borrow_mut();
@@ -240,7 +274,8 @@ impl Handle {
         m.trim_db = db.clamp(-24.0, 24.0);
         let gain = 10f32.powf(m.trim_db as f32 / 20.0);
         if let Some((ctx, g, _)) = &m.trimmed {
-            g.gain().set_value(gain);
+            // a short ramp, so dragging the fader doesn't click
+            let _ = g.gain().set_target_at_time(gain, ctx.current_time(), 0.015);
             let _ = ctx.resume();
         } else if m.trim_db != 0.0
             && let Some(mic) = m.mic.clone().filter(live)
@@ -306,6 +341,23 @@ impl Handle {
         }
         drop(m);
         let _ = self.tx.send(In::Speaker);
+    }
+
+    /// The microphone the next join opens (settings; empty: the default). shortcut: a mic already open stays until the
+    /// next join, switch it live if people ask.
+    pub(crate) fn set_input(&self, id: &str) {
+        id.clone_into(&mut self.media.borrow_mut().mic_id);
+    }
+
+    /// Where friends are heard (settings; empty: the default): what plays now moves, and what comes later starts there.
+    pub(crate) fn set_output(&self, id: &str) {
+        let mut m = self.media.borrow_mut();
+        id.clone_into(&mut m.sink);
+        if let Some(actx) = &m.actx {
+            set_sink(actx, id);
+        }
+        drop(m);
+        let _ = self.tx.send(In::Speaker); // the streams start again on the new sink
     }
 
     /// Called in every tap: starts the speaker path's sound.
@@ -786,6 +838,16 @@ impl Calls {
         }
     }
 
+    /// Tells the page who watches our share (those who said so while we send one).
+    fn publish_watchers(&self) {
+        let mut on: Vec<u32> = (self.peers.iter())
+            .filter(|(_, p)| p.watched == Some(true) && !p.share_out.is_empty())
+            .map(|(id, _)| id.0)
+            .collect();
+        on.sort_unstable();
+        self.media.borrow_mut().watchers = on;
+    }
+
     fn attach_share(&mut self, id: &MemberId, share: Option<&MediaStream>) {
         let Some(peer) = self.peers.get_mut(id) else { return };
         match (share, peer.share_out.is_empty()) {
@@ -802,6 +864,7 @@ impl Calls {
             }
             _ => {}
         }
+        self.publish_watchers();
     }
 
     /// Our camera came on or went off: every call sends it (labelled first) or stops sending it.
@@ -835,6 +898,7 @@ impl Calls {
 
     fn close(&mut self, id: &MemberId) {
         self.peers.remove(id);
+        self.publish_watchers();
         self.playing.retain(|p| p.from != *id);
         self.labels.remove(id); // a rebuilt call labels again before its offer
         self.cam_labels.remove(id);
@@ -882,6 +946,7 @@ impl Calls {
                 if let Some(peer) = self.peers.get_mut(&from) {
                     peer.watched = Some(watch);
                 }
+                self.publish_watchers();
                 if let Some(peer) = self.peers.get(&from) {
                     self.tune(peer);
                 }
@@ -1040,6 +1105,10 @@ impl Calls {
             let audio = HtmlAudioElement::new().ok()?;
             audio.set_autoplay(true);
             audio.set_src_object(Some(&stream));
+            let sink = self.media.borrow().sink.clone();
+            if !sink.is_empty() {
+                set_sink(&audio, &sink);
+            }
             web_sys::window()?.document()?.body()?.append_child(&audio).ok()?;
             Some(Out::Element(audio))
         });

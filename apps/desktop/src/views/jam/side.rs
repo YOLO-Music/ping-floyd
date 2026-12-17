@@ -1,0 +1,464 @@
+//! The jam room's side panel (#1167, #1168): the song's own chat (replies, reactions, edits, pins, unread), and the jam
+//! voice button (#1165). The chat is the room's text channel `jam:<song id>`; the core keeps it in `ChatVm.songs`.
+
+use gpui::{
+    AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::*, px, rgb,
+};
+use pf_core::Command;
+use pf_core::{ChannelVm, ChatVm, MessageVm};
+use pf_proto::{MsgId, Reply};
+
+use super::{JamView, LIT, btn, ibtn};
+use crate::palette::pal;
+use crate::widgets::TextInput;
+
+/// What fills the panel beside the tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Side {
+    #[default]
+    None,
+    Chat,
+}
+
+/// What the message box is doing: sending, answering a message, or changing one of ours.
+#[derive(Debug, Clone, Default)]
+pub(super) enum Compose {
+    #[default]
+    New,
+    Reply(Reply),
+    Edit(MsgId),
+}
+
+/// The song chat's state in the view.
+pub(super) struct SongChat {
+    pub chat: ChatVm,
+    pub input: gpui::Entity<TextInput>,
+    pub compose: Compose,
+    pub picked: Option<MsgId>,
+    pub scroll: ScrollHandle,
+    /// The last message we scrolled to, so a new one (not a redraw) moves the list.
+    pub scrolled: Option<usize>,
+}
+
+const QUICK: [&str; 5] = ["👍", "❤️", "😂", "🔥", "🎸"];
+
+impl SongChat {
+    pub fn new(cx: &mut Context<JamView>) -> Self {
+        let me = cx.weak_entity();
+        let input = cx.new(|cx| {
+            TextInput::new("Song chat message", "Message the song", cx).on_submit(move |t, _, cx| {
+                let t = t.to_owned();
+                me.update(cx, |s, cx| s.chat_submit(&t, cx)).ok();
+            })
+        });
+        Self {
+            chat: ChatVm::default(),
+            input,
+            compose: Compose::New,
+            picked: None,
+            scroll: ScrollHandle::new(),
+            scrolled: None,
+        }
+    }
+}
+
+impl JamView {
+    /// The open song's chat, if the room has sent it.
+    fn song_channel(&self) -> Option<&ChannelVm> {
+        let id = self.song_id.as_deref()?;
+        let name = format!("jam:{id}");
+        self.sc.chat.songs.iter().find(|c| c.name == name)
+    }
+
+    fn chan_name(&self) -> Option<String> {
+        self.song_id.as_ref().map(|id| format!("jam:{id}"))
+    }
+
+    fn chat_cmd(&self, c: Command) {
+        let _ = self.commands.send(c); // the Store ends only when the app closes
+    }
+
+    pub(super) fn set_chat(&mut self, chat: ChatVm, cx: &mut Context<Self>) {
+        self.sc.chat = chat;
+        // read as it arrives while the panel is open
+        if self.side == Side::Chat
+            && let (Some(ch), Some(name)) = (self.song_channel(), self.chan_name())
+            && ch.unread > 0
+        {
+            self.chat_cmd(Command::MarkRead { channel: name });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::Focusable as _;
+        if self.side == Side::Chat {
+            self.side = Side::None;
+            window.focus(&self.focus, cx);
+        } else {
+            self.side = Side::Chat;
+            if let Some(name) = self.chan_name() {
+                self.chat_cmd(Command::MarkRead { channel: name });
+            }
+            let h = self.sc.input.focus_handle(cx);
+            window.focus(&h, cx);
+        }
+        cx.notify();
+    }
+
+    /// Enter in the message box.
+    fn chat_submit(&mut self, text: &str, cx: &mut Context<Self>) {
+        let (Some(channel), text) = (self.chan_name(), text.trim()) else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        match std::mem::take(&mut self.sc.compose) {
+            Compose::Edit(id) => self.chat_cmd(Command::Edit {
+                channel,
+                id,
+                text: text.to_owned(),
+            }),
+            Compose::Reply(r) => self.chat_cmd(Command::SendChat {
+                channel,
+                text: text.to_owned(),
+                reply: Some(r),
+            }),
+            Compose::New => self.chat_cmd(Command::SendChat {
+                channel,
+                text: text.to_owned(),
+                reply: None,
+            }),
+        }
+        // deferred: the box is still inside its own submit
+        let input = self.sc.input.clone();
+        cx.defer(move |cx| input.update(cx, |t, cx| t.set_text("", cx)));
+        self.sc.scrolled = None;
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_lines)] // one message: its reply, reactions and the tools it opens
+    fn message_row(&self, m: &MessageVm, i: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(channel) = self.chan_name() else {
+            return div().into_any_element();
+        };
+        let picked = m.id.as_ref().is_some_and(|id| self.sc.picked.as_ref() == Some(id));
+        let mut head = format!("{}  {}", m.name, crate::views::time::clock(&m.ts));
+        if m.edited {
+            head.push_str(" (edited)");
+        }
+        if m.pinned {
+            head.push_str(" 📌");
+        }
+        let mut row = div()
+            .id(("jam-msg", i))
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(format!("{head}: {}", m.text)))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .when(picked, |d| d.bg(rgb(pal().row)))
+            .hover(|d| d.bg(rgb(pal().hover)))
+            .child(div().text_size(px(11.)).text_color(rgb(pal().muted)).child(head));
+        if let Some(r) = &m.reply {
+            row = row.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(pal().muted))
+                    .border_l_2()
+                    .border_color(rgb(pal().muted))
+                    .pl_1()
+                    .child(format!("{}: {}", r.name, r.text.chars().take(80).collect::<String>())),
+            );
+        }
+        row = row.child(div().text_size(px(13.)).child(m.text.clone()));
+        if !m.reactions.is_empty() {
+            let mut chips = div().flex().flex_wrap().gap_1();
+            for (k, r) in m.reactions.iter().enumerate() {
+                let (ch, id, emoji) = (channel.clone(), m.id.clone(), r.emoji.clone());
+                chips = chips.child(
+                    btn(
+                        format!("jam-react-{i}-{k}"),
+                        format!("{} {}", r.emoji, r.who.len()),
+                        &format!("{} reacted {}", r.who.join(", "), r.emoji),
+                    )
+                    .when(r.mine, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
+                    .on_click(cx.listener(move |s, _, _, _| {
+                        if let Some(id) = id.clone() {
+                            s.chat_cmd(Command::React {
+                                channel: ch.clone(),
+                                id,
+                                emoji: emoji.clone(),
+                            });
+                        }
+                    })),
+                );
+            }
+            row = row.child(chips);
+        }
+        if let Some(id) = m.id.clone() {
+            row = row.on_click(cx.listener({
+                let id = id.clone();
+                move |s, _, _, cx| {
+                    s.sc.picked = if s.sc.picked.as_ref() == Some(&id) {
+                        None
+                    } else {
+                        Some(id.clone())
+                    };
+                    cx.notify();
+                }
+            }));
+            if picked {
+                let mut tools = div().flex().flex_wrap().gap_1();
+                for (k, e) in QUICK.iter().enumerate() {
+                    let (ch, id, e) = (channel.clone(), id.clone(), (*e).to_owned());
+                    tools = tools.child(
+                        btn(format!("jam-quick-{i}-{k}"), e.clone(), &format!("React {e}")).on_click(cx.listener(
+                            move |s, _, _, _| {
+                                s.chat_cmd(Command::React {
+                                    channel: ch.clone(),
+                                    id: id.clone(),
+                                    emoji: e.clone(),
+                                });
+                            },
+                        )),
+                    );
+                }
+                let reply = Reply {
+                    id: id.clone(),
+                    name: m.name.clone(),
+                    text: m.text.clone(),
+                };
+                tools = tools.child(btn(("jam-reply", i), "Reply", "Reply").on_click(cx.listener(
+                    move |s, _, window, cx| {
+                        s.sc.compose = Compose::Reply(reply.clone());
+                        let h = gpui::Focusable::focus_handle(s.sc.input.read(cx), cx);
+                        window.focus(&h, cx);
+                        cx.notify();
+                    },
+                )));
+                let (ch, pid, pinned) = (channel.clone(), id.clone(), m.pinned);
+                tools = tools.child(
+                    btn(("jam-pin", i), if pinned { "Unpin" } else { "Pin" }, "Pin or unpin").on_click(cx.listener(
+                        move |s, _, _, _| {
+                            s.chat_cmd(Command::Pin {
+                                channel: ch.clone(),
+                                id: pid.clone(),
+                                pinned: !pinned,
+                            });
+                        },
+                    )),
+                );
+                if m.mine {
+                    let (eid, text) = (id.clone(), m.text.clone());
+                    tools = tools.child(btn(("jam-edit", i), "Edit", "Edit your message").on_click(cx.listener(
+                        move |s, _, window, cx| {
+                            s.sc.compose = Compose::Edit(eid.clone());
+                            s.sc.input.update(cx, |t, cx| t.set_text(&text, cx));
+                            let h = gpui::Focusable::focus_handle(s.sc.input.read(cx), cx);
+                            window.focus(&h, cx);
+                            cx.notify();
+                        },
+                    )));
+                }
+                if m.mine {
+                    let (ch, did) = (channel.clone(), id.clone());
+                    tools = tools.child(btn(("jam-del-msg", i), "Delete", "Delete your message").on_click(
+                        cx.listener(move |s, _, _, cx| {
+                            s.chat_cmd(Command::Delete {
+                                channel: ch.clone(),
+                                id: did.clone(),
+                            });
+                            s.sc.picked = None;
+                            cx.notify();
+                        }),
+                    ));
+                }
+                row = row.child(tools);
+            }
+        }
+        row.into_any_element()
+    }
+
+    /// The chat panel under the tracks' right edge, when open.
+    pub(super) fn render_side(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        if self.side != Side::Chat {
+            return None;
+        }
+        let msgs: Vec<MessageVm> = self.song_channel().map_or_else(Vec::new, |c| c.messages.clone());
+        let n = msgs.len();
+        if self.sc.scrolled != Some(n) {
+            self.sc.scrolled = Some(n);
+            self.sc.scroll.scroll_to_bottom();
+        }
+        let rows: Vec<_> = msgs
+            .iter()
+            .enumerate()
+            .skip(n.saturating_sub(200))
+            .map(|(i, m)| self.message_row(m, i, cx))
+            .collect();
+        let bar = match &self.sc.compose {
+            Compose::New => None,
+            c => Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .text_size(px(11.))
+                    .text_color(rgb(pal().muted))
+                    .child(match c {
+                        Compose::Reply(r) => format!("Replying to {}", r.name),
+                        _ => "Editing your message".to_owned(),
+                    })
+                    .child(btn("jam-compose-x", "×", "Cancel").on_click(cx.listener(|s, _, _, cx| {
+                        s.sc.compose = Compose::New;
+                        s.sc.input.update(cx, |t, cx| t.set_text("", cx));
+                        cx.notify();
+                    }))),
+            ),
+        };
+        Some(
+            div()
+                .id("jam-chat-panel")
+                .role(Role::Group)
+                .aria_label("Song chat")
+                .w(px(300.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .border_l_1()
+                .border_color(rgb(pal().row))
+                .bg(rgb(pal().panel))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .h(px(34.))
+                        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Song chat"))
+                        .child(
+                            ibtn("jam-chat-x", "x", "Close the song chat", false, LIT)
+                                .on_click(cx.listener(|s, _, window, cx| s.toggle_chat(window, cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("jam-chat-list")
+                        .role(Role::List)
+                        .aria_label("Messages")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.sc.scroll)
+                        .children(rows)
+                        .when(n == 0, |d| {
+                            d.child(
+                                div()
+                                    .p_2()
+                                    .text_color(rgb(pal().muted))
+                                    .child("Nothing here yet. Say something about the song."),
+                            )
+                        }),
+                )
+                .children(bar)
+                .child(div().p_2().child(self.sc.input.clone())),
+        )
+    }
+
+    /// The Chat button for the control bar, with the unread count.
+    pub(super) fn chat_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let (unread, mentions) = self.song_channel().map_or((0, 0), |c| (c.unread, c.mentions));
+        let on = self.side == Side::Chat;
+        let tip = match (unread, mentions) {
+            (0, _) => "Song chat".to_owned(),
+            (u, 0) => format!("Song chat, {u} unread"),
+            (u, m) => format!("Song chat, {u} unread, {m} mention you"),
+        };
+        ibtn("jam-chat", "message-square", &tip, on, LIT)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .when(unread > 0 && !on, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .right(px(0.))
+                        .px(px(4.))
+                        .rounded_full()
+                        .bg(rgb(pal().error))
+                        .text_size(px(9.))
+                        .text_color(rgb(pal().on_accent))
+                        .child(unread.to_string()),
+                )
+            })
+            .relative()
+            .on_click(cx.listener(|s, _, window, cx| s.toggle_chat(window, cx)))
+    }
+
+    /// Join jam voice · N here / Leave jam voice (#1165): the channel is `jam:<song id>`.
+    pub(super) fn voice_button(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let id = self.song_id.clone()?;
+        let here = self.vm.voices.get(&id).map_or(0, Vec::len);
+        let mine = self.vm.voice.as_deref() == Some(id.as_str());
+        let label = if mine {
+            "Leave jam voice".to_owned()
+        } else if here > 0 {
+            format!("Join jam voice · {here} here")
+        } else {
+            "Join jam voice".to_owned()
+        };
+        let who = self.vm.voices.get(&id).map(|v| v.join(", ")).filter(|w| !w.is_empty());
+        let tip = who.map_or_else(|| label.clone(), |w| format!("{label}: {w}"));
+        Some(
+            btn("jam-voice", label, &tip)
+                .flex_none()
+                .aria_toggled(if mine { Toggled::True } else { Toggled::False })
+                .when(mine, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let to = if s.vm.voice.as_deref() == Some(id.as_str()) {
+                        None
+                    } else {
+                        Some(format!("jam:{id}"))
+                    };
+                    s.chat_cmd(Command::SetVoice(to));
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
+impl JamView {
+    /// Whether `v`'s open song is the one a link asked for.
+    pub(super) fn vm_open_is(&self, v: &pf_core::jam::vm::JamVm) -> bool {
+        v.open
+            .as_ref()
+            .is_some_and(|o| o.song.is_some() && self.link_song.as_deref() == Some(o.id.as_str()))
+    }
+
+    /// "Open at bar N" (a shared spot): the song opens, and the playhead goes to the bar once it has arrived.
+    pub fn open_at(&mut self, id: &str, bar: u32, cx: &mut Context<Self>) {
+        if !self.vm.songs.iter().any(|s| s.id == id) {
+            self.status = Some("That song is gone.".into());
+            return cx.notify();
+        }
+        self.link_song = Some(id.to_owned());
+        self.go_bar = Some(bar);
+        if self.song_id.as_deref() != Some(id) {
+            self.commands
+                .send(Command::Jam(pf_core::jam::state::JamCmd::Open(id.to_owned())))
+                .ok();
+        } else if let Some(s) = self.song.clone() {
+            self.go_bar = None;
+            self.seek(f64::from(bar.saturating_sub(1)) * s.bar());
+        }
+        cx.notify();
+    }
+}

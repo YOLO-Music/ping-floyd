@@ -8,6 +8,8 @@ mod browser;
 mod calls;
 #[cfg(target_arch = "wasm32")]
 mod files;
+#[cfg(target_arch = "wasm32")]
+mod notify;
 
 pub use address::room_url;
 #[cfg(target_arch = "wasm32")]

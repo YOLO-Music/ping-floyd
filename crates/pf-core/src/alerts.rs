@@ -2,7 +2,8 @@
 //! `badgeOf`, `muteOn`) and of the `@mention` match (`mentionOf` in shared/rules.ts). Pure, so every UI shares them.
 
 /// A channel's bell: All, Only @mentions or Nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Level {
     All,
     #[default]
@@ -72,7 +73,7 @@ pub fn alert_of(a: AlertIn) -> Alert {
 }
 
 /// The taskbar or Dock badge: a number, or a dot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Badge {
     pub count: u32,
     pub dot: bool,
