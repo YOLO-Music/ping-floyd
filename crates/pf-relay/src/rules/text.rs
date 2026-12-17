@@ -1433,25 +1433,30 @@ mod tests {
         let custom = magic_parse(
             &json!({ "custom": [{ "word": "zap", "style": "flash", "emoji": ["⚡"], "sound": "pop", "on": true }] }),
         );
-        let ids = |t: &str, m: &Magic| magic_markers(t, m).iter().map(Value::to_string).collect::<Vec<_>>();
+        // Values, not JSON text: serde_json's preserve_order (on workspace-wide via GPUI) changes key order.
+        let ids = |t: &str, m: &Magic| magic_markers(t, m);
+        let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
         let zap = r#"{"emoji":["⚡"],"sound":"pop","style":"flash"}"#;
         assert_eq!(
             ids("rain and pizza! zap", &custom),
-            vec![zap.to_string(), r#"{"id":"rain"}"#.into(), r#"{"id":"pizza"}"#.into()]
+            vec![v(zap), v(r#"{"id":"rain"}"#), v(r#"{"id":"pizza"}"#)]
         );
         assert_eq!(
             ids("Happy Birthday icecream", &custom),
-            vec![r#"{"id":"birthday"}"#, r#"{"id":"icecream"}"#]
+            vec![v(r#"{"id":"birthday"}"#), v(r#"{"id":"icecream"}"#)]
         );
-        assert_eq!(ids("ZAAAP lit fire", &custom), vec![zap, r#"{"id":"fire"}"#]);
-        assert_eq!(ids("🔥🔥 gg ggs", &custom), vec![r#"{"id":"fire"}"#, r#"{"id":"gg"}"#]);
+        assert_eq!(ids("ZAAAP lit fire", &custom), vec![v(zap), v(r#"{"id":"fire"}"#)]);
+        assert_eq!(
+            ids("🔥🔥 gg ggs", &custom),
+            vec![v(r#"{"id":"fire"}"#), v(r#"{"id":"gg"}"#)]
+        );
         assert_eq!(
             ids("ice-cream cats", &custom),
-            vec![r#"{"id":"icecream"}"#, r#"{"id":"cat"}"#]
+            vec![v(r#"{"id":"icecream"}"#), v(r#"{"id":"cat"}"#)]
         );
         assert_eq!(
             ids("rainbow, snowing, storms, boo", &custom),
-            vec![r#"{"id":"storm"}"#, r#"{"id":"snow"}"#, r#"{"id":"rainbow"}"#]
+            vec![v(r#"{"id":"storm"}"#), v(r#"{"id":"snow"}"#), v(r#"{"id":"rainbow"}"#)]
         );
         assert!(
             ids(

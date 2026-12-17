@@ -32,11 +32,10 @@ impl Counters {
 
     /// [`crate::Stream::ended`].
     pub(crate) fn ended(&self) -> Option<Error> {
-        self.ended.get().cloned().or_else(|| {
-            self.reset
-                .load(Relaxed)
-                .then(|| Error::Driver("the driver asked to be reset".into()))
-        })
+        self.ended
+            .get()
+            .cloned()
+            .or_else(|| self.reset.load(Relaxed).then_some(Error::Reset))
     }
 }
 
@@ -184,7 +183,7 @@ mod tests {
         let counters = Counters::default();
         assert!(counters.ended().is_none());
         counters.reset.store(true, Relaxed);
-        assert!(matches!(counters.ended(), Some(Error::Driver(_))));
+        assert!(matches!(counters.ended(), Some(Error::Reset)));
         let _ = counters.ended.set(Error::DeviceGone);
         assert!(
             matches!(counters.ended(), Some(Error::DeviceGone)),

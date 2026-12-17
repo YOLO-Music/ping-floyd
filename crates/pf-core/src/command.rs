@@ -165,8 +165,6 @@ pub enum Command {
         presence: Option<Presence>,
         activity: Option<String>,
     },
-    /// An admin's request to the room (kick, ban, channels, password, open, delete room …); a member's is refused.
-    Admin(AdminReq),
     /// Change our name.
     Rename(String),
     /// Our profile picture (a JPEG data URL, the UI crops it to 128 px), or `None` to remove it. Kept across joins and
@@ -174,6 +172,8 @@ pub enum Command {
     SetAvatar(Option<String>),
     /// Our name colour and font, and about me. Kept across joins and sent after every welcome.
     SetProfile(Profile),
+    /// An admin request (or `/claim`, `/ee`): the room checks we may, and answers with a notice.
+    Admin(AdminReq),
     /// The jam room (jam-next.md).
     Jam(crate::jam::state::JamCmd),
 }

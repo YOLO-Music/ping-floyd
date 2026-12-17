@@ -1,4 +1,4 @@
-//! `CoreMIDI`: inputs (events in, with timestamps) and outputs (send).
+//! `CoreMIDI`: inputs, their events with timestamps.
 
 use std::ffi::c_void;
 use std::ptr::{NonNull, addr_of, null_mut};
@@ -9,10 +9,9 @@ use std::time::Instant;
 use block2::{DynBlock, RcBlock};
 use objc2_core_foundation::{CFRetained, CFString};
 use objc2_core_midi::{
-    MIDIClientCreateWithBlock, MIDIClientRef, MIDIEndpointRef, MIDIEventList, MIDIEventPacket, MIDIGetDestination,
-    MIDIGetNumberOfDestinations, MIDIGetNumberOfSources, MIDIGetSource, MIDIInputPortCreateWithProtocol,
-    MIDIObjectGetIntegerProperty, MIDIObjectGetStringProperty, MIDIObjectRef, MIDIOutputPortCreate,
-    MIDIPortConnectSource, MIDIPortDispose, MIDIPortRef, MIDIProtocolID, MIDISendEventList, kMIDIPropertyDisplayName,
+    MIDIClientCreateWithBlock, MIDIClientRef, MIDIEndpointRef, MIDIEventList, MIDIEventPacket, MIDIGetNumberOfSources,
+    MIDIGetSource, MIDIInputPortCreateWithProtocol, MIDIObjectGetIntegerProperty, MIDIObjectGetStringProperty,
+    MIDIObjectRef, MIDIPortConnectSource, MIDIPortDispose, MIDIPortRef, MIDIProtocolID, kMIDIPropertyDisplayName,
     kMIDIPropertyUniqueID,
 };
 
@@ -24,18 +23,11 @@ const QUEUE: usize = 1024;
 
 #[allow(clippy::unnecessary_wraps)] // the platform contract
 pub(crate) fn midi_inputs() -> Result<Vec<MidiPort>, CaptureError> {
-    Ok(ports(true))
-}
-
-/// MIDI outputs. shortcut: not in #987's API yet (proposed on #985); wire it into lib.rs once it is.
-#[allow(dead_code)] // until then only the tests use it
-#[allow(clippy::unnecessary_wraps)] // as above
-pub(crate) fn midi_outputs() -> Result<Vec<MidiPort>, CaptureError> {
-    Ok(ports(false))
+    Ok(ports())
 }
 
 pub(crate) fn open_midi(id: &MidiPortId) -> Result<MidiInput, CaptureError> {
-    let source = find(id, true)?;
+    let source = find(id)?;
     let client = client()?;
     let (tx, events) = sync_channel(QUEUE);
     let receive = RcBlock::new(move |list: NonNull<MIDIEventList>, _: *mut c_void| {
@@ -71,56 +63,6 @@ pub(crate) fn open_midi(id: &MidiPortId) -> Result<MidiInput, CaptureError> {
     Ok(MidiInput { events, running })
 }
 
-/// An open MIDI output. shortcut: Mac-only until #987's API has outputs (proposed on #985).
-#[allow(dead_code)] // as `midi_outputs`
-pub(crate) struct MidiOut {
-    port: MIDIPortRef,
-    dest: MIDIEndpointRef,
-}
-
-#[allow(dead_code)] // as `midi_outputs`
-pub(crate) fn open_midi_out(id: &MidiPortId) -> Result<MidiOut, CaptureError> {
-    let dest = find(id, false)?;
-    let mut port: MIDIPortRef = 0;
-    // SAFETY: a valid client, name and out pointer.
-    check(unsafe {
-        MIDIOutputPortCreate(
-            client()?,
-            &CFString::from_str("Ping Floyd out"),
-            NonNull::from(&mut port),
-        )
-    })?;
-    Ok(MidiOut { port, dest })
-}
-
-#[allow(dead_code)] // as `midi_outputs`
-impl MidiOut {
-    /// Sends one short message now.
-    pub(crate) fn send(&self, message: &[u8]) -> Result<(), CaptureError> {
-        let word = to_ump(message).ok_or(CaptureError::Os("not a short MIDI message".into()))?;
-        let mut words = [0; 64];
-        words[0] = word;
-        let mut list = MIDIEventList {
-            protocol: MIDIProtocolID::Protocol_1_0,
-            numPackets: 1,
-            packet: [MIDIEventPacket {
-                timeStamp: 0,
-                wordCount: 1,
-                words,
-            }],
-        };
-        // SAFETY: our own port, a destination CoreMIDI listed, and a one-packet list; time 0 is now.
-        check(unsafe { MIDISendEventList(self.port, self.dest, NonNull::from(&mut list)) })
-    }
-}
-
-impl Drop for MidiOut {
-    fn drop(&mut self) {
-        // SAFETY: our own port.
-        unsafe { MIDIPortDispose(self.port) };
-    }
-}
-
 /// The process's one `CoreMIDI` client.
 fn client() -> Result<MIDIClientRef, CaptureError> {
     static CLIENT: OnceLock<Result<MIDIClientRef, CaptureError>> = OnceLock::new();
@@ -152,22 +94,14 @@ fn block_ptr<F: ?Sized>(block: &RcBlock<F>) -> *mut DynBlock<F> {
     std::ptr::from_ref::<DynBlock<F>>(block).cast_mut()
 }
 
-/// The sources (inputs) or destinations (outputs) `CoreMIDI` lists now.
-fn endpoints(input: bool) -> Vec<MIDIEndpointRef> {
+/// The sources (inputs) `CoreMIDI` lists now.
+fn sources() -> Vec<MIDIEndpointRef> {
     // SAFETY: plain `CoreMIDI` getters; each index is below the count just read.
-    unsafe {
-        if input {
-            (0..MIDIGetNumberOfSources()).map(|i| MIDIGetSource(i)).collect()
-        } else {
-            (0..MIDIGetNumberOfDestinations())
-                .map(|i| MIDIGetDestination(i))
-                .collect()
-        }
-    }
+    unsafe { (0..MIDIGetNumberOfSources()).map(|i| MIDIGetSource(i)).collect() }
 }
 
-fn ports(input: bool) -> Vec<MidiPort> {
-    endpoints(input)
+fn ports() -> Vec<MidiPort> {
+    sources()
         .into_iter()
         .filter_map(|e| {
             Some(MidiPort {
@@ -195,10 +129,10 @@ fn name(object: MIDIObjectRef) -> String {
     }
 }
 
-/// The source (an input) or destination (an output) a port id names, if it's still listed.
-fn find(id: &MidiPortId, input: bool) -> Result<MIDIEndpointRef, CaptureError> {
+/// The source a port id names, if it's still listed.
+fn find(id: &MidiPortId) -> Result<MIDIEndpointRef, CaptureError> {
     let wanted: i32 = id.as_str().parse().map_err(|_| CaptureError::NotFound)?;
-    endpoints(input)
+    sources()
         .into_iter()
         .find(|&e| unique_id(e) == Some(wanted))
         .ok_or(CaptureError::NotFound)
@@ -249,74 +183,49 @@ fn from_ump(word: u32) -> Option<([u8; 3], u8)> {
     Some(([status, d1 & 0x7F, d2 & 0x7F], len))
 }
 
-/// A short MIDI 1.0 message as a one-word packet (group 0).
-fn to_ump(message: &[u8]) -> Option<u32> {
-    let (&status, data) = message.split_first()?;
-    let kind: u32 = match status {
-        0x80..=0xEF => 2,
-        0xF1..=0xF3 | 0xF6 | 0xF8..=0xFF => 1,
-        _ => return None,
-    };
-    let (_, len) = from_ump(kind << 28 | u32::from(status) << 16)?;
-    if message.len() != usize::from(len) || data.iter().any(|&d| d >= 0x80) {
-        return None;
-    }
-    let d = |i: usize| u32::from(data.get(i).copied().unwrap_or(0));
-    Some(kind << 28 | u32::from(status) << 16 | d(0) << 8 | d(1))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn short_messages_round_trip_through_ump() {
-        for m in [
-            &[0x90, 60, 100][..],
-            &[0x80, 60, 0],
-            &[0xB3, 64, 127],
-            &[0xC1, 5],
-            &[0xE0, 0, 64],
-            &[0xF8],
-            &[0xF2, 1, 2],
+    fn one_word_packets_give_short_messages() {
+        for (word, m) in [
+            (0x2090_3C64, &[0x90, 60, 100][..]),
+            (0x2080_3C00, &[0x80, 60, 0]),
+            (0x20B3_407F, &[0xB3, 64, 127]),
+            (0x20C1_0500, &[0xC1, 5]),
+            (0x20E0_0040, &[0xE0, 0, 64]),
+            (0x10F8_0000, &[0xF8]),
+            (0x10F2_0102, &[0xF2, 1, 2]),
         ] {
-            let word = to_ump(m).unwrap();
             let (bytes, len) = from_ump(word).unwrap();
             assert_eq!(&bytes[..usize::from(len)], m);
             assert_eq!(ump_words(word), 1);
         }
-        assert_eq!(to_ump(&[0x90, 60, 100]), Some(0x2090_3C64));
-        assert!(to_ump(&[0x90, 60]).is_none()); // short
-        assert!(to_ump(&[0x90, 60, 200]).is_none()); // a data byte with the top bit
-        assert!(to_ump(&[0xF0, 1, 0xF7]).is_none()); // SysEx
         assert!(from_ump(0x3001_0203).is_none()); // a SysEx packet
         assert!(from_ump(0x4090_3C00).is_none()); // MIDI 2.0
         assert_eq!(ump_words(0x4090_3C00), 2);
     }
 
-    /// Through two virtual endpoints of our own: nothing is sent to a real device.
+    /// Through a virtual source of our own: no real device is involved.
     #[test]
     #[ignore = "needs CoreMIDI's server (run on a Mac: cargo test -p pf-capture -- --ignored)"]
-    fn loopback_through_our_own_virtual_endpoints() {
-        use objc2_core_midi::{
-            MIDIDestinationCreateWithProtocol, MIDIEndpointDispose, MIDIReceivedEventList, MIDISourceCreateWithProtocol,
-        };
+    fn events_from_our_own_virtual_source() {
+        use objc2_core_midi::{MIDIEndpointDispose, MIDIReceivedEventList, MIDISourceCreateWithProtocol};
         use std::time::Duration;
 
         let client = client().unwrap();
         let note = [0x90, 60, 100];
-        let one = |message: &[u8]| {
-            let mut words = [0; 64];
-            words[0] = to_ump(message).unwrap();
-            MIDIEventList {
-                protocol: MIDIProtocolID::Protocol_1_0,
-                numPackets: 1,
-                packet: [MIDIEventPacket {
-                    timeStamp: 0,
-                    wordCount: 1,
-                    words,
-                }],
-            }
+        let mut words = [0; 64];
+        words[0] = 0x2090_3C64; // the note on, as a one-word packet
+        let mut list = MIDIEventList {
+            protocol: MIDIProtocolID::Protocol_1_0,
+            numPackets: 1,
+            packet: [MIDIEventPacket {
+                timeStamp: 0,
+                wordCount: 1,
+                words,
+            }],
         };
 
         // in: a virtual source of ours, listed as an input, opened, then fed
@@ -339,44 +248,16 @@ mod tests {
                 .any(|p| p.id == id && p.name == "pf-capture test in")
         );
         let input = open_midi(&id).unwrap();
-        let mut list = one(&note);
         // SAFETY: our own source and a one-packet list.
         check(unsafe { MIDIReceivedEventList(source, NonNull::from(&mut list)) }).unwrap();
         let got = input.events.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(got.message(), note);
         assert!(got.at <= Instant::now());
 
-        // out: a virtual destination of ours, listed as an output, sent to
-        let (tx, rx) = std::sync::mpsc::channel();
-        let read = RcBlock::new(move |list: NonNull<MIDIEventList>, _: *mut c_void| {
-            // SAFETY: CoreMIDI passes a valid list for this call.
-            for_each_message(unsafe { list.as_ref() }, |_, bytes, len| {
-                drop(tx.send(bytes[..usize::from(len)].to_vec()));
-            });
-        });
-        let mut dest = 0;
-        // SAFETY: a valid client, name, out pointer and block (kept alive below).
-        check(unsafe {
-            MIDIDestinationCreateWithProtocol(
-                client,
-                &CFString::from_str("pf-capture test out"),
-                MIDIProtocolID::Protocol_1_0,
-                NonNull::from(&mut dest),
-                block_ptr(&read),
-            )
-        })
-        .unwrap();
-        let id = MidiPortId(unique_id(dest).unwrap().to_string());
-        assert!(midi_outputs().unwrap().iter().any(|p| p.id == id));
-        open_midi_out(&id).unwrap().send(&note).unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), note);
-        assert!(open_midi_out(&id).unwrap().send(&[0x90, 60]).is_err()); // not a whole message
-
         drop(input);
-        // SAFETY: our own endpoints.
+        // SAFETY: our own endpoint.
         unsafe {
             MIDIEndpointDispose(source);
-            MIDIEndpointDispose(dest);
         }
         assert_eq!(open_midi(&MidiPortId("1".into())).err(), Some(CaptureError::NotFound));
     }

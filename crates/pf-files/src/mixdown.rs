@@ -8,7 +8,7 @@ use crate::Error;
 /// The jam room's sample rate: every position here is in samples at it.
 pub const RATE: u32 = 48_000;
 /// main's cap on an Export (export-file.js MAX): 30 minutes.
-const MAX: u64 = RATE as u64 * 60 * 30;
+pub const MAX: u64 = RATE as u64 * 60 * 30;
 
 /// A piece of a track that plays (jam-pass.ts `playable`'s `Played`), with its decoded audio at [`RATE`].
 pub struct MixClip<'a> {

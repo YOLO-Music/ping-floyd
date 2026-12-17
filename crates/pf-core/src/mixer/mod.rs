@@ -1,0 +1,877 @@
+//! The mixer (#957, ADR-030): its state, the commands the mixer window sends, what it asks of the audio engine, and
+//! the [`MixerVm`] the window draws. One owner, the mixer task (ADR-025). What it asks of the engine is plain data
+//! ([`EngineChange`]) that `pf-desktop` maps onto `pf-engine`'s wire: `pf-core` never depends on the audio crates
+//! (ADR-020), so it compiles to wasm.
+//!
+//! Saved as today: the inputs under `inputs` (mixer.js's fields, ADR-040), Protect under `protect` (`on`/`off`).
+//! Each strip's 15 slots are Next's own, under `rack:<key>` (pf-audio's `Rack` JSON).
+
+mod vm;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tokio::sync::{mpsc, watch};
+
+use crate::helpers::presets::{Json, input_of};
+use crate::platform::{MaybeSend, Storage};
+use crate::vm::Revised;
+
+pub use vm::{GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
+
+/// Insert slots per strip (ADR-030, Logic's count).
+pub const SLOTS: usize = 15;
+/// The fader's bottom, dB: shown as −∞, sent as silence (fader.ts `FLOOR`).
+pub const FLOOR_DB: f32 = -60.0;
+/// A gate's threshold until one is set (mixer.js).
+pub const GATE_DB: f32 = -50.0;
+/// Most strips one engine runs (pf-audio's `MAX_STRIPS`).
+const MAX_STRIPS: usize = 16;
+/// Built-ins the owner cut (#869): a saved slot holding one is dropped with a note (#993).
+const CUT: &[(&str, &str)] = &[
+    ("builtin:reverb", "Reverb"),
+    ("builtin:delay", "Delay"),
+    ("builtin:eq", "EQ"),
+    ("builtin:compressor", "Compressor"),
+];
+/// Strip colours (mixer.js `STRIP_COLORS`); no colour picked: one by its place.
+pub const COLORS: &[(&str, &str)] = &[
+    ("red", "#f23f43"),
+    ("orange", "#f0883e"),
+    ("yellow", "#f2c94c"),
+    ("green", "#3ecf6e"),
+    ("teal", "#2dbdb6"),
+    ("blue", "#00a8fc"),
+    ("purple", "#a970ff"),
+    ("pink", "#ec6cb9"),
+];
+
+/// A strip, stable while the mixer runs (its place can change).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StripId(pub u32);
+
+/// One insert slot of one strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotAt {
+    pub strip: StripId,
+    /// 0 to 14.
+    pub slot: usize,
+}
+
+/// A plug-in the scan found, as the slot picker lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plugin {
+    /// As racks save it (`VST3-…`, an AU's).
+    pub uid: String,
+    pub name: String,
+    pub vendor: String,
+}
+
+/// What the mixer window asks (ADR-026).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MixerCommand {
+    /// Add input: a device input (`id`, its `label`), as a Low latency strip or a mic strip.
+    AddInput {
+        id: String,
+        label: String,
+        low_latency: bool,
+    },
+    /// Its × (never the last strip).
+    Remove(StripId),
+    /// Move a strip to place `to` (its grip: a drag, ← →, or its menu).
+    Move {
+        strip: StripId,
+        to: usize,
+    },
+    Fader {
+        strip: StripId,
+        db: f32,
+    },
+    /// −1 (left) to 1 (right).
+    Pan {
+        strip: StripId,
+        pan: f32,
+    },
+    /// −24 to +24 dB.
+    Trim {
+        strip: StripId,
+        db: f32,
+    },
+    Send {
+        strip: StripId,
+        on: bool,
+    },
+    Mute {
+        strip: StripId,
+        on: bool,
+    },
+    Listen {
+        strip: StripId,
+        on: bool,
+    },
+    Solo {
+        strip: StripId,
+        on: bool,
+    },
+    /// The Low latency lamp: on puts the strip on the instrument track (and unmutes it, as today).
+    LowLatency {
+        strip: StripId,
+        on: bool,
+    },
+    /// A mic strip's noise gate.
+    Gate {
+        strip: StripId,
+        on: bool,
+    },
+    /// Its threshold, dBFS (−100 to 0); moves live.
+    Threshold {
+        strip: StripId,
+        db: f32,
+    },
+    /// Up to 24 characters; empty goes back to the default name.
+    Name {
+        strip: StripId,
+        name: String,
+    },
+    /// One of [`COLORS`]' names, or `None` for the one by its place.
+    Color {
+        strip: StripId,
+        color: Option<String>,
+    },
+    /// Protect from clipping, on the master (To call).
+    Protect(bool),
+    /// Put a scanned plug-in in a slot (empty, or replace), or empty it with `None`.
+    Place {
+        at: SlotAt,
+        uid: Option<String>,
+    },
+    Bypass {
+        at: SlotAt,
+        on: bool,
+    },
+    /// A slot dragged onto another: within a strip the ones between shift over; onto another strip the two swap;
+    /// `copy` (Alt/Option-drag) puts a copy there, state and all.
+    MoveInsert {
+        from: SlotAt,
+        to: SlotAt,
+        copy: bool,
+    },
+    /// Open a slot's plug-in editor (the engine's own window).
+    OpenEditor(SlotAt),
+    /// The scan's plug-ins, for the slot picker.
+    Plugins(Vec<Plugin>),
+    /// Send the whole state again: the engine just started.
+    Resync,
+    /// A plug-in's state changed in the engine (a knob in its editor): kept with its slot, if `uid` still sits there.
+    SlotState {
+        strip: usize,
+        slot: usize,
+        uid: String,
+        state: String,
+    },
+    /// The engine couldn't load the insert at strip `strip` (its place), slot `slot`.
+    InsertFailed {
+        strip: usize,
+        slot: usize,
+        reason: String,
+    },
+}
+
+/// A strip's mix as the engine takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // one lamp each, as the engine's
+pub struct EngineMix {
+    pub trim_db: f32,
+    /// −100 or lower is silence.
+    pub fader_db: f32,
+    pub pan: f32,
+    pub send: bool,
+    pub listen: bool,
+    pub solo: bool,
+    pub mute: bool,
+}
+
+/// Which device input feeds a strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineInput {
+    Mono(u16),
+    /// This channel and the next.
+    Stereo(u16),
+}
+
+/// One slot's insert as the engine loads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineSlot {
+    pub uid: String,
+    pub name: String,
+    /// Its saved state, base64, as the plug-in gave it.
+    pub state: Option<String>,
+    pub bypass: bool,
+}
+
+/// One strip as the engine builds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineStrip {
+    pub input: EngineInput,
+    pub mix: EngineMix,
+    /// On the instrument track instead of the voice track (every Low latency strip).
+    pub instrument: bool,
+    /// A mic strip's gate: (on, threshold dBFS).
+    pub gate: Option<(bool, f32)>,
+    pub slots: Vec<Option<EngineSlot>>,
+}
+
+/// What the mixer asks of the engine; strips are by place, as the engine numbers them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EngineChange {
+    /// Every strip, replacing the running ones.
+    Strips(Vec<EngineStrip>),
+    Mix {
+        strip: usize,
+        mix: EngineMix,
+    },
+    /// The monitor master: on while any strip listens or is soloed.
+    Monitor {
+        on: bool,
+    },
+    Place {
+        strip: usize,
+        slot: usize,
+        insert: Option<EngineSlot>,
+    },
+    Bypass {
+        strip: usize,
+        slot: usize,
+        on: bool,
+    },
+    OpenEditor {
+        strip: usize,
+        slot: usize,
+    },
+    /// A drag within a strip: slot `i` takes what was in `order[i]` (the running plug-ins move, nothing reloads).
+    Reorder {
+        strip: usize,
+        order: Vec<usize>,
+    },
+    /// Two slots swap, on two strips, plug-ins and all.
+    Move {
+        from: (usize, usize),
+        to: (usize, usize),
+    },
+    Protect {
+        on: bool,
+    },
+    Gate {
+        strip: usize,
+        on: bool,
+        threshold_db: f32,
+    },
+}
+
+/// A saved input, mixer.js's fields; the ones the mixer doesn't use yet ride along in `rest`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Input {
+    #[serde(default)]
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+    /// `guitar`: Low latency (kept so today's app still reads it).
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    /// The fader, linear.
+    #[serde(default = "one")]
+    gain: f64,
+    /// In 1 or In 2 (0 or 1); none: both. A float: the cleaned JSON keeps numbers as JS does.
+    #[serde(default)]
+    channel: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    threshold: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trim: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pan: Option<f32>,
+    #[serde(default)]
+    muted: bool,
+    #[serde(default = "yes")]
+    send: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    gate: bool,
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+fn yes() -> bool {
+    true
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+/// A saved slot: pf-audio's `SavedInsert`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Saved {
+    uid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    bypass: bool,
+}
+
+/// Next's saved strip (pf-audio's `Rack`, its slots only; the rest kept as it was).
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct RackFile {
+    #[serde(default)]
+    slots: Vec<Option<Saved>>,
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+#[derive(Clone, Debug)]
+struct Slot {
+    saved: Saved,
+    /// The engine couldn't load it.
+    failed: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct Strip {
+    id: StripId,
+    input: Input,
+    slots: [Option<Slot>; SLOTS],
+    /// Never saved: Listen on speakers would feed back at launch.
+    listen: bool,
+    solo: bool,
+    /// A one-line note: what a saved rack held that Next no longer has.
+    note: Option<String>,
+}
+
+impl Strip {
+    fn low_latency(&self) -> bool {
+        self.input.kind.is_some()
+    }
+
+    /// Mic strips have the gate; Low latency strips (their sound is the rack's) and apps don't.
+    fn has_gate(&self) -> bool {
+        !self.low_latency() && self.input.app.is_none()
+    }
+
+    fn rack_key(&self) -> String {
+        self.input.key.clone().unwrap_or_else(|| format!("strip{}", self.id.0))
+    }
+}
+
+/// The mixer's state. [`Mixer::apply`] changes it and says what the engine must hear; [`Mixer::vm`] draws it.
+pub struct Mixer {
+    strips: Vec<Strip>,
+    next: u32,
+    protect: bool,
+    plugins: Vec<Plugin>,
+}
+
+fn to_db(gain: f64) -> f32 {
+    if gain <= 0.001 {
+        FLOOR_DB
+    } else {
+        20.0 * gain.log10() as f32
+    }
+}
+
+fn from_db(db: f32) -> f64 {
+    if db <= FLOOR_DB {
+        0.0
+    } else {
+        10f64.powf(f64::from(db) / 20.0)
+    }
+}
+
+impl Mixer {
+    /// The saved mix, or one default input (the system's mic) when nothing is saved.
+    pub fn load(st: &impl Storage) -> Self {
+        let inputs: Vec<Input> = st
+            .get("inputs")
+            .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| input_of(&Json::from_value(v)))
+            .filter_map(|j| serde_json::from_value(j.to_value()).ok())
+            .take(MAX_STRIPS)
+            .collect();
+        let mut m = Self {
+            strips: Vec::new(),
+            next: 0,
+            protect: st.get("protect").as_deref() != Some("off"),
+            plugins: Vec::new(),
+        };
+        for input in inputs {
+            m.push(input, st);
+        }
+        if m.strips.is_empty() {
+            m.push(new_input(String::new(), String::new(), false), st);
+        }
+        m
+    }
+
+    fn push(&mut self, input: Input, st: &impl Storage) {
+        let mut strip = Strip {
+            id: StripId(self.next),
+            input,
+            slots: [const { None }; SLOTS],
+            listen: false,
+            solo: false,
+            note: None,
+        };
+        self.next += 1;
+        let rack: RackFile = st
+            .get(&format!("rack:{}", strip.rack_key()))
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let mut cut = Vec::new();
+        let kept = rack.slots.into_iter().take(SLOTS).map(|s| {
+            s.filter(|s| match CUT.iter().find(|(uid, _)| *uid == s.uid) {
+                Some((_, name)) => {
+                    cut.push(*name);
+                    false
+                }
+                None => true,
+            })
+        });
+        for (slot, saved) in strip.slots.iter_mut().zip(kept) {
+            *slot = saved.map(|saved| Slot { saved, failed: None });
+        }
+        // #993: dropped on import, one line on the strip
+        strip.note = match cut.as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} was removed: add a plug-in for it")),
+            many => Some(format!("{} were removed: add plug-ins for them", many.join(", "))),
+        };
+        self.strips.push(strip);
+    }
+
+    /// Everything the engine needs after a start (or its restart): the strips, the monitor and Protect.
+    pub fn start(&self) -> Vec<EngineChange> {
+        vec![
+            self.layout(),
+            EngineChange::Monitor { on: self.monitor() },
+            EngineChange::Protect { on: self.protect },
+        ]
+    }
+
+    fn layout(&self) -> EngineChange {
+        EngineChange::Strips(self.strips.iter().map(|s| self.engine_strip(s)).collect())
+    }
+
+    fn monitor(&self) -> bool {
+        self.strips.iter().any(|s| s.listen || s.solo)
+    }
+
+    fn fader_max(&self) -> f32 {
+        // +18 dB with a Low latency strip: a quiet capture needs ~+13 to sit with voices (mixer.js)
+        if self.strips.iter().any(Strip::low_latency) {
+            18.0
+        } else {
+            6.0
+        }
+    }
+
+    fn engine_mix(&self, s: &Strip) -> EngineMix {
+        let db = to_db(s.input.gain).min(self.fader_max());
+        EngineMix {
+            trim_db: s.input.trim.unwrap_or(0.0),
+            fader_db: if db <= FLOOR_DB { -100.0 } else { db },
+            pan: s.input.pan.unwrap_or(0.0),
+            send: s.input.send,
+            listen: s.listen,
+            solo: s.solo,
+            mute: s.input.muted,
+        }
+    }
+
+    fn engine_strip(&self, s: &Strip) -> EngineStrip {
+        EngineStrip {
+            // shortcut: In 1/In 2 of the engine's one device; picking a strip's device lands with device settings.
+            input: s
+                .input
+                .channel
+                .map_or(EngineInput::Stereo(0), |c| EngineInput::Mono(c as u16)),
+            mix: self.engine_mix(s),
+            instrument: s.low_latency(),
+            gate: s
+                .has_gate()
+                .then(|| (s.input.gate, s.input.threshold.unwrap_or(GATE_DB))),
+            slots: s
+                .slots
+                .iter()
+                .map(|x| x.as_ref().map(|x| self.engine_slot(&x.saved)))
+                .collect(),
+        }
+    }
+
+    fn engine_slot(&self, s: &Saved) -> EngineSlot {
+        EngineSlot {
+            uid: s.uid.clone(),
+            name: self.plugin_name(&s.uid),
+            state: s.state.clone(),
+            bypass: s.bypass,
+        }
+    }
+
+    fn plugin_name(&self, uid: &str) -> String {
+        self.plugins
+            .iter()
+            .find(|p| p.uid == uid)
+            .map_or_else(|| uid.to_owned(), |p| p.name.clone())
+    }
+
+    fn at(&self, id: StripId) -> Option<usize> {
+        self.strips.iter().position(|s| s.id == id)
+    }
+
+    /// Applies one command, saves what it changed, and gives what the engine must hear.
+    pub fn apply(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
+        use MixerCommand as C;
+        let out = match cmd {
+            C::Protect(on) => {
+                self.protect = on;
+                st.set("protect", if on { "on" } else { "off" });
+                return vec![EngineChange::Protect { on }];
+            }
+            C::Resync => return self.start(),
+            C::Plugins(list) => {
+                self.plugins = list;
+                return vec![];
+            }
+            C::SlotState {
+                strip,
+                slot,
+                uid,
+                state,
+            } => {
+                if let Some(Some(s)) = self.strips.get_mut(strip).and_then(|s| s.slots.get_mut(slot))
+                    && s.saved.uid == uid
+                {
+                    s.saved.state = Some(state);
+                    self.save_rack(strip, st);
+                }
+                return vec![];
+            }
+            C::InsertFailed { strip, slot, reason } => {
+                if let Some(Some(s)) = self.strips.get_mut(strip).and_then(|s| s.slots.get_mut(slot)) {
+                    s.failed = Some(reason);
+                }
+                return vec![];
+            }
+            C::AddInput { id, label, low_latency } => {
+                if self.strips.len() >= MAX_STRIPS {
+                    return vec![];
+                }
+                self.push(new_input(id, label, low_latency), st);
+                vec![self.layout()]
+            }
+            C::Remove(id) => match self.at(id) {
+                Some(i) if self.strips.len() > 1 => {
+                    let gone = self.strips.remove(i);
+                    st.remove(&format!("rack:{}", gone.rack_key()));
+                    vec![self.layout(), EngineChange::Monitor { on: self.monitor() }]
+                }
+                _ => return vec![],
+            },
+            C::Move { strip, to } => match self.at(strip) {
+                Some(i) if i != to.min(self.strips.len() - 1) => {
+                    let s = self.strips.remove(i);
+                    self.strips.insert(to.min(self.strips.len()), s);
+                    vec![self.layout()]
+                }
+                _ => return vec![],
+            },
+            C::LowLatency { strip, on } => {
+                let Some(i) = self.at(strip) else { return vec![] };
+                let s = &mut self.strips[i];
+                if s.low_latency() == on || s.input.app.is_some() {
+                    return vec![];
+                }
+                s.input.kind = on.then(|| "guitar".to_owned());
+                if on {
+                    s.input.muted = false;
+                }
+                vec![self.layout()]
+            }
+            C::Gate { strip, on } => return self.gate(strip, st, |i| i.gate = on),
+            C::Threshold { strip, db } => {
+                return self.gate(strip, st, |i| i.threshold = Some(db.clamp(-100.0, 0.0)));
+            }
+            C::Place { .. } | C::Bypass { .. } | C::MoveInsert { .. } | C::OpenEditor(_) => {
+                return self.slot_command(cmd, st);
+            }
+            C::Name { strip, name } => return self.looks(strip, st, |i| i.name = clean_name(&name)),
+            C::Color { strip, color } => {
+                let color = color.filter(|c| COLORS.iter().any(|(n, _)| n == c));
+                return self.looks(strip, st, |i| i.color = color);
+            }
+            mix => return self.mix(&mix, st),
+        };
+        self.save_inputs(st);
+        out
+    }
+
+    /// Fader, pan, trim and the lamps: one strip's mix, plus the monitor when Listen or Solo moved.
+    fn mix(&mut self, cmd: &MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
+        use MixerCommand as C;
+        let max = self.fader_max();
+        let (C::Fader { strip, .. }
+        | C::Pan { strip, .. }
+        | C::Trim { strip, .. }
+        | C::Send { strip, .. }
+        | C::Mute { strip, .. }
+        | C::Listen { strip, .. }
+        | C::Solo { strip, .. }) = cmd
+        else {
+            return vec![];
+        };
+        let Some(i) = self.at(*strip) else { return vec![] };
+        let s = &mut self.strips[i];
+        let num = |v: f32, lo: f32, hi: f32| if v.is_nan() { 0.0 } else { v.clamp(lo, hi) };
+        let mut monitor = false;
+        match cmd {
+            C::Fader { db, .. } => s.input.gain = from_db(num(*db, FLOOR_DB, max)),
+            C::Pan { pan, .. } => s.input.pan = Some(num(*pan, -1.0, 1.0)).filter(|p| p.abs() > 0.0),
+            C::Trim { db, .. } => s.input.trim = Some(num(*db, -24.0, 24.0)).filter(|t| t.abs() > 0.0),
+            C::Send { on, .. } => s.input.send = *on,
+            C::Mute { on, .. } => s.input.muted = *on,
+            C::Listen { on, .. } => (s.listen, monitor) = (*on, true),
+            C::Solo { on, .. } => (s.solo, monitor) = (*on, true),
+            _ => {}
+        }
+        let mut out = vec![EngineChange::Mix {
+            strip: i,
+            mix: self.engine_mix(&self.strips[i]),
+        }];
+        if monitor {
+            out.push(EngineChange::Monitor { on: self.monitor() });
+        } else {
+            self.save_inputs(st); // Listen and Solo are never saved
+        }
+        out
+    }
+
+    fn gate(&mut self, strip: StripId, st: &impl Storage, f: impl FnOnce(&mut Input)) -> Vec<EngineChange> {
+        let Some(i) = self.at(strip).filter(|&i| self.strips[i].has_gate()) else {
+            return vec![];
+        };
+        let input = &mut self.strips[i].input;
+        f(input);
+        let change = EngineChange::Gate {
+            strip: i,
+            on: input.gate,
+            threshold_db: input.threshold.unwrap_or(GATE_DB),
+        };
+        self.save_inputs(st);
+        vec![change]
+    }
+
+    fn looks(&mut self, strip: StripId, st: &impl Storage, f: impl FnOnce(&mut Input)) -> Vec<EngineChange> {
+        if let Some(i) = self.at(strip) {
+            f(&mut self.strips[i].input);
+            self.save_inputs(st);
+        }
+        vec![]
+    }
+
+    fn slot_command(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
+        use MixerCommand as C;
+        let find = |m: &Self, at: SlotAt| m.at(at.strip).filter(|_| at.slot < SLOTS);
+        let out = match cmd {
+            C::Place { at, uid } => {
+                let Some(i) = find(self, at) else { return vec![] };
+                let slot = uid.map(|uid| Slot {
+                    saved: Saved {
+                        uid,
+                        state: None,
+                        bypass: false,
+                    },
+                    failed: None,
+                });
+                let insert = slot.as_ref().map(|s| self.engine_slot(&s.saved));
+                self.strips[i].slots[at.slot] = slot;
+                self.save_rack(i, st);
+                vec![EngineChange::Place {
+                    strip: i,
+                    slot: at.slot,
+                    insert,
+                }]
+            }
+            C::Bypass { at, on } => {
+                let Some(i) = find(self, at) else { return vec![] };
+                let Some(s) = &mut self.strips[i].slots[at.slot] else {
+                    return vec![];
+                };
+                s.saved.bypass = on;
+                self.save_rack(i, st);
+                vec![EngineChange::Bypass {
+                    strip: i,
+                    slot: at.slot,
+                    on,
+                }]
+            }
+            C::OpenEditor(at) => match find(self, at) {
+                Some(i) if self.strips[i].slots[at.slot].is_some() => vec![EngineChange::OpenEditor {
+                    strip: i,
+                    slot: at.slot,
+                }],
+                _ => vec![],
+            },
+            C::MoveInsert { from, to, copy } => {
+                let (Some(a), Some(b)) = (find(self, from), find(self, to)) else {
+                    return vec![];
+                };
+                if self.strips[a].slots[from.slot].is_none() || (a == b && from.slot == to.slot) {
+                    return vec![];
+                }
+                if copy {
+                    let mut slot = self.strips[a].slots[from.slot].clone();
+                    if let Some(s) = &mut slot {
+                        s.failed = None;
+                    }
+                    let insert = slot.as_ref().map(|s| self.engine_slot(&s.saved));
+                    self.strips[b].slots[to.slot] = slot;
+                    self.save_rack(b, st);
+                    return vec![EngineChange::Place {
+                        strip: b,
+                        slot: to.slot,
+                        insert,
+                    }];
+                }
+                let change = if a == b {
+                    // a drag: the dragged one lands at `to`, the ones between shift over
+                    let slots = &mut self.strips[a].slots;
+                    let mut order: Vec<usize> = (0..SLOTS).collect();
+                    if from.slot < to.slot {
+                        slots[from.slot..=to.slot].rotate_left(1);
+                        order[from.slot..=to.slot].rotate_left(1);
+                    } else {
+                        slots[to.slot..=from.slot].rotate_right(1);
+                        order[to.slot..=from.slot].rotate_right(1);
+                    }
+                    EngineChange::Reorder { strip: a, order }
+                } else {
+                    let taken = self.strips[a].slots[from.slot].take();
+                    self.strips[a].slots[from.slot] = self.strips[b].slots[to.slot].take();
+                    self.strips[b].slots[to.slot] = taken;
+                    self.save_rack(b, st);
+                    EngineChange::Move {
+                        from: (a, from.slot),
+                        to: (b, to.slot),
+                    }
+                };
+                self.save_rack(a, st);
+                vec![change]
+            }
+            _ => vec![],
+        };
+        self.save_inputs(st); // a strip's first slot gives it a rack key
+        out
+    }
+
+    fn save_rack(&mut self, i: usize, st: &impl Storage) {
+        let s = &mut self.strips[i];
+        if s.input.key.is_none() {
+            s.input.key = Some(s.rack_key());
+        }
+        let key = format!("rack:{}", s.rack_key());
+        if s.slots.iter().all(Option::is_none) {
+            st.remove(&key);
+            return;
+        }
+        let mut file: RackFile = st
+            .get(&key)
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        file.slots = s.slots.iter().map(|x| x.as_ref().map(|x| x.saved.clone())).collect();
+        if let Ok(text) = serde_json::to_string(&file) {
+            st.set(&key, &text);
+        }
+    }
+
+    fn save_inputs(&self, st: &impl Storage) {
+        let inputs: Vec<&Input> = self.strips.iter().map(|s| &s.input).collect();
+        if let Ok(text) = serde_json::to_string(&inputs) {
+            st.set("inputs", &text);
+        }
+    }
+}
+
+fn new_input(id: String, label: String, low_latency: bool) -> Input {
+    Input {
+        id,
+        label: Some(label).filter(|l| !l.is_empty()),
+        app: None,
+        name: None,
+        color: None,
+        kind: low_latency.then(|| "guitar".to_owned()),
+        key: None,
+        gain: 1.0,
+        channel: None,
+        threshold: None,
+        trim: None,
+        pan: None,
+        muted: false,
+        send: true,
+        gate: false,
+        rest: Map::new(),
+    }
+}
+
+fn clean_name(name: &str) -> Option<String> {
+    let n: String = name.trim().chars().take(24).collect();
+    Some(n.trim().to_owned()).filter(|n| !n.is_empty())
+}
+
+/// The mixer window's end of the mixer task.
+pub struct MixerCore {
+    pub commands: mpsc::UnboundedSender<MixerCommand>,
+    pub vm: watch::Receiver<MixerVm>,
+    /// What the engine must hear, in order; `pf-desktop` forwards it to `pf-engine`.
+    pub engine: mpsc::UnboundedReceiver<EngineChange>,
+}
+
+/// Makes the mixer task over the saved mix. It sends the whole state to the engine first, then one change per
+/// command. Spawn the future; it ends when `commands` is dropped.
+pub fn spawn_mixer<St: Storage>(storage: St) -> (MixerCore, impl Future<Output = ()> + MaybeSend) {
+    let (commands, mut rx) = mpsc::unbounded_channel();
+    let (engine_tx, engine) = mpsc::unbounded_channel();
+    let mut mixer = Mixer::load(&storage);
+    let (vm_tx, vm) = watch::channel(mixer.vm());
+    let task = async move {
+        for c in mixer.start() {
+            let _ = engine_tx.send(c);
+        }
+        while let Some(cmd) = rx.recv().await {
+            for c in mixer.apply(cmd, &storage) {
+                let _ = engine_tx.send(c); // nobody listening: no engine (the web, a test)
+            }
+            let next = mixer.vm();
+            vm_tx.send_if_modified(|old| {
+                let rev = old.revision;
+                let mut next = next;
+                next.revision = rev;
+                if next == *old {
+                    return false;
+                }
+                *next.revision_mut() += 1;
+                *old = next;
+                true
+            });
+        }
+    };
+    (MixerCore { commands, vm, engine }, task)
+}

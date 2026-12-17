@@ -1,0 +1,249 @@
+// node apps/web/test/phone.mjs: the web app on pf-wasm at phone size, in headless Chrome (muted, fake mic) against local
+// wrangler dev (never a deploy). Tab A is a 390 px touch phone, tab B a computer. Ports: 8987, 8988 and 9581 plus
+// PF_PORT_OFFSET. NO_BUILD=1 reuses apps/web/dist; CHROME: Chrome's path if it isn't in the usual place.
+// Ported checks (parity.md "The web app" and "Phones"): the names are today's web-e2e ones where there is one.
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const ROOT = path.resolve(import.meta.dirname, '../../..');
+const DIST = path.join(ROOT, 'apps/web/dist');
+const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
+const [WR, INSP, CDP] = [8987, 8988, 9581].map((p) => p + OFF);
+const SITE = `http://127.0.0.1:${WR}`;
+const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const errors = [];
+const check = (name, ok, detail = '') => {
+  if (!ok) failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+};
+
+if (!process.env.NO_BUILD) execFileSync(process.execPath, [path.join(ROOT, 'apps/web/build.mjs')], { stdio: 'inherit', env: { ...process.env, PF_BUILD: 'one' } });
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-web-'));
+const kids = [];
+const start = (cmd, args, opts = {}) => {
+  const p = spawn(cmd, args, { detached: true, stdio: 'ignore', ...opts });
+  kids.push(p);
+  return p;
+};
+const stop = (p) => {
+  try {
+    process.kill(-p.pid, 'SIGTERM'); // the whole group: npx, wrangler and workerd
+  } catch {}
+};
+const cleanup = () => kids.forEach(stop);
+process.on('exit', cleanup);
+process.on('SIGINT', () => process.exit(130));
+process.on('SIGTERM', () => process.exit(143));
+
+const up = async (url, ms = 60000) => {
+  for (const t = Date.now(); Date.now() - t < ms; await sleep(300)) if (await fetch(url).then((r) => r.ok, () => false)) return true;
+  return false;
+};
+const wrangler = () =>
+  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST], {
+    cwd: path.join(ROOT, 'server')
+  });
+let wr = wrangler();
+if (!(await up(SITE))) throw new Error('wrangler dev did not start');
+start(CHROME, [
+  '--headless=new', `--remote-debugging-port=${CDP}`, `--user-data-dir=${path.join(tmp, 'chrome')}`, '--mute-audio',
+  '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--no-first-run', '--no-default-browser-check', 'about:blank'
+]);
+if (!(await up(`http://127.0.0.1:${CDP}/json/version`))) throw new Error('Chrome did not start');
+
+// Chrome itself over the DevTools protocol (to open windows)
+const bws = new WebSocket((await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).webSocketDebuggerUrl);
+await new Promise((r) => bws.addEventListener('open', r, { once: true }));
+let bn = 0;
+const browser = (method, params) =>
+  new Promise((r) => {
+    const k = ++bn;
+    const on = (e) => JSON.parse(e.data).id === k && (bws.removeEventListener('message', on), r(JSON.parse(e.data)));
+    bws.addEventListener('message', on);
+    bws.send(JSON.stringify({ id: k, method, params }));
+  });
+
+// A page over the DevTools protocol: evaluate(expr) runs an async body in it and returns its value.
+async function page(phone) {
+  // each page in its own window: a background tab is hidden (no reads, no visibility checks) and gets no input
+  const id = (await browser('Target.createTarget', { url: 'about:blank', newWindow: true })).result.targetId;
+  const ws = new WebSocket(`ws://127.0.0.1:${CDP}/devtools/page/${id}`);
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+  let n = 0;
+  const waiting = new Map();
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data);
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map((x) => x.value ?? x.description).join(' '));
+    waiting.get(m.id)?.(m);
+    waiting.delete(m.id);
+  });
+  const send = (method, params = {}) =>
+    new Promise((r, j) => {
+      const k = ++n;
+      const t = setTimeout(() => (waiting.delete(k), j(new Error(`${method} got no answer`))), 20000);
+      waiting.set(k, (m) => (clearTimeout(t), r(m)));
+      ws.send(JSON.stringify({ id: k, method, params }));
+    });
+  const evaluate = async (body) => {
+    const m = await send('Runtime.evaluate', { expression: `(async () => { const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)]; ${body} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description ?? m.result.exceptionDetails.text);
+    return m.result?.result?.value;
+  };
+  const until = async (body, ms = 8000) => {
+    for (const t = Date.now(); ; await sleep(100)) {
+      const v = await evaluate(body).catch(() => null);
+      if (v || Date.now() - t > ms) return v;
+    }
+  };
+  await send('Runtime.enable');
+  if (phone) {
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  } else await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  const touch = (type, x, y) => send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const tap = async (sel) => {
+    const [x, y] = await evaluate(`const r = $(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    await touch('touchStart', x, y);
+    await touch('touchEnd', x, y);
+  };
+  const go = async (url) => {
+    await send('Page.enable');
+    await send('Page.navigate', { url });
+    await until(`return document.readyState === 'complete'`);
+  };
+  return { send, evaluate, until, touch, tap, go };
+}
+const join = (p, room, name) =>
+  p.evaluate(`const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    await (async () => { for (let i = 0; i < 100 && $('.join-card button.primary')?.disabled; i++) await new Promise((r) => setTimeout(r, 100)); })();
+    const [room, name, pw] = $$('.join-card input'); set(room, ${JSON.stringify(room)}); set(name, ${JSON.stringify(name)}); set(pw, 'pf-web-test-pw');
+    $('.join-card button.primary').click()`);
+
+try {
+  const room = `web${Date.now().toString(36)}`;
+  const a = await page(true);
+  const b = await page(false);
+
+  // --- The web app ---
+  const h = await fetch(SITE);
+  check('the web app can\'t be shown inside another site', h.headers.get('x-frame-options') === 'DENY' && /frame-ancestors 'none'/.test(h.headers.get('content-security-policy') ?? ''), `${h.headers.get('x-frame-options')}`);
+  await a.go(SITE);
+  const card = await a.until(`return $('.join-card button.primary')?.textContent === 'Join' && $('.join-card').getBoundingClientRect().width <= 390`);
+  check('connect card fits a 390 px phone (Loading… until the core is up, then Join)', card);
+  await join(a, '192.168.1.20', 'ann');
+  check('an IP address is refused with a clear message', await a.until(`return /desktop app/.test($('.join-status').textContent)`));
+  check('browser mode: no Host, zoom or Add app', await a.evaluate(`return !/Host|Zoom|Add app/.test(document.body.textContent)`));
+
+  await join(a, room, 'ann');
+  check('a phone joins a room by name', await a.until(`return !!$('.tabs')`, 15000), await a.evaluate(`return $('.join-status')?.textContent ?? ''`));
+  await b.go(SITE);
+  await join(b, room, 'bob');
+  await b.until(`return !!$('.top')`, 15000);
+
+  // --- Phones ---
+  check('#649 phone shell: four tabs, a computer has none', (await a.evaluate(`return $$('.tabs .tab').map((t) => t.textContent).join()`)) === 'Chat,Voice,Jams,People' && !(await b.evaluate(`return !!$('.tabs') || !!$('.menu-btn')`)));
+  check('Chat tab: ☰, the channel and ⋯ on top', await a.evaluate(`return !!$('.menu-btn') && /^# /.test($('.top .title').textContent) && !!$('.top [aria-label="More"]')`));
+  check('phone: joining leaves the message box unfocused', await a.evaluate(`return document.activeElement?.tagName !== 'INPUT'`));
+
+  // untrusted text is text
+  await b.until(`return !!$('.composer input')`);
+  await b.evaluate(`const i = $('.composer input'); i.value = '<b id=x>hi</b>'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check('a message from a friend shows as text, never markup', await a.until(`return $$('.msg .text').some((t) => t.textContent.includes('<b id=x>hi</b>')) && !document.getElementById('x')`));
+
+  // the dot on ☰ and the Chat tab while away
+  await a.tap('.tab:nth-child(4)');
+  await b.evaluate(`const i = $('.composer input'); i.value = 'news'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check('phone: a dot on the Chat tab and on ☰ while away', await a.until(`return $('.tab.dot') && $('.menu-btn.dot')`));
+  check('People tab: ☰ and People on top', await a.evaluate(`return $('.top .title').textContent === 'People' && !!$('.menu-btn')`));
+  await a.tap('.tab:nth-child(1)');
+  check('phone: the dot clears on return', await a.until(`return !$('.tab.dot') && !$('.menu-btn.dot')`));
+
+  // the drawer
+  await a.tap('.menu-btn');
+  check('phone: ☰ opens the drawer', await a.until(`return $('.drawer.open') && $('.drawer').contains(document.activeElement)`));
+  check('phone: the drawer takes the focus (what\'s behind it inert)', await a.evaluate(`return $('.behind').inert`));
+  await a.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  check('phone: Escape closes the drawer, the focus back on ☰', await a.until(`return !$('.drawer.open') && document.activeElement === $('.menu-btn')`));
+  for (const [x, step] of [[4, 0], [30, 1], [70, 2], [120, 3]]) await a.touch(step ? 'touchMove' : 'touchStart', x, 400);
+  await a.touch('touchEnd', 120, 400);
+  check('phone: a swipe right from the left edge opens the drawer', await a.until(`return !!$('.drawer.open')`));
+  await a.evaluate(`$('.drawer-scrim').click()`);
+  check('phone: the scrim closes the drawer', await a.until(`return !$('.drawer.open')`));
+
+  // the Voice tab
+  const vc = await a.evaluate(`return $$('.drawer .chan').filter((c) => c.textContent.includes('🔊')).length`);
+  await a.tap('.tab:nth-child(2)');
+  check('Voice tab before joining: a card per voice channel with Join', vc > 0 && (await a.until(`return $$('.voice-card .join-voice').length === ${vc}`)), `${vc} channels`);
+  await a.tap('.menu-btn');
+  await a.until(`return !!$('.drawer.open')`);
+  await a.evaluate(`$$('.drawer .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  check('phone: a voice channel tapped in the drawer only previews it', await a.until(`return $('.voice-card.picked') && document.activeElement === $('.voice-card.picked .join-voice') && !$('.voice-bar')`));
+  await a.evaluate(`$('.voice-card.picked .join-voice').click()`);
+  check('phone: Join on the card joins it', await a.until(`return !!$('.voice-bar')`));
+  check('Voice tab: ☰ and the voice channel on top, a green dot on the tab', await a.until(`return $('.top .title').textContent !== 'Voice' && !!$('.menu-btn') && !!$('.tab.live')`));
+
+  // the message action sheet
+  await a.tap('.tab:nth-child(1)');
+  await a.until(`return !!$('.msg')`);
+  const [mx, my] = await a.evaluate(`const r = $$('.msg').at(-1).getBoundingClientRect(); return [r.x + 40, r.y + 10]`);
+  await a.touch('touchStart', mx, my);
+  await sleep(600);
+  await a.touch('touchEnd', mx, my);
+  check('phone: a long press on a message opens its action sheet (six reactions and ＋, then rows)', await a.until(`return $$('.sheet .msg-reacts .react').length === 7 && $$('.sheet .rows button').length >= 3`));
+  check('phone: the lifting finger picks nothing', await a.evaluate(`return !!$('.sheet') && !$$('.msg').at(-1).querySelector('.chip')`));
+  await a.tap('.sheet .msg-reacts .react');
+  check('phone message actions (#648): 👍 in the sheet reacts', await a.until(`return !$('.sheet') && $$('.msg').at(-1).querySelector('.chip.on')?.textContent.includes('👍')`));
+  await a.touch('touchStart', mx, my);
+  await sleep(600);
+  await a.touch('touchEnd', mx, my);
+  await a.until(`return !!$('.sheet')`);
+  await a.evaluate(`$('.sheet').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  check('the action sheet closes on Escape, the focus back on the message', await a.until(`return !$('.sheet') && document.activeElement === $$('.msg').at(-1)`));
+  await a.touch('touchStart', mx, my);
+  await sleep(600);
+  await a.touch('touchEnd', mx, my);
+  await a.until(`return !!$('.sheet')`);
+  await a.evaluate(`history.back()`);
+  check('the action sheet closes on Back', await a.until(`return !$('.sheet')`));
+
+  // finger-sized controls
+  const small = await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
+  check('phone targets (#633): every tap target 44 px or more', small.length === 0, small.join('; '));
+  const tiny = await a.evaluate(`return [...new Set($$('body *').filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.className))]`);
+  check('the smallest text is 12 px', tiny.length === 0, tiny.join('; '));
+
+  // the keyboard: the tabs and voice bar hide
+  await a.evaluate(`$('.composer input').focus()`);
+  check('phone: typing hides the tabs and the voice bar', await a.until(`return document.body.classList.contains('typing-open') && getComputedStyle($('.tabs')).display === 'none' && getComputedStyle($('.voice-bar')).display === 'none'`));
+  await a.evaluate(`document.activeElement.blur()`);
+
+  // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
+  fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));
+  await a.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
+  check('web app: a new deploy during a call shows "New version. Tap to reload"', await a.until(`return $('.web-update')?.textContent === 'New version. Tap to reload'`));
+  await b.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
+  check('web app: a new deploy out of a call reloads and rejoins', await b.until(`return $('meta[name=build]').content === 'two' && !!$('.top')`, 20000));
+
+  // reconnect: the room server restarts mid-session
+  stop(wr);
+  check('a dropped room server shows Reconnecting…', await a.until(`return !!$('.pill')`, 20000));
+  wr = wrangler();
+  await up(SITE);
+  check('…and the page rejoins by itself, still in voice', await a.until(`return !$('.pill') && !!$('.voice-bar')`, 70000));
+  check('no page errors', errors.length === 0, errors.join(' | '));
+} catch (e) {
+  failed++;
+  console.log(`FAIL  ${e.stack}`, errors.join(' | '));
+} finally {
+  cleanup();
+  await sleep(1000);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} failed` : 'all passed');
+process.exit(failed ? 1 : 0);
