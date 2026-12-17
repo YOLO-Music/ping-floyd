@@ -1,10 +1,11 @@
 <script>
-  // An open song, read-only (#1134): the mix with a playhead, its tracks and takes, who is recording, and the song's chat.
+  // An open song (#1134): the mix with a playhead, its tracks and takes, who is recording, and the song's chat.
   // Everything is pf-core's `JamVm.open` (the song as the room will have it); the page only draws it and plays it.
   import { untrack, onDestroy } from 'svelte';
   import { core, send } from './core.svelte.js';
   import { player, use, play, pause, seek } from './jam-play.svelte.js';
   import Icon from './Icon.svelte';
+  import SongNotes from './SongNotes.svelte';
 
   let { onback } = $props();
   const RATE = 48000;
@@ -81,6 +82,8 @@
         <li class="empty">No tracks yet.</li>
       {/each}
     </ul>
+
+    <SongNotes {open} />
 
     <section class="song-chat" aria-label="Song chat">
       <h3><Icon name="message-square" /> Song chat</h3>

@@ -129,14 +129,15 @@ mod keys {
             Record,
             Copy,
             Paste,
-            AddMarker
+            AddMarker,
+            ToggleMix
         ]
     );
 }
 use keys::{
     AddMarker, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, Enter, Escape, Fit, Fwd, FwdBar, FwdFine,
     GainDown, GainUp, Join, NextChange, Paste, PlayStop, Record, Redo, SelectAll, Shorter, Split, Taller, ToStart,
-    ToggleCycle, Undo, ZoomIn, ZoomOut,
+    ToggleCycle, ToggleMix, Undo, ZoomIn, ZoomOut,
 };
 
 /// The jam room's keys (Logic's where it has one; today's otherwise), only while the jam room has the keyboard.
@@ -197,6 +198,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-down", GainDown, c),
         KeyBinding::new("n", NextChange, k),
         KeyBinding::new("m", AddMarker, k),
+        KeyBinding::new("x", ToggleMix, k), // Logic's mixer key: Jam | Mix
         KeyBinding::new("alt-shift-up", Taller, c),
         KeyBinding::new("alt-shift-down", Shorter, c),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, Copy, c),
@@ -987,6 +989,17 @@ impl JamView {
             .collect();
         self.ops(ops);
         cx.notify();
+    }
+
+    /// Test copies only (`--open-jam`): these files on new tracks, and the mode asked for.
+    pub(super) fn demo_load(&mut self, files: &[PathBuf], mode: Option<&str>, cx: &mut Context<Self>) {
+        self.import(files, 0.0, None, cx);
+        match mode {
+            Some("mix") => self.set_mix(true, cx),
+            Some("chat") => self.side = side::Side::Chat,
+            Some("notes") => self.side = side::Side::Notes,
+            _ => {}
+        }
     }
 
     /// Audio files onto the song at `start`: onto `track`, or each onto a new track named after it.
@@ -2160,13 +2173,14 @@ impl JamView {
         if pending > 0 {
             row = row.child(div().flex_none().text_color(rgb(pal().muted)).child("Saving…"));
         }
+        // Mix tints the song (today's `.jam.mixing`): an accent line under the bar
         div()
             .flex()
             .flex_col()
             .flex_none()
             .bg(rgb(pal().panel))
-            .border_b_1()
-            .border_color(rgb(line()))
+            .border_b_3() // one width either way, so the lanes don't jump on a toggle
+            .border_color(rgb(if self.mix.on { pal().accent } else { line() }))
             .child(row)
             .child(sub)
     }
@@ -2538,11 +2552,13 @@ impl JamView {
                         .line_height(u(11.))
                         .text_color(rgb(pal().text))
                         .child(label?.to_string())
-                        .child(div().text_size(u(9.)).text_color(rgb(pal().muted)).child(format!(
-                            "{}:{:02}",
-                            secs / 60,
-                            secs % 60
-                        )))
+                        .child(
+                            div()
+                                .text_size(u(9.))
+                                .line_height(u(10.))
+                                .text_color(rgb(pal().muted))
+                                .child(format!("{}:{:02}", secs / 60, secs % 60)),
+                        )
                         .into_any_element(),
                 )
             })
@@ -2859,6 +2875,11 @@ fn wave(
         let top = (f32::from(hi) / 127. * gain).clamp(-1., 1.);
         let bot = (f32::from(lo) / 127. * gain).clamp(-1., 1.);
         let (y0, y1) = (mid - top * hh / 2., mid - bot * hh / 2.);
+        if y1 - y0 < 1. {
+            // silence (or peaks not in yet): a faint centre line, not a hard dark band (light themes)
+            q(a.r(x as f32, mid - 0.5, 1., 1.), alpha(INK, 0.2));
+            continue;
+        }
         // two passes: a light highlight half a pixel up, then the dark stroke
         q(a.r(x as f32, y0 - 0.5, 1., (y1 - y0).max(1.)), alpha(0x00ff_ffff, 0.4));
         q(a.r(x as f32, y0, 1., (y1 - y0).max(1.)), alpha(INK, 0.75));
@@ -2903,6 +2924,10 @@ impl JamView {
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &AddMarker, _, cx| s.add_marker(cx)))
+            .on_action(cx.listener(|s, _: &ToggleMix, _, cx| {
+                let on = s.mix.on;
+                s.set_mix(!on, cx);
+            }))
             .on_action(cx.listener(|s, _: &ToggleCycle, _, cx| {
                 s.toggle_cycle();
                 cx.notify();
@@ -3117,6 +3142,7 @@ impl Render for JamView {
         let heads = div()
             .w(u(HEAD_W))
             .h_full()
+            .when(self.mix.on, |d| d.bg(tint(pal().accent, 0.06)))
             .flex()
             .flex_col()
             .border_r_1()

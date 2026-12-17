@@ -32,6 +32,8 @@
     if (k === 'effects') admin({ do: 'magic', op: 'get' });
   };
 
+  let topic = $state(null); // { name, text }: a channel's topic being edited (the room keeps 200 characters, '' clears)
+  const saveTopic = (e) => (e.preventDefault(), admin({ do: 'topic', name: topic.name, text: topic.text.trim() }), (topic = null));
   let textName = $state('');
   let voiceName = $state('');
   const addText = (e) => (e.preventDefault(), textName.trim() && (admin({ do: 'newchannel', name: textName.trim() }), (textName = '')));
@@ -113,9 +115,16 @@
     <h3>Text channels</h3>
     <ul class="rs-list">
       {#each core.chat.channels as c (c.name)}
-        <li><span># {c.name}</span><button class="icon" aria-label={`Delete ${c.name}`} onclick={() => confirm(`Delete # ${c.name}? Its messages go too.`, 'Delete', () => admin({ do: 'deletechannel', name: c.name }))}><Icon name="trash-2" /></button></li>
+        <li><span># {c.name}{#if c.topic}<small class="hint"> {c.topic}</small>{/if}</span><span><button class="icon" aria-label={`Edit the topic of ${c.name}`} onclick={() => (topic = { name: c.name, text: c.topic ?? '' })}><Icon name="pencil" /></button><button class="icon" aria-label={`Delete ${c.name}`} onclick={() => confirm(`Delete # ${c.name}? Its messages go too.`, 'Delete', () => admin({ do: 'deletechannel', name: c.name }))}><Icon name="trash-2" /></button></span></li>
       {/each}
     </ul>
+    {#if topic}
+      <form class="search" onsubmit={saveTopic}>
+        <input bind:value={topic.text} aria-label={`Topic of ${topic.name}`} placeholder={`Topic of #${topic.name}`} maxlength="200" autocomplete="off" />
+        <button class="primary" type="submit">{topic.text.trim() ? 'Save' : 'Clear'}</button>
+        <button type="button" class="icon" aria-label="Cancel" onclick={() => (topic = null)}><Icon name="x" /></button>
+      </form>
+    {/if}
     <form class="search" onsubmit={addText}><input bind:value={textName} aria-label="New text channel" placeholder="New text channel" maxlength="32" autocomplete="off" /><button class="primary" type="submit" disabled={!textName.trim()}><Icon name="plus" /> Add</button></form>
     <h3>Voice channels</h3>
     <ul class="rs-list">

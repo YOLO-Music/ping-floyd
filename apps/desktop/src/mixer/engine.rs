@@ -598,6 +598,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one change after another, each against its wire request
     fn the_mixers_changes_map_onto_todays_wire() {
         let f = found();
         let uid = f.keys().next().unwrap().clone();

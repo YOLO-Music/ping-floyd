@@ -36,6 +36,7 @@ icons!(
     "bookmark",
     "calendar-days",
     "chevron-down",
+    "chevron-up",
     "chevron-right",
     "copy",
     "crown",

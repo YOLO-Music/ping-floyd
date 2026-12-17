@@ -460,6 +460,7 @@ pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: Unbounde
         muted: false,
         gains: BTreeMap::new(),
         quality: AudioQuality::default(),
+        max_all: false,
         buffer: VoiceBuffer::default(),
         shown: Default::default(),
         watching: HashSet::new(),
@@ -586,6 +587,8 @@ struct Calls {
     muted: bool,
     gains: BTreeMap<MemberId, Gains>,
     quality: AudioQuality,
+    /// Max everything: speech at the music rate too.
+    max_all: bool,
     buffer: VoiceBuffer,
     /// The (connected, speaking, camera, instrument, share) friends the core was last told.
     shown: [Vec<MemberId>; 5],
@@ -706,8 +709,10 @@ impl Calls {
                 self.quality = q;
                 self.tune_all();
             }
-            // shortcut: the web has no settings page to turn Max everything on; give it a field here when it does
-            CallEvent::MaxAll(_) => {}
+            CallEvent::MaxAll(on) => {
+                self.max_all = on;
+                self.tune_all();
+            }
             CallEvent::Buffer(b) => {
                 self.buffer = b;
                 for peer in self.peers.values() {
@@ -1211,7 +1216,7 @@ impl Calls {
     fn tune(&self, peer: &Peer) {
         if let Some(sender) = &peer.voice {
             adjust(sender, |e, _| {
-                e.set_max_bitrate(voice_bps(self.quality));
+                e.set_max_bitrate(voice_bps(self.quality, self.max_all));
                 e.set_active(!self.muted);
             });
         }
@@ -1272,12 +1277,14 @@ fn speaking(receiver: &RtcRtpReceiver) -> bool {
         .is_some_and(|l| l > SPEAKING)
 }
 
-/// pf-rtc's `Quality::voice_bps` in voice mode, the web's only one (no music mode in the browser yet).
-fn voice_bps(q: AudioQuality) -> u32 {
-    match q {
-        AudioQuality::Max => 128_000,
-        AudioQuality::High => 96_000,
-        AudioQuality::DataSaver => 64_000,
+/// pf-rtc's `Quality::voice_bps` in voice mode, or at the music rate with Max everything (`instrument_bps`).
+fn voice_bps(q: AudioQuality, max_all: bool) -> u32 {
+    match (q, max_all) {
+        (AudioQuality::Max, false) | (AudioQuality::DataSaver, true) => 128_000,
+        (AudioQuality::High, false) => 96_000,
+        (AudioQuality::DataSaver, false) => 64_000,
+        (AudioQuality::Max, true) => 510_000,
+        (AudioQuality::High, true) => 320_000,
     }
 }
 

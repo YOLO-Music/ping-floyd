@@ -1,7 +1,7 @@
 <script>
   // Settings, the parts that apply to a browser: profile, appearance, audio devices, notifications. Choices are chips,
   // segments and swatches (no dropdowns). Check for updates, Host and zoom are the desktop app's.
-  import { send, me, setInputDevice, setOutputDevice } from './core.svelte.js';
+  import { core, signin, maxAll, setMaxAll, send, me, setInputDevice, setOutputDevice } from './core.svelte.js';
   import { THEMES, ACCENTS, theme, accent, setTheme, setAccent } from './appearance.js';
   import { PRESENCE, COLORS, FONTS, presence, statusText, profile, setPresence, setStatusText, setProfile, avatar, avatarFrom, setAvatar } from './me.js';
   import Sheet from './Sheet.svelte';
@@ -82,6 +82,11 @@
 <Sheet label="Settings" {onclose}>
   <h2 class="sheet-title">Settings</h2>
 
+  <h3>Account</h3>
+  <div class="rows">
+    <button data-account onclick={() => (signin.dialog = core.account.signedIn ? 'manage' : 'in')}><Icon name="user" /> {core.account.signedIn ? `Signed in as ${core.account.signedIn.user}. Manage` : 'Sign in to keep your settings on every device'} <Icon name="chevron-right" /></button>
+  </div>
+
   <h3>Profile</h3>
   <div class="pic-row">
     <span class="avatar big">{#if pic}<img src={pic} alt="You" />{:else}{(name.trim() || '?').slice(0, 1).toUpperCase()}{/if}</span>
@@ -157,6 +162,7 @@
   {#if !named}
     <div class="chips-row"><button class="chip" onclick={allowNames}><Icon name="mic" /> Allow the microphone to show device names</button></div>
   {/if}
+  <button class="switch-row" role="switch" aria-checked={maxAll.on} onclick={() => setMaxAll(!maxAll.on)}><span>Max everything<br /><small class="hint">Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original.</small></span><i class="knob"></i></button>
 
   <h3>Notifications</h3>
   <div class="rows"><button onclick={onnotify}><Icon name="bell" /> Notifications</button></div>

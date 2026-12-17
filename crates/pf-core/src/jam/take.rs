@@ -27,6 +27,10 @@ pub struct Sidecar {
     pub done: bool,
     /// Recorded without the room: it lands as its own take.
     pub offline: bool,
+    /// A piece of a take a device reopen cut (#1245), armed onto a new track: the take before it, whose track it
+    /// lands on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<String>,
 }
 
 /// Where a take lands, from its own passes.
@@ -247,6 +251,7 @@ mod tests {
             ],
             done,
             offline: false,
+            join: None,
         }
     }
 
