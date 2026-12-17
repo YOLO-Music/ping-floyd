@@ -39,58 +39,76 @@ pub fn should_write(current: Option<&str>, ours: &str, exists: impl Fn(&str) -> 
     next || !exists(theirs)
 }
 
+/// The HKCU key the scheme lives under.
+const KEY: &str = r"HKCU\Software\Classes\pingfloyd";
+
+/// The `reg add` argument lists that make `pingfloyd://` open `exe` (the key's default, the `URL Protocol` marker and
+/// the open command). Pure, so a test can check the strings without touching the registry.
+fn reg_adds(key: &str, exe: &str) -> [Vec<String>; 3] {
+    let add = |k: String, name: &[&str], data: String| {
+        let mut v = vec!["add".to_owned(), k];
+        v.extend(name.iter().map(|s| (*s).to_owned()));
+        v.extend(["/d".to_owned(), data, "/f".to_owned()]);
+        v
+    };
+    [
+        add(key.to_owned(), &["/ve"], "URL:Ping Floyd".to_owned()),
+        add(key.to_owned(), &["/v", "URL Protocol"], String::new()),
+        add(
+            format!(r"{key}\shell\open\command"),
+            &["/ve"],
+            format!("\"{exe}\" \"%1\""),
+        ),
+    ]
+}
+
 /// Makes `pingfloyd://` open this exe (Windows, under HKCU: no admin). Only Velopack's install and update hooks call
 /// it (never a plain start: a portable copy would steal today's sign-in link), and it leaves another app's key alone
-/// (`should_write`).
+/// (`should_write`). A test copy never touches the registry.
 pub fn register() {
     #[cfg(windows)]
-    register_in(&format!(r"HKCU\Software\Classes\{SCHEME}"));
-}
-
-#[cfg(windows)]
-fn register_in(key: &str) {
-    use std::os::windows::process::CommandExt as _;
-    if crate::platform::TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-    let Ok(exe) = std::env::current_exe() else { return };
-    let command = format!("\"{}\" \"%1\"", exe.display());
-    let cmd_key = format!(r"{key}\shell\open\command");
-    let have = std::process::Command::new("reg")
-        .args(["query", &cmd_key, "/ve"])
-        .creation_flags(0x0800_0000) // no console window
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    // the default value's line: `    (Default)    REG_SZ    "<exe>" "%1"`
-    let have = have
-        .as_deref()
-        .and_then(|t| t.lines().find(|l| l.contains("REG_SZ")))
-        .and_then(|l| l.split_once("REG_SZ"))
-        .map(|(_, c)| c.trim());
-    if !should_write(have, &exe.display().to_string(), |p| std::path::Path::new(p).is_file()) {
-        return;
-    }
-    for args in [
-        vec!["add", key, "/ve", "/d", "URL:Ping Floyd", "/f"],
-        vec!["add", key, "/v", "URL Protocol", "/d", "", "/f"],
-        vec!["add", &cmd_key, "/ve", "/d", &command, "/f"],
-    ] {
-        let _ = std::process::Command::new("reg")
-            .args(args)
-            .creation_flags(0x0800_0000)
-            .output();
+    {
+        use std::os::windows::process::CommandExt as _;
+        if crate::platform::TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else { return };
+        let exe = exe.display().to_string();
+        let have = std::process::Command::new("reg")
+            .args(["query", &format!(r"{KEY}\shell\open\command"), "/ve"])
+            .creation_flags(0x0800_0000) // no console window
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        // the default value's line: `    (Default)    REG_SZ    "<exe>" "%1"`
+        let have = have
+            .as_deref()
+            .and_then(|t| t.lines().find(|l| l.contains("REG_SZ")))
+            .and_then(|l| l.split_once("REG_SZ"))
+            .map(|(_, c)| c.trim());
+        if !should_write(have, &exe, |p| std::path::Path::new(p).is_file()) {
+            return;
+        }
+        for args in reg_adds(KEY, &exe) {
+            let _ = std::process::Command::new("reg")
+                .args(args)
+                .creation_flags(0x0800_0000)
+                .output();
+        }
     }
 }
 
-/// Takes the scheme away again (the uninstall hook).
+/// Takes the scheme away again (the uninstall hook). A test copy never touches the registry.
 pub fn unregister() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
+        if crate::platform::TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let _ = std::process::Command::new("reg")
-            .args(["delete", &format!(r"HKCU\Software\Classes\{SCHEME}"), "/f"])
+            .args(["delete", KEY, "/f"])
             .creation_flags(0x0800_0000)
             .output();
     }
@@ -116,19 +134,23 @@ mod tests {
         assert!(should_write(Some("junk"), ours, exists), "unreadable");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn registers_only_under_a_fake_key() {
-        let key = format!(r"HKCU\Software\PfTest\link-{}", std::process::id());
-        super::register_in(&key);
-        let q = std::process::Command::new("reg")
-            .args(["query", &format!(r"{key}\shell\open\command"), "/ve"])
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&q.stdout).contains("%1"));
-        let _ = std::process::Command::new("reg")
-            .args(["delete", r"HKCU\Software\PfTest", "/f"])
-            .output();
+    fn the_registry_strings_are_the_scheme_keys() {
+        let adds = super::reg_adds(super::KEY, r"C:\x\pf desktop.exe");
+        assert_eq!(super::KEY, r"HKCU\Software\Classes\pingfloyd");
+        assert_eq!(adds[0], ["add", super::KEY, "/ve", "/d", "URL:Ping Floyd", "/f"]);
+        assert_eq!(adds[1], ["add", super::KEY, "/v", "URL Protocol", "/d", "", "/f"]);
+        assert_eq!(
+            adds[2],
+            [
+                "add",
+                r"HKCU\Software\Classes\pingfloyd\shell\open\command",
+                "/ve",
+                "/d",
+                r#""C:\x\pf desktop.exe" "%1""#,
+                "/f"
+            ]
+        );
     }
 
     #[test]

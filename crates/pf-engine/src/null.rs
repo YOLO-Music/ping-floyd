@@ -1,8 +1,9 @@
 //! The null device: no hardware, a thread that calls the engine at the device's pace with a 440 Hz tone on
 //! input 1, its output thrown away. Tests and the bench run on it, so nothing ever plays (pf-host's null device).
 
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,19 @@ pub(crate) const AT_44K: &str = "-44k";
 
 /// Open [`LISTS_BUSY`] streams.
 static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+/// `--null-silent <file>` (tests, test copies): while that file exists, input 1 carries no tone, so the jam room's
+/// No signal can be seen and cleared.
+static SILENT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Sets [`SILENT`]'s file (once per process).
+pub(crate) fn silent_while(file: PathBuf) {
+    let _ = SILENT.set(file);
+}
+
+fn silent() -> bool {
+    SILENT.get().is_some_and(|f| f.exists())
+}
 
 struct NullStream {
     stop: Arc<AtomicBool>,
@@ -107,13 +121,19 @@ impl Backend for Null {
                 let period = Duration::from_secs_f64(frames as f64 / f64::from(rate));
                 let step = 440.0 * std::f32::consts::TAU / rate as f32;
                 let (mut phase, mut next) = (0.0_f32, Instant::now());
+                let (mut hushed, mut looked) = (silent(), Instant::now());
                 while !quit.load(Relaxed) {
+                    // a file check on this thread, not the callback's: a few times a second
+                    if looked.elapsed() > Duration::from_millis(200) {
+                        (hushed, looked) = (silent(), Instant::now());
+                    }
                     if loopback {
                         let n = input.len().min(output.len());
                         input[..n].copy_from_slice(&output[..n]);
                     } else {
+                        let level = if hushed { 0.0 } else { TONE };
                         for x in input.iter_mut().take(frames) {
-                            *x = TONE * phase.sin();
+                            *x = level * phase.sin();
                             phase = (phase + step) % std::f32::consts::TAU;
                         }
                     }
