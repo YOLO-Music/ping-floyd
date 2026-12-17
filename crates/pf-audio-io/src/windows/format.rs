@@ -80,6 +80,20 @@ pub(crate) fn exclusive_sizes(min_period_hns: i64, rate: u32) -> Vec<BufferSize>
         .collect()
 }
 
+/// The sizes an exclusive stream runs at the first of `rates` (the engine's), and the rates every
+/// one of them runs at: a period of the same frames is shorter at a higher rate.
+pub(crate) fn exclusive_modes(min_period_hns: i64, rates: &[u32]) -> (Vec<u32>, Vec<BufferSize>) {
+    let sizes = rates
+        .first()
+        .map_or_else(Vec::new, |&r| exclusive_sizes(min_period_hns, r));
+    let rates = rates
+        .iter()
+        .copied()
+        .filter(|&r| sizes.iter().all(|b| hns(b.frames(), r) >= min_period_hns))
+        .collect();
+    (rates, sizes)
+}
+
 /// Sizes an ASIO driver offers: `granularity` -1 means powers of two from `min` to `max`, 0 only
 /// `preferred`, else steps of it from `min` (the ASIO SDK's `getBufferSize`).
 #[cfg_attr(not(feature = "asio"), allow(dead_code))]
@@ -160,6 +174,17 @@ mod tests {
     fn exclusive_mode_lists_periods_past_the_minimum() {
         assert_eq!(exclusive_sizes(30_000, 48_000), [F256]); // 3 ms: 144 frames
         assert_eq!(exclusive_sizes(13_333, 48_000), [F64, F128, F256]);
+    }
+
+    #[test]
+    fn exclusive_mode_lists_only_rates_every_size_runs_at() {
+        let all = [48_000, 44_100, 96_000, 88_200];
+        // the Focusrite: 3 ms minimum, so 256 frames are too short at 88.2 and 96 kHz
+        assert_eq!(exclusive_modes(30_000, &all), (vec![48_000, 44_100], vec![F256]));
+        // 2 ms: 128 frames at 48 kHz, but only 1.33 ms at 96 kHz
+        assert_eq!(exclusive_modes(20_000, &all), (vec![48_000, 44_100], vec![F128, F256]));
+        assert_eq!(exclusive_modes(6_667, &all), (all.to_vec(), vec![F64, F128, F256]));
+        assert_eq!(exclusive_modes(30_000, &[]), (vec![], vec![]));
     }
 
     #[test]
