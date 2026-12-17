@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use pf_proto::{
-    ErrorCode, FileRef, Fwd, Grant, Invites, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply, SearchHit, Voice,
+    ErrorCode, FileRef, Fwd, GifResult, Grant, Invites, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply,
+    SearchHit, Voice,
 };
 
 /// A view model whose revision goes up each time it changes.

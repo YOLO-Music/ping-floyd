@@ -1,3 +1,4 @@
+#![allow(clippy::unreadable_literal, missing_docs)] // colours as 0xRRGGBB, a field per palette slot
 //! Themes and the accent colour (User settings > Appearance; today's renderer/theme.ts).
 //! The shell reads the palette in force with [`current`]; [`apply`] swaps it when the choice (or the OS) changes.
 use std::sync::Mutex;
@@ -141,7 +142,11 @@ fn channels(c: u32) -> [f64; 3] {
 fn luminance(c: u32) -> f64 {
     let [r, g, b] = channels(c).map(|v| {
         let v = v / 255.0;
-        if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        if v <= 0.039_28 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
     });
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }

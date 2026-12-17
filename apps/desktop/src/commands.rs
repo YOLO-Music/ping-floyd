@@ -1,3 +1,4 @@
+#![allow(missing_docs)] // a field per command column
 //! Admin commands typed in chat (`/kick`, `/ban` …), as renderer/admin.ts runs them. A `/word` that is no command says so and
 //! is never sent; anything else that starts with a slash (`/r/music`, a path) is chat.
 use pf_core::PersonVm;
@@ -28,25 +29,49 @@ const fn c(name: &'static str, arg: Option<&'static str>, help: &'static str) ->
 /// Every command, in the list's order.
 pub const COMMANDS: [Cmd; 15] = [
     c("kick", Some("person"), "Remove someone (they can join again)"),
-    c("ban", Some("person"), "Remove someone and keep their internet connection out"),
+    c(
+        "ban",
+        Some("person"),
+        "Remove someone and keep their internet connection out",
+    ),
     c("unban", None, "Let everyone banned join again"),
     c("admin", Some("person"), "Make someone a room admin"),
     c("unadmin", Some("person"), "Take away an admin"),
     c("newchannel", Some("name"), "Add a text channel"),
-    c("deletechannel", Some("channel"), "Delete a text channel and its messages"),
+    c(
+        "deletechannel",
+        Some("channel"),
+        "Delete a text channel and its messages",
+    ),
     c("newvoice", Some("name"), "Add a voice channel"),
-    c("deletevoice", Some("voice channel"), "Delete a voice channel (its people leave voice)"),
-    c("password", Some("new password"), "Change the room password (people here stay)"),
+    c(
+        "deletevoice",
+        Some("voice channel"),
+        "Delete a voice channel (its people leave voice)",
+    ),
+    c(
+        "password",
+        Some("new password"),
+        "Change the room password (people here stay)",
+    ),
     Cmd {
         everyone: true,
-        ..c("poll", Some("question | option | option"), "Ask the channel: /poll [2h] Which song? | Wonderwall | Creep")
+        ..c(
+            "poll",
+            Some("question | option | option"),
+            "Ask the channel: /poll [2h] Which song? | Wonderwall | Creep",
+        )
     },
     Cmd {
         everyone: true,
         ..c("nick", Some("name"), "Change your name in this room")
     },
     c("topic", Some("topic"), "Set this channel's topic (empty clears it)"),
-    c("babytalk", None, "Turn every new message into baby talk, or back (/babytalk on, /babytalk off) 🍼"),
+    c(
+        "babytalk",
+        None,
+        "Turn every new message into baby talk, or back (/babytalk on, /babytalk off) 🍼",
+    ),
     Cmd {
         anyone: true,
         ..c("claim", None, "Become the admin of a room that has none")
@@ -105,7 +130,6 @@ pub fn run(text: &str, members: &[PersonVm], channels: &[String], voice: &[Strin
             return match arg.to_lowercase().as_str() {
                 "on" => Outcome::Admin(AdminReq::Babytalk { on: true }),
                 "off" => Outcome::Admin(AdminReq::Babytalk { on: false }),
-                "" => Outcome::Notice("Type /babytalk on or /babytalk off".into()),
                 _ => Outcome::Notice("Type /babytalk on or /babytalk off".into()),
             };
         }
@@ -125,13 +149,13 @@ pub fn run(text: &str, members: &[PersonVm], channels: &[String], voice: &[Strin
             .iter()
             .find(|m| m.name.eq_ignore_ascii_case(arg))
             .map(|m| m.id.clone())
-            .ok_or_else(|| Outcome::Notice(format!("Nobody called \"{arg}\" is in the room.")))
+            .ok_or_else(|| format!("Nobody called \"{arg}\" is in the room."))
     };
     let known = |pool: &[String], what: &str| {
         pool.iter()
             .find(|c| c.eq_ignore_ascii_case(arg))
             .cloned()
-            .ok_or_else(|| Outcome::Notice(format!("There is no {what} called \"{arg}\".")))
+            .ok_or_else(|| format!("There is no {what} called \"{arg}\"."))
     };
     let req = match cmd.name {
         "kick" => person().map(|id| AdminReq::Kick { id }),
@@ -146,7 +170,7 @@ pub fn run(text: &str, members: &[PersonVm], channels: &[String], voice: &[Strin
         "nick" => return Outcome::Rename(name),
         _ => Ok(AdminReq::Claim),
     };
-    req.map_or_else(|o| o, Outcome::Admin)
+    req.map_or_else(Outcome::Notice, Outcome::Admin)
 }
 
 #[cfg(test)]
@@ -182,7 +206,10 @@ mod tests {
         let go = |t: &str| run(t, &ms, &["general".into()], &["Lounge".into()], "general");
         assert!(matches!(go("/kick bo"), Outcome::Admin(AdminReq::Kick { .. })));
         assert_eq!(go("/kick"), Outcome::Notice("Type /kick <person>".into()));
-        assert_eq!(go("/kick Zed"), Outcome::Notice("Nobody called \"Zed\" is in the room.".into()));
+        assert_eq!(
+            go("/kick Zed"),
+            Outcome::Notice("Nobody called \"Zed\" is in the room.".into())
+        );
         assert_eq!(go("/nope"), Outcome::Notice("Unknown command: /nope".into()));
         assert_eq!(go("/r/music"), Outcome::Chat);
         assert_eq!(go("/nick Ann2"), Outcome::Rename("Ann2".into()));
@@ -194,7 +221,10 @@ mod tests {
         assert!(matches!(go("/deletevoice nope"), Outcome::Notice(_)));
         assert_eq!(
             go("/topic hi there"),
-            Outcome::Admin(AdminReq::Topic { name: "general".into(), text: "hi there".into() })
+            Outcome::Admin(AdminReq::Topic {
+                name: "general".into(),
+                text: "hi there".into()
+            })
         );
         assert_eq!(go("/babytalk on"), Outcome::Admin(AdminReq::Babytalk { on: true }));
         assert!(matches!(go("/babytalk maybe"), Outcome::Notice(_)));

@@ -42,7 +42,10 @@ fn encode(s: &str) -> String {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => out.push(b as char),
             b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{b:02X}")),
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
         }
     }
     out
@@ -77,15 +80,15 @@ mod tests {
             let l = invite_link("https://ping.shittydev.com/", "Jam-1", pw);
             assert_eq!(invite_of(&l), Some(("jam-1".into(), pw.into())), "{l}");
         }
-        assert_eq!(
-            invite_link("https://h", "jam", "a b"),
-            "https://h/#join=jam&pw=a+b"
-        );
+        assert_eq!(invite_link("https://h", "jam", "a b"), "https://h/#join=jam&pw=a+b");
     }
 
     #[test]
     fn only_a_room_name_is_an_invite() {
-        assert_eq!(invite_of("see https://x/#join=jam&pw=1 ok"), Some(("jam".into(), "1".into())));
+        assert_eq!(
+            invite_of("see https://x/#join=jam&pw=1 ok"),
+            Some(("jam".into(), "1".into()))
+        );
         assert_eq!(invite_of("https://x/#join=100.1.2.3&pw=1"), None);
         assert_eq!(invite_of("https://x/#join=&pw=1"), None);
         assert_eq!(invite_of("jam"), None);

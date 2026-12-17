@@ -68,7 +68,11 @@ impl Prefs {
     #[must_use]
     pub fn zoom_step(&self, up: bool) -> u32 {
         let i = ZOOMS.iter().position(|z| *z == self.zoom_pct()).unwrap_or(2);
-        ZOOMS[if up { (i + 1).min(ZOOMS.len() - 1) } else { i.saturating_sub(1) }]
+        ZOOMS[if up {
+            (i + 1).min(ZOOMS.len() - 1)
+        } else {
+            i.saturating_sub(1)
+        }]
     }
 }
 
@@ -111,20 +115,25 @@ mod tests {
         };
         save(&dir, &p).unwrap();
         assert_eq!(load(&dir), p);
-        assert_eq!((p.theme(), p.accent_rgb()), (Theme::Midnight, Some(0x14b8a6)));
+        assert_eq!((p.theme(), p.accent_rgb()), (Theme::Midnight, Some(0x0014_b8a6)));
         fs::write(path(&dir), r#"{"theme":"x","zoom":33,"accent":"red"}"#).unwrap();
         let odd = load(&dir);
-        assert_eq!((odd.theme(), odd.accent_rgb(), odd.zoom_pct()), (Theme::Dark, None, 100));
+        assert_eq!(
+            (odd.theme(), odd.accent_rgb(), odd.zoom_pct()),
+            (Theme::Dark, None, 100)
+        );
         assert_eq!((odd.zoom_step(true), odd.zoom_step(false)), (110, 90));
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn zoom_steps_stop_at_the_ends() {
-        let mut p = Prefs::default();
-        p.zoom = 200;
+        let mut p = Prefs {
+            zoom: 200,
+            ..Prefs::default()
+        };
         assert_eq!(p.zoom_step(true), 200);
-        p.zoom = 75;
+        p.zoom = 75; // a plain field set on purpose
         assert_eq!(p.zoom_step(false), 75);
     }
 }
