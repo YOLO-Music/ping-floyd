@@ -1875,8 +1875,22 @@ impl JamView {
                 .into_any_element(),
             );
         }
-        let round_trip = device.and_then(|d| d.round_trip);
-        let line = [Some(sync), tempo, round_trip, t.note.clone()]
+        if let Some(r) = device.and_then(|d| d.round_trip) {
+            out.push(
+                div()
+                    .id("jam-round-trip")
+                    .role(Role::Status)
+                    .flex_none()
+                    .max_w(u(200.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(u(11.))
+                    .text_color(rgb(pal().muted))
+                    .child(r)
+                    .into_any_element(),
+            );
+        }
+        let line = [Some(sync), tempo, t.note.clone()]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
