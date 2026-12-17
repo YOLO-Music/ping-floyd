@@ -1868,8 +1868,25 @@ fn comment(
             .collect();
         return changed(tracks.to_vec(), vec![("comments", Some(Value::Array(rest)))]);
     }
-    if !has(msg, "text") && !has(msg, "color") {
+    if !has(msg, "text") && !has(msg, "color") && !has(msg, "at") {
         return err("Unknown note change.");
+    }
+    // a move (at: where it now starts on the timeline; on a region it counts from its start)
+    let off = get(nn, "clip")
+        .and_then(|id| clips_of(song).find(|c| same(get(c, "id"), Some(id))))
+        .map_or(0.0, |c| nan(c, "start"));
+    let to = if has(msg, "at") {
+        match int_in(get(msg, "at"), 0.0, HOUR) {
+            Some(a) if a - off >= 0.0 => n(a - off),
+            _ => return err("That note has no place on the timeline."),
+        }
+    } else {
+        get(nn, "at").cloned().unwrap_or(Value::Null)
+    };
+    if !has(msg, "text") && !has(msg, "color") {
+        let mut x = nn.clone();
+        set(&mut x, "at", to);
+        return put_(x, 0);
     }
     let t = if has(msg, "text") {
         text(get(msg, "text"))
@@ -1889,6 +1906,7 @@ fn comment(
     }
     let mut x = nn.clone();
     del(&mut x, "color");
+    set(&mut x, "at", to);
     set(&mut x, "text", t.clone());
     put(&mut x, "color", color);
     set(&mut x, "edited", true);
