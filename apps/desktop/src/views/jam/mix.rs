@@ -37,6 +37,8 @@ pub(super) struct Mix {
     pub(super) dry: Vec<Value>,
     /// What the core was last told.
     pub(super) dry_sent: Vec<Value>,
+    /// The regions with a dry copy on this computer, looked for once per song version (not every frame).
+    pub(super) dry_here: Option<std::collections::HashSet<String>>,
 }
 
 /// A rebounce's tail past the region, for the rack's echoes (trim the region out to hear it).
@@ -161,6 +163,26 @@ impl JamView {
 
     /// Whether region `c` has a dry copy on this computer (it recorded it: dry copies never leave it).
     pub(super) fn has_dry(&self, c: &super::model::Clip) -> bool {
+        self.mix
+            .dry_here
+            .as_ref()
+            .map_or_else(|| self.looks_dry(c), |h| h.contains(&c.key))
+    }
+
+    /// The regions of the song with a dry copy here, kept until the song changes.
+    pub(super) fn find_dry(&mut self) {
+        let found = (self.song.as_ref()).map(|s| {
+            s.tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .filter(|c| self.looks_dry(c))
+                .map(|c| c.key.clone())
+                .collect()
+        });
+        self.mix.dry_here = found;
+    }
+
+    fn looks_dry(&self, c: &super::model::Clip) -> bool {
         let Some(dir) = self.dir.as_deref() else { return false };
         let key = |v: &Value| {
             v.get("dry")

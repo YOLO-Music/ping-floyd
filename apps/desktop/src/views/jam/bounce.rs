@@ -24,7 +24,7 @@ pub(super) struct Bounces {
     due: Vec<BounceJob>,
     wait: u64,
     /// The one renderer thread's queue: bounces go up in the order they were asked for.
-    worker: Option<std::sync::mpsc::Sender<BounceJob>>,
+    worker: Option<std::sync::mpsc::Sender<(String, BounceJob)>>,
     /// Regions whose last bounce failed (Retry), and those rendering now.
     pub(super) failed: Vec<Value>,
     pub(super) running: Vec<Value>,
@@ -71,29 +71,37 @@ impl JamView {
         self.status = Some(format!("Bouncing {} MIDI region(s)…", jobs.len()));
         let commands = self.commands.clone();
         let worker = self.bounces.worker.get_or_insert_with(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<BounceJob>();
+            // each job with its song: a result for a song no longer open is dropped (clip ids are per song)
+            let (tx, rx) = std::sync::mpsc::channel::<(String, BounceJob)>();
             let (done_tx, mut done) = tokio::sync::mpsc::unbounded_channel();
             std::thread::spawn(move || {
-                for job in rx {
+                for (song, job) in rx {
                     let got = render(&dir, &job);
                     let clip = job.clip.clone();
                     match got {
                         Ok((path, end)) => {
                             let tail = synth::TAIL;
                             let _ = commands.send(Command::Jam(JamCmd::Bounce { path, job, tail, end }));
-                            let _ = done_tx.send((clip, None));
+                            let _ = done_tx.send((song, clip, None));
                         }
                         Err(e) => {
                             tracing::warn!("jam: bounce of {} failed: {e}", job.name);
-                            let _ = done_tx.send((clip, Some(format!("Couldn't bounce {}: {e}", job.name))));
+                            let e = format!("Couldn't bounce {}: {e}", job.name);
+                            let _ = done_tx.send((song, clip, Some(e)));
                         }
                     }
                 }
             });
             cx.spawn(async move |this, cx| {
-                while let Some((clip, err)) = done.recv().await {
+                while let Some((song, clip, err)) = done.recv().await {
                     let gone = this.update(cx, |s, cx| {
-                        s.bounces.running.retain(|c| *c != clip);
+                        if s.player.song() != song {
+                            return;
+                        }
+                        // one entry per job: a region queued twice stays Bouncing until its last ends
+                        if let Some(i) = s.bounces.running.iter().position(|c| *c == clip) {
+                            s.bounces.running.remove(i);
+                        }
                         s.bounces.failed.retain(|c| *c != clip);
                         if let Some(e) = err {
                             s.bounces.failed.push(clip);
@@ -113,11 +121,10 @@ impl JamView {
             .detach();
             tx
         });
+        let song = self.player.song().to_owned();
         for job in jobs {
-            if !self.bounces.running.contains(&job.clip) {
-                self.bounces.running.push(job.clip.clone());
-            }
-            let _ = worker.send(job);
+            self.bounces.running.push(job.clip.clone());
+            let _ = worker.send((song.clone(), job));
         }
     }
 
