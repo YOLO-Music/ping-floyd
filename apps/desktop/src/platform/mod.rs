@@ -28,12 +28,14 @@ pub use win::{Tray, hide_app, tray_icon_added};
 #[cfg(windows)]
 pub use win_taskbar::{flash as flash_taskbar, reapply as reapply_badge, set_badge};
 
-/// Turns `window` into the in-game overlay: on top of everything, off the taskbar, click-through. Windows only so far:
-/// the Mac's panel (over full-screen Spaces) is the Mac half's.
+/// Turns `window` into the in-game overlay: on top of everything, off the taskbar, click-through. On the Mac it is a
+/// panel on every Space, over full-screen apps, that stays when the app isn't active.
 pub fn overlay_setup(window: &Window) {
     #[cfg(windows)]
     win_overlay::setup(window);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    overlay_live(window, false);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = window;
 }
 
@@ -41,7 +43,11 @@ pub fn overlay_setup(window: &Window) {
 pub fn overlay_live(window: &Window, live: bool) {
     #[cfg(windows)]
     win_overlay::style(window, live);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(window) {
+        pf_mac::overlay_style(h, live);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (window, live);
 }
 
@@ -53,17 +59,27 @@ pub fn work_area(window: &Window, cx: &App) -> Option<(f32, f32, f32, f32)> {
         let _ = cx;
         win_overlay::work_area(window)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
         let _ = window;
-        let b = cx.primary_display()?.bounds();
-        Some((
-            b.origin.x.into(),
-            b.origin.y.into(),
-            b.size.width.into(),
-            b.size.height.into(),
-        ))
+        pf_mac::work_area().or_else(|| screen_bounds(cx))
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = window;
+        screen_bounds(cx)
+    }
+}
+
+#[cfg(not(windows))]
+fn screen_bounds(cx: &App) -> Option<(f32, f32, f32, f32)> {
+    let b = cx.primary_display()?.bounds();
+    Some((
+        b.origin.x.into(),
+        b.origin.y.into(),
+        b.size.width.into(),
+        b.size.height.into(),
+    ))
 }
 
 /// The window's close button hides the app to a tray icon instead of quitting (#1082).
@@ -248,16 +264,12 @@ pub fn launched_at_login() -> bool {
     cfg!(windows) && std::env::args().any(|a| a == crate::autostart::HIDDEN)
 }
 
-/// Set once at start by a test copy (`--mute-audio`): the OS settings stay untouched.
-#[cfg(not(target_os = "macos"))]
+/// Set once at start by a test copy (`--mute-audio`): the OS settings and global hotkeys stay untouched.
 pub static TEST_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A test copy (`--mute-audio`) never changes the OS's Start with the computer. Call once at start.
 pub fn mark_test_copy(on: bool) {
-    #[cfg(not(target_os = "macos"))]
     TEST_COPY.store(on, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(target_os = "macos")]
-    let _ = on;
 }
 
 #[cfg(test)]

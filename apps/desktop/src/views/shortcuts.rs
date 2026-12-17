@@ -375,9 +375,16 @@ impl Shell {
             s.sync_hotkeys();
         });
         follow.detach();
+        // the keys go back to the OS as the app quits
+        let weak = shell.downgrade();
+        cx.on_app_quit(move |cx| {
+            weak.update(cx, |s, _| s.hot.keys = None).ok();
+            async {}
+        })
+        .detach();
     }
 
-    fn typing(&self, window: &Window, cx: &App) -> bool {
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
         let Some(f) = window.focused(cx) else { return false };
         let fields = [
             self.message.focus_handle(cx),
@@ -390,7 +397,8 @@ impl Shell {
 
     /// Push-to-talk's key goes down: while muted, the microphone opens until it is let go. Only while the app has the
     /// focus, and a plain key is ignored while typing.
-    pub(super) fn ptt_down(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+    /// `typing`: a text field has the focus (the main window's or the mixer's).
+    pub(crate) fn ptt_down(&mut self, e: &KeyDownEvent, typing: bool) {
         use super::call_model::{my_channel, my_mic};
         let Some(acc) = self.keys.ptt.clone() else { return };
         let k = &e.keystroke;
@@ -403,7 +411,7 @@ impl Shell {
         if e.is_held || chord_of(&k.key, m, MAC).as_deref() != Some(&acc) {
             return;
         }
-        if ptt_ignored_while_typing(&acc) && self.typing(window, cx) {
+        if typing && ptt_ignored_while_typing(&acc) {
             return;
         }
         if my_channel(&self.people).is_none() {
@@ -417,7 +425,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn ptt_up(&mut self, e: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
+    pub(crate) fn ptt_up(&mut self, e: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
         let Some(acc) = self.keys.ptt.as_deref() else { return };
         let k = &e.keystroke;
         let m = Mods {
@@ -432,7 +440,7 @@ impl Shell {
     }
 
     /// Mutes again after a push-to-talk (the key came up, or the window lost the focus).
-    fn ptt_release(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn ptt_release(&mut self, cx: &mut Context<Self>) {
         if self.hot.ptt.up(Talker::Key) {
             let deafened = super::call_model::my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
             self.send_command(pf_core::Command::SetMic { muted: true, deafened });

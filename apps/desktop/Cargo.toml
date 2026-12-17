@@ -8,6 +8,8 @@ license = "MIT"
 [target.'cfg(target_os = "macos")'.dependencies]
 # desktop notifications (MIT OR Apache-2.0; already in the lock through gpui's notify-rust)
 mac-notification-sys = "0.6"
+# the window handle the overlay panel is styled from (MIT OR Apache-2.0; already in the tree through gpui)
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 pf-win = { path = "../../crates/pf-win" }

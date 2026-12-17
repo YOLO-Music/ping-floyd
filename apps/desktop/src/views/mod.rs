@@ -893,10 +893,15 @@ impl Shell {
         let opening = crate::mixer::open(self.mixer.clone(), cx);
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
-            this.update(cx, |s, _| {
+            this.update(cx, |s, scx| {
                 s.mixer_opening = false;
                 match opened {
-                    Ok(h) => s.mixer_window = Some(h),
+                    Ok(h) => {
+                        // push-to-talk works with the mixer focused too
+                        let shell = scx.weak_entity();
+                        h.update(scx, |m, _, _| m.ptt = Some(shell)).ok();
+                        s.mixer_window = Some(h);
+                    }
                     Err(e) => tracing::warn!("opening the mixer: {e:#}"),
                 }
             })
@@ -907,6 +912,7 @@ impl Shell {
 }
 
 impl Render for Shell {
+    #[allow(clippy::too_many_lines)] // the window's element tree
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.baby_frame();
         if let Some(file) = self.bench_log.take() {
@@ -994,7 +1000,8 @@ impl Render for Shell {
             // any input ends auto idle
             .capture_key_down(cx.listener(|s, e, w, cx| {
                 s.people_input();
-                s.ptt_down(e, w, cx);
+                let typing = s.typing(w, cx);
+                s.ptt_down(e, typing);
             }))
             .capture_key_up(cx.listener(|s, e, _, cx| s.ptt_up(e, cx)))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
