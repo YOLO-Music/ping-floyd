@@ -11,7 +11,7 @@ use std::sync::atomic::{
 use pf_audio::{AudioCallback, Engine, MAX_BLOCK, Planar};
 use rtrb::Consumer;
 
-use crate::jam::Player;
+use crate::jam::{Player, STEM_BASE, STEM_FRAMES, STEMS};
 use crate::os::Mapping;
 use crate::shm::{FRIEND_RING, FRIENDS, OFF, PLAY, PRIME_FRAMES, Ring, STALL_FRAMES};
 
@@ -73,6 +73,12 @@ pub(crate) struct Callback {
     jam: Option<Player>,
     /// Our own monitor, set aside while friends and the jam are mixed (left, then right; [`MAX_BLOCK`] each).
     own: Box<[f32]>,
+    /// The song's pair for a block (rendered before the strips), its stems after the inputs, the (frames, inputs)
+    /// their silent channels were laid out for, and the playhead it left.
+    jam_pair: Box<[f32]>,
+    ins: Box<[f32]>,
+    laid: (usize, usize),
+    jam_played: (u64, bool),
 }
 
 impl Callback {
@@ -95,14 +101,52 @@ impl Callback {
             sent: None,
             jam: None,
             own: vec![0.0; 2 * MAX_BLOCK].into_boxed_slice(),
+            jam_pair: Box::default(),
+            ins: Box::default(),
+            laid: (0, 0),
+            jam_played: (0, false),
         }
     }
 
     /// Plays the jam song too.
     pub(crate) fn with_jam(mut self, player: Player) -> Self {
         self.jam = Some(player);
+        self.jam_pair = vec![0.0; 2 * STEM_FRAMES].into_boxed_slice();
+        self.ins = vec![0.0; (STEM_BASE + 2 * STEMS) * STEM_FRAMES].into_boxed_slice();
         self
     }
+}
+
+/// Renders a block of the song before the strips: its pair into `pair`, and when it has stems, the inputs then
+/// the stems into `ins` (`laid`: the layout its silent channels were cleared for), returned as the strips' input.
+fn jam_first<'a>(
+    jam: &mut Player,
+    pair: &mut [f32],
+    ins: &'a mut [f32],
+    laid: &mut (usize, usize),
+    input: &Planar<'_>,
+    block: usize,
+) -> ((u64, bool), Option<Planar<'a>>) {
+    let pair = &mut pair[..2 * block];
+    pair.fill(0.0);
+    let (l, r) = pair.split_at_mut(block);
+    if !jam.has_stems() {
+        return (jam.render(Some(l), Some(r), None, block), None);
+    }
+    let mine = input.channels().min(STEM_BASE);
+    let buf = &mut ins[..(STEM_BASE + 2 * STEMS) * block];
+    if *laid != (block, mine) {
+        buf.fill(0.0); // nothing else writes the channels between the inputs and the stems
+        *laid = (block, mine);
+    }
+    for c in 0..mine {
+        if let Some(from) = input.channel(c) {
+            buf[c * block..(c + 1) * block].copy_from_slice(from);
+        }
+    }
+    let (_, stems) = buf.split_at_mut(STEM_BASE * block);
+    let played = jam.render(Some(l), Some(r), Some(stems), block);
+    (played, Planar::try_new(buf, block))
 }
 
 /// Everything waiting in `from`, on to `to`: no added latency.
@@ -128,7 +172,17 @@ impl AudioCallback for Callback {
             tapping = on;
         }
         self.engine.set_tapping(tapping);
-        self.engine.process(input, output);
+        let block = output.frames();
+        // The song first, its stems laid after the inputs for their strips (Mix mode); a longer block plays it on
+        // the pair below, as before.
+        let early = block <= STEM_FRAMES && self.jam.is_some();
+        let mut stems = None;
+        if let Some(jam) = self.jam.as_mut().filter(|_| early) {
+            let (played, s) = jam_first(jam, &mut self.jam_pair, &mut self.ins, &mut self.laid, input, block);
+            self.jam_played = played;
+            stems = s;
+        }
+        self.engine.process(stems.as_ref().unwrap_or(input), output);
         self.round_trip(input, output);
         forward(&mut self.call, &self.shared.call);
         forward(&mut self.instrument, &self.shared.instrument);
@@ -136,7 +190,6 @@ impl AudioCallback for Callback {
         // Friends' audio and the jam song onto the monitor pair, a piece at a time. Each piece's own monitor is set
         // aside first, so the played ring (voice mode's echo reference) holds only what isn't our input: with Hear
         // yourself on, the canceller took our own voice out of what friends got (#1109).
-        let block = output.frames();
         let first = self.first_output.load(Relaxed);
         let mut pair = output.channels_mut().skip(first);
         let (mut l, mut r) = (pair.next(), pair.next());
@@ -186,10 +239,17 @@ impl AudioCallback for Callback {
                     _ => {}
                 }
             }
-            if let Some(jam) = &mut self.jam {
-                let (pos, playing) = jam.render(pl.as_deref_mut(), pr.as_deref_mut(), n);
-                self.shared.jam_pos.store(pos, Relaxed);
-                self.shared.jam_playing.store(u32::from(playing), Relaxed);
+            if early {
+                for (side, from) in [
+                    (&mut pl, &self.jam_pair[at..at + n]),
+                    (&mut pr, &self.jam_pair[block + at..block + at + n]),
+                ] {
+                    for (x, s) in side.iter_mut().flat_map(|c| c.iter_mut()).zip(from) {
+                        *x = (*x + s).clamp(-1.0, 1.0);
+                    }
+                }
+            } else if let Some(jam) = &mut self.jam {
+                self.jam_played = jam.render(pl.as_deref_mut(), pr.as_deref_mut(), None, n);
             }
             // nobody reading it just fills it (dropped)
             if let (Some(pl), Some(pr)) = (&pl, &pr) {
@@ -204,6 +264,11 @@ impl AudioCallback for Callback {
                 }
             }
             at += n;
+        }
+        if self.jam.is_some() {
+            let (pos, playing) = self.jam_played;
+            self.shared.jam_pos.store(pos, Relaxed);
+            self.shared.jam_playing.store(u32::from(playing), Relaxed);
         }
     }
 }

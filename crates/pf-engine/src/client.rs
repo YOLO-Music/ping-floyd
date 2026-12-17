@@ -1000,6 +1000,7 @@ mod tests {
                 pan: 0.0,
                 mono: false,
                 mute: false,
+                stem: None,
                 pieces: Vec::new(),
             }],
         };

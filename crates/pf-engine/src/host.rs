@@ -708,6 +708,7 @@ impl Host {
         if new.len() > MAX_STRIPS {
             return self.fail("strips", None, format!("more than {MAX_STRIPS} strips"));
         }
+        self.jam.stems(new.iter().map(|s| s.input));
         if self.run.is_none() {
             self.strips = new;
             return;
@@ -776,6 +777,9 @@ impl Host {
             let mut strip = Strip::new(spec.input.to_route(), spec.mix.to_mix());
             if spec.instrument {
                 strip = strip.on_instrument_track();
+            }
+            if matches!(spec.input, InputSpec::Jam(_)) {
+                strip = strip.on_jam_track();
             }
             let mut kept = None;
             if let Some(gate) = spec.gate {

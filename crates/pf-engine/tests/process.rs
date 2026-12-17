@@ -1035,6 +1035,7 @@ fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops(
             pan: 0.0,
             mono: false,
             mute: false,
+            stem: None,
             pieces: vec![JamPiece {
                 path: wav,
                 start: 0.0,
@@ -1105,6 +1106,7 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
             pan: 0.0,
             mono: false,
             mute: false,
+            stem: None,
             pieces: vec![JamPiece {
                 path: wav,
                 start: 0.0,
@@ -1255,4 +1257,63 @@ fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_devic
         call_peak(&mut reader, Duration::from_millis(300)) < 0.001,
         "the slot emptied: silence"
     );
+}
+
+/// Mix mode: a track played into a stem reaches its `Jam` strip (its rack), is heard with the monitor off, never
+/// reaches the call and never plays on the pair as well.
+#[test]
+fn a_stem_track_plays_through_its_jam_strip_only() {
+    let dir = state_dir("stem");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("take.wav");
+    std::fs::write(
+        &wav,
+        pf_files::wav_bytes(&[vec![0.5_f32; 96_000]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    let (mut client, notices, mut reader) = start("stem", &[]);
+    let mut played = client.played_reader().unwrap();
+    let jam = client.jam();
+    let mut rack = strip(vec![]);
+    rack.input = InputSpec::Jam(0);
+    rack.mix.listen = true;
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![]), rack],
+    });
+    jam.send(&Request::JamSong {
+        tracks: vec![JamTrack {
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            stem: Some(0),
+            pieces: vec![JamPiece {
+                path: wav,
+                start: 0.0,
+                at: 0.0,
+                len: 96_000.0,
+                gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+            }],
+        }],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let (end, mut level, mut heard) = (Instant::now() + Duration::from_secs(5), 0.0_f32, 0.0_f32);
+    while (level < 0.4 || heard < 0.4) && Instant::now() < end {
+        level = level.max(client.strip_level(1).map_or(0.0, |l| l.peak));
+        heard = heard.max(client.monitor_peak());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!((level - 0.5).abs() < 0.01, "{level}");
+    assert!((heard - 0.5).abs() < 0.01, "heard with the monitor off: {heard}");
+    let peak = call_peak(&mut reader, Duration::from_millis(300));
+    assert!((peak - TONE).abs() < 0.01, "only the voice on the call: {peak}");
+    let mut buf = vec![0.0; 48_000];
+    let n = played.read(&mut buf);
+    assert!(buf[..n].iter().all(|&s| s == 0.0), "not on the pair as well");
 }
