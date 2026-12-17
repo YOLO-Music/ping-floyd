@@ -531,6 +531,11 @@ mod tests {
         assert_eq!(color_of("Robert Plant the long-named 🎸"), 0x00ed_4245);
         assert_eq!(ink_on(0x00f0_b232), 0x0011_1214, "gold takes dark text");
         assert_eq!(ink_on(0x0058_65f2), 0x00ff_ffff, "blurple takes white");
+        // a letter avatar's text reads at 4.5:1 or more on every colour it can sit on (#999)
+        for c in COLORS.into_iter().chain(NAME_COLORS.iter().map(|n| n.1)) {
+            let (a, b) = (lum(c) + 0.05, lum(ink_on(c)) + 0.05);
+            assert!(a.max(b) / a.min(b) >= 4.5, "{c:06x}");
+        }
         let teal = Profile {
             color: Some("teal".into()),
             font: Some("comic".into()),
