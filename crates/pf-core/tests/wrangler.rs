@@ -823,14 +823,18 @@ async fn a_refused_resume_rejoins(port: u16, room: &str, mut a: Core, reconnect:
     .unwrap()
     .id
     .clone();
+    until(&mut b.chat, |c| {
+        c.channels[0].messages.iter().any(|m| m.text == "before")
+    })
+    .await; // in the room before the link breaks
 
     reconnect().await;
     let r = until(&mut a.room, |r| r.phase == Phase::Joined && r.me.as_ref() != Some(&old)).await;
-    let mut reset = false;
-    while let Ok(e) = a.events.try_recv() {
-        reset |= e == Event::SessionReset;
-    }
-    assert!(reset, "a new session, said so");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while a.events.recv().await != Some(Event::SessionReset) {}
+    })
+    .await
+    .unwrap(); // a new session, said so
     let p = until(&mut b.people, |p| {
         p.members
             .iter()
@@ -864,9 +868,17 @@ async fn a_resume_the_room_server_refuses_rejoins_in_place() {
 
 /// pf-relay (its binary: `cargo build -p pf-relay`, or `PF_RELAY_BIN`) on 127.0.0.1, restarted on its port: a host
 /// that quit knows no resume secrets.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")] // the relay's start and quit block a thread
 #[ignore = "needs the pf-relay binary (cargo build -p pf-relay)"]
 async fn a_restarted_host_cant_resume_and_we_rejoin_in_place() {
+    // each relay quits (flushing) when dropped, a failed test's too
+    struct Quit(Child);
+    impl Drop for Quit {
+        fn drop(&mut self) {
+            drop(self.0.stdin.take());
+            let _ = self.0.wait();
+        }
+    }
     let bin = std::env::var("PF_RELAY_BIN")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/debug/pf-relay").to_owned());
     let port = free_port();
@@ -894,20 +906,15 @@ async fn a_restarted_host_cant_resume_and_we_rejoin_in_place() {
         assert!(line.starts_with("listening"), "{line}");
         c
     };
-    let first = std::sync::Mutex::new(Some(relay()));
+    let first = std::sync::Mutex::new(Some(Quit(relay())));
     let second = std::sync::Mutex::new(None);
     let a = client(WsSocket);
     join(&a, port, "h", "alice", "pw", false);
     a_refused_resume_rejoins(port, "h", a, async || {
-        let mut c = first.lock().unwrap().take().unwrap();
-        drop(c.stdin.take()); // quits, flushing the chat
-        c.wait().unwrap();
-        *second.lock().unwrap() = Some(relay());
+        drop(first.lock().unwrap().take()); // quits, flushing the chat
+        *second.lock().unwrap() = Some(Quit(relay()));
     })
     .await;
-    if let Some(mut c) = second.lock().unwrap().take() {
-        drop(c.stdin.take());
-        let _ = c.wait();
-    }
+    drop(second.lock().unwrap().take());
     let _ = std::fs::remove_dir_all(data.parent().unwrap());
 }
