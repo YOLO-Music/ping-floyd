@@ -25,7 +25,7 @@ pub mod clock;
 pub mod emoji;
 pub mod highlight;
 mod js;
-mod jsre;
+pub(crate) mod jsre;
 pub mod keys;
 pub mod presets;
 
