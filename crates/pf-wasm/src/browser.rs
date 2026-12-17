@@ -13,8 +13,6 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{MessageEvent, WebSocket};
 
-use crate::{command, view};
-
 /// `Date.now()` and `setTimeout`.
 #[derive(Clone, Copy, Default)]
 struct WebClock;
@@ -145,13 +143,15 @@ impl ReadStore for LocalReads {
     }
 }
 
-fn tell(cb: &js_sys::Function, kind: &str, v: &serde_json::Value) {
-    // a throwing handler is the page's bug; the core goes on
-    let _ = cb.call2(&JsValue::NULL, &kind.into(), &v.to_string().into());
+fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
+    // a throwing handler is the page's bug; the core goes on (and a view model always serializes)
+    if let Ok(json) = serde_json::to_string(v) {
+        let _ = cb.call2(&JsValue::NULL, &kind.into(), &json.into());
+    }
 }
 
 /// The core for one page: `new App((kind, json) => …)` gets every view model (`room`, `chat`, `people`) as it changes
-/// and each `event`; `send(json)` sends a command.
+/// and each `event`, as pf-core's serde JSON; `send(json)` sends a command.
 #[wasm_bindgen]
 pub struct App {
     commands: mpsc::UnboundedSender<Command>,
@@ -165,12 +165,11 @@ impl App {
         let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, pf_core::NoIdentity, LocalReads);
         spawn_local(run);
         macro_rules! watch {
-            ($rx:expr, $kind:literal, $f:path) => {{
+            ($rx:expr, $kind:literal) => {{
                 let (mut rx, cb) = ($rx, on_update.clone());
                 spawn_local(async move {
                     loop {
-                        let v = $f(&rx.borrow_and_update());
-                        tell(&cb, $kind, &v);
+                        tell(&cb, $kind, &*rx.borrow_and_update());
                         if rx.changed().await.is_err() {
                             break;
                         }
@@ -178,13 +177,13 @@ impl App {
                 });
             }};
         }
-        watch!(core.room, "room", view::room_json);
-        watch!(core.chat, "chat", view::chat_json);
-        watch!(core.people, "people", view::people_json);
+        watch!(core.room, "room");
+        watch!(core.chat, "chat");
+        watch!(core.people, "people");
         let mut events = core.events;
         spawn_local(async move {
             while let Some(e) = events.recv().await {
-                tell(&on_update, "event", &view::event_json(&e));
+                tell(&on_update, "event", &e);
             }
         });
         App {
@@ -192,10 +191,9 @@ impl App {
         }
     }
 
-    /// Sends one command (`{t: 'chat', channel, text}` …); a malformed one throws.
+    /// Sends one command, in its serde form (`{t: 'sendChat', c: {channel, text}}`); a malformed one throws.
     pub fn send(&self, json: &str) -> Result<(), JsError> {
-        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
-        let c = command::command_of(&v).map_err(|e| JsError::new(&e))?;
+        let c: Command = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.commands.send(c).map_err(|_| JsError::new("the core stopped"))
     }
 }
