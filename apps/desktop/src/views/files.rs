@@ -15,6 +15,7 @@ use gpui::{
 };
 use pf_core::chat::files::{self as rules, GIF_AS_IS, PREVIEW_MAX, PREVIEW_STEPS, fit};
 use pf_core::{Command, FileVm, MessageVm};
+use pf_engine::{Kind, Sound};
 use pf_rtc::transfer::FILE_MAX;
 use pf_rtc::{Data, Dest, FileInput, Shared};
 
@@ -36,6 +37,8 @@ pub(super) struct Cards {
     mine: HashSet<String>,
     /// A card's own word (they left, the player's).
     notes: HashMap<String, String>,
+    /// The audio file playing (or paused): its id, where it is and its length in frames, paused.
+    playing: Option<(String, usize, usize, bool)>,
 }
 
 /// The files' state on the shell.
@@ -47,6 +50,10 @@ pub(super) struct FilesUi {
     data: HashMap<String, Data>,
     /// Fetched for the player, not saved: decoded once they arrive.
     to_play: HashSet<String>,
+    /// The playing file's sound on the engine's voices.
+    sound: Option<(String, Sound)>,
+    /// The last file decoded for the player (one at a time plays): Play again starts at once.
+    decoded: Option<(String, Arc<Vec<Vec<f32>>>)>,
 }
 
 impl Shell {
@@ -242,8 +249,21 @@ impl Shell {
         .detach();
     }
 
-    /// The player's Play: ours from its data, a friend's fetched into memory first; then decoded.
+    /// The player's Play: pauses or plays on the one playing; else ours from its data, a friend's fetched into memory
+    /// first, decoded, then played (one file at a time).
     fn play(&mut self, from: Option<pf_proto::MemberId>, f: &FileVm, cx: &mut Context<Self>) {
+        if let (Some((id, sound)), Some(out)) = (&self.files_ui.sound, &self.voice_ui.cue_out)
+            && *id == f.id
+        {
+            let paused = out.state(*sound).is_some_and(|p| p.paused);
+            out.pause(*sound, !paused);
+            return self.player_tick(cx);
+        }
+        if let Some((id, ch)) = self.files_ui.decoded.clone()
+            && id == f.id
+        {
+            return self.start_playing(id, &ch, cx);
+        }
         if let Some(data) = self.files_ui.data.get(&f.id).cloned() {
             let read = cx.background_spawn(async move {
                 match data {
@@ -287,23 +307,85 @@ impl Shell {
             .flat_map(|c| &c.messages)
             .find_map(|m| m.file.as_ref().filter(|f| f.id == id))
             .and_then(|f| f.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()));
-        let decoded = cx.background_spawn(async move {
-            pf_files::decode_48k(bytes, ext.as_deref()).map(|ch| ch.first().map_or(0, Vec::len))
-        });
+        let decoded = cx.background_spawn(async move { pf_files::decode_48k(bytes, ext.as_deref()) });
         cx.spawn(async move |this, cx| {
-            let n = decoded.await;
-            this.update(cx, |s, cx| {
-                // shortcut: waits on #979 stoppable cues: decoded but not played; `call::Cues` can't stop a clip (Pause,
-                // Leave, Deafen) and plays one sound at a time, so the samples go to it once it can
-                let text = match n {
-                    Ok(n) => format!("{} · playing it here comes later", length(n as f64 / 48_000.0)),
-                    Err(e) => format!("This file doesn't play here: {e}"),
-                };
-                s.note(&id, text, cx);
+            let decoded = decoded.await;
+            this.update(cx, |s, cx| match decoded {
+                Ok(ch) => {
+                    let ch = Arc::new(ch);
+                    s.files_ui.decoded = Some((id.clone(), Arc::clone(&ch)));
+                    s.start_playing(id, &ch, cx);
+                }
+                Err(e) => s.note(&id, format!("This file doesn't play here: {e}"), cx),
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Plays decoded audio on the engine's voices (no engine, as in tests: nothing plays), stopping the one before.
+    fn start_playing(&mut self, id: String, ch: &[Vec<f32>], cx: &mut Context<Self>) {
+        let Some(out) = self.voice_ui.cue_out.clone() else {
+            return self.note(&id, "Nothing to play it on", cx);
+        };
+        if let Some((_, before)) = self.files_ui.sound.take() {
+            out.stop(before);
+        }
+        Rc::make_mut(&mut self.files_ui.cards).notes.remove(&id);
+        let frames = ch.first().map_or(0, Vec::len);
+        let Some(sound) = out.play(Kind::File, ch) else {
+            return self.note(&id, "Other sounds are playing: try again", cx);
+        };
+        self.files_ui.sound = Some((id.clone(), sound));
+        Rc::make_mut(&mut self.files_ui.cards).playing = Some((id, 0, frames, false));
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let going = this.update(cx, |s, cx| {
+                    s.player_tick(cx);
+                    s.files_ui.sound.as_ref().is_some_and(|(_, x)| *x == sound)
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The player's place and pause from the voices; it ended (or Leave stopped it): back to Play.
+    fn player_tick(&mut self, cx: &mut Context<Self>) {
+        let Some((id, sound)) = self.files_ui.sound.clone() else {
+            return;
+        };
+        let state = self.voice_ui.cue_out.as_ref().and_then(|o| o.state(sound));
+        let cards = Rc::make_mut(&mut self.files_ui.cards);
+        match (state, &mut cards.playing) {
+            (Some(st), Some((pid, at, _, paused))) if *pid == id => (*at, *paused) = (st.at, st.paused),
+            _ => {
+                self.files_ui.sound = None;
+                cards.playing = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// ← and → on the player: 5 s back or on.
+    fn player_seek(&mut self, id: &str, secs: f64, cx: &mut Context<Self>) {
+        let (Some((pid, sound)), Some(out)) = (&self.files_ui.sound, &self.voice_ui.cue_out) else {
+            return;
+        };
+        if pid != id {
+            return;
+        }
+        if let Some(st) = out.state(*sound) {
+            let to = (st.at as f64 + secs * 48_000.0).max(0.0) as usize;
+            out.seek(*sound, to);
+        }
+        self.player_tick(cx);
     }
 
     /// The outline while files are dragged over the chat, and where they go.
@@ -322,6 +404,16 @@ fn length(secs: f64) -> String {
     } else {
         format!("{}:{:02}", s / 60, s % 60)
     }
+}
+
+/// The player's place: `0:12 / 0:42`, and whether it's paused (frames at 48 kHz).
+fn player_text(at: usize, frames: usize, paused: bool) -> String {
+    let at = format!(
+        "{} / {}",
+        length(at as f64 / 48_000.0),
+        length(frames as f64 / 48_000.0)
+    );
+    if paused { format!("{at} · paused") } else { at }
 }
 
 /// A picture by its name: these get a preview.
@@ -403,10 +495,10 @@ pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEnt
     let p = pal();
     let pic = m.image.is_some();
     let audio = rules::is_audio(&f.name);
-    let status = cards
-        .notes
-        .get(&f.id)
-        .cloned()
+    let playing = cards.playing.as_ref().filter(|(id, ..)| *id == f.id);
+    let status = playing
+        .map(|(_, at, frames, paused)| player_text(*at, *frames, *paused))
+        .or_else(|| cards.notes.get(&f.id).cloned())
         .or_else(|| cards.status.get(&f.id).map(status_text))
         .unwrap_or_else(|| {
             if m.mine && cards.mine.contains(&f.id) {
@@ -470,12 +562,7 @@ pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEnt
         })
         .child(meta);
     if audio {
-        let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
-        card = card.child(
-            card_btn(&format!("file-play-{}", f.id), "play", &format!("Play {}", f.name)).on_click(move |_, _, cx| {
-                t.update(cx, |s, cx| s.play(from.clone(), &file, cx)).ok();
-            }),
-        );
+        card = card.child(play_button(m, f, playing.is_some_and(|(.., paused)| !paused), this));
     }
     if !m.mine {
         let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
@@ -497,13 +584,34 @@ pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEnt
     card.into_any_element()
 }
 
+/// The player's Play (Pause while it plays); ← and → seek 5 s.
+fn play_button(m: &MessageVm, f: &FileVm, on: bool, this: &WeakEntity<Shell>) -> gpui::Stateful<gpui::Div> {
+    let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
+    let (icon, label) = if on { ("pause", "Pause") } else { ("play", "Play") };
+    let (keys, id) = (this.clone(), f.id.clone());
+    card_btn(&format!("file-play-{}", f.id), icon, &format!("{label} {}", f.name))
+        .aria_keyshortcuts("ArrowLeft ArrowRight")
+        .on_click(move |_, _, cx| {
+            t.update(cx, |s, cx| s.play(from.clone(), &file, cx)).ok();
+        })
+        .on_key_down(move |e: &gpui::KeyDownEvent, _, cx| {
+            let secs = match e.keystroke.key.as_str() {
+                "left" => -5.,
+                "right" => 5.,
+                _ => return,
+            };
+            keys.update(cx, |s, cx| s.player_seek(&id, secs, cx)).ok();
+            cx.stop_propagation();
+        })
+}
+
 /// A download's status line (files.ts' words).
 fn status_text(s: &Status) -> String {
     match s {
         Status::Connecting => "Connecting…".into(),
         Status::Progress(pct) => format!("Downloading {pct}%"),
         Status::Saved => "Downloaded".into(),
-        Status::Fetched(_) => "Loading…".into(),
+        Status::Fetched(_) => String::new(), // the player's: it says the rest
         Status::Failed(why) => format!("{}. Try again", why.text()),
     }
 }
@@ -564,5 +672,7 @@ mod tests {
         assert!(is_picture("Shot.PNG") && !is_picture("a.wav") && !is_picture("noext"));
         assert_eq!(kind_of("a.flac"), "audio/flac");
         assert_eq!((length(42.4), length(3725.0)), ("0:42".into(), "1:02:05".into()));
+        assert_eq!(player_text(48_000 * 12, 48_000 * 42, false), "0:12 / 0:42");
+        assert_eq!(player_text(0, 48_000 * 61, true), "0:00 / 1:01 · paused");
     }
 }

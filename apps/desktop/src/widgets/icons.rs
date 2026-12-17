@@ -36,6 +36,7 @@ icons!(
     "mic-off",
     "minus",
     "paperclip",
+    "pause",
     "pencil",
     "phone-off",
     "pin",
