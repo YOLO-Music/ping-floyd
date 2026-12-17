@@ -1,5 +1,5 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
-import init, { App, roomUrl, fileLine } from './pkg/pf_wasm.js';
+import init, { App, roomUrl, fileLine, scenesFrom } from './pkg/pf_wasm.js';
 export { fileLine };
 
 export const core = $state({
@@ -103,6 +103,7 @@ const deviceLabel = () => {
 
 export async function start() {
   await init();
+  scenes.list = JSON.parse(scenesFrom(localStorage.scenes ?? null));
   app = new App(
     (kind, json) => {
       const v = JSON.parse(json);
@@ -171,7 +172,42 @@ export function setSpeaker(on) {
   app.setSpeaker(iphone && on);
 }
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
-export const openMic = () => app.openMic();
+export const openMic = async () => (await app.openMic(), app.setTrim(mixer.trim));
+/** The To call strip's Trim in dB (±24, kept per device): the mixer's input gain; 0 sends the mic direct. */
+export const mixer = $state({ trim: Math.max(-24, Math.min(24, Number(localStorage.trim) || 0)) });
+export function setTrim(db) {
+  mixer.trim = db;
+  localStorage.trim = db;
+  app?.setTrim(db);
+}
+/** Saved scenes (pf-core's shapes, `localStorage.scenes`: a scene is the inputs and Protect, as on the computer). The web has
+ * one input, the To call mic: its Trim and Mute. Saving fails (false) at 12 scenes or when pf-core rejects the scene. */
+export const scenes = $state({ list: [] }); // read in start(), once pf-wasm is up
+const uuid = () => {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+};
+const keepScenes = (list) => {
+  const kept = JSON.parse(scenesFrom(JSON.stringify(list)));
+  if (kept.length !== list.length) return false;
+  scenes.list = kept;
+  localStorage.scenes = JSON.stringify(kept);
+  return true;
+};
+export const saveScene = (name) => {
+  const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: true };
+  return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input] }]);
+};
+export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
+export function loadScene(id) {
+  const i = scenes.list.find((s) => s.id === id)?.inputs[0];
+  if (!i) return;
+  setTrim(i.trim ?? 0);
+  if (!!i.muted !== !!me()?.muted) send('setMic', { muted: !!i.muted, deafened: !!me()?.deafened });
+}
 export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
 /** The camera: on in a call (its own tap), sent to every friend; a refusal says so as a notice. */
 export const camera = $state({ on: false });
