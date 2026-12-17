@@ -242,7 +242,7 @@ impl RoomFx {
         }
         let sound = match &m.id {
             Some(id) => magic_sound(id).map(str::to_owned),
-            None => m.sound.clone(),
+            None => m.sound.clone().filter(|s| !s.is_empty()), // "None" in Room settings
         };
         for (kind, bits, n) in layers {
             let Some((motion, t0, spread)) = motion_of(&kind) else {
@@ -634,5 +634,9 @@ mod tests {
         ]);
         assert_eq!(f.layers.len(), n, "within 10 s: not again");
         assert!(again.is_empty(), "nor its sound");
+        let none = f.play(&[Effect::Magic {
+            fx: r#"{"style":"float","emoji":["🎸"],"sound":""}"#.into(),
+        }]);
+        assert!(none.is_empty(), "a word set to no sound makes none");
     }
 }
