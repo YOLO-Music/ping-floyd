@@ -37,6 +37,6 @@ yet), reactions/replies rendering beyond the hover bar, hover/focus/pressed/disa
 - Dialog/popover × → Lucide `x` in views `overlay`, `chat`, `dms`, `saved`, `share`, `shortcuts`.
 
 ## Filed (rewrite issues; screenshots under `.claude/notes/shots/audit/`)
-See the issue links in the PR description: A "UI parity: missing controls vs today" (search, GIF + attach, soundboard + dock buttons), B "UI parity: sliders,
+#1144 = A, #1145 = B, #1146 = C, #1147 = D: A "UI parity: missing controls vs today" (search, GIF + attach, soundboard + dock buttons), B "UI parity: sliders,
 settings pages, quick switcher, buttons" (slider thumb, × / Close settings, uppercase labels, switcher icons and radius, 6 px button radius, composer focus ring), C "Mixer: modern
 visual redesign" (`mixer-design.md`), D "Jam room: Logic-like visual polish" (`jam-design.md`).
