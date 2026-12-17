@@ -138,7 +138,6 @@ mod tests {
             profile: None,
             guest: true,
             devices: vec![],
-            clip: false,
             ears: pf_core::Ears::default(),
         };
         let v = to_value(&p).unwrap();
