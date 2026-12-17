@@ -317,9 +317,7 @@ fn chips_row((chips, info, tip): (Vec<SharedString>, SharedString, Tooltip)) -> 
         .children(chips.into_iter().map(chip))
         .child(
             div()
-                .id("menu-chips-info")
-                .role(Role::Button)
-                .aria_label(info.clone())
+                .id("menu-chips-info") // the group's label already says the breakdown: the ⓘ is for the pointer
                 .tooltip(move |w, cx| tip(w, cx))
                 .child(crate::widgets::icon("info", 14., rgb(crate::palette::pal().muted))),
         )
