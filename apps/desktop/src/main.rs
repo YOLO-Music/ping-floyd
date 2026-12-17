@@ -12,7 +12,8 @@ use pf_core::{TokioClock, WsSocket};
 use pf_desktop::mixer::engine::Engine;
 use pf_desktop::mixer::{FileStorage, MixerWiring};
 use pf_desktop::rooms::DEFAULT_SERVER;
-use pf_desktop::update::FakeUpdater;
+use pf_desktop::update::velopack::VelopackUpdater;
+use pf_desktop::update::{FakeUpdater, Updater};
 use pf_desktop::views::{Shell, Wiring};
 use pf_desktop::widgets::bind_text_field_keys;
 use pf_desktop::{APP_NAME, Args, prepare_settings, settings_base};
@@ -33,8 +34,9 @@ fn init_logging(settings: &Path) -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
-    // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse.
-    velopack::VelopackApp::build().run();
+    // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse. No auto-apply:
+    // a downloaded package installs only through Restart to update, after the updater's signature check.
+    velopack::VelopackApp::build().set_auto_apply_on_startup(false).run();
     // the plug-in scan's child: load one bundle, list what it offers, exit (pf_plugins::scan_bundle runs it)
     let mut raw = std::env::args_os().skip(1);
     if raw.next().is_some_and(|a| a == pf_desktop::mixer::engine::SCAN_ARG) {
@@ -93,17 +95,15 @@ fn main() -> anyhow::Result<()> {
             }),
             ..Default::default()
         };
-        let fake = args
-            .fake_update
-            .as_deref()
-            .and_then(FakeUpdater::parse)
-            .map_or_else(FakeUpdater::default, FakeUpdater::starting_in);
+        let updater: Box<dyn Updater> = match args.fake_update.as_deref().and_then(FakeUpdater::parse) {
+            Some(state) => Box::new(FakeUpdater::starting_in(state)),
+            None => Box::new(VelopackUpdater::start()),
+        };
         if args.open_mixer {
             pf_desktop::mixer::open(mixer.clone(), cx).detach();
         }
         let wiring = Wiring {
-            // shortcut: the fake until the Velopack updater lands (#960)
-            updater: Box::new(fake),
+            updater,
             commands: core.commands,
             room: core.room,
             chat: core.chat,
