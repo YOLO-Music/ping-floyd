@@ -40,6 +40,8 @@ pub(super) struct Rec {
     /// Strip keys that keep a dry copy of their takes (today's Record a dry copy, #1121): the input before the rack,
     /// on this computer only, to re-amp later.
     dry: Vec<String>,
+    /// The Bluetooth hint was said (once ever).
+    bt_said: bool,
     phase: Phase,
 }
 
@@ -52,6 +54,8 @@ struct Kept {
     songs: std::collections::BTreeMap<String, Vec<(String, Option<Value>)>>,
     #[serde(default)]
     dry: Vec<String>,
+    #[serde(default)]
+    bt_said: bool,
 }
 
 fn kept(dir: &std::path::Path) -> Kept {
@@ -100,6 +104,7 @@ impl JamView {
         self.rec.count_in = k.count_in.min(2);
         self.rec.arms = song.and_then(|s| k.songs.get(s).cloned()).unwrap_or_default();
         self.rec.dry = k.dry;
+        self.rec.bt_said = k.bt_said;
     }
 
     /// Keeps Click, Count-in and this song's arms for the next launch (written whole, then renamed).
@@ -111,6 +116,7 @@ impl JamView {
         k.click = self.rec.click;
         k.count_in = self.rec.count_in;
         k.dry.clone_from(&self.rec.dry);
+        k.bt_said = self.rec.bt_said;
         if self.rec.arms.is_empty() {
             k.songs.remove(song);
         } else {
@@ -183,6 +189,7 @@ impl JamView {
             return say(self, &no);
         }
         self.status = None;
+        self.bt_hint();
         #[allow(clippy::cast_possible_truncation)] // at most the mixer's strips
         let takes = routes.len() as u32;
         self.send(JamCmd::Lock {
@@ -199,6 +206,25 @@ impl JamView {
             }
         })
         .detach();
+    }
+
+    /// Bluetooth adds 100–300 ms the system often doesn't report (today's #534): said once, on Record with a
+    /// Bluetooth-looking mic or output.
+    fn bt_hint(&mut self) {
+        let Some(vm) = self.player.mixer_vms().map(|v| v.borrow().clone()) else {
+            return;
+        };
+        let picked = vm.devices.iter().chain(&vm.output_devices).filter(|d| d.picked);
+        if self.rec.bt_said || !picked.into_iter().any(|d| bluetooth(&d.name)) {
+            return;
+        }
+        self.rec.bt_said = true;
+        self.rec_save();
+        self.status = Some(
+            "Bluetooth adds delay: use wired headphones or Low latency for recording. How to record: \
+             github.com/YOLO-Music/ping-floyd#how-to-record"
+                .into(),
+        );
     }
 
     /// The lock is ours: arm, then record from the record point (counting in, pre-rolling, or where it plays).
@@ -630,6 +656,32 @@ impl JamView {
             let bar = s.bar();
             let a = (self.now() / bar).floor() * bar;
             self.rec.range = Some(self.cycle.unwrap_or((a, a + 2.0 * bar)));
+        }
+    }
+}
+/// A Bluetooth-looking device name (today's native-pick `BLUETOOTH`).
+fn bluetooth(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["bluetooth", "airpods", "hands-free", "handsfree", "(bt)"]
+        .iter()
+        .any(|w| n.contains(w))
+        || n.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with("buds"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bluetooth_looking_names() {
+        for n in [
+            "AirPods Pro",
+            "Galaxy Buds2",
+            "Headset (Bluetooth Hands-Free)",
+            "JBL (BT)",
+        ] {
+            assert!(super::bluetooth(n), "{n}");
+        }
+        for n in ["Focusrite USB", "MacBook Pro Microphone", "Rosebuds Interface"] {
+            assert!(!super::bluetooth(n), "{n}");
         }
     }
 }

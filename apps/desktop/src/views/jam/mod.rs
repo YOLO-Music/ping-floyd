@@ -531,6 +531,7 @@ impl JamView {
                 p.update(cx, |p, cx| p.set_song(s, cx));
             }
             self.src = src;
+            self.find_dry();
             // a changed song may name files whose peaks have landed since
             self.peaks.retain(|_, p| p.is_some());
             if let Some(s) = &self.song {
