@@ -1,0 +1,5 @@
+# Cloudflare's headers for the web app's files (parsed, not served). A <meta> CSP can't set frame-ancestors: no other
+# site may frame the app (it rejoins your last room by itself).
+/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
