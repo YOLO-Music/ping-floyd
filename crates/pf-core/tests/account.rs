@@ -511,7 +511,7 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
     assert_eq!(p.members[1].devices, Vec::<String>::new());
 
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
-    // the join goes out before the server moves us (else the two race in the store's select)
+    // in voice before the move: the command and the server's frame otherwise race into the Store in either order
     let mut voice = Vec::new();
     while voice.is_empty() {
         let t = tokio::time::timeout(Duration::from_secs(5), s.from_client.recv())

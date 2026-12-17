@@ -81,6 +81,8 @@ pub(crate) struct SharedMeters {
     strips: [[AtomicU32; 3]; MAX_STRIPS],
     call_peak: AtomicU32,
     monitor_peak: AtomicU32,
+    /// Protect's largest gain reduction, as a positive dB figure (bits order like the float).
+    protect_reduction: AtomicU32,
 }
 
 impl<const N: usize> Ring<N> {
@@ -197,6 +199,17 @@ impl SharedMeters {
 
     pub(crate) fn monitor_peak(&self) -> f32 {
         f32::from_bits(self.monitor_peak.swap(0, Relaxed))
+    }
+
+    /// Protect's gain reduction (dB, ≤ 0), the most since the last call.
+    pub(crate) fn put_protect(&self, reduction_db: f32) {
+        self.protect_reduction
+            .fetch_max((-reduction_db).max(0.0).to_bits(), Relaxed);
+    }
+
+    /// Protect's largest gain reduction since the last read, dB (≤ 0); reading starts it over.
+    pub(crate) fn protect_reduction_db(&self) -> f32 {
+        -f32::from_bits(self.protect_reduction.swap(0, Relaxed))
     }
 }
 

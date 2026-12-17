@@ -116,7 +116,6 @@ pub(crate) fn exclusive_modes(min_period_hns: i64, rates: &[u32]) -> (Vec<u32>, 
 /// Sizes an ASIO driver offers: `granularity` -1 means powers of two from `min` to `max`, 0 (or
 /// `min == max`) only `preferred`, the driver's own period, else steps of it from `min` (the ASIO SDK's
 /// `getBufferSize`).
-#[cfg_attr(not(feature = "asio"), allow(dead_code))]
 pub(crate) fn asio_sizes(min: i32, max: i32, preferred: i32, granularity: i32) -> Vec<BufferSize> {
     if granularity == 0 || min == max {
         // one size only: the driver's own period, whatever it is

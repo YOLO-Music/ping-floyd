@@ -36,7 +36,7 @@ pub struct Gains {
 }
 
 /// Your own mix of one friend (My ears): only for you, kept by their name.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ears {
     /// Their voice, 0 to 1 (no boost above 100%, as today).
     pub volume: f32,
@@ -77,7 +77,7 @@ impl Ears {
 
 /// Today's Audio quality choices (per device): Max (speech 128 kbps, music and instruments 510), High (96/320),
 /// Data saver (64/128).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AudioQuality {
     #[default]
     Max,
@@ -86,7 +86,7 @@ pub enum AudioQuality {
 }
 
 /// Today's voice buffer: Lowest latency (WebRTC's own floor) or Smoothest (at least 60 ms, for a spiky line).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VoiceBuffer {
     #[default]
     Lowest,

@@ -160,7 +160,7 @@ mod tests {
         assert!(voice.ring.push(&stereo(PRIME_FRAMES, 0.25, -0.5)));
         assert!(theirs.ring.push(&stereo(PRIME_FRAMES - 1, 0.5, 0.5)));
 
-        let mut input = [vec![0.5_f32; N], vec![0.8_f32; N]].concat();
+        let mut input = [vec![0.5_f32; N], vec![0.4_f32; N]].concat();
         let mut output = vec![0.0_f32; 2 * N];
         let mut block = |cb: &mut Callback, output: &mut Vec<f32>| {
             output.fill(0.0);
@@ -193,7 +193,7 @@ mod tests {
         let mut instrument = vec![0.0; 4 * 2 * N];
         assert_eq!(shared.instrument.pop(&mut instrument), instrument.len());
         assert!(
-            instrument[2 * N..].iter().all(|&s| s == 0.8),
+            instrument[2 * N..].iter().all(|&s| s == 0.4),
             "{:?}",
             &instrument[2 * N..2 * N + 4]
         );

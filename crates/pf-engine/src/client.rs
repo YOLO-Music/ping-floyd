@@ -91,6 +91,7 @@ struct State {
     device: Option<DeviceSpec>,
     strips: Vec<StripSpec>,
     monitor: Option<(bool, usize)>,
+    protect: Option<bool>,
 }
 
 struct Inner {
@@ -287,6 +288,12 @@ impl Client {
         self.shared.meters.monitor_peak()
     }
 
+    /// Protect's largest gain reduction on the tracks to friends since the last read, dB (≤ 0): the master
+    /// meter's amber bar.
+    pub fn protect_reduction_db(&self) -> f32 {
+        self.shared.meters.protect_reduction_db()
+    }
+
     /// Frames of call audio dropped because nobody read the call bus in time.
     pub fn call_dropped_frames(&self) -> u64 {
         self.shared.call.dropped_frames()
@@ -413,6 +420,12 @@ impl State {
                 }
             }
             Request::Monitor { on, first_output } => self.monitor = Some((*on, *first_output)),
+            Request::Protect { on } => self.protect = Some(*on),
+            Request::Gate { strip, gate } => {
+                if let Some(s) = self.strips.get_mut(*strip) {
+                    s.gate = Some(*gate);
+                }
+            }
             Request::Place { strip, slot, insert } => {
                 if let Some(s) = self.strips.get_mut(*strip).filter(|_| *slot < pf_audio::SLOTS) {
                     if s.slots.len() <= *slot {
@@ -467,6 +480,9 @@ impl State {
         }];
         if let Some((on, first_output)) = self.monitor {
             all.push(Request::Monitor { on, first_output });
+        }
+        if let Some(on) = self.protect {
+            all.push(Request::Protect { on });
         }
         if let Some(device) = &self.device {
             all.push(Request::Open { device: device.clone() });
@@ -848,6 +864,7 @@ mod tests {
             mix: MixSpec::default(),
             slots: Vec::new(),
             instrument: false,
+            gate: None,
         }
     }
 

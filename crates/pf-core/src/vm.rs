@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+
 use pf_proto::{
     ErrorCode, FileRef, Fwd, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply, SearchHit, Voice,
 };
@@ -22,14 +24,16 @@ macro_rules! revised {
 }
 
 /// What went wrong and the room server's words for it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Problem {
     pub message: String,
     pub code: Option<ErrorCode>,
 }
 
 /// Where the session is.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Phase {
     #[default]
     Idle,
@@ -46,7 +50,8 @@ pub enum Phase {
 }
 
 /// The session and the room's settings.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoomVm {
     pub revision: u64,
     pub phase: Phase,
@@ -63,7 +68,8 @@ pub struct RoomVm {
 revised!(RoomVm);
 
 /// Whether the room has our message yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Delivery {
     Sent,
     Pending,
@@ -72,7 +78,8 @@ pub enum Delivery {
 }
 
 /// One message in a channel. `key` is stable while a pending message becomes the room's copy.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)] // a row's flags, as the UI draws them
 pub struct MessageVm {
     pub key: String,
@@ -99,7 +106,8 @@ pub struct MessageVm {
 }
 
 /// A file card's data, from the message's `📎 name (size)` line and `[file:id]` tag.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileVm {
     pub id: String,
     pub name: String,
@@ -110,7 +118,8 @@ pub struct FileVm {
 }
 
 /// A picture's preview (a JPEG or GIF data URL) and its size, so the UI reserves room before it loads.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImageVm {
     pub src: String,
     pub w: Option<u32>,
@@ -118,7 +127,8 @@ pub struct ImageVm {
 }
 
 /// One reaction chip: who reacted (names, as the room keeps them) and whether we did.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReactionVm {
     pub emoji: String,
     pub who: Vec<String>,
@@ -126,7 +136,8 @@ pub struct ReactionVm {
 }
 
 /// A poll card. `ends` is when it closes, if it does (the UI compares it with its clock).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PollVm {
     pub question: String,
     pub options: Vec<PollOptionVm>,
@@ -137,14 +148,16 @@ pub struct PollVm {
     pub closed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PollOptionVm {
     pub text: String,
     pub who: Vec<String>,
 }
 
 /// A text channel with its topic and messages, oldest first.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChannelVm {
     pub name: String,
     pub topic: String,
@@ -162,7 +175,8 @@ pub struct ChannelVm {
 }
 
 /// A direct-message conversation. Live only: the room stores nothing, and it ends with the session.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DmVm {
     pub with: MemberId,
     pub name: String,
@@ -174,7 +188,8 @@ pub struct DmVm {
 }
 
 /// All text channels.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatVm {
     pub revision: u64,
     pub channels: Vec<ChannelVm>,
@@ -189,7 +204,8 @@ pub struct ChatVm {
 }
 revised!(ChatVm);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchVm {
     pub q: String,
     pub loading: bool,
@@ -197,7 +213,8 @@ pub struct SearchVm {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GifsVm {
     pub q: String,
     pub loading: bool,
@@ -208,7 +225,8 @@ pub struct GifsVm {
 }
 
 /// A link's card: asked, answered with none (stay a plain link), or a card.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PreviewVm {
     Loading,
     Unavailable,
@@ -216,7 +234,8 @@ pub enum PreviewVm {
 }
 
 /// A member of the room, from the roster.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)] // a roster row's flags, as the UI draws them
 pub struct PersonVm {
     pub id: MemberId,
@@ -245,7 +264,8 @@ pub struct PersonVm {
 }
 
 /// A signed-in account that isn't here (worker only).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OfflineVm {
     pub who: String,
     pub name: String,
@@ -254,7 +274,8 @@ pub struct OfflineVm {
 }
 
 /// Who is in the room.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PeopleVm {
     pub revision: u64,
     pub members: Vec<PersonVm>,
@@ -264,7 +285,8 @@ pub struct PeopleVm {
 revised!(PeopleVm);
 
 /// One-off things for the UI (a toast, a reset), not state.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "t", content = "c", rename_all = "camelCase")]
 pub enum Event {
     /// The room refused something and said why.
     Notice(String),
@@ -274,4 +296,6 @@ pub enum Event {
     Moved,
     /// A reconnect didn't get our id back (a new one): everything was cleared and rebuilt from the new welcome.
     SessionReset,
+    /// The jam room's: an engine command, the layout to keep, a song we made opened.
+    Jam(crate::jam::state::JamEvent),
 }

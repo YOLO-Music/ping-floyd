@@ -2,6 +2,7 @@
 # Exit immediately if any command fails. This ensures CI properly reports build
 # failures instead of continuing to create empty/broken artifacts.
 set -e
+# Modified by Ping Floyd (2026, #983): no H.264, H.265 or FFmpeg (LGPL), and a failed licence list stops the build.
 
 # Copyright 2023 LiveKit, Inc.
 #
@@ -113,8 +114,10 @@ gn gen "$OUTPUT_DIR" --root="src" \
   rtc_enable_symbol_export=true \
   rtc_enable_objc_symbol_export=false \
   rtc_include_dav1d_in_internal_decoder_factory = true \
-  rtc_use_h264=true \
-  rtc_use_h265=true \
+  rtc_use_h264=false \
+  rtc_use_h265=false \
+  proprietary_codecs=false \
+  ffmpeg_branding=\"Chromium\" \
   use_custom_libcxx=false \
   use_clang_modules=false \
   clang_use_chrome_plugins=false \
@@ -149,7 +152,7 @@ ar -rc "$ARTIFACTS_DIR/lib/libwebrtc.a" "$OUTPUT_DIR/sdk.o" `find "$OUTPUT_DIR/o
 # License generation - may fail locally due to GN warnings breaking JSON parsing
 # Use vpython3 from depot_tools for consistent Python version
 vpython3 "./src/tools_webrtc/libs/generate_licenses.py" \
-  --target :webrtc "$OUTPUT_DIR" "$OUTPUT_DIR" || echo "Warning: License generation failed"
+  --target :webrtc "$OUTPUT_DIR" "$OUTPUT_DIR"
 
 cp "$OUTPUT_DIR/obj/webrtc.ninja" "$ARTIFACTS_DIR"
 cp "$OUTPUT_DIR/obj/modules/desktop_capture/desktop_capture.ninja" "$ARTIFACTS_DIR" 2>/dev/null || true

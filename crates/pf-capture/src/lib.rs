@@ -2,14 +2,15 @@
 //!
 //! One platform-neutral API; `windows/` and `mac/` implement the `platform` functions behind it.
 #![allow(unsafe_code)] // FFI crate (ADR-051)
-// the stream plumbing is unused where no backend is built (and on the Mac until its half lands)
-#![cfg_attr(not(windows), allow(dead_code))]
+// the stream plumbing is unused where no backend is built
+#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
 mod audio;
 mod camera;
 mod error;
 mod midi;
 mod running;
+mod secure_input;
 mod source;
 mod video;
 
@@ -28,6 +29,7 @@ pub use camera::{Camera, CameraId, cameras, start_camera};
 pub use error::CaptureError;
 pub use midi::{MidiEvent, MidiInput, MidiPort, MidiPortId, midi_inputs, open_midi};
 pub use running::Running;
+pub use secure_input::secure_input;
 pub use source::{Source, SourceId, SourceKind, Thumbnail, list_sources};
 pub use video::{Fps, PixelFormat, Pixels, Res, VideoFrame, VideoStream, start_video};
 

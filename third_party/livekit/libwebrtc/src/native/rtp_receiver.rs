@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ping Floyd (2026, ADR-014): a public RtpReceiver::set_jitter_buffer_minimum_delay.
 
 use std::time::Duration;
 

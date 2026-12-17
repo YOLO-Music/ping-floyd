@@ -12,6 +12,8 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified by Ping Floyd (2026, ADR-014): set_field_trials, an arbitrary field-trials string.
  */
 
 #pragma once
