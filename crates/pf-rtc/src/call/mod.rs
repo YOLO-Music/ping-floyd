@@ -105,7 +105,7 @@ pub const FIELD_TRIALS: &str = "WebRTC-Audio-NetEqDelayManagerConfig/quantile:0.
 const STEREO: i32 = 2;
 
 /// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackKind {
     /// Their voice track (or an older app's only track).
     Voice,
