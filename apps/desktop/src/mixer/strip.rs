@@ -13,7 +13,7 @@ use super::{
     AMBER, BG, BLUE, DIM, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, PANEL, RED, chip, hex, lamp,
     readout_color, sends,
 };
-use crate::widgets::fader::{fader, fraction};
+use crate::widgets::fader::{FLOOR_DB, fader, fraction};
 use crate::widgets::{Slider, TextInput, slider};
 
 /// A strip's width: a device name shows whole in most cases, and every strip lines up.
@@ -219,6 +219,9 @@ impl MixerWindow {
             .id(("meter", id.0))
             .role(Role::Meter)
             .aria_label(format!("Input {n} level"))
+            .aria_numeric_value(meter.now_db.max(FLOOR_DB))
+            .aria_min_numeric_value(FLOOR_DB)
+            .aria_max_numeric_value(f64::from(s.fader_max_db))
             .w(px(10.))
             .h(px(240.))
             .relative()

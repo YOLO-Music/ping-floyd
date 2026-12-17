@@ -3,6 +3,8 @@
 pub mod call_model;
 pub mod call_view;
 mod chat;
+pub mod ears;
+pub mod jam;
 mod join;
 mod overlay;
 mod room;
@@ -22,6 +24,8 @@ use gpui::{
     ParentElement, Render, Role, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
 };
 use pf_core::chat::look::Row;
+use pf_core::jam::state::{JamCmd, JamEvent};
+use pf_core::jam::vm::JamVm;
 use pf_core::{ChatVm, Command, Event, JoinRequest, PeopleVm, Phase, Problem, RoomVm};
 use pf_proto::{ErrorCode, Ms, Reply};
 use tokio::sync::{mpsc, watch};
@@ -44,6 +48,8 @@ pub struct Wiring {
     pub chat: watch::Receiver<ChatVm>,
     /// The latest roster.
     pub people: watch::Receiver<PeopleVm>,
+    /// The jam room.
+    pub jam: watch::Receiver<JamVm>,
     /// One-off things (toasts).
     pub events: mpsc::UnboundedReceiver<Event>,
     /// The mixer's task and the app's engine.
@@ -153,6 +159,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
     ]);
+    jam::bind_keys(cx);
 }
 
 /// A labelled button a screen reader can find and press.
@@ -170,6 +177,13 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
             .text_color(rgb(ON_ACCENT)),
     )
     .child(label)
+}
+
+/// What fills the room view beside the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Chat,
+    Jam,
 }
 
 /// The window's one view.
@@ -221,6 +235,9 @@ pub struct Shell {
     password: Entity<TextInput>,
     message: Entity<TextInput>,
     focus: Option<Focus>,
+    /// The jam room, and what fills the room view: the chat or it.
+    jam: Entity<jam::JamView>,
+    pane: Pane,
     started: Instant,
     bench_log: Option<PathBuf>,
     keys: crate::keys::Keys,
@@ -233,6 +250,8 @@ pub struct Shell {
     mixer: MixerWiring,
     /// The mixer's own window while it's open.
     mixer_window: Option<gpui::WindowHandle<MixerWindow>>,
+    /// Its window is on its way: a second click waits for it instead of opening two.
+    mixer_opening: bool,
 }
 
 impl Shell {
@@ -264,6 +283,13 @@ impl Shell {
         let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(t4, Self::send_typed)));
         let edit = cx.new(|cx| TextInput::new("Edit message", "", cx).on_submit(submit(this, Self::save_edit)));
         let saved = Saved::load(&w.settings);
+        // the jam room's files, and the layout kept for it (ADR-031: per user)
+        let _ = w.commands.send(Command::Jam(JamCmd::Init {
+            dir: Some(w.settings.join("jam")),
+            layout: jam::load_layout(&w.settings),
+        }));
+        let (jam_tx, jam_vms, jam_dir) = (w.commands.clone(), w.jam, w.settings.join("jam"));
+        let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), cx));
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
         let mut room = w.room;
@@ -361,6 +387,8 @@ impl Shell {
             password,
             message,
             focus: Some(Focus::Join),
+            jam,
+            pane: Pane::Chat,
             started: w.started,
             bench_log: w.bench_log,
             keys: crate::keys::Keys::load(&w.settings),
@@ -372,6 +400,7 @@ impl Shell {
             exit_after_first_frame: w.exit_after_first_frame,
             mixer: w.mixer,
             mixer_window: None,
+            mixer_opening: false,
         };
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
@@ -475,7 +504,13 @@ impl Shell {
                     tracing::warn!("keeping the admin key: {e}");
                 }
             }
-            // shortcut: the jam room has no view yet, its events are dropped; PR B (#958) shows them
+            Event::Jam(JamEvent::Layout(l)) => {
+                if let Err(e) = jam::save_layout(&self.settings, &l) {
+                    tracing::warn!("keeping the jam room's layout: {e}");
+                }
+            }
+            // shortcut: engine commands, uploads and downloads wait for the jam engine and the app's file transfers
+            // (#1021, #1023); the core keeps its outbox and retries.
             Event::Moved | Event::Jam(_) => {}
         }
         cx.notify();
@@ -587,12 +622,21 @@ impl Shell {
         {
             return;
         }
+        if self.mixer_opening {
+            return;
+        }
+        self.mixer_opening = true;
         let opening = crate::mixer::open(self.mixer.clone(), cx);
-        cx.spawn(async move |this, cx| match opening.await {
-            Ok(h) => {
-                this.update(cx, |s, _| s.mixer_window = Some(h)).ok();
-            }
-            Err(e) => tracing::warn!("opening the mixer: {e:#}"),
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |s, _| {
+                s.mixer_opening = false;
+                match opened {
+                    Ok(h) => s.mixer_window = Some(h),
+                    Err(e) => tracing::warn!("opening the mixer: {e:#}"),
+                }
+            })
+            .ok();
         })
         .detach();
     }
