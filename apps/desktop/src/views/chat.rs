@@ -32,6 +32,8 @@ struct RowCtx {
     edit: Entity<TextInput>,
     top: Vec<String>,
     this: WeakEntity<Shell>,
+    /// Who is here, for the bylines' pictures and styled names.
+    people: Rc<Vec<pf_core::PersonVm>>,
 }
 
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
@@ -202,7 +204,7 @@ impl Shell {
             }),
             Action::Message => {
                 if let Some(with) = m.from {
-                    self.send_command(Command::ReadDm { with });
+                    self.open_dm(&with, cx);
                 }
             }
             Action::Save | Action::Unsave => self.toggle_saved(&channel, &m),
@@ -398,9 +400,11 @@ impl Shell {
             edit: self.edit.clone(),
             top: tools::top_reactions(&self.react_use),
             this: cx.weak_entity(),
+            people: Rc::new(self.people.members.clone()),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
             .size_full()
+            .when_some(self.chat_font(), gpui::Styled::font_family)
             .into_any_element();
         let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().relative();
         if let Some(bar) = self.new_bar(cx) {
@@ -717,18 +721,13 @@ fn message_row(
             .flex()
             .items_center()
             .gap_2()
-            .child(
-                div()
-                    .size(px(24.))
-                    .rounded_full()
-                    .bg(rgb(ACCENT))
-                    .text_color(rgb(0x001e_1e2e))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(m.name.chars().next().map_or_default(|c| c.to_uppercase().to_string())),
-            )
-            .child(div().font_weight(gpui::FontWeight::BOLD).child(m.name.clone()))
+            .child(super::people::byline(
+                &ctx.people,
+                m.from.as_ref(),
+                &m.name,
+                &key,
+                this.clone(),
+            ))
             .child(
                 div()
                     .text_size(px(12.))
