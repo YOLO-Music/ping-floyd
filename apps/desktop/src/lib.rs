@@ -26,6 +26,8 @@ pub struct Args {
     pub server: Option<String>,
     /// Start the fake updater in this state (`idle`, `checking`, `uptodate`, `downloading`, `ready`, `failed`), for UI tests.
     pub fake_update: Option<String>,
+    /// Open the mixer's window at start too, for UI tests and screenshots (no room needed).
+    pub open_mixer: bool,
 }
 
 impl Args {
@@ -38,6 +40,7 @@ impl Args {
             match a.as_str() {
                 "--mute-audio" => out.mute_audio = true,
                 "--exit-after-first-frame" => out.exit_after_first_frame = true,
+                "--open-mixer" => out.open_mixer = true,
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
                 "--server" => out.server = Some(it.next().ok_or("--server needs an address")?),
                 "--fake-update" => out.fake_update = Some(it.next().ok_or("--fake-update needs a state")?),
@@ -99,7 +102,7 @@ mod tests {
 
     #[test]
     fn parses_flags() {
-        let a = Args::parse(["--mute-audio", "--bench-log", "b.txt"].map(String::from)).unwrap();
+        let a = Args::parse(["--mute-audio", "--bench-log", "b.txt", "--open-mixer"].map(String::from)).unwrap();
         assert_eq!(
             a,
             Args {
@@ -108,6 +111,7 @@ mod tests {
                 bench_log: Some("b.txt".into()),
                 server: None,
                 fake_update: None,
+                open_mixer: true,
             }
         );
         assert!(Args::parse(["--nope".to_string()]).is_err());

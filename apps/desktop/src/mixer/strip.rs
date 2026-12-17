@@ -113,6 +113,7 @@ impl MixerWindow {
                     s.low_latency,
                     BLUE,
                 )
+                .flex_none()
                 .on_click(sends(
                     this,
                     C::LowLatency {
@@ -177,7 +178,8 @@ impl MixerWindow {
                 _ => {}
             }
         }
-        col = col.child(rack);
+        // the lower half sits on the strip's foot, so every fader lines up whatever each rack holds
+        col = col.child(rack).child(div().flex_1());
 
         // pan, then the fader with its meter on the same scale
         let t = this.clone();
@@ -448,6 +450,7 @@ impl MixerWindow {
                         g.on,
                         LIT,
                     )
+                    .flex_none()
                     .on_click(sends(this, C::Gate { strip: id, on: !g.on })),
                 )
                 .child(

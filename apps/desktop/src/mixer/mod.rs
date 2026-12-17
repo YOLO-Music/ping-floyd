@@ -235,7 +235,7 @@ pub(crate) fn lamp(
         .items_center()
         .justify_center()
         .text_size(px(11.))
-        .bg(rgb(if on { color } else { PANEL }))
+        .bg(rgb(if on { color } else { BG }))
         .text_color(rgb(if on { BG } else { DIM }))
         .child(text)
 }
@@ -427,6 +427,7 @@ impl MixerWindow {
             )
             .child(
                 lamp("protect", "Protect from clipping".into(), "Protect", m.protect, AMBER)
+                    .flex_none()
                     .on_click(sends(this, MixerCommand::Protect(!m.protect))),
             )
             .child(

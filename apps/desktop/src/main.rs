@@ -98,6 +98,9 @@ fn main() -> anyhow::Result<()> {
             .as_deref()
             .and_then(FakeUpdater::parse)
             .map_or_else(FakeUpdater::default, FakeUpdater::starting_in);
+        if args.open_mixer {
+            pf_desktop::mixer::open(mixer.clone(), cx).detach();
+        }
         let wiring = Wiring {
             // shortcut: the fake until the Velopack updater lands (#960)
             updater: Box::new(fake),
