@@ -48,6 +48,7 @@ func cmd(_ ch: String, _ keyCode: UInt16) {
 }
 
 // The test copies and cuts through the real clipboard: keep the user's and put it back.
+// shortcut: a crash or Ctrl-C during the cmd-key steps (~2 s) leaves "Ping" on the clipboard; fine for a by-hand test.
 let pb = NSPasteboard.general
 var saved: [NSPasteboardItem] = []
 func saveClipboard() {
@@ -71,6 +72,12 @@ let rows = { find(.list, "Rows") }
 // Each step runs after the app has had time to handle the previous one and redraw.
 var steps: [() -> Void] = [
     {
+        // GPUI builds the tree only on display frames: locked or asleep, every redraw check would fail falsely
+        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+        if locked || CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
+            print("FAIL screen locked or display asleep: no frames, so no results. Unlock and rerun.")
+            exit(1)
+        }
         win = NSApp.windows.first { $0.title == "Widgets demo" }
         view = win?.contentView
         check(view != nil, "window 'Widgets demo' found")

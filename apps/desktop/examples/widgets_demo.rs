@@ -1,4 +1,5 @@
-//! One window with every accessible widget, for `tests/uia.rs` and `src/widgets/uia-check.ps1`.
+//! One window with every accessible widget, for `tests/uia.rs` and `src/widgets/uia-check.ps1` (Windows),
+//! `tests/ax.rs` and `src/widgets/ax-check.swift` (Mac): they find the widgets by these names.
 #![allow(missing_docs)]
 use gpui::{
     Bounds, Context, Entity, Focusable, IntoElement, ParentElement, Render, SharedString, Styled, Window, WindowBounds,
