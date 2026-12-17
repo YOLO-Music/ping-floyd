@@ -10,8 +10,8 @@ use objc2_audio_toolbox::{
     AUParameterListenerNotify, AUParameterSet, AURenderCallbackStruct, AudioComponent, AudioComponentCopyName,
     AudioComponentDescription, AudioComponentFindNext, AudioComponentFlags, AudioComponentGetDescription,
     AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitGetParameter, AudioUnitInitialize,
-    AudioUnitParameter, AudioUnitParameterInfo, AudioUnitParameterOptions, AudioUnitUninitialize,
-    kAUParameterListener_AnyParameter, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_Latency,
+    AudioUnitParameter, AudioUnitParameterInfo, AudioUnitParameterOptions, AudioUnitParameterUnit,
+    AudioUnitUninitialize, kAUParameterListener_AnyParameter, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_Latency,
     kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo, kAudioUnitProperty_SetRenderCallback,
     kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output,
     kAudioUnitType_Effect, kAudioUnitType_MusicEffect,
@@ -27,8 +27,9 @@ use objc2_core_foundation::{
 
 use super::editor::Editor;
 use super::processor::{AuProcessor, Input, feed};
-use super::{check, property, set_property};
+use super::{property, set_property};
 use crate::error::Error;
+use crate::error::check;
 use crate::plugin::{ParamId, PluginState};
 
 /// An Audio Unit's identity: its type, subtype and maker codes, as `auval` shows them (`aumf T3K0 TFTF`).
@@ -175,11 +176,6 @@ impl AuPlugin {
         // SAFETY: a live instance on the UI thread with no processor out (checked by the callers), so nothing
         // renders while it's reset; uninitialising one that isn't initialised is harmless.
         unsafe { AudioUnitUninitialize(self.au) };
-        let ins = self.format(kAudioUnitScope_Input, sample_rate_hz);
-        let outs = self.format(kAudioUnitScope_Output, sample_rate_hz);
-        if outs == 0 {
-            return Err(Error::Missing("float audio output"));
-        }
         // SAFETY: a live instance; the property's C type is a u32 frame count.
         let r = unsafe {
             set_property(
@@ -190,33 +186,50 @@ impl AuPlugin {
             )
         };
         check(r, "MaximumFramesPerSlice")?;
-        if let (Some(input), true) = (input, ins > 0) {
-            let cb = AURenderCallbackStruct {
-                inputProc: Some(feed),
-                inputProcRefCon: input.as_ptr().cast(),
-            };
-            // SAFETY: a live instance; `input` is the processor's, alive while it renders (the only time the AU
-            // calls back).
-            let r = unsafe {
-                set_property(
-                    self.au,
-                    kAudioUnitProperty_SetRenderCallback,
-                    kAudioUnitScope_Input,
-                    &cb,
-                )
-            };
-            check(r, "SetRenderCallback")?;
+        // Plug-ins on Apple's SDK take any channel count when it's set and refuse it only in Initialize (a 1-in,
+        // 2-out amp), so on a refusal try mono in, then mono both ways.
+        let mut result = Err(Error::Missing("float audio output"));
+        for (try_ins, try_outs) in [(&[2, 1][..], &[2, 1][..]), (&[1], &[2]), (&[1], &[1])] {
+            let ins = self.format(kAudioUnitScope_Input, sample_rate_hz, try_ins);
+            let outs = self.format(kAudioUnitScope_Output, sample_rate_hz, try_outs);
+            if outs == 0 {
+                continue;
+            }
+            if let (Some(input), true) = (input, ins > 0) {
+                let cb = AURenderCallbackStruct {
+                    inputProc: Some(feed),
+                    inputProcRefCon: input.as_ptr().cast(),
+                };
+                // SAFETY: a live instance; `input` is the processor's, alive while it renders (the only time the
+                // AU calls back).
+                let r = unsafe {
+                    set_property(
+                        self.au,
+                        kAudioUnitProperty_SetRenderCallback,
+                        kAudioUnitScope_Input,
+                        &cb,
+                    )
+                };
+                check(r, "SetRenderCallback")?;
+            }
+            // SAFETY: a live, configured instance.
+            result = check(unsafe { AudioUnitInitialize(self.au) }, "AudioUnitInitialize").map(|()| (ins, outs));
+            if result.is_ok() {
+                self.sample_rate_hz = sample_rate_hz;
+                break;
+            }
+            // SAFETY: as above; Initialize refused, so it isn't initialised.
+            unsafe { AudioUnitUninitialize(self.au) };
         }
-        // SAFETY: a live, configured instance.
-        check(unsafe { AudioUnitInitialize(self.au) }, "AudioUnitInitialize")?;
-        self.sample_rate_hz = sample_rate_hz;
-        Ok((ins, outs))
+        result
     }
 
-    /// Sets `scope`'s element 0 to non-interleaved float at this rate, stereo or else mono; the channels it took.
-    fn format(&self, scope: u32, sample_rate_hz: f64) -> usize {
-        [2, 1]
-            .into_iter()
+    /// Sets `scope`'s element 0 to non-interleaved float at this rate, with the first of `channels` it takes;
+    /// that count, or 0.
+    fn format(&self, scope: u32, sample_rate_hz: f64, channels: &[u32]) -> usize {
+        channels
+            .iter()
+            .copied()
             .find(|&channels| {
                 let f = AudioStreamBasicDescription {
                     mSampleRate: sample_rate_hz,
@@ -332,9 +345,15 @@ impl AuPlugin {
         let i: AudioUnitParameterInfo =
             unsafe { property(self.au, kAudioUnitProperty_ParameterInfo, kAudioUnitScope_Global, id.0) }.ok()?;
         if i.flags.contains(AudioUnitParameterOptions::Flag_CFNameRelease) {
-            for s in [i.cfNameString, i.unitName] {
+            // Each name is valid only with its own marker (AudioUnitProperties.h); Apple's CAAUParameter does this.
+            let name = i.flags.contains(AudioUnitParameterOptions::Flag_HasCFNameString);
+            let unit = i.unit == AudioUnitParameterUnit::CustomUnit;
+            for s in [name.then_some(i.cfNameString), unit.then_some(i.unitName)]
+                .into_iter()
+                .flatten()
+            {
                 if let Some(s) = NonNull::new(s.cast_mut()) {
-                    // SAFETY: with this flag set the names are ours to release (Apple's CAAUParameter does so).
+                    // SAFETY: with CFNameRelease set, a valid name is handed over +1 retained: ours to release.
                     drop(unsafe { CFRetained::from_raw(s) });
                 }
             }

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use objc2_audio_toolbox::{AudioUnit, AudioUnitRender, AudioUnitRenderActionFlags};
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp, AudioTimeStampFlags};
 
-use super::{OSStatus, check};
-use crate::error::Error;
+use super::OSStatus;
+use crate::error::{Error, check};
 
 /// `AudioToolbox`'s `kAudio_ParamError`.
 const PARAM_ERROR: OSStatus = -50;
@@ -162,8 +162,9 @@ pub(super) unsafe extern "C-unwind" fn feed(
     frames: u32,
     io: *mut AudioBufferList,
 ) -> OSStatus {
-    // SAFETY: the refcon is the rendering processor's `Input`, alive and not borrowed during `AudioUnitRender`.
-    let input = unsafe { refcon.cast::<Input>().as_ref() };
+    // SAFETY: the refcon is the rendering processor's `Input`, alive and not borrowed during `AudioUnitRender`. Kept
+    // mutable: the AU may write into a buffer we lend it.
+    let input = unsafe { refcon.cast::<Input>().as_mut() };
     let frames = frames as usize;
     if io.is_null() || input.channels == 0 || frames > input.bufs[0].len() {
         return PARAM_ERROR;
@@ -171,10 +172,10 @@ pub(super) unsafe extern "C-unwind" fn feed(
     // SAFETY: the AU's list of `mNumberBuffers` buffers, valid through this call.
     let bufs = unsafe { std::slice::from_raw_parts_mut((*io).mBuffers.as_mut_ptr(), (*io).mNumberBuffers as usize) };
     for (i, b) in bufs.iter_mut().enumerate() {
-        let src = &input.bufs[i.min(input.channels - 1)][..frames];
+        let src = &mut input.bufs[i.min(input.channels - 1)][..frames];
         let n = if b.mData.is_null() {
             // The AU asked us to supply the memory: lend ours, valid until `process` writes it again.
-            b.mData = src.as_ptr().cast_mut().cast();
+            b.mData = src.as_mut_ptr().cast();
             frames
         } else {
             let n = frames.min(b.mDataByteSize as usize / 4);

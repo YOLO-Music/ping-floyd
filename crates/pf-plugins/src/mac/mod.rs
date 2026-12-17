@@ -7,8 +7,6 @@ use std::ptr::NonNull;
 
 use objc2_audio_toolbox::{AudioUnit, AudioUnitGetProperty, AudioUnitSetProperty};
 
-use crate::error::Error;
-
 mod au;
 mod editor;
 mod processor;
@@ -20,15 +18,6 @@ pub use processor::AuProcessor;
 
 /// `AudioToolbox`'s status code (`noErr` is 0). The objc2 crates keep their own alias private.
 type OSStatus = i32;
-
-/// `Ok` for `noErr`, else which call refused.
-fn check(status: OSStatus, call: &'static str) -> Result<(), Error> {
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(Error::PluginRefused { call, code: status })
-    }
-}
 
 /// Sets property `id` on element 0 of `scope`.
 ///

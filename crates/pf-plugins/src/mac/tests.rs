@@ -4,6 +4,7 @@
 use objc2_audio_toolbox::{kAudioUnitManufacturer_Apple, kAudioUnitSubType_Delay, kAudioUnitType_Effect};
 
 use super::*;
+use crate::Error;
 use crate::plugin::ParamId;
 use crate::processor::tests::rust_allocations;
 
