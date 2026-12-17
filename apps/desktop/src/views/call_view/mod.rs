@@ -458,8 +458,7 @@ pub(super) struct VoiceUi {
     ring_pop: Option<Entity<RingPop>>,
     /// The Add voice channel dialog's name field.
     voice_name: Option<Entity<TextInput>>,
-    /// Where cues go; `None` plays nothing (tests, and until there is an output).
-    /// shortcut: unset until #994's engine can play a one-shot sound (asked on #978); `cues::sound` makes the samples
+    /// Where cues go: the engine's `call::Cues`; `None` plays nothing (tests, and without an engine).
     pub(super) cue_out: Option<Box<dyn FnMut(Cue)>>,
 }
 

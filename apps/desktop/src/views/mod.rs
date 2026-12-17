@@ -462,11 +462,15 @@ impl Shell {
             }
         })
         .detach();
+        let mut cue_out: Option<Box<dyn FnMut(call_model::cues::Cue)>> = None;
         if let Some(crate::call::CallView {
             mut speaking,
             mut links,
+            cues,
+            clip: _, // shortcut: the clip switch, Clip that, Save and Riff aren't drawn yet; they read these taps
         }) = w.call
         {
+            cue_out = Some(Box::new(move |c| cues.play(&call_model::cues::sound(c, 48_000))));
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
@@ -563,6 +567,7 @@ impl Shell {
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(&w.settings, cx),
         };
+        shell.voice_ui.cue_out = cue_out;
         shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
