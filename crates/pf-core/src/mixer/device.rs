@@ -52,6 +52,18 @@ impl Mixer {
                 out
             }
             MixerCommand::Device(id) => self.pick_device(&id, st),
+            MixerCommand::AddDaw => {
+                if !self.add(String::new(), String::new(), false, st) {
+                    return vec![];
+                }
+                if let Some(s) = self.strips.last_mut() {
+                    s.input.rest.insert("music".into(), true.into());
+                }
+                self.save_inputs(st);
+                let mut out = vec![self.layout()];
+                out.extend(self.reopen());
+                out
+            }
             MixerCommand::Channel { strip, channel } => self.pick_channel(strip, channel, st),
             MixerCommand::Output(first) if first % 2 == 0 && first + 1 < self.open_outputs() => {
                 self.first_output = first;
