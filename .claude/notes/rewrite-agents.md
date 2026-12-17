@@ -22,7 +22,9 @@ The lead's session runs for days and gets compacted, so nothing it needs may exi
   ```
 
 ## 2. The lead's loop
-1. **Pick the wave.** Choose open `rewrite` issues whose dependencies have merged. Run **at most 4 builders at once**: Rust builds are heavy on one PC, and the owner's rule is that agents never all run big suites at once. No two running issues may own the same files. Two tasks that need the same file run one after the other.
+1. **Pick the wave.** Choose open `rewrite` issues whose dependencies have merged **or have an open PR to stack on**. Run **at most 6 builders at once on the Windows PC** (16 threads, 32 GB; measured 4% CPU with 5 running, since most of their time is waiting on CI; owner, 2026-12-16) and about 4 on the Mac. Builders still run only their own crates' checks, never the whole suite. No two running issues may own the same files. Two tasks that need the same file run one after the other.
+   - **Don't wait on a merge: stack** (owner, 2026-12-16: merging was the bottleneck). A builder whose dependency is an open PR branches from that PR's branch and opens its PR with `--base` set to that branch (`gh stack`, `.claude/notes/release.md`). When the lower PR merges, GitHub retargets the upper one to `rewrite`. If the lower PR changes after review, the upper builder merges it in.
+   - **CI per PR is the fast set:** rust-lint, rust-windows, rust-mac, rust-wasm and proto-types are required. The installer builds (package-mac, package-windows) run after each merge into `rewrite` and on demand, and are not required. A red one on `rewrite` is fixed forward at once, like any red `rewrite`.
 2. **Interfaces first.** Before a wave fans out over a shared API (a platform trait, a view model, a `pf-proto` type), the lead lands that API alone, in one small PR, first. Builders never change a shared API on their own: they report the need, and the lead sequences it.
 3. **Launch.** Start each builder with the Agent tool:
    - `subagent_type: rewrite-builder`, `isolation: worktree`, `run_in_background: true`.
