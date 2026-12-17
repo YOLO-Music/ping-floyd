@@ -247,7 +247,7 @@ impl MixerWindow {
             );
         }
         if let Some(d) = &s.device {
-            col = col.child(device_line(d, n, this));
+            col = col.child(device_line(d, n, this, self.help_low));
         }
         col = col.child(div().flex_1());
 
@@ -947,7 +947,7 @@ fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElemen
 }
 
 /// The device line, on the strip whose input it is: Running on…, the red line, Measure and the round trip.
-fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, help: bool) -> impl IntoElement {
     let line = |id: &'static str, color: u32, text: String| {
         div()
             .id((id, n))
@@ -963,7 +963,52 @@ fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> i
         .when(!d.text.is_empty(), |c| {
             c.child(line("device", pal().muted, d.text.clone()))
         })
+        .when_some(d.latency.clone(), |c, l| c.child(line("latency", pal().muted, l)))
         .when_some(d.problem.clone(), |c, p| c.child(line("device-problem", RED, p)))
+        .child(
+            div()
+                .id(("buffers", n))
+                .flex()
+                .items_center()
+                .gap_1()
+                .role(Role::RadioGroup)
+                .aria_label(format!("Input {n} buffer size in frames"))
+                .children(pf_core::BUFFERS.iter().map(|&b| {
+                    let on = d.buffer == b;
+                    div()
+                        .id(("buffer", n * 1000 + b as usize))
+                        .role(Role::RadioButton)
+                        .aria_label(format!("Input {n} buffer {b} frames"))
+                        .aria_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False })
+                        .focusable()
+                        .tab_stop(true)
+                        .px_1()
+                        .text_size(px(10.))
+                        .bg(rgb(if on { BLUE } else { pal().bg }))
+                        .text_color(rgb(if on { pal().bg } else { pal().muted }))
+                        .child(b.to_string())
+                        .on_click(sends(this, C::Buffer(b)))
+                }))
+                .child(
+                    chip(("low-help", n), "What is Low latency?".into(), "?".into()).on_click({
+                        let t = this.clone();
+                        move |_, _, cx| {
+                            t.update(cx, |m, cx| {
+                                m.help_low = !m.help_low;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
+                ),
+        )
+        .when(help, |c| {
+            c.child(line(
+                "low-help-text",
+                pal().muted,
+                "Low latency sends an instrument straight from your interface so you hear it with almost no delay. A smaller buffer (64) is faster but needs a quicker computer; 128 is a safe start.".into(),
+            ))
+        })
         .when(d.can_measure, |c| {
             c.child(
                 chip(

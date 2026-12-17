@@ -173,7 +173,7 @@ impl Http for WebHttp {
 
 /// The account's keys in localStorage under today's names (`account`, `accountKey`, ...), as today's web app keeps them.
 #[derive(Clone, Copy, Default)]
-struct LocalStore;
+pub(crate) struct LocalStore;
 
 impl Storage for LocalStore {
     fn get(&self, key: &str) -> Option<String> {
@@ -197,7 +197,7 @@ impl Storage for LocalStore {
 
 // shortcut: the whole view model as JSON on every change (a typing note re-sends the chat); split the hot fields into
 // their own feed if a big room with pictures lags on a phone.
-fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
+pub(crate) fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
     // a throwing handler is the page's bug; the core goes on (and a view model always serializes)
     if let Ok(json) = serde_json::to_string(v) {
         let _ = cb.call2(&JsValue::NULL, &kind.into(), &json.into());
@@ -213,6 +213,7 @@ pub struct App {
     account: mpsc::UnboundedSender<AccountCommand>,
     calls: crate::calls::Handle,
     files: crate::files::Files,
+    notify: crate::notify::Host,
 }
 
 #[wasm_bindgen]
@@ -238,6 +239,7 @@ impl App {
                 });
             }};
         }
+        let notify = crate::notify::Host::spawn(core.chat.clone(), on_update.clone());
         let room = core.room.clone(); // the files' too: in voice, transfers pace themselves
         watch!(core.room, "room");
         watch!(core.chat, "chat");
@@ -262,6 +264,7 @@ impl App {
             account: account.commands,
             calls,
             files,
+            notify,
         }
     }
 
@@ -339,6 +342,11 @@ impl App {
         self.calls.share(id)
     }
 
+    /// The friends (their ids) watching our share now.
+    pub fn watchers(&self) -> Vec<u32> {
+        self.calls.watchers()
+    }
+
     /// Watches a friend's share (or stops): they send it only to those who do.
     pub fn watch(&self, id: u32, on: bool) {
         self.calls.watch(id, on);
@@ -360,6 +368,20 @@ impl App {
     #[wasm_bindgen(js_name = setSpeaker)]
     pub fn set_speaker(&self, on: bool) {
         self.calls.set_speaker(on);
+    }
+
+    /// Settings: the microphone (a `deviceId`; empty: the default): the next join opens it, a call in progress
+    /// switches to it now; a refusal rejects, the old mic stays.
+    #[wasm_bindgen(js_name = setInputDevice)]
+    pub fn set_input_device(&self, id: String) -> js_sys::Promise {
+        let calls = self.calls.clone();
+        wasm_bindgen_futures::future_to_promise(async move { calls.set_input(&id).await.map(|()| JsValue::UNDEFINED) })
+    }
+
+    /// Settings: where friends are heard, by `setSinkId` where the browser has it (empty: the default).
+    #[wasm_bindgen(js_name = setOutputDevice)]
+    pub fn set_output_device(&self, id: &str) {
+        self.calls.set_output(id);
     }
 
     /// Call in every tap: browsers keep sound started outside one silent.
@@ -397,6 +419,50 @@ impl App {
                 .map(JsValue::from)
                 .map_err(|why| JsValue::from_str(why.text()))
         })
+    }
+
+    /// Where the user looks (`{url, away, channel, dm, dnd, deafened}`): the notifications follow it.
+    #[wasm_bindgen(js_name = notifyView)]
+    pub fn notify_view(&self, json: &str) -> Result<(), JsError> {
+        self.notify.looking(json)
+    }
+
+    /// A change in Notifications (`{t: 'switch', c: {key, on}}`, `level`, `roomLevel`, `mute`).
+    #[wasm_bindgen(js_name = notifyChange)]
+    pub fn notify_change(&self, json: &str) -> Result<(), JsError> {
+        self.notify.change(json)
+    }
+
+    /// The Saved list as JSON.
+    #[wasm_bindgen(js_name = savedList)]
+    #[must_use]
+    pub fn saved_list(&self) -> String {
+        crate::notify::saved_list()
+    }
+
+    /// Saves (`true`) or unsaves a message, given as a Saved row's JSON; throws when the list is full.
+    #[wasm_bindgen(js_name = savedToggle)]
+    pub fn saved_toggle(&self, json: &str) -> Result<bool, JsError> {
+        crate::notify::saved_toggle(json)
+    }
+
+    /// Removes a message from Saved.
+    #[wasm_bindgen(js_name = savedRemove)]
+    pub fn saved_remove(&self, room: &str, channel: &str, id: u32) {
+        crate::notify::saved_remove(room, channel, id);
+    }
+
+    /// A reminder for a Saved row: `none`, `inAnHour`, `inThreeHours` or `tomorrow`.
+    #[wasm_bindgen(js_name = savedRemind)]
+    pub fn saved_remind(&self, room: &str, channel: &str, id: u32, when: &str) -> Result<(), JsError> {
+        crate::notify::saved_remind(room, channel, id, when)
+    }
+
+    /// The reminders that are due now (each once), as JSON.
+    #[wasm_bindgen(js_name = savedDue)]
+    #[must_use]
+    pub fn saved_due(&self) -> String {
+        crate::notify::saved_due()
     }
 
     /// Sends one command, in its serde form (`{t: 'sendChat', c: {channel, text}}`); a malformed one throws.

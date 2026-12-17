@@ -184,6 +184,23 @@ pub fn write_peaks(from: &Path, dir: &Path, blob: &str) {
     }
 }
 
+/// Peak files for the cached files that have none (cached before #1064 wrote them): once at launch, off the UI thread.
+// shortcut: a cached file that doesn't decode is tried again at every launch; remember it if a big one makes that slow.
+pub fn sweep_peaks(dir: &Path) {
+    for e in fs::read_dir(dir.join("cache")).into_iter().flatten().flatten() {
+        let path = e.path();
+        let (Some(blob), Some(ext)) = (
+            path.file_stem().and_then(|s| s.to_str()),
+            path.extension().and_then(|x| x.to_str()),
+        ) else {
+            continue;
+        };
+        if ext != "part" {
+            write_peaks(&path, dir, blob); // a download under way is `<blob>.<ext>.part`: left alone
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -235,6 +252,21 @@ mod tests {
         let d = std::env::temp_dir().join(format!("pf-jam-net-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn the_sweep_makes_peaks_for_cached_files_that_have_none() {
+        let dir = folder("sweep");
+        fs::create_dir_all(dir.join("cache")).unwrap();
+        let wav = wav_bytes(&[vec![0.6f32; 1024]], Depth::Int16, 48_000, &mut || 0.0).unwrap();
+        fs::write(dir.join("cache/old1.wav"), &wav).unwrap();
+        fs::write(dir.join("cache/half.wav.part"), &wav).unwrap();
+        fs::write(dir.join("cache/junk.wav"), b"not audio").unwrap();
+        sweep_peaks(&dir);
+        assert!(dir.join("peaks/old1.pk").exists());
+        assert!(!dir.join("peaks/half.pk").exists() && !dir.join("peaks/junk.pk").exists());
+        sweep_peaks(&dir.join("nothing")); // no cache yet: nothing to do
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -730,7 +730,8 @@ function renderMixer() {
       rm.onclick = remove.act;
       head.push(rm);
     }
-    const tapeEl = el('select', { className: 'tape', ariaLabel: `Input ${n} ${tape.what}`, title: `Choose the ${tape.what} for this input` }, ...options);
+    const now = options.find((o) => o.selected)?.text; // its whole name: the strip cuts it (#891)
+    const tapeEl = el('select', { className: 'tape', ariaLabel: `Input ${n} ${tape.what}`, title: `${now ? `${now}: c` : 'C'}hoose the ${tape.what} for this input` }, ...options);
     tapeEl.onchange = () => pick(tapeEl.value);
     const [send, hear, mute, solo] = lamps.map(lampButton);
     send.replaceChildren(iconOf('send'), 'Send');

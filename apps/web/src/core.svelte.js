@@ -1,5 +1,6 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
 import init, { App, roomUrl, fileLine, scenesFrom } from './pkg/pf_wasm.js';
+import { showAlerts, applyVm } from './notify.svelte.js';
 export { fileLine };
 
 export const core = $state({
@@ -9,6 +10,8 @@ export const core = $state({
   people: { members: [], offline: [] },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
   account: { ready: false, signedIn: null, discordOn: false, private: false, discordWaiting: false, busy: false },
+  // pf-core's NotifyVm and the switches, as pf-wasm's notify host sends it (title, switches, mutes, levels too)
+  notifyVm: { level: 'mentions', muted: null, channels: {}, badge: { count: 0, dot: false }, titleCount: 0, title: '', switches: [], mutes: [], levels: [] },
   notice: ''
 });
 
@@ -17,6 +20,15 @@ export const session = $state({ address: '', url: '', password: '' });
 
 let app;
 let noticeTimer;
+/** A localStorage write that never throws: a full or blocked storage (Safari private mode, quota) says so once, quietly. */
+let storageNoted = false;
+export function put(key, value) {
+  try {
+    localStorage.setItem(key, value); // (not the property: the e2e swaps setItem)
+  } catch {
+    if (!storageNoted) (storageNoted = true), notice("This browser won't keep your settings (its storage is full or off).");
+  }
+}
 export function notice(text) {
   core.notice = text;
   clearTimeout(noticeTimer);
@@ -28,7 +40,7 @@ export function notice(text) {
 export const boardSounds = $state({ on: localStorage.boardSounds !== 'off' });
 export function setBoardSounds(on) {
   boardSounds.on = on;
-  localStorage.boardSounds = on ? 'on' : 'off';
+  put('boardSounds', on ? 'on' : 'off');
 }
 const playing = [];
 export function stopSounds() {
@@ -49,7 +61,7 @@ function onEvent({ t, c }) {
   if (t === 'sound') playSound(c.from, c.url);
   else if (t === 'notice') notice(c);
   else if (t === 'key' && session.url)
-    localStorage[`adminKey:${session.url}`] = c; // the room's admin key: join with it next time
+    put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
   else if (t === 'moved') notice('Your voice moved to your other device.');
 }
 
@@ -108,11 +120,13 @@ export async function start() {
     (kind, json) => {
       const v = JSON.parse(json);
       if (kind === 'event') onEvent(v);
+      else if (kind === 'notifyAlerts') showAlerts(v);
       else if (kind === 'accountEvent') onAccount(v);
       else core[kind] = v;
       // a share we watch that ended is no longer watched (pf-wasm forgets it the same way)
       if (kind === 'room') watching.ids = watching.ids.filter((i) => v.call.shares.includes(i));
       if (kind === 'account') onAccountVm(v);
+      else if (kind === 'notifyVm') applyVm(v);
     },
     location.origin,
     deviceLabel()
@@ -134,6 +148,9 @@ export async function start() {
     delete sessionStorage.discordRejoin;
   });
   app.setSpeaker(iphone && speaker.on);
+  refreshLater();
+  app.setInputDevice(localStorage.micId ?? '');
+  app.setOutputDevice(localStorage.outId ?? '');
   // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
   addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
   core.ready = true;
@@ -168,16 +185,19 @@ export const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintos
 export const speaker = $state({ on: localStorage.speaker !== 'off' });
 export function setSpeaker(on) {
   speaker.on = on;
-  localStorage.speaker = on ? 'on' : 'off';
+  put('speaker', on ? 'on' : 'off');
   app.setSpeaker(iphone && on);
 }
+/** Settings: the microphone the next join opens, and where friends are heard (a device id; '' is the default). */
+export const setInputDevice = (id) => app.setInputDevice(id).then(() => true, (e) => (notice(`Microphone: ${e?.message || e}`), false)); // in a call it switches now
+export const setOutputDevice = (id) => app.setOutputDevice(id);
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
 export const openMic = async () => (await app.openMic(), app.setTrim(mixer.trim));
 /** The To call strip's Trim in dB (±24, kept per device): the mixer's input gain; 0 sends the mic direct. */
 export const mixer = $state({ trim: Math.max(-24, Math.min(24, Number(localStorage.trim) || 0)) });
 export function setTrim(db) {
   mixer.trim = db;
-  localStorage.trim = db;
+  put('trim', db);
   app?.setTrim(db);
 }
 /** Saved scenes (pf-core's shapes, `localStorage.scenes`: a scene is the inputs and Protect, as on the computer). The web has
@@ -194,13 +214,14 @@ const keepScenes = (list) => {
   const kept = JSON.parse(scenesFrom(JSON.stringify(list)));
   if (kept.length !== list.length) return false;
   scenes.list = kept;
-  localStorage.scenes = JSON.stringify(kept);
+  put('scenes', JSON.stringify(kept));
   return true;
 };
 export const saveScene = (name) => {
   const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: true };
   return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input] }]);
 };
+export const renameScene = (id, name) => !!name.trim() && keepScenes(scenes.list.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
 export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
 export function loadScene(id) {
   const inputs = scenes.list.find((s) => s.id === id)?.inputs ?? [];
@@ -236,9 +257,9 @@ export const share = $state({
 });
 export function setShare(change) {
   Object.assign(share, change);
-  localStorage.shareRes = share.res;
-  localStorage.shareFps = share.fps;
-  localStorage.shareSound = share.include ? 'on' : 'off';
+  put('shareRes', share.res);
+  put('shareFps', share.fps);
+  put('shareSound', share.include ? 'on' : 'off');
 }
 /** Opens the browser's screen picker (in a tap) and sends the pick to the friends who watch; a refusal says so. */
 export async function startShare() {
@@ -262,6 +283,8 @@ export function watch(id, on) {
   watching.ids = on ? [...watching.ids, id] : watching.ids.filter((i) => i !== id);
 }
 export const myShare = () => app.myShare();
+/** The friends (ids) watching our share now. */
+export const shareWatchers = () => app?.watchers() ?? [];
 export const shareOf = (id) => app.share(id);
 /** The mic's peak now, 0 to 1 (the mixer's meter). */
 export const micLevel = () => app.micLevel();
@@ -269,17 +292,19 @@ export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);
 
 // who made what (jam songs and takes), per install, as today's connect.ts ownerKey
-const ownerKey = () =>
-  (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_'));
+const ownerKey = () => {
+  if (localStorage.ownerKey) return localStorage.ownerKey;
+  const k = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_');
+  put('ownerKey', k);
+  return k;
+};
 
 /** Joins `address` (a room name); throws the Room box's reason when it can't be joined from a browser. */
 export function join(address, name, password, retry = false) {
   const url = roomUrl(location.origin, address);
   Object.assign(session, { address: address.trim().toLowerCase(), url, password });
-  localStorage.name = name;
-  localStorage.address = session.address;
+  put('name', name);
+  put('address', session.address);
   send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, ownerKey: ownerKey(), retry });
 }
 
@@ -295,7 +320,7 @@ const stored = () => {
 export const saved = $state({ rooms: stored() });
 const keep = (rooms) => {
   saved.rooms = rooms;
-  localStorage.rooms = JSON.stringify(rooms);
+  put('rooms', JSON.stringify(rooms));
 };
 export const saveRoom = (address, password) => keep([{ address, password, t: Date.now() }, ...saved.rooms.filter((r) => r.address !== address)].slice(0, 10));
 export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
@@ -306,3 +331,35 @@ export const myVoice = () => {
   const v = me()?.voice;
   return v === undefined || v === false ? null : v;
 };
+
+// --- Notifications and Saved (pf-wasm's notify host over pf-core's Notifier and Saved) ---
+/** Where the user looks: `{url, away, channel, dm, dnd, deafened}`; the core decides what's worth a notification. */
+export const notifyView = (v) => app?.notifyView(JSON.stringify(v));
+/** A Notifications change: notifyChange('switch', {key, on}), 'level' {url, channel, level}, 'roomLevel', 'mute' {url, channel, ms}. */
+export const notifyChange = (t, c) => app.notifyChange(JSON.stringify({ t, c }));
+/** Saved for later: pf-core's list in `later.list`, one row per saved message. */
+export const later = $state({ list: [] });
+export function refreshLater() {
+  later.list = JSON.parse(app.savedList());
+}
+export const isSaved = (channel, id) => later.list.some((s) => s.room === session.url && s.channel === channel && s.id === id);
+/** Saves or unsaves a message; says why when Saved is full. */
+export function toggleSaved(channel, m) {
+  try {
+    const snippet = m.text.replace(/\[file:[^\]]*\]\s*$/, '').trim().slice(0, 80);
+    const on = app.savedToggle(JSON.stringify({ room: session.url, channel, id: m.id, ts: m.ts, name: m.name, snippet }));
+    notice(on ? 'Saved for later. Find it under ⋯.' : 'Removed from Saved.');
+  } catch (e) {
+    notice(e?.message || String(e));
+  }
+  refreshLater();
+}
+export const removeSaved = (s) => (app.savedRemove(s.room, s.channel, s.id), refreshLater());
+/** `when`: none, inAnHour, inThreeHours or tomorrow. */
+export const remindSaved = (s, when) => (app.savedRemind(s.room, s.channel, s.id, when), refreshLater());
+/** Reminders that came due (each once). */
+export function dueSaved() {
+  const due = JSON.parse(app.savedDue());
+  if (due.length) refreshLater();
+  return due;
+}

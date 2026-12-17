@@ -204,6 +204,12 @@ impl JamHandle {
         let pos = self.shared.jam_pos.load(Relaxed) as f64;
         (pos, self.shared.jam_playing.load(Relaxed) != 0)
     }
+
+    /// A strip's levels, as [`Client::strip_level`]: for the jam Console's meters (its own strips, so the mixer's
+    /// meters keep their peaks).
+    pub fn strip_level(&self, strip: usize) -> Option<Level> {
+        self.shared.meters.strip(strip)
+    }
 }
 
 impl Client {
@@ -340,6 +346,11 @@ impl Client {
     /// meter's amber bar.
     pub fn protect_reduction_db(&self) -> f32 {
         self.shared.meters.protect_reduction_db()
+    }
+
+    /// Callbacks the device stream has missed (or the OS reported glitches) since it opened; a reopen starts over.
+    pub fn dropouts(&self) -> u64 {
+        self.shared.meters.dropouts()
     }
 
     /// Frames of call audio dropped because nobody read the call bus in time.

@@ -2,14 +2,14 @@
   // The phone's mixer (mixer.md): a card per strip in a sheet, dB everywhere. Inputs: To call (your mic: its meter, peak
   // readout, Mute). Friends: your own mix of each friend, kept by their name (My ears), and Deafen.
   // The web has one input, so no per-input strips or Low latency: Trim and Mute on To call, and Scenes (the mix as pf-core keeps it).
-  // shortcut: a scene loads without asking (and only ever mutes, never un-mutes), renames aren't there (delete and save again), and it doesn't sync to an account yet.
-  import { core, send, me, micLevel, mixer, setTrim, scenes, saveScene, deleteScene, loadScene } from './core.svelte.js';
+  // shortcut: a scene loads without asking (and only ever mutes, never un-mutes), and it doesn't sync to an account yet.
+  import { core, send, me, micLevel, mixer, setTrim, scenes, saveScene, renameScene, deleteScene, loadScene, put } from './core.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();
   let view = $state(['friends', 'scenes'].includes(localStorage.mixerTab) ? localStorage.mixerTab : 'inputs');
-  $effect(() => void (localStorage.mixerTab = view));
+  $effect(() => put('mixerTab', view));
 
   const self = $derived(me());
   const call = $derived(core.room.call);
@@ -41,6 +41,10 @@
     const ok = saveScene(sceneName);
     status = ok ? 'Saved' : 'Up to 12 scenes: delete one first';
     if (ok) sceneName = '';
+  };
+  let renaming = $state(null); // the scene being renamed: { id, name }
+  const rename = () => {
+    if (renameScene(renaming.id, renaming.name)) renaming = null;
   };
   const meterPct = $derived(Math.max(0, ((toDb(level) - FLOOR) / -FLOOR) * 100));
 </script>
@@ -79,8 +83,18 @@
       <ul class="chips">
         {#each scenes.list as s (s.id)}
           <li>
+            {#if renaming?.id === s.id}
+              <form class="row" onsubmit={(e) => (e.preventDefault(), rename())}>
+                <!-- svelte-ignore a11y_autofocus -->
+                <input type="text" aria-label={`New name for ${s.name}`} maxlength="40" autofocus value={renaming.name} oninput={(e) => (renaming.name = e.currentTarget.value)} onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), (renaming = null))} />
+                <button class="chip icon" aria-label="Save name"><Icon name="check" /></button>
+                <button type="button" class="chip icon" aria-label="Cancel rename" onclick={() => (renaming = null)}><Icon name="x" /></button>
+              </form>
+            {:else}
             <button class="chip play" onclick={() => (loadScene(s.id), (status = `Loaded ${s.name}`))}>{s.name}</button>
+            <button class="chip icon" aria-label={`Rename ${s.name}`} onclick={() => (renaming = { id: s.id, name: s.name })}><Icon name="pencil" /></button>
             <button class="chip icon" aria-label={`Delete ${s.name}`} onclick={() => deleteScene(s.id)}><Icon name="x" /></button>
+            {/if}
           </li>
         {:else}
           <li class="empty">No scenes yet. Save the mix to bring it back later.</li>

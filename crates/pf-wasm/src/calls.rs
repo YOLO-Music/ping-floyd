@@ -52,12 +52,33 @@ pub(crate) struct Media {
     cams: HashMap<u32, MediaStream>,
     /// The mic's level meter (its own context, resumed in taps), made the first time the mixer asks.
     meter: Option<(AudioContext, AnalyserNode)>,
+    /// Settings: the input and output device ids (empty: the browser's default).
+    mic_id: String,
+    sink: String,
     /// Our screen share while it's on, with its caps (width, height, fps) for the senders; friends' shares we receive.
     share: Option<(MediaStream, (u32, u32, u32))>,
     shares: HashMap<u32, MediaStream>,
     /// The To call strip's Trim in dB. Not 0: the mic goes through `trimmed` (a gain), else it is sent direct.
     trim_db: f64,
     trimmed: Option<(AudioContext, GainNode, MediaStreamTrack)>,
+    /// The friends watching our share now (they said so), for the sharer's chips.
+    watchers: Vec<u32>,
+}
+
+/// `setSinkId` on an `<audio>` or an `AudioContext` where the browser has it (Chrome, Edge; not Safari or Firefox's
+/// context): those keep playing from the default device.
+fn set_sink(target: &JsValue, id: &str) {
+    let f = js_sys::Reflect::get(target, &"setSinkId".into()).ok();
+    if let Some(f) = f.as_ref().and_then(|f| f.dyn_ref::<js_sys::Function>()) {
+        // a refused sink (a stale id) leaves the default device; the rejection is dropped, not left unhandled
+        if let Ok(p) = f.call1(target, &id.into())
+            && let Some(p) = p.dyn_ref::<js_sys::Promise>()
+        {
+            let nothing = Closure::once(|_: JsValue| ());
+            let _ = p.catch(&nothing);
+            nothing.forget(); // it runs after this returns
+        }
+    }
 }
 
 /// The page's end: the mic, the speaker path and the audio's resume (`App`'s methods).
@@ -74,13 +95,7 @@ impl Handle {
         if self.media.borrow().mic.as_ref().is_some_and(live) {
             return Ok(());
         }
-        let constraints = js_sys::JSON::parse(
-            r#"{"audio":{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":true,"autoGainControl":true}}"#,
-        )?;
-        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
-        let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
-            .await?
-            .unchecked_into();
+        let stream = self.get_mic().await?;
         let mut media = self.media.borrow_mut();
         match media.mic.take() {
             // two joins raced: the first one's mic may already be on the calls
@@ -96,6 +111,63 @@ impl Handle {
                 media.mic = Some(stream);
             }
         }
+        Ok(())
+    }
+
+    /// The browser's mic with today's voice mode processing, from the chosen device.
+    async fn get_mic(&self) -> Result<MediaStream, JsValue> {
+        let constraints = js_sys::JSON::parse(
+            r#"{"audio":{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":true,"autoGainControl":true}}"#,
+        )?;
+        let mic_id = self.media.borrow().mic_id.clone();
+        if !mic_id.is_empty() {
+            // ideal, not exact: a device that was unplugged falls back to the default instead of failing the join
+            let audio = js_sys::Reflect::get(&constraints, &"audio".into())?;
+            let ideal = js_sys::Object::new();
+            js_sys::Reflect::set(&ideal, &"ideal".into(), &mic_id.into())?;
+            js_sys::Reflect::set(&audio, &"deviceId".into(), &ideal)?;
+        }
+        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
+        Ok(
+            JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
+                .await?
+                .unchecked_into(),
+        )
+    }
+
+    /// Settings: the chosen mic, now. In a call the new one replaces the old on every call (`replaceTrack`, no
+    /// renegotiation), keeping Mute and Trim: the Trim gain and the meter listen to the new mic. A refusal keeps the old.
+    pub(crate) async fn switch_mic(self) -> Result<(), JsValue> {
+        let Some(old) = self.media.borrow().mic.clone().filter(live) else {
+            return Ok(()); // no call: the next join opens it
+        };
+        let stream = self.get_mic().await?;
+        let enabled = old
+            .get_audio_tracks()
+            .get(0)
+            .dyn_into::<MediaStreamTrack>()
+            .is_ok_and(|t| t.enabled());
+        for t in stream.get_audio_tracks().iter() {
+            t.unchecked_into::<MediaStreamTrack>().set_enabled(enabled);
+        }
+        let mut m = self.media.borrow_mut();
+        if !m.mic.as_ref().is_some_and(live) {
+            stop(&stream); // left the call while the browser asked
+            return Ok(());
+        }
+        if let Some((c, _)) = m.meter.take() {
+            let _ = c.close(); // it listened to the old mic: made again on the next ask
+        }
+        if let Some((ctx, ..)) = m.trimmed.take() {
+            let _ = ctx.close();
+        }
+        let db = m.trim_db;
+        if let Some(old) = m.mic.replace(stream) {
+            stop(&old);
+        }
+        drop(m);
+        self.set_trim(db); // the gain graph again, on the new mic
+        let _ = self.tx.send(In::Trim);
         Ok(())
     }
 
@@ -233,6 +305,11 @@ impl Handle {
         let _ = self.tx.send(In::Watch(MemberId(id), on));
     }
 
+    /// The friends (ids) watching our share now.
+    pub(crate) fn watchers(&self) -> Vec<u32> {
+        self.media.borrow().watchers.clone()
+    }
+
     /// Sets the To call strip's Trim (dB, ±24): 0 sends the mic direct (no added delay), else through a gain.
     pub(crate) fn set_trim(&self, db: f64) {
         let mut m = self.media.borrow_mut();
@@ -240,7 +317,8 @@ impl Handle {
         m.trim_db = db.clamp(-24.0, 24.0);
         let gain = 10f32.powf(m.trim_db as f32 / 20.0);
         if let Some((ctx, g, _)) = &m.trimmed {
-            g.gain().set_value(gain);
+            // a short ramp, so dragging the fader doesn't click
+            let _ = g.gain().set_target_at_time(gain, ctx.current_time(), 0.015);
             let _ = ctx.resume();
         } else if m.trim_db != 0.0
             && let Some(mic) = m.mic.clone().filter(live)
@@ -287,7 +365,9 @@ impl Handle {
         self.close_camera(); // the camera and a share are only for a call
         self.close_share();
         let mut m = self.media.borrow_mut();
-        m.meter = None; // it listened to this mic
+        if let Some((c, _)) = m.meter.take() {
+            let _ = c.close(); // it listened to this mic
+        }
         if let Some((ctx, ..)) = m.trimmed.take() {
             let _ = ctx.close();
         }
@@ -306,6 +386,23 @@ impl Handle {
         }
         drop(m);
         let _ = self.tx.send(In::Speaker);
+    }
+
+    /// The microphone to use (settings; empty: the default): the next join opens it, and a call in progress switches now.
+    pub(crate) async fn set_input(self, id: &str) -> Result<(), JsValue> {
+        id.clone_into(&mut self.media.borrow_mut().mic_id);
+        self.switch_mic().await
+    }
+
+    /// Where friends are heard (settings; empty: the default): what plays now moves, and what comes later starts there.
+    pub(crate) fn set_output(&self, id: &str) {
+        let mut m = self.media.borrow_mut();
+        id.clone_into(&mut m.sink);
+        if let Some(actx) = &m.actx {
+            set_sink(actx, id);
+        }
+        drop(m);
+        let _ = self.tx.send(In::Speaker); // the streams start again on the new sink
     }
 
     /// Called in every tap: starts the speaker path's sound.
@@ -786,6 +883,16 @@ impl Calls {
         }
     }
 
+    /// Tells the page who watches our share (those who said so while we send one).
+    fn publish_watchers(&self) {
+        let mut on: Vec<u32> = (self.peers.iter())
+            .filter(|(_, p)| p.watched == Some(true) && !p.share_out.is_empty())
+            .map(|(id, _)| id.0)
+            .collect();
+        on.sort_unstable();
+        self.media.borrow_mut().watchers = on;
+    }
+
     fn attach_share(&mut self, id: &MemberId, share: Option<&MediaStream>) {
         let Some(peer) = self.peers.get_mut(id) else { return };
         match (share, peer.share_out.is_empty()) {
@@ -802,6 +909,7 @@ impl Calls {
             }
             _ => {}
         }
+        self.publish_watchers();
     }
 
     /// Our camera came on or went off: every call sends it (labelled first) or stops sending it.
@@ -835,6 +943,7 @@ impl Calls {
 
     fn close(&mut self, id: &MemberId) {
         self.peers.remove(id);
+        self.publish_watchers();
         self.playing.retain(|p| p.from != *id);
         self.labels.remove(id); // a rebuilt call labels again before its offer
         self.cam_labels.remove(id);
@@ -882,6 +991,7 @@ impl Calls {
                 if let Some(peer) = self.peers.get_mut(&from) {
                     peer.watched = Some(watch);
                 }
+                self.publish_watchers();
                 if let Some(peer) = self.peers.get(&from) {
                     self.tune(peer);
                 }
@@ -1040,6 +1150,10 @@ impl Calls {
             let audio = HtmlAudioElement::new().ok()?;
             audio.set_autoplay(true);
             audio.set_src_object(Some(&stream));
+            let sink = self.media.borrow().sink.clone();
+            if !sink.is_empty() {
+                set_sink(&audio, &sink);
+            }
             web_sys::window()?.document()?.body()?.append_child(&audio).ok()?;
             Some(Out::Element(audio))
         });
