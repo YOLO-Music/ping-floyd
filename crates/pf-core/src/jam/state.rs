@@ -15,10 +15,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::db::{DbError, JamDb};
-use super::edit::{Dir, Edit, EditKind, PartRef, Whole, clip_edit, edit_step, remap_part, step_sent};
+use super::edit::{Dir, Edit, EditKind, PartRef, Whole, clip_edit, copy_ref, edit_step, remap_part, step_sent};
 use super::engine::{EngineCmd, TrackPlan, patch, plan};
 use super::files::{Prefetch, cache_file};
-use super::js::{deep_eq, get, list, nan, same, str_of};
+use super::js::{deep_eq, get, has, list, n, nan, same, str_of};
 use super::news::{self, News};
 use super::pass::{FileRef, Pass};
 use super::rules::{Caps, Lock, Me, Opts, clips_of, error_of, jam_batch, jam_change, over_limits};
@@ -1063,9 +1063,24 @@ impl JamState {
             self.status = Some(e);
             return;
         }
-        let edits: Vec<Edit> = ops.iter().filter_map(|m| edit_of(&shown, m)).collect();
+        let mut copies = 0.0;
+        let edits: Vec<Edit> = ops
+            .iter()
+            .filter_map(|m| {
+                let e = edit_of(&shown, m, copies);
+                copies += f64::from(u8::from(op_of(m) == "copy"));
+                e
+            })
+            .collect();
         let reqs = self.queue(whole, &id);
         if let Some(o) = &mut self.open {
+            // a copy's new id is a guess (the song's next): remapped to the room's once the song shows it
+            o.parts.extend(
+                ops.iter()
+                    .zip(&edits)
+                    .filter(|(m, _)| op_of(m) == "copy")
+                    .filter_map(|(m, e)| copy_ref(e, m)),
+            );
             if !edits.is_empty() {
                 o.undo.push(Step { edits, reqs });
                 if o.undo.len() > UNDO_MAX {
@@ -1492,7 +1507,7 @@ fn forget(o: &mut Open, req: u32) {
 }
 
 /// The undo entry for an op the user made, from the song as shown (clip edits, splits and joins: today's undo).
-fn edit_of(shown: &Value, msg: &Value) -> Option<Edit> {
+fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
     let track = get(msg, "track")?;
     let clips = list(shown, "tracks")
         .iter()
@@ -1504,6 +1519,42 @@ fn edit_of(shown: &Value, msg: &Value) -> Option<Edit> {
         length: len,
     };
     match op_of(msg) {
+        "clip" if has(msg, "to") && !same(get(msg, "to"), Some(track)) => {
+            // across tracks: the start goes along (the only other field the app sends with it)
+            let start = |v: &Value| {
+                Some(Map::from_iter([(
+                    "start".to_owned(),
+                    get(v, "start").cloned().unwrap_or(json!(0)),
+                )]))
+            };
+            Some(Edit {
+                kind: EditKind::Move,
+                track: track.clone(),
+                clip: c["id"].clone(),
+                before: start(c),
+                after: start(msg),
+                at: None,
+                whole: None,
+                part: get(msg, "to").cloned(),
+            })
+        }
+        "copy" => {
+            let dest = get(msg, "to").unwrap_or(track);
+            Some(Edit {
+                kind: EditKind::Copy,
+                track: dest.clone(),
+                clip: n(nan(shown, "next") + copies),
+                before: Some(Map::from_iter([
+                    ("track".to_owned(), track.clone()),
+                    ("clip".to_owned(), c["id"].clone()),
+                    ("blob".to_owned(), get(c, "blob").cloned().unwrap_or(Value::Null)),
+                ])),
+                after: None,
+                at: get(msg, "start").and_then(Value::as_f64),
+                whole: None,
+                part: None,
+            })
+        }
         "clip" => {
             let mut change = msg.as_object()?.clone();
             for k in ["do", "song", "track", "clip", "req"] {

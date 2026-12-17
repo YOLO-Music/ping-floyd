@@ -16,8 +16,10 @@ use serde_json::{Map, Value, json};
 use super::js::{deep_eq, get, list, nan, num, round, same, truthy};
 use super::pass::Pass;
 
-/// One undo entry: a clip edit (`before`/`after`: the fields sent) or a split/join (`at`: where the second part starts,
-/// `whole`: the take before the split, `part`: the second part's id once joined).
+/// One undo entry: a clip edit (`before`/`after`: the fields sent), a split/join (`at`: where the second part starts,
+/// `whole`: the take before the split, `part`: the second part's id once joined), a move to another track (`track`:
+/// the track it left, `part`: the one it went to, `before`/`after`: its start) or a copy (`track`, `clip`: the new
+/// region, `at`: its start, `before`: the source's `track`, `clip` and `blob`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Edit {
     pub kind: EditKind,
@@ -41,6 +43,8 @@ pub enum EditKind {
     Clip,
     Split,
     Join,
+    Move,
+    Copy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -159,6 +163,49 @@ fn find<'a>(song: &'a Value, track: &Value, clip: &Value) -> Option<(&'a [Value]
 
 /// The message that takes `e` back (undo) or again (redo), or `None` when the take changed since.
 pub fn edit_step(song: &Value, e: &Edit, dir: Dir) -> Option<Value> {
+    if e.kind == EditKind::Move {
+        let dest = e.part.as_ref()?;
+        let (before, after) = (e.before.as_ref()?, e.after.as_ref()?);
+        let (on, to, want, put) = if dir == Dir::Undo {
+            (dest, &e.track, after, before)
+        } else {
+            (&e.track, dest, before, after)
+        };
+        let (clips, ci) = find(song, on, &e.clip)?;
+        if !want.iter().all(|(k, v)| deep_eq(&field(&clips[ci], k), v)) {
+            return None;
+        }
+        let mut m = Map::new();
+        m.insert("do".to_owned(), json!("clip"));
+        m.insert("track".to_owned(), on.clone());
+        m.insert("clip".to_owned(), e.clip.clone());
+        m.insert("to".to_owned(), to.clone());
+        m.extend(put.clone());
+        return Some(Value::Object(m));
+    }
+    if e.kind == EditKind::Copy {
+        let (at, src) = (e.at?, e.before.as_ref()?);
+        let mut m = Map::new();
+        if dir == Dir::Undo {
+            // the new region, still on its file where it was put: another's pick of the same id is left alone
+            let (clips, ci) = find(song, &e.track, &e.clip)?;
+            if num(&clips[ci], "start") != Some(at) || !same(get(&clips[ci], "blob"), src.get("blob")) {
+                return None;
+            }
+            m.insert("do".to_owned(), json!("delclip"));
+            m.insert("track".to_owned(), e.track.clone());
+            m.insert("clip".to_owned(), e.clip.clone());
+        } else {
+            let (track, clip) = (src.get("track")?, src.get("clip")?);
+            find(song, track, clip)?;
+            m.insert("do".to_owned(), json!("copy"));
+            m.insert("track".to_owned(), track.clone());
+            m.insert("clip".to_owned(), clip.clone());
+            m.insert("start".to_owned(), super::js::n(at));
+            m.insert("to".to_owned(), e.track.clone());
+        }
+        return Some(Value::Object(m));
+    }
     let (clips, ci) = find(song, &e.track, &e.clip)?;
     let c = &clips[ci];
     let is = |want: &Map<String, Value>| want.iter().all(|(k, v)| deep_eq(&field(c, k), v));
@@ -219,6 +266,9 @@ pub struct PartRef {
     pub track: Value,
     pub clip: Value,
     pub at: f64,
+    /// A copy: the track it lands on (`track`/`clip` are its source).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest: Option<Value>,
 }
 
 /// Sending a step: a join remembers the part it removes; a split that brings one back gets a new id from the room.
@@ -233,9 +283,23 @@ pub fn step_sent(e: &mut Edit, msg: &Value) -> Option<PartRef> {
             track: e.track.clone(),
             clip: e.clip.clone(),
             at: e.at?,
+            dest: None,
         }),
+        Some("copy") => copy_ref(e, msg),
         _ => None,
     }
+}
+
+/// A copy sent (a paste, or a redo of one): its new region's id is the room's to give, so entries naming the old one
+/// are pointed at it once it shows.
+pub fn copy_ref(e: &Edit, msg: &Value) -> Option<PartRef> {
+    Some(PartRef {
+        part: e.clip.clone(),
+        track: get(msg, "track")?.clone(),
+        clip: get(msg, "clip")?.clone(),
+        at: num(msg, "start")?,
+        dest: Some(get(msg, "to").or_else(|| get(msg, "track"))?.clone()),
+    })
 }
 
 /// Entries naming the old part name the new one: true once that part is in the song.
@@ -244,11 +308,21 @@ pub fn remap_part(song: &Value, r: &PartRef, stacks: &mut [&mut Vec<Edit>]) -> b
         return false;
     };
     let c = &clips[ci];
-    let Some(b) = clips
-        .iter()
-        .enumerate()
-        .find(|(i, x)| *i != ci && same(get(x, "blob"), get(c, "blob")) && num(x, "start") == Some(r.at))
-    else {
+    let (on, skip) = match &r.dest {
+        Some(d) => {
+            let Some(t) = list(song, "tracks").iter().find(|t| same(get(t, "id"), Some(d))) else {
+                return false;
+            };
+            (list(t, "clips"), get(c, "id"))
+        }
+        None => (clips, None),
+    };
+    let Some(b) = on.iter().enumerate().find(|(i, x)| {
+        (r.dest.is_some() || *i != ci)
+            && !(skip.is_some() && same(get(x, "id"), skip))
+            && same(get(x, "blob"), get(c, "blob"))
+            && num(x, "start") == Some(r.at)
+    }) else {
         return false;
     };
     let id = get(b.1, "id").cloned().unwrap_or(Value::Null);

@@ -37,13 +37,13 @@ use pf_core::jam::rules::{DRIVE_MAX, EXTS};
 use pf_core::jam::state::{JamCmd, JamEvent};
 use pf_core::jam::together::TogetherEvent;
 use pf_core::jam::vm::{JamVm, Layout};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use model::{
     CYCLE_H, Clip, CycleMode, Drag, Geo, Hit, LANE_H, NAME_H, PUNCH_H, Part, RATE, RULER_H, Row, Song, Transport,
     brace_after, clock, cycle_after, delete_ops, fade_ops, gain_ops, hit, join_ops, lane_op, marquee, mute_op,
-    nudge_ops, ops_of, pasted, peak_span, preview, rows, size_step, split_ops, ticks, volume_db, volume_op,
+    nudge_ops, ops_of, pasted, peak_span, preview, row_at, rows, size_step, split_ops, ticks, volume_db, volume_op,
 };
 
 use crate::jam_export::drag::{self, DragNote, DragOut};
@@ -319,6 +319,23 @@ impl JamView {
         })
         .detach();
         Self::watch_mixer(player.mixer_vms(), cx);
+        // waveforms for the files cached before peaks were written (#1078): off the UI thread, then drawn when found
+        if let Some(d) = dir.clone() {
+            let (tx, rx) = oneshot::channel();
+            std::thread::spawn(move || {
+                pf_core::jam::net::sweep_peaks(&d);
+                let _ = tx.send(());
+            });
+            cx.spawn(async move |this, cx| {
+                if rx.await.is_ok() {
+                    let _ = this.update(cx, |s, cx| {
+                        s.peaks.retain(|_, p| p.is_some());
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         Self::meter_loop(cx);
         // regions dragged out (#1007's grip): its lines go to the status line
         let drag_out = dir.clone().map(|d| {
@@ -941,50 +958,18 @@ impl JamView {
         }
     }
 
-    /// Ctrl/⌘ + V: the copied regions at the playhead, each on its own track: its file (or a WAV 24 of the edited
-    /// region) goes up as a new take, for everyone.
-    // shortcut: a paste is a new file in the room (the room has no op that shares a take's audio) and isn't in undo;
-    // move it into the room's rules (a `copy` op) when pastes fill rooms up.
+    /// Ctrl/⌘ + V: the copied regions at the playhead, each on its own track: a `copy` in the room, on the same file (no
+    /// upload, so nothing counts against the room), and in undo like any edit.
     fn paste(&mut self, cx: &mut Context<Self>) {
-        let (Some(song), Some(dir)) = (self.src.clone(), self.dir.clone()) else {
-            return;
-        };
         if self.read_only() || self.copied.is_empty() {
             return;
         }
         let at = self.now();
-        for (track, clip, start) in pasted(&self.copied, at) {
-            let Some(raw) = model::track_raw(&song, &track) else {
-                self.status = Some("The copied take's track is gone.".into());
-                continue;
-            };
-            let name = raw.get("name").and_then(Value::as_str).unwrap_or("Take").to_owned();
-            let r = drag::Region {
-                song: song.clone(),
-                track: raw,
-                clip,
-            };
-            let d = dir.clone();
-            Self::off_thread(
-                move || {
-                    let (_, _, from, to) = pf_core::jam::export::region(&r.song, &r.track, &r.clip);
-                    let f = drag::make(&d, &d.join("paste"), &r).map_err(|e| format!("Couldn't paste: {e}"))?;
-                    let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("wav").to_owned();
-                    #[allow(clippy::cast_precision_loss)] // samples
-                    let length = to.saturating_sub(from) as f64;
-                    Ok(JamCmd::Import {
-                        path: f,
-                        ext,
-                        name,
-                        start,
-                        length,
-                        track: Some(track),
-                    })
-                },
-                cx,
-            );
-        }
-        self.status = Some("Pasting: it shows for everyone once it's up.".into());
+        let ops = pasted(&self.copied, at)
+            .into_iter()
+            .map(|(track, clip, start)| json!({ "do": "copy", "track": track, "clip": clip["id"], "start": start }))
+            .collect();
+        self.ops(ops);
         cx.notify();
     }
 
@@ -1085,7 +1070,7 @@ impl JamView {
     /// The pointer from the lanes' top-left (the ruler's top).
     fn local(&self, p: gpui::Point<Pixels>) -> (f64, f32) {
         let b = self.bounds.get();
-        (f64::from(f32::from(p.x - b.origin.x)), f32::from(p.y - b.origin.y))
+        (f64::from(un(p.x - b.origin.x)), un(p.y - b.origin.y))
     }
 
     #[allow(clippy::too_many_lines)] // one match over what was pressed
@@ -1158,6 +1143,8 @@ impl JamView {
                             picks,
                             from: self.geo.at(x),
                             by: 0.0,
+                            t0: t,
+                            dt: 0,
                         })
                     }
                     Part::TrimStart | Part::TrimEnd => Some(Drag::Trim {
@@ -1295,7 +1282,11 @@ impl JamView {
         self.moved = true;
         self.free = e.modifiers.alt || e.modifiers.shift;
         match d {
-            Drag::Move { from, by, .. } => *by = at - *from,
+            Drag::Move { from, by, t0, dt, .. } => {
+                *by = at - *from;
+                let rows = rows(&s, self.vm.layout.size, &self.folders);
+                *dt = row_at(&rows, y - RULER_H + self.y0).cast_signed() - (*t0).cast_signed();
+            }
             Drag::Trim { to, .. } | Drag::Fade { to, .. } => *to = at,
             Drag::Swipe { x1, .. } => *x1 = at,
             Drag::Cycle { now, .. } => *now = at,
@@ -1393,7 +1384,7 @@ impl JamView {
                     .last()
                     .map_or(0.0, |r| r.y + r.h)
             });
-            let view = f32::from(self.bounds.get().size.height) - RULER_H;
+            let view = un(self.bounds.get().size.height) - RULER_H;
             self.y0 = (self.y0 - dy).clamp(0.0, (total - view + 40.0).max(0.0));
         }
         cx.notify();
@@ -1461,9 +1452,9 @@ pub(super) fn ibtn(
         .flex_none()
         .items_center()
         .justify_center()
-        .w(px(34.))
-        .h(px(30.))
-        .rounded(px(7.))
+        .w(u(34.))
+        .h(u(30.))
+        .rounded(u(7.))
         .border_1()
         .border_color(gpui::transparent_black())
         .hover(|s| s.bg(tint(pal().text, 0.1)))
@@ -1481,9 +1472,9 @@ fn bar_well() -> gpui::Div {
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(9.))
+        .gap(u(2.))
+        .p(u(3.))
+        .rounded(u(9.))
         .bg(rgb(well_color()))
         .border_1()
         .border_color(rgb(line()))
@@ -1572,7 +1563,7 @@ impl JamView {
             .gap_2()
             .p_3()
             .size_full()
-            .child(div().text_size(px(18.)).child("Jam room"))
+            .child(div().text_size(u(18.)).child("Jam room"))
             .child(bar)
             .child(if labels.is_empty() {
                 div()
@@ -1584,6 +1575,110 @@ impl JamView {
             })
             .children(self.render_ask(cx))
             .children(self.render_status())
+    }
+
+    /// Move N takes to Google Drive (with its progress and Cancel), and the takes the room won't take: Retry, Save to a
+    /// file, Discard (#1007).
+    fn render_transfers(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        if let Some(m) = self.vm.moving {
+            let line = if m.cancel {
+                "Stopping after this take…".to_owned()
+            } else {
+                format!("Moving take {} of {} to Google Drive…", m.at, m.total)
+            };
+            rows.push(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().id("jam-moving").role(Role::Status).child(line))
+                    .when(!m.cancel, |d| {
+                        d.child(
+                            btn("jam-move-cancel", "Cancel", "Cancel moving takes to Google Drive")
+                                .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::CancelMove))),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        } else if let Some(n) = self.vm.open.as_ref().map(|o| o.movable).filter(|n| *n > 0)
+            && !self.read_only()
+        {
+            let label = if n == 1 {
+                "Move 1 take to Google Drive".to_owned()
+            } else {
+                format!("Move {n} takes to Google Drive")
+            };
+            rows.push(
+                btn("jam-move-drive", label.clone(), &label)
+                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::MoveToDrive)))
+                    .into_any_element(),
+            );
+        }
+        for t in &self.vm.transfers {
+            let Some(id) = t.id.parse::<i64>().ok() else { continue };
+            let mut row = div().flex().gap_2().items_center().child(div().child(match &t.error {
+                Some(e) => format!("{}: {e}", t.name),
+                None => format!("{} {}…", if t.up { "Uploading" } else { "Downloading" }, t.name),
+            }));
+            if t.error.is_some() {
+                row = row.child(
+                    btn(
+                        SharedString::from(format!("jam-retry-{id}")),
+                        "Retry",
+                        "Upload this take again",
+                    )
+                    .on_click(cx.listener(move |s, _, _, _| s.send(JamCmd::Retry(id)))),
+                );
+                if let Some(path) = t.path.clone() {
+                    let name = t.name.clone();
+                    row = row.child(
+                        btn(
+                            SharedString::from(format!("jam-save-{id}")),
+                            "Save to a file",
+                            "Save this take to a file",
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let (path, name) = (path.clone(), name.clone());
+                            cx.spawn(async move |this, cx| {
+                                let said = match crate::jam_export::save_file(path, &name, cx).await {
+                                    Ok(Some(to)) => format!("Saved to {}.", to.display()),
+                                    Ok(None) => return,
+                                    Err(e) => e,
+                                };
+                                let _ = this.update(cx, |s, cx| {
+                                    s.status = Some(said);
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })),
+                    );
+                }
+                row = row.child(
+                    btn(
+                        SharedString::from(format!("jam-discard-{id}")),
+                        "Discard",
+                        "Discard this take",
+                    )
+                    .on_click(cx.listener(move |s, _, _, _| s.send(JamCmd::Discard(id)))),
+                );
+            }
+            rows.push(row.into_any_element());
+        }
+        (!rows.is_empty()).then(|| {
+            div()
+                .id("jam-transfers")
+                .role(Role::Group)
+                .aria_label("Transfers")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .text_color(rgb(pal().muted))
+                .children(rows)
+        })
     }
 
     fn render_status(&self) -> Option<gpui::Stateful<gpui::Div>> {
@@ -1715,11 +1810,11 @@ impl JamView {
                 .id("jam-together-status")
                 .role(Role::Status)
                 .flex_none()
-                .min_w(px(0.))
-                .max_w(px(210.))
+                .min_w(u(0.))
+                .max_w(u(210.))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(11.))
+                .text_size(u(11.))
                 .text_color(rgb(pal().muted))
                 .child(line)
                 .into_any_element(),
@@ -1729,11 +1824,11 @@ impl JamView {
             out.push(
                 div()
                     .flex_none()
-                    .min_w(px(0.))
-                    .max_w(px(180.))
+                    .min_w(u(0.))
+                    .max_w(u(180.))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(px(12.))
+                    .text_size(u(12.))
                     .child(text.clone())
                     .into_any_element(),
             );
@@ -1772,8 +1867,8 @@ impl JamView {
                 .aria_label(SharedString::from(tip))
                 .focusable()
                 .tab_stop(true)
-                .px(px(3.))
-                .text_size(px(14.))
+                .px(u(3.))
+                .text_size(u(14.))
                 .text_color(tint(LCD_TEXT, 0.55))
                 .hover(|d| d.text_color(rgb(LCD_TEXT)))
                 .when(self.read_only(), |d| d.opacity(0.4))
@@ -1794,25 +1889,25 @@ impl JamView {
                 .flex()
                 .flex_col()
                 .items_center()
-                .px(px(8.))
+                .px(u(8.))
                 .child(
                     div()
                         .font_family(MONO)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_size(px(20.))
-                        .line_height(px(22.))
+                        .text_size(u(20.))
+                        .line_height(u(22.))
                         .text_color(rgb(LCD_TEXT))
                         .child(value),
                 )
                 .child(
                     div()
-                        .text_size(px(9.))
-                        .line_height(px(10.))
+                        .text_size(u(9.))
+                        .line_height(u(10.))
                         .text_color(tint(LCD_TEXT, 0.5))
                         .child(label),
                 )
         };
-        let hair = || div().w(px(1.)).h(px(28.)).bg(tint(LCD_TEXT, 0.14));
+        let hair = || div().w(u(1.)).h(u(28.)).bg(tint(LCD_TEXT, 0.14));
         let lcd = div()
             .id("jam-lcd")
             .role(Role::Status)
@@ -1820,9 +1915,9 @@ impl JamView {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(42.))
-            .px(px(4.))
-            .rounded(px(9.))
+            .h(u(42.))
+            .px(u(4.))
+            .rounded(u(9.))
             .bg(rgb(LCD_BG))
             .border_1()
             .border_color(tint(0x00_0000, 0.5))
@@ -1881,7 +1976,7 @@ impl JamView {
                     })),
             );
         // the pane's width as last painted (timeline and heads): what fits in the first row
-        let w = f32::from(self.bounds.get().size.width) + HEAD_W;
+        let w = un(self.bounds.get().size.width) + HEAD_W;
         let (wide, mid) = (w >= 1300., w >= 1050.);
         let seg = |id: &'static str, icon_name: &'static str, tip: &str, on: bool| {
             ibtn(id, icon_name, tip, on, LIT).aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -1922,9 +2017,9 @@ impl JamView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(u(8.))
                 .px_2()
-                .h(px(54.))
+                .h(u(54.))
                 .flex_none()
                 .overflow_hidden()
         };
@@ -1945,17 +2040,17 @@ impl JamView {
                 d.child(
                     div()
                         .flex_none()
-                        .max_w(px(130.))
+                        .max_w(u(130.))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(14.))
+                        .text_size(u(14.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(s.name.clone()),
                 )
             })
             .child(transport);
         // the second row: what doesn't fit beside the display (the room's together lamps, the arms, and when narrow the click and zoom)
-        let mut sub = strip().h(px(38.)).border_t_1().border_color(rgb(line()));
+        let mut sub = strip().h(u(38.)).border_t_1().border_color(rgb(line()));
         if mid {
             row = row.child(click_well);
         } else {
@@ -1963,7 +2058,7 @@ impl JamView {
         }
         row = row
             .child(lcd)
-            .child(div().flex_1().min_w(px(0.)))
+            .child(div().flex_1().min_w(u(0.)))
             .child(
                 bar_well()
                     .child(
@@ -1997,7 +2092,7 @@ impl JamView {
                     ),
             );
         sub = sub.children(arms).children(self.render_together(cx));
-        sub = sub.child(div().flex_1().min_w(px(0.)));
+        sub = sub.child(div().flex_1().min_w(u(0.)));
         if mid {
             row = row.child(zoom_well);
         } else {
@@ -2141,8 +2236,8 @@ impl JamView {
     /// (#1102's menu) and its volume for everyone.
     #[allow(clippy::too_many_lines)] // one header, top to bottom
     fn render_heads(&self, s: &Song, rows: &[Row], window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div().relative().overflow_hidden().flex_1().min_h(px(0.));
-        let view_h = f32::from(self.bounds.get().size.height);
+        let mut col = div().relative().overflow_hidden().flex_1().min_h(u(0.));
+        let view_h = un(self.bounds.get().size.height);
         let ro = self.read_only();
         // a lifted header follows the pointer while the others slide into the places they would take
         let lifted = self.reorder.filter(|(f, ..)| *f < rows.len());
@@ -2179,8 +2274,8 @@ impl JamView {
                 t.mute,
                 LIT,
             )
-            .w(px(24.))
-            .h(px(22.))
+            .w(u(24.))
+            .h(u(22.))
             .flex()
             .items_center()
             .justify_center()
@@ -2196,8 +2291,8 @@ impl JamView {
                 soloed,
                 CYCLE,
             )
-            .w(px(24.))
-            .h(px(22.))
+            .w(u(24.))
+            .h(u(22.))
             .flex()
             .items_center()
             .justify_center()
@@ -2233,8 +2328,8 @@ impl JamView {
                 cx,
             )
             .flex_1()
-            .min_w(px(40.))
-            .h(px(10.))
+            .min_w(u(40.))
+            .h(u(10.))
             .rounded_sm()
             .when(ro, |d| d.opacity(0.5));
             let db_text = if db <= -59.9 {
@@ -2248,7 +2343,7 @@ impl JamView {
                     .rounded_sm()
                     .bg(rgb(pal().error))
                     .text_color(rgb(INK))
-                    .text_size(px(10.))
+                    .text_size(u(10.))
                     .child("REC")
             });
             let grip = (!ro && s.tracks.len() > 1).then(|| {
@@ -2259,7 +2354,7 @@ impl JamView {
                     .focusable()
                     .tab_stop(true)
                     .flex_none()
-                    .w(px(10.))
+                    .w(u(10.))
                     .h_full()
                     .flex()
                     .items_center()
@@ -2291,9 +2386,9 @@ impl JamView {
                     .id(("jam-head", i))
                     .absolute()
                     .left_0()
-                    .top(px(top))
+                    .top(u(top))
                     .w_full()
-                    .h(px(r.base))
+                    .h(u(r.base))
                     .flex()
                     .gap_2()
                     .p_1()
@@ -2319,14 +2414,14 @@ impl JamView {
                         }),
                     )
                     .children(grip)
-                    .child(div().w(px(5.)).h_full().rounded_sm().bg(rgb(color_of(t, i))))
+                    .child(div().w(u(5.)).h_full().rounded_sm().bg(rgb(color_of(t, i))))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
                             .flex_1()
-                            .min_w(px(0.))
+                            .min_w(u(0.))
                             .child(
                                 div()
                                     .flex()
@@ -2336,15 +2431,15 @@ impl JamView {
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(px(13.))
+                                            .text_size(u(13.))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .child(t.name.clone()),
                                     )
                                     .child(
                                         div()
                                             .flex_1()
-                                            .min_w(px(0.))
-                                            .text_size(px(11.))
+                                            .min_w(u(0.))
+                                            .text_size(u(11.))
                                             .text_right()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
@@ -2367,8 +2462,8 @@ impl JamView {
                                     .child(volume)
                                     .child(
                                         div()
-                                            .w(px(34.))
-                                            .text_size(px(11.))
+                                            .w(u(34.))
+                                            .text_size(u(11.))
                                             .text_color(rgb(pal().muted))
                                             .child(db_text),
                                     ),
@@ -2390,15 +2485,15 @@ impl JamView {
                 Some(
                     div()
                         .absolute()
-                        .left(px(g.x(p) as f32 + 3.))
-                        .top(px(CYCLE_H + PUNCH_H))
+                        .left(u(g.x(p) as f32 + 3.))
+                        .top(u(CYCLE_H + PUNCH_H))
                         .flex()
                         .flex_col()
-                        .text_size(px(11.))
-                        .line_height(px(11.))
+                        .text_size(u(11.))
+                        .line_height(u(11.))
                         .text_color(rgb(pal().text))
                         .child(label?.to_string())
-                        .child(div().text_size(px(9.)).text_color(rgb(pal().muted)).child(format!(
+                        .child(div().text_size(u(9.)).text_color(rgb(pal().muted)).child(format!(
                             "{}:{:02}",
                             secs / 60,
                             secs % 60
@@ -2409,7 +2504,7 @@ impl JamView {
             .collect();
         out.extend(self.render_flags(s, cx));
         let news = self.vm.open.as_ref().map_or(&[][..], |o| o.news.as_slice());
-        let view_h = f32::from(self.bounds.get().size.height);
+        let view_h = un(self.bounds.get().size.height);
         for (t, r) in s.tracks.iter().zip(rows) {
             let top = RULER_H + r.y - self.y0;
             if top + r.h < RULER_H || top > view_h {
@@ -2442,12 +2537,12 @@ impl JamView {
                 out.push(
                     div()
                         .absolute()
-                        .left(px(left + 3.))
-                        .top(px(top + 1.))
-                        .w(px(((x1.min(g.width) - x0.max(0.0)) as f32 - 6.).max(0.)))
-                        .h(px(NAME_H - 2.))
+                        .left(u(left + 3.))
+                        .top(u(top + 1.))
+                        .w(u(((x1.min(g.width) - x0.max(0.0)) as f32 - 6.).max(0.)))
+                        .h(u(NAME_H - 2.))
                         .overflow_hidden()
-                        .text_size(px(11.))
+                        .text_size(u(11.))
                         .text_color(rgb(INK))
                         .id(SharedString::from(format!("jam-take-{}", c.key)))
                         .role(Role::ListItem)
@@ -2465,9 +2560,9 @@ impl JamView {
                         out.push(
                             div()
                                 .absolute()
-                                .left(px(left + 3.))
-                                .top(px(top + r.base + row as f32 * LANE_H + 1.))
-                                .text_size(px(11.))
+                                .left(u(left + 3.))
+                                .top(u(top + r.base + row as f32 * LANE_H + 1.))
+                                .text_size(u(11.))
                                 .child(format!("Take {} · {}", k + 1, c.lanes[k].by))
                                 .into_any_element(),
                         );
@@ -2512,9 +2607,26 @@ struct Paint {
 #[derive(Clone, Copy)]
 struct Area(gpui::Point<Pixels>);
 
+/// The window's rem size over 16 px: the app's zoom (#1084). Every length here is in design pixels, drawn times this.
+static SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
+
+fn scale() -> f32 {
+    f32::from_bits(SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A length in design pixels, as the window draws it at this zoom.
+pub(super) fn u(v: f32) -> Pixels {
+    px(v * scale())
+}
+
+/// Real pixels back to design pixels (what the model's geometry and hit tests speak).
+fn un(p: Pixels) -> f32 {
+    f32::from(p) / scale()
+}
+
 impl Area {
     fn r(self, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
-        Bounds::new(point(self.0.x + px(x), self.0.y + px(y)), size(px(w), px(h)))
+        Bounds::new(point(self.0.x + u(x), self.0.y + u(y)), size(u(w), u(h)))
     }
 }
 
@@ -2522,7 +2634,7 @@ impl Area {
 fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     p.bounds.set(b);
     let a = Area(b.origin);
-    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let (w, h) = (un(b.size.width), un(b.size.height));
     let g = p.geo;
     let mut q = |r: Bounds<Pixels>, c: Rgba| window.paint_quad(fill(r, c));
     q(a.r(0., 0., w, h), rgb(if light() { pal().bg } else { pal().deep }));
@@ -2815,11 +2927,18 @@ impl Render for JamView {
     #[allow(clippy::too_many_lines)] // one element tree, built top to bottom
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // the cycle moves from many places (its brace, C, a drag): the engine hears each change once, from here
+        SCALE.store(
+            (f32::from(window.rem_size()) / 16.).to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.player.cycle(self.loop_span());
         self.sync_click();
         let root = div()
             .id("jam")
             .key_context("Jam")
+            // the focus has a node a screen reader can land on (#1154): the room, then its parts by their own roles
+            .role(Role::Group)
+            .aria_label("Jam room")
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -2841,7 +2960,7 @@ impl Render for JamView {
         };
 
         // the lanes' width as last painted
-        let w = f64::from(f32::from(self.bounds.get().size.width));
+        let w = f64::from(un(self.bounds.get().size.width));
         if w > 0.0 {
             self.geo.width = w;
         }
@@ -2922,7 +3041,7 @@ impl Render for JamView {
             .aria_label("Tracks")
             .relative()
             .flex_1()
-            .min_w(px(0.))
+            .min_w(u(0.))
             .h_full()
             .overflow_hidden()
             .cursor(self.hover)
@@ -2941,14 +3060,14 @@ impl Render for JamView {
             lanes = lanes.child(
                 div()
                     .absolute()
-                    .top(px(RULER_H + 16.))
-                    .left(px(16.))
+                    .top(u(RULER_H + 16.))
+                    .left(u(16.))
                     .text_color(rgb(pal().muted))
                     .child("An empty song: its tracks show here once someone records or imports one."),
             );
         }
         let heads = div()
-            .w(px(HEAD_W))
+            .w(u(HEAD_W))
             .h_full()
             .flex()
             .flex_col()
@@ -2956,11 +3075,11 @@ impl Render for JamView {
             .border_color(rgb(pal().row))
             .child(
                 div()
-                    .h(px(RULER_H))
+                    .h(u(RULER_H))
                     .flex()
                     .items_center()
                     .px_1()
-                    .text_size(px(11.))
+                    .text_size(u(11.))
                     .text_color(rgb(pal().muted))
                     .child(format!("{} tracks", shown.tracks.len())),
             )
@@ -2970,7 +3089,7 @@ impl Render for JamView {
         let export = self.export.clone().map(|p| {
             deferred(
                 anchored()
-                    .position(self.bounds.get().origin + point(px(8.), px(RULER_H)))
+                    .position(self.bounds.get().origin + point(u(8.), u(RULER_H)))
                     .snap_to_window()
                     .child(p),
             )
@@ -2985,7 +3104,7 @@ impl Render for JamView {
             .child(
                 div()
                     .flex_1()
-                    .min_h(px(0.))
+                    .min_h(u(0.))
                     .flex()
                     .child(heads)
                     .child(lanes)
@@ -2994,6 +3113,7 @@ impl Render for JamView {
             .children(self.render_console(window, cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
             .children(self.render_region_bar(&shown, cx))
+            .children(self.render_transfers(cx))
             .children(self.render_status())
             .children(export)
             .children(menu)

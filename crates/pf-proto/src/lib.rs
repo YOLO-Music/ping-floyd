@@ -95,8 +95,8 @@ pub(crate) const SERVER_T: &[&str] = &[
     "ee",
 ];
 pub(crate) const JAM_DO: &[&str] = &[
-    "open", "new", "dupsong", "edit", "delsong", "addtrack", "track", "deltrack", "order", "clip", "split", "join",
-    "delclip", "dellane", "midi", "marker", "comment", "lock", "unlock", "upload", "riff", "file", "uploaded",
+    "open", "new", "dupsong", "edit", "delsong", "addtrack", "track", "deltrack", "order", "clip", "copy", "split",
+    "join", "delclip", "dellane", "midi", "marker", "comment", "lock", "unlock", "upload", "riff", "file", "uploaded",
 ];
 
 /// Parses a text frame a client sent. `Ok(None)` is a `t` (or jam `do`) we don't know: protocol.md says ignore those.
