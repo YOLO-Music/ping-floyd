@@ -2,21 +2,21 @@
 //! Every view takes its colours from here so the check below covers them all.
 
 /// The window's background.
-pub const BG: u32 = 0x001e_1e2e;
+pub const BG: u32 = 0x0031_3338;
 /// Panels and dialogs.
-pub const PANEL: u32 = 0x0031_3244;
+pub const PANEL: u32 = 0x002b_2d31;
 /// Rows and idle buttons.
-pub const SURFACE: u32 = 0x0045_475a;
+pub const SURFACE: u32 = 0x0040_4249;
 /// Body text.
-pub const TEXT: u32 = 0x00cd_d6f4;
+pub const TEXT: u32 = 0x00db_dee1;
 /// Quieter text (hints, topics): still 4.5:1 on every surface.
-pub const MUTED: u32 = 0x00ba_c2de;
+pub const MUTED: u32 = 0x00b5_bac1;
 /// Errors.
-pub const ERROR: u32 = 0x00f3_8ba8;
+pub const ERROR: u32 = 0x00fa_777c;
 /// The accent (primary buttons, the selected row).
-pub const ACCENT: u32 = 0x0089_b4fa;
+pub const ACCENT: u32 = 0x0058_65f2;
 /// Text on the accent.
-pub const ON_ACCENT: u32 = 0x001e_1e2e;
+pub const ON_ACCENT: u32 = 0x00ff_ffff;
 /// The focus ring: 3:1 or more against every surface, as the guidelines ask of a control's boundary.
 pub const FOCUS: u32 = 0x00f9_e2af;
 /// Good news text (the person card's "In Lounge" chip).

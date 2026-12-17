@@ -609,24 +609,16 @@ impl Shell {
             .child(styled_name(&name, my.profile.as_ref()).truncate())
             .into_any_element()
         };
-        div()
-            .id("me-row")
-            .flex()
-            .items_center()
-            .gap_2()
-            .p_1()
-            .bg(rgb(BG))
-            .child(pic)
-            .child(
-                div().flex().flex_col().min_w(px(0.)).flex_1().child(name_el).child(
-                    div()
-                        .id("me-status")
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED))
-                        .truncate()
-                        .child(line),
-                ),
-            )
+        div().id("me-row").flex().items_center().gap_2().p_1().child(pic).child(
+            div().flex().flex_col().min_w(px(0.)).flex_1().child(name_el).child(
+                div()
+                    .id("me-status")
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .truncate()
+                    .child(line),
+            ),
+        )
     }
 
     fn start_rename(&mut self, w: &mut Window, cx: &mut Context<Self>) {
