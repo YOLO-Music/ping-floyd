@@ -184,7 +184,7 @@ fn vb_cable() -> DeviceInfo {
 }
 
 /// VB-Cable loopback at each buffer size: the measured round trip, a clean run, the workgroup join,
-/// and an overload counted. Run with `cargo test -p pf-audio-io -- --ignored vb_cable`.
+/// and an overload counted. Run alone: `cargo test -p pf-audio-io -- --ignored --exact mac::tests::vb_cable_loop`.
 #[test]
 #[ignore = "needs VB-Cable"]
 fn vb_cable_loop() {
@@ -263,10 +263,11 @@ fn set_rate(device: u32, rate: f64) {
     assert_eq!(status, 0, "setting VB-Cable's rate");
 }
 
-/// Plays the other app: changes VB-Cable's rate under a silent stream, then puts it back.
+/// Plays the other app: changes VB-Cable's rate under a silent stream, then puts it back. Run alone:
+/// `cargo test -p pf-audio-io -- --ignored --exact mac::tests::a_device_rate_change_is_counted`.
 #[test]
 #[ignore = "needs VB-Cable; changes its rate system-wide for a moment, so other apps on it react"]
-fn vb_cable_rate_change_is_counted() {
+fn a_device_rate_change_is_counted() {
     let vb = vb_cable();
     let config = StreamConfig {
         sample_rate: SampleRate::ENGINE,

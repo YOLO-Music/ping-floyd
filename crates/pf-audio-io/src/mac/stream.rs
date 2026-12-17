@@ -213,9 +213,12 @@ fn reported_latency(device: AudioObjectID, scope: u32, frames: u32) -> Option<u3
         Some(&stream) => get(stream, kAudioStreamPropertyLatency, global, 0_u32).ok()?,
         None => 0,
     };
-    let terms = get(device, kAudioDevicePropertyLatency, scope, 0_u32).ok()?
-        + get(device, kAudioDevicePropertySafetyOffset, scope, 0_u32).ok()?;
-    Some(terms + stream + frames)
+    let device_terms = [kAudioDevicePropertyLatency, kAudioDevicePropertySafetyOffset]
+        .map(|selector| get(device, selector, scope, 0_u32).ok());
+    // Some drivers report u32::MAX for "unknown"; an overflow means no usable hint.
+    device_terms
+        .into_iter()
+        .try_fold(stream.checked_add(frames)?, |sum, term| sum.checked_add(term?))
 }
 
 /// A running AUHAL. Dropping it stops the unit before freeing what the IO thread uses.
@@ -312,7 +315,7 @@ impl MacStream {
         };
         self.latency = one_way(config.inputs > 0, kAudioObjectPropertyScopeInput)
             .zip(one_way(config.outputs > 0, kAudioObjectPropertyScopeOutput))
-            .map(|(i, o)| i + o);
+            .and_then(|(i, o)| i.checked_add(o));
 
         // shortcut: removing a listener doesn't wait for a call already running, so the listener's
         // reference is leaked (32 bytes per opened stream); upgrade if streams ever open per second.
@@ -441,13 +444,15 @@ impl Drop for MacStream {
         unsafe {
             AudioOutputUnitStop(self.unit);
             // Removing a listener that was never added just returns an error.
-            for selector in if self.listening { &LISTENED[..] } else { &[] } {
-                AudioObjectRemovePropertyListener(
-                    self.device,
-                    NonNull::from(&address(*selector, kAudioObjectPropertyScopeGlobal)),
-                    Some(on_property),
-                    Arc::as_ptr(&self.counters).cast_mut().cast(),
-                );
+            if self.listening {
+                for selector in LISTENED {
+                    AudioObjectRemovePropertyListener(
+                        self.device,
+                        NonNull::from(&address(selector, kAudioObjectPropertyScopeGlobal)),
+                        Some(on_property),
+                        Arc::as_ptr(&self.counters).cast_mut().cast(),
+                    );
+                }
             }
             AudioUnitUninitialize(self.unit);
             AudioComponentInstanceDispose(self.unit);
