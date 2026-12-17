@@ -3661,6 +3661,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "sha2",
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",

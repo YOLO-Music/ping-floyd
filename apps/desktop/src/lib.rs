@@ -1,4 +1,5 @@
 //! Next's identity and start-up files (ADR-003).
+pub mod update;
 pub mod widgets;
 
 use std::path::{Path, PathBuf};
