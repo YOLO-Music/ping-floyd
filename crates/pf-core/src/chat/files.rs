@@ -48,6 +48,13 @@ pub fn is_audio(name: &str) -> bool {
     )
 }
 
+/// A video file in chat plays in its card (renderer `VIDEO_FILE`).
+#[must_use]
+pub fn is_video(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("mp4" | "m4v" | "mov" | "ogv"))
+}
+
 /// The room keeps a preview data URL up to this many characters (shared/rules.ts `PIC_MAX`).
 pub const PREVIEW_MAX: usize = 100_000;
 /// A GIF under this many bytes goes as itself, so it animates (as base64 it stays under [`PREVIEW_MAX`]).
@@ -81,6 +88,7 @@ mod tests {
         let id = new_id();
         assert_eq!((id.len(), &id[14..15]), (36, "4"));
         assert_ne!(id, new_id());
+        assert!(is_video("a.MP4") && is_video("a.mov") && !is_video("mp4") && !is_video("a.mp3"));
         assert!(is_audio("Take 1.WAV") && is_audio("a.aif") && !is_audio("a.mp4") && !is_audio("wav"));
     }
 

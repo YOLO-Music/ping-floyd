@@ -94,6 +94,7 @@ struct State {
     monitor: Option<(bool, usize)>,
     protect: Option<bool>,
     direct: Option<bool>,
+    track_send: Option<bool>,
     /// The jam room's last `JamSong` and `JamLoop` (the transport itself isn't resent: a restart stops it).
     jam_song: Option<Request>,
     jam_loop: Option<Request>,
@@ -120,6 +121,8 @@ struct Inner {
     revive: bool,
     /// The events pipe fell out of step: the engine is restarted.
     broken: bool,
+    /// Rebounces sent to no engine (before the first is up, between restarts): the next one gets them (#1267).
+    renders: Vec<Request>,
     /// Engines that ended by themselves (a crash, a hang) so far.
     ended: u32,
 }
@@ -198,8 +201,15 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     if matches!(request, Request::Open { .. } | Request::OpenInput { .. }) {
         g.revive = true;
     }
-    if let Some(stdin) = &mut g.stdin {
-        let _ = wire::write_body(stdin, &body); // a dead pipe: the restart sends the state
+    // a dead pipe: the restart sends the state
+    let sent = g
+        .stdin
+        .as_mut()
+        .is_some_and(|stdin| wire::write_body(stdin, &body).is_ok());
+    // a render's end is told only on disk, so a lost one is waited for forever: the next engine gets it (#1267:
+    // on Windows the engine's pipe comes after a request sent right after `Client::start`)
+    if !sent && matches!(request, Request::JamRender(_)) {
+        g.renders.push(request.clone());
     }
 }
 
@@ -268,6 +278,7 @@ impl Client {
             quitting: false,
             revive: false,
             broken: false,
+            renders: Vec::new(),
             ended: 0,
         }));
         let (tx, rx) = mpsc::channel();
@@ -531,6 +542,7 @@ impl State {
             Request::Monitor { on, first_output } => self.monitor = Some((*on, *first_output)),
             Request::Protect { on } => self.protect = Some(*on),
             Request::Direct { on } => self.direct = Some(*on),
+            Request::TrackSend { on } => self.track_send = Some(*on),
             Request::Gate { strip, gate } => {
                 if let Some(s) = self.strips.get_mut(*strip) {
                     s.gate = Some(*gate);
@@ -628,6 +640,9 @@ impl State {
         }
         if let Some(on) = self.direct {
             all.push(Request::Direct { on });
+        }
+        if let Some(on) = self.track_send {
+            all.push(Request::TrackSend { on });
         }
         for (slot, source) in self.aux.iter().enumerate().filter(|(_, s)| s.is_some()) {
             all.push(Request::Aux {
@@ -781,6 +796,9 @@ impl Supervisor {
                 let mut stdin = child.stdin.take().map(BufWriter::new);
                 if let Some(pipe) = &mut stdin {
                     for request in g.state.requests() {
+                        let _ = wire::write(pipe, &request);
+                    }
+                    for request in std::mem::take(&mut g.renders) {
                         let _ = wire::write(pipe, &request);
                     }
                 }
@@ -1165,6 +1183,7 @@ mod tests {
                 quitting: false,
                 revive: false,
                 broken: false,
+                renders: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),
@@ -1207,6 +1226,7 @@ mod tests {
                 quitting: false,
                 revive: false,
                 broken: false,
+                renders: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),
@@ -1225,5 +1245,31 @@ mod tests {
         assert_eq!(sup.culprit(Some(7)).map(|p| p.uid).as_deref(), Some("new"));
         shared.running.store(1, Relaxed);
         assert_eq!(sup.culprit(Some(8)), None, "another engine's file names nothing");
+    }
+
+    #[test]
+    fn a_render_sent_to_no_engine_waits_for_the_next() {
+        let inner = std::sync::Mutex::new(super::Inner {
+            state: State::default(),
+            stdin: None,
+            pid: None,
+            quitting: false,
+            revive: false,
+            broken: false,
+            renders: Vec::new(),
+            ended: 0,
+        });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let render = Request::JamRender(crate::wire::JamRender {
+            strip: 0,
+            source: "a.wav".into(),
+            from: 0,
+            length: 1,
+            tail: 0,
+            out: "b.wav".into(),
+        });
+        super::send(&inner, &tx, &render);
+        super::send(&inner, &tx, &Request::JamStop); // a transport press isn't played late
+        assert_eq!(inner.lock().unwrap().renders, vec![render]);
     }
 }

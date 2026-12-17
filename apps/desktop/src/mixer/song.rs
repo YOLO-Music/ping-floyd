@@ -159,12 +159,17 @@ impl MixerWindow {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Song"),
             );
+        // today's track Send: the backing track and the jam song to friends, in time with you (#1171)
+        let on = self.vm.track_send;
+        let send = lamp("track-send", "Track to call".into(), "To call", on, LIT)
+            .on_click(cx.listener(move |m, _, _, _| m.send(pf_core::MixerCommand::TrackSend(!on))));
         let Some(s) = self.song.saved.clone() else {
             return Some(
                 col.child(
                     chip("backing-add", "Load a backing track".into(), "＋ Backing track".into())
                         .on_click(cx.listener(|_, _, _, cx| Self::pick_backing(cx))),
                 )
+                .child(send)
                 .into_any_element(),
             );
         };
@@ -233,7 +238,9 @@ impl MixerWindow {
             m.remove_backing();
             cx.notify();
         }));
-        col = col.child(div().flex().items_center().gap_1().child(play).child(lp).child(rm));
+        col = col
+            .child(div().flex().items_center().gap_1().child(play).child(lp).child(rm))
+            .child(send);
         let t = this.clone();
         #[allow(clippy::cast_precision_loss)] // samples, far below 2^52
         let (pos, len) = (b.pos as f64, b.len as f64);

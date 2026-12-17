@@ -146,6 +146,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// What calls read of the engine, taken once from its client before it's shared.
 pub struct Taps {
     bus: Option<CallReader>,
+    /// The instrument track: the Low latency strips and the track bus (the backing track, the jam song).
+    instrument: Option<CallReader>,
     reference: Option<CallReader>,
     friends: Friends,
     speakers: bool,
@@ -159,6 +161,7 @@ impl Taps {
     pub fn take(client: &mut Client, speakers: bool) -> Self {
         Self {
             bus: client.call_reader(),
+            instrument: client.instrument_reader(),
             reference: if speakers { client.played_reader() } else { None },
             friends: client.friends(),
             speakers,
@@ -282,7 +285,9 @@ fn release_after(ended: &Receiver<Sound>, hold: &Hold, paused: &Mutex<HashSet<So
 }
 
 /// Runs the calls on `runtime` until `events` ends: pf-core's events in, signalling back as commands. `in_call`
-/// hears when a call starts and ends (it holds the engine's device open).
+/// hears when a call starts and ends (it holds the engine's device open); `mixer` says when the instrument track
+/// carries something.
+#[allow(clippy::too_many_arguments, reason = "the calls' wiring, once, from main")]
 pub fn spawn(
     runtime: &tokio::runtime::Handle,
     events: mpsc::UnboundedReceiver<CallEvent>,
@@ -291,6 +296,7 @@ pub fn spawn(
     in_call: impl Fn(bool) + Send + 'static,
     mode: Mode,
     media: crate::media::CallMedia,
+    mixer: watch::Receiver<pf_core::MixerVm>,
 ) -> CallView {
     let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
     let (links_tx, links) = watch::channel(BTreeMap::new());
@@ -315,6 +321,9 @@ pub fn spawn(
         friends: taps.friends,
         engine,
         bus: taps.bus.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        instrument: taps.instrument.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        instrument_sends: false,
+        instrument_added: false,
         reference: taps.reference.map(|r| Bus(Arc::new(Mutex::new(r)))),
         speakers: taps.speakers,
         hold,
@@ -334,16 +343,21 @@ pub fn spawn(
         media,
     };
     let guard = runtime.enter();
-    tokio::spawn(bridge.run(events));
+    tokio::spawn(bridge.run(events, mixer));
     drop(guard);
     CallView { speaking, links, cues }
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "independent switches")]
 struct Bridge {
     engine: Arc<Client>,
     hold: Hold,
     friends: Friends,
     bus: Option<Bus>,
+    instrument: Option<Bus>,
+    /// The instrument track carries something (the mixer's word), and the calls have it.
+    instrument_sends: bool,
+    instrument_added: bool,
     reference: Option<Bus>,
     /// A real device: off, a test copy on one computer, whose calls stay on loopback.
     speakers: bool,
@@ -371,9 +385,14 @@ struct Bridge {
 }
 
 impl Bridge {
-    async fn run(mut self, mut events: mpsc::UnboundedReceiver<CallEvent>) {
+    async fn run(
+        mut self,
+        mut events: mpsc::UnboundedReceiver<CallEvent>,
+        mut mixer: watch::Receiver<pf_core::MixerVm>,
+    ) {
         let mut meter = tokio::time::interval(METER);
         let mut sending = self.media.sending();
+        self.instrument_sends = mixer.borrow_and_update().instrument_sends;
         loop {
             let output = async {
                 match &mut self.calls {
@@ -389,6 +408,13 @@ impl Bridge {
                 Some(o) = output => self.output(o),
                 _ = meter.tick() => self.meter(),
                 Ok(()) = sending.changed() => self.send_media(),
+                Ok(()) = mixer.changed() => {
+                    let on = mixer.borrow_and_update().instrument_sends;
+                    if on != self.instrument_sends {
+                        self.instrument_sends = on;
+                        self.sending();
+                    }
+                }
             }
         }
     }
@@ -482,6 +508,7 @@ impl Bridge {
         match Calls::start(config) {
             Ok((calls, out)) => {
                 self.calls = Some((calls, out, me, ice_servers));
+                self.instrument_added = false;
                 self.sending();
                 self.input(Input::Quality(self.quality));
                 self.input(Input::MaxAll(self.max_all));
@@ -498,13 +525,26 @@ impl Bridge {
         }
     }
 
-    /// Muted or deafened, nothing is sent. shortcut: the engine has the instrument track (#979), but Next makes no
-    /// instrument strip yet, so the call adds none; once the mixer can, add it (`Input::Instrument` with
-    /// `instrument_reader`) and send it only while an instrument strip does.
-    fn sending(&self) {
+    /// Muted or deafened, nothing is sent; the instrument track only while it carries something (a Low latency
+    /// strip or the track bus sends). It joins the calls the first time it does and stays (as today's: one
+    /// renegotiation, never one per change).
+    fn sending(&mut self) {
+        if self.instrument_sends
+            && !self.instrument_added
+            && self.calls.is_some()
+            && let Some(bus) = self.instrument.clone()
+        {
+            // what waited in the ring while nobody read it is stale: friends start from now
+            let mut reader = lock(&bus.0);
+            let mut stale = [0.0; SAMPLES];
+            while reader.read(&mut stale) > 0 {}
+            drop(reader);
+            self.input(Input::Instrument(Box::new(bus)));
+            self.instrument_added = true;
+        }
         self.input(Input::Sending {
             voice: !self.muted,
-            instrument: !self.muted,
+            instrument: !self.muted && self.instrument_sends,
         });
     }
 

@@ -27,7 +27,7 @@ use pf_audio_io::{Backend, DeviceId, DeviceInfo, Stream};
 use pf_plugins::{ClassId, Module, Plugin, PluginState};
 
 use crate::Error;
-use crate::callback::{Callback, IDLE, NONE_BACK, Probe};
+use crate::callback::{Callback, IDLE, MAX_TRACK_DELAY, NONE_BACK, Probe, TrackSend};
 use crate::convert::{self, Converted};
 use crate::edge::{self, AUX, Plug, Plugs, Side};
 use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
@@ -120,6 +120,8 @@ struct Host {
     /// The round trip's probe, shared with each callback (#934), and whether an answer is awaited.
     probe: Arc<Probe>,
     measuring: bool,
+    /// The track bus's Send and its delay, shared with each callback.
+    track_send: Arc<TrackSend>,
     /// The open asked last (`Open` or `OpenInput`), for a driver reset to reopen it.
     opening: Option<Request>,
     /// The app's requests: an open that blocks looks for a close or another open sent meanwhile.
@@ -221,6 +223,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         listed: Vec::new(),
         opening: None,
         probe: Arc::default(),
+        track_send: Arc::default(),
         measuring: false,
         rx: Rc::clone(&rx),
         polled: Instant::now(),
@@ -277,6 +280,7 @@ impl Host {
                     Request::Mix { .. }
                     | Request::Monitor { .. }
                     | Request::Protect { .. }
+                    | Request::TrackSend { .. }
                     | Request::Direct { .. }
                     | Request::JamSong { .. }
                     | Request::JamPlay { .. }
@@ -344,6 +348,7 @@ impl Host {
                 self.protect = on;
                 self.send(Command::Protect { on });
             }
+            Request::TrackSend { on } => self.track_send.on.store(on, Relaxed),
             Request::Direct { on } => {
                 self.direct = on;
                 self.send(Command::Direct { on });
@@ -589,6 +594,7 @@ impl Host {
         let mut plugs = None;
         let opened = {
             let (shared, first_output, probe, jam) = (&self.shared, &self.first_output, &self.probe, &self.jam);
+            let track_send = &self.track_send;
             let backing = &mut self.backing;
             let mut make = || -> Box<dyn AudioCallback> {
                 let (engine, mut c) = Engine::new();
@@ -604,7 +610,8 @@ impl Host {
                     Arc::clone(probe),
                 )
                 .with_jam(player)
-                .with_backing(backing.player(shared));
+                .with_backing(backing.player(shared))
+                .with_track_send(Arc::clone(track_send));
                 let (edge, p) = edge::edge(Box::new(callback));
                 plugs = Some(p);
                 Box::new(edge)
@@ -672,6 +679,7 @@ impl Host {
                 self.start_output(); // and the monitor, on whichever pair
                 self.send(Command::Protect { on: self.protect });
                 self.send(Command::Direct { on: self.direct });
+                self.track_delay(latency.take + latency.measured);
                 if let Some(ends) = jam_ends {
                     self.jam.opened(ends, self.shared.jam_pos.load(Relaxed), latency);
                 }
@@ -1226,6 +1234,7 @@ impl Host {
             let frames = (answer != NONE_BACK).then(|| u32::try_from(answer).unwrap_or(u32::MAX));
             if let (Some(f), Some(key)) = (frames, self.run.as_ref().map(|r| r.key.clone())) {
                 let missed = self.jam.measured(f64::from(f));
+                self.track_delay(f64::from(f));
                 let mut trips = self.round_trips();
                 trips.insert(key, missed);
                 // best effort: without it this device's takes are placed by Measure only until a relaunch
@@ -1377,6 +1386,14 @@ impl Host {
                 let _ = std::fs::rename(&tmp, &path);
             }
         }
+    }
+
+    /// The track bus waits the device's round trip (`frames`: input plus output) before it goes to friends.
+    // shortcut: a rack's own latency isn't added (the guitar is that much later still); add it if anyone hears it
+    fn track_delay(&self, frames: f64) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to the line's frames
+        let frames = frames.clamp(0.0, MAX_TRACK_DELAY as f64) as usize;
+        self.track_send.delay.store(frames, Relaxed);
     }
 
     /// What Measure found each device's report misses ([`ROUND_TRIPS`]); none when it can't be read.
