@@ -19,13 +19,14 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let (mut asked, mut opened, mut loaded, mut edited) = (false, false, false, false);
             let mut settings = demo.settings;
-            loop {
+            for _ in 0..120 {
+                // a minute, then give up: a folder with under 3 files, or a song that already has tracks, never finishes
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let step = this.update(cx, |s, cx| {
                     if s.room.phase != Phase::Joined {
                         return false; // not done: wait for the room
                     }
-                    if let Some(name) = settings.take_if(|_| true) {
+                    if let Some(name) = settings.take() {
                         let found = Section::ALL.into_iter().find(|x| x.label().to_lowercase() == name);
                         s.open_settings(found.unwrap_or(Section::Account), cx);
                     }

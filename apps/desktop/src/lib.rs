@@ -60,7 +60,7 @@ pub struct Args {
     /// settings at this section (`account`, `app`, `appearance`, ...).
     pub open_settings: Option<String>,
     /// Test copies only: once in a room, open the jam room on a new song with the audio and MIDI files of this folder
-    /// on new tracks, a marker and a note.
+    /// on new tracks (at least 3), a marker and a note; a song that already has tracks is left alone.
     pub open_jam: Option<PathBuf>,
     /// Test copies only: with `--open-jam`, `--jam-mode mix` shows the Console, `chat` the song chat, `notes` the Notes
     /// panel (`jam` is the plain room).
