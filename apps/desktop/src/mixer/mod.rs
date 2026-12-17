@@ -352,9 +352,16 @@ impl MixerWindow {
                 })
                 .ok();
                 if done {
-                    break;
+                    return;
                 }
             }
+            // the thread ended without a result (it panicked): don't leave the button dead
+            this.update(cx, |w, cx| {
+                w.fx_busy = false;
+                w.fx_status = Some("Couldn't install".into());
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }

@@ -40,7 +40,9 @@ pub(crate) struct Folders {
 impl Folders {
     /// The real ones (a test copy with a scratch `HOME` gets that home's).
     pub fn user() -> Option<Self> {
-        if cfg!(target_os = "macos") && std::env::var_os("HOME").is_none() {
+        if (cfg!(target_os = "macos") && std::env::var_os("HOME").is_none())
+            || (cfg!(windows) && std::env::var_os("LOCALAPPDATA").is_none())
+        {
             return None;
         }
         let mut dirs = pf_plugins::vst3_dirs().into_iter();
@@ -164,6 +166,7 @@ pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(true)
         .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .timeout_recv_body(Some(std::time::Duration::from_mins(25)))
         .timeout_global(Some(std::time::Duration::from_mins(30)))
         .build()
         .into()
@@ -220,6 +223,8 @@ pub(crate) fn install(
 fn work_dir(target: &Path) -> Res<PathBuf> {
     io(std::fs::create_dir_all(target), "can't make the VST3 folder")?;
     let real = io(std::fs::canonicalize(target), "can't find the VST3 folder")?;
+    // tar.exe takes the plain form, not the `\\?\C:\...` one canonicalize gives
+    let real = PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
     Ok(real
         .parent()
         .unwrap_or(&real)
@@ -253,7 +258,7 @@ fn one(
     // macOS checks quarantined code when it's loaded; a plain download isn't quarantined, but be sure
     if cfg!(target_os = "macos") {
         let _ = run(
-            "xattr",
+            "/usr/bin/xattr",
             &["-dr".as_ref(), "com.apple.quarantine".as_ref(), out.as_os_str()],
         );
     }
@@ -392,9 +397,9 @@ fn no_links(dir: &Path) -> Res<()> {
 #[cfg(target_os = "macos")]
 fn from_dmg(dmg: &Path, x: &Path, work: &Path) -> Res<()> {
     let mnt = work.join("mnt");
-    io(std::fs::create_dir(&mnt), "can't make a temp folder")?;
+    io(std::fs::create_dir_all(&mnt), "can't make a temp folder")?;
     run(
-        "hdiutil",
+        "/usr/bin/hdiutil",
         &[
             "attach".as_ref(),
             "-nobrowse".as_ref(),
@@ -411,9 +416,15 @@ fn from_dmg(dmg: &Path, x: &Path, work: &Path) -> Res<()> {
             .map(|e| e.path())
             .find(|p| p.extension().is_some_and(|e| e == "pkg"))
             .ok_or("no installer package in the disk image")?;
-        run("pkgutil", &["--expand-full".as_ref(), pkg.as_os_str(), x.as_os_str()])
+        run(
+            "/usr/sbin/pkgutil",
+            &["--expand-full".as_ref(), pkg.as_os_str(), x.as_os_str()],
+        )
     })();
-    let detached = run("hdiutil", &["detach".as_ref(), "-force".as_ref(), mnt.as_os_str()]);
+    let detached = run(
+        "/usr/bin/hdiutil",
+        &["detach".as_ref(), "-force".as_ref(), mnt.as_os_str()],
+    );
     expanded?;
     detached.map(drop)
 }
