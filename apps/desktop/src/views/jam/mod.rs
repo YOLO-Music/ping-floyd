@@ -2441,7 +2441,7 @@ impl JamView {
             .when(ro, |d| d.opacity(0.5));
             let pan = {
                 let (me, track) = (cx.weak_entity(), t.clone());
-                slider(
+                slider_tinted(
                     ("jam-pan", i),
                     &format!("{} pan for everyone (centre is 0)", t.name),
                     t.pan,
@@ -2462,6 +2462,7 @@ impl JamView {
                     },
                     window,
                     cx,
+                    color_of(t, i),
                 )
                 .flex_none()
                 .w(u(44.))
