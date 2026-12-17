@@ -323,8 +323,8 @@ export function stopCamera() {
   app?.closeCamera();
   camera.on = false;
 }
-/** Each connected friend's `[round trip ms, relayed]` by id, as pf-wasm last read them. */
-export const callDelays = () => JSON.parse(app?.delays() ?? '{}');
+/** Each connected friend's round trip in ms by id (from pf-wasm's `getStats` reads). */
+export const callDelays = () => Object.fromEntries(JSON.parse(app?.linkStats() || '[]').map(([id, rtt]) => [id, rtt]));
 /** The mixer closed: the mic's level meter sleeps. */
 export const sleepMeter = () => app?.sleepMeter();
 /** Screen share (#978): a browser with getDisplayMedia sends its screen (not an iPhone's, which has none) to the friends who
@@ -372,6 +372,9 @@ export const shareWatchers = () => app?.watchers() ?? [];
 export const shareOf = (id) => app.share(id);
 /** The mic's peak now, 0 to 1 (the mixer's meter). */
 export const micLevel = () => app.micLevel();
+/** The packet-loss hint ('' while none) and each friend's [id, round trip ms, loss] from getStats (pf-wasm polls every 2 s). */
+export const lossHint = () => app?.lossHint() ?? '';
+export const linkStats = () => JSON.parse(app?.linkStats() || '[]');
 export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);
 

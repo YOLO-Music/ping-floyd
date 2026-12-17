@@ -4,7 +4,7 @@ import { core, callDelays } from './core.svelte.js';
 import { delayOf } from './delay-math.js';
 
 export const LOG_MS = 120000;
-export const delays = $state({ now: {}, log: {} }); // by member id: { ms, relayed }, and [{ t, ms }]
+export const delays = $state({ now: {}, log: {} }); // by member id: { ms }, and [{ t, ms }]
 
 export { delayOf, bars, average } from './delay-math.js';
 
@@ -13,9 +13,9 @@ function read() {
   const raw = callDelays();
   const now = {};
   const t = Date.now();
-  for (const [id, [rtt, relayed]] of Object.entries(raw)) {
+  for (const [id, rtt] of Object.entries(raw)) {
     const ms = Math.round(delayOf(rtt, smooth));
-    now[id] = { ms, relayed, rtt: Math.round(rtt), buffer: smooth ? 60 : 0 };
+    now[id] = { ms, rtt: Math.round(rtt), buffer: smooth ? 60 : 0 };
     delays.log[id] = [...(delays.log[id] ?? []).filter((s) => t - s.t < LOG_MS), { t, ms }];
   }
   delays.now = now;
@@ -33,4 +33,4 @@ export function watchDelays() {
 }
 
 /** The tooltip: Direct or Relayed, the delay split into its parts. */
-export const tip = (d) => `${d.relayed ? 'Relayed' : 'Direct'} · ${d.ms} ms (RTT/2 ${Math.ceil(d.rtt / 2)} + buffer ${d.buffer} + packet 10)`;
+export const tip = (d) => `${d.ms} ms (RTT/2 ${Math.ceil(d.rtt / 2)} + buffer ${d.buffer} + packet 10)`;

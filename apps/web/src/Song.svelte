@@ -3,10 +3,11 @@
   // Everything is pf-core's `JamVm.open` (the song as the room will have it); the page only draws it and plays it.
   import { untrack, onDestroy } from 'svelte';
   import { core, send } from './core.svelte.js';
-  import { player, use, play, pause, seek } from './jam-play.svelte.js';
+  import { player, use, play, pause, seek, want } from './jam-play.svelte.js';
   import { ui } from './page.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
+  import Linked from './Linked.svelte';
   import SongNotes from './SongNotes.svelte';
 
   let { onback } = $props();
@@ -19,6 +20,15 @@
   $effect(() => {
     const s = song;
     if (s) untrack(() => use(s, core.jam.blobUrl));
+  });
+
+  // a chat link's bar: once its song is open, the playhead goes there
+  $effect(() => {
+    const s = song;
+    if (s && want.id === s.id && player.song === s.id) {
+      seek(((want.bar - 1) * (s.beats || 4) * 60) / (s.bpm || 120));
+      want.id = '';
+    }
   });
 
   onDestroy(pause); // leaving the tab or the song stops the mix (it would play over the call)
@@ -92,7 +102,7 @@
     <section class="song-chat" aria-label="Song chat">
       <h3><Icon name="message-square" /> Song chat</h3>
       <ul class="found">
-        {#each chat?.messages ?? [] as m (m.key)}<li><b>{m.name}</b> {m.text}</li>{:else}<li class="empty">No messages about this song yet.</li>{/each}
+        {#each chat?.messages ?? [] as m (m.key)}<li><b>{m.name}</b> <Linked text={m.text} /></li>{:else}<li class="empty">No messages about this song yet.</li>{/each}
       </ul>
       <form class="search" onsubmit={sendChat}>
         <input bind:value={text} aria-label="Message about this song" placeholder="Message about this song" autocomplete="off" enterkeyhint="send" />

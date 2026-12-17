@@ -395,6 +395,8 @@ pub struct Shell {
     mixer_window: Option<gpui::WindowHandle<MixerWindow>>,
     /// Its window is on its way: a second click waits for it instead of opening two.
     mixer_opening: bool,
+    /// The song in its own window (⧉), while it's there.
+    jam_window: Option<gpui::WindowHandle<jam::popout::JamWindow>>,
     /// User settings, kept in `settings.json`.
     prefs: Prefs,
     /// The settings window, when open.
@@ -503,6 +505,8 @@ impl Shell {
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
         let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()), Some(w.mixer.vm.clone()));
         let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, jam_chat, cx));
+        cx.subscribe(&jam, |s, jam, _: &jam::popout::PopOut, cx| s.pop_out_jam(jam, cx))
+            .detach();
         cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
             .detach();
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
@@ -654,6 +658,7 @@ impl Shell {
             mixer: w.mixer,
             mixer_window: None,
             mixer_opening: false,
+            jam_window: None,
             prefs,
             settings_ui: None,
             confirm: None,
@@ -688,6 +693,7 @@ impl Shell {
     }
 
     fn set_room(&mut self, v: RoomVm, cx: &mut Context<Self>) {
+        self.files_room(&v);
         // what a bug report needs: each phase change and voice join or leave (#1069)
         if v.phase != self.room.phase {
             tracing::info!("room phase: {:?}", v.phase);
@@ -802,6 +808,8 @@ impl Shell {
                     tracing::warn!("keeping the jam room's layout: {e}");
                 }
             }
+            Event::FileTicket { id, url } => self.file_ticket(&id, Ok(url), cx),
+            Event::FileRefused { id, text } => self.file_ticket(&id, Err(text), cx),
             Event::Ring { from, channel } => self.rang(from, channel, cx),
             Event::Reminder(r) => self.reminded(&r.text, cx),
             Event::JamAlert(a) => self.jam_alert(&a, cx),
@@ -943,6 +951,44 @@ impl Shell {
         self.list.scroll_to_end();
         self.list.set_follow_mode(gpui::FollowMode::Tail);
         cx.notify();
+    }
+
+    /// ⧉: the song moves into its own window and the room goes back to the chat.
+    fn pop_out_jam(&mut self, jam: Entity<jam::JamView>, cx: &mut Context<Self>) {
+        if self.jam_window.is_some() || jam.read(cx).popped {
+            return; // open, or on its way (a double click)
+        }
+        let me = cx.weak_entity();
+        let closed = move |cx: &mut gpui::App| {
+            me.update(cx, |s, cx| {
+                s.jam_window = None;
+                s.focus = Some(Focus::Message);
+                cx.notify();
+            })
+            .ok();
+        };
+        let opening = jam::popout::open(jam, closed, cx);
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |s, cx| {
+                match opened {
+                    Ok(h) => {
+                        s.jam_window = Some(h);
+                        s.pane = Pane::Chat;
+                    }
+                    Err(e) => {
+                        tracing::warn!("popping the song out: {e:#}");
+                        s.jam.update(cx, |j, cx| {
+                            j.popped = false;
+                            cx.notify();
+                        });
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The Mixer button: opens the mixer in its own window, or closes it when it's open (parity, 0.5.6).

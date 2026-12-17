@@ -349,11 +349,6 @@ impl App {
         self.calls.set_camera(stream);
     }
 
-    /// Each connected friend's delay: JSON `{"id": [round trip ms, relayed]}`, read every 2 s.
-    pub fn delays(&self) -> String {
-        self.calls.delays()
-    }
-
     /// The mixer closed: the level meter sleeps.
     #[wasm_bindgen(js_name = sleepMeter)]
     pub fn sleep_meter(&self) {
@@ -439,6 +434,18 @@ impl App {
     #[wasm_bindgen(js_name = micRms)]
     pub fn mic_rms(&self) -> f64 {
         self.calls.mic_levels().1
+    }
+
+    /// The packet-loss hint ("Audio to friends is losing packets: try High."), or "" while no friend keeps losing our audio.
+    #[wasm_bindgen(js_name = lossHint)]
+    pub fn loss_hint(&self) -> String {
+        self.calls.loss_hint().unwrap_or_default()
+    }
+
+    /// Each connected friend's `[id, round trip ms, loss 0 to 1 on our audio]` from `getStats`, as JSON.
+    #[wasm_bindgen(js_name = linkStats)]
+    pub fn link_stats(&self) -> String {
+        serde_json::to_string(&self.calls.links()).unwrap_or_default()
     }
 
     /// iPhone: friends from the loudspeaker (Web Audio, `true`) or the earpiece (an `<audio>` each).
