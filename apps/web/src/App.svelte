@@ -1,6 +1,6 @@
 <script>
   // The page: the join card until the room lets us in, then the room. A reload for an update rejoins by itself.
-  import { core, session, join, saveRoom, send, myVoice, closeMic } from './core.svelte.js';
+  import { core, session, signin, join, saveRoom, send, myVoice, closeMic } from './core.svelte.js';
   import { ui, keepAwake, reloadForUpdate, joinVoice } from './page.svelte.js';
   import Join from './Join.svelte';
   import Room from './Room.svelte';
@@ -8,10 +8,14 @@
   const phase = $derived(core.room.phase.kind);
   const inRoom = $derived(phase === 'joined' || phase === 'reconnecting');
 
-  // sessionStorage.retry: a reload for an update keeps the room, voice, mute and deafen (today's saveRetry)
+  // signed in: the account's name for someone who has none yet (a newcomer from Discord)
+  const myName = () => localStorage.name || core.account.signedIn?.user || '';
+
+  // sessionStorage.retry: a reload for an update keeps the room, voice, mute and deafen (today's saveRetry). It waits for
+  // the account's launch sync, so a signed-in join reads the account's settings
   let retry = null;
   $effect(() => {
-    if (!core.ready || retry !== null) return;
+    if (!core.ready || !core.account.ready || retry !== null) return;
     try {
       retry = JSON.parse(sessionStorage.retry ?? 'false');
     } catch {
@@ -19,10 +23,21 @@
     }
     delete sessionStorage.retry;
     try {
-      if (retry) join(retry.address, localStorage.name ?? '', retry.password, true);
+      if (retry) join(retry.address, myName(), retry.password, true);
     } catch {
       retry = false; // not joinable from here: the join card says nothing, the user picks again
     }
+  });
+
+  // signed in with Discord from the join card with a room filled in: that room (a settings reload goes by retry instead)
+  $effect(() => {
+    if (!core.account.signedIn || core.account.busy || signin.going || !sessionStorage.discordRejoin) return;
+    const r = sessionStorage.discordRejoin;
+    delete sessionStorage.discordRejoin;
+    try {
+      const { address, password } = JSON.parse(r);
+      join(address, myName(), password);
+    } catch {} // checked before Discord
   });
 
   let wasIn = false;
