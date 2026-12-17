@@ -53,6 +53,7 @@ fn open(d: &Path, song: &Value) -> JamState {
         std::fs::write(&f, b.as_bytes()).unwrap();
     }
     let mut jam = JamState::default();
+    jam.set_drive_linked(true);
     jam.command(
         JamCmd::Init {
             dir: Some(d.to_owned()),
@@ -218,8 +219,8 @@ fn cancel_stops_after_the_take_under_way() {
     );
     assert_eq!(
         jam.vm().open.as_ref().unwrap().movable,
-        2,
-        "the song still says b1 until the room's change comes"
+        1,
+        "b1's cached file is renamed to its Drive id already; the song still lists it until the room's change"
     );
     let _ = std::fs::remove_dir_all(&d); // Windows refuses while the jam still holds a file open
 }
