@@ -4,7 +4,7 @@ export { fileLine };
 
 export const core = $state({
   ready: false,
-  room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [], cameras: [] } },
+  room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [], cameras: [], instruments: [], shares: [] } },
   chat: { channels: [], dms: [], search: null },
   people: { members: [], offline: [] },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
@@ -109,6 +109,8 @@ export async function start() {
       if (kind === 'event') onEvent(v);
       else if (kind === 'accountEvent') onAccount(v);
       else core[kind] = v;
+      // a share we watch that ended is no longer watched (pf-wasm forgets it the same way)
+      if (kind === 'room') watching.ids = watching.ids.filter((i) => v.call.shares.includes(i));
       if (kind === 'account') onAccountVm(v);
     },
     location.origin,
@@ -170,7 +172,7 @@ export function setSpeaker(on) {
 }
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
 export const openMic = () => app.openMic();
-export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false)); // the camera closes with the mic
+export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
 /** The camera: on in a call (its own tap), sent to every friend; a refusal says so as a notice. */
 export const camera = $state({ on: false });
 export async function setCamera(on) {
@@ -183,6 +185,47 @@ export async function setCamera(on) {
     notice(`Camera: ${e?.message || e}`);
   }
 }
+/** Screen share (#978): a browser with getDisplayMedia sends its screen (not an iPhone's, which has none) to the friends who
+ * watch it; res and fps are the chips' choices, kept per device. */
+export const canShare = !iphone && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+export const SHARE_SIZES = { 720: [1280, 720], 1080: [1920, 1080], 1440: [2560, 1440], source: [0, 0] };
+export const share = $state({
+  on: false,
+  /** the share has sound: the browser offered it (a tab or the whole screen on Chrome, not a window) */
+  sound: false,
+  include: localStorage.shareSound !== 'off',
+  res: localStorage.shareRes in SHARE_SIZES ? localStorage.shareRes : '1080',
+  fps: ['15', '30', '60'].includes(localStorage.shareFps) ? localStorage.shareFps : '60'
+});
+export function setShare(change) {
+  Object.assign(share, change);
+  localStorage.shareRes = share.res;
+  localStorage.shareFps = share.fps;
+  localStorage.shareSound = share.include ? 'on' : 'off';
+}
+/** Opens the browser's screen picker (in a tap) and sends the pick to the friends who watch; a refusal says so. */
+export async function startShare() {
+  try {
+    const [w, h] = SHARE_SIZES[share.res];
+    share.sound = await app.openShare(w, h, +share.fps, share.include, () => (share.on = share.sound = false));
+    share.on = true;
+    if (!me()?.voice) stopShare(); // left the call while the browser asked
+  } catch (e) {
+    if (e?.name !== 'NotAllowedError') notice(`Share: ${e?.message || e}`); // Cancel in the picker is no error
+  }
+}
+export function stopShare() {
+  app?.closeShare();
+  share.on = share.sound = false;
+}
+/** The friends whose share we watch (they send it only to those who do). */
+export const watching = $state({ ids: [] });
+export function watch(id, on) {
+  app.watch(id, on);
+  watching.ids = on ? [...watching.ids, id] : watching.ids.filter((i) => i !== id);
+}
+export const myShare = () => app.myShare();
+export const shareOf = (id) => app.share(id);
 /** The mic's peak now, 0 to 1 (the mixer's meter). */
 export const micLevel = () => app.micLevel();
 export const myCamera = () => app.myCamera();
