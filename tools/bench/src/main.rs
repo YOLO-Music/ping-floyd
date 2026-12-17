@@ -2,15 +2,21 @@
 //!
 //! Usage: `bench --old <exe> --next <exe> [--runs 20] [--cold-cmd <cmd>] [--old-size <path>] [--next-size <path>]`
 //!
+//! Or `bench --round-trip --engine <pf-engine exe> --device <backend>:<id> [--io <out>,<in>] [--runs 5]`: the
+//! engine's measured round trip at 64, 128 and 256 frames (#934). It sends a −6 dBFS click: cable that output
+//! to that input, never speakers.
+//!
 //! Both apps run with `--mute-audio --bench-log <file>` and must write a `first interactive frame unix_ms=<n>` line.
 //! The hardware rows are placeholders that name the existing scripts to run.
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use pf_engine::{BackendKind, Client, Config, DeviceSpec, EngineEvent, Notice, Request};
 use sysinfo::{Pid, System};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -20,7 +26,7 @@ const IDLE_SETTLE: Duration = Duration::from_millis(1500);
 const PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "Round trip 64 / 128 / 256 frames",
-        "`npm run monitor-latency` (old); the same loopback script (Next)",
+        "pf-host has no loopback measure: by hand on a cable (old); `bench --round-trip` (Next)",
     ),
     (
         "Mouth-to-ear in a call",
@@ -272,6 +278,144 @@ fn render(machine: &str, runs: usize, cold: bool, old: &Column, next: &Column) -
     s
 }
 
+/// The buffer sizes the round trip is measured at (M4's "done when").
+const BUFFERS: [u32; 3] = [64, 128, 256];
+
+/// `--round-trip`: the engine's measured round trip (#934) on one device, through a loopback cable.
+#[derive(Debug, PartialEq)]
+struct RoundTrip {
+    engine: PathBuf,
+    backend: BackendKind,
+    device: String,
+    output: usize,
+    input: usize,
+    runs: usize,
+}
+
+fn backend_of(name: &str) -> Result<BackendKind> {
+    Ok(match name {
+        "null" => BackendKind::Null,
+        "wasapi" => BackendKind::Wasapi,
+        "wasapi-exclusive" => BackendKind::WasapiExclusive,
+        "asio" => BackendKind::Asio,
+        "coreaudio" => BackendKind::CoreAudio,
+        _ => bail!("unknown backend {name}: null, wasapi, wasapi-exclusive, asio or coreaudio"),
+    })
+}
+
+/// `--round-trip --engine <exe> --device <backend>:<id> [--io <out>,<in>] [--runs n]`.
+fn parse_round_trip(args: &[String]) -> Result<RoundTrip> {
+    let (mut engine, mut device, mut io, mut runs) = (None, None, (0, 0), 5);
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        let mut val = || it.next().ok_or_else(|| anyhow!("{a} needs a value"));
+        match a.as_str() {
+            "--engine" => engine = Some(PathBuf::from(val()?)),
+            "--device" => device = Some(val()?.clone()),
+            "--io" => {
+                let v = val()?;
+                let (o, i) = v.split_once(',').ok_or_else(|| anyhow!("--io wants <out>,<in>"))?;
+                io = (o.parse().context("--io output")?, i.parse().context("--io input")?);
+            }
+            "--runs" => runs = val()?.parse().context("--runs wants a number")?,
+            _ => bail!("unknown argument {a}"),
+        }
+    }
+    let device = device.ok_or_else(|| anyhow!("give --device <backend>:<id>"))?;
+    let (backend, id) = device
+        .split_once(':')
+        .ok_or_else(|| anyhow!("--device wants <backend>:<id>"))?;
+    if runs == 0 {
+        bail!("--runs must be at least 1");
+    }
+    Ok(RoundTrip {
+        engine: engine.ok_or_else(|| anyhow!("give --engine <pf-engine exe>"))?,
+        backend: backend_of(backend)?,
+        device: id.to_owned(),
+        output: io.0,
+        input: io.1,
+        runs,
+    })
+}
+
+/// The engine's next event that `want` takes, within 10 s; a `Failed` ends it.
+fn next_event<T>(notices: &Receiver<Notice>, want: impl Fn(&EngineEvent) -> Option<T>) -> Result<T> {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let n = notices
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+            .map_err(|_| anyhow!("the engine didn't answer"))?;
+        let Notice::Engine(e) = n else { continue };
+        if let Some(t) = want(&e) {
+            return Ok(t);
+        }
+        if let EngineEvent::Failed { what, reason, .. } = e {
+            bail!("{what}: {reason}");
+        }
+    }
+}
+
+/// Each buffer size's measured round trips, in frames.
+fn measure_round_trips(rt: &RoundTrip, tmp: &Path) -> Result<Vec<(u32, Vec<f64>)>> {
+    let (client, notices) = Client::start(Config {
+        exe: rt.engine.clone(),
+        state_dir: tmp.join("engine"),
+        args: Vec::new(),
+    })?;
+    next_event(&notices, |e| matches!(e, EngineEvent::Ready).then_some(()))?;
+    let mut rows = Vec::new();
+    for buffer in BUFFERS {
+        client.send(&Request::Open {
+            device: DeviceSpec {
+                backend: rt.backend,
+                id: rt.device.clone(),
+                sample_rate: 48_000,
+                buffer,
+                inputs: 2,
+                outputs: 2,
+            },
+        });
+        next_event(&notices, |e| matches!(e, EngineEvent::Opened { .. }).then_some(()))?;
+        let mut frames = Vec::new();
+        for _ in 0..rt.runs {
+            client.send(&Request::Measure {
+                output: rt.output,
+                input: rt.input,
+            });
+            let got = next_event(&notices, |e| match e {
+                EngineEvent::RoundTrip { frames } => Some(*frames),
+                _ => None,
+            })?;
+            frames.push(f64::from(got.ok_or_else(|| {
+                anyhow!(
+                    "no click came back at {buffer} frames: is output {} cabled to input {}?",
+                    rt.output,
+                    rt.input
+                )
+            })?));
+        }
+        rows.push((buffer, frames));
+    }
+    Ok(rows)
+}
+
+fn render_round_trips(machine: &str, rt: &RoundTrip, rows: &[(u32, Vec<f64>)]) -> String {
+    let mut s = format!(
+        "### {machine}: round trip on {} ({:?})\n\nMedian / p95 over {} runs, output {} cabled to input {}, 48 kHz. \
+         Today's app: pf-host has no loopback measure, so by hand on the same cable.\n\n\
+         | Buffer | Next (frames) | Next (ms) |\n|---|---|---|\n",
+        rt.device, rt.backend, rt.runs, rt.output, rt.input
+    );
+    for (buffer, frames) in rows {
+        let ms: Vec<f64> = frames.iter().map(|f| f / 48.0).collect();
+        let (fr, ms) = (
+            cell(frames, "frames"),
+            median_p95(&ms).map_or_else(|| "n/a".into(), |(m, p)| format!("{m:.2} / {p:.2} ms")),
+        );
+        let _ = writeln!(s, "| {buffer} | {fr} | {ms} |");
+    }
+    s
+}
 fn machine_name() -> String {
     let host = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -280,9 +424,17 @@ fn machine_name() -> String {
 }
 
 fn main() -> Result<()> {
-    let o = parse_args(std::env::args().skip(1))?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let tmp = std::env::temp_dir().join(format!("pf-bench-{}", std::process::id()));
     std::fs::create_dir_all(&tmp)?;
+    if args.first().is_some_and(|a| a == "--round-trip") {
+        let rt = parse_round_trip(&args)?;
+        let rows = measure_round_trips(&rt, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::io::stdout().write_all(render_round_trips(&machine_name(), &rt, &rows?).as_bytes())?;
+        return Ok(());
+    }
+    let o = parse_args(args)?;
     let col = |exe: &Option<PathBuf>, size: &Option<PathBuf>| -> Result<Column> {
         exe.as_deref()
             .map_or_else(|| Ok(Column::default()), |e| measure(e, size.as_deref(), &o, &tmp))
@@ -321,6 +473,28 @@ mod tests {
         assert_eq!((a.runs, a.next), (3, Some("x".into())));
         assert!(parse_args(["--runs", "3"].map(String::from)).is_err());
         assert!(parse_args(["--next", "x", "--runs", "0"].map(String::from)).is_err());
+    }
+
+    #[test]
+    fn round_trip_args() {
+        let args = [
+            "--round-trip",
+            "--engine",
+            "e",
+            "--device",
+            "asio:Focusrite USB ASIO",
+            "--io",
+            "2,1",
+        ];
+        let rt = parse_round_trip(&args.map(String::from)).unwrap();
+        assert_eq!(
+            (rt.backend, rt.device.as_str(), rt.output, rt.input, rt.runs),
+            (BackendKind::Asio, "Focusrite USB ASIO", 2, 1, 5)
+        );
+        assert!(parse_round_trip(&["--round-trip", "--engine", "e"].map(String::from)).is_err());
+        assert!(parse_round_trip(&["--round-trip", "--engine", "e", "--device", "midi:x"].map(String::from)).is_err());
+        let t = render_round_trips("m", &rt, &[(64, vec![96.0, 96.0])]);
+        assert!(t.contains("| 64 | 96 / 96 frames | 2.00 / 2.00 ms |"), "{t}");
     }
 
     #[test]

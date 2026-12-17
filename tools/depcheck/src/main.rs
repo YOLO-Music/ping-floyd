@@ -22,7 +22,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("pf-relay", &["pf-proto"]),
     ("pf-wasm", &["pf-core", "pf-proto"]),
     ("depcheck", &[]),
-    ("bench", &[]),
+    ("bench", &["pf-engine"]),
 ];
 
 /// The crates whose source may say `allow(unsafe_code)` (ADR-051).
