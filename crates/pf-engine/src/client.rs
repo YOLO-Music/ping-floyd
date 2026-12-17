@@ -45,6 +45,8 @@ const SLOW_HANG: Duration = Duration::from_secs(20);
 const LOG_MAX: u64 = 1 << 20;
 /// The file naming the shared block in use, so the next start can remove one a crashed app left (Mac).
 const SHM_NAME: &str = "engine-shm";
+/// The most rebounces kept for an engine that isn't up (#1291): past it the oldest is dropped.
+const MAX_RENDERS: usize = 32;
 
 /// How to start the engine.
 #[derive(Clone, Debug)]
@@ -209,6 +211,10 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     // a render's end is told only on disk, so a lost one is waited for forever: the next engine gets it (#1267:
     // on Windows the engine's pipe comes after a request sent right after `Client::start`)
     if !sent && matches!(request, Request::JamRender(_)) {
+        if g.renders.len() >= MAX_RENDERS {
+            eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
+            g.renders.remove(0);
+        }
         g.renders.push(request.clone());
     }
 }
@@ -1276,5 +1282,36 @@ mod tests {
         super::send(&inner, &tx, &render);
         super::send(&inner, &tx, &Request::JamStop); // a transport press isn't played late
         assert_eq!(inner.lock().unwrap().renders, vec![render]);
+    }
+
+    #[test]
+    fn the_waiting_renders_are_capped_and_the_oldest_goes() {
+        let inner = std::sync::Mutex::new(super::Inner {
+            state: State::default(),
+            stdin: None,
+            pid: None,
+            quitting: false,
+            revive: false,
+            broken: false,
+            renders: Vec::new(),
+            ended: 0,
+        });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let render = |n: usize| {
+            Request::JamRender(crate::wire::JamRender {
+                strip: n,
+                source: "a.wav".into(),
+                from: 0,
+                length: 1,
+                tail: 0,
+                out: "b.wav".into(),
+            })
+        };
+        for n in 0..super::MAX_RENDERS + 5 {
+            super::send(&inner, &tx, &render(n));
+        }
+        let g = inner.lock().unwrap();
+        assert_eq!(g.renders.len(), super::MAX_RENDERS);
+        assert_eq!(g.renders[0], render(5), "the first five were dropped");
     }
 }

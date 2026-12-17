@@ -1999,6 +1999,26 @@ fn use_shared_mode_is_kept_per_input_and_opens_the_device_shared_until_exclusive
 }
 
 #[test]
+fn a_shared_switch_during_a_jam_take_waits_for_its_end() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(
+        C::Picked {
+            device: "Focusrite".into(),
+            path: "WASAPI exclusive".into(),
+            refused: None,
+        },
+        &st,
+    );
+    let opens = |out: &[EngineChange]| out.iter().filter(|c| matches!(c, EngineChange::Open(_))).count();
+    m.apply(C::Taking(true), &st);
+    assert_eq!(opens(&m.apply(C::Shared(true), &st)), 0, "held during the take");
+    assert_eq!(opens(&m.apply(C::Taking(false), &st)), 1, "reopened when it ends");
+    assert_eq!(opens(&m.apply(C::Taking(false), &st)), 0, "only once");
+}
+
+#[test]
 fn record_a_dry_copy_is_off_by_default_and_saved_as_todays_record_dry() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
