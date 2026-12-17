@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use pf_proto::{
-    ErrorCode, FileRef, Fwd, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Reply, SearchHit, Voice,
+    ErrorCode, FileRef, Fwd, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply, SearchHit, Voice,
 };
 
 /// A view model whose revision goes up each time it changes.
@@ -228,6 +228,12 @@ pub struct PersonVm {
     pub activity: Option<String>,
     /// Gone from the roster after our reconnect, kept for up to 20 s in case they're back.
     pub ghost: bool,
+    /// Their profile picture (a JPEG data URL); `None`: a letter avatar.
+    pub pic: Option<String>,
+    /// Their name colour and font, and about me.
+    pub profile: Option<Profile>,
+    /// No signed identity, on a room server (listed under Guests). Always false on a host, which checks none.
+    pub guest: bool,
 }
 
 /// A signed-in account that isn't here (worker only).
@@ -235,6 +241,7 @@ pub struct PersonVm {
 pub struct OfflineVm {
     pub who: String,
     pub name: String,
+    pub pic: Option<String>,
     pub seen: Ms,
 }
 
@@ -243,6 +250,7 @@ pub struct OfflineVm {
 pub struct PeopleVm {
     pub revision: u64,
     pub members: Vec<PersonVm>,
+    /// Accounts seen before and not here now, last seen first, at most 100.
     pub offline: Vec<OfflineVm>,
 }
 revised!(PeopleVm);

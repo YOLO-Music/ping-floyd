@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use pf_proto::{
     Chat, ChatMessage, ClientMsg, DirectMessage, Dm, FileRef, FullWelcome, Join, Lite, Member, MemberId, Ms, MsgId,
-    PollSpec, Reply, Resume, Search, ServerMsg, Src, StoredMessage, Voice, Welcome,
+    PollSpec, Profile, Reply, Resume, Search, ServerMsg, Src, StoredMessage, Voice, Welcome,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -31,6 +31,10 @@ const TYPING: Duration = Duration::from_secs(5);
 const PIC_MAX: usize = 100_000;
 /// Read times go to the room at most this often (the room spends a write on each; `saveSeen` today).
 const READ_GAP: Duration = Duration::from_secs(30);
+/// The room takes one profile change per 2 s and drops the rest silently (as `sendProfile` today).
+const PROFILE_GAP_MS: u64 = 2100;
+/// The Offline group's length (as `renderMembers` today; the room sends at most as many).
+const OFFLINE_MAX: usize = 100;
 
 type Sleep = BoxFuture<()>;
 type Connecting = BoxFuture<Result<(Conn, Option<String>), Error>>;
@@ -112,6 +116,15 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         mic: None,
         status: None,
         nonce: 0,
+        pics: BTreeMap::new(),
+        profiles: BTreeMap::new(),
+        offline: BTreeMap::new(),
+        accounts: false,
+        my_pic: None,
+        my_profile: None,
+        sent_profile: NO_PROFILE.into(),
+        profile_at: 0,
+        profile_timer: None,
     };
     (
         Core {
@@ -223,6 +236,28 @@ struct Store<S, C, I, R> {
     /// Our last status, emoji, presence and activity: the room forgets them when it restarts.
     status: Option<ClientMsg>,
     nonce: u64,
+    /// Members' profile pictures and profiles, by id. A resumed welcome keeps those of friends not back yet.
+    pics: BTreeMap<MemberId, String>,
+    profiles: BTreeMap<MemberId, Profile>,
+    /// Signed-in accounts not here, by `who` (worker only).
+    offline: BTreeMap<String, OfflineVm>,
+    /// The room checks identities (a room server's welcome has `offline`; a host's doesn't): members without one are
+    /// guests.
+    accounts: bool,
+    /// Our own picture and profile: the user's, so kept across joins, and said again after every welcome.
+    my_pic: Option<String>,
+    my_profile: Option<Profile>,
+    /// The profile the room last got from us, as JSON (`{}`: none yet on this connection).
+    sent_profile: String,
+    profile_at: u64,
+    profile_timer: Option<Sleep>,
+}
+
+const NO_PROFILE: &str = "{}";
+
+fn profile_json(p: Option<&Profile>) -> String {
+    p.and_then(|p| serde_json::to_string(p).ok())
+        .unwrap_or_else(|| NO_PROFILE.into())
 }
 
 fn blank_channel(name: &str) -> ChannelVm {
@@ -330,6 +365,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     self.typing.retain(|(k, _)| *k != key);
                     self.paint_typing();
                 }
+                () = async { match &mut self.profile_timer { Some(t) => t.await, None => std::future::pending().await } } => {
+                    self.profile_due();
+                }
                 nonce = next_deadline(&mut self.deadlines) => {
                     self.deadlines.retain(|(n, _)| *n != nonce);
                     self.mark(&nonce, Delivery::Failed);
@@ -436,7 +474,40 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.status = Some(msg);
             }
             Command::Rename(name) => self.send(&ClientMsg::Rename { name }),
+            Command::SetAvatar(pic) => {
+                self.my_pic.clone_from(&pic);
+                if self.is_joined() {
+                    self.send(&ClientMsg::Avatar { pic });
+                }
+            }
+            Command::SetProfile(p) => {
+                // ours shows at once, as today; friends get it from the room
+                if let (true, Some(me)) = (self.is_joined(), self.room.me.clone()) {
+                    self.profiles.insert(me, p.clone());
+                    self.paint_people();
+                }
+                self.my_profile = Some(p);
+                self.send_profile();
+            }
         }
+    }
+
+    /// Sends our profile if the room doesn't have it yet, no sooner than `PROFILE_GAP_MS` after the last.
+    fn send_profile(&mut self) {
+        self.profile_timer = None;
+        if !self.is_joined() || profile_json(self.my_profile.as_ref()) == self.sent_profile {
+            return;
+        }
+        let wait = (self.profile_at + PROFILE_GAP_MS).saturating_sub(self.clock.now_ms());
+        self.profile_timer = Some(Box::pin(self.clock.sleep(Duration::from_millis(wait))));
+    }
+
+    fn profile_due(&mut self) {
+        self.profile_timer = None;
+        let Some(profile) = self.my_profile.clone() else { return };
+        self.sent_profile = profile_json(Some(&profile));
+        self.profile_at = self.clock.now_ms();
+        self.send(&ClientMsg::Profile { profile });
     }
 
     fn send_voice(&mut self) {
@@ -960,6 +1031,12 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.voice = None;
         self.mic = None;
         self.status = None;
+        self.pics.clear();
+        self.profiles.clear();
+        self.offline.clear();
+        self.accounts = false;
+        self.sent_profile = NO_PROFILE.into();
+        self.profile_timer = None;
         self.room = RoomVm::default();
         self.chat = ChatVm::default();
         self.people = PeopleVm::default();
@@ -1079,6 +1156,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // the one switch over the room's messages
     fn handle(&mut self, msg: ServerMsg) {
         match msg {
             ServerMsg::Welcome(w) => self.welcome(w),
@@ -1095,9 +1173,20 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.room.key = Some(key.clone());
                 self.event(Event::Key(key));
             }
-            ServerMsg::Offline { who, name, seen, .. } => {
-                self.people.offline.retain(|o| o.who != who);
-                self.people.offline.push(OfflineVm { who, name, seen });
+            ServerMsg::Offline { who, name, pic, seen } => {
+                self.offline.insert(who.clone(), OfflineVm { who, name, pic, seen });
+                self.paint_people();
+            }
+            ServerMsg::Avatar { id, pic } => {
+                match pic {
+                    Some(p) => self.pics.insert(id, p),
+                    None => self.pics.remove(&id),
+                };
+                self.paint_people();
+            }
+            ServerMsg::Profile { id, profile } => {
+                self.profiles.insert(id, profile);
+                self.paint_people();
             }
             ServerMsg::Moved => self.event(Event::Moved),
             ServerMsg::Open { open } => self.room.open = open,
@@ -1207,6 +1296,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             let (key, lite) = (self.room.key.clone(), self.room.lite);
             self.raw.clear();
             self.mine.clear();
+            self.pics.clear();
+            self.profiles.clear();
             self.chat = ChatVm::default();
             self.people = PeopleVm::default();
             self.outgoing.clear();
@@ -1258,9 +1349,18 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.send(&ClientMsg::Mic { muted, deafened });
             }
         }
-        if let (Some(s), false) = (self.status.clone(), lite) {
+        if lite {
+            return;
+        }
+        // the room forgets our picture, status and profile with us: say them after every welcome, as today
+        if let Some(pic) = self.my_pic.clone() {
+            self.send(&ClientMsg::Avatar { pic: Some(pic) });
+        }
+        if let Some(s) = self.status.clone() {
             self.send(&s);
         }
+        self.sent_profile = NO_PROFILE.into();
+        self.send_profile();
     }
 
     fn full_welcome(&mut self, f: FullWelcome, id: MemberId) {
@@ -1272,16 +1372,28 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.mine.extend(f.mine.unwrap_or_default());
         self.set_channels(&f.channels, &f.topics);
         self.history(f.history, true);
-        self.people.offline = f
+        // ids are the welcome's keys; one that isn't a number is no member of ours
+        let by_id = |k: String| k.parse().ok().map(MemberId);
+        self.pics
+            .extend(f.pics.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
+        self.profiles
+            .extend(f.profiles.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
+        self.accounts = f.offline.is_some();
+        self.offline = f
             .offline
             .unwrap_or_default()
             .into_iter()
-            .map(|o| OfflineVm {
-                who: o.who,
-                name: o.name,
-                seen: o.seen,
+            .map(|o| {
+                let vm = OfflineVm {
+                    who: o.who,
+                    name: o.name,
+                    pic: o.pic,
+                    seen: o.seen,
+                };
+                (vm.who.clone(), vm)
             })
             .collect();
+        self.paint_people();
     }
 
     fn take_key(&mut self, key: Option<String>) {
@@ -1568,6 +1680,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         {
             req.name.clone_from(&m.name);
         }
+        // here now: Online, and not Offline again unless the room says so
+        for w in members.iter().filter_map(|m| m.who.as_ref()) {
+            self.offline.remove(w);
+        }
         self.raw = members;
         self.paint_people();
         self.paint_typing();
@@ -1589,6 +1705,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             presence: m.presence.clone(),
             activity: m.activity.clone(),
             ghost,
+            pic: self.pics.get(&m.id).cloned(),
+            profile: self.profiles.get(&m.id).cloned(),
+            guest: self.accounts && !m.who.as_deref().is_some_and(|w| w.starts_with("a:")),
         };
         self.people.members = self
             .raw
@@ -1609,5 +1728,21 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     .map(|g| person(g, true, g.voice.clone())),
             )
             .collect();
+        // a reconnecting friend still shown (a ghost) is never Offline too
+        let here: BTreeSet<&String> = self
+            .raw
+            .iter()
+            .chain(&self.ghosts)
+            .filter_map(|m| m.who.as_ref())
+            .collect();
+        let mut offline: Vec<OfflineVm> = self
+            .offline
+            .values()
+            .filter(|o| !here.contains(&o.who))
+            .cloned()
+            .collect();
+        offline.sort_by_key(|o| std::cmp::Reverse(o.seen.0));
+        offline.truncate(OFFLINE_MAX);
+        self.people.offline = offline;
     }
 }
