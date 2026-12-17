@@ -119,6 +119,11 @@ fn main() -> anyhow::Result<()> {
     if args.profile.is_some() && !args.mute_audio {
         return Err(anyhow!("--profile is for test copies: add --mute-audio"));
     }
+    if (args.open_settings.is_some() || args.open_jam.is_some() || args.jam_mode.is_some()) && !args.mute_audio {
+        return Err(anyhow!(
+            "--open-settings, --open-jam and --jam-mode are for test copies: add --mute-audio"
+        ));
+    }
     let base = settings_base().context("no settings folder")?;
     let settings = prepare_settings(&base).context("creating the settings folder")?;
     // a pingfloyd:// link (the Discord sign-in's way back) reaches the join screen from the launch itself, a later launch
@@ -269,6 +274,11 @@ fn main() -> anyhow::Result<()> {
             settings,
             started,
             bench_log: args.bench_log,
+            demo: pf_desktop::views::Demo {
+                settings: args.open_settings,
+                jam: args.open_jam,
+                mode: args.jam_mode,
+            },
             exit_after_first_frame: args.exit_after_first_frame,
         };
         let opening = cx.open_window(opts, move |window, cx| {

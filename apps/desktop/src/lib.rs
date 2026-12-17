@@ -56,6 +56,15 @@ pub struct Args {
     pub profile: Option<String>,
     /// A `pingfloyd://` link the system started this launch with (the Discord sign-in's way back).
     pub link: Option<String>,
+    /// Test copies only (with `--mute-audio`), for on-screen checks without a mouse: once in a room, open User
+    /// settings at this section (`account`, `app`, `appearance`, ...).
+    pub open_settings: Option<String>,
+    /// Test copies only: once in a room, open the jam room on a new song with the audio and MIDI files of this folder
+    /// on new tracks, a marker and a note.
+    pub open_jam: Option<PathBuf>,
+    /// Test copies only: with `--open-jam`, `--jam-mode mix` shows the Console, `chat` the song chat, `notes` the Notes
+    /// panel (`jam` is the plain room).
+    pub jam_mode: Option<String>,
 }
 
 impl Args {
@@ -82,6 +91,12 @@ impl Args {
                 }
                 "--exit-after-first-frame" => out.exit_after_first_frame = true,
                 "--open-mixer" => out.open_mixer = true,
+                "--open-settings" => out.open_settings = Some(it.next().ok_or("--open-settings needs a section")?),
+                "--open-jam" => out.open_jam = Some(it.next().ok_or("--open-jam needs a folder")?.into()),
+                "--jam-mode" => match it.next() {
+                    Some(m) if ["mix", "jam", "chat", "notes"].contains(&m.as_str()) => out.jam_mode = Some(m),
+                    _ => return Err("--jam-mode takes mix, jam, chat or notes".into()),
+                },
                 // read from the process arguments (`platform::launched_at_login`): the Run key's flag
                 crate::autostart::HIDDEN => {}
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
@@ -166,9 +181,17 @@ mod tests {
                 fake_capture: false,
                 profile: None,
                 link: None,
+                ..Args::default()
             }
         );
         assert!(Args::parse(["--nope".to_string()]).is_err());
+        let d =
+            Args::parse(["--open-jam", "d", "--jam-mode", "mix", "--open-settings", "app"].map(String::from)).unwrap();
+        assert_eq!(
+            (d.open_jam, d.jam_mode.as_deref(), d.open_settings.as_deref()),
+            (Some("d".into()), Some("mix"), Some("app"))
+        );
+        assert!(Args::parse(["--jam-mode", "x"].map(String::from)).is_err());
         let launched = Args::parse(["-psn_0_12345", "pingfloyd-next://join/abc", "--mute-audio"].map(String::from));
         assert!(Args::parse(["--fake-capture".to_string()]).unwrap().fake_capture);
         assert_eq!(
@@ -183,6 +206,7 @@ mod tests {
                 fake_capture: false,
                 profile: None,
                 link: None,
+                ..Args::default()
             }
         );
         let link = "pingfloyd://discord?proof=123456";

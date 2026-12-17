@@ -327,7 +327,11 @@ impl Shell {
             .id("settings")
             .absolute()
             .occlude()
-            .inset_0()
+            // under the title bar: the Mac's traffic lights sit on it, not on the search field
+            .top(px(crate::widgets::title_bar::HEIGHT))
+            .left_0()
+            .right_0()
+            .bottom_0()
             .flex()
             .bg(rgb(p.bg))
             .on_key_down({
