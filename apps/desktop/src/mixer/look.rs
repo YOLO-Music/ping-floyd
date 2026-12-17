@@ -42,11 +42,23 @@ pub fn tint(c: u32, alpha: f32) -> Hsla {
     Hsla::from(rgb(c)).opacity(alpha)
 }
 
-/// A soft glow of `c` (`0 0 blur`), the lit lamps' and the colour bar's.
+/// Reduced motion: glows go off, nothing grows or moves. Set by the window each frame.
+static CALM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_calm(on: bool) {
+    CALM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[must_use]
+pub fn calm() -> bool {
+    CALM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A soft glow of `c` (`0 0 blur`), the lit lamps' and the colour bar's; none when motion is reduced.
 #[must_use]
 pub fn glow(c: u32, blur: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
-        color: tint(c, alpha),
+        color: tint(c, if calm() { 0.0 } else { alpha }),
         offset: point(px(0.), px(0.)),
         blur_radius: px(blur),
         spread_radius: px(0.),
@@ -84,7 +96,7 @@ pub fn lamp_text(c: u32) -> u32 {
     reach_contrast(c, pal().panel, 4.5, if light() { 0x00_0000 } else { 0xff_ffff })
 }
 
-/// A meter bar `h` px tall at `w` rem px wide: zones coloured by position, a peak line and the clip LED. `max` is
+/// A meter bar `h` px tall at `w` px wide: zones coloured by position, a segment mask, a peak line and the clip LED. `max` is
 /// the fader's top, so meter and fader share one scale. Built per render (a few small allocations); the paint itself allocates nothing.
 #[allow(clippy::too_many_arguments, clippy::many_single_char_names)] // one call per meter: a struct would only rename these
 pub fn meter(
@@ -145,6 +157,23 @@ pub fn meter(
                 .overflow_hidden()
                 .rounded_b(px(2.))
                 .child(stack),
+        )
+        // the segment mask: 2 px gaps every 3 px over the whole bar, one cheap quad each
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |b, (), window, _| {
+                    let gap = rgb(mix(well_color(), 0x00_0000, 0.4));
+                    let size = gpui::size(b.size.width - px(2.), px(2.));
+                    let mut y = b.bottom() - px(4.);
+                    while y > b.top() {
+                        window.paint_quad(gpui::fill(gpui::Bounds::new(point(b.left() + px(1.), y), size), gap));
+                        y -= px(3.);
+                    }
+                },
+            )
+            .size_full()
+            .absolute(),
         );
     if held_db > FLOOR_DB {
         bar = bar.child(
@@ -174,6 +203,18 @@ pub fn meter(
         led = led.shadow(vec![glow(LED_RED, 8., 0.8)]);
     }
     bar.child(led)
+}
+
+/// The keyboard focus ring as a shadow layer: 2 px outside the control, so no parent's clip or layout sees it.
+#[must_use]
+pub fn ring() -> BoxShadow {
+    BoxShadow {
+        color: tint(pal().focus, 1.0),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }
 }
 
 /// A rounded recess for slots and readouts.

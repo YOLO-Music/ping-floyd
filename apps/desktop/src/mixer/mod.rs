@@ -3,6 +3,7 @@
 mod daw;
 pub mod engine;
 mod friends;
+mod knob;
 pub(crate) mod look;
 mod meter;
 pub mod racks;
@@ -339,11 +340,13 @@ impl MixerWindow {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let levels = self.engine.levels(self.meters.len());
+        let calm = cx.reduce_motion();
+        look::set_calm(calm);
         for (m, p) in self.meters.iter_mut().zip(&levels.strips) {
-            m.feed(*p, now);
+            m.feed(*p, now, calm);
         }
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
-        self.master.feed(levels.call, now);
+        self.master.feed(levels.call, now, calm);
         self.reduction = levels.protect_db;
         cx.notify();
     }
@@ -424,6 +427,10 @@ pub(crate) fn lamp(
                 .text_color(rgb(pal().muted))
             }
         })
+        // hover and press (instant: GPUI has no timed transitions), and the focus ring on a layer outside the lamp
+        .hover(move |s| s.border_color(look::tint(color, 0.8)))
+        .active(|s| s.opacity(0.85))
+        .focus_visible(|s| s.shadow(vec![look::ring()]))
         .child(text)
 }
 

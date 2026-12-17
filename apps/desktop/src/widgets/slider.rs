@@ -47,6 +47,7 @@ impl Slider {
 }
 
 /// A slider named `label` showing `value`; `on_change` gets each new value.
+#[allow(clippy::too_many_lines)] // one control: track, thumb, keys, drag
 pub fn slider(
     id: impl Into<ElementId>,
     label: &str,
@@ -132,7 +133,27 @@ pub fn slider(
         })
         .w(gpui::rems(200. / 16.))
         .h(gpui::rems(24. / 16.))
-        .bg(rgb(crate::palette::pal().row))
+        .relative()
+        .rounded_full()
+        .focus_visible(|s| s.shadow(vec![crate::mixer::look::ring()]))
+        // the 4 px well the fill runs in
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(gpui::rems(10. / 16.))
+                .h(gpui::rems(4. / 16.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(rgb(crate::mixer::look::well_color()))
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(frac as f32))
+                        .bg(rgb(crate::palette::pal().accent)),
+                ),
+        )
         .child(
             canvas(
                 move |b, _, _| track.set(b),
@@ -150,11 +171,17 @@ pub fn slider(
             .size_full()
             .absolute(),
         )
+        // the 14 px thumb, kept inside the track
         .child(
             div()
-                .h_full()
-                .w(gpui::relative(frac as f32))
-                .bg(rgb(crate::palette::pal().accent)),
+                .absolute()
+                .top(gpui::rems(5. / 16.))
+                .left(gpui::relative(frac as f32))
+                .ml(gpui::rems(-7. * frac as f32 / 8.))
+                .size(gpui::rems(14. / 16.))
+                .rounded_full()
+                .bg(rgb(crate::palette::pal().text))
+                .shadow(vec![crate::mixer::look::shadow(1., 3., 0.4, false)]),
         )
 }
 
