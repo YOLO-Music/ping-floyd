@@ -1153,10 +1153,10 @@ export class Room extends DurableObject {
       }
       // Range (a media element streams and seeks with it): rows are JAM.CHUNK each but the last, so a byte's row is a division
       const total = this.sql('SELECT SUM(length(data)) AS n FROM jam_chunks WHERE blob = ?', blob)[0].n as number;
-      const ask = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('Range') ?? '');
+      const ask = /^bytes=(\d+-\d*|-\d+)$/.test(req.headers.get('Range') ?? '') ? /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('Range')) : null;
       let start = 0,
         end = total - 1;
-      if (ask && (ask[1] || ask[2])) {
+      if (ask) {
         start = ask[1] ? Number(ask[1]) : Math.max(0, total - Number(ask[2]));
         end = ask[1] && ask[2] ? Math.min(Number(ask[2]), total - 1) : total - 1;
         if (start > end) return new Response(null, { status: 416, headers: { ...cors, 'Content-Range': `bytes */${total}` } });
