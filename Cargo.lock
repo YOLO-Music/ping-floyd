@@ -4100,6 +4100,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "pf-core",
+ "pf-proto",
  "serde",
  "serde_json",
  "tokio",
