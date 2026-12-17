@@ -357,7 +357,8 @@ impl Host {
             | Request::JamLoop { .. }
             | Request::JamClick { .. }
             | Request::JamRecord { .. } => self.jam.request(request),
-            Request::JamRender(r) => self.render(r),
+            // its plug-ins load here: marked slow, so the watchdog gives a heavy one its time
+            Request::JamRender(r) => self.slow(|h| h.render(r)),
             Request::JamArm { takes, adjust } => {
                 let strips = &self.strips;
                 let mono = |i: usize| strips.get(i).is_some_and(|s| matches!(s.input, InputSpec::Mono(_)));
@@ -847,7 +848,10 @@ impl Host {
                     .and_then(|j| old_gates.get(j).cloned().flatten())
                     .unwrap_or_default();
                 params.threshold.set(gate.threshold_db.clamp(-100.0, 0.0));
-                strip = strip.with_gate(params.clone(), gate.on).with_denoise(gate.strong);
+                strip = strip
+                    .with_gate(params.clone(), gate.on)
+                    .with_denoise(gate.strong)
+                    .with_auto_level(gate.auto_level);
                 kept = Some(params);
             }
             self.gates.push(kept);
@@ -916,6 +920,10 @@ impl Host {
                 self.send(Command::Noise {
                     strip: StripIndex(strip),
                     on: gate.strong,
+                });
+                self.send(Command::AutoLevel {
+                    strip: StripIndex(strip),
+                    on: gate.auto_level,
                 });
             }
             None if self.run.is_some() => self.set_strips(self.strips.clone()),

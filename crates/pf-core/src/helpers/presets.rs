@@ -143,6 +143,7 @@ const INPUT: &[(&str, Kind)] = &[
     ("id", Chars(200)),
     ("label", Chars(200)),
     ("app", Chars(200)),
+    ("cable", Chars(200)), // Next only: a DAW strip's virtual cable, by device id
     ("name", Chars(24)),
     ("color", Chars(12)),
     ("type", OneOf(&["guitar"])),

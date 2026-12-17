@@ -95,6 +95,7 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
             on,
             threshold_db,
             strong: s.strong,
+            auto_level: s.auto_level,
         }),
         slots: s
             .slots
@@ -162,21 +163,30 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
             on,
             threshold_db,
             strong,
+            auto_level,
         } => Request::Gate {
             strip: *strip,
             gate: GateSpec {
                 on: *on,
                 threshold_db: *threshold_db,
                 strong: *strong,
+                auto_level: *auto_level,
             },
         },
         EngineChange::Open(o) => Request::OpenInput {
             input: pick(o, backend),
         },
         EngineChange::Close => Request::Close,
-        EngineChange::Aux { slot, app } => Request::Aux {
+        EngineChange::Aux { slot, source } => Request::Aux {
             slot: *slot,
-            source: app.clone().map(|name| AuxSource::App { name }),
+            source: source.clone().map(|s| match s {
+                pf_core::AuxSource::App(name) => AuxSource::App { name },
+                pf_core::AuxSource::Device(id) => AuxSource::Device {
+                    backend,
+                    id,
+                    first_input: 0,
+                },
+            }),
         },
         EngineChange::Output(id) => Request::Output {
             // shortcut: Out 1 + 2 of the other device; a pair picker there comes when someone needs it
@@ -267,12 +277,7 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
             Some(MixerCommand::Measured(Err(reason)))
         }
-        Notice::Bypassed { strip, slot, name } => Some(MixerCommand::InsertFailed {
-            strip,
-            slot,
-            uid: None,
-            reason: format!("{name} crashed the engine twice, so it's bypassed"),
-        }),
+        Notice::Bypassed { strip, slot, name } => Some(MixerCommand::Crashed { strip, slot, name }),
         other => {
             tracing::info!("engine: {other:?}");
             None
@@ -287,6 +292,8 @@ pub struct Levels {
     pub strips: Vec<f32>,
     /// Each strip's raw input peak (the gate's threshold sits over it).
     pub inputs: Vec<f32>,
+    /// The gain each strip's Auto level applies now, dB.
+    pub auto_db: Vec<f32>,
     /// What friends get, before Protect.
     pub call: f32,
     /// Protect's largest gain reduction since the last frame, dB (≤ 0).
@@ -414,6 +421,7 @@ impl Engine {
             return Levels {
                 strips: vec![0.0; strips],
                 inputs: vec![0.0; strips],
+                auto_db: vec![0.0; strips],
                 call: 0.0,
                 protect_db: 0.0,
             };
@@ -422,6 +430,7 @@ impl Engine {
         Levels {
             strips: each.iter().map(|l| l.map_or(0.0, |l| l.peak)).collect(),
             inputs: each.iter().map(|l| l.map_or(0.0, |l| l.input_peak)).collect(),
+            auto_db: each.iter().map(|l| l.map_or(0.0, |l| l.auto_db)).collect(),
             call: c.call_meter_peak(),
             protect_db: c.protect_reduction_db(),
         }
@@ -536,6 +545,7 @@ mod tests {
             instrument: true,
             gate: None,
             strong: false,
+            auto_level: false,
             slots: vec![
                 Some(engine_slot(&uid)),
                 None,
@@ -564,11 +574,23 @@ mod tests {
             to_request(&EngineChange::Protect { on: false }, &f, BackendKind::Null),
             Some(Request::Protect { on: false })
         );
+        let cable = EngineChange::Aux {
+            slot: 1,
+            source: Some(pf_core::AuxSource::Device("bh".into())),
+        };
+        assert!(matches!(
+            to_request(&cable, &f, BackendKind::Null),
+            Some(Request::Aux {
+                slot: 1,
+                source: Some(AuxSource::Device { first_input: 0, ref id, .. }),
+            }) if id == "bh"
+        ));
         let gate = EngineChange::Gate {
             strip: 0,
             on: true,
             threshold_db: -50.0,
             strong: true,
+            auto_level: true,
         };
         assert!(matches!(
             to_request(&gate, &f, BackendKind::Null),
@@ -577,6 +599,7 @@ mod tests {
                 gate: GateSpec {
                     on: true,
                     strong: true,
+                    auto_level: true,
                     ..
                 }
             })

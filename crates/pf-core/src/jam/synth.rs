@@ -134,7 +134,7 @@ mod tests {
 mod jobs {
     use serde_json::json;
 
-    use crate::jam::pass::bounce_jobs;
+    use crate::jam::pass::{bounce_job, bounce_jobs};
 
     #[test]
     fn my_unbounced_regions_on_built_in_sounds_are_due_once_per_version() {
@@ -158,5 +158,14 @@ mod jobs {
             "unchanged: nothing"
         );
         assert_eq!(bounce_jobs(Some(&song(1)), &song(2), "me").len(), 1, "an edit: again");
+        assert_eq!(
+            bounce_job(&song(1), &json!(11)).map(|j| j.v),
+            Some(1.0),
+            "Bounce now: bob's too"
+        );
+        assert!(
+            bounce_job(&song(1), &json!(20)).is_none(),
+            "a plug-in instrument's isn't ours to bounce"
+        );
     }
 }

@@ -325,6 +325,7 @@ pub fn spawn(
         muted: false,
         gains: BTreeMap::new(),
         quality: Quality::Max,
+        max_all: false,
         buffer: Buffer::Lowest,
         loud: BTreeMap::new(),
         speaking: speaking_tx,
@@ -358,6 +359,7 @@ struct Bridge {
     muted: bool,
     gains: BTreeMap<MemberId, Gains>,
     quality: Quality,
+    max_all: bool,
     buffer: Buffer,
     /// When each one's peak was last loud.
     loud: BTreeMap<MemberId, Instant>,
@@ -438,6 +440,10 @@ impl Bridge {
                 };
                 self.input(Input::Quality(self.quality));
             }
+            CallEvent::MaxAll(on) => {
+                self.max_all = on;
+                self.input(Input::MaxAll(on));
+            }
             CallEvent::Buffer(b) => {
                 self.buffer = match b {
                     VoiceBuffer::Lowest => Buffer::Lowest,
@@ -478,6 +484,7 @@ impl Bridge {
                 self.calls = Some((calls, out, me, ice_servers));
                 self.sending();
                 self.input(Input::Quality(self.quality));
+                self.input(Input::MaxAll(self.max_all));
                 self.input(Input::Buffer(self.buffer));
                 self.send_media();
             }

@@ -183,6 +183,8 @@ pub enum Command {
     SetInstrumentsOff(bool),
     /// The Audio quality choice (per device).
     SetAudioQuality(AudioQuality),
+    /// Max everything (per device): speech at the music rate too.
+    SetMaxEverything(bool),
     /// The voice buffer.
     SetVoiceBuffer(VoiceBuffer),
     /// Our profile picture (a JPEG data URL, the UI crops it to 128 px), or `None` to remove it. Kept across joins and
