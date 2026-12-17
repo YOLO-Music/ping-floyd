@@ -1,0 +1,71 @@
+<script>
+  // Notifications: this channel's bell and mute, the room's, and this device's switches (pf-core's Notifier keeps them).
+  // The browser's permission is asked only here, in the tap that turns browser notifications on.
+  import { core, session, notifyChange } from './core.svelte.js';
+  import { ui } from './page.svelte.js';
+  import { permission, askPermission } from './notify.svelte.js';
+  import Sheet from './Sheet.svelte';
+  import Icon from './Icon.svelte';
+
+  let { onclose } = $props();
+  const vm = $derived(core.notifyVm);
+  const url = $derived(session.url);
+  const channel = $derived(ui.view.kind === 'channel' ? ui.view.name : null);
+  const chan = $derived(channel ? vm.channels[channel] : null);
+  // only what a browser can do: Desktop notifications (here, browser ones) and the unread badge
+  const switches = $derived(vm.switches.filter((s) => s.key === 'notifyToast' || s.key === 'notifyBadge'));
+  const words = { notifyToast: 'Notifications when this tab is in the background', notifyBadge: 'Unread count on the tab and app icon' };
+
+  const until = (t) => (t === 0 ? 'until you turn it back on' : `until ${new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
+  async function flip(s) {
+    const on = !s.on;
+    if (on && s.key === 'notifyToast') await askPermission();
+    notifyChange('switch', { key: s.key, on });
+  }
+</script>
+
+<Sheet label="Notifications" {onclose}>
+  <h2 class="sheet-title">Notifications</h2>
+  {#snippet bell(level, set)}
+    <div class="segment" role="group" aria-label="Notify me about">
+      {#each vm.levels as l (l.key)}<button aria-pressed={level === l.key} onclick={() => set(l.key)}>{l.name}</button>{/each}
+    </div>
+  {/snippet}
+  {#snippet mutes(muted, set)}
+    <div class="chips-row" role="group" aria-label="Mute">
+      {#if muted != null}
+        <button class="chip" onclick={() => set(null)}><Icon name="bell" /> Unmute · muted {until(muted)}</button>
+      {:else}
+        {#each vm.mutes as [label, ms] (ms)}<button class="chip" onclick={() => set(ms)}><Icon name="bell-off" /> {label}</button>{/each}
+      {/if}
+    </div>
+  {/snippet}
+
+  {#if chan}
+    <h3>#{channel}</h3>
+    {@render bell(chan.level, (level) => notifyChange('level', { url, channel, level }))}
+    {#if vm.muted != null}
+      <p class="hint">Muted with the room.</p>
+    {:else}
+      {@render mutes(chan.muted, (ms) => notifyChange('mute', { url, channel, ms }))}
+    {/if}
+  {/if}
+  <h3>This room</h3>
+  {@render bell(vm.level, (level) => notifyChange('roomLevel', { url, level }))}
+  {@render mutes(vm.muted, (ms) => notifyChange('mute', { url, channel: null, ms }))}
+
+  <h3>On this device</h3>
+  {#each switches as s (s.key)}
+    <button class="switch-row" role="switch" aria-checked={s.on} onclick={() => flip(s)}>
+      <span>{words[s.key] ?? s.label}</span><i class="knob" aria-hidden="true"></i>
+    </button>
+  {/each}
+  {#if permission.v === 'denied'}
+    <p class="hint">Your browser blocks notifications for this site. Allow them in its site settings to get them in the background.</p>
+  {:else if permission.v === 'unsupported'}
+    <p class="hint">This browser can't show notifications. You still get the unread count and in-app alerts.</p>
+  {:else if permission.v === 'default'}
+    <div class="chips-row"><button class="chip" onclick={askPermission}><Icon name="bell" /> Allow in this browser</button></div>
+    <p class="hint">Your browser asks only when you tap this.</p>
+  {/if}
+</Sheet>

@@ -4,6 +4,8 @@
   import { ui, keepAwake, reloadForUpdate, joinVoice } from './page.svelte.js';
   import Join from './Join.svelte';
   import Room from './Room.svelte';
+  import Notify from './Notify.svelte';
+  import { restoreMe } from './me.js';
 
   const phase = $derived(core.room.phase.kind);
   const inRoom = $derived(phase === 'joined' || phase === 'reconnecting');
@@ -45,6 +47,7 @@
     if (phase === 'joined' && !wasIn) {
       wasIn = true;
       saveRoom(session.address, session.password);
+      restoreMe();
       if (retry?.voice && retry.address === session.address) {
         send('setMic', { muted: retry.muted, deafened: retry.deafened });
         joinVoice(retry.voice);
@@ -92,6 +95,7 @@
 {#if ui.update}
   <button class="web-update" onclick={reloadForUpdate}>New version. Tap to reload</button>
 {/if}
+<Notify />
 {#if core.notice}
   <div class="toast" role="status">{core.notice}</div>
 {/if}
