@@ -354,6 +354,12 @@ impl Controller {
     pub fn call_out(&mut self) -> &mut Consumer<f32> {
         &mut self.call
     }
+
+    /// Hands the call bus's reader to another thread, e.g. pf-engine's callback, which forwards it into shared
+    /// memory right after each block; [`Controller::call_out`] reads nothing after this.
+    pub fn take_call_out(&mut self) -> Consumer<f32> {
+        std::mem::replace(&mut self.call, RingBuffer::new(0).1) // capacity 0 allocates nothing
+    }
 }
 
 #[cfg(test)]
