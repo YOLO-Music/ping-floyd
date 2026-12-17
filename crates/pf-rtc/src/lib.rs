@@ -1,2 +1,23 @@
-//! Calls over libwebrtc.
+//! Calls over `libwebrtc` (ADR-014): peers and their signalling, the SDP munge, the engine's call buses
+//! re-blocked into 10 ms frames, friends' audio steered onto the engine's clock, and voice mode's AEC3.
 #![allow(unsafe_code)] // FFI crate (ADR-051)
+
+// LiveKit ships libwebrtc for Windows and Mac among our desktops (Linux is dropped): elsewhere only the
+// platform-free parts build, so the workspace still checks on Linux CI.
+#[cfg(any(windows, target_os = "macos"))]
+mod call;
+mod error;
+mod frame;
+mod inbound;
+mod sdp;
+
+#[cfg(any(windows, target_os = "macos"))]
+pub use call::{Calls, Config, Input, Mode, Output, TrackKind};
+pub use error::Error;
+pub use frame::{CHANNELS, FRAME, SAMPLES, pop_frame};
+pub use inbound::{Inbound, Incoming, TARGET, channel};
+pub use sdp::munge_opus;
+
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
