@@ -31,7 +31,7 @@ pub fn beat() {
     });
 }
 
-fn given_up() -> bool {
+pub fn given_up() -> bool {
     PULSE.with_borrow(|p| p.as_ref().is_some_and(|(p, _)| p.stop.load(Relaxed)))
 }
 

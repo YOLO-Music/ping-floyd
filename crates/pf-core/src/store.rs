@@ -1825,18 +1825,21 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     /// The room's Drive: its status (every member), or the sign-in page an admin asked for (`Command::Drive`).
     fn drive_answer(&mut self, a: pf_proto::DriveAnswer) {
         if let Some(url) = a.url {
-            if std::mem::take(&mut self.room.drive.linking) {
+            // a room we don't run can't send the app anywhere but Google's own sign-in
+            let google = url.starts_with("https://accounts.google.com/");
+            if std::mem::take(&mut self.room.drive.linking) && google {
                 self.event(Event::DriveSignIn(url));
             }
             return;
         }
         let linked = a.linked == Some(true);
+        let error = a.error;
         self.room.drive_linked = linked;
         self.room.drive = DriveVm {
             linked,
             email: a.email,
-            error: a.error,
-            linking: self.room.drive.linking && !linked,
+            error: error.clone(),
+            linking: self.room.drive.linking && !linked && error.is_none(),
         };
     }
 

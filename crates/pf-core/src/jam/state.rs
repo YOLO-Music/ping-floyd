@@ -919,6 +919,8 @@ impl JamState {
             }
             JamCmd::Fetched { blob, ok } => {
                 if ok {
+                    self.fetch_failed.remove(&blob);
+                    self.prefetch.failed.remove(&blob);
                     self.cached(&blob);
                 }
                 self.touch();

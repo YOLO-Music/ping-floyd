@@ -51,7 +51,8 @@ pub fn answer(e: JamEvent, dir: &Path) -> Option<JamCmd> {
             out, drive, path, url, ..
         } => {
             let p = path.clone();
-            let result = idle::watch(idle::IDLE, move || match drive {
+            // the server may take a while to answer after the last byte (Google finishing a big file)
+            let result = idle::watch(idle::IDLE * 3, move || match drive {
                 Some(session) => drive_put(&session, &p),
                 None => post(&url, &p),
             });
@@ -187,6 +188,9 @@ struct Counting<'a, R>(R, &'a mut dyn FnMut(usize));
 
 impl<R: Read> Read for Counting<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if idle::given_up() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, idle::STALLED));
+        }
         let n = self.0.read(buf)?;
         idle::beat(); // a watched transfer's sign of life
         (self.1)(n);
