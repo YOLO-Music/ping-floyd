@@ -320,6 +320,12 @@ impl Client {
         self.shared.meters.call_peak()
     }
 
+    /// [`Self::call_peak`] for the mixer's master meter: read apart, so the speaking rings and the meter don't take
+    /// each other's peaks.
+    pub fn call_meter_peak(&self) -> f32 {
+        self.shared.meters.call_view()
+    }
+
     /// The monitor's peak since the last read.
     pub fn monitor_peak(&self) -> f32 {
         self.shared.meters.monitor_peak()
