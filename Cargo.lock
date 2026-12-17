@@ -3507,11 +3507,13 @@ dependencies = [
 name = "pf-desktop"
 version = "0.0.0"
 dependencies = [
+ "accesskit",
  "anyhow",
  "gpui",
  "gpui_platform",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
  "velopack",
 ]
 
