@@ -623,6 +623,52 @@ fn a_low_latency_strip_reaches_the_instrument_track_and_not_the_voice_track() {
     assert_eq!(call_peak(&mut voice, Duration::from_millis(100)), 0.0);
 }
 
+/// #1171 Into the call: the track bus (the backing track here) reaches friends on the instrument track while its
+/// Send is on, and Send off silences it there; never on the voice track.
+#[test]
+fn the_track_bus_reaches_the_instrument_track_while_sent_and_send_off_silences_it() {
+    let (mut client, notices, mut voice) = start("track-send", &[]);
+    let mut instrument = client.instrument_reader().unwrap();
+    let wav = state_dir("track-send").join("song.wav");
+    std::fs::create_dir_all(wav.parent().unwrap()).unwrap();
+    std::fs::write(
+        &wav,
+        pf_files::wav_bytes(&[vec![0.5_f32; 48_000]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    client.send(&Request::TrackSend { on: true });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    client.send(&Request::Backing { path: Some(wav) });
+    let end = Instant::now() + Duration::from_secs(5);
+    while client.backing().len == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    client.send(&Request::BackingSet {
+        playing: true,
+        looped: true,
+        gain: 1.0,
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let mut buf = vec![0.0; 1 << 15];
+    let _ = (voice.read(&mut buf), instrument.read(&mut buf));
+    let peak = call_peak(&mut instrument, Duration::from_millis(300));
+    assert!((peak - 0.5).abs() < 0.01, "sent: {peak} {:?}", client.backing());
+    assert_eq!(
+        call_peak(&mut voice, Duration::from_millis(100)),
+        0.0,
+        "not on the voice track"
+    );
+    client.send(&Request::TrackSend { on: false });
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = instrument.read(&mut buf);
+    assert_eq!(
+        call_peak(&mut instrument, Duration::from_millis(300)),
+        0.0,
+        "Send off silences it"
+    );
+}
+
 /// Review finding 7 (Windows): an editor's modal loop (a window drag, a file dialog) doesn't hold up the mix.
 #[cfg(windows)]
 #[test]

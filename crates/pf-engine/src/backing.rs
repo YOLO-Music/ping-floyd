@@ -267,6 +267,19 @@ fn decode(path: &std::path::Path) -> Result<Audio, String> {
     Ok(Arc::new(ch))
 }
 
+/// A control with `samples` (mono) loaded as if decoded, and its player on `shared` (tests).
+#[cfg(test)]
+pub(crate) fn loaded_player(samples: Vec<f32>, shared: &Mapping) -> (Control, Player) {
+    let mut c = Control::start().unwrap();
+    let p = c.player(shared);
+    c.asked = 1;
+    let (tx, rx) = mpsc::channel();
+    c.loaded = rx;
+    tx.send((1, Ok(Arc::new(vec![samples])))).unwrap();
+    c.tick(shared);
+    (c, p)
+}
+
 #[cfg(test)]
 #[allow(clippy::float_cmp)] // exact values are the point
 mod tests {
@@ -280,13 +293,7 @@ mod tests {
     /// A control with `samples` (mono) loaded as if decoded, and its player.
     fn loaded(samples: Vec<f32>) -> (Control, super::Player, crate::os::Mapping) {
         let (_, shared) = crate::os::create_fresh().unwrap();
-        let mut c = Control::start().unwrap();
-        let p = c.player(&shared);
-        c.asked = 1;
-        let (tx, rx) = std::sync::mpsc::channel();
-        c.loaded = rx;
-        tx.send((1, Ok(Arc::new(vec![samples])))).unwrap();
-        c.tick(&shared);
+        let (c, p) = super::loaded_player(samples, &shared);
         assert_eq!(shared.backing_status.load(Relaxed), READY);
         (c, p, shared)
     }

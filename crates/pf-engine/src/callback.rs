@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{
-    AtomicU64, AtomicUsize,
+    AtomicBool, AtomicU64, AtomicUsize,
     Ordering::{Acquire, Relaxed, Release},
 };
 
@@ -54,6 +54,20 @@ impl Probe {
     }
 }
 
+/// The track bus's Send (the backing track and the jam song onto the instrument track to friends), shared by the
+/// host and the callback.
+#[derive(Default)]
+pub(crate) struct TrackSend {
+    pub(crate) on: AtomicBool,
+    /// Frames it waits first: the device's round trip, so friends get it in time with what you play to it.
+    pub(crate) delay: AtomicUsize,
+}
+
+/// Frames the track's delay line holds (a power of two): the most [`TrackSend::delay`] can be is this less a block.
+const LINE: usize = 1 << 14;
+/// The longest delay the track takes (about 300 ms).
+pub(crate) const MAX_TRACK_DELAY: usize = LINE - MAX_BLOCK;
+
 /// What the device backend runs.
 pub(crate) struct Callback {
     engine: Engine,
@@ -81,6 +95,13 @@ pub(crate) struct Callback {
     jam_played: (u64, bool),
     /// The backing track (`None` in tests that don't play one).
     backing: Option<crate::backing::Player>,
+    /// The track bus: the song and the backing track, a piece's pair (left, then right; [`MAX_BLOCK`] each), its
+    /// delay line (interleaved) and where it writes next, its Send and its gain now (it glides on and off).
+    track: Box<[f32]>,
+    line: Box<[f32]>,
+    line_at: usize,
+    track_send: Arc<TrackSend>,
+    track_gain: f32,
 }
 
 impl Callback {
@@ -108,7 +129,18 @@ impl Callback {
             laid: (0, 0),
             jam_played: (0, false),
             backing: None,
+            track: vec![0.0; 2 * MAX_BLOCK].into_boxed_slice(),
+            line: vec![0.0; 2 * LINE].into_boxed_slice(),
+            line_at: 0,
+            track_send: Arc::default(),
+            track_gain: 0.0,
         }
+    }
+
+    /// Sends the track bus as `send` says.
+    pub(crate) fn with_track_send(mut self, send: Arc<TrackSend>) -> Self {
+        self.track_send = send;
+        self
     }
 
     /// Plays the backing track too.
@@ -119,7 +151,7 @@ impl Callback {
 
     /// Plays the jam song too.
     pub(crate) fn with_jam(mut self, player: Player) -> Self {
-        self.jam = Some(player);
+        self.jam = Some(player.clicks_apart());
         self.jam_pair = vec![0.0; 2 * STEM_FRAMES].into_boxed_slice();
         self.ins = vec![0.0; (STEM_BASE + 2 * STEMS) * STEM_FRAMES].into_boxed_slice();
         self
@@ -195,7 +227,6 @@ impl AudioCallback for Callback {
         self.engine.process(stems.as_ref().unwrap_or(input), output);
         self.round_trip(input, output);
         forward(&mut self.call, &self.shared.call);
-        forward(&mut self.instrument, &self.shared.instrument);
 
         // Friends' audio and the jam song onto the monitor pair, a piece at a time. Each piece's own monitor is set
         // aside first, so the played ring (voice mode's echo reference) holds only what isn't our input: with Hear
@@ -249,20 +280,33 @@ impl AudioCallback for Callback {
                     _ => {}
                 }
             }
+            // the track bus (the song, the backing track) in its own pair: heard, and sent when its Send is on;
+            // the song's clicks only heard
+            let (tl, tr) = self.track[..2 * n].split_at_mut(n);
+            let mut clicks = None;
             if early {
-                for (side, from) in [
-                    (&mut pl, &self.jam_pair[at..at + n]),
-                    (&mut pr, &self.jam_pair[block + at..block + at + n]),
-                ] {
-                    for (x, s) in side.iter_mut().flat_map(|c| c.iter_mut()).zip(from) {
-                        *x = (*x + s).clamp(-1.0, 1.0);
-                    }
+                tl.copy_from_slice(&self.jam_pair[at..at + n]);
+                tr.copy_from_slice(&self.jam_pair[block + at..block + at + n]);
+                clicks = self.jam.as_ref().and_then(|j| j.clicks(block)).map(|(a, b)| (a, b, at));
+            } else {
+                tl.fill(0.0);
+                tr.fill(0.0);
+                if let Some(jam) = &mut self.jam {
+                    self.jam_played = jam.render(Some(&mut *tl), Some(&mut *tr), None, n);
+                    clicks = jam.clicks(n).map(|(a, b)| (a, b, 0));
                 }
-            } else if let Some(jam) = &mut self.jam {
-                self.jam_played = jam.render(pl.as_deref_mut(), pr.as_deref_mut(), None, n);
             }
             if let Some(b) = &mut self.backing {
-                b.render(pl.as_deref_mut(), pr.as_deref_mut(), n, &self.shared);
+                b.render(Some(&mut *tl), Some(&mut *tr), n, &self.shared);
+            }
+            for (side, t, k) in [
+                (&mut pl, &*tl, clicks.map(|c| c.0)),
+                (&mut pr, &*tr, clicks.map(|c| c.1)),
+            ] {
+                let k = k.map(|k| &k[clicks.map_or(0, |c| c.2)..][..n]);
+                for (i, x) in side.iter_mut().flat_map(|c| c.iter_mut()).enumerate() {
+                    *x = (*x + t[i] + k.map_or(0.0, |k| k[i])).clamp(-1.0, 1.0);
+                }
             }
             // nobody reading it just fills it (dropped)
             if let (Some(pl), Some(pr)) = (&pl, &pr) {
@@ -276,8 +320,10 @@ impl AudioCallback for Callback {
                     *x = (*x + o).clamp(-1.0, 1.0);
                 }
             }
+            self.send_track(n);
             at += n;
         }
+        forward(&mut self.instrument, &self.shared.instrument); // whatever's left: nothing, as the engine writes
         if self.jam.is_some() {
             let (pos, playing) = self.jam_played;
             self.shared.jam_pos.store(pos, Relaxed);
@@ -302,6 +348,37 @@ fn play(ring: &Ring<FRIEND_RING>, primed: &mut bool, n: usize, f: impl FnMut(usi
 }
 
 impl Callback {
+    /// The instrument track's next `n` frames to friends, the track bus (this piece's, in `self.track`) through
+    /// its delay onto it while its Send is on, gliding over the piece as it turns on or off.
+    fn send_track(&mut self, n: usize) {
+        let (tl, tr) = self.track[..2 * n].split_at(n);
+        for (i, (left, right)) in tl.iter().zip(tr).enumerate() {
+            let at = 2 * ((self.line_at + i) % LINE);
+            self.line[at] = *left;
+            self.line[at + 1] = *right;
+        }
+        let target = if self.track_send.on.load(Relaxed) { 1.0 } else { 0.0 };
+        let (from, step) = (self.track_gain, (target - self.track_gain) / n as f32);
+        let back = LINE - self.track_send.delay.load(Relaxed).min(MAX_TRACK_DELAY);
+        let (line, line_at) = (&self.line, self.line_at);
+        if let Ok(chunk) = self.instrument.read_chunk(self.instrument.slots().min(2 * n)) {
+            let (head, tail) = chunk.as_slices();
+            if from == 0.0 && target == 0.0 {
+                self.shared.instrument.push_parts([head, tail]); // off: the instrument track as it is
+            } else {
+                self.shared.instrument.push_with(2 * n, |i| {
+                    let own = head.get(i).or_else(|| tail.get(i - head.len())).copied().unwrap_or(0.0);
+                    let gain = from + step * (i / 2 + 1) as f32;
+                    let track = line[2 * ((line_at + i / 2 + back) % LINE) + i % 2];
+                    (own + gain * track).clamp(-1.0, 1.0)
+                });
+            }
+            chunk.commit_all();
+        }
+        self.line_at = (self.line_at + n) % LINE;
+        self.track_gain = target;
+    }
+
     /// Sends an asked-for impulse, or looks for the one in flight on its input; then counts the block.
     fn round_trip(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
         let frames = output.frames() as u64;
@@ -332,12 +409,15 @@ impl Callback {
 #[allow(clippy::float_cmp)] // exact values are the point
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering::Acquire};
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering::{Acquire, Relaxed},
+    };
 
     use assert_no_alloc::assert_no_alloc;
     use pf_audio::{AudioCallback, Command, Engine, Graph, InputRoute, Insert, Mix, Planar, Strip};
 
-    use super::{Callback, IDLE, NONE_BACK, Probe};
+    use super::{Callback, IDLE, NONE_BACK, Probe, TrackSend};
     use crate::insert::Marked;
     use crate::os::Mapping;
     use crate::shm::PRIME_FRAMES;
@@ -521,6 +601,71 @@ mod tests {
         shared.played.pop_with(2 * 2 * N, |_, _| {});
         assert_eq!(shared.played.pop(&mut played), 2 * N);
         assert!(played.iter().all(|&s| s == 0.25), "{:?}", &played[..4]);
+    }
+
+    /// Into the call: the track bus (here the backing track) joins the instrument track only while its Send is on,
+    /// the round trip later (in time with a guitar played to it), gliding; off, it is the guitar alone again. Heard
+    /// either way.
+    #[test]
+    fn the_track_bus_reaches_the_instrument_track_only_while_sent_a_round_trip_late() {
+        let (_, shared) = crate::os::create_fresh().unwrap();
+        let shared = Arc::new(shared);
+        let (engine, mut controller) = Engine::new();
+        let outs = [controller.take_call_out(), controller.take_instrument_out()];
+        let ramp: Vec<f32> = (1..48_000).map(|i| i as f32 / 4_800_000.0).collect();
+        let (backing, player) = crate::backing::loaded_player(ramp, &shared);
+        backing.set(true, true, 1.0);
+        let send = Arc::new(TrackSend::default());
+        send.delay.store(3, Relaxed);
+        let mut cb = Callback::new(
+            engine,
+            outs,
+            Arc::clone(&shared),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::default(),
+        )
+        .with_backing(player)
+        .with_track_send(Arc::clone(&send));
+        let guitar = Strip::new(InputRoute::Mono(0), Mix::default()).on_instrument_track();
+        let graph = Graph::try_new(vec![guitar]).unwrap();
+        assert!(controller.send(Command::Graph(Box::new(graph))).is_ok());
+        let mut input = vec![0.4_f32; 2 * N];
+        let (mut output, mut sent) = (vec![0.0_f32; 2 * N], vec![0.0_f32; 2 * N]);
+        let mut block = |cb: &mut Callback, output: &mut Vec<f32>, sent: &mut Vec<f32>| {
+            output.fill(0.0);
+            assert_no_alloc(|| {
+                let input = Planar::try_new(&mut input, N).unwrap();
+                let mut output = Planar::try_new(output, N).unwrap();
+                cb.process(&input, &mut output);
+            });
+            assert_eq!(shared.instrument.pop(sent), 2 * N, "a block each callback, sent or not");
+        };
+        for _ in 0..3 {
+            block(&mut cb, &mut output, &mut sent);
+        }
+        assert!(sent.iter().all(|&s| s == 0.4), "off: the guitar alone {:?}", &sent[..4]);
+        assert!(output[..N].iter().all(|&s| s > 0.0), "heard anyway");
+        send.on.store(true, Relaxed);
+        block(&mut cb, &mut output, &mut sent); // gliding up
+        block(&mut cb, &mut output, &mut sent);
+        for i in 3..N {
+            let track = sent[2 * i] - 0.4;
+            assert!(
+                (track - output[i - 3]).abs() < 1e-6,
+                "frame {i}: {track} vs {}",
+                output[i - 3]
+            );
+            assert!((sent[2 * i + 1] - sent[2 * i]).abs() < 1e-7, "both sides");
+        }
+        send.on.store(false, Relaxed);
+        block(&mut cb, &mut output, &mut sent); // gliding down
+        block(&mut cb, &mut output, &mut sent);
+        assert!(
+            sent.iter().all(|&s| s == 0.4),
+            "Send off silences it on the track {:?}",
+            &sent[..4]
+        );
+        assert!(output[..N].iter().all(|&s| s > 0.0), "and it's still heard");
     }
 
     /// Runs `blocks` blocks with output 0 fed back to input 1 `delay` frames later; the probe's answer.
