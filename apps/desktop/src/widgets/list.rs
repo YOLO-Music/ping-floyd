@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, ElementId, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, div, px, rgb, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -40,7 +40,8 @@ fn row(
         .h(px(24.))
         .flex()
         .items_center()
-        .bg(rgb(if selected { 0x0089_b4fa } else { 0x0045_475a }))
+        .rounded(px(4.))
+        .when(selected, |d| d.bg(rgb(crate::palette::current().row)))
         .child(label)
 }
 
@@ -87,7 +88,6 @@ fn container(
         })
         .flex()
         .flex_col()
-        .bg(rgb(0x0031_3244))
 }
 
 /// A list of `items`, one selected.

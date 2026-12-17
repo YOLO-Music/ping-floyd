@@ -16,7 +16,7 @@ use pf_proto::{AdminReq, MemberId, Ms, Presence, Profile};
 use super::Shell;
 use super::people::{avatar, font_family, next_midnight, now_ms, styled_name};
 use crate::me::avatar_from;
-use crate::theme::{ACCENT, BG, ERROR, MUTED, ON_ACCENT, PANEL, SURFACE, TEXT};
+use crate::theme::{ACCENT, BG, CAUTION, ERROR, MUTED, ON_ACCENT, PANEL, POSITIVE, SURFACE, TEXT};
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::{focus_ring, toggle};
 
@@ -145,7 +145,7 @@ impl Shell {
         self.open_menu("Your status", at, items, w, cx);
     }
 
-    fn set_presence(&mut self, p: Option<Presence>, until: Option<u64>) {
+    pub(super) fn set_presence(&mut self, p: Option<Presence>, until: Option<u64>) {
         self.my_status().set_presence(p, until);
         self.save_me();
         self.send_status(false);
@@ -170,15 +170,22 @@ impl Shell {
     fn shared_items(&self, p: &PersonVm, volume: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let (name, n2) = (p.name.clone(), p.name.clone());
         let mut items = vec![
-            act(cx, "Mention", move |s, _, cx| {
+            act(cx, "Mention", move |s, w, cx| {
                 let text = s.message.read(cx).text().to_string();
                 let gap = if text.is_empty() || text.ends_with(' ') {
                     ""
                 } else {
                     " "
                 };
-                s.message
-                    .update(cx, |t, cx| t.set_text(&format!("{text}{gap}@{name} "), cx));
+                let value = format!("{text}{gap}@{name} ");
+                // as typed: the draft keeps it
+                s.message.update(cx, |t, cx| {
+                    t.apply(
+                        pf_core::chat::compose::Edit::new(&value, value.len(), value.len()),
+                        w,
+                        cx,
+                    );
+                });
                 s.close_card(cx);
                 s.people_ui.dm = None;
                 s.focus = Some(super::Focus::Message);
@@ -287,9 +294,8 @@ impl Shell {
     fn open_status_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let st = self.people_ui.me.me.status.clone();
         self.people_ui.status_text.update(cx, |t, cx| t.set_text(&st.text, cx));
-        self.people_ui
-            .status_emoji
-            .update(cx, |t, cx| t.set_text(&st.emoji, cx));
+        self.people_ui.emoji_search.update(cx, |t, cx| t.set_text("", cx));
+        self.people_ui.emoji_pick.clone_from(&st.emoji);
         // a time it has is kept unless another is picked
         self.people_ui.presence_after = st.presence_until.is_none().then_some(ClearAfter::Never);
         self.people_ui.custom_after = st.status_until.is_none().then_some(ClearAfter::Never);
@@ -315,7 +321,7 @@ impl Shell {
     /// The custom status as typed, kept until its Clear after.
     pub(super) fn save_custom(&mut self, cx: &mut Context<Self>) {
         let text = self.people_ui.status_text.read(cx).text().to_string();
-        let emoji = self.people_ui.status_emoji.read(cx).text().to_string();
+        let emoji = self.people_ui.emoji_pick.clone();
         let after = self.people_ui.custom_after;
         let st = self.my_status();
         if st.text == text.trim() && st.emoji == emoji.trim() && after.is_none() {
@@ -409,8 +415,8 @@ impl Shell {
         let about = p.profile.as_ref().and_then(|x| x.about.clone()).unwrap_or_default();
         let chip_row = chips(&p).into_iter().map(|c| {
             let fg = match c.tone {
-                people::Tone::Green => 0x00a6_e3a1,
-                people::Tone::Amber => 0x00f9_e2af,
+                people::Tone::Green => POSITIVE,
+                people::Tone::Amber => CAUTION,
                 people::Tone::Red => ERROR,
                 people::Tone::Plain | people::Tone::Low => MUTED,
             };
@@ -556,23 +562,86 @@ impl Shell {
                 "Custom status (up to {} characters)",
                 people::STATUS_MAX
             )))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().w(px(80.)).child(self.people_ui.status_emoji.clone()))
-                    .child(div().flex_1().child(self.people_ui.status_text.clone())),
-            )
+            .child(self.people_ui.status_text.clone())
+            .child(self.status_emoji_picker(cx))
             .child(section("Clear after"))
             .child(custom_clear)
             .child(
                 btn("status-clear", "Clear the custom status", false).on_click(cx.listener(|s, _, w, cx| {
                     s.people_ui.status_text.update(cx, |t, cx| t.set_text("", cx));
-                    s.people_ui.status_emoji.update(cx, |t, cx| t.set_text("", cx));
+                    s.people_ui.emoji_pick.clear();
                     s.close_modal(w, cx);
                 })),
             )
             .into_any_element()
+    }
+
+    /// The custom status's emoji: None or one picked from a searchable grid (never typed text).
+    fn status_emoji_picker(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let pick = self.people_ui.emoji_pick.clone();
+        let q = self.people_ui.emoji_search.read(cx).text().to_string();
+        let none =
+            segment("status-emoji-none".into(), "No emoji", pick.is_empty()).on_click(cx.listener(|s, _, _, cx| {
+                s.people_ui.emoji_pick.clear();
+                cx.notify();
+            }));
+        let grid = super::people::status_emoji_found(&q)
+            .into_iter()
+            .take(48)
+            .enumerate()
+            .map(|(i, e)| {
+                let on = e.e == pick;
+                let picked = e.e.clone();
+                focus_ring(
+                    div()
+                        .id(("status-emoji", i))
+                        .role(Role::RadioButton)
+                        .aria_label(SharedString::from(e.name.clone()))
+                        .aria_selected(on)
+                        .focusable()
+                        .tab_stop(true),
+                )
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(20.))
+                .rounded_md()
+                .when(on, |d| d.bg(rgb(ACCENT)))
+                .hover(|d| d.bg(rgb(SURFACE)))
+                .child(e.e.clone())
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.people_ui.emoji_pick.clone_from(&picked);
+                    cx.notify();
+                }))
+            })
+            .collect::<Vec<_>>();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .child(if pick.is_empty() { "—".to_string() } else { pick }),
+                    )
+                    .child(none),
+            )
+            .child(self.people_ui.emoji_search.clone())
+            .child(
+                div()
+                    .id("status-emoji-grid")
+                    .flex()
+                    .flex_wrap()
+                    .max_h(px(120.))
+                    .overflow_y_scroll()
+                    .children(grid),
+            )
     }
 
     fn swatch(&self, key: Option<&'static str>, color: u32, cx: &mut Context<Self>) -> AnyElement {

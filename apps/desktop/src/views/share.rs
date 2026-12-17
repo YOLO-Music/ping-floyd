@@ -13,9 +13,9 @@ use tokio::sync::mpsc;
 use super::{ERROR, PANEL, Shell, button};
 use crate::capture::{Preview, Previews};
 
-const ACCENT: u32 = 0x0089_b4fa;
-const OFF: u32 = 0x0045_475a;
-const LIVE: u32 = 0x00f3_8ba8;
+const ACCENT: u32 = 0x0058_65f2;
+const OFF: u32 = 0x0040_4249;
+const LIVE: u32 = 0x00fa_777c;
 
 /// What the shell keeps for screen share and camera.
 pub(super) struct ShareView {
@@ -268,8 +268,8 @@ impl Shell {
                 .px_3()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(if on { LIVE } else { ACCENT }))
-                .text_color(rgb(0x001e_1e2e))
+                .bg(rgb(if on { LIVE } else { OFF }))
+                .text_color(rgb(if on { 0x001e_1f22 } else { super::TEXT }))
                 .child(label)
         };
         let share = toggle(
