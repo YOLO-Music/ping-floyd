@@ -493,6 +493,7 @@ try {
   await a.evaluate(`const i = $('[aria-label="About me"]'); i.value = 'plays bass'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit()`);
   await a.evaluate(`$('[aria-label="Name colour #23a55a"]').click()`);
   check('About me and a name colour are kept (localStorage.profile) and sent', await a.until(`const p = JSON.parse(localStorage.profile ?? '{}'); return p.about === 'plays bass' && p.color === '#23a55a'`));
+  await sleep(1500); // the card is a snapshot: the profile must have arrived
   await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
   check("a friend's card for you shows About me", await b.until(`return /plays bass/.test($('.person-card .about')?.textContent ?? '')`));
   await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Close').click()`);
