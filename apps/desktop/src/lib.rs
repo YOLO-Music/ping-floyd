@@ -1,4 +1,6 @@
 //! Next's identity and start-up files (ADR-003).
+pub mod widgets;
+
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -12,6 +14,8 @@ pub const APP_ID: &str = "app.pingfloyd.next";
 pub struct Args {
     /// Never open an audio device or play sound (test copies).
     pub mute_audio: bool,
+    /// Quit once the first frame is drawn (the ADR-003 test uses it).
+    pub exit_after_first_frame: bool,
     /// Write a "first interactive frame" line to this file.
     pub bench_log: Option<PathBuf>,
 }
@@ -25,6 +29,7 @@ impl Args {
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--mute-audio" => out.mute_audio = true,
+                "--exit-after-first-frame" => out.exit_after_first_frame = true,
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
                 // shortcut: links are dropped, not opened; keep them here when joining by link lands.
                 s if s.starts_with("pingfloyd-next://") || s.starts_with("-psn_") => {}
@@ -89,6 +94,7 @@ mod tests {
             a,
             Args {
                 mute_audio: true,
+                exit_after_first_frame: false,
                 bench_log: Some("b.txt".into())
             }
         );
@@ -98,7 +104,8 @@ mod tests {
             launched.unwrap(),
             Args {
                 mute_audio: true,
-                bench_log: None
+                exit_after_first_frame: false,
+                bench_log: None,
             }
         );
         assert!(Args::parse(["--bench-log".to_string()]).is_err());

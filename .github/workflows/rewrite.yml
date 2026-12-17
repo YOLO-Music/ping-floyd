@@ -5,6 +5,7 @@ on:
     branches: [rewrite]
   push:
     branches: [rewrite]
+  workflow_dispatch: # run the installer builds on demand, e.g. on a PR branch
 
 permissions:
   contents: read
@@ -22,10 +23,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: rustfmt, clippy
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       # pf-desktop (GPUI) is linted and tested on Windows and Mac below; Linux has no GPUI target here
@@ -33,19 +31,29 @@ jobs:
       - run: cargo test --workspace --exclude pf-desktop
       - run: cargo run -p depcheck
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans licenses sources
+
+  # advisories: a new RustSec entry must not turn a required check red with no code change
+  rust-advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
 
   rust-windows:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: clippy
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p pf-desktop --all-targets -- -D warnings
-      - run: cargo test -p pf-desktop
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
       - run: cargo build -p pf-desktop
 
   rust-mac:
@@ -53,13 +61,10 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: clippy
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p pf-desktop --all-targets -- -D warnings
-      - run: cargo test -p pf-desktop
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
       - run: cargo build -p pf-desktop
 
   # pf-proto (ADR-011): the generated TypeScript types are checked in under server/gen; fail when they drift from the Rust types
@@ -87,17 +92,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          targets: wasm32-unknown-unknown
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
 
   # Velopack packages for Next (ADR-015, #888), uploaded as artifacts. Build-only: publishing next-v0.N.M
   # pre-releases to GitHub Releases is not wired yet.
+  # Installers build after merge, not per PR (owner, 2026-12-16: merging was the bottleneck; these are the slowest jobs and
+  # package-mac holds a scarce macOS runner). A red one on `rewrite` is fixed forward at once by the lead.
   package-mac:
     runs-on: macos-latest
+    if: github.event_name != 'pull_request'
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -119,6 +124,7 @@ jobs:
 
   package-windows:
     runs-on: windows-latest
+    if: github.event_name != 'pull_request'
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

@@ -203,8 +203,10 @@ pub struct GifResult {
     pub title: String,
     pub preview: String,
     pub url: String,
-    pub w: u32,
-    pub h: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
 }
 
 /// A scheduled jam.

@@ -7,9 +7,12 @@ license = "MIT"
 
 [dependencies]
 # pf-dsp joins when the first built-in effect lands (ADR-020 allows the edge).
+rtrb = "0.3.2"
+serde = { version = "1.0.230", features = ["derive"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 assert_no_alloc = "1.1.2"
+serde_json = "1.0.157"
