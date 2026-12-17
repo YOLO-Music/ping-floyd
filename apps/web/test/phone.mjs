@@ -438,7 +438,6 @@ try {
     await d.until(`const b = $('.discord-btn'); return b && getComputedStyle(b).backgroundColor === 'rgb(88, 101, 242)' && !$('.join-card input') && $$('.join-card button').map((x) => x.textContent.trim()).join() === 'Sign in with Discord,Join a room another way'`, 15000)
   );
   await d.shot('web-signin');
-  const set = (sel, v) => d.evaluate(`const el = $(${JSON.stringify(sel)}); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true }))`);
   await d.tap('.who .text-link');
   await d.until(`return $$('.join-card input').length === 3`);
   await d.evaluate(`const [room, , pw] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [pw, 'pf-web-test-pw']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }`);
@@ -458,12 +457,13 @@ try {
     'signed in: the join card says "Signed in as" the account with Sign out; no Discord choice',
     await d.until(`return $('.acct-line strong')?.textContent === 'dev.one' && !!$('.acct-line .text-link') && !$('.discord-btn')`, 15000)
   );
-  await d.tap('.acct-line .text-link');
+  await sleep(5000); // the account's sync sends the name the join saved (a scan every 2 s, sent at the next)
+  await d.evaluate(`$('.acct-line .text-link').click()`);
   check('Sign out: the join card again, the session gone, nothing joined', await d.until(`return !!$('.discord-btn') && !localStorage.account && !$('.tabs')`, 10000));
   await d.evaluate(`$('.join-card button.primary').click()`);
   check("a guest is refused on a private server, in the server's words (Host is in the desktop app)", await d.until(`return /^This server is private.*desktop app.$/.test($('.join-status').textContent)`, 10000), await d.evaluate(`return $('.join-status').textContent`));
   dc.user = { id: '7000000000000002', username: 'Out.Sider' };
-  await d.tap('.discord-btn');
+  await d.evaluate(`$('.discord-btn').click()`); // a click: after a while idle, headless Chrome stops acking this window's touches
   check(
     'a private server: a Discord user not on the list gets the "not on this server\'s list" card naming them; no session kept',
     await d.until(`return $('.not-listed strong')?.textContent === 'Out.Sider' && /^You're not on this server's list\. Ask an admin to add Out.Sider, or host your own room\.$/.test($('.not-listed').textContent.trim())`, 20000),
@@ -473,6 +473,15 @@ try {
   await d.shot('web-not-listed');
   const small2 = await d.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
   check('the sign-in card: every tap target 44 px or more', small2.length === 0, small2.join('; '));
+  // a returning account on a device with another name: the account's settings win, the page reloads and joins the room
+  await d.evaluate(`const [room, name] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [name, 'other']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } localStorage.name = 'other';`);
+  dc.user = { id: '7000000000000001', username: 'Dev.One' };
+  await d.evaluate(`$('.discord-btn').click()`);
+  check(
+    "Discord sign-in, an existing account: its settings come down (a reload), then it lands in the room under the account's name, the toast kept across the reload",
+    await d.until(`return !!$('.tabs') && localStorage.name === 'dev.one' && $('.toast')?.textContent === 'Signed in with Discord as dev.one'`, 25000),
+    await d.evaluate(`return [localStorage.name, $('.join-status')?.textContent, $('.toast')?.textContent].join(' | ')`)
+  );
   check('no page errors', errors.length === 0, errors.join(' | '));
 } catch (e) {
   failed++;

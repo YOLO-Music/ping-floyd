@@ -31,6 +31,20 @@ function onEvent({ t, c }) {
 // Sign in with Discord (accounts.md): the join card's error line and "not on this server's list" card, and a sign-in
 // on its way to Discord's page (the button stays busy while the page goes)
 export const signin = $state({ error: '', notListed: '', going: false });
+// the account's settings came down: the page reloads once the account is idle (after its toast, which waits for the reload)
+let reloading = false;
+// back from Discord: the flow to finish once the account's launch is done (a launch that reloads carries it over)
+let resume = null;
+function onAccountVm(v) {
+  if (!v.ready) return;
+  if (reloading && !v.busy) {
+    if (!resume) return location.reload();
+    sessionStorage.discordFlow = resume;
+    return location.replace(`${location.pathname}?discord=1`);
+  }
+  if (resume) account('discordResume', resume);
+  resume = null;
+}
 
 function onAccount({ t, c }) {
   if (t === 'openDiscord') {
@@ -41,12 +55,15 @@ function onAccount({ t, c }) {
     signin.going = false;
     delete sessionStorage.discordRejoin;
     signin[t === 'error' ? 'error' : 'notListed'] = c;
-  } else if (t === 'toast') notice(c);
-  else if (t === 'settingsChanged') {
-    // the account's settings came down: read them again (today's reload), into the room the sign-in started from
+  } else if (t === 'toast') {
+    if (reloading) sessionStorage.notice = c;
+    else notice(c);
+  } else if (t === 'settingsChanged') {
+    // read them again (today's reload), into the room the sign-in started from; a sign-in still to finish keeps it
+    reloading = true;
+    if (resume) return;
     if (sessionStorage.discordRejoin) sessionStorage.retry = sessionStorage.discordRejoin;
     delete sessionStorage.discordRejoin;
-    location.reload();
   }
   // shortcut: the web signs in with Discord only, so it has no sync key and the account never asks these (no key, nothing
   // sealed to add or remove); No keeps everything here. Ask on the page once password sign-in comes to the web.
@@ -67,6 +84,7 @@ export async function start() {
       if (kind === 'event') onEvent(v);
       else if (kind === 'accountEvent') onAccount(v);
       else core[kind] = v;
+      if (kind === 'account') onAccountVm(v);
     },
     location.origin,
     deviceLabel()
@@ -76,8 +94,17 @@ export async function start() {
     flow = sessionStorage.discordFlow;
   delete sessionStorage.discordFlow;
   if (back) history.replaceState(null, '', location.pathname + location.hash); // not left in the address bar or history
-  if (back && flow) account('discordResume', flow);
+  if (back && flow) resume = flow;
   else delete sessionStorage.discordRejoin;
+  if (sessionStorage.notice) notice(sessionStorage.notice); // "Signed in with Discord as …" from before a reload
+  delete sessionStorage.notice;
+  // Back from Discord's page can restore this one from the back/forward cache: the button works again, nothing waits
+  addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    signin.going = false;
+    delete sessionStorage.discordFlow;
+    delete sessionStorage.discordRejoin;
+  });
   app.setSpeaker(iphone && speaker.on);
   // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
   addEventListener('pointerup', () => app.resumeAudio(), { capture: true });

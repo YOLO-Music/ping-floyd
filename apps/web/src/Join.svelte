@@ -4,6 +4,7 @@
   // #694); signed in, "Signed in as" with Sign out. Names are text, never markup.
   import { core, signin, join, saved, forgetRoom, account, discordSignIn } from './core.svelte.js';
   import { setTypedPassword } from './page.svelte.js';
+  import { untrack } from 'svelte';
 
   let address = $state(localStorage.address ?? '');
   let name = $state(localStorage.name ?? '');
@@ -35,7 +36,7 @@
 
   // a new account's name, to change as you like
   $effect(() => {
-    if (me && !name) name = me.user;
+    if (me && !untrack(() => name)) name = me.user; // not again while you clear the field
   });
 
   // a half-typed password holds back an update's reload (a saved one comes back by itself)
@@ -46,6 +47,7 @@
 
   function go(e) {
     e?.preventDefault();
+    if (!core.ready || !acct.ready || acct.discordWaiting) return; // as the Join button (a saved room's row comes here too)
     error = signin.error = signin.notListed = '';
     if (!name.trim()) return (error = 'Enter your name.');
     try {
@@ -58,6 +60,10 @@
     address = r.address;
     password = r.password ?? '';
     if (name.trim()) go();
+  }
+  function cancel() {
+    delete sessionStorage.discordRejoin; // the room waited on the sign-in: no join now
+    account('discordCancel');
   }
   function another() {
     localStorage.guest = '1';
@@ -99,7 +105,7 @@
       </p>
     {/if}
     {#if acct.discordWaiting}
-      <button type="button" onclick={() => account('discordCancel')}>Cancel</button>
+      <button type="button" onclick={cancel}>Cancel</button>
     {/if}
     {#if !folded}
       <label>Room <input bind:value={address} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="room name" /></label>
