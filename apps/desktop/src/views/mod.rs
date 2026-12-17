@@ -16,7 +16,13 @@ mod share;
 mod shortcuts;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
+mod composer;
+mod dms;
+mod people;
+mod profile;
+mod rich;
 mod time;
+mod viewer;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -37,7 +43,7 @@ use tokio::sync::{mpsc, watch};
 use crate::mixer::{MixerWindow, MixerWiring};
 use crate::rooms::{Saved, address_error, is_room, room_url};
 use crate::update::{UpdateState, Updater};
-use crate::widgets::TextInput;
+use crate::widgets::{Editor, TextInput};
 use crate::{APP_NAME, write_bench_line};
 
 use crate::prefs::{self, Prefs};
@@ -265,8 +271,6 @@ pub struct Shell {
     room: RoomVm,
     chat: Rc<ChatVm>,
     people: PeopleVm,
-    /// Who is talking now, from the calls.
-    speaking: std::collections::BTreeSet<pf_proto::MemberId>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
     joining: Option<Joining>,
@@ -296,7 +300,7 @@ pub struct Shell {
     reply: Option<Reply>,
     /// The message being edited, and its box.
     editing: Option<String>,
-    edit: Entity<TextInput>,
+    edit: Entity<Editor>,
     messages_focus: FocusHandle,
     /// How often we used each reaction (the tools bar shows the top three).
     react_use: BTreeMap<String, u32>,
@@ -306,7 +310,7 @@ pub struct Shell {
     name: Entity<TextInput>,
     address: Entity<TextInput>,
     password: Entity<TextInput>,
-    message: Entity<TextInput>,
+    message: Entity<Editor>,
     focus: Option<Focus>,
     /// The jam room, and what fills the room view: the chat or it.
     jam: Entity<jam::JamView>,
@@ -344,6 +348,10 @@ pub struct Shell {
     admin_in: AdminInputs,
     /// The OS is dark (for Follow system).
     os_dark: bool,
+    /// The message box's drafts, recall, picker and suggestions, and message bodies' pictures (composer.rs).
+    compose: composer::Compose,
+    /// The member list, your status, the person card, your profile and conversations (#998).
+    people_ui: people::PeopleUi,
 }
 
 impl Shell {
@@ -381,9 +389,8 @@ impl Shell {
                 .secret()
                 .on_submit(submit(t3, Self::join_another))
         });
-        let t4 = this.clone();
-        let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(t4, Self::send_typed)));
-        let edit = cx.new(|cx| TextInput::new("Edit message", "", cx).on_submit(submit(this, Self::save_edit)));
+        let (message, edit) = composer::boxes(&this, cx);
+        let compose = composer::Compose::new(&w.settings, w.commands.clone(), this, cx);
         let saved = Saved::load(&w.settings);
         // the jam room's files, and the layout kept for it (ADR-031: per user)
         let _ = w.commands.send(Command::Jam(JamCmd::Init {
@@ -476,7 +483,6 @@ impl Shell {
             room: RoomVm::default(),
             chat: Rc::default(),
             people: PeopleVm::default(),
-            speaking: std::collections::BTreeSet::new(),
             share,
             voice_ui: call_view::VoiceUi::default(),
             joining: None,
@@ -533,7 +539,10 @@ impl Shell {
             title: String::new(),
             admin_in,
             os_dark: false,
+            compose,
+            people_ui: people::PeopleUi::new(&w.settings, cx),
         };
+        shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
         if let Some(r) = shell.saved.launch().cloned() {
@@ -551,6 +560,7 @@ impl Shell {
             self.adding = false;
             if !self.entered {
                 self.focus = Some(Focus::Message);
+                self.send_status(true); // a new join starts with none
             }
             self.entered = true;
             if let Some(j) = self.joining.take() {
@@ -582,6 +592,7 @@ impl Shell {
             self.adding = false;
         }
         self.room = v;
+        self.sync_feed();
         cx.notify();
     }
 
@@ -589,6 +600,7 @@ impl Shell {
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
         let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         self.chat = Rc::new(v.clone());
+        self.dms_changed();
         let now = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if now.is_none() || now != was {
             // the channel went (deleted) or the list arrived: show the first, or the same one at its new place
@@ -618,6 +630,7 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        self.voice_roster(&v);
         if in_voice(&self.people) && !in_voice(&v) {
             self.left_voice();
         }
@@ -628,6 +641,7 @@ impl Shell {
     fn event(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
             Event::Notice(s) => {
+                self.box_notice(&s, cx);
                 self.announcer.say(&s);
                 self.got_notice(s);
             }
@@ -645,9 +659,10 @@ impl Shell {
                     tracing::warn!("keeping the jam room's layout: {e}");
                 }
             }
-            // shortcut: engine commands, uploads and downloads wait for the jam engine and the app's file transfers
-            // (#1021, #1023); the core keeps its outbox and retries.
-            Event::Moved | Event::Jam(_) => {}
+            // the jam room's file transfers and engine commands: its view runs them
+            Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
+            // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
+            Event::Moved | Event::Sound { .. } => {}
         }
         cx.notify();
     }
@@ -733,7 +748,7 @@ impl Shell {
                     self.new_password = Some(password.clone());
                 }
                 self.send_command(*c);
-                self.message.update(cx, |t, cx| t.set_text("", cx));
+                self.clear_box(&text, cx);
                 cx.notify();
                 return;
             }
@@ -752,8 +767,12 @@ impl Shell {
         }
         self.notice = None;
         let reply = self.reply.take();
-        self.send_command(Command::SendChat { channel, text, reply });
-        self.message.update(cx, |t, cx| t.set_text("", cx));
+        self.send_command(Command::SendChat {
+            channel,
+            text: text.clone(),
+            reply,
+        });
+        self.clear_box(&text, cx);
         self.list.scroll_to_end();
         self.list.set_follow_mode(gpui::FollowMode::Tail);
         cx.notify();
@@ -800,11 +819,11 @@ impl Render for Shell {
         }
         if let Some(f) = self.focus.take() {
             let field = match f {
-                Focus::Message => &self.message,
-                Focus::Join if self.name.read(cx).text().is_empty() => &self.name,
-                Focus::Join => &self.address,
+                Focus::Message => self.message.focus_handle(cx),
+                Focus::Join if self.name.read(cx).text().is_empty() => self.name.focus_handle(cx),
+                Focus::Join => self.address.focus_handle(cx),
             };
-            window.focus(&field.focus_handle(cx), cx);
+            window.focus(&field, cx);
         }
         self.settle_dialog_focus(window, cx);
         let dark = !matches!(window.appearance(), gpui::WindowAppearance::Light);
@@ -856,6 +875,7 @@ impl Render for Shell {
         let settings = self.settings_ui.is_some().then(|| self.render_settings(cx));
         let confirm = self.render_confirm(window, cx);
         let overlays = self.render_overlays(window, cx);
+        let viewer = rich::viewer_overlay(&self.compose.rich, window, cx);
         let root = div()
             .size_full()
             .relative()
@@ -867,6 +887,9 @@ impl Render for Shell {
             .on_action(cx.listener(|s, _: &ZoomReset, _, cx| s.zoom(None, cx)))
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
+            // any input ends auto idle
+            .capture_key_down(cx.listener(|s, _, _, _| s.people_input()))
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
             .child(body);
         Self::on_shortcut_actions(root, cx)
             .children(pill)
@@ -875,6 +898,7 @@ impl Render for Shell {
             .children(dialog)
             .children(overlays)
             .children(confirm)
+            .children(viewer)
     }
 }
 

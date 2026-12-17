@@ -542,3 +542,91 @@ fn a_scan_sends_the_layout_again_so_saved_plug_ins_load() {
     m.apply(C::Plugins(vec![fx("VST3-other", "Other", "Acme")]), &st);
     assert_eq!(m.vm().strips[0].slots[0].problem.as_deref(), Some("Not installed"));
 }
+
+#[test]
+fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_latency_strip() {
+    use pf_core::EngineOpen;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let open = |label: &str, others: &[&str], shared| {
+        EngineChange::Open(EngineOpen {
+            label: label.into(),
+            others: others.iter().map(|o| (*o).into()).collect(),
+            shared,
+        })
+    };
+    let add = |label: &str, low_latency| C::AddInput {
+        id: label.into(),
+        label: label.into(),
+        low_latency,
+    };
+    assert_eq!(m.apply(add("Yeti", false), &st).len(), 1, "nothing holds it: no open");
+    assert_eq!(
+        m.apply(C::Shown, &st),
+        vec![open("", &["Yeti"], true)],
+        "the first strip's, shared"
+    );
+    assert_eq!(m.vm().strips[0].device.as_ref().unwrap().text, "Opening…");
+    let out = m.apply(add("Analogue 1 + 2 (Focusrite USB Audio)", true), &st);
+    assert_eq!(
+        out.last(),
+        Some(&open("Analogue 1 + 2 (Focusrite USB Audio)", &["Yeti"], false)),
+        "a Low latency strip's input wins, never shared"
+    );
+    let picked = C::Picked {
+        device: "Focusrite USB ASIO".into(),
+        path: "ASIO".into(),
+        refused: None,
+    };
+    m.apply(picked, &st);
+    let vm = m.vm();
+    assert!(vm.strips[0].device.is_none(), "on its own strip only");
+    let d = vm.strips[2].device.clone().unwrap();
+    assert_eq!(
+        (d.text.as_str(), d.can_measure),
+        ("Running on Focusrite USB ASIO · ASIO", true)
+    );
+    assert_eq!(
+        m.apply(
+            C::Fader {
+                strip: StripId(2),
+                db: -3.0
+            },
+            &st
+        )
+        .len(),
+        1,
+        "a mix change reopens nothing"
+    );
+    assert_eq!(
+        m.apply(C::Measure, &st),
+        vec![EngineChange::Measure { output: 0, input: 0 }]
+    );
+    m.apply(C::Measured(Ok(Some(240))), &st);
+    assert_eq!(
+        m.vm().strips[2].device.clone().unwrap().round_trip.as_deref(),
+        Some("Round trip 5.0 ms (240 frames)")
+    );
+    m.apply(C::InCall(true), &st);
+    let out = m.apply(C::Closed, &st);
+    assert!(!out.contains(&EngineChange::Close), "a call still holds it");
+    m.apply(C::DeviceProblem("Focusrite USB was unplugged".into()), &st);
+    let d = m.vm().strips[2].device.clone().unwrap();
+    assert_eq!(
+        (d.problem.as_deref(), d.can_measure),
+        (Some("Focusrite USB was unplugged"), false)
+    );
+    assert!(m.apply(C::Measure, &st).is_empty(), "nothing open to measure");
+    let out = m.apply(C::Remove(StripId(2)), &st);
+    assert_eq!(
+        out.last(),
+        Some(&open("", &["Yeti"], true)),
+        "an input change opens it again"
+    );
+    assert_eq!(
+        m.apply(C::InCall(false), &st),
+        vec![EngineChange::Close],
+        "nothing holds it"
+    );
+    assert!(m.vm().strips.iter().all(|s| s.device.is_none()));
+}

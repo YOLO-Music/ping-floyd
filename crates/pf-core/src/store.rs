@@ -17,7 +17,7 @@ use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
 use crate::vm::{
     ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
-    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RoomVm, SearchVm,
+    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RoomVm, SearchVm, SoundsVm,
 };
 
 /// How long a friend missing after our reconnect stays on the roster (as `GHOST_MS` today).
@@ -275,7 +275,7 @@ struct Store<S, C, I, R> {
     profile_at: u64,
     profile_timer: Option<Sleep>,
     /// Our own mix of each friend, by lowercase name (names are unique in a room); the user's, so kept across joins.
-    // shortcut: kept for this run only, and not moved on a rename; save it with pf-core's settings (SQLite).
+    // shortcut: kept for this run only; save it with pf-core's settings (SQLite).
     ears: BTreeMap<String, Ears>,
     /// The room's TURN/STUN servers, from the last full welcome.
     ice_servers: Vec<IceServer>,
@@ -630,6 +630,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 let fx = self.jam.command(c, self.clock.now_ms());
                 self.jam_effects(fx);
             }
+            c @ (Command::PlaySound { .. } | Command::Sounds { .. } | Command::Board(_)) => self.soundboard(c),
             Command::SetProfile(p) => {
                 // ours shows at once, as today; friends get it from the room
                 if let (true, Some(me)) = (self.is_joined(), self.room.me.clone()) {
@@ -1442,8 +1443,47 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.chat.previews.insert(a.url, v);
             }
             ServerMsg::Jams { jams } => self.jam.list(jams),
+            ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
+            ServerMsg::Board { sounds } => self.room.board = sounds,
+            ServerMsg::Sounds(a) => {
+                if let Some(v) = self.room.sounds.as_mut().filter(|v| v.q == a.q) {
+                    v.loading = false;
+                    v.results = a.results.unwrap_or_default();
+                    v.error = a.error;
+                }
+            }
+            ServerMsg::Sound { from, name, url } => self.sound(from, name, url),
             // shortcut: calls and the rest are later issues' messages; dropped here (jamSong: the jam room's, above)
             _ => {}
+        }
+    }
+
+    fn soundboard(&mut self, c: Command) {
+        match c {
+            Command::PlaySound { url } => self.send(&ClientMsg::Sound { url }),
+            Command::Sounds { q } => {
+                // the servers answer with the query trimmed and lower-cased; under 2 characters is the top list
+                let q = q.trim().to_lowercase();
+                let q = if q.chars().count() >= 2 { q } else { String::new() };
+                self.room.sounds = Some(SoundsVm {
+                    q: q.clone(),
+                    loading: true,
+                    results: Vec::new(),
+                    error: None,
+                });
+                self.send(&ClientMsg::Sounds { q });
+            }
+            Command::Board(b) => self.send(&ClientMsg::Board(b)),
+            _ => {}
+        }
+    }
+
+    /// A board sound: played only in voice, not deafened, and not from someone muted for us (Mute for me covers their
+    /// sounds too, as soundboard.ts `gotSound`).
+    fn sound(&self, from: MemberId, name: String, url: String) {
+        let muted = (self.people.members.iter()).any(|p| p.id == from && p.ears.muted);
+        if self.voice.is_some() && !self.room.call.deafened && !muted {
+            self.event(Event::Sound { from, name, url });
         }
     }
 
@@ -1548,6 +1588,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.ice_servers = f.ice_servers.clone().unwrap_or_default();
         let name = self.req.as_ref().map_or_else(String::new, |r| r.name.clone());
         let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
+        self.jam.set_key(f.jam_key.clone());
         let fx = self
             .jam
             .welcome(id.clone(), &name, &room, f.jams.clone(), self.clock.now_ms());
@@ -1557,9 +1598,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.room.open = f.open == Some(true);
         self.room.voice_channels = f.voice_channels.unwrap_or_default();
         self.take_key(f.key);
+        self.room.board = f.board;
         self.mine.extend(f.mine.unwrap_or_default());
         self.set_channels(&f.channels, &f.topics);
         self.history(f.history, true);
+        self.chat.emoji = f.emoji;
         // ids are the welcome's keys; one that isn't a number is no member of ours
         let by_id = |k: String| k.parse().ok().map(MemberId);
         self.pics
@@ -1871,6 +1914,17 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         // here now: Online, and not Offline again unless the room says so
         for w in members.iter().filter_map(|m| m.who.as_ref()) {
             self.offline.remove(w);
+        }
+        // a rename keeps the mix we set for them (people.ts `rosterChanged`)
+        for old in &self.raw {
+            if let Some(m) = members.iter().find(|m| m.id == old.id && m.name != old.name) {
+                let to = m.name.to_lowercase();
+                if !self.ears.contains_key(&to)
+                    && let Some(e) = self.ears.remove(&old.name.to_lowercase())
+                {
+                    self.ears.insert(to, e);
+                }
+            }
         }
         self.raw = members;
         let fx = self.jam.roster(&self.raw, self.clock.now_ms());

@@ -1,4 +1,5 @@
-//! Who is talking. The voice channels and the voice panel are drawn by `call_view` and `frame.rs`; the call by `call_view`.
+//! Voice: the speaking feed from the calls. The voice channels, the dock and the call itself are `call_view`'s (#1011); Mute
+//! friends' instruments and Audio quality are in User settings' App section.
 use std::collections::BTreeSet;
 
 use gpui::Context;
@@ -8,7 +9,7 @@ use super::Shell;
 
 impl Shell {
     pub(super) fn set_speaking(&mut self, v: BTreeSet<MemberId>, cx: &mut Context<Self>) {
-        self.speaking = v;
+        self.voice_ui.feed.speaking = v;
         cx.notify();
     }
 }

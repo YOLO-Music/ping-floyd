@@ -58,7 +58,7 @@ pub fn ring_vm(r: &Ringing, people: &PeopleVm, feed: &CallFeed, now_ms: u64) -> 
     }
     let deafened = mic_of(me, feed).1;
     let dnd = me.presence == Some(Presence::Dnd);
-    let muted_caller = feed.ears.get(&caller.name).is_some_and(|e| e.muted);
+    let muted_caller = caller.ears.muted;
     Some(RingVm {
         title: format!("{} is ringing you into 🔊 {}", caller.name, r.channel),
         channel: r.channel.clone(),
@@ -70,7 +70,6 @@ pub fn ring_vm(r: &Ringing, people: &PeopleVm, feed: &CallFeed, now_ms: u64) -> 
 mod tests {
     use super::super::tests::roster;
     use super::*;
-    use crate::views::ears::Ears;
 
     #[test]
     fn ring_only_a_friend_outside_our_channel_while_we_are_in_voice() {
@@ -122,17 +121,8 @@ mod tests {
             ..CallFeed::default()
         };
         assert!(!ring_vm(&ring, &roster(), &deaf, 0).unwrap().tone);
-        let muted = CallFeed {
-            ears: [(
-                "cat".to_string(),
-                Ears {
-                    muted: true,
-                    ..Ears::default()
-                },
-            )]
-            .into(),
-            ..CallFeed::default()
-        };
-        assert!(!ring_vm(&ring, &roster(), &muted, 0).unwrap().tone);
+        let mut muted = roster();
+        muted.members[2].ears.muted = true;
+        assert!(!ring_vm(&ring, &muted, &CallFeed::default(), 0).unwrap().tone);
     }
 }

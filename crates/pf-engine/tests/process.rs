@@ -5,8 +5,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use pf_engine::{
-    BackendKind, CallReader, Client, Config, DeviceSpec, EngineEvent, InputPick, InputSpec, InsertSpec, MixSpec,
-    Notice, Request, SlotSpec, StripSpec,
+    BackendKind, CallReader, Client, Config, DeviceSpec, EngineEvent, InputPick, InputSpec, InsertSpec, JamPiece,
+    JamTrack, MixSpec, Notice, Request, SlotSpec, StripSpec,
 };
 
 /// The null device's tone on input 1 is 0.25 (−12 dBFS); through a strip at 0 dB it reaches the call bus as is.
@@ -303,8 +303,10 @@ fn core_audio_through_shared_memory_on_vb_cable_survives_an_engine_restart() {
         "VB-Cable must already run at 48 kHz"
     );
 
-    let (mut client, notices, mut reader) = start("coreaudio", &[]);
-    let mut friends = client.friends_writer().unwrap();
+    let (client, notices, mut reader) = start("coreaudio", &[]);
+    let slots = client.friends();
+    let mut friends = slots.claim().unwrap();
+    slots.set_gain(friends.slot(), 1.0); // a claimed slot plays silent until its gain is set
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let feeding = {
         let stop = std::sync::Arc::clone(&stop);
@@ -978,4 +980,65 @@ fn the_round_trip_is_measured_on_a_loopback_at_each_buffer_size() {
     wait_for(&notices, Duration::from_secs(10), opened);
     client.send(&Request::Measure { output: 0, input: 1 });
     assert_eq!(round_trip(&notices), None);
+}
+
+#[test]
+fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops() {
+    let dir = state_dir("jam");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("take.wav");
+    let one_second = vec![0.5_f32; 48_000];
+    std::fs::write(
+        &wav,
+        pf_files::wav_bytes(&[one_second], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    let (mut client, notices, _call) = start("jam", &[]);
+    let mut played = client.played_reader().unwrap();
+    let jam = client.jam();
+    jam.send(&Request::JamSong {
+        tracks: vec![JamTrack {
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            pieces: vec![JamPiece {
+                path: wav,
+                start: 0.0,
+                at: 0.0,
+                len: 48_000.0,
+                gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+            }],
+        }],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    assert_eq!(jam.position(), (0.0, false));
+    jam.send(&Request::JamLoop {
+        span: Some((0.0, 24_000.0)),
+    });
+    jam.send(&Request::JamPlay { from: 0.0 });
+    // the song's 0.5 reaches the pair (what it played) once the loader has decoded it
+    let (mut buf, mut peak, end) = (vec![0.0; 4_096], 0.0_f32, Instant::now() + Duration::from_secs(5));
+    while peak < 0.4 && Instant::now() < end {
+        let n = played.read(&mut buf);
+        peak = buf[..n].iter().fold(peak, |m, s| m.max(s.abs()));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!((peak - 0.5).abs() < 0.01, "played peak {peak}");
+    let (pos, playing) = jam.position();
+    assert!(playing && pos < 24_000.0, "{pos} stays in the cycle");
+    jam.send(&Request::JamLoop { span: None });
+    jam.send(&Request::JamSeek { to: 96_000.0 });
+    std::thread::sleep(Duration::from_millis(200));
+    jam.send(&Request::JamStop);
+    std::thread::sleep(Duration::from_millis(100));
+    let (stopped, playing) = jam.position();
+    assert!(!playing && stopped > 96_000.0, "{stopped}");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(jam.position().0, stopped, "stopped, it stays");
 }

@@ -6,6 +6,7 @@
   import { ui } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
+  import Gifs from './Gifs.svelte';
 
   const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
   const MORE = '😀 😁 🤣 😊 😍 🤩 😘 😎 🤔 🙄 😴 🥳 😭 😡 🤯 🥺 🙏 👏 🙌 💪 👀 🔥 ✨ 💯 ✅ ❌ 🎸 🥁 🎹 🎤 🎧 🎶 🍕 🍺 ☕ 💜'.split(' ');
@@ -20,6 +21,7 @@
   let editing = $state(null); // the message being edited
   let actions = $state(null); // the message whose action sheet is open
   let more = $state(false);
+  let picking = $state(false); // the GIF picker
   let list = $state();
   let box = $state();
 
@@ -88,6 +90,25 @@
     editing = null;
     tick().then(() => box?.focus());
   };
+  // A GIF the picker sent: a KLIPY link alone in a message is drawn as the GIF (the link with its ?ww= &hh= &gq=
+  // hints). shortcut: only the picker's own links; other image links (pics.ts imageOf) stay text until chat's
+  // pictures come to the web (#998).
+  function gifOf(text) {
+    if (!/^https:\/\/static\.klipy\.com\/ii\/\S+$/.test(text)) return null;
+    try {
+      const u = new URL(text);
+      const n = (k) => (Number(u.searchParams.get(k)) > 0 && Number(u.searchParams.get(k)) < 5000 ? Number(u.searchParams.get(k)) : undefined);
+      return { src: u.href, w: n('ww'), h: n('hh'), q: (u.searchParams.get('gq') ?? '').slice(0, 100) };
+    } catch {
+      return null;
+    }
+  }
+  function sendGif(link) {
+    picking = false;
+    if (dm) send('sendDm', { to: dm.with, text: link });
+    else if (channel) send('sendChat', { channel: channel.name, text: link, reply });
+    reply = editing = null;
+  }
   const timeOf = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 </script>
 
@@ -95,6 +116,7 @@
   {#if channel?.topic}<p class="topic">{channel.topic}</p>{/if}
   <ol class="messages" bind:this={list}>
     {#each messages as m (m.key)}
+      {@const g = gifOf(m.text)}
       <li
         class="msg"
         class:mine={m.mine}
@@ -109,7 +131,9 @@
         </div>
         {#if m.reply}<blockquote class="quote"><b>{m.reply.name}</b> {m.reply.text}</blockquote>{/if}
         {#if m.fwd}<p class="fwd">Forwarded from {m.fwd.name}</p>{/if}
-        {#if m.text}<p class="text">{m.text}{#if m.edited}<span class="edited"> (edited)</span>{/if}</p>{/if}
+        {#if g}
+          <img class="pic gif" src={g.src} width={g.w} height={g.h} alt={g.q ? `GIF: ${g.q}` : 'GIF'} loading="lazy" referrerpolicy="no-referrer" />
+        {:else if m.text}<p class="text">{m.text}{#if m.edited}<span class="edited"> (edited)</span>{/if}</p>{/if}
         {#if m.image && /^data:image\/(jpeg|gif);/.test(m.image.src)}
           <img class="pic" src={m.image.src} width={m.image.w} height={m.image.h} alt="" />
         {/if}
@@ -157,10 +181,15 @@
         aria-label="Message"
         placeholder={dm ? `Message ${dm.name}` : `Message #${channel?.name ?? ''}`}
       />
+      <button type="button" class="gif-btn" aria-label="GIFs" onclick={() => (picking = true)}>GIF</button>
       <button class="primary" type="submit" aria-label="Send">➤</button>
     </form>
   {/if}
 </section>
+
+{#if picking}
+  <Gifs onpick={sendGif} onclose={() => (picking = false)} />
+{/if}
 
 {#if actions}
   <Sheet label="Message actions" onclose={close}>

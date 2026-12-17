@@ -101,8 +101,6 @@ pub struct CallFeed {
     pub links: BTreeMap<MemberId, Link>,
     /// Our own `(muted, deafened)` as pressed, before the roster echoes them; `None`: the roster's.
     pub mic: Option<(bool, bool)>,
-    /// What we hear of each friend (My ears), by name, as today keeps it.
-    pub ears: BTreeMap<String, Ears>,
     /// Friends sending an instrument track (their popover gets an Instrument fader).
     pub instruments: BTreeSet<MemberId>,
     /// Mute friends' instruments.
@@ -260,11 +258,13 @@ impl CallAction {
                 name: name.trim().to_string(),
             })),
             CallAction::DeleteVoice(name) => Some(Command::Admin(AdminReq::DeleteVoice { name: name.clone() })),
-            // shortcut: SetEars stays in the UI's feed until #994 adds `Command::SetEars`; send it then
+            CallAction::SetEars { name, ears } => Some(Command::SetEars {
+                name: name.clone(),
+                ears: *ears,
+            }),
             // shortcut: Ring sends nothing until the Store has `Command::Ring` (asked on #978)
             CallAction::OpenEars(_)
             | CallAction::CloseEars
-            | CallAction::SetEars { .. }
             | CallAction::OpenProfile(_)
             | CallAction::ChannelMenu(_)
             | CallAction::CopyLink(_)
@@ -385,7 +385,7 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         speaking: feed.speaking.contains(&p.id),
         connecting: with_me && !p.is_me && !link.is_some_and(|l| l.connected),
         mic: Mic::of(muted, deafened),
-        muted_for_me: !p.is_me && feed.ears.get(&p.name).is_some_and(|e| e.muted),
+        muted_for_me: !p.is_me && p.ears.muted,
         clip: feed.clip.contains(&p.id),
         delay: link.map(|l| format!("{} ms", l.delay_ms())),
         bars: link.map(Link::bars),
@@ -624,21 +624,12 @@ pub(super) mod tests {
         let mut r = roster();
         r.members[1].deafened = true;
         r.members[1].muted = true;
+        r.members[0].ears.muted = true;
+        r.members[1].ears.muted = true;
         let feed = CallFeed {
             speaking: [MemberId(1)].into(),
             links: [(MemberId(2), GOOD)].into(),
             mic: Some((true, false)),
-            ears: [("ann", true), ("bob", true)]
-                .map(|(n, muted)| {
-                    (
-                        n.to_string(),
-                        Ears {
-                            muted,
-                            ..Ears::default()
-                        },
-                    )
-                })
-                .into(),
             clip: [MemberId(2)].into(),
             ..CallFeed::default()
         };
@@ -683,6 +674,21 @@ pub(super) mod tests {
         );
         assert_eq!(s.dock[2].action.command(), Some(Command::SetVoice(None)));
         assert_eq!(CallAction::OpenEars(MemberId(2)).command(), None);
+        let ears = Ears {
+            muted: true,
+            ..Ears::default()
+        };
+        assert_eq!(
+            CallAction::SetEars {
+                name: "bob".into(),
+                ears
+            }
+            .command(),
+            Some(Command::SetEars {
+                name: "bob".into(),
+                ears
+            })
+        );
         // what we pressed wins over the roster's echo
         let feed = CallFeed {
             mic: Some((false, false)),

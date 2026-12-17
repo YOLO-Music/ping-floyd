@@ -1,6 +1,7 @@
 //! What the mixer window draws: every label, value text and lamp state, so the UI formats nothing (ADR-026).
 
 use super::{COLORS, FLOOR_DB, GATE_DB, Mixer, Plugin, SLOTS, Strip, StripId, to_db};
+
 use crate::vm::Revised;
 
 /// Which of the two call tracks a strip is sent on.
@@ -76,8 +77,23 @@ pub struct StripVm {
     pub slots_shown: usize,
     /// One line under the strip (a rack's dropped built-ins).
     pub note: Option<String>,
+    /// The device the strips run on, on the strip whose input it is.
+    pub device: Option<AudioDeviceVm>,
     /// More than one strip: its × and grip show.
     pub removable: bool,
+}
+
+/// The device line on its strip, as today's Running on and red strip line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioDeviceVm {
+    /// `Running on Focusrite USB ASIO · ASIO`, or `Opening…`; empty when it isn't open.
+    pub text: String,
+    /// The red line: why it couldn't open, why it stopped, why exclusive mode was passed over.
+    pub problem: Option<String>,
+    /// Measure runs (a device is open).
+    pub can_measure: bool,
+    /// The last round trip, or why there's none.
+    pub round_trip: Option<String>,
 }
 
 /// To call, the master strip: what friends get.
@@ -286,7 +302,28 @@ impl Mixer {
             slots,
             slots_shown,
             note: s.note.clone(),
+            device: self.device_vm(i),
             removable: count > 1,
         }
+    }
+}
+
+impl Mixer {
+    fn device_vm(&self, i: usize) -> Option<AudioDeviceVm> {
+        let d = &self.device;
+        if self.wanted().map(|(lead, _)| lead) != Some(i) || (d.asked.is_none() && d.problem.is_none()) {
+            return None;
+        }
+        let text = match (&d.running, &d.asked) {
+            (Some(r), _) => r.clone(),
+            (None, Some(_)) if d.problem.is_none() => "Opening…".into(),
+            _ => String::new(),
+        };
+        Some(AudioDeviceVm {
+            text,
+            problem: d.problem.clone(),
+            can_measure: d.running.is_some(),
+            round_trip: d.round_trip.clone(),
+        })
     }
 }

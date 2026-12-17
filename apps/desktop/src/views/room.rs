@@ -8,7 +8,7 @@ use gpui::{
 use super::{Shell, pal};
 
 impl Shell {
-    pub(super) fn render_room(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_room(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         let open = self.chat.channels.get(self.channel);
         let title = open.map_or(String::new(), |c| format!("# {}", c.name));
@@ -51,7 +51,7 @@ impl Shell {
             .flex_col()
             .child(header)
             .children(self.render_stage(cx))
-            .child(div().flex_1().min_h(px(0.)).px_2().child(messages));
+            .child(div().flex_1().min_h(px(0.)).flex().flex_col().px_2().child(messages));
         if let Some(n) = &self.notice {
             chat = chat.child(
                 div()
@@ -62,15 +62,26 @@ impl Shell {
                     .child(n.clone()),
             );
         }
-        chat = chat.child(div().p_4().child(self.message.clone()));
+        chat = chat.child(div().p_4().child(self.render_composer(cx)));
+        let dm = self
+            .people_ui
+            .dm
+            .as_ref()
+            .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w))
+            .cloned();
+        let chat = match dm {
+            Some(d) => self.render_dm(&d, cx).into_any_element(),
+            None => chat.into_any_element(),
+        };
         // the call or the chat, as in Discord; the jam room takes the column when it is open
         let main = if self.pane == super::Pane::Jam {
-            div().size_full().child(self.jam.clone())
+            div().size_full().child(self.jam.clone()).into_any_element()
         } else {
-            self.render_call(cx).unwrap_or(chat)
+            self.render_call(cx).map_or(chat, IntoElement::into_any_element)
         };
         let sidebar = self.render_sidebar(cx);
-        let members = self.render_members();
+        let members = self.render_member_column(cx);
+        let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);
         div()
             .size_full()
@@ -81,5 +92,6 @@ impl Shell {
             .child(div().flex_1().min_w(px(0.)).h_full().child(main))
             .child(members)
             .children(dialogs)
+            .children(card)
     }
 }

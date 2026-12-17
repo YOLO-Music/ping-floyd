@@ -129,14 +129,18 @@ pub enum ClipState {
     Recording,
     /// The room's server never showed it: off, and say why.
     Refused,
+    /// The roster showed it, then dropped it: off at once (today's "The room stopped showing your clip buffer").
+    Stopped,
 }
 
-/// The clip buffer's state: `on` is our switch (turned on at `since_ms`), `shown` whether the roster shows our clip.
+/// The clip buffer's state: `on` is our switch (turned on at `since_ms`), `shown` whether the roster shows our clip
+/// now, `was_shown` whether it has since we turned it on.
 #[must_use]
-pub fn clip_state(on: bool, since_ms: u64, shown: bool, now_ms: u64) -> ClipState {
+pub fn clip_state(on: bool, since_ms: u64, shown: bool, was_shown: bool, now_ms: u64) -> ClipState {
     match (on, shown) {
         (false, _) => ClipState::Off,
         (true, true) => ClipState::Recording,
+        (true, false) if was_shown => ClipState::Stopped,
         (true, false) if now_ms.saturating_sub(since_ms) > CONFIRM_MS => ClipState::Refused,
         (true, false) => ClipState::Asking,
     }
@@ -191,9 +195,14 @@ mod tests {
 
     #[test]
     fn nothing_is_kept_until_everyone_can_see_it() {
-        assert_eq!(clip_state(false, 0, true, 0), ClipState::Off);
-        assert_eq!(clip_state(true, 1_000, false, 3_000), ClipState::Asking);
-        assert_eq!(clip_state(true, 1_000, true, 3_000), ClipState::Recording);
-        assert_eq!(clip_state(true, 1_000, false, 7_000), ClipState::Refused);
+        assert_eq!(clip_state(false, 0, true, true, 0), ClipState::Off);
+        assert_eq!(clip_state(true, 1_000, false, false, 3_000), ClipState::Asking);
+        assert_eq!(clip_state(true, 1_000, true, false, 3_000), ClipState::Recording);
+        assert_eq!(clip_state(true, 1_000, false, false, 7_000), ClipState::Refused);
+        assert_eq!(
+            clip_state(true, 1_000, false, true, 2_000),
+            ClipState::Stopped,
+            "dropped: off at once"
+        );
     }
 }

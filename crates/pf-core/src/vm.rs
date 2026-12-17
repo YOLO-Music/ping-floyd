@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use pf_proto::{
     ErrorCode, FileRef, Fwd, GifResult, Grant, Invites, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply,
-    SearchHit, Voice,
+    SearchHit, Sound, Voice,
 };
 
 use crate::call::{CallVm, Ears};
@@ -71,8 +71,21 @@ pub struct RoomVm {
     pub key: Option<String>,
     /// Our voice channel, Mute and Deafen, and the call settings.
     pub call: CallVm,
+    /// The room's shared soundboard (at most 48), in the room's order.
+    pub board: Vec<Sound>,
+    /// The soundboard's last sound search (Add sounds) and its answer.
+    pub sounds: Option<SoundsVm>,
 }
 revised!(RoomVm);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundsVm {
+    pub q: String,
+    pub loading: bool,
+    pub results: Vec<Sound>,
+    pub error: Option<String>,
+}
 
 /// Whether the room has our message yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -208,6 +221,8 @@ pub struct ChatVm {
     pub gifs: Option<GifsVm>,
     /// Link previews by URL, each asked for once per session.
     pub previews: BTreeMap<String, PreviewVm>,
+    /// The room's own emoji (`:name:` and its picture), from the welcome and each change.
+    pub emoji: Vec<pf_proto::Emoji>,
 }
 revised!(ChatVm);
 
@@ -305,4 +320,8 @@ pub enum Event {
     SessionReset,
     /// The jam room's: an engine command, the layout to keep, a song we made opened.
     Jam(crate::jam::state::JamEvent),
+    /// A board sound to play now (from us or a friend in our voice channel). Already skipped while we're out of voice
+    /// or deafened, and when it's from someone muted for us; never shown in chat. The player still skips friends' sounds
+    /// (`from` isn't `RoomVm.me`) while the "sounds from friends" switch (`soundBoard`) is off.
+    Sound { from: MemberId, name: String, url: String },
 }

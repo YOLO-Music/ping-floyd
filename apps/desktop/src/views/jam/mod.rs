@@ -24,10 +24,10 @@ use gpui::{
 use pf_core::Command;
 use pf_core::jam::edit::Edge;
 use pf_core::jam::files::peak_file;
-use pf_core::jam::state::JamCmd;
+use pf_core::jam::state::{JamCmd, JamEvent};
 use pf_core::jam::vm::{JamVm, Layout};
 use serde_json::Value;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use model::{
     CYCLE_H, Clip, CycleMode, Drag, Geo, Hit, LANE_H, NAME_H, Part, RATE, RULER_H, Row, Song, Transport, clock,
@@ -311,6 +311,32 @@ impl JamView {
         }
         self.vm = v;
         cx.notify();
+    }
+
+    /// What the core asks of the app for the jam room. A file transfer runs on a thread of its own (blocking HTTP),
+    /// its answer goes back to the core, and the waveforms are looked for again: it wrote the peak file of what landed.
+    pub fn event(&mut self, e: JamEvent, cx: &mut Context<Self>) {
+        match e {
+            JamEvent::Fetch { .. } | JamEvent::Upload { .. } => {
+                let Some(dir) = self.dir.clone() else { return };
+                let (tx, rx) = oneshot::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(pf_core::jam::net::answer(e, &dir));
+                });
+                let commands = self.commands.clone();
+                cx.spawn(async move |this, cx| {
+                    let Ok(Some(c)) = rx.await else { return };
+                    let _ = commands.send(Command::Jam(c));
+                    let _ = this.update(cx, |s, cx| {
+                        s.peaks.retain(|_, p| p.is_some());
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            // shortcut: engine commands wait for the jam engine (#1023)
+            _ => {}
+        }
     }
 
     fn send(&self, c: JamCmd) {

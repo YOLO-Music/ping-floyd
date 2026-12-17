@@ -5,33 +5,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, rgb,
 };
 use pf_core::Command;
-use pf_proto::Voice;
 
-use super::call_model::color_of;
-use super::call_view::ink_on;
 use super::{Shell, pal};
 use crate::settings_nav::Section;
-
-/// A round letter avatar (a name's colour, as the call tiles draw it).
-pub(super) fn avatar(name: &str, size: f32) -> gpui::Div {
-    let c = color_of(name);
-    div()
-        .flex_none()
-        .size(px(size))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(rgb(c))
-        .text_color(rgb(ink_on(c)))
-        .text_size(px(size * 0.45))
-        .font_weight(gpui::FontWeight::BOLD)
-        .child(
-            name.chars()
-                .next()
-                .map_or_else(String::new, |c| c.to_uppercase().collect()),
-        )
-}
 
 /// A small round icon button (a glyph; its label is the name a screen reader reads).
 fn icon_btn(
@@ -140,10 +116,13 @@ impl Shell {
             .chat
             .channels
             .iter()
-            .map(|c| match (c.mentions, c.unread) {
-                (0, 0) => format!("# {}", c.name),
-                (0, _) => format!("# {} •", c.name),
-                (n, _) => format!("# {} ({n})", c.name),
+            .map(|c| {
+                let pencil = if self.has_draft(&c.name) { " ✎" } else { "" };
+                match (c.mentions, c.unread) {
+                    (0, 0) => format!("# {}{pencil}", c.name),
+                    (0, _) => format!("# {}{pencil} •", c.name),
+                    (n, _) => format!("# {}{pencil} ({n})", c.name),
+                }
             })
             .map(Into::into)
             .collect();
@@ -155,6 +134,7 @@ impl Shell {
             Some(self.channel),
             move |i, _, cx| {
                 tc.update(cx, |s, cx| {
+                    s.people_ui.dm = None;
                     s.voice_ui.show_chat = true;
                     s.pane = super::Pane::Chat;
                     s.open_channel(i, cx);
@@ -198,6 +178,7 @@ impl Shell {
             .px_2()
             .child(heading("Text channels"))
             .child(channel_list)
+            .children(self.render_dm_rows(cx))
             .child(div().mt_3().child(voice_list))
             .child(heading("Jams"))
             .child(jam_row);
@@ -263,35 +244,13 @@ impl Shell {
                     .child(share),
             );
         }
-        let me = self.people.members.iter().find(|m| m.is_me);
-        let my_name = me.map_or_else(|| self.saved.name.clone(), |m| m.name.clone());
-        let status = match self.room.call.voice.as_ref() {
-            Some(c) => format!("In {c}"),
-            None => "Online".to_string(),
-        };
         let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
         let mut row = div()
             .flex()
             .items_center()
             .gap_2()
-            .p_2()
-            .child(avatar(&my_name, 32.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .child(div().overflow_hidden().whitespace_nowrap().child(my_name))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(status),
-                    ),
-            );
+            .p_1()
+            .child(div().flex_1().min_w(px(0.)).child(self.render_me_row(cx)));
         if self.room.call.voice.is_some() {
             row = row
                 .child(
@@ -327,63 +286,16 @@ impl Shell {
             .child(me_panel)
     }
 
-    /// The member list (the right column): everyone here, then the ones away.
-    pub(super) fn render_members(&self) -> impl IntoElement + use<> {
-        let p = pal();
-        let here: Vec<_> = self.people.members.iter().filter(|m| !m.ghost).collect();
-        let mut col = div()
-            .id("members")
-            .role(Role::List)
-            .aria_label("People")
-            .w(px(220.))
+    /// The member list (the right column): theirs groups Online, Guests and Offline (people.rs).
+    pub(super) fn render_member_column(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .w(px(240.))
             .flex_none()
             .h_full()
-            .overflow_y_scroll()
-            .bg(rgb(p.panel))
+            .flex()
+            .flex_col()
+            .bg(rgb(pal().panel))
             .p_2()
-            .child(
-                div()
-                    .px_2()
-                    .pb_1()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgb(p.muted))
-                    .child(format!("ONLINE — {}", here.len())),
-            );
-        for m in &self.people.members {
-            let (you, away) = (
-                if m.is_me { " (you)" } else { "" },
-                if m.ghost { " (gone)" } else { "" },
-            );
-            let label = format!("{}{you}{away}", m.name);
-            let mut row = div()
-                .id(("member", m.id.0 as usize))
-                .role(Role::ListItem)
-                .aria_label(label.clone())
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded(px(4.))
-                .text_color(rgb(if m.ghost { p.muted } else { p.text }))
-                .child(avatar(&m.name, 28.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(m.name.clone()),
-                );
-            if m.admin {
-                row = row.child(div().text_color(rgb(0x00f0_b232)).child("👑"));
-            }
-            if m.voice != Voice::Out {
-                row = row.child(div().text_color(rgb(p.muted)).child("🔊"));
-            }
-            col = col.child(row);
-        }
-        col
+            .child(self.render_members(cx))
     }
 }

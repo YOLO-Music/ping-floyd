@@ -16,7 +16,7 @@ use pf_desktop::rooms::DEFAULT_SERVER;
 use pf_desktop::update::velopack::VelopackUpdater;
 use pf_desktop::update::{FakeUpdater, Updater};
 use pf_desktop::views::{Shell, Wiring};
-use pf_desktop::widgets::bind_text_field_keys;
+use pf_desktop::widgets::{bind_editor_keys, bind_text_field_keys};
 use pf_desktop::{APP_NAME, Args, prepare_settings, settings_base};
 use tracing_subscriber::fmt::writer::MakeWriterExt as _;
 
@@ -33,50 +33,39 @@ fn init_logging(settings: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The mixer: its own task (pf-core), and the app's one engine fed from it on a plain thread (a pipe write may block).
-fn start_mixer(runtime: &tokio::runtime::Runtime, settings: &Path, mute_audio: bool) -> MixerWiring {
+/// The mixer (its own task, pf-core) and the calls, on the app's one engine: fed from the mixer on a plain thread (a
+/// pipe write may block). `--mute-audio` (test copies): devices open on the null backend, so nothing plays out loud.
+fn start_audio(
+    runtime: &tokio::runtime::Runtime,
+    settings: &Path,
+    mute_audio: bool,
+    calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
+    commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
+) -> (MixerWiring, Option<call::CallView>) {
     let (mixer, mixer_task) = pf_core::spawn_mixer(FileStorage::open(settings.join("mixer.json")));
-    runtime.spawn(mixer_task);
-    let engine = Arc::new(Engine::default());
+    let (engine, taps) = Engine::start(&settings.join("engine"), mute_audio, mixer.commands.clone());
+    let engine = Arc::new(engine);
+    runtime.spawn(mixer_task); // after the engine started: its first changes reach it
     let (feed, mut changes) = (engine.clone(), mixer.engine);
     std::thread::spawn(move || {
         while let Some(c) = changes.blocking_recv() {
             feed.apply(&c);
         }
     });
-    MixerWiring {
+    let held = mixer.commands.clone();
+    let call = engine.client().zip(taps).map(|engine| {
+        let in_call = move |on| {
+            let _ = held.send(pf_core::MixerCommand::InCall(on));
+        };
+        call::spawn(runtime.handle(), calls, commands, engine, in_call, pf_rtc::Mode::Voice)
+    });
+    let wiring = MixerWiring {
         commands: mixer.commands,
         vm: mixer.vm,
         engine,
-        state_dir: settings.join("engine"),
-        // --mute-audio: never start the engine, so no device opens and nothing plays
         mute_audio,
-    }
-}
-
-/// The calls engine and its bridge; `None` when the engine didn't start. `--mute-audio` (test copies): the null device,
-/// so nothing ever plays out loud.
-// shortcut: calls start their own engine beside the mixer's (two engines); unify on one (see the follow-up issue)
-fn start_call(
-    runtime: &tokio::runtime::Runtime,
-    settings: &Path,
-    mute_audio: bool,
-    calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
-    commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
-) -> Option<call::CallView> {
-    match call::start_engine(call::engine_exe(), &settings.join("engine"), mute_audio) {
-        Ok(engine) => Some(call::spawn(
-            runtime.handle(),
-            calls,
-            commands,
-            engine,
-            pf_rtc::Mode::Voice,
-        )),
-        Err(e) => {
-            tracing::error!("the audio engine didn't start: {e}");
-            None
-        }
-    }
+    };
+    (wiring, call)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -120,8 +109,7 @@ fn main() -> anyhow::Result<()> {
         .context("starting the core runtime")?;
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
-    let call = start_call(&runtime, &settings, args.mute_audio, core.calls, core.commands.clone());
-    let mixer = start_mixer(&runtime, &settings, args.mute_audio);
+    let (mixer, call) = start_audio(&runtime, &settings, args.mute_audio, core.calls, core.commands.clone());
     let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
     let (share, share_task) = pf_core::spawn_share(capture);
     runtime.spawn(share_task);
@@ -129,6 +117,7 @@ fn main() -> anyhow::Result<()> {
     let failed_in = failed.clone();
     application().run(move |cx| {
         bind_text_field_keys(cx);
+        bind_editor_keys(cx);
         pf_desktop::views::bind_keys(cx);
         pf_desktop::views::bind_shortcut_keys(cx);
         pf_desktop::platform::set_app_menu(cx);

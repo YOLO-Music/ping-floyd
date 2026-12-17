@@ -69,7 +69,9 @@ impl Demo {
             CallAction::OpenEars(id) => self.open = Some((id, at)),
             CallAction::CloseEars | CallAction::OpenProfile(_) => self.open = None,
             CallAction::SetEars { name, ears } => {
-                self.feed.ears.insert(name, ears);
+                if let Some(p) = self.people.members.iter_mut().find(|p| p.name == name) {
+                    p.ears = ears;
+                }
             }
             CallAction::RingJoin(c) => {
                 me.voice = Voice::In(c);
@@ -175,6 +177,7 @@ fn main() {
             person(6, "fay", None),
         ]);
         members[2].muted = true;
+        members[2].ears.muted = true;
         members[3].deafened = true;
     }
     let feed = CallFeed {
@@ -183,14 +186,6 @@ fn main() {
             (MemberId(2), link(30, 0.0, Path::DirectHost)),
             (MemberId(3), link(130, 0.02, Path::Relayed)),
         ]
-        .into(),
-        ears: [(
-            "cat".to_string(),
-            ears::Ears {
-                muted: true,
-                ..ears::Ears::default()
-            },
-        )]
         .into(),
         instruments: [MemberId(2)].into(),
         // two minutes of bob, a sample every 2 s, wobbling around 45-75 ms
