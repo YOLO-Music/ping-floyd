@@ -764,3 +764,157 @@ async fn chat_extras_against_the_real_room() {
     .await;
     assert_eq!(c.dms[0].messages.len(), 1, "the echo replaced the pending copy");
 }
+
+/// A cuttable socket whose rejoin asks with a wrong resume secret: the room can't resume us (row 352's fallback).
+#[derive(Clone, Default)]
+struct Spoiled(Arc<Notify>);
+
+impl Socket for Spoiled {
+    fn connect(&self, url: String) -> impl Future<Output = Result<Conn, Error>> + Send + use<> {
+        let inner = Cuttable(self.0.clone()).connect(url);
+        async move {
+            let c = inner.await?;
+            let (tx, mut out) = mpsc::unbounded_channel::<String>();
+            let to = c.tx;
+            tokio::spawn(async move {
+                while let Some(t) = out.recv().await {
+                    let mut v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
+                    let t = if v["t"] == "join" && v["resume"].is_object() {
+                        v["resume"]["secret"] = "spoiled".into();
+                        v.to_string()
+                    } else {
+                        t
+                    };
+                    let _ = to.send(t);
+                }
+            });
+            Ok(Conn { tx, rx: c.rx })
+        }
+    }
+}
+
+/// Row 352: a reconnect the room can't resume (a secret it doesn't know, a restarted host) rejoins cleanly in place,
+/// as today's reload does: a new id and a `SessionReset`, back in voice with Mute and Deafen as they were, the room's
+/// chat there again. `reconnect` breaks the link so the next join can't resume.
+async fn a_refused_resume_rejoins(port: u16, room: &str, mut a: Core, reconnect: impl AsyncFnOnce()) {
+    let mut b = client(WsSocket);
+    join(&b, port, room, "bob", "pw", false);
+    until(&mut b.room, |r| r.phase == Phase::Joined).await;
+    until(&mut a.room, |r| r.phase == Phase::Joined).await;
+    let voice = until(&mut a.room, |r| !r.voice_channels.is_empty())
+        .await
+        .voice_channels[0]
+        .clone();
+    a.commands.send(Command::SetVoice(Some(voice.clone()))).unwrap();
+    a.commands
+        .send(Command::SetMic {
+            muted: true,
+            deafened: true,
+        })
+        .unwrap();
+    say(&a, "before");
+    let old = until(&mut b.people, |p| {
+        p.members.iter().any(|m| m.name == "alice" && m.deafened)
+    })
+    .await
+    .members
+    .iter()
+    .find(|m| m.name == "alice")
+    .unwrap()
+    .id
+    .clone();
+    until(&mut b.chat, |c| {
+        c.channels[0].messages.iter().any(|m| m.text == "before")
+    })
+    .await; // in the room before the link breaks
+
+    reconnect().await;
+    let r = until(&mut a.room, |r| r.phase == Phase::Joined && r.me.as_ref() != Some(&old)).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while a.events.recv().await != Some(Event::SessionReset) {}
+    })
+    .await
+    .unwrap(); // a new session, said so
+    let p = until(&mut b.people, |p| {
+        p.members
+            .iter()
+            .any(|m| Some(&m.id) == r.me.as_ref() && m.muted && m.deafened)
+    })
+    .await;
+    let me = p.members.iter().find(|m| Some(&m.id) == r.me.as_ref()).unwrap();
+    assert_eq!(
+        (me.name.as_str(), me.voice.clone()),
+        ("alice", pf_proto::Voice::In(voice))
+    );
+    until(&mut a.chat, |c| {
+        c.channels[0].messages.iter().any(|m| m.text == "before")
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs wrangler dev (cd server && npm ci)"]
+async fn a_resume_the_room_server_refuses_rejoins_in_place() {
+    let w = Wrangler::start();
+    let room = format!(
+        "pfback{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+    );
+    let cut = Spoiled::default();
+    let a = client(cut.clone());
+    join(&a, w.1, &room, "alice", "pw", false);
+    a_refused_resume_rejoins(w.1, &room, a, async || cut.0.notify_one()).await;
+}
+
+/// pf-relay (its binary: `cargo build -p pf-relay`, or `PF_RELAY_BIN`) on 127.0.0.1, restarted on its port: a host
+/// that quit knows no resume secrets.
+#[tokio::test(flavor = "multi_thread")] // the relay's start and quit block a thread
+#[ignore = "needs the pf-relay binary (cargo build -p pf-relay)"]
+async fn a_restarted_host_cant_resume_and_we_rejoin_in_place() {
+    // each relay quits (flushing) when dropped, a failed test's too
+    struct Quit(Child);
+    impl Drop for Quit {
+        fn drop(&mut self) {
+            drop(self.0.stdin.take());
+            let _ = self.0.wait();
+        }
+    }
+    let bin = std::env::var("PF_RELAY_BIN")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/debug/pf-relay").to_owned());
+    let port = free_port();
+    let data = std::env::temp_dir().join(format!("pf-core-relay-{port}/chat.json"));
+    let relay = || {
+        use std::io::{BufRead, BufReader};
+        let mut c = Proc::new(&bin)
+            .args([
+                "--port",
+                &port.to_string(),
+                "--host",
+                "127.0.0.1",
+                "--password",
+                "pw",
+                "--data",
+            ])
+            .arg(&data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(c.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert!(line.starts_with("listening"), "{line}");
+        c
+    };
+    let first = std::sync::Mutex::new(Some(Quit(relay())));
+    let second = std::sync::Mutex::new(None);
+    let a = client(WsSocket);
+    join(&a, port, "h", "alice", "pw", false);
+    a_refused_resume_rejoins(port, "h", a, async || {
+        drop(first.lock().unwrap().take()); // quits, flushing the chat
+        *second.lock().unwrap() = Some(Quit(relay()));
+    })
+    .await;
+    drop(second.lock().unwrap().take());
+    let _ = std::fs::remove_dir_all(data.parent().unwrap());
+}
