@@ -83,12 +83,13 @@ fn days_ago(ms: u64) -> i64 {
     }
 }
 
-/// The computer's idle time: Mac only so far.
-// shortcut: Windows counts only our own window's input until its half (GetLastInputInfo) lands with the Windows build
+/// The computer's idle time (Mac: the event source, Windows: `GetLastInputInfo`); elsewhere only our own window's input counts.
 fn os_idle_ms() -> Option<u64> {
     #[cfg(target_os = "macos")]
     return pf_mac::idle_ms();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return pf_win::idle_ms();
+    #[cfg(not(any(target_os = "macos", windows)))]
     None
 }
 
@@ -374,7 +375,8 @@ impl Shell {
                 } else {
                     None
                 };
-                if this.update(cx, |s, cx| s.status_tick(daw, cx)).is_err() {
+                let idle = cx.background_spawn(async { os_idle_ms() }).await;
+                if this.update(cx, |s, cx| s.status_tick(daw, idle, cx)).is_err() {
                     break;
                 }
             }
@@ -382,10 +384,10 @@ impl Shell {
         .detach();
     }
 
-    fn status_tick(&mut self, daw: Option<&'static str>, cx: &mut Context<Self>) {
+    fn status_tick(&mut self, daw: Option<&'static str>, idle_ms: Option<u64>, cx: &mut Context<Self>) {
         let now = now_ms();
         self.people_ui.daw = daw;
-        self.people_ui.idle.tick(now, os_idle_ms());
+        self.people_ui.idle.tick(now, idle_ms);
         if self.people_ui.me.me.status.expire(now) {
             self.save_me();
         }
