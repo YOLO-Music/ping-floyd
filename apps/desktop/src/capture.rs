@@ -17,7 +17,6 @@ use tokio::sync::{oneshot, watch};
 pub type Preview = Option<Arc<RenderImage>>;
 
 /// The previews of your share and your camera.
-#[derive(Clone)]
 pub struct Previews {
     /// Your share's.
     pub screen: watch::Receiver<Preview>,
@@ -268,7 +267,13 @@ fn preview_bgra(
     } else {
         (4, stride * height)
     };
-    if w == 0 || h == 0 || stride < width * bytes_per_px || px.len() < needed {
+    // NV12's chroma pairs round an odd width up
+    let row = if nv12 {
+        width.next_multiple_of(2)
+    } else {
+        width * bytes_per_px
+    };
+    if w == 0 || h == 0 || stride < row || px.len() < needed {
         return None;
     }
     let mut out = Vec::with_capacity(w * h * 4);
@@ -430,6 +435,10 @@ mod tests {
             "stride under the width"
         );
         assert!(preview_bgra(0, 2, 2, &nv12, true, false).is_none());
+        assert!(
+            preview_bgra(3, 2, 3, &[0; 9], true, false).is_none(),
+            "odd NV12 width needs an even stride"
+        );
     }
 
     #[tokio::test]
