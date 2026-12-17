@@ -20,9 +20,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Every Linux check in one job (fmt, clippy, tests, depcheck, licences, the proto types, the wasm build, advisories and
+  # wrangler): one runner instead of five. Jobs took 2 to 7 min but waited up to 36 min for a free runner, so the job
+  # count was what slowed merges. The only required check (merges wait on this alone; Windows and Mac fix forward).
   rust-lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
@@ -30,22 +33,38 @@ jobs:
       - run: cargo fmt --all --check
       # pf-desktop (GPUI) is linted and tested on Windows and Mac below; Linux has no GPUI target here
       - run: cargo clippy --workspace --exclude pf-desktop --all-targets -- -D warnings
+      # the pf-proto tests export the TypeScript types into server/gen (.cargo/config.toml): start clean so drift shows
+      - run: rm -rf server/gen
       - run: cargo test --workspace --exclude pf-desktop
+      - name: Generated types match the committed ones (pf-proto, ADR-011)
+        run: |
+          git add --intent-to-add server/gen
+          git diff --exit-code -- server/gen || { echo "::error::server/gen is out of date: run cargo test -p pf-proto and commit it"; exit 1; }
+      - name: Generated types type-check
+        run: npx --yes -p typescript@5 tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler server/gen/*.ts
+      - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
       - run: cargo run -p depcheck
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check bans licenses sources
-
-  # advisories: a new RustSec entry must not turn a required check red with no code change
-  rust-advisories:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
+      # advisories: a new RustSec entry must not turn a required check red with no code change
       - uses: EmbarkStudios/cargo-deny-action@v2
+        continue-on-error: true
         with:
           command: check advisories
+      # pf-core's session against the room server on local wrangler dev (workerd on the runner; nothing is deployed).
+      # Not gating until it has been green for a week (#927).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: wrangler (not gating)
+        continue-on-error: true
+        run: |
+          (cd server && npm ci)
+          mkdir -p out/renderer # the wrangler.toml assets directory must exist; the test needs no web app
+          cargo test -p pf-core --test wrangler -- --ignored
 
   rust-windows:
     runs-on: windows-latest
@@ -69,55 +88,8 @@ jobs:
       - run: cargo test --workspace
       - run: cargo build -p pf-desktop
 
-  # pf-proto (ADR-011): the generated TypeScript types are checked in under server/gen; fail when they drift from the Rust types
-  proto-types:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@v2
-      # the export runs as part of the tests, into server/gen (.cargo/config.toml)
-      - run: rm -rf server/gen
-      - run: cargo test -p pf-proto
-      - name: Generated types match the committed ones
-        run: |
-          git add --intent-to-add server/gen
-          git diff --exit-code -- server/gen || { echo "::error::server/gen is out of date: run cargo test -p pf-proto and commit it"; exit 1; }
-      - name: Generated types type-check
-        run: npx --yes -p typescript@5 tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler server/gen/*.ts
-
-  rust-wasm:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
-
-  # pf-core's session against the room server on local wrangler dev (workerd on the runner; nothing is deployed).
-  # Not a required check until it has been green for a week (#927).
-  rust-wrangler:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: server/package-lock.json
-      - working-directory: server
-        run: npm ci
-      - run: mkdir -p out/renderer # wrangler.toml's assets directory must exist; the test needs no web app
-      - run: cargo test -p pf-core --test wrangler -- --ignored
-
-  # Velopack packages for Next (ADR-015, #888), uploaded as artifacts. Build-only: publishing next-v0.N.M
+  # Velopack packages for Next (ADR-015, #888), uploaded as artifacts with their SHA256SUMS-<os>.txt, which publishing
+  # must attach to the release for install.sh/install.ps1 (#964). Build-only: publishing next-v0.N.M
   # pre-releases to GitHub Releases is not wired yet.
   # Installers build after merge, not per PR (owner, 2026-12-16: merging was the bottleneck; these are the slowest jobs and
   # package-mac holds a scarce macOS runner). A red one on `rewrite` is fixed forward at once by the lead.
@@ -131,6 +103,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # install.sh (#964) end to end against fake local releases: installs ours, refuses tampered and wrongly signed
+      - run: bash apps/desktop/packaging/install-test.sh
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -145,10 +119,14 @@ jobs:
         env:
           MAC_SIGN_P12: ${{ secrets.MAC_SIGN_P12 }}
           MAC_SIGN_PASSWORD: ${{ secrets.MAC_SIGN_PASSWORD }}
+      # The release folder: the dmg, Velopack's files and SHA256SUMS-osx.txt, which install.sh checks (#964).
+      # The glob expands before the redirect makes the list, so the list leaves itself out.
+      - working-directory: target/pkg-mac
+        run: mv ./*.dmg releases/ && cd releases && shasum -a 256 -- * > SHA256SUMS-osx.txt
       - uses: actions/upload-artifact@v4
         with:
           name: next-mac
-          path: target/pkg-mac/*.dmg
+          path: target/pkg-mac/releases/
 
   package-windows:
     runs-on: windows-latest
@@ -173,6 +151,25 @@ jobs:
           mkdir -p target/pkg-win/bin && cp target/release/pf-desktop.exe target/pkg-win/bin/
           vpk pack --packId PingFloydNext --packVersion 0.0.${{ github.run_number }} --packTitle "Ping Floyd Next" \
             --mainExe pf-desktop.exe --packDir target/pkg-win/bin --outputDir target/pkg-win/releases
+          # SHA256SUMS-win.txt, which install.ps1 checks (#964); the glob expands before the redirect makes the list
+          cd target/pkg-win/releases && sha256sum -- * > SHA256SUMS-win.txt
+      # install.ps1 (#964) in Windows PowerShell 5.1 against a local copy of this release: installs, then refuses a tampered Setup
+      - shell: powershell
+        run: |
+          $feed = "$env:RUNNER_TEMP\feed"
+          Copy-Item target\pkg-win\releases $feed -Recurse
+          $server = Start-Process python -ArgumentList '-m', 'http.server', '8964', '--bind', '127.0.0.1', '--directory', $feed -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep 3
+            $env:PF_NEXT_BASE = 'http://127.0.0.1:8964'
+            $script = Get-Content -Raw apps\desktop\packaging\install.ps1
+            Invoke-Expression $script
+            if (-not (Test-Path "$env:LOCALAPPDATA\PingFloydNext\current\pf-desktop.exe")) { throw 'install.ps1 installed nothing' }
+            Add-Content "$feed\PingFloydNext-win-Setup.exe" 'tampered'
+            $refused = $false
+            try { Invoke-Expression $script } catch { if ("$_" -like '*was not installed*checksum*') { $refused = $true; "refused: $_" } else { throw } }
+            if (-not $refused) { throw 'install.ps1 ran a tampered Setup' }
+          } finally { Stop-Process $server.Id -ErrorAction SilentlyContinue }
       - uses: actions/upload-artifact@v4
         with:
           name: next-windows

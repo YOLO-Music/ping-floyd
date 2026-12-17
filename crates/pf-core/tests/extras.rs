@@ -979,7 +979,8 @@ async fn another_device_of_our_account_is_us_for_unread() {
     s.to_client
         .send(json!({"t":"members","members":m}).to_string())
         .unwrap();
-    core.people.wait_for(|p| p.members.len() == 3).await.unwrap();
+    // one account is one person (#950): alice's two devices are one row
+    core.people.wait_for(|p| p.members.len() == 2).await.unwrap();
     s.to_client
         .send(json!({"t":"chat","msg":msg(2, 7, "alice", "from my phone", 2000, json!({}))}).to_string())
         .unwrap();
