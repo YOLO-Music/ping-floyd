@@ -13,12 +13,14 @@ mod jam;
 mod null;
 mod os;
 mod shm;
+mod voices;
 mod wire;
 
 pub use client::{CallReader, Client, Config, FriendWriter, Friends, JamHandle, Notice};
 pub use error::Error;
 pub use host::serve;
-pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES};
+pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES, VOICES};
+pub use voices::{Kind, Played, Sound, Voices};
 pub use wire::{
     BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, JamArmTake,
     JamPiece, JamTakeDone, JamTrack, MixSpec, Request, SlotSpec, StripSpec,
