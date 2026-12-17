@@ -1,0 +1,5 @@
+[
+  {"t":"error","msg":"Wrong password"},
+  {"t":"error","msg":"Ask someone in it for an invite.","code":"privateServer"},
+  {"t":"error","msg":"The room was deleted.","code":"deleted"}
+]
