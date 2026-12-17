@@ -4163,6 +4163,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-segmentation",
  "velopack",
+ "windows 0.62.2",
 ]
 
 [[package]]
