@@ -7,6 +7,7 @@
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command as Proc, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pf_core::{
@@ -16,9 +17,25 @@ use tokio::sync::{Notify, mpsc, watch};
 
 struct Wrangler(Child, u16);
 
+/// A free port below every OS's ephemeral range (Linux's starts at 32768). A port the OS hands out (`:0`) can be handed
+/// again to the parallel test's wrangler or workerd for its own sockets, which then keeps ours from starting or answers
+/// our probe instead of it.
+fn free_port() -> u16 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let n = std::process::id()
+            .wrapping_mul(7919)
+            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 20_000 + u16::try_from(n % 12_000).unwrap();
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 impl Wrangler {
     fn start() -> Self {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = free_port();
         let server = concat!(env!("CARGO_MANIFEST_DIR"), "/../../server");
         let state = std::env::temp_dir().join(format!("pf-core-wrangler-{port}"));
         let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
@@ -32,6 +49,9 @@ impl Wrangler {
                 "127.0.0.1",
                 "--port",
                 &port.to_string(),
+                // its own: by default every wrangler dev takes 9229 if it looks free, and of two starting at once one fails
+                "--inspector-port",
+                &free_port().to_string(),
                 "--persist-to",
             ])
             .arg(state)
@@ -40,8 +60,11 @@ impl Wrangler {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let w = Self(child, port);
+        let mut w = Self(child, port);
         for _ in 0..240 {
+            if let Ok(Some(status)) = w.0.try_wait() {
+                panic!("wrangler dev exited: {status}");
+            }
             if TcpStream::connect(("127.0.0.1", port)).is_ok() {
                 return w;
             }
