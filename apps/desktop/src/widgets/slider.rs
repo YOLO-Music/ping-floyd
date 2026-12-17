@@ -132,7 +132,7 @@ pub fn slider(
         })
         .w(px(200.))
         .h(px(24.))
-        .bg(rgb(0x0058_5b70))
+        .bg(rgb(crate::palette::pal().row))
         .child(
             canvas(
                 move |b, _, _| track.set(b),
@@ -150,7 +150,12 @@ pub fn slider(
             .size_full()
             .absolute(),
         )
-        .child(div().h_full().w(gpui::relative(frac as f32)).bg(rgb(0x0089_b4fa)))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(frac as f32))
+                .bg(rgb(crate::palette::pal().accent)),
+        )
 }
 
 #[cfg(test)]

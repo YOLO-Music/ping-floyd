@@ -486,7 +486,7 @@ impl Shell {
                             .top_0()
                             .size(px(7.))
                             .rounded_full()
-                            .bg(rgb(0x00f2_3f43)),
+                            .bg(rgb(crate::palette::DND)),
                     )
                 })
                 .on_click(cx.listener(|s, _, w, cx| s.bell_dialog(w, cx))),

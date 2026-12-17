@@ -11,7 +11,7 @@ use gpui::{
     rgb, size,
 };
 
-use crate::theme::ACCENT;
+use crate::palette::pal;
 use pf_core::chat::compose::{self, Edit, Mark, Marks};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -553,10 +553,10 @@ fn styled(base: &TextRun, len: usize, marks: Marks, syntax: bool) -> TextRun {
     }
     if on(Mark::Code) || on(Mark::Block) {
         r.font.family = MONO.into();
-        r.background_color = Some(hsla(0., 0., 1., 0.08));
+        r.background_color = Some(rgb(pal().row).into());
     }
     if on(Mark::Link) {
-        r.color = rgb(ACCENT).into();
+        r.color = rgb(pal().accent).into();
     }
     if on(Mark::Spoiler) {
         r.background_color = Some(hsla(0., 0., 0., 0.45));
@@ -840,7 +840,7 @@ impl Editor {
             let rect = |x0: Pixels, y0: Pixels, x1: Pixels, y1: Pixels| {
                 fill(
                     Bounds::from_corners(bounds.origin + point(x0, y0), bounds.origin + point(x1, y1)),
-                    hsla(0.6, 0.9, 0.6, 0.35),
+                    gpui::Hsla::from(rgb(pal().accent)).opacity(0.35),
                 )
             };
             if a.y == b.y {
@@ -857,7 +857,7 @@ impl Editor {
             let run = TextRun {
                 len: self.placeholder.len(),
                 font: style.font(),
-                color: hsla(0., 0., 1., 0.35),
+                color: rgb(pal().muted).into(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -877,7 +877,10 @@ impl Editor {
         }
         let caret = self.point_for(self.cursor_offset()).unwrap_or_default();
         if focused && sel.is_empty() {
-            window.paint_quad(fill(Bounds::new(bounds.origin + caret, size(px(2.), lh)), rgb(ACCENT)));
+            window.paint_quad(fill(
+                Bounds::new(bounds.origin + caret, size(px(2.), lh)),
+                rgb(pal().accent),
+            ));
         }
         if std::mem::take(&mut self.reveal) {
             self.reveal_caret(caret, lh, window);

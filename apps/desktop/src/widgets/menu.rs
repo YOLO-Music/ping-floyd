@@ -195,8 +195,8 @@ impl Render for Menu {
                 .gap_2()
                 .rounded(px(4.))
                 .text_color(rgb(if danger { 0x00f3_8ba8 } else { 0x00cd_d6f4 }))
-                .when(lit, |d| d.bg(rgb(0x0045_475a)))
-                .hover(|s| s.bg(rgb(0x0045_475a)))
+                .when(lit, |d| d.bg(rgb(crate::palette::pal().row)))
+                .hover(|s| s.bg(rgb(crate::palette::pal().row)))
                 .child(div().w(px(16.)).child(match check {
                     Some(true) => "✓",
                     _ => "",
@@ -206,7 +206,7 @@ impl Render for Menu {
                 r = r.aria_toggled(on.into());
             }
             if let Some(h) = hint {
-                r = r.child(div().text_color(rgb(0x00a6_adc8)).child(h));
+                r = r.child(div().text_color(rgb(crate::palette::pal().muted)).child(h));
             }
             r.on_click(cx.listener(move |m, _, w, cx| m.pick(i, w, cx)))
         };
@@ -252,9 +252,9 @@ impl Render for Menu {
             .max_w(px(320.))
             .p(px(6.))
             .rounded(px(8.))
-            .bg(rgb(0x0018_1825))
+            .bg(rgb(crate::palette::pal().deep))
             .border_1()
-            .border_color(rgb(0x0045_475a))
+            .border_color(rgb(crate::palette::pal().row))
             .shadow_md()
             .flex()
             .flex_col()

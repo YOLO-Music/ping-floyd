@@ -18,7 +18,7 @@ use pf_proto::{MemberId, Profile};
 
 use super::Shell;
 use crate::me::MeFile;
-use crate::theme::{BG, DND, IDLE, MUTED, OFFLINE, ONLINE, PANEL, SURFACE, TEXT};
+use crate::palette::{DND, IDLE, OFFLINE, ONLINE, pal};
 use crate::widgets::TextInput;
 use crate::widgets::a11y::{FocusRule, focus_ring};
 
@@ -189,7 +189,7 @@ pub(crate) fn avatar(name: &str, pic: Option<&str>, shown: Option<Shown>, size: 
                 .size(px(dot))
                 .rounded_full()
                 .border_2()
-                .border_color(rgb(PANEL))
+                .border_color(rgb(pal().panel))
                 .bg(rgb(dot_color(s))),
         );
     }
@@ -274,8 +274,8 @@ impl Render for Tip {
         div()
             .px_2()
             .py_1()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(pal().bg))
+            .text_color(rgb(pal().text))
             .child(self.0.clone())
     }
 }
@@ -449,12 +449,14 @@ impl Shell {
             .items_center()
             .gap_1()
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(pal().muted))
             .when(p.admin, |d| {
                 d.child(crate::widgets::icon("crown", 14., rgb(crate::palette::AMBER)))
             })
             .when(p.is_me, |d| d.child("you"))
-            .when(in_voice, |d| d.child(crate::widgets::icon("volume-2", 14., rgb(MUTED))));
+            .when(in_voice, |d| {
+                d.child(crate::widgets::icon("volume-2", 14., rgb(pal().muted)))
+            });
         let (id, t) = (p.id.clone(), cx.weak_entity());
         let open = move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
             t.update(cx, |s, cx| s.open_person(&id, w, cx)).ok();
@@ -466,7 +468,13 @@ impl Shell {
             .min_w(px(0.))
             .child(styled_name(&p.name, p.profile.as_ref()).truncate());
         if !line.is_empty() {
-            who = who.child(div().text_size(px(12.)).text_color(rgb(MUTED)).truncate().child(line));
+            who = who.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(pal().muted))
+                    .truncate()
+                    .child(line),
+            );
         }
         focus_ring(
             div()
@@ -484,7 +492,7 @@ impl Shell {
         .px_1()
         .py(px(2.))
         .when(shown == Shown::Offline || p.ghost, |d| d.opacity(0.5))
-        .hover(|d| d.bg(rgb(SURFACE)))
+        .hover(|d| d.bg(rgb(pal().row)))
         .on_click(open)
         .on_mouse_down(MouseButton::Right, move |e, w, cx| {
             let (id, pos) = (id2.clone(), e.position);
@@ -513,7 +521,7 @@ impl Shell {
         .gap_1()
         .text_size(px(12.))
         .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(pal().muted))
         .pt_4()
         .pb_1()
         .on_click(move |_, _, cx| {
@@ -526,7 +534,7 @@ impl Shell {
         .child(crate::widgets::icon(
             if folded { "chevron-right" } else { "chevron-down" },
             12.,
-            rgb(MUTED),
+            rgb(pal().muted),
         ))
         .child(title.to_uppercase())
         .into_any_element()
@@ -644,7 +652,7 @@ impl Shell {
                 div()
                     .id("me-status")
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .truncate()
                     .when(line.is_empty(), gpui::Styled::hidden)
                     .child(line),

@@ -14,12 +14,8 @@ use pf_core::chat::tools::{self, Action};
 use pf_core::{ChatVm, Command, Delivery, MessageVm, PollVm};
 use pf_proto::{Ms, MsgId, Reply, Src};
 
-use super::{ERROR, PANEL, Shell, time};
+use super::{Shell, pal, time};
 use crate::widgets::{Editor, MenuItem, editor};
-
-const MUTED: u32 = 0x00a6_adc8;
-const ACCENT: u32 = 0x0089_b4fa;
-const HOVER: u32 = 0x0028_2839;
 
 /// What the list's rows need, snapshotted each frame (the list builds rows outside the shell's borrow).
 struct RowCtx {
@@ -273,15 +269,17 @@ impl Shell {
                     .justify_end()
                     .gap_2()
                     .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
-                    .child(super::button("delete", "Delete").bg(rgb(ERROR)).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            s.send_command(Command::Delete {
-                                channel: channel.clone(),
-                                id: id.clone(),
-                            });
-                            s.close_modal(w, cx);
-                        },
-                    )))
+                    .child(
+                        super::button("delete", "Delete")
+                            .bg(rgb(pal().error))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.send_command(Command::Delete {
+                                    channel: channel.clone(),
+                                    id: id.clone(),
+                                });
+                                s.close_modal(w, cx);
+                            })),
+                    )
                     .into_any_element()
             },
             window,
@@ -342,7 +340,7 @@ impl Shell {
                     .map_or_default(|c| c.pins.clone());
                 if pins.is_empty() {
                     return div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(pal().muted))
                         .child("No pinned messages yet.")
                         .into_any_element();
                 }
@@ -465,7 +463,7 @@ impl Shell {
                 .role(Role::Status)
                 .h(px(18.))
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .children(typing),
         );
         if let Some(r) = &self.reply {
@@ -474,7 +472,7 @@ impl Shell {
                     .flex()
                     .gap_2()
                     .px_2()
-                    .bg(rgb(PANEL))
+                    .bg(rgb(pal().panel))
                     .child(div().flex_1().child(format!("Replying to {}", r.name)))
                     .child(
                         div()
@@ -511,8 +509,8 @@ impl Shell {
                 .flex()
                 .gap_2()
                 .px_2()
-                .bg(rgb(ACCENT))
-                .text_color(rgb(0x001e_1e2e))
+                .bg(rgb(pal().accent))
+                .text_color(rgb(pal().on_accent))
                 .child(div().flex_1().child(look::new_since(n, &when)))
                 .child(
                     div()
@@ -600,12 +598,12 @@ fn pick_row(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpu
         .px_2()
         .py_1()
         .rounded(px(4.))
-        .hover(|s| s.bg(rgb(0x0045_475a)))
+        .hover(|s| s.bg(rgb(pal().row)))
         .child(label)
 }
 
 fn divider(id: impl Into<gpui::ElementId>, text: String, color: u32) -> AnyElement {
-    let line = if color == ERROR { color } else { super::pal().row }; // the New line is red throughout
+    let line = if color == pal().error { color } else { super::pal().row }; // the New line is red throughout
     div()
         .id(id)
         .role(Role::Label)
@@ -655,12 +653,12 @@ fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &mut App) -> 
             )
             .child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child(format!("This is the start of the #{} channel.", ch.name)),
             )
             .into_any_element(),
-        Some(Row::Day(ts)) => divider(("day", i), time::long_date(ts), MUTED),
-        Some(Row::New) => divider("new-line", "New".into(), ERROR),
+        Some(Row::Day(ts)) => divider(("day", i), time::long_date(ts), pal().muted),
+        Some(Row::New) => divider("new-line", "New".into(), pal().error),
         Some(Row::Message { index, cont }) => ch.messages.get(*index).map_or_else(
             || div().into_any_element(),
             |m| message_row(ctx, &ch.name, m, *cont, window, cx),
@@ -693,7 +691,7 @@ fn message_row(
         .pb(px(1.))
         .flex()
         .flex_col()
-        .when(lit || hovered, |d| d.bg(rgb(HOVER)))
+        .when(lit || hovered, |d| d.bg(rgb(pal().hover)))
         .on_hover({
             let (t, k) = (this.clone(), key.clone());
             move |on, _, cx| {
@@ -742,7 +740,7 @@ fn message_row(
                 .role(Role::Button)
                 .aria_label("Show the message this replies to")
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(format!("↪ {}: {}", r.name, r.text))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -765,14 +763,14 @@ fn message_row(
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child(time::clock(&m.ts)),
             );
         if m.edited {
-            by = by.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child("(edited)"));
+            by = by.child(div().text_size(px(12.)).text_color(rgb(pal().muted)).child("(edited)"));
         }
         if m.pinned {
-            by = by.child(crate::widgets::icon("pin", 14., rgb(MUTED)));
+            by = by.child(crate::widgets::icon("pin", 14., rgb(pal().muted)));
         }
         row = row.child(by);
     }
@@ -780,7 +778,7 @@ fn message_row(
         row = row.child(
             div()
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(format!("Forwarded from {} in #{}", f.name, f.channel)),
         );
     }
@@ -812,7 +810,7 @@ fn message_row(
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(pal().muted))
                         .child("Enter saves, Esc cancels"),
                 ),
         );
@@ -827,7 +825,7 @@ fn message_row(
             div()
                 .p_2()
                 .rounded(px(6.))
-                .bg(rgb(PANEL))
+                .bg(rgb(pal().panel))
                 .child(format!("📎 {} ({})", f.name, f.size)),
         );
     }
@@ -845,7 +843,7 @@ fn message_row(
                     .px_2()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(if r.mine { ACCENT } else { 0x0045_475a }))
+                    .border_color(rgb(if r.mine { pal().link } else { pal().row }))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -864,17 +862,22 @@ fn message_row(
     }
     if m.delivery == Delivery::Failed {
         let (t, k, c) = (this.clone(), key.clone(), channel.to_owned());
-        row = row.child(div().flex().gap_2().text_color(rgb(ERROR)).child("Not sent").child(
-            super::button("retry", "Retry").on_click(move |_, _, cx| {
-                t.update(cx, |s, _| {
-                    s.send_command(Command::Retry {
-                        channel: c.clone(),
-                        key: k.clone(),
-                    });
-                })
-                .ok();
-            }),
-        ));
+        row = row.child(
+            div()
+                .flex()
+                .gap_2()
+                .text_color(rgb(pal().error))
+                .child("Not sent")
+                .child(super::button("retry", "Retry").on_click(move |_, _, cx| {
+                    t.update(cx, |s, _| {
+                        s.send_command(Command::Retry {
+                            channel: c.clone(),
+                            key: k.clone(),
+                        });
+                    })
+                    .ok();
+                })),
+        );
     }
     if (hovered || lit) && m.id.is_some() {
         row = row.child(tools_bar(ctx, m, cx));
@@ -897,7 +900,7 @@ fn body(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> AnyElement {
     };
     let b = super::rich::message_body(m, &bc, &ctx.rich, cx);
     if m.delivery == Delivery::Pending {
-        return div().text_color(rgb(MUTED)).child(b).into_any_element();
+        return div().text_color(rgb(pal().muted)).child(b).into_any_element();
     }
     b
 }
@@ -907,7 +910,7 @@ fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm)
     let mut card = div()
         .p_2()
         .rounded(px(6.))
-        .bg(rgb(PANEL))
+        .bg(rgb(pal().panel))
         .flex()
         .flex_col()
         .gap_1()
@@ -933,7 +936,7 @@ fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm)
             .py_1()
             .rounded(px(4.))
             .border_1()
-            .border_color(rgb(if mine { ACCENT } else { 0x0045_475a }))
+            .border_color(rgb(if mine { pal().link } else { pal().row }))
             .child(
                 div()
                     .absolute()
@@ -941,7 +944,7 @@ fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm)
                     .left_0()
                     .h_full()
                     .w(gpui::relative(pct))
-                    .bg(rgb(0x0045_475a)),
+                    .bg(rgb(pal().row)),
             )
             .child(
                 div()
@@ -974,7 +977,7 @@ fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm)
     } else {
         format!("{total} vote{}", if total == 1 { "" } else { "s" })
     };
-    card.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(foot))
+    card.child(div().text_size(px(12.)).text_color(rgb(pal().muted)).child(foot))
         .into_any_element()
 }
 

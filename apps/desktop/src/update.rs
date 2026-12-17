@@ -183,7 +183,7 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
                 .px_3()
                 .py_1()
                 .min_w(px(120.))
-                .bg(rgb(0x0045_475a))
+                .bg(rgb(crate::palette::pal().row))
                 .on_click(move |_, w, cx| on_press(w, cx))
                 .child(label),
         );

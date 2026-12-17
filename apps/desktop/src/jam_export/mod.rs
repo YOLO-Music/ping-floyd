@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 
 use run::{Ask, Dest, Note, done_text, downloads};
 
-use crate::theme::{ACCENT, ERROR, ON_ACCENT, PANEL, SURFACE as OFF, TEXT};
+use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 
 /// What the popover exports from.
@@ -197,7 +197,7 @@ impl ExportPopover {
                 div()
                     .id("export-status")
                     .role(Role::Alert)
-                    .text_color(rgb(ERROR))
+                    .text_color(rgb(pal().error))
                     .child(t.clone()),
             ),
             Status::Saved { text, last } => {
@@ -215,7 +215,7 @@ impl ExportPopover {
                                 .aria_label("Show in folder")
                                 .focusable()
                                 .tab_stop(true)
-                                .text_color(rgb(ACCENT))
+                                .text_color(rgb(pal().accent))
                                 .child("Show in folder")
                                 .on_click(move |_, _, cx| cx.reveal_path(&last)),
                         ),
@@ -256,8 +256,8 @@ impl ExportPopover {
             .px_3()
             .py_1()
             .rounded_md()
-            .bg(rgb(if on { ACCENT } else { OFF }))
-            .text_color(rgb(if on { ON_ACCENT } else { TEXT }))
+            .bg(rgb(if on { pal().accent } else { pal().row }))
+            .text_color(rgb(if on { pal().on_accent } else { pal().text }))
             .child(label)
             .on_click(cx.listener(move |p, _, _, cx| {
                 if !p.busy() {
@@ -336,13 +336,11 @@ impl Render for ExportPopover {
             .flex()
             .gap_2()
             .items_center()
-            .child(
-                div()
-                    .w(px(28.))
-                    .h(px(16.))
-                    .rounded_full()
-                    .bg(rgb(if self.normalize { ACCENT } else { OFF })),
-            )
+            .child(div().w(px(28.)).h(px(16.)).rounded_full().bg(rgb(if self.normalize {
+                pal().accent
+            } else {
+                pal().row
+            })))
             .child("Normalize to −1 dBFS")
             .on_click(cx.listener(|p, _, _, cx| {
                 if !p.busy() {
@@ -359,8 +357,8 @@ impl Render for ExportPopover {
             .px_3()
             .py_1()
             .rounded_md()
-            .bg(rgb(if self.busy() { OFF } else { ACCENT }))
-            .text_color(rgb(ON_ACCENT))
+            .bg(rgb(if self.busy() { pal().row } else { pal().accent }))
+            .text_color(rgb(pal().on_accent))
             .child(if self.stems { "Export stems…" } else { "Export…" })
             .on_click(cx.listener(|p, _, _, cx| p.go(cx)));
         let close = focus_ring(div().id("export-close"))
@@ -387,8 +385,8 @@ impl Render for ExportPopover {
             .flex()
             .flex_col()
             .gap_2()
-            .bg(rgb(PANEL))
-            .text_color(rgb(TEXT))
+            .bg(rgb(pal().panel))
+            .text_color(rgb(pal().text))
             .rounded_md()
             .child(div().flex().justify_between().child("Export").child(close))
             .child(row("What", what))

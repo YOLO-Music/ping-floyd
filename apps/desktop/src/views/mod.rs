@@ -49,7 +49,6 @@ use crate::widgets::{Editor, TextInput};
 use crate::{APP_NAME, write_bench_line};
 
 use crate::prefs::{self, Prefs};
-use crate::theme::{ERROR, PANEL, TEXT};
 
 /// What start-up hands the shell.
 pub struct Wiring {

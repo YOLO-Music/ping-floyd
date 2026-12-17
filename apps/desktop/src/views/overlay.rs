@@ -115,7 +115,7 @@ impl Shell {
                 .max_h(gpui::relative(0.9))
                 .p(px(24.))
                 .rounded(px(12.))
-                .bg(rgb(0x0018_1825))
+                .bg(rgb(crate::palette::pal().deep))
                 .flex()
                 .flex_col()
                 .gap_3()

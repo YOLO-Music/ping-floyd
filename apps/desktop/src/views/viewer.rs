@@ -10,7 +10,7 @@ use gpui::{
 
 use super::rich::{Rich, open_link};
 use crate::images::{Load, size_of};
-use crate::theme::{MUTED, PANEL};
+use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 
 /// The open picture and how it's zoomed.
@@ -266,7 +266,7 @@ fn bar(link: &str, scale: f32, this: &WeakEntity<Rich>) -> impl IntoElement {
             .tab_stop(true)
             .px_2()
             .rounded_md()
-            .bg(rgb(PANEL))
+            .bg(rgb(pal().panel))
             .cursor_pointer()
             .child(label)
     };
@@ -281,7 +281,7 @@ fn bar(link: &str, scale: f32, this: &WeakEntity<Rich>) -> impl IntoElement {
         .gap_2()
         .child(
             div()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(format!("{}%", (scale * 100.).round())),
         );
     if !link.is_empty() {

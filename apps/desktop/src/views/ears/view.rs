@@ -12,7 +12,7 @@ use gpui::{
 use pf_proto::MemberId;
 
 use super::{CardVoiceVm, Ears, EarsVm, FLOOR_DB, FaderVm, GraphVm, JAM_TIP, with_db, with_mute_toggled};
-use crate::theme::{ACCENT, ERROR, MUTED, PANEL, SURFACE, TEXT};
+use crate::palette::pal;
 use crate::views::call_model::CallAction;
 use crate::views::call_view::{GREEN, OnAction, TILE};
 use crate::widgets::a11y::{FocusRule, focus_ring};
@@ -44,8 +44,8 @@ fn lamp(
         .px_2()
         .rounded_md()
         .text_xs()
-        .bg(rgb(if on { ERROR } else { SURFACE }))
-        .text_color(rgb(if on { PANEL } else { TEXT }))
+        .bg(rgb(if on { pal().error } else { pal().row }))
+        .text_color(rgb(if on { pal().panel } else { pal().text }))
         .child(text)
 }
 
@@ -124,7 +124,7 @@ fn fader_row(
                 .child(div().w(px(76.)).child(f.title))
                 .child(mute)
                 .child(div().flex_1())
-                .child(div().text_xs().text_color(rgb(MUTED)).child(f.value.clone())),
+                .child(div().text_xs().text_color(rgb(pal().muted)).child(f.value.clone())),
         )
         .child(fader)
         // the hairline meter: what they send, before our fader (the card has none)
@@ -133,7 +133,7 @@ fn fader_row(
                 div()
                     .w(px(200.))
                     .h(px(2.))
-                    .bg(rgb(SURFACE))
+                    .bg(rgb(pal().row))
                     .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
             )
         })
@@ -168,7 +168,7 @@ fn graph(key: &str, g: &GraphVm, w: f32, h: f32, window: &mut Window, cx: &mut A
                 }
             }
             if let Ok(p) = path.build() {
-                window.paint_path(p, rgb(ACCENT));
+                window.paint_path(p, rgb(pal().accent));
             }
         },
     )
@@ -201,7 +201,7 @@ fn graph(key: &str, g: &GraphVm, w: f32, h: f32, window: &mut Window, cx: &mut A
                 })
                 .child(plot),
         )
-        .child(div().text_xs().text_color(rgb(MUTED)).child(text))
+        .child(div().text_xs().text_color(rgb(pal().muted)).child(text))
 }
 
 /// The quick popover at `at` (beside what was clicked), kept on screen; Escape or a click outside closes it.
@@ -223,8 +223,8 @@ fn ears_popover(
         .w(px(240.))
         .rounded_lg()
         .overflow_hidden()
-        .bg(rgb(PANEL))
-        .text_color(rgb(TEXT))
+        .bg(rgb(pal().panel))
+        .text_color(rgb(pal().text))
         .text_sm()
         // stopped here, so a click on the tile that opened it closes it rather than opening it again
         .on_mouse_down_out(move |_, w, cx| {
@@ -343,13 +343,13 @@ pub fn card_voice(
 ) -> gpui::Div {
     let mut out = div().flex().flex_col().gap_2();
     if let Some(d) = &vm.delay {
-        out = out.child(div().text_color(rgb(MUTED)).child(d.clone()));
+        out = out.child(div().text_color(rgb(pal().muted)).child(d.clone()));
     }
     if let Some(g) = &vm.graph {
         out = out.child(graph("card", g, 280.0, 56.0, window, cx));
     }
     if vm.jam_tip {
-        out = out.child(div().text_xs().text_color(rgb(MUTED)).child(JAM_TIP));
+        out = out.child(div().text_xs().text_color(rgb(pal().muted)).child(JAM_TIP));
     }
     let mut row = div().flex().flex_col().gap_2();
     if let Some(f) = &vm.volume {

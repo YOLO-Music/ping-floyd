@@ -10,11 +10,9 @@ use gpui::{
 use pf_core::{CameraRes, ShareCommand, ShareCore, ShareFps, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Thumb};
 use tokio::sync::mpsc;
 
-use super::{ERROR, PANEL, Shell, button};
+use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
 
-const ACCENT: u32 = 0x0058_65f2;
-const OFF: u32 = 0x0040_4249;
 const LIVE: u32 = 0x00fa_777c;
 
 /// What the shell keeps for screen share and camera.
@@ -84,8 +82,8 @@ fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, on: bool)
         .px_3()
         .py_1()
         .rounded_md()
-        .bg(rgb(if on { ACCENT } else { OFF }))
-        .text_color(rgb(if on { 0x001e_1e2e } else { super::TEXT }))
+        .bg(rgb(if on { pal().accent } else { pal().row }))
+        .text_color(rgb(if on { 0x001e_1e2e } else { pal().text }))
         .child(label)
 }
 
@@ -119,12 +117,18 @@ fn dialog(label: &'static str) -> gpui::Stateful<gpui::Div> {
         .flex()
         .flex_col()
         .gap_3()
-        .bg(rgb(PANEL))
+        .bg(rgb(pal().panel))
         .rounded_md()
 }
 
 fn error(id: &'static str, e: Option<&String>) -> Option<gpui::Stateful<gpui::Div>> {
-    e.map(|e| div().id(id).role(Role::Alert).text_color(rgb(ERROR)).child(e.clone()))
+    e.map(|e| {
+        div()
+            .id(id)
+            .role(Role::Alert)
+            .text_color(rgb(pal().error))
+            .child(e.clone())
+    })
 }
 
 /// A video picture, or what to say instead.
@@ -447,10 +451,10 @@ impl Shell {
                     .w(px(34.))
                     .h(px(18.))
                     .rounded_full()
-                    .bg(rgb(if o.sound { ACCENT } else { OFF }))
+                    .bg(rgb(if o.sound { pal().accent } else { pal().row }))
                     .flex()
                     .when(o.sound, gpui::Styled::justify_end)
-                    .child(div().size(px(18.)).rounded_full().bg(rgb(super::TEXT))),
+                    .child(div().size(px(18.)).rounded_full().bg(rgb(pal().text))),
             )
             .child(if o.sound {
                 "Include computer sound: on"
@@ -515,8 +519,8 @@ impl Shell {
             .gap_1()
             .rounded_md()
             .border_2()
-            .border_color(rgb(if selected { ACCENT } else { PANEL }))
-            .bg(rgb(OFF))
+            .border_color(rgb(if selected { pal().accent } else { pal().panel }))
+            .bg(rgb(pal().row))
             .child(div().h(px(100.)).bg(rgb(0x0011_111b)).child(video(&thumb, "")))
             .child(div().truncate().child(s.title.clone()))
             .child(div().text_size(px(12.)).truncate().child(kind))
@@ -609,8 +613,8 @@ impl Shell {
             .gap_2()
             .child(
                 button(cancel_id, "Cancel")
-                    .bg(rgb(OFF))
-                    .text_color(rgb(super::TEXT))
+                    .bg(rgb(pal().row))
+                    .text_color(rgb(pal().text))
                     .on_click(sends(cx, cancel)),
             )
             .child(primary)
@@ -632,7 +636,7 @@ impl Render for PopOut {
             .flex()
             .flex_col()
             .bg(rgb(0x0011_111b))
-            .text_color(rgb(super::TEXT))
+            .text_color(rgb(pal().text))
             .child(crate::widgets::title_bar::title_bar(self.title.clone(), window))
             .child(
                 div()

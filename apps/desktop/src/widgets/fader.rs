@@ -133,7 +133,7 @@ pub fn fader(
         .h(px(FADER_H))
         .flex_none()
         .relative()
-        .bg(rgb(0x0031_3244))
+        .bg(rgb(crate::palette::pal().row))
         .child(
             canvas(
                 move |b, _, _| track.set(b),
@@ -160,7 +160,7 @@ pub fn fader(
                 .right_0()
                 .top(gpui::relative(zero))
                 .h(px(1.))
-                .bg(rgb(0x00a6_adc8)),
+                .bg(rgb(crate::palette::pal().muted)),
         )
         .child(
             div()
@@ -170,7 +170,7 @@ pub fn fader(
                 .bottom(gpui::relative(frac))
                 .h(px(8.))
                 .mb(px(-4.))
-                .bg(rgb(0x00cd_d6f4)),
+                .bg(rgb(crate::palette::pal().text)),
         )
 }
 

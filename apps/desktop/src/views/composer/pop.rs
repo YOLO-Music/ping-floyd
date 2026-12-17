@@ -7,10 +7,8 @@ use gpui::{
 use pf_core::chat::{slash, suggest};
 
 use super::super::{FocusNext, Shell};
-use crate::theme::{MUTED, SURFACE};
+use crate::palette::pal;
 use crate::widgets::editor;
-
-const POP_BG: u32 = 0x0018_1825;
 
 /// Today's list shows this many at most.
 const SHOWN: usize = 8;
@@ -175,9 +173,9 @@ impl Shell {
                 .gap_2()
                 .px_2()
                 .py_1()
-                .bg(rgb(if on { SURFACE } else { POP_BG }))
+                .bg(rgb(if on { pal().row } else { pal().deep }))
                 .child(it.label.clone())
-                .child(div().text_color(rgb(MUTED)).child(it.help.clone()))
+                .child(div().text_color(rgb(pal().muted)).child(it.help.clone()))
                 .on_click(cx.listener(move |s, _, w, cx| s.pick(i, w, cx)))
         });
         Some(
@@ -191,7 +189,7 @@ impl Shell {
                 .right_0()
                 .occlude()
                 .rounded(px(6.))
-                .bg(rgb(POP_BG))
+                .bg(rgb(pal().deep))
                 .children(rows)
                 .into_any_element(),
         )

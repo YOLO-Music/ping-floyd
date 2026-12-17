@@ -10,7 +10,7 @@ use pf_proto::MemberId;
 
 use super::Shell;
 use super::people::{avatar, pic_image, styled_name};
-use crate::theme::{ACCENT, ERROR, MUTED, ON_ACCENT, SURFACE};
+use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 
 impl Shell {
@@ -91,7 +91,7 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .px_1()
-                .when(open, |r| r.bg(rgb(SURFACE)))
+                .when(open, |r| r.bg(rgb(pal().row)))
                 .when(d.unread > 0, |r| r.font_weight(gpui::FontWeight::BOLD))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
@@ -121,8 +121,8 @@ impl Shell {
                             div()
                                 .px_1()
                                 .rounded_md()
-                                .bg(rgb(ERROR))
-                                .text_color(rgb(ON_ACCENT))
+                                .bg(rgb(pal().error))
+                                .text_color(rgb(pal().on_accent))
                                 .child(d.unread.to_string()),
                         )
                     }),
@@ -179,7 +179,7 @@ impl Shell {
             ))
             .child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child("Direct messages aren't saved: they're gone when either of you leaves or reloads."),
             );
         let rows = d.messages.iter().map(|m| self.dm_row(d, m, cx));
@@ -196,7 +196,7 @@ impl Shell {
                     .flex()
                     .gap_2()
                     .child(styled_name(&format!("@{}", d.name), profile))
-                    .child(div().text_color(rgb(MUTED)).child(line)),
+                    .child(div().text_color(rgb(pal().muted)).child(line)),
             )
             .child(
                 div()
@@ -217,7 +217,7 @@ impl Shell {
             div()
                 .id("dm-gone")
                 .role(Role::Status)
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(format!("{} left the room: messages can't reach them.", d.name))
                 .into_any_element()
         } else {
@@ -246,7 +246,7 @@ impl Shell {
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().text_color(rgb(ERROR)).child("Not sent"))
+                    .child(div().text_color(rgb(pal().error)).child("Not sent"))
                     .child(
                         focus_ring(
                             div()
@@ -257,8 +257,8 @@ impl Shell {
                                 .tab_stop(true),
                         )
                         .px_2()
-                        .bg(rgb(ACCENT))
-                        .text_color(rgb(ON_ACCENT))
+                        .bg(rgb(pal().accent))
+                        .text_color(rgb(pal().on_accent))
                         .child("Retry")
                         .on_click(move |_, _, cx| {
                             t.update(cx, |s, _| {

@@ -16,7 +16,7 @@ use pf_proto::{AdminReq, MemberId, Ms, Presence, Profile};
 use super::Shell;
 use super::people::{avatar, font_family, next_midnight, now_ms, styled_name};
 use crate::me::avatar_from;
-use crate::theme::{ACCENT, BG, CAUTION, ERROR, MUTED, ON_ACCENT, PANEL, POSITIVE, SURFACE, TEXT};
+use crate::palette::pal;
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::{focus_ring, toggle};
 
@@ -52,8 +52,8 @@ fn btn(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: boo
     .px_3()
     .py_1()
     .rounded_md()
-    .bg(rgb(if primary { ACCENT } else { SURFACE }))
-    .text_color(rgb(if primary { ON_ACCENT } else { TEXT }))
+    .bg(rgb(if primary { pal().accent } else { pal().row }))
+    .text_color(rgb(if primary { pal().on_accent } else { pal().text }))
     .child(label)
 }
 
@@ -65,7 +65,7 @@ fn segment(id: String, label: impl Into<SharedString>, on: bool) -> gpui::Statef
 fn section(title: impl Into<SharedString>) -> gpui::Div {
     div()
         .pt_2()
-        .text_color(rgb(MUTED))
+        .text_color(rgb(pal().muted))
         .text_size(px(12.))
         .child(title.into())
 }
@@ -252,7 +252,7 @@ impl Shell {
             };
             let id = id.clone();
             let go = btn("confirm-go", if ban { "Ban" } else { "Kick" }, true)
-                .bg(rgb(ERROR))
+                .bg(rgb(pal().error))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     let id = id.clone();
                     s.send_command(Command::Admin(if ban {
@@ -415,15 +415,15 @@ impl Shell {
         let about = p.profile.as_ref().and_then(|x| x.about.clone()).unwrap_or_default();
         let chip_row = chips(&p).into_iter().map(|c| {
             let fg = match c.tone {
-                people::Tone::Green => POSITIVE,
-                people::Tone::Amber => CAUTION,
-                people::Tone::Red => ERROR,
-                people::Tone::Plain | people::Tone::Low => MUTED,
+                people::Tone::Green => pal().positive,
+                people::Tone::Amber => pal().caution,
+                people::Tone::Red => pal().error,
+                people::Tone::Plain | people::Tone::Low => pal().muted,
             };
             div()
                 .px_2()
                 .rounded_md()
-                .bg(rgb(BG))
+                .bg(rgb(pal().bg))
                 .text_color(rgb(fg))
                 .text_size(px(12.))
                 .child(c.text)
@@ -451,7 +451,7 @@ impl Shell {
         });
         let voice = super::ears::card_voice(&self.people, &self.voice_ui.feed, &p.id, now_ms())
             .map(|vm| super::ears::draw_card_voice(&vm, &p.id, &p.name, &on, window, cx));
-        let ring = div().p_1().rounded_full().bg(rgb(PANEL)).w(px(80.)).child(avatar(
+        let ring = div().p_1().rounded_full().bg(rgb(pal().panel)).w(px(80.)).child(avatar(
             &p.name,
             p.pic.as_deref(),
             Some(shown),
@@ -466,7 +466,7 @@ impl Shell {
             .child(ring)
             .child(styled_name(&p.name, p.profile.as_ref()).text_size(px(18.)))
             .when(!line.is_empty() && shown != Shown::Offline, |d| {
-                d.child(div().text_color(rgb(MUTED)).child(line))
+                d.child(div().text_color(rgb(pal().muted)).child(line))
             })
             .when(!about.is_empty(), |d| d.child(div().child(about)))
             .child(div().flex().flex_wrap().gap_1().children(chip_row))
@@ -483,9 +483,9 @@ impl Shell {
             .w(px(300.))
             .pb_2()
             .rounded_lg()
-            .bg(rgb(PANEL))
+            .bg(rgb(pal().panel))
             .border_1()
-            .border_color(rgb(SURFACE))
+            .border_color(rgb(pal().row))
             .occlude()
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 if s.menu.is_none() && s.modal.is_none() {
@@ -607,8 +607,8 @@ impl Shell {
                 .justify_center()
                 .text_size(px(20.))
                 .rounded_md()
-                .when(on, |d| d.bg(rgb(ACCENT)))
-                .hover(|d| d.bg(rgb(SURFACE)))
+                .when(on, |d| d.bg(rgb(pal().accent)))
+                .hover(|d| d.bg(rgb(pal().row)))
                 .child(e.e.clone())
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.people_ui.emoji_pick.clone_from(&picked);
@@ -658,7 +658,7 @@ impl Shell {
         .size(px(24.))
         .rounded_full()
         .bg(rgb(color))
-        .when(on, |d| d.border_2().border_color(rgb(TEXT)))
+        .when(on, |d| d.border_2().border_color(rgb(pal().text)))
         .on_click(cx.listener(move |s, _, _, cx| s.edit_profile(|p| p.color = key.map(String::from), cx)))
         .into_any_element()
     }
@@ -699,7 +699,7 @@ impl Shell {
         let name = self
             .me_person()
             .map_or_else(|| self.saved.name.clone(), |p| p.name.clone());
-        let mut colors = vec![self.swatch(None, TEXT, cx)];
+        let mut colors = vec![self.swatch(None, pal().text, cx)];
         for (k, c) in NAME_COLORS {
             colors.push(self.swatch(Some(k), c, cx));
         }
@@ -753,7 +753,7 @@ impl Shell {
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child("Friends see \"In Reaper\" (or whichever known DAW is open) under your name."),
             )
             .into_any_element()

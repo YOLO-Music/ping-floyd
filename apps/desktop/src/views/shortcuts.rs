@@ -5,7 +5,7 @@ use gpui::{
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
-use super::{ERROR, PANEL, Shell};
+use super::{Shell, pal};
 use crate::keys::{HOTKEYS, Mods, chord_of, combo_text, rank, step_channel};
 use crate::widgets::{TextInput, list_picking};
 
@@ -368,7 +368,7 @@ impl Shell {
                 .flex_col()
                 .gap_1()
                 .p_2()
-                .bg(rgb(PANEL))
+                .bg(rgb(pal().panel))
                 .child(input)
                 .child(results)
                 .into_any_element(),
@@ -404,9 +404,9 @@ impl Shell {
             .aria_label(name)
             .focusable()
             .tab_stop(true)
-            .focus_visible(|s| s.border_2().border_color(rgb(crate::theme::FOCUS)))
+            .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
             .px_2()
-            .bg(rgb(crate::theme::SURFACE))
+            .bg(rgb(pal().row))
             .child(shown)
             .on_click(move |_, w, cx| {
                 t.update(cx, |s, cx| {
@@ -432,7 +432,7 @@ impl Shell {
                     .aria_label(format!("No key for {label}"))
                     .focusable()
                     .tab_stop(true)
-                    .focus_visible(|s| s.border_2().border_color(rgb(crate::theme::FOCUS)))
+                    .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
                     .px_2()
                     .child("×")
                     .on_click(move |_, _, cx| {
@@ -467,7 +467,7 @@ impl Shell {
             .aria_label("Close")
             .track_focus(&self.dialog.first)
             .tab_stop(true)
-            .focus_visible(|s| s.border_2().border_color(rgb(crate::theme::FOCUS)))
+            .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
             .px_2()
             .child("×")
             .on_click(move |_, _, cx| {
@@ -486,7 +486,7 @@ impl Shell {
             .flex_col()
             .gap_1()
             .p_3()
-            .bg(rgb(PANEL))
+            .bg(rgb(pal().panel))
             .child(div().flex().justify_between().child("Keyboard shortcuts").child(close));
         for (acc, what) in SHORTCUTS {
             body = body.child(
@@ -511,7 +511,7 @@ impl Shell {
                 cx,
             );
             if let Some(why) = status_of.get(action).filter(|w| !w.is_empty()) {
-                row = row.child(div().text_color(rgb(ERROR)).child(*why));
+                row = row.child(div().text_color(rgb(pal().error)).child(*why));
             }
             body = body.child(row);
         }
@@ -532,7 +532,7 @@ impl Shell {
                 div()
                     .id("shortcuts-status")
                     .role(Role::Status)
-                    .text_color(rgb(ERROR))
+                    .text_color(rgb(pal().error))
                     .child(status),
             );
         }

@@ -16,9 +16,8 @@ use pf_core::chat::suggest;
 use pf_core::helpers::emoji::{self, Emoji};
 use pf_core::{Command, Phase};
 
-use super::Shell;
 use super::rich::Rich;
-use crate::theme::{MUTED, PANEL, SURFACE};
+use super::{Shell, pal};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::editor::Word;
 use crate::widgets::{Editor, MenuItem, TextInput};
@@ -447,7 +446,7 @@ impl Shell {
                     .justify_center()
                     .text_size(px(20.))
                     .rounded(px(4.))
-                    .hover(|s| s.bg(rgb(SURFACE)))
+                    .hover(|s| s.bg(rgb(pal().row)))
                     .child(face)
                     .on_click(cx.listener(move |s, _, w, cx| s.pick_emoji(&pick, w, cx))),
             );
@@ -467,7 +466,7 @@ impl Shell {
                 .flex_col()
                 .gap_1()
                 .rounded(px(8.))
-                .bg(rgb(PANEL))
+                .bg(rgb(pal().panel))
                 .occlude()
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "escape" {
@@ -477,7 +476,10 @@ impl Shell {
                 }))
                 .child(search)
                 .child(if found.is_empty() {
-                    div().text_color(rgb(MUTED)).child("No emoji found").into_any_element()
+                    div()
+                        .text_color(rgb(pal().muted))
+                        .child("No emoji found")
+                        .into_any_element()
                 } else {
                     grid.into_any_element()
                 })
@@ -602,7 +604,7 @@ pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -
         .flex_wrap()
         .gap_1()
         .px_2()
-        .bg(rgb(PANEL));
+        .bg(rgb(pal().panel));
     for (mark, label, face, k) in BAR {
         let ed = ed.clone();
         bar = bar.child(
@@ -625,6 +627,6 @@ fn tool(id: &'static str, label: &'static str, face: &'static str, on: bool) -> 
         .px_2()
         .py(px(2.))
         .rounded(px(4.))
-        .bg(rgb(if on { SURFACE } else { PANEL }))
+        .bg(rgb(if on { pal().row } else { pal().panel }))
         .child(face)
 }

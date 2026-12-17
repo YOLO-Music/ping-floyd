@@ -25,19 +25,18 @@ use super::call_model::{
 };
 use super::call_model::{RING_MS, RingVm, Ringing, can_add_voice, channel_menu, ring_vm, voice_link};
 use super::ears::{EarsPop, ears_vm};
-use crate::theme::{ERROR, MUTED, PANEL, SURFACE, TEXT};
+use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::{MenuItem, TextInput};
 
 /// Runs a voice UI action; the shell turns it into a `Command`.
 pub type OnAction = Rc<dyn Fn(CallAction, &mut Window, &mut App)>;
 
-const WELL: u32 = 0x001e_1f22;
-pub(super) const TILE: u32 = 0x0018_1825;
+pub(super) const TILE: u32 = 0x0018_1825; // shortcut: a fixed dark tile under the person's tint, as the shares' black; theme it with the call area
 // the call's own colours; the rest are the theme's (its contrast test covers those, ours is below)
 pub(super) const GREEN: u32 = 0x00a6_e3a1;
 const AMBER: u32 = 0x00f9_e2af;
-const RED: u32 = ERROR;
+const RED: u32 = crate::palette::RED;
 const ASPECT: f32 = 16.0 / 9.0;
 const GAP: f32 = 8.0;
 
@@ -53,8 +52,8 @@ impl Render for Tip {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(PANEL))
-            .text_color(rgb(TEXT))
+            .bg(rgb(pal().panel))
+            .text_color(rgb(pal().text))
             .text_xs()
             .child(self.0.clone())
     }
@@ -110,7 +109,7 @@ fn bars(id: SharedString, level: u8, text: &str) -> gpui::Stateful<gpui::Div> {
         .h(px(10.));
     for (i, h) in [4.0, 7.0, 10.0].into_iter().enumerate() {
         let on = i < usize::from(level);
-        b = b.child(div().w(px(3.)).h(px(h)).bg(rgb(if on { color } else { SURFACE })));
+        b = b.child(div().w(px(3.)).h(px(h)).bg(rgb(if on { color } else { pal().row })));
     }
     b
 }
@@ -121,7 +120,7 @@ fn chip(text: &'static str) -> gpui::Div {
         .px_1()
         .rounded_sm()
         .bg(rgb(RED))
-        .text_color(rgb(WELL))
+        .text_color(rgb(pal().deep))
         .text_xs()
         .child(text)
 }
@@ -130,7 +129,7 @@ fn chip(text: &'static str) -> gpui::Div {
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
     let mut out = Vec::new();
     if t.you {
-        out.push(div().text_color(rgb(MUTED)).child("you").into_any_element());
+        out.push(div().text_color(rgb(pal().muted)).child("you").into_any_element());
     }
     if let Some(m) = t.mic.label() {
         out.push(
@@ -158,7 +157,7 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
             div()
                 .id(SharedString::from(format!("{key}-ms-{}", t.id.0)))
                 .tooltip(tip(text.clone()))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(d.clone())
                 .into_any_element(),
         );
@@ -220,7 +219,7 @@ fn tile(t: &TileVm, w: f32, on: &OnAction) -> gpui::Stateful<gpui::Div> {
                 .rounded_md()
                 .overflow_hidden()
                 .bg(rgba(0x0000_0099))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(pal().text))
                 .text_sm()
                 .child(
                     // the name keeps its room; marks past the edge are cut instead
@@ -242,7 +241,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         _ => "x",
     };
     let red = b.apart || lit;
-    let fill = if red { crate::palette::RED } else { SURFACE };
+    let fill = if red { crate::palette::RED } else { pal().row };
     let (action, a) = (b.action.clone(), on.clone());
     let mut el = focus_ring(div().id(b.id))
         .role(Role::Button)
@@ -261,7 +260,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         .child(crate::widgets::icon(
             glyph,
             22.,
-            rgb(if red { 0x00ff_ffff } else { TEXT }),
+            rgb(if red { 0x00ff_ffff } else { pal().text }),
         ));
     if let Some(p) = b.pressed {
         el = el.aria_toggled(p.into());
@@ -311,7 +310,7 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
         .gap_2()
         .child(grid);
     if s.alone {
-        middle = middle.child(div().text_color(rgb(MUTED)).child("Waiting for friends to join…"));
+        middle = middle.child(div().text_color(rgb(pal().muted)).child("Waiting for friends to join…"));
     }
     let dock = div()
         .id("call-dock")
@@ -322,7 +321,7 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
         .gap_2()
         .p_2()
         .rounded_full()
-        .bg(rgb(PANEL))
+        .bg(rgb(pal().panel))
         .children(s.dock.iter().map(|b| dock_button(b, on)));
     div()
         .size_full()
@@ -331,15 +330,15 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
         .items_center()
         .gap_2()
         .p_2()
-        .bg(rgb(WELL))
-        .text_color(rgb(TEXT))
+        .bg(rgb(pal().deep))
+        .text_color(rgb(pal().text))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(crate::widgets::icon("volume-2", 20., rgb(MUTED)))
+                .child(crate::widgets::icon("volume-2", 20., rgb(pal().muted)))
                 .child(div().font_weight(gpui::FontWeight::BOLD).child(s.channel.clone()))
                 .child(
                     div()
@@ -385,7 +384,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .py(px(5.))
                 .rounded(px(4.))
                 .on_click(move |_, w, cx| a(CallAction::AskVoiceName, w, cx))
-                .child(crate::widgets::icon("plus", 16., rgb(MUTED))),
+                .child(crate::widgets::icon("plus", 16., rgb(pal().muted))),
         );
     }
     let mut out = div().flex().flex_col().gap_1().child(head);
@@ -411,8 +410,8 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .px_2()
                 .py(px(5.))
                 .rounded(px(4.))
-                .hover(|s| s.bg(rgb(SURFACE)))
-                .text_color(rgb(if c.here { TEXT } else { MUTED }))
+                .hover(|s| s.bg(rgb(pal().row)))
+                .text_color(rgb(if c.here { pal().text } else { pal().muted }))
                 .on_click(move |_, w, cx| a(CallAction::JoinVoice(name.clone()), w, cx))
                 .on_mouse_down(MouseButton::Right, move |_, w, cx| {
                     m(CallAction::ChannelMenu(menu_name.clone()), w, cx);
@@ -427,7 +426,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .child(crate::widgets::icon(
                     "volume-2",
                     18.,
-                    rgb(if c.here { GREEN } else { MUTED }),
+                    rgb(if c.here { GREEN } else { pal().muted }),
                 ))
                 .child(c.name.clone()),
         );
@@ -441,7 +440,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .gap_2()
                 .overflow_hidden()
                 .text_sm()
-                .text_color(rgb(if p.speaking { TEXT } else { MUTED }))
+                .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
                 .child(avatar(p, 24.0).border_2().border_color(if p.speaking {
                     rgb(GREEN).into()
                 } else {
@@ -642,14 +641,16 @@ impl Shell {
                     .justify_end()
                     .gap_2()
                     .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
-                    .child(super::button("delete", "Delete").bg(rgb(ERROR)).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            if let Some(c) = CallAction::DeleteVoice(name.clone()).command() {
-                                s.send_command(c);
-                            }
-                            s.close_modal(w, cx);
-                        },
-                    )))
+                    .child(
+                        super::button("delete", "Delete")
+                            .bg(rgb(pal().error))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if let Some(c) = CallAction::DeleteVoice(name.clone()).command() {
+                                    s.send_command(c);
+                                }
+                                s.close_modal(w, cx);
+                            })),
+                    )
                     .into_any_element()
             },
             window,
@@ -770,7 +771,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::contrast;
+    use crate::palette::contrast;
 
     #[test]
     fn letters_and_status_read_on_their_colours() {
@@ -786,8 +787,8 @@ mod tests {
         ] {
             assert!(contrast(ink_on(c), c) >= 3.0, "{c:06x}: {}", contrast(ink_on(c), c));
         }
-        for fg in [AMBER, GREEN, TEXT, MUTED] {
-            assert!(contrast(fg, WELL) >= 4.5, "{fg:06x} on the well");
+        for fg in [AMBER, GREEN, pal().text, pal().muted] {
+            assert!(contrast(fg, pal().deep) >= 4.5, "{fg:06x} on the well");
         }
     }
 
