@@ -243,3 +243,15 @@ fn quotes_nest_three_deep_then_read_as_text() {
     assert_eq!(depth, 3);
     assert!(matches!(b.as_slice(), [Block::Para(_)]));
 }
+
+#[test]
+fn blocks_serialize_for_the_web_page() {
+    let b = format("**hi** [x](https://a.example)", Names::default());
+    assert_eq!(
+        serde_json::to_value(&b).unwrap(),
+        serde_json::json!([{"t":"para","c":[
+            {"t":"bold","c":[{"t":"text","c":"hi"}]},
+            {"t":"text","c":" "},
+            {"t":"link","c":{"url":"https://a.example","text":"x"}}]}])
+    );
+}

@@ -509,6 +509,21 @@ pub fn file_line(name: &str, size: f64) -> String {
     m.lines().next().unwrap_or_default().to_owned()
 }
 
+/// How a shared file plays in its card: "audio", "video" or "" (a plain file).
+#[wasm_bindgen(js_name = fileKind)]
+#[must_use]
+pub fn file_kind(name: &str) -> String {
+    use pf_core::chat::files::{is_audio, is_video};
+    (if is_audio(name) {
+        "audio"
+    } else if is_video(name) {
+        "video"
+    } else {
+        ""
+    })
+    .to_owned()
+}
+
 /// The Room box's WebSocket address on this page's server, or why it can't be joined (thrown, in today's words).
 #[wasm_bindgen(js_name = roomUrl)]
 pub fn room_url(origin: &str, typed: &str) -> Result<String, JsError> {

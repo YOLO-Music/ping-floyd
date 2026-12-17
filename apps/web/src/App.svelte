@@ -6,6 +6,7 @@
   import Room from './Room.svelte';
   import Notify from './Notify.svelte';
   import Account from './Account.svelte';
+  import Effects from './Effects.svelte';
   import { restoreMe } from './me.js';
 
   const phase = $derived(core.room.phase.kind);
@@ -98,6 +99,7 @@
 {/if}
 <Notify />
 <Account />
+<Effects />
 {#if core.notice}
   <div class="toast" role="status">{core.notice}</div>
 {/if}
