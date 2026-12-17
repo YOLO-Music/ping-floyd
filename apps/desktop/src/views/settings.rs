@@ -898,7 +898,13 @@ impl Shell {
                     u.emoji_name.update(cx, |t, cx| t.set_text("", cx));
                 }
             })));
-        div().flex().flex_col().gap_3().child(have).child(add).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(have)
+            .child(add)
+            .into_any_element()
     }
 
     fn pick_room_emoji(cx: &mut Context<Self>) {
@@ -911,7 +917,9 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let file = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let pic = cx
                 .background_spawn(async move { std::fs::read(&path).ok().and_then(|b| crate::me::emoji_from(&b)) })
                 .await;
@@ -985,20 +993,21 @@ impl Shell {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(crate::widgets::a11y::toggle(("magic-mine", i), format!("{word} {}", c.emoji.join("")), on).on_click(
-                        click(this, move |s, _| {
-                            s.admin(AdminReq::Magic(MagicChange {
-                                word: Some(w1.clone()),
-                                on: Some(!on),
-                                ..magic(MagicOp::Toggle)
-                            }));
-                        }),
-                    ))
                     .child(
-                        div()
-                            .text_color(rgb(p.muted))
-                            .child(format!("{} · {}", c.style, if c.sound.is_empty() { "silent" } else { &c.sound })),
+                        crate::widgets::a11y::toggle(("magic-mine", i), format!("{word} {}", c.emoji.join("")), on)
+                            .on_click(click(this, move |s, _| {
+                                s.admin(AdminReq::Magic(MagicChange {
+                                    word: Some(w1.clone()),
+                                    on: Some(!on),
+                                    ..magic(MagicOp::Toggle)
+                                }));
+                            })),
                     )
+                    .child(div().text_color(rgb(p.muted)).child(format!(
+                        "{} · {}",
+                        c.style,
+                        if c.sound.is_empty() { "silent" } else { &c.sound }
+                    )))
                     .child(
                         quiet(("magic-del", i), "Delete")
                             .aria_label(format!("Delete {word}"))
@@ -1059,7 +1068,14 @@ impl Shell {
             .child(sounds)
             .child(quiet("magic-add", "Add magic word").on_click(click(this, |s, cx| {
                 let Some(u) = &s.settings_ui else { return };
-                let word = u.magic_word.read(cx).text().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+                let word = u
+                    .magic_word
+                    .read(cx)
+                    .text()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase();
                 let emoji: Vec<String> = u
                     .magic_emoji
                     .read(cx)
@@ -1095,16 +1111,23 @@ impl Shell {
         let mut built = card("Built in");
         for (i, (id, words)) in MAGIC_DEFS.iter().enumerate() {
             let on = !m.off.iter().any(|o| o == id);
-            let shown: Vec<&str> = words.iter().copied().filter(|w| w.chars().any(char::is_alphabetic)).collect();
+            let shown: Vec<&str> = words
+                .iter()
+                .copied()
+                .filter(|w| w.chars().any(char::is_alphabetic))
+                .collect();
             let id = (*id).to_owned();
             built = built.child(
-                crate::widgets::a11y::toggle(("magic-built", i), shown.join(", "), on).on_click(click(this, move |s, _| {
-                    s.admin(AdminReq::Magic(MagicChange {
-                        id: Some(id.clone()),
-                        on: Some(!on),
-                        ..magic(MagicOp::Toggle)
-                    }));
-                })),
+                crate::widgets::a11y::toggle(("magic-built", i), shown.join(", "), on).on_click(click(
+                    this,
+                    move |s, _| {
+                        s.admin(AdminReq::Magic(MagicChange {
+                            id: Some(id.clone()),
+                            on: Some(!on),
+                            ..magic(MagicOp::Toggle)
+                        }));
+                    },
+                )),
             );
         }
         div()

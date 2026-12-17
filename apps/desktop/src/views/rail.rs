@@ -234,6 +234,8 @@ impl Shell {
                 }),
             ));
         }
+        let url = crate::rooms::room_url(&self.server, room).0;
+        items.extend(self.room_notify_items(&url, cx));
         if is_room(room) {
             items.push(MenuItem::new("Copy invite link", act(Self::copy_invite)));
         }

@@ -100,7 +100,11 @@ const fn e(section: Section, control: &'static str, words: &'static str) -> Entr
 
 /// Every control, in section order.
 pub const ENTRIES: [Entry; 25] = [
-    e(Section::Account, "Sign in with Discord", "account sign out signed in guest"),
+    e(
+        Section::Account,
+        "Sign in with Discord",
+        "account sign out signed in guest",
+    ),
     e(Section::Account, "Sign out", "account log out"),
     e(
         Section::Appearance,
@@ -140,7 +144,11 @@ pub const ENTRIES: [Entry; 25] = [
     e(Section::Danger, "Delete room", "remove forever"),
     e(Section::Channels, "Babytalk", "baby talk"),
     e(Section::Emoji, "Add room emoji", "picture png gif custom name"),
-    e(Section::Magic, "Magic words", "animation sound word phrase custom built in"),
+    e(
+        Section::Magic,
+        "Magic words",
+        "animation sound word phrase custom built in",
+    ),
 ];
 
 /// The sections to list, in groups; the room's only for an admin, and Mac's switches only there.

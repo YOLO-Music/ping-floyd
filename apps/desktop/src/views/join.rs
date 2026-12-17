@@ -1,8 +1,9 @@
 //! The join screen (web.md, "Your rooms"; accounts.md): your picture and name, Sign in with Discord (the browser's code
 //! typed back), Your rooms, room and password, Join, the launch join's quiet "Joining <room>…", and the update button.
-use gpui::{WeakEntity,
+use gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, rgb,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, div,
+    prelude::FluentBuilder as _, rgb,
 };
 use pf_core::{AccountCommand, AccountCore, AccountEvent, AccountVm, Phase};
 use tokio::sync::mpsc;
@@ -654,7 +655,6 @@ impl Shell {
     }
 }
 
-
 impl Shell {
     /// User settings › Account: who is signed in (Sign out), or the way in with Discord and its code field while it waits.
     pub(super) fn account_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
@@ -664,7 +664,11 @@ impl Shell {
         if vm.discord_waiting {
             let (t1, t2) = (this.clone(), this.clone());
             col = col
-                .child(div().font_weight(FontWeight::BOLD).child("Finish signing in in your browser…"))
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Finish signing in in your browser…"),
+                )
                 .child(
                     div()
                         .text_color(rgb(p.muted))
@@ -692,7 +696,9 @@ impl Shell {
                         .gap_1()
                         .child("Signed in as")
                         .child(div().font_weight(FontWeight::BOLD).child(s.user.clone()))
-                        .when(s.discord, |d| d.child(div().text_color(rgb(p.muted)).child("(Discord)"))),
+                        .when(s.discord, |d| {
+                            d.child(div().text_color(rgb(p.muted)).child("(Discord)"))
+                        }),
                 )
                 .child(quiet("acct-sign-out", "Sign out").on_click(move |_, _, cx| {
                     t.update(cx, |s, cx| {
@@ -708,7 +714,7 @@ impl Shell {
                     "You're a guest. Signing in with Discord keeps your rooms, status and settings on every device you use.",
                 ))
                 .child(button("acct-discord", "Sign in with Discord").on_click(move |_, _, cx| {
-                    t.update(cx, |s, cx| s.sign_in_here(cx)).ok();
+                    t.update(cx, Shell::sign_in_here).ok();
                 }));
         } else {
             col = col.child(div().text_color(rgb(p.muted)).child("You're a guest on this device."));
@@ -724,7 +730,10 @@ impl Shell {
         self.acct.error = None;
         self.acct.not_listed = None;
         self.acct.rejoin = false;
-        self.acct.send(AccountCommand::DiscordStart { link: false, web: false });
+        self.acct.send(AccountCommand::DiscordStart {
+            link: false,
+            web: false,
+        });
         cx.notify();
     }
 

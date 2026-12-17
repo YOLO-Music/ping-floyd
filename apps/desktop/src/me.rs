@@ -79,7 +79,6 @@ pub fn avatar_from(bytes: &[u8]) -> Result<String, image::ImageError> {
     ))
 }
 
-
 /// A room emoji from a picture: the whole picture, centred on a transparent square of 64, 48 or 32 px (the biggest whose
 /// PNG data URL fits the room's 8,192 characters). A GIF is its first frame, as today's app.
 #[must_use]
@@ -99,7 +98,12 @@ pub fn emoji_from(bytes: &[u8]) -> Option<String> {
         );
         let small = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
         let mut square = image::RgbaImage::new(side, side);
-        image::imageops::overlay(&mut square, &small, i64::from((side - w) / 2), i64::from((side - h) / 2));
+        image::imageops::overlay(
+            &mut square,
+            &small,
+            i64::from((side - w) / 2),
+            i64::from((side - h) / 2),
+        );
         let mut out = Cursor::new(Vec::new());
         square.write_to(&mut out, image::ImageFormat::Png).ok()?;
         let url = format!(
@@ -201,7 +205,10 @@ mod emoji_tests {
         let mut png = Cursor::new(Vec::new());
         img.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let url = emoji_from(png.get_ref()).unwrap();
-        assert!(url.starts_with("data:image/png;base64,iVBORw0KGgo"), "the room checks this start");
+        assert!(
+            url.starts_with("data:image/png;base64,iVBORw0KGgo"),
+            "the room checks this start"
+        );
         assert!(url.len() <= 8192);
         assert!(emoji_from(b"nope").is_none());
     }

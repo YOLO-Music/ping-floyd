@@ -582,6 +582,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
 
     // ---- commands ----
 
+    #[allow(clippy::too_many_lines)] // one arm per command
     fn command(&mut self, c: Command) {
         match c {
             Command::Join(req) => self.join(*req),
@@ -662,7 +663,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
             Command::Rename(name) => self.send(&ClientMsg::Rename { name }),
             Command::Admin(req) => self.change(&ClientMsg::Admin(req)),
-            Command::Emoji(e) => self.change(&ClientMsg::Emoji(e)),
+            Command::Emoji(e) => self.change(&ClientMsg::Emoji(e)), // admins only: the room says so
             Command::SetAvatar(pic) => {
                 self.my_pic.clone_from(&pic);
                 if self.is_joined() {
