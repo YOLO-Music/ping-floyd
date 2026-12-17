@@ -22,7 +22,7 @@
   import AutoLevel from './AutoLevel.svelte';
   import LiteRooms from './LiteRooms.svelte';
   import WhatsNew from './WhatsNew.svelte';
-  import { lite, dropLite } from './lite.svelte.js';
+  import { lite, dropLite, markRead } from './lite.svelte.js';
   import Ring from './Ring.svelte';
   import Delay from './Delay.svelte';
   import LiveTag from './LiveTag.svelte';
@@ -355,6 +355,7 @@
           <button class="danger" onclick={() => ((roomMenu = null), leaveRoom())}>Leave room</button>
         {:else}
           <button onclick={() => ((roomMenu = null), switchRoom(r))}>Open</button>
+          {#if lite.rooms[r.address]?.unread}<button onclick={() => ((roomMenu = null), markRead(r.address))}>Mark as read</button>{/if}
         {/if}
         <button class="danger" onclick={() => (roomMenu.forgetting = true)}>Forget room</button>
       </div>

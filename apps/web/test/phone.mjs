@@ -589,6 +589,9 @@ try {
   check('⋯ → Saved messages lists it with reminder chips (no dropdown)', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Saved for later' && $$('.saved .chip').length === 5 && !$('.sheet select')`));
   await a.evaluate(`$$('.saved .chip').find((c) => c.textContent === 'In 1 hour').click()`);
   check('a reminder chip sets it (shown, saved with remindAt)', await a.until(`return /^Reminder /.test($('.saved .hint')?.textContent ?? '') && !!JSON.parse(localStorage.saved)[0].remindAt`));
+  // a due reminder fires: its toast names the message (the page checks every 30 s), and the list says it was sent
+  await a.evaluate(`const l = JSON.parse(localStorage.saved); l[0].remindAt = Date.now() - 1000; localStorage.saved = JSON.stringify(l)`);
+  check('a due reminder fires as a toast "Reminder: <name>" and the list says Reminder sent', (await a.until(`return /^Reminder: /.test($('.toast-card')?.textContent ?? '')`, 40000)) && (await a.until(`return $('.saved .hint')?.textContent === 'Reminder sent'`, 10000)), await a.evaluate(`return $('.toasts')?.textContent + ' | ' + $('.saved .hint')?.textContent`));
   await a.evaluate(`$('.saved .chip.icon').click()`);
   check('the x chip empties the list', await a.until(`return /Nothing saved/.test($('.saved').textContent) && localStorage.saved === '[]'`));
   await a.key('Escape');
@@ -597,6 +600,10 @@ try {
   await more('Notifications');
   check('⋯ → Notifications: bell as segments, mutes as chips, switches (no dropdown)', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Notifications' && $$('.segment').length === 2 && $$('.segment button').length === 6 && $$('.chips-row .chip').length >= 5 && !!$('.switch-row[role=switch]') && !$('.sheet select')`));
   check('permission is asked only on its own tap: not yet', (await a.evaluate(`return __asked`)) === 0 && /Allow in this browser/.test(await a.evaluate(`return $('.sheet').textContent`)));
+  await a.evaluate(`$$('.switch-row').find((x) => /Do Not Disturb/.test(x.textContent)).click()`);
+  check('Do Not Disturb is a switch in the sheet (presence dnd, kept)', await a.until(`return localStorage.presence === 'dnd' && $$('.switch-row').find((x) => /Do Not Disturb/.test(x.textContent)).getAttribute('aria-checked') === 'true'`));
+  await a.evaluate(`$$('.switch-row').find((x) => /Do Not Disturb/.test(x.textContent)).click()`);
+  check('...and off again', await a.until(`return localStorage.presence !== 'dnd'`));
   await a.evaluate(`$$('.segment')[1].querySelectorAll('button')[0].click()`);
   check('the room level All is kept (notifyRoom:<url>)', await a.until(`return Object.keys(localStorage).some((k) => k.startsWith('notifyRoom:') && localStorage[k] === 'all')`));
   await a.key('Escape');
@@ -1237,10 +1244,18 @@ try {
   await join(c, room2, 'cy');
   const pill = (sel) => `const r = $$('.room-icon').find((x) => (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)}) && !x.classList.contains('here')); return !!r && ${sel}`;
   check('other rooms: C is in the second room, the first stays on the rail with no pill yet', (await c.until(`return !!$('.tabs') && $$('.room-icon.here').length === 1`, 15000)) && (await c.evaluate(pill(`!r.querySelector('.room-unread')`))));
+  await sleep(4500); // a room's first history is no news
   await say('lite ping');
   check('other rooms: a message in the first room lights its unread pill on the rail (the room stays live)', await c.until(pill(`!!r.querySelector('.room-unread') && /unread/.test(r.getAttribute('aria-label'))`), 20000));
+  check('other rooms: a new message in a background room is a toast naming the room', await c.until(`return /New message/.test($('.toasts')?.textContent ?? '') && $('.toasts').textContent.startsWith(${JSON.stringify(room)})`, 10000), await c.evaluate(`return $('.toasts').textContent`));
   await say('@cy hello');
   check('other rooms: an @mention shows its count', await c.until(pill(`r.querySelector('.room-mentions')?.textContent === '1'`), 20000), await c.evaluate(pill(`r.textContent`)));
+  check('other rooms: an @mention is a toast too', await c.until(`return /mentioned/.test($('.toasts')?.textContent ?? '')`, 10000), await c.evaluate(`return $('.toasts').textContent`));
+  await c.evaluate(`$$('.room-icon').find((x) => !x.classList.contains('here') && (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)})).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
+  await c.evaluate(`$$('.sheet .rows button').find((x) => x.textContent === 'Mark as read').click()`);
+  check("other rooms: Mark as read in the room's menu clears its pill without opening it", await c.until(pill(`!r.querySelector('.room-unread') && !r.querySelector('.room-mentions')`), 15000), await c.evaluate(pill(`r.textContent`)));
+  await say('after read');
+  await c.until(pill(`!!r.querySelector('.room-unread')`), 20000);
   await c.evaluate(`$$('.room-icon').find((x) => !x.classList.contains('here') && (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)})).click()`);
   check('other rooms: opening it joins it (the pill is gone, the second room is now the live one)', await c.until(`return $('.room-icon.here')?.getAttribute('aria-label') === ${JSON.stringify(room)} && !$('.room-unread')`, 20000), await c.evaluate(`return $$('.room-icon').map((x) => x.getAttribute('aria-label') + (x.classList.contains('here') ? '*' : '') + '|' + x.textContent).join(' ; ') + ' || ' + ($('.toast')?.textContent ?? '') + ' || ' + ($('.pill')?.textContent ?? '')`));
   await c.key('Escape');

@@ -1152,7 +1152,8 @@ export class Room extends DurableObject {
         return auth.error ? no(502, auth.error) : streamFile(this.env, auth, blob, req.headers.get('Range'));
       }
       // Range (a media element streams and seeks with it): rows are JAM.CHUNK each but the last, so a byte's row is a division
-      const total = this.sql('SELECT SUM(length(data)) AS n FROM jam_chunks WHERE blob = ?', blob)[0].n as number;
+      const tail = this.sql('SELECT n, length(data) AS len FROM jam_chunks WHERE blob = ? ORDER BY n DESC LIMIT 1', blob)[0]; // the last row only
+      const total = (tail.n as number) * JAM.CHUNK + (tail.len as number);
       const ask = /^bytes=(\d+-\d*|-\d+)$/.test(req.headers.get('Range') ?? '') ? /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('Range')) : null;
       let start = 0,
         end = total - 1;

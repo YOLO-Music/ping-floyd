@@ -302,9 +302,18 @@ impl App {
             serde_json::json!({ "unread": unread, "mentions": mentions, "refused": false })
         };
         let cb = on_update.clone();
+        let unread_in = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen = unread_in.clone();
         spawn_local(async move {
             while chat.changed().await.is_ok() {
-                tell(&cb, "lite", &tell_chat(&chat.borrow_and_update()));
+                let vm = chat.borrow_and_update();
+                *seen.borrow_mut() = vm
+                    .channels
+                    .iter()
+                    .filter(|c| c.unread > 0)
+                    .map(|c| c.name.clone())
+                    .collect();
+                tell(&cb, "lite", &tell_chat(&vm));
             }
         });
         // a room that refused a lite join (a changed password, a ban) goes back to being a plain saved room
@@ -325,6 +334,7 @@ impl App {
         });
         Ok(Lite {
             commands,
+            unread_in,
             _hold: Box::new((calls, files, jam)),
         })
     }
@@ -567,6 +577,8 @@ impl App {
 #[wasm_bindgen]
 pub struct Lite {
     commands: mpsc::UnboundedSender<Command>,
+    /// The channels with unread messages as of the last update (Mark as read).
+    unread_in: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     /// What the core hands to the calls and files: nothing reads them here, and they must stay open.
     _hold: Box<dyn std::any::Any>,
 }
@@ -576,6 +588,16 @@ impl Lite {
     /// Leaves the room.
     pub fn leave(&self) {
         let _ = self.commands.send(Command::Leave);
+    }
+
+    /// Marks every channel with unread messages read (the rail's Mark as read for a room in the background).
+    #[wasm_bindgen(js_name = markRead)]
+    pub fn mark_read(&self) {
+        for channel in self.unread_in.borrow().iter() {
+            let _ = self.commands.send(Command::MarkRead {
+                channel: channel.clone(),
+            });
+        }
     }
 }
 
