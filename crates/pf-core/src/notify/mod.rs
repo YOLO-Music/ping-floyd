@@ -184,6 +184,8 @@ pub enum Target {
     Schedule,
     /// A jam notification: the song opens.
     Song(String),
+    /// Another saved room's message: switch to that room.
+    Room(String),
 }
 
 /// A desktop notification to show. `silent` when our own sound plays with it.
@@ -431,7 +433,7 @@ impl<S: Storage> Notifier<S> {
         let (dm, channel, here) = match target {
             Target::Channel(c) => (false, c.as_str(), self.view.channel.as_deref() == Some(c)),
             Target::Dm(with) => (true, "", self.view.dm.as_ref() == Some(with)),
-            Target::Schedule | Target::Song(_) => return, // not chat messages
+            Target::Schedule | Target::Song(_) | Target::Room(_) => return, // not chat messages
         };
         let a = alert_of(AlertIn {
             level: if dm {
@@ -458,7 +460,7 @@ impl<S: Storage> Notifier<S> {
         let (title, tag) = match target {
             Target::Dm(with) => (format!("{} (direct message)", m.name), format!("dm-{}", with.0)),
             Target::Channel(c) => (format!("{} in #{c}", m.name), format!("chat-{c}")),
-            Target::Schedule | Target::Song(_) => return,
+            Target::Schedule | Target::Song(_) | Target::Room(_) => return,
         };
         if !a.notify || now.saturating_sub(self.toast_at.get(&tag).copied().unwrap_or(0)) < TOAST_GAP_MS {
             return;
@@ -545,7 +547,7 @@ fn news<'a>(messages: &'a [MessageVm], last: &mut u64) -> impl Iterator<Item = &
 }
 
 /// A notification's text: the message without its file tag, at most 200 characters.
-fn body_of(text: &str) -> String {
+pub fn body_of(text: &str) -> String {
     let t = match text.rsplit_once("[file:") {
         Some((head, tag)) if tag.ends_with(']') => head.trim_end(),
         _ => text,

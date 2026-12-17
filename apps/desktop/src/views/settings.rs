@@ -156,6 +156,7 @@ impl Shell {
     pub(super) fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
         f(&mut self.prefs);
         palette::apply(self.prefs.theme(), self.prefs.accent_rgb(), self.os_dark);
+        cx.refresh_windows(); // the mixer's and the song's own windows follow the theme live
         if let Err(e) = crate::prefs::save(&self.settings, &self.prefs) {
             tracing::warn!("saving settings: {e}");
         }
@@ -261,11 +262,20 @@ impl Shell {
                 );
             }
         }
-        nav = nav.child(div().flex_1()).child(
-            div()
-                .id("version")
-                .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-        );
+        nav = nav
+            .child(div().flex_1())
+            .child(quiet("whats-new-open", "What's new").on_click(click(&this, |s, cx| {
+                cx.open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest");
+                if s.whats_new.take().is_some() {
+                    s.updater.mark_seen(&s.settings);
+                }
+                cx.notify();
+            })))
+            .child(
+                div()
+                    .id("version")
+                    .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+            );
 
         let body = match section {
             Section::Account => card("Account").child(self.account_section(&this)).into_any_element(),
@@ -865,6 +875,9 @@ impl Shell {
     pub(super) fn enter_section(&mut self, to: Section, cx: &mut Context<Self>) {
         if let Some(u) = &mut self.settings_ui {
             u.section = to;
+        }
+        if to == Section::Account {
+            self.account_opened();
         }
         if to == Section::Magic && self.room.magic.is_none() && self.am_admin() {
             self.admin(AdminReq::Magic(MagicChange {

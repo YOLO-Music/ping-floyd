@@ -3,7 +3,7 @@
   // in-app toasts, opens what one points at, and fires Saved reminders (every 30 s, and 5 s after launch for ones missed).
   import { core, session, me, notifyView, dueSaved } from './core.svelte.js';
   import { ui } from './page.svelte.js';
-  import { toasts, pick, onOpen, show } from './notify.svelte.js';
+  import { toasts, pick, onOpen, show, go } from './notify.svelte.js';
 
   let focused = $state(document.hasFocus());
   $effect(() => {
@@ -30,6 +30,14 @@
     if (!t) return;
     ui.view = t.kind === 'dm' ? { kind: 'dm', with: t.to } : { kind: 'channel', name: t.to };
     ui.tab = 'chat';
+  });
+
+  // a click on a system notification with no tab open starts the app at /?open=channel&to=general
+  $effect(() => {
+    const q = new URLSearchParams(location.search);
+    if (!core.ready || !q.has('open')) return;
+    history.replaceState(null, '', location.pathname + location.hash);
+    if (q.get('to') && ['channel', 'dm'].includes(q.get('open'))) go({ kind: q.get('open'), to: q.get('to') });
   });
 
   function remind() {

@@ -289,6 +289,12 @@ pub enum MixerCommand {
         song: String,
         tracks: Vec<JamRack>,
     },
+    /// Mix's Wet/Dry flips (#1134): jam track `track`'s regions that play Dry, kept in its rack's file so they last
+    /// across a song close.
+    JamDry {
+        track: String,
+        clips: Vec<Value>,
+    },
 }
 
 /// One jam track in Mix mode: its rack's strip plays the track's stem (`EngineInput::Jam`), at its gain and pan.
@@ -542,6 +548,9 @@ struct RackFile {
     rest: Map<String, Value>,
 }
 
+/// A jam rack's Dry flips in its file and its input (today's racks already have a `dry` key of their own).
+const JAM_DRY: &str = "jamDry";
+
 #[derive(Clone, Debug)]
 struct Slot {
     saved: Saved,
@@ -737,6 +746,10 @@ impl Mixer {
             .and_then(|k| st.get(&k))
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        // a jam rack's Dry flips ride in its file
+        if let Some(d) = rack.rest.get(JAM_DRY) {
+            strip.input.rest.insert(JAM_DRY.into(), d.clone());
+        }
         for (slot, saved) in strip.slots.iter_mut().zip(rack.slots.into_iter().take(SLOTS)) {
             *slot = saved.map(|saved| Slot { saved, failed: None });
         }
@@ -1022,6 +1035,14 @@ impl Mixer {
             }
             C::Scene(c) => return self.scene_command(c, st),
             C::JamRacks { song, tracks } => return self.jam_racks(&song, tracks, st),
+            C::JamDry { track, clips } => {
+                let n = self.strips.len();
+                if let Some(k) = self.jam.iter().position(|s| s.input.id == track) {
+                    self.jam[k].input.rest.insert(JAM_DRY.into(), Value::Array(clips));
+                    self.save_rack(n + k, st);
+                }
+                return Vec::new();
+            }
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
@@ -1495,7 +1516,12 @@ impl Mixer {
         let Some(s) = self.place_mut(i) else { return };
         // a random key, as today's app (`crypto.randomUUID()`): a strip's place or id would land on another's rack
         let key = format!("rack:{}", s.input.key.get_or_insert_with(new_key));
-        if s.slots.iter().all(Option::is_none) {
+        let dry = s
+            .input
+            .rest
+            .get(JAM_DRY)
+            .filter(|d| d.as_array().is_some_and(|a| !a.is_empty()));
+        if s.slots.iter().all(Option::is_none) && dry.is_none() {
             st.remove(&key);
             return;
         }
@@ -1504,6 +1530,10 @@ impl Mixer {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         file.slots = s.slots.iter().map(|x| x.as_ref().map(|x| x.saved.clone())).collect();
+        match dry {
+            Some(d) => file.rest.insert(JAM_DRY.into(), d.clone()),
+            None => file.rest.remove(JAM_DRY),
+        };
         if let Ok(text) = serde_json::to_string(&file) {
             st.set(&key, &text);
         }

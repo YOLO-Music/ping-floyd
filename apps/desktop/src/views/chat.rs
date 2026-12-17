@@ -94,6 +94,7 @@ impl Shell {
     /// Shows channel `i`: its New line over what came since it was last read, then marks it read.
     pub(super) fn open_channel(&mut self, i: usize, cx: &mut Context<Self>) {
         self.channel = i;
+        self.tell_jam_channel(cx);
         self.selected_key = None;
         self.hovered = None;
         self.editing = None;
@@ -1083,6 +1084,14 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyElement {
         None,
     ))
     .into_any_element()
+}
+
+impl Shell {
+    /// The jam room posts "Share this spot" into the text channel on screen (#1194).
+    pub(super) fn tell_jam_channel(&self, cx: &mut Context<Self>) {
+        let name = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        self.jam.update(cx, |j, _| j.text_channel = name);
+    }
 }
 
 #[cfg(test)]

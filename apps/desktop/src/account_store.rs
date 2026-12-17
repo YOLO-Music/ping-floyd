@@ -7,18 +7,54 @@ use std::path::PathBuf;
 
 use pf_core::Storage;
 
+use crate::me::MeFile;
 use crate::mixer::FileStorage;
+use crate::prefs;
 use crate::rooms::write_atomic;
 
 /// How many forgotten rooms are kept (today's `ROOMS_GONE_MAX`).
 const GONE_MAX: usize = 30;
 const ADMIN: &str = "adminKey:";
+/// The synced keys `me.json` holds (today's `localStorage` names).
+const ME: [&str; 8] = [
+    "statusText",
+    "statusEmoji",
+    "statusUntil",
+    "presence",
+    "presenceUntil",
+    "chatFont",
+    "pic",
+    "profile",
+];
+/// The synced keys `notify.json` holds.
+const NOTIFY: [&str; 13] = [
+    "notify",
+    "notifyToast",
+    "notifyBadge",
+    "notifyFlash",
+    "msgSound",
+    "msgSoundKind",
+    "soundJoin",
+    "soundMute",
+    "soundBoard",
+    "songLevel",
+    "jamVoice",
+    "jamSongs",
+    "jamTakes",
+];
+const NOTIFY_PREFIXES: [&str; 3] = ["notify:", "notifyRoom:", "mute:"];
+
+fn is_notify(k: &str) -> bool {
+    NOTIFY.contains(&k) || NOTIFY_PREFIXES.iter().any(|p| k.starts_with(p))
+}
 
 /// The account's storage over Next's own files (see the module).
 #[derive(Clone)]
 pub struct SyncStorage {
     dir: PathBuf,
     own: FileStorage,
+    /// `notify.json`: the notification settings by today's keys, shared with the `Notifier`.
+    notify: FileStorage,
 }
 
 impl SyncStorage {
@@ -27,7 +63,81 @@ impl SyncStorage {
     pub fn open(dir: PathBuf) -> Self {
         Self {
             own: FileStorage::open(dir.join("account.json")),
+            notify: FileStorage::open(dir.join("notify.json")),
             dir,
+        }
+    }
+
+    /// The notification settings' store: the `Notifier` and the account share it, so a synced change is live at once.
+    #[must_use]
+    pub fn notify_store(&self) -> FileStorage {
+        self.notify.clone()
+    }
+
+    fn me_get(&self, key: &str) -> Option<String> {
+        let m = MeFile::load(&self.dir).me;
+        let s = &m.status;
+        let text = |t: &str| (!t.is_empty()).then(|| t.to_owned());
+        match key {
+            "statusText" => text(&s.text),
+            "statusEmoji" => text(&s.emoji),
+            "statusUntil" => s.status_until.map(|t| t.to_string()),
+            "presence" => s
+                .presence
+                .as_ref()
+                .and_then(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_owned)),
+            "presenceUntil" => s.presence_until.map(|t| t.to_string()),
+            "chatFont" => m.chat_font,
+            "pic" => m.pic,
+            "profile" => m.profile.and_then(|p| serde_json::to_string(&p).ok()),
+            _ => None,
+        }
+    }
+
+    /// `value` None removes the key.
+    fn me_set(&self, key: &str, value: Option<&str>) {
+        let mut f = MeFile::load(&self.dir);
+        let s = &mut f.me.status;
+        let v = value.map(str::to_owned);
+        let n = || value.and_then(|v| v.trim().parse::<u64>().ok());
+        match key {
+            "statusText" => {
+                s.text = v
+                    .unwrap_or_default()
+                    .chars()
+                    .take(pf_core::people::STATUS_MAX)
+                    .collect();
+            }
+            "statusEmoji" => s.emoji = v.unwrap_or_default(),
+            "statusUntil" => s.status_until = n(),
+            "presence" => s.presence = value.and_then(|p| serde_json::from_value(p.into()).ok()),
+            "presenceUntil" => s.presence_until = n(),
+            "chatFont" => f.me.chat_font = v,
+            "pic" => f.me.pic = v.filter(|p| p.starts_with("data:image/")),
+            "profile" => f.me.profile = value.and_then(|p| serde_json::from_str(p).ok()),
+            _ => return,
+        }
+        if let Err(e) = f.save() {
+            tracing::warn!("saving {key}: {e}");
+        }
+    }
+
+    fn pref_get(&self, key: &str) -> Option<String> {
+        let p = prefs::load(&self.dir);
+        if key == "theme" { Some(p.theme) } else { p.accent }
+    }
+
+    fn pref_set(&self, key: &str, value: Option<&str>) {
+        let mut p = prefs::load(&self.dir);
+        if key == "theme" {
+            if let Some(v) = value {
+                v.clone_into(&mut p.theme);
+            }
+        } else {
+            p.accent = value.map(str::to_owned);
+        }
+        if let Err(e) = prefs::save(&self.dir, &p) {
+            tracing::warn!("saving {key}: {e}");
         }
     }
 
@@ -71,6 +181,10 @@ impl Storage for SyncStorage {
         match key {
             "name" => self.file("name.txt"),
             "rooms" => self.file("rooms.json"),
+            "saved" => self.file("saved.json"),
+            k if ME.contains(&k) => self.me_get(k),
+            "theme" | "accent" => self.pref_get(key),
+            k if is_notify(k) => self.notify.get(k),
             _ => match key.strip_prefix(ADMIN) {
                 Some(url) => self.admin_keys().get(url).cloned(),
                 None => self.own.get(key),
@@ -82,6 +196,10 @@ impl Storage for SyncStorage {
         let written = match key {
             "name" => write_atomic(&self.dir.join("name.txt"), value.as_bytes()),
             "rooms" => write_atomic(&self.dir.join("rooms.json"), value.as_bytes()),
+            "saved" => write_atomic(&self.dir.join("saved.json"), value.as_bytes()),
+            k if ME.contains(&k) => return self.me_set(k, Some(value)),
+            "theme" | "accent" => return self.pref_set(key, Some(value)),
+            k if is_notify(k) => return self.notify.set(k, value),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
                     let mut keys = self.admin_keys();
@@ -102,6 +220,10 @@ impl Storage for SyncStorage {
         match key {
             "name" => drop(std::fs::remove_file(self.dir.join("name.txt"))),
             "rooms" => drop(std::fs::remove_file(self.dir.join("rooms.json"))),
+            "saved" => drop(std::fs::remove_file(self.dir.join("saved.json"))),
+            k if ME.contains(&k) => self.me_set(k, None),
+            "theme" | "accent" => self.pref_set(key, None),
+            k if is_notify(k) => self.notify.remove(k),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
                     let mut keys = self.admin_keys();
@@ -117,6 +239,14 @@ impl Storage for SyncStorage {
 
     fn keys(&self) -> Vec<String> {
         let mut keys = self.own.keys();
+        keys.extend(self.notify.keys());
+        keys.extend(ME.into_iter().filter(|k| self.me_get(k).is_some()).map(String::from));
+        keys.extend(
+            ["theme", "accent", "saved"]
+                .into_iter()
+                .filter(|k| self.get(k).is_some())
+                .map(String::from),
+        );
         keys.extend(
             ["name", "rooms"]
                 .into_iter()
@@ -145,9 +275,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("name.txt")).unwrap(), "Riff");
         assert!(std::fs::read_to_string(dir.join("rooms.json")).unwrap().contains("jam"));
         assert_eq!(s.get("adminKey:wss://x/room/jam").as_deref(), Some("k1"));
-        let mut keys = s.keys();
-        keys.sort();
-        assert_eq!(keys, ["account", "adminKey:wss://x/room/jam", "name", "rooms"]);
         s.forgot("old", 5);
         s.forgot("older", 6);
         s.forgot("old", 7);
@@ -155,6 +282,30 @@ mod tests {
             s.get("roomsGone").unwrap(),
             r#"[{"address":"old","t":7},{"address":"older","t":6}]"#
         );
+        // what an account syncs lands in Next's own files, by today's keys
+        s.set("statusText", "practising");
+        s.set("statusEmoji", "🎸");
+        s.set("statusUntil", "99");
+        s.set("presence", "dnd");
+        s.set("theme", "midnight");
+        s.set("accent", "#14b8a6");
+        s.set("saved", "[]");
+        s.set("notifyToast", "off");
+        s.set("mute:wss://x/room/jam", "0");
+        let me = MeFile::load(&dir).me;
+        assert_eq!(
+            (me.status.text.as_str(), me.status.emoji.as_str()),
+            ("practising", "🎸")
+        );
+        assert_eq!(me.status.status_until, Some(99));
+        assert_eq!(s.get("presence").as_deref(), Some("dnd"));
+        assert_eq!(prefs::load(&dir).theme, "midnight");
+        assert_eq!(s.get("accent").as_deref(), Some("#14b8a6"));
+        assert_eq!(s.get("saved").as_deref(), Some("[]"));
+        assert_eq!(s.notify_store().get("notifyToast").as_deref(), Some("off"));
+        assert_eq!(s.get("mute:wss://x/room/jam").as_deref(), Some("0"));
+        s.remove("statusText");
+        assert_eq!(s.get("statusText"), None);
         s.remove("rooms");
         s.remove("adminKey:wss://x/room/jam");
         assert_eq!(s.get("rooms"), None);

@@ -164,6 +164,14 @@ fn main() -> anyhow::Result<()> {
         pf_core::spawn_account(&server, device, UreqHttp::default(), account_store.clone(), TokioClock);
     drop(entered);
     runtime.spawn(account_task);
+    let lite_identity = identity.clone();
+    let lite_runtime = runtime.handle().clone();
+    let lite: Box<dyn Fn() -> pf_core::Core> = Box::new(move || {
+        let _in = lite_runtime.enter();
+        let (core, store) = pf_core::spawn_with(WsSocket, TokioClock, lite_identity.clone());
+        lite_runtime.spawn(store);
+        core
+    });
     let (core, store) = pf_core::spawn_with(WsSocket, TokioClock, identity);
     runtime.spawn(store);
     let media = pf_desktop::media::CallMedia::new(core.commands.clone());
@@ -255,6 +263,7 @@ fn main() -> anyhow::Result<()> {
             previews,
             account,
             account_store,
+            lite,
             server,
             host,
             settings,
