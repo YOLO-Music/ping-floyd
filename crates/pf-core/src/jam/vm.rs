@@ -33,7 +33,10 @@ pub struct Layout {
     /// Open by default, as in Logic (#958's decision 1).
     pub inspector: bool,
     pub bottom: Option<Bottom>,
+    /// The default height (Settings > Jam room); a song with its own choice below overrides it.
     pub size: TrackSize,
+    /// Song id → the height chosen there, kept per song on this device.
+    pub sizes: std::collections::BTreeMap<String, TrackSize>,
 }
 
 impl Default for Layout {
@@ -42,6 +45,7 @@ impl Default for Layout {
             inspector: true,
             bottom: None,
             size: TrackSize::M,
+            sizes: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -103,6 +107,9 @@ pub struct TransferVm {
     pub up: bool,
     /// Waiting to retry, with the room's words for why it didn't go.
     pub error: Option<String>,
+    /// An upload: the track it lands on (none: a new one) and where, in song samples (start, length).
+    pub track: Option<Value>,
+    pub span: Option<(f64, f64)>,
     /// The take's file on this computer, for Save to a file.
     #[serde(skip)]
     pub path: Option<std::path::PathBuf>,

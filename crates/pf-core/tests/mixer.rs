@@ -1408,6 +1408,44 @@ fn add_app_plays_an_app_in_an_aux_slot_and_its_slot_holds_while_others_come_and_
     assert_eq!(again.vm().strips[1].source, "Music");
 }
 
+/// #1323: with only app strips left, the device is the system's output alone (no inputs), so they still play and
+/// record; a device strip back takes it again.
+#[test]
+fn only_app_strips_open_the_output_alone() {
+    use pf_core::EngineOpen;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(C::AddApp("Spotify".into()), &st);
+    let voice = m.vm().strips[0].id;
+    let out = m.apply(C::Remove(voice), &st);
+    assert_eq!(
+        out.iter().find(|c| matches!(c, EngineChange::Open(_))),
+        Some(&EngineChange::Open(EngineOpen {
+            label: String::new(),
+            others: Vec::new(),
+            shared: true,
+            inputs: 0,
+            outputs: 2,
+            buffer: 128,
+        })),
+        "{out:?}"
+    );
+    assert!(!out.contains(&EngineChange::Close), "{out:?}");
+    let out = m.apply(
+        C::AddInput {
+            id: "Yeti".into(),
+            label: "Yeti".into(),
+            low_latency: false,
+        },
+        &st,
+    );
+    let Some(EngineChange::Open(o)) = out.iter().find(|c| matches!(c, EngineChange::Open(_))) else {
+        panic!("{out:?}")
+    };
+    assert_eq!((o.label.as_str(), o.inputs), ("Yeti", 2), "the mic's device again");
+}
+
 #[test]
 fn an_input_only_device_opens_without_outputs_and_friends_play_on_another() {
     let st = MemStorage::default();

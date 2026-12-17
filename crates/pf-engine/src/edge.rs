@@ -344,7 +344,8 @@ pub(crate) struct Side {
     /// What it is, for the app: the device's or the app's name.
     pub(crate) name: String,
     api: Api,
-    /// An input's own delay before its ring (the driver's and converting's), 48 kHz frames.
+    /// An input's own delay before its ring (the driver's and converting's); an output's whole delay after the
+    /// device's callback (the ring's, converting's and the driver's): 48 kHz frames.
     own: f64,
     /// Its writer's block, in 48 kHz frames.
     writes: usize,
@@ -361,6 +362,11 @@ impl Side {
     /// own delay and the ring's ([`steered`]).
     pub(crate) fn delay(&self, block: usize) -> f64 {
         self.own + steered(self.writes, block) as f64
+    }
+
+    /// How late an output plays the monitor pair after the device's callback renders it, in 48 kHz frames.
+    pub(crate) fn late(&self) -> f64 {
+        self.own
     }
 
     /// What its device said when it stopped by itself, in plain words; never for an app (its sound just ends).
@@ -426,14 +432,22 @@ pub(crate) fn start_out(spec: &OutputSpec, pace: usize) -> Result<(Side, Produce
     let writer = writer.ok_or("the device opened without a callback")?;
     Ok((
         Side {
+            own: out_late(&opened, pace),
             keep: Keep::Stream(opened.stream),
             api,
             name,
-            own: 0.0, // an output's: no input to place
             writes: pace,
         },
         writer,
     ))
+}
+
+/// How late an outputs-only stream plays what a callback of `pace` frames writes into its ring: the ring's hold
+/// ([`steered`]), converting's and the driver's report (an outputs-only stream's is its output's).
+fn out_late(opened: &Opened, pace: usize) -> f64 {
+    let rate = f64::from(opened.config.sample_rate.0.max(1));
+    let reported = (opened.stream.reported_latency_frames()).map_or(0.0, |f| f64::from(f) * 48_000.0 / rate);
+    reported + crate::convert::delays(opened.config).1 as f64 + steered(pace, block(opened)) as f64
 }
 
 /// An opened stream's block in 48 kHz frames.
@@ -526,6 +540,19 @@ mod tests {
     use rtrb::RingBuffer;
 
     use super::{AUX, AUX_BASE, Plug, Steer, edge, push, steered};
+
+    /// #1323: the monitor on another device is heard as late as that device's ring holds it (written a block of the
+    /// device's at a time, read one of its own) plus its driver's and converting's (none on the null device).
+    #[test]
+    fn an_output_elsewhere_is_as_late_as_its_ring_and_driver() {
+        let spec = crate::wire::OutputSpec {
+            backend: crate::wire::BackendKind::Null,
+            id: "null".into(),
+            first_output: 0,
+        };
+        let (side, _ring) = super::start_out(&spec, 64).unwrap();
+        assert_eq!(side.late(), steered(64, 128) as f64, "written 64 at a time, read 128");
+    }
 
     /// Any input records (#1125): a take from an aux source is placed by how long the ring holds it back, on
     /// average over where a sound falls in the blocks (each block reaches the ring once it's whole).
