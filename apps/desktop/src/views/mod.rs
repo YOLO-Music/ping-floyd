@@ -509,6 +509,8 @@ impl Shell {
             .detach();
         cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
             .detach();
+        cx.subscribe(&jam, |s, _, _: &jam::rec::StopAsk, cx| s.ask_stop_take(cx))
+            .detach();
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
         let mut room = w.room;
