@@ -702,13 +702,17 @@ impl Shell {
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
+            Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
                 let sounds = self.notify_ui.fx.play(&e);
                 self.fx_sounds(&sounds);
             }
             Event::Babytalk(on) => {
-                let sound = self.notify_ui.fx.baby(on);
-                self.fx_sounds(&[sound]);
+                // hidden: no fanfare, but a screen reader still hears it
+                if !self.notify_ui.hidden {
+                    let sound = self.notify_ui.fx.baby(on);
+                    self.fx_sounds(&[sound]);
+                }
                 self.announcer
                     .say(if on { "Baby talk is on." } else { "Baby talk is over." });
             }

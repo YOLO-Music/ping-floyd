@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use pf_core::{Clock, Command, Conn, Error, ReadStore, RoomUrl, Socket};
+use pf_core::{AccountCommand, Clock, Command, Conn, Error, Http, HttpAnswer, ReadStore, RoomUrl, Socket, Storage};
 use pf_proto::Ms;
 use tokio::sync::{mpsc, oneshot};
 use wasm_bindgen::JsCast;
@@ -143,6 +143,58 @@ impl ReadStore for LocalReads {
     }
 }
 
+/// `fetch` to the account server (same origin: its Discord proof cookie goes too), as today's `accountCall`.
+#[derive(Clone, Copy, Default)]
+struct WebHttp;
+
+impl Http for WebHttp {
+    fn fetch(&self, url: String, body: Option<String>) -> impl Future<Output = Result<HttpAnswer, Error>> + use<> {
+        async move {
+            let fail = |e: JsValue| Error::Connect(format!("{e:?}"));
+            let init = web_sys::RequestInit::new();
+            if let Some(b) = &body {
+                init.set_method("POST");
+                init.set_body(&b.into()); // a string body goes as text/plain: no CORS preflight
+            }
+            init.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(15_000)));
+            let w = web_sys::window().ok_or_else(|| Error::Connect("no window".into()))?;
+            let res: web_sys::Response = JsFuture::from(w.fetch_with_str_and_init(&url, &init))
+                .await
+                .map_err(fail)?
+                .unchecked_into();
+            let text = JsFuture::from(res.text().map_err(fail)?).await.map_err(fail)?;
+            Ok(HttpAnswer {
+                status: res.status(),
+                body: text.as_string().unwrap_or_default(),
+            })
+        }
+    }
+}
+
+/// The account's keys in localStorage under today's names (`account`, `accountKey`, ...), as today's web app keeps them.
+#[derive(Clone, Copy, Default)]
+struct LocalStore;
+
+impl Storage for LocalStore {
+    fn get(&self, key: &str) -> Option<String> {
+        local()?.get_item(key).ok()?
+    }
+    fn set(&self, key: &str, value: &str) {
+        if let Some(s) = local() {
+            let _ = s.set_item(key, value);
+        }
+    }
+    fn remove(&self, key: &str) {
+        if let Some(s) = local() {
+            let _ = s.remove_item(key);
+        }
+    }
+    fn keys(&self) -> Vec<String> {
+        let Some(s) = local() else { return Vec::new() };
+        (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok()?).collect()
+    }
+}
+
 // shortcut: the whole view model as JSON on every change (a typing note re-sends the chat); split the hot fields into
 // their own feed if a big room with pictures lags on a phone.
 fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
@@ -152,20 +204,25 @@ fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
     }
 }
 
-/// The core for one page: `new App((kind, json) => …)` gets every view model (`room`, `chat`, `people`) as it changes
-/// and each `event`, as pf-core's serde JSON; `send(json)` sends a command.
+/// The core for one page: `new App((kind, json) => …)` gets every view model (`room`, `chat`, `people`, `account`) as it
+/// changes and each `event` and `accountEvent`, as pf-core's serde JSON; `send(json)` sends a command, `account(json)` an
+/// account command.
 #[wasm_bindgen]
 pub struct App {
     commands: mpsc::UnboundedSender<Command>,
+    account: mpsc::UnboundedSender<AccountCommand>,
     calls: crate::calls::Handle,
 }
 
 #[wasm_bindgen]
 impl App {
     /// Starts the core; `on_update(kind, json)` is called with each view model at once and on every change.
+    /// `origin`: the page's own (the account server); `device`: its label in the devices list ("iPhone browser").
     #[wasm_bindgen(constructor)]
-    pub fn new(on_update: js_sys::Function) -> App {
-        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, pf_core::NoIdentity, LocalReads);
+    pub fn new(on_update: js_sys::Function, origin: &str, device: &str) -> App {
+        let (account, identity, run) = pf_core::spawn_account(origin, device, WebHttp, LocalStore, WebClock);
+        spawn_local(run);
+        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, identity, LocalReads);
         spawn_local(run);
         macro_rules! watch {
             ($rx:expr, $kind:literal) => {{
@@ -183,6 +240,13 @@ impl App {
         watch!(core.room, "room");
         watch!(core.chat, "chat");
         watch!(core.people, "people");
+        watch!(account.vm, "account");
+        let (mut events, cb) = (account.events, on_update.clone());
+        spawn_local(async move {
+            while let Some(e) = events.recv().await {
+                tell(&cb, "accountEvent", &e);
+            }
+        });
         let mut events = core.events;
         spawn_local(async move {
             while let Some(e) = events.recv().await {
@@ -192,6 +256,7 @@ impl App {
         let calls = crate::calls::spawn(core.calls, core.commands.clone());
         App {
             commands: core.commands,
+            account: account.commands,
             calls,
         }
     }
@@ -226,6 +291,13 @@ impl App {
     pub fn send(&self, json: &str) -> Result<(), JsError> {
         let c: Command = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.commands.send(c).map_err(|_| JsError::new("the core stopped"))
+    }
+
+    /// Sends one account command, in its serde form (`{t: 'discordStart', c: {link: false, web: true}}`); a malformed one
+    /// throws.
+    pub fn account(&self, json: &str) -> Result<(), JsError> {
+        let c: AccountCommand = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
+        self.account.send(c).map_err(|_| JsError::new("the account stopped"))
     }
 }
 

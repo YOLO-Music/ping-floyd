@@ -29,8 +29,12 @@ const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) struct NotifyUi {
     pub core: Notifier<FileStorage>,
     pub fx: RoomFx,
-    /// The message sound's file of our own, decoded once it's first played.
+    /// The message sound's file of our own, decoded once it's first played (empty: it won't decode, so Uh-oh).
     pub custom: Option<Vec<f32>>,
+    /// No part of the window shows (minimized or covered): room effects are skipped, sound and all, as today's hidden
+    /// tab.
+    pub hidden: bool,
+    visibility: Option<Subscription>,
     /// Why the last picked file was refused.
     pub sound_error: Option<String>,
     clicks: mpsc::UnboundedSender<Target>,
@@ -66,6 +70,8 @@ impl NotifyUi {
             fx: RoomFx::default(),
             custom: None,
             sound_error: None,
+            hidden: false,
+            visibility: None,
             clicks,
             window: None,
             activation: None,
@@ -201,6 +207,10 @@ impl Shell {
             // back: what's on screen is read now
             s.mark_read();
             cx.notify();
+        }));
+        self.notify_ui.hidden = !window.is_visible();
+        self.notify_ui.visibility = Some(cx.observe_window_visibility(window, |s, v, _, _| {
+            s.notify_ui.hidden = v == gpui::WindowVisibility::Hidden;
         }));
     }
 
