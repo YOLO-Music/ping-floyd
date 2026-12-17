@@ -67,7 +67,9 @@ test('pf-proto fixtures: the account answers have the fixtures\' fields', async 
   assert.deepStrictEqual(shape(w), keys(wrote));
   assert.deepStrictEqual(w.settings.statusText, wrote.settings.statusText);
   assert.deepStrictEqual(shape(await call('settings', read, ip)), keys(wrote)); // skipped only comes after a skipping write
-  assert.ok(keys(got).includes('skipped'));
+  const skip = await call('settings', { token: up.token, set: { bogus: { v: 'x', t: 1 } } }, ip); // not a synced key: skipped
+  assert.deepStrictEqual(shape(skip), keys(got));
+  assert.deepStrictEqual(skip.skipped, got.skipped);
   const [idReq] = fixture('http', 'identity-req');
   const id = await call('identity', { ...idReq, token: up.token }, ip);
   assert.deepStrictEqual(shape(id), keys(fixture('http', 'identity-answer')[0]));

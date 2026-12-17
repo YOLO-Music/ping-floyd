@@ -111,6 +111,7 @@ pub struct LoginAnswer {
 #[serde(rename_all = "camelCase")]
 #[ts(export, optional_fields)]
 pub struct SettingEntry {
+    #[ts(type = "string | null", optional = false)]
     pub v: Option<String>,
     pub t: Ms,
 }

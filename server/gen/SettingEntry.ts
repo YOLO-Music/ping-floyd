@@ -4,4 +4,4 @@ import type { Ms } from "./Ms";
 /**
  * One synced setting: `v` is `null` for a removal, `t` is when it changed.
  */
-export type SettingEntry = { v?: string, t: Ms, };
+export type SettingEntry = { v: string | null, t: Ms, };
