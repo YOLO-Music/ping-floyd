@@ -3,6 +3,7 @@
 pub mod call_model;
 pub mod call_view;
 mod chat;
+pub mod ears;
 mod join;
 mod overlay;
 mod room;
