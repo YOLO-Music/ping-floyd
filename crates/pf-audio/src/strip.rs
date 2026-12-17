@@ -328,6 +328,11 @@ impl Strip {
         }
     }
 
+    /// The last block [`Strip::process`] rendered, after the inserts and before the fader: what a take records.
+    pub(crate) fn rendered(&self, frames: usize) -> (&[f32], &[f32]) {
+        self.run.audio[..2 * frames].split_at(frames)
+    }
+
     /// Renders `frames` of this strip from `input` (from frame `offset`) and adds it to the monitor and call
     /// buses (planar stereo, `frames` each side). The call path is delayed by `call_delay` frames.
     #[allow(clippy::too_many_arguments)] // the one render call; a struct for it would only rename these

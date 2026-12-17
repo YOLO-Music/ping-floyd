@@ -48,6 +48,7 @@ enum Target {
     Web(String),
     Message(String, u64),
     Channel(String),
+    Voice(String),
 }
 
 /// The state message bodies share: loaded pictures, shown spoilers, asked links, a Copy that just copied, the viewer.
@@ -313,10 +314,10 @@ impl Rich {
         ranges.extend(hidden.iter().map(|(r, _)| r.clone()));
         let (this, key) = (this.clone(), key.to_string());
         InteractiveText::new(ElementId::NamedInteger(format!("md-{key}").into(), text_id), styled)
-            .on_click(ranges, move |i, _, cx| {
+            .on_click(ranges, move |i, window, cx| {
                 if let Some((_, to)) = links.get(i) {
                     let shell = this.upgrade().map(|r| r.read(cx).shell.clone());
-                    follow(to, shell, cx);
+                    follow(to, shell, window, cx);
                 } else if let Some((_, s)) = hidden.get(i - links.len()) {
                     this.update(cx, |r, cx| {
                         r.revealed.insert((key.clone(), *s));
@@ -700,8 +701,9 @@ fn shift(hidden: &[(Range<usize>, usize)], r: Range<usize>) -> Vec<(Range<usize>
         .collect()
 }
 
-/// Opens a link: a web page in the browser; a `pf:` one in this room (its channel, the message flashed).
-fn follow(to: &Target, shell: Option<WeakEntity<Shell>>, cx: &mut App) {
+/// Opens a link: a web page in the browser; a `pf:` one in this room (its channel, the message flashed, or its voice
+/// channel joined).
+fn follow(to: &Target, shell: Option<WeakEntity<Shell>>, window: &mut Window, cx: &mut App) {
     match to {
         Target::Web(url) => open_link(url, cx),
         Target::Message(c, id) => {
@@ -717,6 +719,11 @@ fn follow(to: &Target, shell: Option<WeakEntity<Shell>>, cx: &mut App) {
                     s.open_channel_link(&c, cx);
                 })
                 .ok();
+            }
+        }
+        Target::Voice(c) => {
+            if let Some(s) = shell {
+                s.update(cx, |s, cx| s.voice_link_clicked(c, window, cx)).ok();
             }
         }
     }
@@ -832,9 +839,12 @@ fn flatten(spans: &[Span], look: Look, f: &mut Flat, spoilers: &mut usize, env: 
                 let r = f.push(&format!("# {name}"), Look { link: true, ..look });
                 f.links.push((r, Target::Channel(name.clone())));
             }
-            // shortcut: a voice channel's link reads 🔊 name but doesn't join yet; joining is the voice UI's (#1011)
             Span::Channel { name, voice: true } => {
-                f.push(&format!("🔊 {name}"), look);
+                let r = f.push(
+                    &format!("🔊 {}", pf_core::people::voice_title(name)),
+                    Look { link: true, ..look },
+                );
+                f.links.push((r, Target::Voice(name.clone())));
             }
             Span::Emoji(name) if !look.hidden && (env.emoji)(name) => {
                 f.emoji.push((f.text.len(), format!(":{name}:")));
@@ -922,6 +932,13 @@ mod tests {
         let head = f.slice(0..at);
         assert_eq!(head.links.len(), 2, "both links before the picture");
         assert_eq!(shift(&[(2..8, 0)], 4..10), vec![(0..4, 0)]);
+        let v = flat_of("join pf:voice:band_room", &|_| false);
+        assert_eq!(v.text, "join 🔊 Band room");
+        assert_eq!(
+            v.links,
+            vec![(5..v.text.len(), Target::Voice("band_room".into()))],
+            "a voice link joins"
+        );
     }
 
     #[test]

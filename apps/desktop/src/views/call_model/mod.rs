@@ -4,12 +4,12 @@
 #![allow(missing_docs)]
 use std::collections::{BTreeMap, BTreeSet};
 
+use pf_core::people::{color_of, letter_of};
 use pf_core::{Command, PeopleVm, PersonVm};
 use pf_proto::{AdminReq, MemberId, Voice};
 
 use super::ears::{Ears, Track};
 
-pub mod clip;
 pub mod cues;
 mod ring;
 pub use ring::{RING_MS, RingVm, Ringing, can_ring, ring_vm};
@@ -174,13 +174,13 @@ pub struct TileVm {
     /// The letter avatar's letter and colour (`0xRRGGBB`), which also tints the tile.
     pub initial: String,
     pub color: u32,
+    /// Their profile picture (a `data:` URL), drawn instead of the letter when it decodes.
+    pub pic: Option<String>,
     pub speaking: bool,
     /// A friend whose call isn't up yet: dimmed, "Connecting…".
     pub connecting: bool,
     pub mic: Mic,
     pub muted_for_me: bool,
-    /// "● clip buffer on".
-    pub clip: bool,
     /// "42 ms", with `bars` and its tooltip; only for a friend we have a call with.
     pub delay: Option<String>,
     pub bars: Option<u8>,
@@ -337,25 +337,6 @@ fn dock((muted, deafened): (bool, bool)) -> Vec<DockButton> {
     ]
 }
 
-/// A name's letter-avatar colour: today's `colorOf` (profiles.ts), the same hash so a person keeps their colour.
-#[must_use]
-pub fn color_of(name: &str) -> u32 {
-    const COLORS: [u32; 8] = [
-        0x0058_65f2,
-        0x003b_a55c,
-        0x00e6_7e22,
-        0x00ed_4245,
-        0x00eb_459e,
-        0x009b_59b6,
-        0x001a_bc9c,
-        0x00f0_b232,
-    ];
-    let h = name
-        .chars()
-        .fold(7u32, |h, c| h.wrapping_mul(31).wrapping_add(u32::from(c)));
-    COLORS[h as usize % COLORS.len()]
-}
-
 fn me(people: &PeopleVm) -> Option<&PersonVm> {
     people.members.iter().find(|p| p.is_me)
 }
@@ -381,14 +362,6 @@ fn mic_of(p: &PersonVm, feed: &CallFeed) -> (bool, bool) {
     }
 }
 
-/// A name's avatar letter: its first, upper-cased, or "?" for a blank name (as today).
-pub(super) fn initial_of(name: &str) -> String {
-    name.trim()
-        .chars()
-        .next()
-        .map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
-}
-
 fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
     // a friend's delay only means something when we share a call
     // a call still connecting has no numbers worth showing
@@ -401,13 +374,13 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         id: p.id.clone(),
         name: p.name.clone(),
         you: p.is_me,
-        initial: initial_of(&p.name),
+        initial: letter_of(&p.name),
         color: color_of(&p.name),
+        pic: p.pic.clone(),
         speaking: feed.speaking.contains(&p.id),
         connecting: with_me && !p.is_me && link.is_none(),
         mic: Mic::of(muted, deafened),
         muted_for_me: !p.is_me && p.ears.muted,
-        clip: p.clip,
         delay: link.map(|l| format!("{} ms", l.delay_ms())),
         bars: link.map(Link::bars),
         tip: link.map(Link::tip),
@@ -545,7 +518,6 @@ pub(super) mod tests {
             guest: false,
             devices: Vec::new(),
             ears: pf_core::Ears::default(),
-            clip: false,
         }
     }
 
@@ -683,7 +655,6 @@ pub(super) mod tests {
         r.members[1].muted = true;
         r.members[0].ears.muted = true;
         r.members[1].ears.muted = true;
-        r.members[1].clip = true;
         let feed = CallFeed {
             speaking: [MemberId(1)].into(),
             links: [(MemberId(2), GOOD)].into(),
@@ -692,7 +663,6 @@ pub(super) mod tests {
         };
         let s = call_screen(&r, &feed).unwrap();
         let (ann, bob) = (&s.tiles[0], &s.tiles[1]);
-        assert!(!ann.clip && bob.clip, "the clip buffer shows on its keeper's tile");
         assert!(ann.speaking && !bob.speaking);
         assert_eq!((ann.mic, bob.mic), (Mic::Muted, Mic::Deafened));
         assert_eq!(bob.mic.label(), Some("Deafened"));
@@ -783,10 +753,6 @@ pub(super) mod tests {
                 deafened: true
             })
         );
-        assert_eq!(
-            (initial_of("  bo"), initial_of(" ")),
-            ("B".to_string(), "?".to_string())
-        );
     }
 
     #[test]
@@ -858,16 +824,6 @@ pub(super) mod tests {
             Some(Command::Admin(AdminReq::NewVoice { name: "Late".into() }))
         );
         assert!(can_add_voice(true, 9) && !can_add_voice(true, MAX_VOICE) && !can_add_voice(false, 1));
-    }
-
-    #[test]
-    fn colors_match_todays_hash() {
-        // profiles.ts: COLORS[[...name].reduce((h, c) => (h * 31 + c) >>> 0, 7) % 8]
-        assert_eq!(color_of(""), 0x00f0_b232);
-        assert_eq!(color_of("a"), 0x00e6_7e22);
-        assert_eq!(color_of("bob"), 0x001a_bc9c);
-        // long enough to wrap the u32, and a character outside the BMP (one code point, as `[...name]`)
-        assert_eq!(color_of("Robert Plant the long-named 🎸"), 0x00ed_4245);
     }
 
     #[test]

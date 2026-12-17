@@ -20,6 +20,7 @@ use crate::mixer::FileStorage;
 use crate::platform;
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::{focus_ring, toggle};
+use crate::widgets::icon;
 
 /// How often due Saved reminders are looked for (as today).
 const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
@@ -73,11 +74,9 @@ impl NotifyUi {
         self.core.view.away
     }
 
-    /// Shows a desktop notification (if that switch is on) whose click opens `target`.
-    pub fn toast(&self, title: &str, body: &str, target: Target) {
-        if self.core.switch(Switch::Toast) {
-            os::show(title, body, &self.clicks, target);
-        }
+    /// Shows a desktop notification whose click opens `target` (a reminder: shown even with the switch off, as today).
+    pub fn remind(&self, title: &str, body: &str, target: Target) {
+        os::show(title, body, &self.clicks, target);
     }
 }
 
@@ -107,14 +106,34 @@ impl Shell {
         self.people.members.iter().find(|p| p.is_me).map(|p| p.name.clone())
     }
 
+    /// The chat column is showing (not the jam room, nor the call in place of the chat).
+    fn chat_shown(&self) -> bool {
+        self.pane == super::Pane::Chat && (self.voice_ui.show_chat || !super::in_voice(&self.people))
+    }
+
+    /// The open channel is what's on screen (no conversation over it).
+    pub(super) fn channel_shown(&self) -> bool {
+        self.chat_shown() && self.people_ui.dm.is_none()
+    }
+
+    /// Shows channel `i`: out of a conversation, the jam room or the call.
+    pub(super) fn show_channel(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.people_ui.dm = None;
+        self.voice_ui.show_chat = true;
+        self.pane = super::Pane::Chat;
+        self.open_channel(i, cx);
+    }
+
     /// Where the user looks now, and Do Not Disturb and Deafen, for the next feed.
     fn notify_view(&mut self) {
-        let n = &mut self.notify_ui.core;
-        n.view = View {
-            away: n.view.away,
-            channel: self.chat.channels.get(self.channel).map(|c| c.name.clone()),
-            dm: self.people_ui.dm.clone(),
+        let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        let view = View {
+            away: self.notify_ui.core.view.away,
+            channel: channel.filter(|_| self.channel_shown()),
+            dm: self.people_ui.dm.clone().filter(|_| self.chat_shown()),
         };
+        let n = &mut self.notify_ui.core;
+        n.view = view;
         n.dnd = self.people_ui.me.me.status.dnd();
         n.deafened = self.room.call.deafened;
     }
@@ -180,11 +199,14 @@ impl Shell {
         match t {
             Target::Channel(c) => {
                 if let Some(i) = self.chat.channels.iter().position(|x| &x.name == c) {
-                    self.people_ui.dm = None;
-                    self.open_channel(i, cx);
+                    self.show_channel(i, cx);
                 }
             }
-            Target::Dm(with) => self.open_dm(with, cx),
+            Target::Dm(with) => {
+                self.pane = super::Pane::Chat;
+                self.voice_ui.show_chat = true;
+                self.open_dm(with, cx);
+            }
         }
         if let Some(h) = self.notify_ui.window {
             cx.defer(move |cx| drop(h.update(cx, |_, w, _| w.activate_window())));
@@ -201,7 +223,12 @@ impl Shell {
             for c in read_all(&self.chat) {
                 self.send_command(c);
             }
-        } else if let Some(c) = self.chat.channels.get(self.channel).filter(|c| c.unread > 0) {
+        } else if let Some(c) = self
+            .chat
+            .channels
+            .get(self.channel)
+            .filter(|c| c.unread > 0 && self.channel_shown())
+        {
             self.send_command(Command::MarkRead {
                 channel: c.name.clone(),
             });
@@ -232,7 +259,7 @@ impl Shell {
             };
             let label = format!("# {}{state}{}", c.name, if muted { ", muted" } else { "" });
             let name = c.name.clone();
-            let pencil = if self.has_draft(&c.name) { " ✎" } else { "" };
+            let draft = self.has_draft(&c.name);
             div()
                 .id(("channel", i))
                 .role(Role::ListBoxOption)
@@ -241,43 +268,39 @@ impl Shell {
                 .aria_size_of_set(count)
                 .aria_selected(i == selected)
                 .relative()
-                .h(px(24.))
+                .py(px(5.))
+                .rounded(px(4.))
                 .px_2()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(px(6.))
+                .hover(|s| s.bg(rgb(pal().row)))
                 .when(i == selected, |d| d.bg(rgb(pal().row)))
-                .text_color(rgb(if unread { pal().text } else { pal().muted }))
+                .text_color(rgb(if unread || i == selected {
+                    pal().text
+                } else {
+                    pal().muted
+                }))
                 .when(muted, |d| d.opacity(0.6))
                 .when(unread, |d| {
                     d.font_weight(gpui::FontWeight::BOLD).child(
                         div()
                             .absolute()
-                            .left_0()
-                            .top(px(8.))
+                            .left(px(-8.))
+                            .top(px(12.))
                             .w(px(4.))
                             .h(px(8.))
                             .rounded_r(px(4.))
                             .bg(rgb(pal().text)),
                     )
                 })
-                .child(div().flex_1().truncate().child(format!("# {}{pencil}", c.name)))
-                .when(muted, |d| d.child("🔕"))
-                .when(mentions > 0, |d| {
-                    d.child(
-                        div()
-                            .px_1()
-                            .rounded(px(8.))
-                            .bg(rgb(pal().error))
-                            .text_color(rgb(pal().on_accent))
-                            .child(mentions.to_string()),
-                    )
-                })
+                .child(icon("hash", 18., rgb(pal().muted)))
+                .child(div().flex_1().min_w(px(0.)).truncate().child(c.name.clone()))
+                .when(draft, |d| d.child(icon("pencil", 14., rgb(pal().muted))))
+                .when(muted, |d| d.child(icon("bell-off", 14., rgb(pal().muted))))
+                .when(mentions > 0, |d| d.child(super::frame::badge(mentions)))
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    s.people_ui.dm = None;
-                    s.voice_ui.show_chat = true;
-                    s.pane = super::Pane::Chat;
-                    s.open_channel(i, cx);
+                    s.show_channel(i, cx);
                 }))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
@@ -436,6 +459,7 @@ impl Shell {
                 d.child(
                     div()
                         .id("babytalk-chip")
+                        .role(Role::Status)
                         .px_2()
                         .rounded(px(10.))
                         .bg(rgb(pal().row))
@@ -636,6 +660,8 @@ impl Shell {
                     .text_color(rgb(pal().muted))
                     .child("No notifications, sounds or flashes; the badge stays."),
             );
+        // shortcut: the sound switches and the jam ones are stored (today's keys, synced) but nothing reads them until the
+        // engine's one-shot output (#994) and the jam notifications land; wire them there
         for (i, &sw) in Switch::ALL.iter().enumerate() {
             let head = match sw {
                 Switch::MessageSound => Some("Sounds"),

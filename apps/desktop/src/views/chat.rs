@@ -120,6 +120,7 @@ impl Shell {
         if let Some(c) = self.chat.channels.get(self.channel)
             && c.unread > 0
             && !self.notify_ui.away()
+            && self.channel_shown()
             && self.list.is_following_tail()
         {
             self.send_command(Command::MarkRead {
@@ -604,20 +605,23 @@ fn pick_row(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpu
 }
 
 fn divider(id: impl Into<gpui::ElementId>, text: String, color: u32) -> AnyElement {
+    let line = if color == ERROR { color } else { super::pal().row }; // the New line is red throughout
     div()
         .id(id)
         .role(Role::Label)
         .aria_label(text.clone())
+        .w_full()
         .flex()
         .items_center()
         .gap_2()
         .px_4()
         .py_1()
         .text_size(px(12.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(color))
-        .child(div().flex_1().h(px(1.)).bg(rgb(color)))
+        .child(div().flex_1().h(px(1.)).bg(rgb(line)))
         .child(text)
-        .child(div().flex_1().h(px(1.)).bg(rgb(color)))
+        .child(div().flex_1().h(px(1.)).bg(rgb(line)))
         .into_any_element()
 }
 
@@ -632,8 +636,23 @@ fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &mut App) -> 
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_size(px(28.)).child("#"))
-            .child(div().text_size(px(20.)).child(format!("Welcome to #{}!", ch.name)))
+            .child(
+                div()
+                    .size(px(68.))
+                    .mb_2()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(super::pal().row))
+                    .child(crate::widgets::icon("hash", 40., rgb(super::pal().text))),
+            )
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(format!("Welcome to #{}!", ch.name)),
+            )
             .child(
                 div()
                     .text_color(rgb(MUTED))
@@ -668,8 +687,9 @@ fn message_row(
         .role(Role::ListItem)
         .aria_label(SharedString::from(format!("{}: {}", m.name, m.text)))
         .relative()
-        .px_4()
-        .pt(px(if cont { 1. } else { 8. }))
+        .pl(px(72.))
+        .pr_4()
+        .pt(px(if cont { 1. } else { 16. }))
         .pb(px(1.))
         .flex()
         .flex_col()
@@ -752,7 +772,7 @@ fn message_row(
             by = by.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child("(edited)"));
         }
         if m.pinned {
-            by = by.child(div().text_size(px(12.)).child("📌"));
+            by = by.child(crate::widgets::icon("pin", 14., rgb(MUTED)));
         }
         row = row.child(by);
     }
@@ -783,7 +803,12 @@ fn message_row(
                     &ctx.edit,
                     ctx.edit_marks,
                 ))
-                .child(ctx.edit.clone())
+                .child(
+                    div()
+                        .rounded(px(8.))
+                        .bg(rgb(super::pal().input))
+                        .child(ctx.edit.clone()),
+                )
                 .child(
                     div()
                         .text_size(px(12.))
@@ -956,17 +981,22 @@ fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm)
 /// The bar over a hovered or selected message: your three reactions, add one, Reply, Edit (else Forward), ⋯ More.
 fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyElement {
     let key = m.key.clone();
-    let tool = |id: String, label: String, text: String, a: Option<Action>, emoji: Option<String>| {
+    let theme = super::pal();
+    let glyph = |n: &'static str| crate::widgets::icon(n, 18., rgb(theme.muted)).into_any_element();
+    let tool = |id: String, label: String, face: AnyElement, a: Option<Action>, emoji: Option<String>| {
         let (t, k) = (ctx.this.clone(), key.clone());
         div()
             .id(SharedString::from(id))
             .role(Role::Button)
             .aria_label(SharedString::from(label))
             .focusable()
-            .px_1()
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
             .rounded(px(4.))
-            .hover(|s| s.bg(rgb(0x0045_475a)))
-            .child(text)
+            .hover(move |s| s.bg(rgb(theme.row)))
+            .child(face)
             .on_click(move |e, w, cx| {
                 cx.stop_propagation();
                 let at = e.position();
@@ -980,20 +1010,19 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyElement {
     };
     let mut bar = div()
         .absolute()
-        .top(px(-12.))
+        .top(px(-16.))
         .right(px(16.))
         .flex()
-        .gap_1()
-        .p_1()
-        .rounded(px(6.))
-        .bg(rgb(0x0018_1825))
+        .p(px(2.))
+        .rounded(px(8.))
+        .bg(rgb(theme.bg))
         .border_1()
-        .border_color(rgb(0x0045_475a));
+        .border_color(rgb(theme.row));
     for (j, e) in ctx.top.iter().enumerate() {
         bar = bar.child(tool(
             format!("t-{key}-{j}"),
             format!("React {e}"),
-            e.clone(),
+            e.clone().into_any_element(),
             None,
             Some(e.clone()),
         ));
@@ -1002,14 +1031,14 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyElement {
         .child(tool(
             format!("t-{key}-add"),
             "Add reaction (+)".into(),
-            "☺+".into(),
+            glyph("smile-plus"),
             Some(Action::React),
             None,
         ))
         .child(tool(
             format!("t-{key}-reply"),
             "Reply (R)".into(),
-            "↩".into(),
+            glyph("reply"),
             Some(Action::Reply),
             None,
         ));
@@ -1017,7 +1046,7 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyElement {
         bar = bar.child(tool(
             format!("t-{key}-edit"),
             "Edit (E)".into(),
-            "✎".into(),
+            glyph("pencil"),
             Some(Action::Edit),
             None,
         ));
@@ -1025,13 +1054,19 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyElement {
         bar = bar.child(tool(
             format!("t-{key}-fwd"),
             "Forward".into(),
-            "⇪".into(),
+            glyph("forward"),
             Some(Action::Forward),
             None,
         ));
     }
-    bar.child(tool(format!("t-{key}-more"), "More".into(), "⋯".into(), None, None))
-        .into_any_element()
+    bar.child(tool(
+        format!("t-{key}-more"),
+        "More".into(),
+        glyph("ellipsis"),
+        None,
+        None,
+    ))
+    .into_any_element()
 }
 
 #[cfg(test)]

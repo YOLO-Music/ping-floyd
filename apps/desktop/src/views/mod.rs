@@ -412,7 +412,7 @@ impl Shell {
         };
         // the song plays on the app's one engine, and an open song holds its device open
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
-        let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()));
+        let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()), Some(w.mixer.vm.clone()));
         let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, cx));
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
@@ -467,7 +467,6 @@ impl Shell {
             mut speaking,
             mut links,
             cues,
-            clip: _, // shortcut: the clip switch, Clip that, Save and Riff aren't drawn yet; they read these taps
         }) = w.call
         {
             cue_out = Some(Box::new(move |c| cues.play(&call_model::cues::sound(c, 48_000))));
@@ -581,6 +580,13 @@ impl Shell {
     }
 
     fn set_room(&mut self, v: RoomVm, cx: &mut Context<Self>) {
+        // what a bug report needs: each phase change and voice join or leave (#1069)
+        if v.phase != self.room.phase {
+            tracing::info!("room phase: {:?}", v.phase);
+        }
+        if v.call.voice != self.room.call.voice {
+            tracing::info!("voice: {:?} -> {:?}", self.room.call.voice, v.call.voice);
+        }
         if v.phase == Phase::Joined {
             self.switching = None;
             self.adding = false;
@@ -693,7 +699,11 @@ impl Shell {
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
             Event::Effects(e) => self.notify_ui.fx.play(&e),
-            Event::Babytalk(on) => self.notify_ui.fx.baby(on),
+            Event::Babytalk(on) => {
+                self.notify_ui.fx.baby(on);
+                self.announcer
+                    .say(if on { "Baby talk is on." } else { "Baby talk is over." });
+            }
         }
         cx.notify();
     }
@@ -838,6 +848,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.baby_frame();
         if let Some(file) = self.bench_log.take() {
             // the first render is the first interactive frame
             if let Err(e) = write_bench_line(&file, self.started) {
@@ -865,9 +876,9 @@ impl Render for Shell {
         }
         // zoom: spacing and inherited text sizes follow the rem size
         window.set_rem_size(px(16. * self.prefs.zoom_pct() as f32 / 100.));
-        let title = match (&self.current, self.entered) {
-            (Some(room), true) => format!("{room} - {APP_NAME}"),
-            _ => APP_NAME.to_string(),
+        let (title, bar) = match (&self.current, self.entered) {
+            (Some(room), true) => (format!("{room} - {APP_NAME}"), room.clone()),
+            _ => (APP_NAME.to_string(), APP_NAME.to_string()),
         };
         if title != self.title {
             window.set_window_title(&title);
@@ -895,7 +906,7 @@ impl Render for Shell {
                 .id("switching")
                 .role(Role::Status)
                 .absolute()
-                .top(px(8.))
+                .top(px(40.))
                 .left(px(72.))
                 .px_3()
                 .py_1()
@@ -913,7 +924,7 @@ impl Render for Shell {
             .relative()
             .bg(rgb(pal().bg))
             .text_color(rgb(pal().text))
-            .text_size(gpui::rems(14. / 16.))
+            .text_size(gpui::rems(15. / 16.)) // today's --fs-base
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(Some(true), cx)))
             .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(Some(false), cx)))
             .on_action(cx.listener(|s, _: &ZoomReset, _, cx| s.zoom(None, cx)))
@@ -922,14 +933,17 @@ impl Render for Shell {
             // any input ends auto idle
             .capture_key_down(cx.listener(|s, _, _, _| s.people_input()))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
-            .child(body);
+            .flex()
+            .flex_col()
+            .child(crate::widgets::title_bar::title_bar(bar, window))
+            .child(div().flex_1().min_h(px(0.)).child(body));
         Self::on_shortcut_actions(root, cx)
             .children(pill)
             .children(settings)
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
-            .children(self.render_effects(window, cx))
+            .children(self.render_effects(window))
             .children(confirm)
             .children(viewer)
     }

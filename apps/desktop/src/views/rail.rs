@@ -1,7 +1,7 @@
 //! The room rail, a room's menu, invites, "are you sure?" and admin commands (web.md, "Room switcher", "Your rooms").
 use gpui::{
     ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
-    StatefulInteractiveElement, Styled, div, point, px, rgb,
+    StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder as _, px, rgb,
 };
 use pf_core::Command;
 use pf_proto::Voice;
@@ -33,7 +33,7 @@ pub fn rail_icons(rooms: &[String]) -> Vec<String> {
 }
 
 impl Shell {
-    /// In a call: leaving or switching asks first (an unsent riff, clip or a take joins this with the jam room).
+    /// In a call: leaving or switching asks first (an unsent riff or a take joins this with the jam room).
     fn in_call(&self) -> bool {
         self.people
             .members
@@ -243,19 +243,32 @@ impl Shell {
             .role(Role::List)
             .aria_label("Your rooms")
             .w(px(72.))
+            .flex_none()
             .flex()
             .flex_col()
             .items_center()
             .gap_2()
-            .py_2()
+            .py_3()
             .bg(rgb(p.deep));
         for (i, (addr, icon)) in rooms.iter().zip(icons).enumerate() {
             let current = here.as_deref() == Some(room_id(addr).as_str());
             let (t1, t2, t3) = (this.clone(), this.clone(), this.clone());
             let (a1, a2, a3) = (addr.clone(), addr.clone(), addr.clone());
+            // today's rail: the room's colour and letter, a rounded square with a pill on the edge while it's this room
+            let color = pf_core::people::color_of(&room_id(addr));
+            let pill = div()
+                .absolute()
+                .left(px(-12.))
+                .top(px(if current { 4. } else { 20. }))
+                .w(px(4.))
+                .h(px(if current { 40. } else { 8. }))
+                .rounded_r(px(4.))
+                .bg(rgb(p.text));
             rail = rail.child(
                 div()
                     .id(("rail-room", i))
+                    .relative()
+                    .when(current, |d| d.child(pill))
                     .role(Role::Button)
                     .aria_label(if current {
                         format!("{addr}, this room")
@@ -264,13 +277,15 @@ impl Shell {
                     })
                     .focusable()
                     .tab_stop(true)
-                    .size(px(40.))
-                    .rounded_full()
+                    .size(px(48.))
+                    .when(current, |d| d.rounded(px(16.)))
+                    .when(!current, |d| d.rounded_full().hover(|s| s.rounded(px(16.))))
                     .flex()
                     .justify_center()
                     .items_center()
-                    .bg(rgb(if current { p.accent } else { p.row }))
-                    .text_color(rgb(if current { p.on_accent } else { p.text }))
+                    .bg(rgb(color))
+                    .text_color(rgb(pf_core::people::ink_on(color)))
+                    .font_weight(gpui::FontWeight::BOLD)
                     .child(icon)
                     .on_click(move |_, _, cx| {
                         t1.update(cx, |s, cx| s.switch_to(&a1, cx)).ok();
@@ -283,7 +298,7 @@ impl Shell {
                         // Shift+F10 or the menu key opens it by the icon
                         if e.keystroke.key == "f10" && e.keystroke.modifiers.shift || e.keystroke.key == "menu" {
                             t3.update(cx, |s, cx| {
-                                s.room_menu(&a3, point(px(60.), px(8. + 48. * i as f32)), w, cx);
+                                s.room_menu(&a3, point(px(64.), px(12. + 56. * i as f32)), w, cx);
                             })
                             .ok();
                         }
@@ -298,13 +313,14 @@ impl Shell {
                 .aria_label("Join another room")
                 .focusable()
                 .tab_stop(true)
-                .size(px(40.))
+                .size(px(48.))
                 .rounded_full()
+                .hover(|s| s.rounded(px(16.)))
                 .flex()
                 .justify_center()
                 .items_center()
-                .bg(rgb(p.row))
-                .child("+")
+                .bg(rgb(p.bg))
+                .child(crate::widgets::icon("plus", 24., rgb(crate::palette::GREEN)))
                 .on_click(move |_, _, cx| {
                     t.update(cx, |s, cx| {
                         s.adding = true;

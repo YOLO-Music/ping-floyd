@@ -34,7 +34,6 @@ fn person(id: u32, name: &str, voice: Option<&str>) -> PersonVm {
         guest: false,
         devices: Vec::new(),
         ears: pf_core::Ears::default(),
-        clip: false,
     }
 }
 
@@ -180,7 +179,6 @@ fn main() {
         members[2].muted = true;
         members[2].ears.muted = true;
         members[3].deafened = true;
-        members[3].clip = true;
     }
     let feed = CallFeed {
         speaking: [MemberId(2)].into(),

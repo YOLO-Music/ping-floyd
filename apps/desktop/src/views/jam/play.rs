@@ -4,10 +4,11 @@
 
 use std::collections::HashSet;
 
-use pf_core::MixerCommand;
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
-use pf_engine::{JamHandle, JamPiece, JamTrack, Request};
+use pf_core::{MixerCommand, MixerVm};
+use pf_engine::{JamArmTake, JamHandle, JamPiece, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 /// The song as the engine has it, and where its commands go (`None`: no engine, the playhead runs on the clock).
 #[derive(Default)]
@@ -15,6 +16,10 @@ pub struct Player {
     engine: Option<JamHandle>,
     /// The mixer, which opens the device while a song is open.
     mixer: Option<UnboundedSender<MixerCommand>>,
+    /// The mixer's strips, in the engine's order: what a take can record.
+    strips: Option<watch::Receiver<MixerVm>>,
+    /// The click the engine was last told.
+    clicked: Option<(bool, f64, u32)>,
     plan: Vec<TrackPlan>,
     /// The cycle the engine was last told.
     looped: Option<(f64, f64)>,
@@ -22,10 +27,15 @@ pub struct Player {
 
 impl Player {
     /// The engine's jam side and the mixer, either `None` (a test, or no engine started).
-    pub fn new(engine: Option<JamHandle>, mixer: Option<UnboundedSender<MixerCommand>>) -> Self {
+    pub fn new(
+        engine: Option<JamHandle>,
+        mixer: Option<UnboundedSender<MixerCommand>>,
+        strips: Option<watch::Receiver<MixerVm>>,
+    ) -> Self {
         Self {
             engine,
             mixer,
+            strips,
             ..Self::default()
         }
     }
@@ -47,7 +57,51 @@ impl Player {
 
     /// Play from sample `from`.
     pub fn play(&self, from: f64) {
-        self.send(&Request::JamPlay { from });
+        self.play_lead(from, 0.0);
+    }
+
+    /// Play from sample `from` after `lead` samples of the click alone (a count-in before the song's start).
+    pub fn play_lead(&self, from: f64, lead: f64) {
+        self.send(&Request::JamPlay { from, lead });
+    }
+
+    /// Whether there's an engine to record with.
+    pub fn can_record(&self) -> bool {
+        self.engine.is_some()
+    }
+
+    /// The mixer's strips as (key, name), in the engine's order.
+    pub fn strips(&self) -> Vec<(String, String)> {
+        self.strips.as_ref().map_or_else(Vec::new, |s| {
+            s.borrow()
+                .strips
+                .iter()
+                .map(|s| (s.id.0.to_string(), s.name.clone()))
+                .collect()
+        })
+    }
+
+    /// Arms these strips (by place), each into its file.
+    pub fn arm(&self, takes: Vec<JamArmTake>) {
+        self.send(&Request::JamArm { takes, adjust: 0.0 });
+    }
+
+    /// Records the armed strips while the song plays, or ends the take.
+    pub fn record(&self, on: bool) {
+        self.send(&Request::JamRecord { on });
+    }
+
+    /// The metronome (and the count-in's tempo), sent only when it changed.
+    pub fn click(&mut self, on: bool, bpm: f64, beats: u32) {
+        if self.clicked != Some((on, bpm, beats)) {
+            self.clicked = Some((on, bpm, beats));
+            self.send(&Request::JamClick {
+                on,
+                bpm,
+                beats,
+                level: 0.5,
+            });
+        }
     }
 
     /// Stop where it is.

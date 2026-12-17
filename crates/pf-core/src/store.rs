@@ -1980,7 +1980,6 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             guest: self.accounts && !m.who.as_deref().is_some_and(|w| w.starts_with("a:")),
             ears: self.ears.get(&m.name.to_lowercase()).copied().unwrap_or_default(),
             devices: Vec::new(),
-            clip: m.clip == Some(true),
         };
         let rows = self
             .raw
