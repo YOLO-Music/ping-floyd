@@ -766,6 +766,19 @@ impl JamState {
         out
     }
 
+    /// What "Move N takes to Google Drive" shows: nothing without a Drive linked, else the files this computer has.
+    pub(super) fn movable_here(&self) -> usize {
+        let Some(dir) = self.dir.as_ref().filter(|_| self.drive_linked) else {
+            return 0;
+        };
+        (self.movable().into_iter())
+            .filter(|(_, _, f)| {
+                let ext = f.ext.clone().unwrap_or_else(|| "wav".into());
+                cache_file(dir, &f.blob, &ext).is_some_and(|p| disk::exists(&p))
+            })
+            .count()
+    }
+
     /// Move N takes: an outbox row per movable file this computer has (the open song fetches them all first).
     // shortcut: a file not cached yet is left for the next Move (today downloads it first); fetch it here if people hit it.
     pub(super) fn move_to_drive(&mut self) {
