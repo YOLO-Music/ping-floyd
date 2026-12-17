@@ -296,6 +296,8 @@ pub struct JamView {
     join_offer: Option<(String, String)>,
     /// The song chat beside the tracks, and whether it is shown.
     sc: side::SongChat,
+    /// Song chats muted (`jam:<id>`, set by the shell's notifier): never unread in the Songs list.
+    pub muted_songs: BTreeSet<String>,
     nt: notes::NotesState,
     /// The LCD's tempo and meter: scrub and click-to-type (#1194).
     lcd: lcd::Lcd,
@@ -419,6 +421,7 @@ impl JamView {
             join_wait: None,
             join_offer: None,
             sc: side::SongChat::new(cx),
+            muted_songs: BTreeSet::new(),
             nt: notes::NotesState::new(cx),
             lcd: lcd::Lcd::new(cx),
             side: side::Side::None,
@@ -1631,7 +1634,9 @@ impl JamView {
                     n => format!(" · {n} in jam voice"),
                 };
                 let chat = match self.sc.chat.songs.iter().find(|c| c.name == format!("jam:{}", r.id)) {
-                    Some(c) if c.unread > 0 => format!(" · {} new in chat", c.unread),
+                    Some(c) if self.muted_songs.contains(&c.name) => String::new(),
+                    Some(c) if c.mentions > 0 => format!(" · ● {} new in chat, {} mention you", c.unread, c.mentions),
+                    Some(c) if c.unread > 0 => format!(" · ● {} new in chat", c.unread),
                     _ => String::new(),
                 };
                 format!("{} — {} · {tracks}{new}{kept}{voice}{chat}", r.name, r.by).into()

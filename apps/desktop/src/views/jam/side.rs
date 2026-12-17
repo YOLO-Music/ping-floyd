@@ -506,6 +506,11 @@ pub struct SongBell;
 impl gpui::EventEmitter<SongBell> for JamView {}
 
 impl JamView {
+    /// Every song chat's channel the room has (`jam:<id>`).
+    pub fn song_chats(&self) -> Vec<String> {
+        self.sc.chat.songs.iter().map(|c| c.name.clone()).collect()
+    }
+
     /// The song chat's channel while its panel is open (what the notifier counts as looked at).
     pub fn song_chat_open(&self) -> Option<String> {
         self.chan_name()

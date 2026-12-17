@@ -234,6 +234,11 @@ function startHost({ port = 7777, host, password: given, dataFile }: { port?: nu
     for (const [k, t] of joinTimes) if (!((t.at(-1) ?? 0) > old)) joinTimes.delete(k);
   };
   const jamTickets = new Map<string, Ticket>(); // ticket -> { ...upload, by, byKey, id, until }: one use, JAM.TICKETS open per member
+  const jamLanded = new Map<string, string>(); // a used ticket -> its blob: a retry whose answer was lost gets it again (#1078)
+  const landed = (ticket: string, blob: string) => {
+    jamLanded.set(ticket, blob);
+    if (jamLanded.size > 1000) jamLanded.delete(jamLanded.keys().next().value as string); // the oldest
+  };
   const chats = (c: string) =>
     chatChannels(
       texts(),
@@ -408,12 +413,21 @@ function startHost({ port = 7777, host, password: given, dataFile }: { port?: nu
     const ticket = url.pathname.match(/\/jam\/([\w-]{1,40})$/)?.[1];
     if (!ticket || req.method !== 'POST') return no(404, 'Not found.');
     const up = jamTickets.get(ticket);
-    if (!up) return no(403, 'That upload ticket was used, or is unknown.');
+    if (!up) {
+      const blob = jamLanded.get(ticket);
+      if (blob === '') return no(409, 'That upload is still on its way.');
+      return blob ? reply(200, JSON.stringify({ blob })) : no(403, 'That upload ticket was used, or is unknown.');
+    }
     jamTickets.delete(ticket); // one use
     if (Date.now() > up.until) return no(403, 'That upload ticket expired.');
     if (Number(req.headers['content-length']) > up.size) return no(413, 'Bigger than announced.');
     const me = { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; // who asked for it (they may have left since)
     const id = crypto.randomUUID(); // never reused
+    jamLanded.set(ticket, ''); // under way: a retry meanwhile waits (409)
+    const fail = (status: number, error: string) => {
+      jamLanded.delete(ticket); // nothing landed: a retry asks a new ticket
+      return no(status, error);
+    };
     const file = path.join(jamDir, id);
     const room = jams; // a new list once the room is deleted: an upload still going then never lands in the new room
     let got = 0,
@@ -423,7 +437,7 @@ function startHost({ port = 7777, host, password: given, dataFile }: { port?: nu
       req.on('data', (c: Buffer) => {
         if (first.length < JAM.CHUNK) first = Buffer.concat([first, c]).subarray(0, JAM.CHUNK);
         if ((got += c.length) <= up.size) return;
-        no(413, 'Bigger than announced.');
+        fail(413, 'Bigger than announced.');
         req.destroy();
       });
       const out = fs.createWriteStream(file);
@@ -432,33 +446,37 @@ function startHost({ port = 7777, host, password: given, dataFile }: { port?: nu
           const drop = () => fs.unlink(file, () => {});
           if (out.closed) drop();
           else out.once('close', drop); // a pipeline cut at once may end before the file is even open: its late open would outlive the unlink
-          return e && req.complete ? no(500, "Couldn't save the recording on the host.") : no(400, 'The upload was cut short, or not the size announced.');
+          return e && req.complete ? fail(500, "Couldn't save the recording on the host.") : fail(400, 'The upload was cut short, or not the size announced.');
         }
         if (!audioOk(up.ext, first, up.size > first.length)) {
           fs.unlink(file, () => {});
-          return no(415, `That file isn't ${up.ext} audio.`);
+          return fail(415, `That file isn't ${up.ext} audio.`);
         }
         if (jams !== room) {
           fs.unlink(file, () => {});
-          return no(410, 'The room was deleted.');
+          return fail(410, 'The room was deleted.');
         }
         // after the write: the songs (and riffs) as they are now
         const change = up.riff ? riffAdd(jams, up, id, me, chats(up.channel), { riffs: riffs() }) : jamAdd(jams, up, id, me, { riffs: riffs() });
         if (change.error) {
           fs.unlink(file, () => {});
-          return no(409, change.error);
+          return fail(409, change.error);
         }
         if ('entry' in change && change.entry)
           core.post(change.entry); // a riff: its chat message
         else
           return core.jamDone(change, me).then(
-            () => reply(200, JSON.stringify({ blob: id })),
+            () => {
+              landed(ticket, id);
+              reply(200, JSON.stringify({ blob: id }));
+            },
             (e: unknown) => {
               console.error('host: jam upload not saved', e);
               fs.unlink(file, () => {});
-              no(500, "Couldn't save the recording on the host.");
+              fail(500, "Couldn't save the recording on the host.");
             }
           );
+        landed(ticket, id);
         reply(200, JSON.stringify({ blob: id }));
       });
     });
