@@ -33,7 +33,7 @@ pub fn meter(songs: &[Value], name: &str, riffs: &[Value], caps: &Caps) -> Meter
 }
 
 /// One take nothing plays.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Unused {
     pub track: Value,
     pub clip: Value,
