@@ -28,22 +28,98 @@ pub use signal::*;
 #[cfg(test)]
 mod tests;
 
-/// Parses a text frame a client sent. `Ok(None)` is a `t` (or jam `do`) we don't know: protocol.md says ignore those.
-/// Anything else wrong with a known message is an `Err`. Not JSON, or not an object: an `Err` too.
-pub fn parse_client(text: &str) -> Result<Option<ClientMsg>, serde_json::Error> {
-    parse(text)
-}
+/// `null` and absent differ for a few fields (`comp: null` clears a comp): `None` is absent, `Some(None)` is null.
+#[allow(clippy::option_option, clippy::ref_option)] // absent, null and a value are the point
+pub(crate) mod double_option {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Parses a text frame a server sent, as `parse_client` does.
-pub fn parse_server(text: &str) -> Result<Option<ServerMsg>, serde_json::Error> {
-    parse(text)
-}
-
-fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<Option<T>, serde_json::Error> {
-    match serde_json::from_str(text) {
-        Ok(m) => Ok(Some(m)),
-        // shortcut: matches serde's own wording for an unknown tag; upgrade to a tag peek if serde changes it
-        Err(e) if e.to_string().starts_with("unknown variant") => Ok(None),
-        Err(e) => Err(e),
+    pub fn serialize<T: Serialize, S: Serializer>(v: &Option<Option<T>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(Some(v)) => s.serialize_some(v),
+            _ => s.serialize_none(),
+        }
     }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+        Option::<T>::deserialize(d).map(Some)
+    }
+}
+
+/// Every `t` a client sends, and every `jam` `do`. Anything else is a message from a newer app: ignore it.
+pub(crate) const CLIENT_T: &[&str] = &[
+    "join", "chat", "forward", "react", "edit", "delete", "pin", "vote", "pins", "search", "typing", "read", "dm",
+    "rename", "avatar", "profile", "status", "leave", "voice", "mic", "clip", "signal", "ring", "sound", "time",
+    "click", "play", "sounds", "board", "emoji", "event", "gifs", "preview", "grant", "drive", "admin", "jam",
+];
+pub(crate) const SERVER_T: &[&str] = &[
+    "welcome",
+    "members",
+    "error",
+    "notice",
+    "key",
+    "peek",
+    "offline",
+    "moved",
+    "open",
+    "babytalk",
+    "channels",
+    "voiceChannels",
+    "jams",
+    "chat",
+    "update",
+    "dm",
+    "pins",
+    "search",
+    "typing",
+    "read",
+    "avatar",
+    "profile",
+    "click",
+    "play",
+    "time",
+    "signal",
+    "ring",
+    "sound",
+    "sounds",
+    "board",
+    "emoji",
+    "events",
+    "gifs",
+    "preview",
+    "drive",
+    "magic",
+    "access",
+    "jamChat",
+    "jamSong",
+    "jamTicket",
+    "ee",
+];
+pub(crate) const JAM_DO: &[&str] = &[
+    "open", "new", "dupsong", "edit", "delsong", "addtrack", "track", "deltrack", "order", "clip", "split", "join",
+    "delclip", "dellane", "midi", "marker", "comment", "lock", "unlock", "upload", "riff", "file", "uploaded",
+];
+
+/// Parses a text frame a client sent. `Ok(None)` is a `t` (or jam `do`) we don't know: protocol.md says ignore those.
+/// Anything else wrong with a known message, including an unknown value inside it, is an `Err`. Not JSON, or not an
+/// object: an `Err` too.
+pub fn parse_client(text: &str) -> Result<Option<ClientMsg>, serde_json::Error> {
+    parse(text, CLIENT_T)
+}
+
+/// Parses a text frame a server sent, as `parse_client` does. The bare text `pong` (the keepalive answer) is `Ok(None)`.
+pub fn parse_server(text: &str) -> Result<Option<ServerMsg>, serde_json::Error> {
+    if text == "pong" {
+        return Ok(None);
+    }
+    parse(text, SERVER_T)
+}
+
+fn parse<T: serde::de::DeserializeOwned>(text: &str, known: &[&str]) -> Result<Option<T>, serde_json::Error> {
+    let v: serde_json::Value = serde_json::from_str(text)?;
+    let tag = |k: &str| v.get(k).and_then(|t| t.as_str());
+    let unknown_jam = tag("t") == Some("jam") && tag("do").is_some_and(|d| !JAM_DO.contains(&d));
+    if tag("t").is_some_and(|t| !known.contains(&t)) || unknown_jam {
+        return Ok(None);
+    }
+    serde_json::from_value(v).map(Some)
 }

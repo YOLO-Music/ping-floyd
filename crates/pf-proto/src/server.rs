@@ -145,6 +145,9 @@ pub struct LinkPreview {
     pub w: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h: Option<u32>,
+    // The thumb is a video (a GIF as mp4/webm), not an image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<bool>,
 }
 
 /// Worker: a preview (none for a page without one), or an error. The host answers `error` only.
@@ -184,7 +187,7 @@ pub struct ClickMsg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beats: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<Ms>,
+    pub at: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<MemberId>,
 }
@@ -311,6 +314,9 @@ pub enum ServerMsg {
     Signal {
         from: MemberId,
         data: Signal,
+    },
+    Ee {
+        ee: Vec<String>,
     },
     Ring {
         from: MemberId,

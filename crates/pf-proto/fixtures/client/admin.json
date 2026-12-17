@@ -22,5 +22,6 @@
   {"t":"admin","do":"access"},
   {"t":"admin","do":"invites","invites":"admins"},
   {"t":"admin","do":"revoke","who":"a:42"},
-  {"t":"admin","do":"revokeall"}
+  {"t":"admin","do":"revokeall"},
+  {"t":"admin","do":"ee","op":"add","phrase":"hello"}
 ]
