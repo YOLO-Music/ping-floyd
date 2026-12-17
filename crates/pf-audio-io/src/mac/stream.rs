@@ -102,7 +102,9 @@ impl Rt {
             && let (Some(input), Some(mut output)) = (Planar::try_new(input, frames), Planar::try_new(output, frames))
         {
             let callback = &mut self.callback;
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback.process(&input, &mut output))) {
+            if let Err(payload) =
+                crate::denormals::flushed(|| catch_unwind(AssertUnwindSafe(|| callback.process(&input, &mut output))))
+            {
                 std::mem::forget(payload); // freeing on the audio thread is forbidden; one fault leaks one box
                 self.faulted = true;
                 self.counters.faults.fetch_add(1, Relaxed);
