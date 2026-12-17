@@ -258,9 +258,7 @@ impl Control {
 }
 
 fn decode(path: &std::path::Path) -> Result<Audio, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let ext = path.extension().and_then(|e| e.to_str());
-    let ch = pf_files::decode_48k_max(bytes, ext, MAX_SECS).map_err(|e| e.to_string())?;
+    let ch = pf_files::decode_48k_file(path, MAX_SECS).map_err(|e| e.to_string())?;
     if ch.is_empty() || ch[0].is_empty() {
         return Err("no audio in it".into());
     }

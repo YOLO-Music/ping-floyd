@@ -18,8 +18,8 @@ use crate::jam::state::{Effects, JamState};
 use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
 use crate::vm::{
-    ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
-    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RiffVm, RoomVm, SearchVm, SoundsVm,
+    ChannelVm, ChatVm, Delivery, DmVm, DriveVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm,
+    PersonVm, Phase, PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RiffVm, RoomVm, SearchVm, SoundsVm,
 };
 
 /// How long a friend missing after our reconnect stays on the roster (as `GHOST_MS` today).
@@ -665,6 +665,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Command::Vote { channel, id, option } => self.change(&ClientMsg::Vote { channel, id, option }),
             Command::MarkRead { channel } => self.mark_read(&channel),
             Command::CloseDm { with } => self.close_dm(&with),
+            Command::Drive(req) => {
+                self.room.drive.linking = req == DriveReq::Link;
+                self.send(&ClientMsg::Drive(req));
+            }
             Command::MarkUnread { channel, id } => self.mark_unread(&channel, &id),
             Command::FlushReads => self.send_reads(),
             Command::Forward { channel, src } => self.change(&ClientMsg::Forward { channel, src }),
@@ -1681,7 +1685,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.paint_schedule();
             }
             ServerMsg::Board { sounds } => self.room.board = sounds,
-            ServerMsg::Drive(a) => self.room.drive_linked = a.linked == Some(true),
+            ServerMsg::Drive(a) => self.drive_answer(a),
             ServerMsg::Magic { magic } => self.room.magic = Some(magic),
             ServerMsg::Sounds(a) => {
                 if let Some(v) = self.room.sounds.as_mut().filter(|v| v.q == a.q) {
@@ -1822,6 +1826,27 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
         self.sent_profile = NO_PROFILE.into();
         self.send_profile();
+    }
+
+    /// The room's Drive: its status (every member), or the sign-in page an admin asked for (`Command::Drive`).
+    fn drive_answer(&mut self, a: pf_proto::DriveAnswer) {
+        if let Some(url) = a.url {
+            // a room we don't run can't send the app anywhere but Google's own sign-in
+            let google = url.starts_with("https://accounts.google.com/");
+            if std::mem::take(&mut self.room.drive.linking) && google {
+                self.event(Event::DriveSignIn(url));
+            }
+            return;
+        }
+        let linked = a.linked == Some(true);
+        let error = a.error;
+        self.room.drive_linked = linked;
+        self.room.drive = DriveVm {
+            linked,
+            email: a.email,
+            error: error.clone(),
+            linking: self.room.drive.linking && !linked && error.is_none(),
+        };
     }
 
     fn full_welcome(&mut self, f: FullWelcome, id: MemberId) {
