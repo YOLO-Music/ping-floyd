@@ -326,7 +326,7 @@ impl MixerWindow {
                         .filter(|a| a != "Ping Floyd")
                         .collect();
                     apps.sort_by_key(|a| a.to_lowercase());
-                    apps.dedup();
+                    apps.dedup_by_key(|a| a.to_lowercase()); // the engine finds an app by name, case aside
                     if apps.is_empty() {
                         return Err("No app with a window is open: start one, then try again".to_owned());
                     }
@@ -658,7 +658,8 @@ impl Render for MixerWindow {
                         Self::find_daw(cx);
                     })),
                 )
-                .when(self.vm.can_add_app && self.apps.is_none(), |d| {
+                // hidden while looking or listing; after a failed look, tap again to retry
+                .when(self.vm.can_add_app && !matches!(self.apps, Some(Ok(_))), |d| {
                     d.child(
                         chip("add-app", "Add an app's sound".into(), "App".into())
                             .on_click(cx.listener(|m, _, _, cx| m.find_apps(cx))),
