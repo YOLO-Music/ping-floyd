@@ -154,6 +154,30 @@ pub enum Request {
         /// 0 to 1.
         level: f64,
     },
+    /// Plays the song from sample `from` so that sample is heard at `at` (ms since the epoch on this computer's clock: a
+    /// play for everyone, scheduled from the room's time). A moment already past starts at once, `from` moved on by
+    /// how late it is.
+    JamPlayAt {
+        /// Where, in samples.
+        from: f64,
+        /// When it is heard.
+        at: f64,
+    },
+    /// The click for everyone: beats on a grid whose first is heard at `at` (ms since the epoch on this computer's
+    /// clock), `bpm` apart, the first of each `beats` higher. Heard on the monitor pair, song playing or not; `on`
+    /// false ends it.
+    JamGroupClick {
+        /// Sounding.
+        on: bool,
+        /// Beat 0's time.
+        at: f64,
+        /// Tempo.
+        bpm: f64,
+        /// Beats a bar.
+        beats: u32,
+        /// 0 to 1.
+        level: f64,
+    },
     /// The strips a take records (after their inserts, before the fader), each into its own 24-bit FLAC; empty:
     /// disarmed. Each take's file is written as it records, and `<file>.done` (a [`JamTakeDone`]) once it's closed.
     JamArm {
