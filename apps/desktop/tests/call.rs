@@ -90,12 +90,14 @@ fn client(name: &str) -> Client {
     let (core, task) = spawn(WsSocket, TokioClock);
     tokio::spawn(task);
     let state = std::env::temp_dir().join(format!("pf-desktop-call-{}-{name}", std::process::id()));
-    let engine = call::start_engine(engine_exe(), &state, true).unwrap();
+    let mut engine = call::start_engine(engine_exe(), &state).unwrap();
+    let taps = call::Taps::take(&mut engine);
     let view = call::spawn(
         &tokio::runtime::Handle::current(),
         core.calls,
         core.commands.clone(),
-        engine,
+        (std::sync::Arc::new(engine), taps),
+        |_| {},
         pf_rtc::Mode::Voice,
     );
     Client {

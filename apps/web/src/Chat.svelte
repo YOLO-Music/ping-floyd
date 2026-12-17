@@ -106,7 +106,8 @@
   function sendGif(link) {
     picking = false;
     if (dm) send('sendDm', { to: dm.with, text: link });
-    else if (channel) send('sendChat', { channel: channel.name, text: link, reply: null });
+    else if (channel) send('sendChat', { channel: channel.name, text: link, reply });
+    reply = editing = null;
   }
   const timeOf = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 </script>
@@ -115,6 +116,7 @@
   {#if channel?.topic}<p class="topic">{channel.topic}</p>{/if}
   <ol class="messages" bind:this={list}>
     {#each messages as m (m.key)}
+      {@const g = gifOf(m.text)}
       <li
         class="msg"
         class:mine={m.mine}
@@ -129,8 +131,7 @@
         </div>
         {#if m.reply}<blockquote class="quote"><b>{m.reply.name}</b> {m.reply.text}</blockquote>{/if}
         {#if m.fwd}<p class="fwd">Forwarded from {m.fwd.name}</p>{/if}
-        {#if gifOf(m.text)}
-          {@const g = gifOf(m.text)}
+        {#if g}
           <img class="pic gif" src={g.src} width={g.w} height={g.h} alt={g.q ? `GIF: ${g.q}` : 'GIF'} loading="lazy" referrerpolicy="no-referrer" />
         {:else if m.text}<p class="text">{m.text}{#if m.edited}<span class="edited"> (edited)</span>{/if}</p>{/if}
         {#if m.image && /^data:image\/(jpeg|gif);/.test(m.image.src)}
