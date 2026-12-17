@@ -1461,6 +1461,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         match c {
             Command::PlaySound { url } => self.send(&ClientMsg::Sound { url }),
             Command::Sounds { q } => {
+                // the servers answer with the query trimmed and lower-cased; under 2 characters is the top list
+                let q = q.trim().to_lowercase();
+                let q = if q.chars().count() >= 2 { q } else { String::new() };
                 self.room.sounds = Some(SoundsVm {
                     q: q.clone(),
                     loading: true,
