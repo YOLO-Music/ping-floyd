@@ -36,6 +36,9 @@ const UNSAFE_OK: &[&str] = &[
     "pf-engine",
 ];
 
+/// Single files elsewhere that may allow `unsafe_code`, each one OS call (ADR-051).
+const UNSAFE_FILES: &[&str] = &["apps/desktop/src/widgets/a11y.rs"]; // Win32 SystemParametersInfoW
+
 /// Edges between our crates that the table forbids, as "a -> b".
 fn bad_edges(pairs: &[(String, Vec<String>)]) -> Vec<String> {
     let allowed: HashMap<_, _> = ALLOWED.iter().copied().collect();
@@ -90,6 +93,7 @@ fn allows_unsafe(dir: &Path) -> bool {
             allows_unsafe(&p)
         } else {
             p.extension().is_some_and(|x| x == "rs")
+                && !UNSAFE_FILES.iter().any(|f| p.ends_with(f))
                 && std::fs::read_to_string(&p).is_ok_and(|t| t.contains("allow(unsafe_code)"))
         }
     })
