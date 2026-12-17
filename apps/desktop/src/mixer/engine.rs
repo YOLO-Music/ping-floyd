@@ -305,11 +305,21 @@ pub struct Engine {
 /// no system device).
 #[cfg(target_os = "macos")]
 fn watch_default_output(client: Option<&Arc<Client>>) -> Option<pf_engine::DefaultOutputWatch> {
-    let client = Arc::clone(client?);
+    // Core Audio's thread only pokes a channel; this thread asks the engine (a burst of changes is one listing), and
+    // holds the client weakly so the engine still shuts down with the app.
+    let client = Arc::downgrade(client?);
+    let (poke, pokes) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        while pokes.recv().is_ok() {
+            while pokes.try_recv().is_ok() {}
+            let Some(c) = client.upgrade() else { break };
+            c.send(&Request::Devices {
+                backend: BackendKind::CoreAudio,
+            });
+        }
+    });
     pf_engine::watch_default_output(move || {
-        client.send(&Request::Devices {
-            backend: BackendKind::CoreAudio,
-        });
+        let _ = poke.send(());
     })
     .inspect_err(|e| tracing::warn!("not following the default output: {e}"))
     .ok()
