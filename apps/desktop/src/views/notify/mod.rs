@@ -190,6 +190,7 @@ impl Shell {
                 }
                 if attention {
                     w.request_attention();
+                    platform::flash_taskbar();
                 }
             }));
         });

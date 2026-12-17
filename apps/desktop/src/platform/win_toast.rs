@@ -1,0 +1,77 @@
+//! Windows toast notifications (#1082): a notification whose click comes back to the UI (the same rule as the Mac's:
+//! a click opens the chat or the song). `WinRT`'s toast API; an unpackaged app needs its `AppUserModelID` named under
+//! HKCU once (`autostart::toast_name`), which the uninstaller removes. This is the `windows` crate's safe projection,
+//! so the file needs no `unsafe`.
+use std::sync::{Mutex, Once};
+
+use tokio::sync::mpsc::UnboundedSender;
+use windows::Data::Xml::Dom::XmlDocument;
+use windows::Foundation::TypedEventHandler;
+use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::core::{HSTRING, IInspectable};
+
+/// Toasts shown but not yet dismissed: dropping one would drop its click handler.
+static LIVE: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
+
+/// The toast's XML: a title, a body, silent (the message sound is ours).
+fn xml(title: &str, body: &str) -> String {
+    format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><audio silent=\"true\"/></toast>",
+        escape(title),
+        escape(body)
+    )
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Shows `title` and `body`; a click sends `back` on `clicks`.
+pub fn show<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender<T>, back: T) {
+    static NAMED: Once = Once::new();
+    NAMED.call_once(|| crate::autostart::toast_name(true));
+    let clicks = clicks.clone();
+    let back = Mutex::new(Some(back));
+    let made = (|| -> windows::core::Result<()> {
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(xml(title, body)))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)?;
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+            move |_, _| {
+                // the UI may be gone at quit: nothing to open then
+                if let Some(b) = back.lock().ok().and_then(|mut b| b.take()) {
+                    let _ = clicks.send(b);
+                }
+                Ok(())
+            },
+        ))?;
+        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(crate::APP_ID))?;
+        notifier.Show(&toast)?;
+        let mut live = LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        live.push(toast);
+        if live.len() > 16 {
+            live.remove(0);
+        }
+        Ok(())
+    })();
+    if let Err(e) = made {
+        tracing::warn!("a notification: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_xml_escapes_what_a_friend_typed() {
+        let x = xml("A & B <i>", "say \"hi\" it's");
+        assert!(x.contains("<text>A &amp; B &lt;i&gt;</text>"));
+        assert!(x.contains("say &quot;hi&quot; it&apos;s"));
+        assert!(x.ends_with("<audio silent=\"true\"/></toast>"));
+    }
+}
