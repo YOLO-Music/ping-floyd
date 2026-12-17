@@ -3,8 +3,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use pf_proto::{
-    Chat, ChatMessage, ClientMsg, DirectMessage, Dm, FileRef, FullWelcome, Join, Lite, Member, MemberId, Ms, MsgId,
-    PollSpec, Profile, Reply, Resume, Search, ServerMsg, Src, StoredMessage, Voice, Welcome,
+    Chat, ChatMessage, ClientMsg, DirectMessage, Dm, ErrorCode, FileRef, FullWelcome, Join, Lite, Member, MemberId, Ms,
+    MsgId, PollSpec, Profile, Reply, Resume, Search, ServerMsg, Src, StoredMessage, Voice, Welcome,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -113,6 +113,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         req: None,
         resume: None,
         reconnecting: 0,
+        private: None,
         joined: false,
         raw: Vec::new(),
         ghosts: Vec::new(),
@@ -233,6 +234,9 @@ struct Store<S, C, I, R> {
     resume: Option<Resume>,
     /// Failed connect or reconnect attempts in a row; 0 when none.
     reconnecting: u32,
+    /// A private server refused this join: it's tried once more with a fresh identity, and a retry that fails ends with
+    /// this refusal.
+    private: Option<Problem>,
     /// Welcomed at least once in this session.
     joined: bool,
     /// The roster as the server last sent it.
@@ -1063,6 +1067,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.req = None;
         self.resume = None;
         self.reconnecting = 0;
+        self.private = None;
         self.joined = false;
         self.raw.clear();
         self.ghosts.clear();
@@ -1169,6 +1174,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.link = Link::Down;
         self.jam.offline();
         let Some(req) = &self.req else { return };
+        if !self.joined
+            && let Some(p) = self.private.clone()
+        {
+            return self.refused(p);
+        }
         // a first connect that fails is final, unless it's a launch join (`retry`) or a lite one, as today
         if !self.joined && !req.retry && req.lite.is_none() {
             self.room.phase = Phase::Failed(Problem {
@@ -1325,6 +1335,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     }
 
     fn refused(&mut self, p: Problem) {
+        // a private server: the identity may have been missing (the account's fetch was slow) or old, so once more with
+        // a fresh one before failing (as today's connect.ts)
+        if !self.joined && self.private.is_none() && p.code == Some(ErrorCode::PrivateServer) {
+            self.private = Some(p);
+            self.connect();
+            return;
+        }
         let removed = self.joined;
         self.link = Link::Down;
         self.reconnecting = 0;
