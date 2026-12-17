@@ -143,6 +143,84 @@ impl Socket for FakeSocket {
     }
 }
 
+/// Settings in memory, shared by its clones.
+#[derive(Clone, Default)]
+pub struct MemStorage(Arc<Mutex<std::collections::BTreeMap<String, String>>>);
+
+impl crate::Storage for MemStorage {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.lock().ok()?.get(key).cloned()
+    }
+    fn set(&self, key: &str, value: &str) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(key.to_owned(), value.to_owned());
+        }
+    }
+    fn remove(&self, key: &str) {
+        if let Ok(mut m) = self.0.lock() {
+            m.remove(key);
+        }
+    }
+    fn keys(&self) -> Vec<String> {
+        self.0.lock().map_or_default(|m| m.keys().cloned().collect())
+    }
+}
+
+type Requests = Arc<Mutex<Vec<(String, Option<String>)>>>;
+type Handler = dyn Fn(&str, Option<&str>) -> Option<crate::HttpAnswer> + Send + Sync;
+
+/// An account server in the test: `answer(url, body)` gives the answer, or `None` for no answer (offline). Every request
+/// is kept.
+#[derive(Clone)]
+pub struct FakeHttp {
+    answer: Arc<Handler>,
+    log: Requests,
+}
+
+impl FakeHttp {
+    /// A server answering with `answer`.
+    pub fn new(answer: impl Fn(&str, Option<&str>) -> Option<crate::HttpAnswer> + Send + Sync + 'static) -> Self {
+        Self {
+            answer: Arc::new(answer),
+            log: Arc::default(),
+        }
+    }
+
+    /// Every request so far: its URL and body.
+    pub fn requests(&self) -> Vec<(String, Option<String>)> {
+        self.log.lock().map_or_default(|l| l.clone())
+    }
+}
+
+impl crate::Http for FakeHttp {
+    fn fetch(
+        &self,
+        url: String,
+        body: Option<String>,
+    ) -> impl Future<Output = Result<crate::HttpAnswer, Error>> + MaybeSend + use<> {
+        let out = (self.answer)(&url, body.as_deref()).ok_or_else(|| Error::Http("offline".into()));
+        if let Ok(mut l) = self.log.lock() {
+            l.push((url, body));
+        }
+        std::future::ready(out)
+    }
+}
+
+/// The account's sync key (PBKDF2 on the account's salt), as the app makes it: for tests that play an account server.
+pub fn sync_key(password: &str, ksalt: &str) -> String {
+    crate::account::seal::sync_key(password, ksalt)
+}
+
+/// A secret sealed as the app seals it (`{"enc":"v1","iv","ct"}`).
+pub fn seal(key: &str, name: &str, plain: &str) -> String {
+    crate::account::seal::seal(key, name, plain).unwrap_or_default()
+}
+
+/// A sealed secret opened, or `None` (another key, another setting's, not sealed).
+pub fn open(key: &str, name: &str, sealed: &str) -> Option<String> {
+    crate::account::seal::open(key, name, sealed)
+}
+
 /// A [`ReadStore`](crate::ReadStore) in memory, shared between clones, so a test can see what was saved and start a
 /// second "launch" from it.
 #[derive(Clone, Default)]
