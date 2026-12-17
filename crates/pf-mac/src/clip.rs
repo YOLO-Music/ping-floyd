@@ -75,30 +75,35 @@ impl ClipReader {
     /// The next picture; `None` at the clip's end (or when the file can't be read on).
     pub fn next_frame(&mut self) -> Option<ClipFrame> {
         loop {
-            // SAFETY: the reader was started with this output; samples come back retained.
-            let sample = unsafe { self.out.copyNextSampleBuffer() }?;
-            // SAFETY: a valid sample buffer we hold.
-            let (Some(image), time) = (unsafe { sample.image_buffer() }, unsafe {
-                sample.presentation_time_stamp()
-            }) else {
-                continue; // no picture in this one
-            };
-            let Some((w, h, px)) = bgra(&image) else {
-                continue;
-            };
-            let at_ms = if time.timescale > 0 {
-                (i128::from(time.value) * 1000 / i128::from(time.timescale)).max(0) as u64
-            } else {
-                0
-            };
-            let (width, height, bgra) = self.turn.apply(w, h, px);
-            return Some(ClipFrame {
-                at_ms,
-                width,
-                height,
-                bgra,
-            });
+            // each step in its own pool: AVFoundation's autoreleased objects never pile up on this plain thread
+            if let Some(f) = objc2::rc::autoreleasepool(|_| self.step()) {
+                return f;
+            }
         }
+    }
+
+    /// One sample: `Some(None)` at the end, `Some(frame)`, or `None` for a sample with no picture.
+    #[allow(clippy::option_option)] // the end, a picture, or a sample without one
+    fn step(&mut self) -> Option<Option<ClipFrame>> {
+        // SAFETY: the reader was started with this output; samples come back retained.
+        let Some(sample) = (unsafe { self.out.copyNextSampleBuffer() }) else {
+            return Some(None);
+        };
+        // SAFETY: a valid sample buffer we hold.
+        let (image, time) = unsafe { (sample.image_buffer()?, sample.presentation_time_stamp()) };
+        let (w, h, px) = bgra(&image)?;
+        let at_ms = if time.timescale > 0 {
+            (i128::from(time.value) * 1000 / i128::from(time.timescale)).max(0) as u64
+        } else {
+            0
+        };
+        let (width, height, bgra) = self.turn.apply(w, h, px);
+        Some(Some(ClipFrame {
+            at_ms,
+            width,
+            height,
+            bgra,
+        }))
     }
 }
 
@@ -135,8 +140,9 @@ pub fn clip_sound(path: &Path, max_secs: u32) -> Result<Option<[Vec<f32>; 2]>, S
     let max = max_secs as usize * 48_000;
     let (mut l, mut r) = (Vec::new(), Vec::new());
     let mut bytes = Vec::new();
-    // SAFETY: the reader was started with this output; samples come back retained.
-    while let Some(sample) = unsafe { out.copyNextSampleBuffer() } {
+    // SAFETY: the reader was started with this output; samples come back retained (each pull in its own pool, so
+    // nothing autoreleased piles up on this plain thread).
+    while let Some(sample) = objc2::rc::autoreleasepool(|_| unsafe { out.copyNextSampleBuffer() }) {
         // SAFETY: a valid sample buffer we hold.
         let Some(block) = (unsafe { sample.data_buffer() }) else {
             continue;
@@ -149,6 +155,8 @@ pub fn clip_sound(path: &Path, max_secs: u32) -> Result<Option<[Vec<f32>; 2]>, S
         };
         // SAFETY: `dst` points at `len` writable bytes.
         if unsafe { block.copy_data_bytes(0, len, dst) } != 0 {
+            // SAFETY: stops our reader (fine in any state)
+            unsafe { reader.cancelReading() };
             return Err("This file's sound can't be read".into());
         }
         for f in bytes.as_chunks::<8>().0 {
@@ -156,6 +164,8 @@ pub fn clip_sound(path: &Path, max_secs: u32) -> Result<Option<[Vec<f32>; 2]>, S
             r.push(f32::from_le_bytes([f[4], f[5], f[6], f[7]]));
         }
         if l.len() > max {
+            // SAFETY: as above
+            unsafe { reader.cancelReading() };
             return Err("Too long to play here: download it".into());
         }
     }
@@ -182,16 +192,20 @@ fn asset(path: &Path) -> Result<(Retained<AVAsset>, f64), String> {
     Ok((asset, secs))
 }
 
-/// The asset's video tracks (`video`) or audio ones.
+/// The asset's enabled video tracks (`video`) or audio ones: a switched-off alternate (another language, commentary,
+/// a spatial-audio companion) is neither shown nor mixed in.
 fn tracks(asset: &AVAsset, video: bool) -> Retained<NSArray<AVAssetTrack>> {
     // SAFETY: the statics are AVFoundation's media types, always set.
-    let kind = unsafe { if video { AVMediaTypeVideo } else { AVMediaTypeAudio } };
-    match kind {
-        // SAFETY: a synchronous track list of a local file (the async form needs a run loop this thread lacks).
-        #[allow(deprecated)]
-        Some(kind) => unsafe { asset.tracksWithMediaType(kind) },
-        None => NSArray::new(),
-    }
+    let Some(kind) = (unsafe { if video { AVMediaTypeVideo } else { AVMediaTypeAudio } }) else {
+        return NSArray::new();
+    };
+    // SAFETY: a synchronous track list of a local file (the async form needs a run loop this thread lacks), then a
+    // property read on each.
+    #[allow(deprecated)]
+    let all = unsafe { asset.tracksWithMediaType(kind) };
+    // SAFETY: a property read on each of the asset's tracks.
+    let on: Vec<Retained<AVAssetTrack>> = all.iter().filter(|t| unsafe { t.isEnabled() }).collect();
+    NSArray::from_retained_slice(&on)
 }
 
 /// A reader over `asset` with `out` alone, from `from` seconds on, started.

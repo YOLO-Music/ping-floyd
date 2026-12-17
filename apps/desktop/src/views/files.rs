@@ -1,7 +1,8 @@
 //! Files in chat (#998, chat.md "Files in chat", today's files.ts): the paperclip, a drop on the chat and a paste
 //! into the message box send a file; the chat shows it as a card (icon, name, size, a status line, Download on
 //! others'), or a picture's caption under its preview. Friends download it straight from the sender (`crate::files`),
-//! into a file the user picks. An audio file's card has a player, which decodes it.
+//! into a file the user picks. An audio file's card has a player, which decodes it; a video file's plays in its card
+//! (`clip`, #1304).
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -22,6 +23,9 @@ use pf_rtc::{Data, Dest, FileInput, Shared};
 use super::{Shell, pal};
 use crate::files::{FilesView, Status, safe_name};
 use crate::widgets::a11y::focus_ring;
+
+#[path = "clip.rs"]
+mod clip;
 
 /// A friend's audio file is fetched into memory for the player up to this (today's `PLAY_MAX`).
 const PLAY_MAX: u64 = 200_000_000;
@@ -59,6 +63,8 @@ pub(super) struct Cards {
     room_files: bool,
     /// The room's Google Drive is linked: our own files may be kept there.
     drive_linked: bool,
+    /// The video file playing in its card.
+    clip: Option<clip::ClipCard>,
     /// Ours that may be kept in the Drive (up to [`KEEP_MAX`]).
     keepable: HashSet<String>,
 }
@@ -76,6 +82,8 @@ pub(super) struct FilesUi {
     last: Option<(String, Vec<u8>)>,
     /// The playing file's sound on the engine's voices.
     sound: Option<(String, Sound)>,
+    /// The video file playing in its card.
+    clip: Option<clip::Clip>,
     /// Files going to the room's storage, in the order asked.
     uploads: Vec<Upload>,
 }
@@ -538,6 +546,15 @@ impl Shell {
             out.pause(*sound, !paused);
             return self.player_tick(cx);
         }
+        if self.files_ui.cards.clip.as_ref().is_some_and(|c| c.id == f.id) {
+            return self.clip_toggle(cx);
+        }
+        // our own video plays straight from its file
+        if rules::is_video(&f.name)
+            && let Some(Data::Path(p)) = self.files_ui.data.get(&f.id)
+        {
+            return self.start_clip(f.id.clone(), p.clone(), None, cx);
+        }
         let fetching = matches!(
             self.files_ui.cards.status.get(&f.id),
             Some(Status::Connecting | Status::Progress(_))
@@ -618,6 +635,32 @@ impl Shell {
             .flat_map(|c| &c.messages)
             .find_map(|m| m.file.as_ref().filter(|f| f.id == id))
             .and_then(|f| f.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()));
+        let video = self
+            .chat
+            .channels
+            .iter()
+            .flat_map(|c| &c.messages)
+            .find_map(|m| m.file.as_ref().filter(|f| f.id == id))
+            .is_some_and(|f| rules::is_video(&f.name));
+        if video {
+            // the OS decoder reads a file: the fetched bytes go to one of ours, deleted when the clip stops
+            let safe: String = id.chars().filter(char::is_ascii_alphanumeric).collect();
+            let temp = std::env::temp_dir().join(format!("pf-clip-{safe}.{}", ext.as_deref().unwrap_or("mp4")));
+            let (t, written) = (
+                temp.clone(),
+                cx.background_spawn(async move { std::fs::write(&temp, bytes) }),
+            );
+            cx.spawn(async move |this, cx| {
+                let written = written.await;
+                this.update(cx, |s, cx| match written {
+                    Ok(()) => s.start_clip(id, t.clone(), Some(t), cx),
+                    Err(_) => s.note(&id, "This file can't be played here: download it", cx),
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         let Some(out) = self.voice_ui.cue_out.clone() else {
             return self.note(&id, "Nothing to play it on", cx);
         };
@@ -640,9 +683,8 @@ impl Shell {
 
     /// Shows a sound playing on the engine's voices (no engine, as in tests: nothing plays), stopping the one before.
     fn start_playing(&mut self, id: String, frames: usize, sound: Sound, cx: &mut Context<Self>) {
-        if let (Some((_, before)), Some(out)) = (self.files_ui.sound.take(), &self.voice_ui.cue_out) {
-            out.stop(before);
-        }
+        self.stop_file_sound();
+        self.stop_clip(cx);
         Rc::make_mut(&mut self.files_ui.cards).notes.remove(&id);
         self.files_ui.sound = Some((id.clone(), sound));
         Rc::make_mut(&mut self.files_ui.cards).playing = Some((id, 0, frames, false));
@@ -662,6 +704,16 @@ impl Shell {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Stops the audio file playing (one file plays at a time).
+    fn stop_file_sound(&mut self) {
+        if let (Some((_, before)), Some(out)) = (self.files_ui.sound.take(), &self.voice_ui.cue_out) {
+            out.stop(before);
+        }
+        if self.files_ui.cards.playing.is_some() {
+            Rc::make_mut(&mut self.files_ui.cards).playing = None;
+        }
     }
 
     /// The player's place and pause from the voices; it ended (or Leave stopped it): back to Play.
@@ -808,13 +860,23 @@ pub(super) fn preview_of(bytes: &[u8]) -> Option<(String, u32, u32)> {
 /// others' (friends fetch it from you). A picture with a preview: the preview is the attachment and this its caption,
 /// without the icon. Names come from other people: text only.
 #[allow(clippy::too_many_lines)] // one card
-pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEntity<Shell>) -> AnyElement {
+pub(super) fn file_card(
+    m: &MessageVm,
+    f: &FileVm,
+    cards: &Cards,
+    this: &WeakEntity<Shell>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> AnyElement {
     let p = pal();
     let pic = m.image.is_some();
     let audio = rules::is_audio(&f.name);
+    let video = rules::is_video(&f.name);
+    let shown = cards.clip.as_ref().filter(|c| c.id == f.id);
     let playing = cards.playing.as_ref().filter(|(id, ..)| *id == f.id);
     let status = playing
         .map(|(_, at, frames, paused)| player_text(*at, *frames, *paused))
+        .or_else(|| shown.filter(|c| c.paused).map(|_| "Paused".to_string()))
         .or_else(|| cards.notes.get(&f.id).cloned())
         .or_else(|| cards.status.get(&f.id).map(status_text))
         .unwrap_or_else(|| {
@@ -913,14 +975,21 @@ pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEnt
                 .border_color(rgb(p.row))
                 .bg(rgb(p.panel))
                 .child(crate::widgets::icon(
-                    if audio { "file-audio" } else { "file" },
+                    if audio {
+                        "file-audio"
+                    } else if video {
+                        "video"
+                    } else {
+                        "file"
+                    },
                     28.,
                     rgb(p.muted),
                 ))
         })
         .child(meta);
-    if audio {
-        card = card.child(play_button(m, f, playing.is_some_and(|(.., paused)| !paused), this));
+    if audio || video {
+        let on = playing.is_some_and(|(.., paused)| !paused) || shown.is_some_and(|c| !c.paused);
+        card = card.child(play_button(m, f, on, this));
     }
     if !m.mine || f.stored.is_some() {
         let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
@@ -953,7 +1022,16 @@ pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEnt
             }),
         );
     }
-    card.into_any_element()
+    match shown {
+        Some(c) => div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(clip::clip_view(c, &f.name, this, window, cx))
+            .child(card)
+            .into_any_element(),
+        None => card.into_any_element(),
+    }
 }
 
 /// The player's Play (Pause while it plays); ← and → seek 5 s.

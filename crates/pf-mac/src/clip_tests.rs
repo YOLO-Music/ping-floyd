@@ -63,6 +63,7 @@ fn write_clip(path: &Path, w: usize, h: usize, n: usize, fps: i32) {
         writer.startSessionAtSourceTime(CMTime::new(0, fps));
         for i in 0..n {
             while !input.isReadyForMoreMediaData() {
+                assert_ne!(writer.status(), AVAssetWriterStatus::Failed, "{:?}", writer.error());
                 std::thread::sleep(Duration::from_millis(1));
             }
             let pb = pixel_buffer(w, h, colour(i, n));
@@ -192,6 +193,8 @@ fn quarter_turns_stand_a_phone_clip_upright() {
     let (a, b) = ([1, 1, 1, 1], [2, 2, 2, 2]);
     let px: Vec<u8> = [a, b].concat();
     assert_eq!(Turn::of(0., 1., -1., 0.), Turn::Right);
+    assert_eq!(Turn::of(0., -1., 1., 0.), Turn::Left);
+    assert_eq!(Turn::of(-1., 0., 0., -1.), Turn::Half);
     assert_eq!(Turn::Right.apply(2, 1, px.clone()), (1, 2, [a, b].concat()));
     assert_eq!(Turn::Left.apply(2, 1, px.clone()), (1, 2, [b, a].concat()));
     assert_eq!(Turn::Half.apply(2, 1, px.clone()), (2, 1, [b, a].concat()));

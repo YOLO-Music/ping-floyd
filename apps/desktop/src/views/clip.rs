@@ -1,0 +1,544 @@
+//! A video file's card plays it (#1304): the OS decodes it (`platform::clip`) on a thread of its own, a picture at a
+//! time from the file on disk, at the wall clock; the card shows the newest as a GPUI image with Play/Pause, a seek
+//! slider and a mute toggle. Its sound goes whole to the voices as a `File` sound (Deafen holds it, one file plays at
+//! a time) and is pulled back in step when it drifts. The card pauses once it has been off screen a moment.
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, AppContext as _, Context, ImageFrame, InteractiveElement, IntoElement, ParentElement, RenderImage,
+    Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, img,
+    prelude::FluentBuilder as _, px, rgb,
+};
+use pf_engine::{Kind, Sound};
+
+use super::{PLAY_SECS, card_btn, length};
+use crate::platform::clip::{ClipDecoder, Frame, clip_sound, open_clip};
+use crate::views::{Shell, pal};
+use crate::widgets::{Slider, slider};
+
+/// Pictures are decoded to fit this on their long side (the card is at most 440 px wide, at 2× on Retina... less).
+const SIDE: u32 = 640;
+/// How often the card takes the newest picture (30 a second).
+const TICK: Duration = Duration::from_millis(33);
+/// Off screen this long, the clip pauses.
+const UNSEEN_MS: u64 = 700;
+/// The sound is pulled back in step past this.
+const DRIFT_MS: u64 = 150;
+/// The card's picture at most this wide.
+const WIDE: f32 = 440.;
+
+enum Ctl {
+    Play(bool),
+    Seek(u64),
+}
+
+/// What the decoding thread tells the card.
+#[derive(Default)]
+struct Out {
+    frame: Option<Frame>,
+    at_ms: u64,
+    length_ms: u64,
+    ended: bool,
+    error: Option<String>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Milliseconds on one clock for the whole run (when the card was last drawn on screen).
+fn clock_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// The playing clip's look, drawn by its card.
+#[derive(Clone)]
+pub(super) struct ClipCard {
+    pub(super) id: String,
+    image: Option<Arc<RenderImage>>,
+    pub(super) at_ms: u64,
+    pub(super) length_ms: u64,
+    pub(super) paused: bool,
+    muted: bool,
+    /// When the card was last drawn on screen ([`clock_ms`]).
+    seen: Arc<AtomicU64>,
+}
+
+/// The playing clip: its decoding thread (it ends when `ctl` drops), its sound, the copy of a fetched file.
+pub(super) struct Clip {
+    id: String,
+    ctl: mpsc::Sender<Ctl>,
+    out: Arc<Mutex<Out>>,
+    sound: Option<Sound>,
+    samples: Option<Arc<[Vec<f32>; 2]>>,
+    temp: Option<PathBuf>,
+}
+
+impl Drop for Clip {
+    fn drop(&mut self) {
+        if let Some(t) = &self.temp {
+            let _ = std::fs::remove_file(t);
+        }
+    }
+}
+
+/// The decoding thread: shows each picture at its time on the wall clock (a late one is skipped for the next),
+/// paused or playing as told; a seek opens the file again there.
+/// `open(ms)` opens the clip there.
+fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::Receiver<Ctl>, out: &Mutex<Out>) {
+    let mut dec = match open(0) {
+        Ok(d) => d,
+        Err(e) => return lock(out).error = Some(e),
+    };
+    let length_ms = (dec.length() * 1000.0) as u64;
+    lock(out).length_ms = length_ms;
+    let (mut base, mut since) = (0u64, Some(Instant::now()));
+    let mut next = dec.next_frame();
+    loop {
+        let now = base + since.map_or(0, |s| s.elapsed().as_millis() as u64);
+        let wait = match (&next, since) {
+            (_, None) => None,
+            (Some(f), Some(_)) if f.at_ms > now => Some(Duration::from_millis(f.at_ms - now)),
+            (Some(_), Some(_)) => {
+                let f = next.take();
+                next = dec.next_frame();
+                if next.as_ref().is_some_and(|n| n.at_ms <= now) {
+                    continue; // late: the next is due already
+                }
+                let mut o = lock(out);
+                o.at_ms = f.as_ref().map_or(now, |f| f.at_ms);
+                o.frame = f;
+                continue;
+            }
+            (None, Some(_)) => {
+                // the end: held there until a seek or Play
+                (base, since) = (length_ms, None);
+                let mut o = lock(out);
+                (o.ended, o.at_ms) = (true, length_ms);
+                continue;
+            }
+        };
+        let msg = match wait {
+            None => ctl.recv().ok(),
+            Some(d) => match ctl.recv_timeout(d) {
+                Ok(m) => Some(m),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            },
+        };
+        match msg {
+            None => return, // the card let it go
+            Some(Ctl::Play(true)) => since = since.or_else(|| Some(Instant::now())),
+            Some(Ctl::Play(false)) => (base, since) = (now, None),
+            Some(Ctl::Seek(ms)) => {
+                match open(ms) {
+                    Ok(d) => dec = d,
+                    Err(e) => return lock(out).error = Some(e),
+                }
+                base = ms;
+                since = since.map(|_| Instant::now());
+                next = dec.next_frame();
+                let mut o = lock(out);
+                (o.ended, o.at_ms) = (false, ms);
+                if since.is_none() {
+                    o.frame.clone_from(&next); // paused: the picture there shows at once
+                }
+            }
+        }
+    }
+}
+
+impl Shell {
+    /// Plays a video file from `path` (`temp`: our copy of a fetched one, deleted when it stops), stopping whatever
+    /// file played before. Its sound is read first, off the UI thread.
+    pub(super) fn start_clip(&mut self, id: String, path: PathBuf, temp: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.stop_file_sound();
+        self.stop_clip(cx);
+        self.note(&id, "Loading…", cx);
+        let p = path.clone();
+        let sound = cx.background_spawn(async move { clip_sound(&p, PLAY_SECS) });
+        cx.spawn(async move |this, cx| {
+            let sound = sound.await;
+            this.update(cx, |s, cx| match sound {
+                Ok(samples) => s.clip_ready(id, path, temp, samples.map(Arc::new), cx),
+                Err(e) => {
+                    if let Some(t) = temp {
+                        let _ = std::fs::remove_file(t);
+                    }
+                    s.note(&id, e, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn clip_ready(
+        &mut self,
+        id: String,
+        path: PathBuf,
+        temp: Option<PathBuf>,
+        samples: Option<Arc<[Vec<f32>; 2]>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop_file_sound();
+        self.stop_clip(cx);
+        let (tx, rx) = mpsc::channel();
+        let out = Arc::new(Mutex::new(Out::default()));
+        let o = out.clone();
+        let started = std::thread::Builder::new()
+            .name("pf-clip".into())
+            .spawn(move || run(|ms| open_clip(&path, ms as f64 / 1000.0, SIDE), &rx, &o));
+        if started.is_err() {
+            return self.note(&id, "This file doesn't play here", cx);
+        }
+        let sound = samples
+            .as_ref()
+            .and_then(|s| self.voice_ui.cue_out.as_ref()?.play(Kind::File, &s[..]));
+        self.files_ui.clip = Some(Clip {
+            id: id.clone(),
+            ctl: tx,
+            out,
+            sound,
+            samples,
+            temp,
+        });
+        let cards = std::rc::Rc::make_mut(&mut self.files_ui.cards);
+        cards.notes.remove(&id);
+        cards.clip = Some(ClipCard {
+            id,
+            image: None,
+            at_ms: 0,
+            length_ms: 0,
+            paused: false,
+            muted: false,
+            seen: Arc::new(AtomicU64::new(clock_ms())),
+        });
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if !matches!(this.update(cx, Shell::clip_tick), Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Stops the clip (its sound, its thread, its picture).
+    pub(super) fn stop_clip(&mut self, cx: &mut Context<Self>) {
+        let Some(clip) = self.files_ui.clip.take() else {
+            return;
+        };
+        if let (Some(sound), Some(out)) = (clip.sound, &self.voice_ui.cue_out) {
+            out.stop(sound);
+        }
+        if let Some(c) = std::rc::Rc::make_mut(&mut self.files_ui.cards).clip.take()
+            && let Some(old) = c.image
+        {
+            cx.drop_image(old, None);
+        }
+        cx.notify();
+    }
+
+    /// The newest picture, the clip's place, the end, the card off screen, and the sound kept in step. False once it
+    /// stopped.
+    fn clip_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(clip) = &mut self.files_ui.clip else {
+            return false;
+        };
+        let (frame, at_ms, length_ms, ended, error) = {
+            let mut o = lock(&clip.out);
+            (o.frame.take(), o.at_ms, o.length_ms, o.ended, o.error.take())
+        };
+        if let Some(e) = error {
+            let id = clip.id.clone();
+            self.stop_clip(cx);
+            self.note(&id, e, cx);
+            return false;
+        }
+        let Some(card) = self.files_ui.cards.clip.clone() else {
+            return false;
+        };
+        let away = clock_ms().saturating_sub(card.seen.load(Ordering::Relaxed)) > UNSEEN_MS;
+        if (ended || away) && !card.paused {
+            self.clip_pause(true, cx); // at the end, or scrolled away
+        }
+        let Some(clip) = &mut self.files_ui.clip else {
+            return false;
+        };
+        let card = self.files_ui.cards.clip.clone().unwrap_or(card);
+        if let (Some(sound), Some(out)) = (clip.sound, &self.voice_ui.cue_out)
+            && !card.paused
+        {
+            match out.state(sound) {
+                None => clip.sound = None, // played out, or Leave stopped it
+                Some(st) if !st.paused && (st.at as u64 / 48).abs_diff(at_ms) > DRIFT_MS => {
+                    out.seek(sound, at_ms as usize * 48);
+                }
+                Some(_) => {}
+            }
+        }
+        let image = frame.and_then(|f| {
+            let frame = ImageFrame::from_bgra(f.width, f.height, f.bgra, Duration::ZERO).ok()?;
+            Some(Arc::new(RenderImage::from_frames([frame])))
+        });
+        if image.is_none() && card.at_ms == at_ms && card.length_ms == length_ms {
+            return true;
+        }
+        let cards = std::rc::Rc::make_mut(&mut self.files_ui.cards);
+        if let Some(c) = &mut cards.clip {
+            (c.at_ms, c.length_ms) = (at_ms, length_ms);
+            if let Some(image) = image
+                && let Some(old) = c.image.replace(image)
+            {
+                cx.drop_image(old, None);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// Pauses or plays on; Play at the end starts over.
+    fn clip_pause(&mut self, paused: bool, cx: &mut Context<Self>) {
+        let (Some(clip), Some(card)) = (&self.files_ui.clip, &self.files_ui.cards.clip) else {
+            return;
+        };
+        let restart = !paused && lock(&clip.out).ended;
+        if restart {
+            let _ = clip.ctl.send(Ctl::Seek(0));
+        }
+        let _ = clip.ctl.send(Ctl::Play(!paused));
+        if let (Some(sound), Some(out)) = (clip.sound, &self.voice_ui.cue_out) {
+            if restart {
+                out.seek(sound, 0);
+            }
+            out.pause(sound, paused);
+        } else if restart && !card.muted {
+            self.clip_sound_on(0);
+        }
+        let cards = std::rc::Rc::make_mut(&mut self.files_ui.cards);
+        if let Some(c) = &mut cards.clip {
+            c.paused = paused;
+            // drawn again now, or a paused card off screen would pause again at once on Play
+            c.seen.store(clock_ms(), Ordering::Relaxed);
+        }
+        cx.notify();
+    }
+
+    /// The clip's sound from `at_ms` (unmuted, or played out and started over).
+    fn clip_sound_on(&mut self, at_ms: u64) {
+        let (Some(clip), Some(out)) = (&mut self.files_ui.clip, &self.voice_ui.cue_out) else {
+            return;
+        };
+        if let Some(s) = clip.sound.take() {
+            out.stop(s);
+        }
+        clip.sound = clip.samples.as_ref().and_then(|s| out.play(Kind::File, &s[..]));
+        if let Some(s) = clip.sound {
+            out.seek(s, at_ms as usize * 48);
+        }
+    }
+
+    pub(super) fn clip_toggle(&mut self, cx: &mut Context<Self>) {
+        let paused = self.files_ui.cards.clip.as_ref().is_some_and(|c| c.paused);
+        self.clip_pause(!paused, cx);
+    }
+
+    fn clip_seek(&mut self, ms: u64, cx: &mut Context<Self>) {
+        let Some(clip) = &self.files_ui.clip else { return };
+        let _ = clip.ctl.send(Ctl::Seek(ms));
+        if let (Some(sound), Some(out)) = (clip.sound, &self.voice_ui.cue_out) {
+            out.seek(sound, ms as usize * 48);
+        }
+        if let Some(c) = &mut std::rc::Rc::make_mut(&mut self.files_ui.cards).clip {
+            c.at_ms = ms;
+        }
+        cx.notify();
+    }
+
+    fn clip_mute(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = self.files_ui.cards.clip.clone() else {
+            return;
+        };
+        if card.muted {
+            self.clip_sound_on(card.at_ms);
+            if card.paused
+                && let (Some(clip), Some(out)) = (&self.files_ui.clip, &self.voice_ui.cue_out)
+                && let Some(s) = clip.sound
+            {
+                out.pause(s, true);
+            }
+        } else if let (Some(clip), Some(out)) = (&mut self.files_ui.clip, &self.voice_ui.cue_out)
+            && let Some(s) = clip.sound.take()
+        {
+            out.stop(s);
+        }
+        if let Some(c) = &mut std::rc::Rc::make_mut(&mut self.files_ui.cards).clip {
+            c.muted = !card.muted;
+        }
+        cx.notify();
+    }
+}
+
+/// The clip's picture over its card: the seek slider, its place, and the mute toggle.
+#[allow(clippy::many_single_char_names)] // the card's c, p, t, w and h, as the other cards
+pub(super) fn clip_view(
+    c: &ClipCard,
+    name: &str,
+    this: &WeakEntity<Shell>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let p = pal();
+    let (w, h) = c.image.as_ref().map_or((WIDE, WIDE * 9. / 16.), |image| {
+        let size = crate::images::size_of(image);
+        let k = (WIDE / size.width.max(1.)).min(1.);
+        (size.width * k, size.height * k)
+    });
+    let seen = c.seen.clone();
+    // marks the card seen while any of it is on screen (the chat's list draws only rows near the view)
+    let mark = canvas(
+        move |bounds, window, _| {
+            if window.content_mask().bounds.intersects(&bounds) {
+                seen.store(clock_ms(), Ordering::Relaxed);
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full();
+    let picture = div()
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .rounded(gpui::rems(8. / 16.))
+        .overflow_hidden()
+        .bg(gpui::black())
+        .when_some(c.image.clone(), |d, i| {
+            d.child(img(gpui::ImageSource::Render(i)).size_full())
+        })
+        .child(mark);
+    let t = this.clone();
+    let secs = |ms: u64| ms as f64 / 1000.;
+    let seek_bar = slider(
+        SharedString::from(format!("clip-seek-{}", c.id)),
+        &format!("Seek {name}"),
+        secs(c.at_ms),
+        Slider {
+            min: 0.,
+            max: secs(c.length_ms).max(0.001),
+            step: 5.,
+        },
+        move |v, _, cx| {
+            t.update(cx, |s, cx| s.clip_seek((v * 1000.) as u64, cx)).ok();
+        },
+        window,
+        cx,
+    )
+    .flex_1();
+    let t = this.clone();
+    let (icon, label) = if c.muted {
+        ("volume-x", format!("Unmute {name}"))
+    } else {
+        ("volume-2", format!("Mute {name}"))
+    };
+    let mute = card_btn(&format!("clip-mute-{}", c.id), icon, &label)
+        .aria_toggled(if c.muted {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .on_click(move |_, _, cx| {
+            t.update(cx, Shell::clip_mute).ok();
+        });
+    let place = format!("{} / {}", length(secs(c.at_ms)), length(secs(c.length_ms)));
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(picture)
+        .child(
+            div()
+                .id(SharedString::from(format!("clip-bar-{}", c.id)))
+                .flex()
+                .items_center()
+                .gap_2()
+                .max_w(px(w.max(240.)))
+                .child(seek_bar)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("clip-place-{}", c.id)))
+                        .role(Role::Status)
+                        .text_size(gpui::rems(12. / 16.))
+                        .text_color(rgb(p.muted))
+                        .child(place),
+                )
+                .child(mute),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Ten pictures 30 ms apart from `from` on.
+    struct Fake(u64);
+
+    impl ClipDecoder for Fake {
+        fn length(&self) -> f64 {
+            0.3
+        }
+
+        fn next_frame(&mut self) -> Option<Frame> {
+            (self.0 < 300).then(|| {
+                self.0 += 30;
+                Frame {
+                    at_ms: self.0 - 30,
+                    width: 1,
+                    height: 1,
+                    bgra: vec![0; 4],
+                }
+            })
+        }
+    }
+
+    fn at(out: &Mutex<Out>) -> (u64, bool) {
+        let o = lock(out);
+        (o.at_ms, o.ended)
+    }
+
+    #[test]
+    fn pictures_follow_the_clock_pause_holds_seek_moves_and_the_end_holds() {
+        let (tx, rx) = mpsc::channel();
+        let out = Arc::new(Mutex::new(Out::default()));
+        let o = out.clone();
+        let t = std::thread::spawn(move || {
+            run(|ms| Ok(Box::new(Fake(ms - ms % 30)) as Box<dyn ClipDecoder>), &rx, &o);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let (a, _) = at(&out);
+        assert!((30..=120).contains(&a), "on the clock: {a}");
+        assert_eq!(lock(&out).length_ms, 300);
+        tx.send(Ctl::Play(false)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let held = at(&out).0;
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(at(&out).0, held, "paused holds");
+        tx.send(Ctl::Seek(240)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(at(&out), (240, false), "a seek while paused shows its place");
+        tx.send(Ctl::Play(true)).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(at(&out), (300, true), "played to the end and held there");
+        drop(tx);
+        t.join().unwrap(); // the card let it go: the thread ends
+    }
+}
