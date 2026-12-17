@@ -817,3 +817,17 @@ fn described(kind: &str, sdp: String) -> Signal {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Mode, Quality};
+
+    /// Today's sdp.ts `QUALITY`: the instrument track follows Audio quality (510, 320, 128), as music on the voice.
+    #[test]
+    fn the_instrument_track_follows_audio_quality() {
+        let rates = [Quality::Max, Quality::High, Quality::DataSaver].map(Quality::instrument_bps);
+        assert_eq!(rates, [510_000, 320_000, 128_000]);
+        assert_eq!(Quality::High.voice_bps(Mode::Music), 320_000);
+        assert_eq!(Quality::High.voice_bps(Mode::Voice), 96_000);
+    }
+}

@@ -510,6 +510,7 @@ impl MixerWindow {
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
         // by strip, so a move or a removal never hands the warning to another; an app strip has no interface
         let mut first = None;
+        self.clips.retain(|_, t| now.duration_since(*t) < CLIP_HOLD);
         for (s, p) in self.vm.strips.iter().zip(&levels.inputs) {
             if *p >= CLIP_RAW && s.record_dry.is_some() {
                 self.clips.insert(s.id, now);
