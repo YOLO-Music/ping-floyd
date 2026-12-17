@@ -9,6 +9,8 @@ license = "MIT"
 pf-audio = { path = "../pf-audio" }
 pf-audio-io = { path = "../pf-audio-io" }
 pf-plugins = { path = "../pf-plugins" }
+# the jam song's files
+pf-files = { path = "../pf-files" }
 base64 = "0.22.1"
 rtrb = "0.3.2"
 serde = { version = "1.0.230", features = ["derive"] }

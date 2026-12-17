@@ -90,6 +90,9 @@ struct State {
     strips: Vec<StripSpec>,
     monitor: Option<(bool, usize)>,
     protect: Option<bool>,
+    /// The jam room's last `JamSong` and `JamLoop` (the transport itself isn't resent: a restart stops it).
+    jam_song: Option<Request>,
+    jam_loop: Option<Request>,
 }
 
 struct Inner {
@@ -117,6 +120,14 @@ pub struct Client {
     friends: Friends,
 }
 
+/// The jam room's side of the engine: a cheap clone for the app's transport and playhead.
+#[derive(Clone)]
+pub struct JamHandle {
+    inner: Arc<Mutex<Inner>>,
+    shared: Arc<Mapping>,
+    notices: Sender<Notice>,
+}
+
 /// Reads one of the engine's rings: the call bus or the instrument track (friends get them), or what its output
 /// pair played (the echo reference). Interleaved stereo at 48 kHz, for the call's 10 ms frames (pf-rtc). One
 /// reader each.
@@ -141,6 +152,50 @@ pub struct FriendWriter {
 
 fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
     inner.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`Client::send`]'s body, shared with [`JamHandle`].
+fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
+    let refuse = |reason: String| {
+        let at = match request {
+            Request::Place { strip, slot, .. } => Some((*strip, *slot)),
+            _ => None,
+        };
+        let _ = notices.send(Notice::Engine(EngineEvent::Failed {
+            what: "request".into(),
+            at,
+            reason,
+        }));
+    };
+    let body = match wire::encode(request) {
+        Ok(body) => body,
+        Err(e) => return refuse(e.to_string()),
+    };
+    let mut g = lock(inner);
+    if let Err(reason) = g.state.admits(request) {
+        drop(g);
+        return refuse(reason);
+    }
+    g.state.apply(request);
+    if matches!(request, Request::Open { .. } | Request::OpenInput { .. }) {
+        g.revive = true;
+    }
+    if let Some(stdin) = &mut g.stdin {
+        let _ = wire::write_body(stdin, &body); // a dead pipe: the restart sends the state
+    }
+}
+
+impl JamHandle {
+    /// Sends a request the way [`Client::send`] does (kept for a restart: the last `JamSong` and `JamLoop`).
+    pub fn send(&self, request: &Request) {
+        send(&self.inner, &self.notices, request);
+    }
+
+    /// The jam song's playhead (samples at 48 kHz, after the last block the engine played) and whether it plays.
+    pub fn position(&self) -> (f64, bool) {
+        let pos = self.shared.jam_pos.load(Relaxed) as f64;
+        (pos, self.shared.jam_playing.load(Relaxed) != 0)
+    }
 }
 
 impl Client {
@@ -207,34 +262,16 @@ impl Client {
     /// would make the restart's state too big, or past 16 strips) is refused with a `Failed` notice and kept out
     /// of the state, so it can't turn into a crash loop.
     pub fn send(&self, request: &Request) {
-        let body = match wire::encode(request) {
-            Ok(body) => body,
-            Err(e) => return self.refuse(request, e.to_string()),
-        };
-        let mut g = lock(&self.inner);
-        if let Err(reason) = g.state.admits(request) {
-            drop(g);
-            return self.refuse(request, reason);
-        }
-        g.state.apply(request);
-        if matches!(request, Request::Open { .. } | Request::OpenInput { .. }) {
-            g.revive = true;
-        }
-        if let Some(stdin) = &mut g.stdin {
-            let _ = wire::write_body(stdin, &body); // a dead pipe: the restart sends the state
-        }
+        send(&self.inner, &self.notices, request);
     }
 
-    fn refuse(&self, request: &Request, reason: String) {
-        let at = match request {
-            Request::Place { strip, slot, .. } => Some((*strip, *slot)),
-            _ => None,
-        };
-        let _ = self.notices.send(Notice::Engine(EngineEvent::Failed {
-            what: "request".into(),
-            at,
-            reason,
-        }));
+    /// The jam room's handle: its requests and the playhead, from any thread.
+    pub fn jam(&self) -> JamHandle {
+        JamHandle {
+            inner: Arc::clone(&self.inner),
+            shared: Arc::clone(&self.shared),
+            notices: self.notices.clone(),
+        }
     }
 
     /// The engine process's id while one runs (the bench measures it; tests kill it).
@@ -457,7 +494,14 @@ impl State {
                     self.strips[from.0].slots[from.1] = b;
                 }
             }
-            Request::Devices { .. } | Request::OpenEditor { .. } | Request::Measure { .. } => {}
+            Request::JamSong { .. } => self.jam_song = Some(request.clone()),
+            Request::JamLoop { .. } => self.jam_loop = Some(request.clone()),
+            Request::Devices { .. }
+            | Request::OpenEditor { .. }
+            | Request::Measure { .. }
+            | Request::JamPlay { .. }
+            | Request::JamStop
+            | Request::JamSeek { .. } => {}
         }
     }
 
@@ -477,6 +521,8 @@ impl State {
             all.push(Request::Protect { on });
         }
         all.extend(self.device.clone());
+        all.extend(self.jam_song.clone());
+        all.extend(self.jam_loop.clone());
         all
     }
 
@@ -895,6 +941,38 @@ mod tests {
         assert_eq!(
             (component.as_slice(), controller.as_slice()),
             (&[1, 2, 3][..], &[4][..])
+        );
+    }
+
+    #[test]
+    fn a_restart_sends_the_last_jam_song_and_cycle_but_not_the_transport() {
+        let mut state = State::default();
+        let song = |gain| Request::JamSong {
+            tracks: vec![crate::wire::JamTrack {
+                gain,
+                pan: 0.0,
+                mono: false,
+                mute: false,
+                pieces: Vec::new(),
+            }],
+        };
+        for r in [
+            song(1.0),
+            Request::JamLoop { span: Some((0.0, 9.0)) },
+            song(0.5),
+            Request::JamPlay { from: 3.0 },
+            Request::JamSeek { to: 4.0 },
+        ] {
+            state.apply(&r);
+        }
+        let all = state.requests();
+        assert_eq!(
+            &all[all.len() - 2..],
+            &[song(0.5), Request::JamLoop { span: Some((0.0, 9.0)) }]
+        );
+        assert!(
+            !all.iter()
+                .any(|r| matches!(r, Request::JamPlay { .. } | Request::JamSeek { .. }))
         );
     }
 

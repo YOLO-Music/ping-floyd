@@ -8,18 +8,19 @@ mod client;
 mod error;
 mod host;
 mod insert;
+mod jam;
 mod null;
 mod os;
 mod shm;
 mod wire;
 
-pub use client::{CallReader, Client, Config, FriendWriter, Friends, Notice};
+pub use client::{CallReader, Client, Config, FriendWriter, Friends, JamHandle, Notice};
 pub use error::Error;
 pub use host::serve;
 pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES};
 pub use wire::{
-    BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, MixSpec, Request,
-    SlotSpec, StripSpec,
+    BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, JamPiece, JamTrack,
+    MixSpec, Request, SlotSpec, StripSpec,
 };
 
 #[cfg(test)]
