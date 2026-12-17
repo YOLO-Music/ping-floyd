@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pf_proto::{MemberId, MsgId, Presence, Profile, Reply, Search, Src};
+use pf_proto::{AdminReq, MemberId, MsgId, Presence, Profile, Reply, Search, Src};
 
 /// A room server's WebSocket address, e.g. `wss://ping.shittydev.com/room/jam` or `ws://127.0.0.1:8787/room/x`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -160,6 +160,8 @@ pub enum Command {
         presence: Option<Presence>,
         activity: Option<String>,
     },
+    /// An admin's request to the room (kick, ban, channels, password, open, delete room …); a member's is refused.
+    Admin(AdminReq),
     /// Change our name.
     Rename(String),
     /// Our profile picture (a JPEG data URL, the UI crops it to 128 px), or `None` to remove it. Kept across joins and

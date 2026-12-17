@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use pf_proto::{
-    ErrorCode, FileRef, Fwd, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply, SearchHit, Voice,
+    ErrorCode, FileRef, Fwd, Grant, Invites, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply, SearchHit, Voice,
 };
 
 /// A view model whose revision goes up each time it changes.
@@ -52,6 +52,12 @@ pub struct RoomVm {
     /// A lite session: history and roster only.
     pub lite: bool,
     pub open: bool,
+    /// Babytalk is on.
+    pub babytalk: bool,
+    /// Who has remembered access (admins ask with `AdminReq::Access`).
+    pub grants: Vec<Grant>,
+    /// Who may invite, once the room has said.
+    pub invites: Option<Invites>,
     pub voice_channels: Vec<String>,
     /// The admin key the room gave us (keep it, join with it next time).
     pub key: Option<String>,

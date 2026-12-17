@@ -1,5 +1,9 @@
 //! Next's identity and start-up files (ADR-003).
+pub mod commands;
+pub mod invite;
+pub mod prefs;
 pub mod rooms;
+pub mod theme;
 pub mod update;
 pub mod views;
 pub mod widgets;

@@ -473,6 +473,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.send(&msg);
                 self.status = Some(msg);
             }
+            Command::Admin(req) => self.change(&ClientMsg::Admin(req)),
             Command::Rename(name) => self.send(&ClientMsg::Rename { name }),
             Command::SetAvatar(pic) => {
                 self.my_pic.clone_from(&pic);
@@ -1195,6 +1196,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.event(Event::Moved);
             }
             ServerMsg::Open { open } => self.room.open = open,
+            ServerMsg::Babytalk { on, .. } => self.room.babytalk = on,
+            ServerMsg::Access { grants, invites } => {
+                self.room.grants = grants;
+                self.room.invites = Some(invites);
+            }
             ServerMsg::Channels { channels, topics } => self.set_channels(&channels, &topics),
             ServerMsg::VoiceChannels { voice_channels } => self.room.voice_channels = voice_channels,
             ServerMsg::Chat {
