@@ -1,0 +1,81 @@
+--- a/webrtc-sys/libwebrtc/.gclient
++++ b/webrtc-sys/libwebrtc/.gclient
+@@ -1,7 +1,7 @@
+ solutions = [
+   {
+     "name": 'src',
+-    "url": 'https://github.com/webrtc-sdk/webrtc.git@m150_release',
++    "url": 'https://github.com/webrtc-sdk/webrtc.git@a6e44487fb2a1bf9d6e741fe25cb21d21d478215',
+     "custom_deps": {},
+     "deps_file": "DEPS",
+     "managed": False,
+--- a/webrtc-sys/libwebrtc/build_macos.sh
++++ b/webrtc-sys/libwebrtc/build_macos.sh
+@@ -2,6 +2,7 @@
+ # Exit immediately if any command fails. This ensures CI properly reports build
+ # failures instead of continuing to create empty/broken artifacts.
+ set -e
++# Modified by Ping Floyd (2026, #983): no H.264, H.265 or FFmpeg (LGPL), and a failed licence list stops the build.
+ 
+ # Copyright 2023 LiveKit, Inc.
+ #
+@@ -113,8 +114,10 @@
+   rtc_enable_symbol_export=true \
+   rtc_enable_objc_symbol_export=false \
+   rtc_include_dav1d_in_internal_decoder_factory = true \
+-  rtc_use_h264=true \
+-  rtc_use_h265=true \
++  rtc_use_h264=false \
++  rtc_use_h265=false \
++  proprietary_codecs=false \
++  ffmpeg_branding=\"Chromium\" \
+   use_custom_libcxx=false \
+   use_clang_modules=false \
+   clang_use_chrome_plugins=false \
+@@ -149,7 +152,7 @@
+ # License generation - may fail locally due to GN warnings breaking JSON parsing
+ # Use vpython3 from depot_tools for consistent Python version
+ vpython3 "./src/tools_webrtc/libs/generate_licenses.py" \
+-  --target :webrtc "$OUTPUT_DIR" "$OUTPUT_DIR" || echo "Warning: License generation failed"
++  --target :webrtc "$OUTPUT_DIR" "$OUTPUT_DIR"
+ 
+ cp "$OUTPUT_DIR/obj/webrtc.ninja" "$ARTIFACTS_DIR"
+ cp "$OUTPUT_DIR/obj/modules/desktop_capture/desktop_capture.ninja" "$ARTIFACTS_DIR" 2>/dev/null || true
+--- a/webrtc-sys/libwebrtc/build_windows.cmd
++++ b/webrtc-sys/libwebrtc/build_windows.cmd
+@@ -1,4 +1,5 @@
+ @echo off
++rem Modified by Ping Floyd (2026, #983): no H.264 or FFmpeg (LGPL), and a failed step stops the build.
+ 
+ setlocal enabledelayedexpansion
+ 
+@@ -47,6 +48,7 @@
+ 
+ if not exist src (
+   call gclient.bat sync -D --with_branch_heads --with_tags
++  if errorlevel 1 exit /b 1
+ )
+ 
+ cd src
+@@ -80,10 +82,12 @@
+ 
+ rem generate ninja for release
+ call gn.bat gen %OUTPUT_DIR% --root="src" ^
+-  --args="is_debug=!debug! is_clang=true target_cpu=\"!arch!\" use_custom_libcxx=false rtc_libvpx_build_vp9=true enable_libaom=true rtc_include_tests=false rtc_build_examples=false rtc_build_tools=false is_component_build=false rtc_enable_protobuf=false rtc_use_h264=true ffmpeg_branding=\"Chrome\" symbol_level=0 enable_iterator_debugging=false"
++  --args="is_debug=!debug! is_clang=true target_cpu=\"!arch!\" use_custom_libcxx=false rtc_libvpx_build_vp9=true enable_libaom=true rtc_include_tests=false rtc_build_examples=false rtc_build_tools=false is_component_build=false rtc_enable_protobuf=false rtc_use_h264=false proprietary_codecs=false ffmpeg_branding=\"Chromium\" symbol_level=0 enable_iterator_debugging=false"
++if errorlevel 1 exit /b 1
+ 
+ rem build
+ ninja.exe -C %OUTPUT_DIR% :default
++if errorlevel 1 exit /b 1
+ 
+ rem copy static library for release build
+ copy "%OUTPUT_DIR%\obj\webrtc.lib" "%ARTIFACTS_DIR%\lib"
+@@ -91,6 +95,7 @@
+ rem generate license
+ call python3 "%cd%\src\tools_webrtc\libs\generate_licenses.py" ^
+   --target :default %OUTPUT_DIR% %OUTPUT_DIR%
++if errorlevel 1 exit /b 1
+ 
+ copy "%OUTPUT_DIR%\obj\webrtc.ninja" "%ARTIFACTS_DIR%"
+ copy "%OUTPUT_DIR%\obj\modules\desktop_capture\desktop_capture.ninja" "%ARTIFACTS_DIR%"

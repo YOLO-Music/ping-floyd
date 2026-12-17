@@ -13,26 +13,27 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{
     AtomicUsize,
-    Ordering::{Relaxed, Release},
+    Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use pf_audio::{
-    BufferSize, Command, Controller, Edit, Engine, Event, Graph, Insert, MAX_STRIPS, SLOTS, SampleRate, SlotOrder,
-    SlotRef, StreamConfig, Strip, StripIndex,
+    AudioCallback, BufferSize, Command, Controller, Edit, Engine, Event, GateParams, Graph, Insert, MAX_STRIPS, SLOTS,
+    SampleRate, SlotOrder, SlotRef, StreamConfig, Strip, StripIndex,
 };
-use pf_audio_io::{Backend, DeviceId, Stream};
+use pf_audio_io::policy::{self, Api, Opened, Pick, Stopped};
+use pf_audio_io::{Backend, DeviceId, DeviceInfo, Stream};
 use pf_plugins::{ClassId, Module, Plugin, PluginState};
 
 use crate::Error;
-use crate::callback::Callback;
+use crate::callback::{Callback, IDLE, NONE_BACK, Probe};
 use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
 use crate::null::Null;
 use crate::os::{self, Mapping};
 use crate::wire::{
-    self, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, InsertSpec, LIVE_PLUGINS, LivePlugin, LivePlugins,
-    Request, SlotSpec, StripSpec,
+    self, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InsertSpec, LIVE_PLUGINS, LivePlugin,
+    LivePlugins, Request, SlotSpec, StripSpec,
 };
 
 /// How often the main thread drops garbage, copies meters and pumps editor windows when no request comes.
@@ -59,6 +60,8 @@ struct Slot {
     reactivate: bool,
 }
 
+type Receiver = mpsc::Receiver<Result<Request, String>>;
+
 type Rack = [Option<Slot>; SLOTS];
 
 /// The open device.
@@ -66,6 +69,9 @@ struct Running {
     controller: Controller,
     /// Dropped last: stopping the device drops the callback and so the engine.
     stream: Box<dyn Stream>,
+    /// Its name and API, for what the strip says when it stops.
+    name: String,
+    api: Api,
 }
 
 /// The engine process's state, owned by its main thread.
@@ -88,6 +94,19 @@ struct Host {
     /// Requests waiting for the main loop (a load can't run inside a modal loop); in order.
     deferred: VecDeque<Result<Request, String>>,
     next_id: u32,
+    /// Each strip's gate settings, shared with its gate on the audio thread (`None`: built without one).
+    gates: Vec<Option<GateParams>>,
+    /// Protect from clipping on the tracks to friends.
+    protect: bool,
+    /// Each device API's last list: an ASIO driver can't be listed while one is open (listing loads them all).
+    listed: Vec<(BackendKind, Vec<DeviceEntry>)>,
+    /// The round trip's probe, shared with each callback (#934), and whether an answer is awaited.
+    probe: Arc<Probe>,
+    measuring: bool,
+    /// The open asked last (`Open` or `OpenInput`), for a driver reset to reopen it.
+    opening: Option<Request>,
+    /// The app's requests: an open that blocks looks for a close or another open sent meanwhile.
+    rx: Rc<Receiver>,
     polled: Instant,
 }
 
@@ -117,7 +136,10 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     // Ours from now: what a dead engine left in the rings goes, and friends' backlog isn't played late.
     shared.call.reset_writer();
     shared.instrument.reset_writer();
-    shared.friends.reset_reader();
+    shared.played.reset_writer();
+    for f in &shared.friends {
+        f.ring.reset_reader();
+    }
 
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -139,6 +161,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
             std::process::exit(0); // the main thread is stuck: never stay behind holding the interface
         })?;
 
+    let rx = Rc::new(rx);
     let host = Rc::new(RefCell::new(Host {
         shared: Arc::clone(&shared),
         state_dir,
@@ -153,17 +176,23 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         pending: VecDeque::new(),
         deferred: VecDeque::new(),
         next_id: 1,
+        gates: Vec::new(),
+        protect: true,
+        listed: Vec::new(),
+        opening: None,
+        probe: Arc::default(),
+        measuring: false,
+        rx: Rc::clone(&rx),
         polled: Instant::now(),
     }));
-    let rx = Rc::new(rx);
     {
-        let (host, rx, shared) = (Rc::clone(&host), Rc::clone(&rx), Arc::clone(&shared));
+        let (host, shared) = (Rc::clone(&host), Arc::clone(&shared));
         os::start_timer(
             TIMER_MS,
             Box::new(move || {
                 shared.beat.fetch_add(1, Relaxed); // the thread pumps: alive, even inside a modal loop
                 if let Ok(mut h) = host.try_borrow_mut() {
-                    h.light(&rx);
+                    h.light();
                 }
             }),
         );
@@ -194,10 +223,11 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
 impl Host {
     /// From the timer: the requests that load nothing, in order, and the meters. Anything after one that needs
     /// the main loop waits for it too, so order holds.
-    fn light(&mut self, rx: &mpsc::Receiver<Result<Request, String>>) {
-        while let Ok(message) = rx.try_recv() {
+    fn light(&mut self) {
+        while let Ok(message) = self.rx.try_recv() {
             let light = match &message {
-                Ok(Request::Mix { .. } | Request::Monitor { .. }) | Err(_) => true,
+                Ok(Request::Mix { .. } | Request::Monitor { .. } | Request::Protect { .. }) | Err(_) => true,
+                Ok(Request::Gate { strip, .. }) => self.gates.get(*strip).is_some_and(Option::is_some),
                 Ok(Request::Bypass { strip, slot, .. }) => self.built(*strip, *slot),
                 Ok(_) => false,
             };
@@ -221,6 +251,19 @@ impl Host {
         match request {
             Request::Devices { backend } => self.slow(|h| h.devices(backend)),
             Request::Open { device } => self.slow(|h| h.open(&device)),
+            Request::OpenInput { input } => self.slow(|h| h.open_input(&input)),
+            Request::Measure { output, input } => {
+                if self.run.is_some() {
+                    self.probe.ask(output, input);
+                    self.measuring = true;
+                } else {
+                    self.fail("measure", None, "no device is open".into());
+                }
+            }
+            Request::Close => {
+                self.opening = None;
+                self.slow(Self::close);
+            }
             Request::Strips { strips } => self.set_strips(strips),
             Request::Mix { strip, mix } => {
                 if let Some(s) = self.strips.get_mut(strip) {
@@ -230,6 +273,11 @@ impl Host {
                         mix: mix.to_mix(),
                     });
                 }
+            }
+            Request::Gate { strip, gate } => self.gate(strip, gate),
+            Request::Protect { on } => {
+                self.protect = on;
+                self.send(Command::Protect { on });
             }
             Request::Monitor { on, first_output } => {
                 self.monitor = (on, first_output);
@@ -252,60 +300,212 @@ impl Host {
     }
 
     fn devices(&mut self, kind: BackendKind) {
-        let listed = backend(kind).and_then(|b| b.devices().map_err(|e| e.to_string()));
-        match listed {
-            Ok(devices) => {
-                let devices = devices
-                    .into_iter()
-                    .map(|d| DeviceEntry {
-                        id: d.id.0,
-                        name: d.name,
-                        inputs: d.inputs,
-                        outputs: d.outputs,
-                        sample_rates: d.sample_rates.iter().map(|r| r.0).collect(),
-                        buffer_sizes: d.buffer_sizes.iter().map(|b| b.frames() as u32).collect(),
-                    })
-                    .collect();
-                self.emit(&EngineEvent::Devices { backend: kind, devices });
-            }
+        match self.list(kind) {
+            Ok(devices) => self.emit(&EngineEvent::Devices { backend: kind, devices }),
             Err(reason) => self.fail("devices", None, reason),
         }
     }
 
+    /// A device API's devices, kept; while its device is open and it can't list (ASIO), the last list.
+    fn list(&mut self, kind: BackendKind) -> Result<Vec<DeviceEntry>, String> {
+        let listed = match backend(kind)?.devices() {
+            Ok(listed) => listed,
+            Err(pf_audio_io::Error::DeviceBusy) => {
+                return self
+                    .listed
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .map(|(_, d)| d.clone())
+                    .ok_or_else(|| pf_audio_io::Error::DeviceBusy.to_string());
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let devices: Vec<DeviceEntry> = listed
+            .into_iter()
+            .map(|d| DeviceEntry {
+                id: d.id.0,
+                name: d.name,
+                inputs: d.inputs,
+                outputs: d.outputs,
+                sample_rates: d.sample_rates.iter().map(|r| r.0).collect(),
+                buffer_sizes: d.buffer_sizes.iter().map(|b| b.frames() as u32).collect(),
+            })
+            .collect();
+        self.listed.retain(|(k, _)| *k != kind);
+        self.listed.push((kind, devices.clone()));
+        Ok(devices)
+    }
+
     fn open(&mut self, device: &DeviceSpec) {
         self.close();
-        let (engine, mut controller) = Engine::new();
-        let outs = [controller.take_call_out(), controller.take_instrument_out()];
-        let callback = Callback::new(engine, outs, Arc::clone(&self.shared), Arc::clone(&self.first_output));
-        let opened = buffer(device.buffer).and_then(|buffer| {
-            let config = StreamConfig {
-                sample_rate: SampleRate(device.sample_rate),
-                buffer,
-                inputs: device.inputs,
-                outputs: device.outputs,
-            };
-            backend(device.backend)?
-                .open(&DeviceId(device.id.clone()), config, Box::new(callback))
-                .map_err(|e| e.to_string())
+        self.opening = Some(Request::Open { device: device.clone() });
+        if !self.listed.iter().any(|(k, _)| *k == device.backend) {
+            let _ = self.list(device.backend); // now, while it can: an open ASIO driver can't be listed
+        }
+        let api = match device.backend {
+            BackendKind::Asio => Api::Asio,
+            BackendKind::CoreAudio => Api::CoreAudio,
+            _ => Api::WindowsAudio,
+        };
+        let opening = buffer(device.buffer).and_then(|buffer| Ok((backend(device.backend)?, buffer)));
+        let (b, buffer) = match opening {
+            Ok(o) => o,
+            Err(reason) => return self.fail("open", None, reason),
+        };
+        let config = StreamConfig {
+            sample_rate: SampleRate(device.sample_rate),
+            buffer,
+            inputs: device.inputs,
+            outputs: device.outputs,
+        };
+        let id = DeviceId(device.id.clone());
+        self.run_on(device.id.clone(), api, |make| {
+            let stream = b.open(&id, config, make()).map_err(|e| e.to_string())?;
+            Ok(Opened {
+                stream,
+                path: b.name(),
+                config,
+                refused: None,
+            })
         });
-        match opened {
-            Ok(stream) => {
-                let reported_latency_frames = stream.reported_latency_frames();
-                self.run = Some(Running { controller, stream });
+    }
+
+    /// Opens a Low latency strip's input as today's app does (`pf_audio_io::policy`): which device, which API,
+    /// exclusive or shared, and the words when it can't.
+    fn open_input(&mut self, input: &InputPick) {
+        self.close();
+        self.opening = Some(Request::OpenInput { input: input.clone() });
+        let listed = |kind| backend(kind).and_then(|b| b.devices().map_err(|e| e.to_string()));
+        let endpoints_api = if input.backend == BackendKind::CoreAudio {
+            Api::CoreAudio
+        } else {
+            Api::WindowsAudio
+        };
+        // nothing of ours is open now, so ASIO can list
+        let asio = if cfg!(windows) && input.backend == BackendKind::Wasapi {
+            listed(BackendKind::Asio).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let endpoints: Vec<DeviceInfo> = match listed(input.backend) {
+            Ok(all) => all.into_iter().filter(|d| d.inputs > 0).collect(),
+            Err(reason) => return self.fail("open", None, reason),
+        };
+        let others: Vec<&str> = input.others.iter().map(String::as_str).collect();
+        let (device, api, kind) = match policy::device_for(&input.label, &asio, &endpoints, &others) {
+            Some(Pick::Asio(d)) => (d.clone(), Api::Asio, BackendKind::Asio),
+            Some(Pick::WindowsAudio(d)) => (d.clone(), endpoints_api, input.backend),
+            None => {
+                let reason = format!("{} {}", policy::NO_DEVICE, policy::no_device_how(endpoints_api));
+                return self.fail("open", None, reason);
+            }
+        };
+        let config = match buffer(input.buffer) {
+            Ok(buffer) => StreamConfig {
+                sample_rate: SampleRate(input.sample_rate),
+                buffer,
+                inputs: input.inputs,
+                outputs: input.outputs,
+            },
+            Err(reason) => return self.fail("open", None, reason),
+        };
+        let name = device.name.clone();
+        self.run_on(device.name.clone(), api, |make| {
+            #[cfg(windows)]
+            if kind == BackendKind::Wasapi {
+                let mics: Vec<&str> = input.browser_mics.iter().map(String::as_str).collect();
+                let shared = policy::must_share(
+                    &device.name,
+                    input.output.as_deref(),
+                    input.shared,
+                    &mics,
+                    &input.friends_output,
+                );
+                return pf_audio_io::windows::open_windows_audio(&device.id, config, shared, make)
+                    .map_err(|e| policy::open_failed(&name, api, &e));
+            }
+            let b = backend(kind)?;
+            let stream = b
+                .open(&device.id, config, make())
+                .map_err(|e| policy::open_failed(&name, api, &e))?;
+            Ok(Opened {
+                stream,
+                path: b.name(),
+                config,
+                refused: None,
+            })
+        });
+    }
+
+    /// Runs the strips on what `open` opens; `open` calls `make` once per try, and the last try's engine is the
+    /// one that runs. A close or another open sent while it blocked cancels it, in order.
+    fn run_on(
+        &mut self,
+        name: String,
+        api: Api,
+        open: impl FnOnce(&mut dyn FnMut() -> Box<dyn AudioCallback>) -> Result<Opened, String>,
+    ) {
+        let mut controller = None;
+        let opened = {
+            let (shared, first_output, probe) = (&self.shared, &self.first_output, &self.probe);
+            let mut make = || -> Box<dyn AudioCallback> {
+                let (engine, mut c) = Engine::new();
+                let outs = [c.take_call_out(), c.take_instrument_out()];
+                controller = Some(c);
+                Box::new(Callback::new(
+                    engine,
+                    outs,
+                    Arc::clone(shared),
+                    Arc::clone(first_output),
+                    Arc::clone(probe),
+                ))
+            };
+            open(&mut make)
+        };
+        while let Ok(message) = self.rx.try_recv() {
+            self.deferred.push_back(message);
+        }
+        let superseded = self
+            .deferred
+            .iter()
+            .any(|m| matches!(m, Ok(Request::Open { .. } | Request::OpenInput { .. } | Request::Close)));
+        if superseded {
+            return; // dropping it closes it; the next one runs next
+        }
+        match (opened, controller) {
+            (Ok(opened), Some(controller)) => {
+                let reported_latency_frames = opened.stream.reported_latency_frames();
+                self.run = Some(Running {
+                    controller,
+                    stream: opened.stream,
+                    name: name.clone(),
+                    api,
+                });
+                self.emit(&EngineEvent::Picked {
+                    device: name,
+                    path: opened.path.to_owned(),
+                    refused: opened.refused,
+                });
                 self.emit(&EngineEvent::Opened {
                     reported_latency_frames,
                 });
                 self.build_all();
                 let (on, first_output) = self.monitor;
                 self.send(Command::Monitor { on, first_output });
+                self.send(Command::Protect { on: self.protect });
             }
-            Err(reason) => self.fail("open", None, reason),
+            (Ok(_), None) => self.fail("open", None, "the backend opened without a callback".into()),
+            (Err(reason), _) => self.fail("open", None, reason),
         }
     }
 
     /// Stops the device; its engine and inserts go with it, and the plug-ins behind them once they're gone.
     fn close(&mut self) {
         self.run = None;
+        self.probe.ask.store(0, Relaxed);
+        if std::mem::take(&mut self.measuring) {
+            self.fail("measure", None, "the device closed".into());
+        }
         self.pending.clear();
         let live = std::mem::take(&mut self.live);
         self.retired.extend(live.into_iter().flatten().flatten());
@@ -361,6 +561,7 @@ impl Host {
     /// `last-plugins.json` before anything loads, so a crash meanwhile still names its plug-in.
     fn build(&mut self, specs: Vec<StripSpec>, carry: Vec<Option<(usize, Rack)>>, carried: &[Option<StripSpec>]) {
         self.live.clear();
+        let old_gates = std::mem::take(&mut self.gates);
         self.strips.clear();
         let mut from = Vec::with_capacity(specs.len());
         let mut tell = Vec::new();
@@ -394,6 +595,17 @@ impl Host {
             if spec.instrument {
                 strip = strip.on_instrument_track();
             }
+            let mut kept = None;
+            if let Some(gate) = spec.gate {
+                // a carried strip keeps its gate's settings handle: the threshold stays live
+                let params = from
+                    .and_then(|j| old_gates.get(j).cloned().flatten())
+                    .unwrap_or_default();
+                params.threshold.set(gate.threshold_db.clamp(-100.0, 0.0));
+                strip = strip.with_gate(params.clone(), gate.on);
+                kept = Some(params);
+            }
+            self.gates.push(kept);
             if let Some(j) = from {
                 strip = strip.carrying(StripIndex(j));
             } else {
@@ -439,6 +651,26 @@ impl Host {
             at: at(strip, slot),
             insert,
         }));
+    }
+
+    /// A strip's gate, live. One built without a gate gets one through a graph swap that carries every strip's
+    /// plug-ins (nothing reloads).
+    fn gate(&mut self, strip: usize, gate: GateSpec) {
+        let Some(spec) = self.strips.get_mut(strip) else {
+            return self.fail("gate", None, "no such strip".into());
+        };
+        spec.gate = Some(gate);
+        match self.gates.get(strip).and_then(Option::as_ref) {
+            Some(params) => {
+                params.threshold.set(gate.threshold_db.clamp(-100.0, 0.0));
+                self.send(Command::Gate {
+                    strip: StripIndex(strip),
+                    on: gate.on,
+                });
+            }
+            None if self.run.is_some() => self.set_strips(self.strips.clone()),
+            None => {}
+        }
     }
 
     fn built(&self, strip: usize, slot: usize) -> bool {
@@ -651,7 +883,7 @@ impl Host {
         self.shared.beat.fetch_add(1, Relaxed);
         self.flush();
         let mut events = Vec::new();
-        let mut ended = None;
+        let mut stopped = None;
         if let Some(run) = &mut self.run {
             run.controller.collect_garbage();
             while let Some(event) = run.controller.event() {
@@ -666,7 +898,12 @@ impl Host {
                 }
             }
             self.shared.meters.put_buses(meters.call_peak(), meters.monitor_peak());
-            ended = run.stream.ended();
+            let reduction = run.controller.take_protect_reduction_db();
+            // off, its idle kernel may still read a reduction: the lamp shows none
+            self.shared
+                .meters
+                .put_protect(if self.protect { reduction } else { 0.0 });
+            stopped = Stopped::of(&*run.stream).map(|s| (s, run.name.clone(), run.api));
         }
         for e in &events {
             self.emit(e);
@@ -674,12 +911,28 @@ impl Host {
         if !full {
             return;
         }
-        if let Some(reason) = ended {
-            // unplugged, or the driver reset: the app reopens it (the supervisor, from its state)
+        if let Some((stopped, name, api)) = stopped {
             self.slow(Self::close);
-            self.emit(&EngineEvent::Ended {
-                reason: reason.to_string(),
-            });
+            match self.opening.clone() {
+                Some(again) if stopped.reopens_by_itself() => self.handle(again), // its driver reset
+                _ => {
+                    // closed until the user picks it again
+                    self.opening = None;
+                    self.emit(&EngineEvent::Ended {
+                        reason: stopped.says(&name, api),
+                    });
+                }
+            }
+        }
+        let answer = if self.measuring {
+            self.probe.answer.swap(IDLE, Acquire)
+        } else {
+            IDLE
+        };
+        if answer != IDLE {
+            self.measuring = false;
+            let frames = (answer != NONE_BACK).then(|| u32::try_from(answer).unwrap_or(u32::MAX));
+            self.emit(&EngineEvent::RoundTrip { frames });
         }
         self.reactivate();
         if self.polled.elapsed() >= STATE_POLL {
@@ -969,7 +1222,7 @@ fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {
         BackendKind::WasapiExclusive => Ok(Box::new(pf_audio_io::windows::Wasapi {
             mode: pf_audio_io::windows::WasapiMode::Exclusive,
         })),
-        #[cfg(all(windows, feature = "asio"))]
+        #[cfg(windows)]
         BackendKind::Asio => Ok(Box::new(pf_audio_io::windows::Asio)),
         #[cfg(target_os = "macos")]
         BackendKind::CoreAudio => Ok(Box::new(pf_audio_io::mac::CoreAudio)),
@@ -1004,6 +1257,7 @@ mod tests {
             mix: MixSpec::default(),
             slots,
             instrument: false,
+            gate: None,
         }
     }
 

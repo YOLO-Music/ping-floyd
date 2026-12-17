@@ -1,0 +1,115 @@
+//! The mixer's saved values (`inputs`, `protect`, `rack:<key>`) in one JSON file in the settings folder.
+// shortcut: one JSON file written whole; move it into the settings database (ADR-020) when that lands.
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Changes within this long go to disk as one write (a fader drag is ~60 a second).
+const SETTLE: Duration = Duration::from_millis(400);
+
+/// A `pf_core::Storage` over `<settings>/mixer.json`; its clones share one map.
+#[derive(Clone)]
+pub struct FileStorage {
+    path: PathBuf,
+    map: Arc<Mutex<BTreeMap<String, String>>>,
+    /// A write is on its way.
+    pending: Arc<AtomicBool>,
+}
+
+impl FileStorage {
+    /// Reads `path` (a missing or broken file is empty).
+    #[must_use]
+    pub fn open(path: PathBuf) -> Self {
+        let map = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            map: Arc::new(Mutex::new(map)),
+            pending: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Writes the map once things settle, on a thread of its own (never on the core's workers).
+    // shortcut: a quit within SETTLE of the last change loses it; flush on quit when the app gets a quit hook.
+    fn save_soon(&self) {
+        if self.pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let this = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(SETTLE);
+            this.pending.store(false, Ordering::Release);
+            let snapshot = this.map.lock().map(|m| m.clone());
+            if let Ok(m) = snapshot {
+                this.write(&m);
+            }
+        });
+    }
+
+    fn write(&self, map: &BTreeMap<String, String>) {
+        // through a temp file and a rename, so a crash mid-write never leaves half a file
+        let tmp = self.path.with_extension("json.tmp");
+        let done = serde_json::to_vec(map)
+            .map_err(std::io::Error::other)
+            .and_then(|b| std::fs::write(&tmp, b))
+            .and_then(|()| std::fs::rename(&tmp, &self.path));
+        if let Err(e) = done {
+            tracing::warn!("saving the mixer: {e}");
+        }
+    }
+}
+
+impl pf_core::Storage for FileStorage {
+    fn get(&self, key: &str) -> Option<String> {
+        self.map.lock().ok()?.get(key).cloned()
+    }
+
+    fn set(&self, key: &str, value: &str) {
+        if let Ok(mut m) = self.map.lock() {
+            m.insert(key.to_owned(), value.to_owned());
+            self.save_soon();
+        }
+    }
+
+    fn remove(&self, key: &str) {
+        if let Ok(mut m) = self.map.lock()
+            && m.remove(key).is_some()
+        {
+            self.save_soon();
+        }
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.map
+            .lock()
+            .map_or_else(|_| Vec::new(), |m| m.keys().cloned().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use pf_core::Storage as _;
+
+    use super::FileStorage;
+
+    #[test]
+    fn values_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("pf-mixer-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixer.json");
+        let st = FileStorage::open(path.clone());
+        st.set("protect", "off");
+        st.set("rack:a", "{}");
+        st.remove("rack:a");
+        std::thread::sleep(super::SETTLE * 3);
+        let back = FileStorage::open(path);
+        assert_eq!(back.get("protect").as_deref(), Some("off"));
+        assert_eq!(back.keys(), ["protect"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

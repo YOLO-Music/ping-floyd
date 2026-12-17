@@ -9,6 +9,9 @@ use anyhow::{Context as _, anyhow};
 use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use pf_core::{TokioClock, WsSocket};
+use pf_desktop::call;
+use pf_desktop::mixer::engine::Engine;
+use pf_desktop::mixer::{FileStorage, MixerWiring};
 use pf_desktop::rooms::DEFAULT_SERVER;
 use pf_desktop::update::velopack::VelopackUpdater;
 use pf_desktop::update::{FakeUpdater, Updater};
@@ -30,17 +33,67 @@ fn init_logging(settings: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The mixer: its own task (pf-core), and the app's one engine fed from it on a plain thread (a pipe write may block).
+fn start_mixer(runtime: &tokio::runtime::Runtime, settings: &Path, mute_audio: bool) -> MixerWiring {
+    let (mixer, mixer_task) = pf_core::spawn_mixer(FileStorage::open(settings.join("mixer.json")));
+    runtime.spawn(mixer_task);
+    let engine = Arc::new(Engine::default());
+    let (feed, mut changes) = (engine.clone(), mixer.engine);
+    std::thread::spawn(move || {
+        while let Some(c) = changes.blocking_recv() {
+            feed.apply(&c);
+        }
+    });
+    MixerWiring {
+        commands: mixer.commands,
+        vm: mixer.vm,
+        engine,
+        state_dir: settings.join("engine"),
+        // --mute-audio: never start the engine, so no device opens and nothing plays
+        mute_audio,
+    }
+}
+
+/// The calls engine and its bridge; `None` when the engine didn't start. `--mute-audio` (test copies): the null device,
+/// so nothing ever plays out loud.
+// shortcut: calls start their own engine beside the mixer's (two engines); unify on one (see the follow-up issue)
+fn start_call(
+    runtime: &tokio::runtime::Runtime,
+    settings: &Path,
+    mute_audio: bool,
+    calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
+    commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
+) -> Option<call::CallView> {
+    match call::start_engine(call::engine_exe(), &settings.join("engine"), mute_audio) {
+        Ok(engine) => Some(call::spawn(
+            runtime.handle(),
+            calls,
+            commands,
+            engine,
+            pf_rtc::Mode::Voice,
+        )),
+        Err(e) => {
+            tracing::error!("the audio engine didn't start: {e}");
+            None
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse. No auto-apply:
     // a downloaded package installs only through Restart to update, after the updater's signature check.
     velopack::VelopackApp::build().set_auto_apply_on_startup(false).run();
+    // the plug-in scan's child: load one bundle, list what it offers, exit (pf_plugins::scan_bundle runs it)
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|a| a == pf_desktop::mixer::engine::SCAN_ARG) {
+        let bundle = raw.next().context("no bundle to scan")?;
+        return pf_plugins::scan_child(Path::new(&bundle), &mut std::io::stdout().lock()).map_err(|e| anyhow!(e));
+    }
     let args = Args::parse(std::env::args().skip(1)).map_err(|e| anyhow!(e))?;
     let base = settings_base().context("no settings folder")?;
     let settings = prepare_settings(&base).context("creating the settings folder")?;
     init_logging(&settings).context("starting the log")?;
-    // shortcut: no audio exists yet, so --mute-audio only parses; the engine must honour it when it lands.
-    let _ = args.mute_audio;
     // ADR-025: the core owns a tokio runtime of 2 workers; the UI thread only sends commands and reads view models
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -49,11 +102,19 @@ fn main() -> anyhow::Result<()> {
         .context("starting the core runtime")?;
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
+    let call = start_call(&runtime, &settings, args.mute_audio, core.calls, core.commands.clone());
+    let mixer = start_mixer(&runtime, &settings, args.mute_audio);
+    let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
+    let (share, share_task) = pf_core::spawn_share(capture);
+    runtime.spawn(share_task);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
     application().run(move |cx| {
         bind_text_field_keys(cx);
         pf_desktop::views::bind_keys(cx);
+        pf_desktop::views::bind_shortcut_keys(cx);
+        pf_desktop::platform::set_app_menu(cx);
+        pf_desktop::widgets::a11y::apply_reduced_motion(cx);
         // macOS keeps an app alive with no window, and the Store would stay in the room: closing the window quits (Windows does
         // this already). shortcut: no tray yet; when one lands, closing hides the window and Quit is the tray's.
         cx.on_window_closed(|cx, _| {
@@ -71,17 +132,34 @@ fn main() -> anyhow::Result<()> {
             }),
             ..Default::default()
         };
-        let updater: Box<dyn Updater> = match args.fake_update.as_deref().and_then(FakeUpdater::parse) {
-            Some(state) => Box::new(FakeUpdater::starting_in(state)),
-            None => Box::new(VelopackUpdater::start()),
+        let updater: Box<dyn Updater> = if let Some(state) = args.fake_update.as_deref().and_then(FakeUpdater::parse) {
+            Box::new(FakeUpdater::starting_in(state))
+        } else {
+            let updater = VelopackUpdater::start();
+            let on_quit = updater.clone();
+            // a downloaded update installs as the app quits (today's install on quit)
+            cx.on_app_quit(move |_| {
+                on_quit.install_on_quit();
+                async {}
+            })
+            .detach();
+            Box::new(updater)
         };
+        if args.open_mixer {
+            pf_desktop::mixer::open(mixer.clone(), cx).detach();
+        }
         let wiring = Wiring {
             updater,
             commands: core.commands,
             room: core.room,
             chat: core.chat,
             people: core.people,
+            jam: core.jam,
+            mixer,
             events: core.events,
+            call,
+            share,
+            previews,
             server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
             settings,
             started,

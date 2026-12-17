@@ -1,4 +1,5 @@
-//! What the app and the engine share in memory: the audio rings, the meters, the crash marker and the
+//! What the app and the engine share in memory: the audio rings (the two tracks to friends, what was played, each
+//! friend's received track), the meters, the crash marker and the
 //! heartbeats. Only atomics, so both processes read and write it without `unsafe`; `os` maps it.
 //!
 //! Each side treats what the other wrote as untrusted: a buggy plug-in in the engine can scribble here. Every
@@ -12,10 +13,20 @@ use std::sync::atomic::{
 
 use pf_audio::{Level, MAX_STRIPS};
 
-/// Samples (interleaved stereo) each ring holds: 170 ms at 48 kHz, a power of two.
+/// Samples (interleaved stereo) the engine's own rings hold: 170 ms at 48 kHz, a power of two.
 pub(crate) const RING: usize = 1 << 14;
+/// Samples a friend's ring holds: 340 ms, at least pf-rtc's `RING` (twice its stall limit).
+pub const FRIEND_RING: usize = 1 << 15;
+/// Received tracks the engine plays at once: 8 friends, each a voice and an instrument.
+pub const FRIENDS: usize = 16;
+/// A friend's ring starts playing once it holds this many frames, and waits for it again after running dry, as
+/// pf-rtc's `Incoming::read` does (its `TARGET`; pf-desktop checks they match).
+pub const PRIME_FRAMES: usize = 720;
+/// Past this many frames a friend's ring holds a stall's backlog: the engine skips back to [`PRIME_FRAMES`] at once
+/// (pf-rtc's `STALL`, checked the same way).
+pub const STALL_FRAMES: usize = 4_800;
 /// Layout version and size, so an engine from another build refuses the mapping instead of misreading it.
-pub(crate) const MAGIC: u32 = 0x7066_0002 ^ (size_of::<Shared>() as u32);
+pub(crate) const MAGIC: u32 = 0x7066_0003 ^ (size_of::<Shared>() as u32);
 
 /// The shared block. All-zero is its valid empty state (a fresh mapping is zeroed).
 #[repr(C)]
@@ -36,21 +47,32 @@ pub(crate) struct Shared {
     pub(crate) call: Ring,
     /// Engine → app: the instrument track (every Low latency strip).
     pub(crate) instrument: Ring,
-    /// App → engine: friends' received audio, played on the monitor pair.
-    pub(crate) friends: Ring,
+    /// Engine → app: what the output pair played (friends and the monitor), voice mode's echo reference.
+    pub(crate) played: Ring,
+    /// App → engine: each received track, played on the monitor pair at its own gain.
+    pub(crate) friends: [Friend; FRIENDS],
     pub(crate) meters: SharedMeters,
+}
+
+/// One received track's slot: its ring, the gain the app sets (f32 bits: 0, silence, until it does), and its
+/// peak before that gain for the speaking ring (kept until the app reads it).
+#[repr(C)]
+pub(crate) struct Friend {
+    pub(crate) ring: Ring<FRIEND_RING>,
+    pub(crate) gain: AtomicU32,
+    pub(crate) peak: AtomicU32,
 }
 
 /// A single-producer, single-consumer ring of `f32` samples. Positions only grow (wrapping); the writer owns
 /// `write`, the reader `read`. Samples go in as bits through relaxed atomics, published by the release store of
 /// `write`.
 #[repr(C)]
-pub(crate) struct Ring {
+pub(crate) struct Ring<const N: usize = RING> {
     write: AtomicU64,
     read: AtomicU64,
     /// Frames dropped because the ring was full.
     dropped: AtomicU64,
-    data: [AtomicU32; RING],
+    data: [AtomicU32; N],
 }
 
 /// pf-audio's meters, copied across ~200 times a second. Peaks are kept until the app reads them.
@@ -59,21 +81,23 @@ pub(crate) struct SharedMeters {
     strips: [[AtomicU32; 3]; MAX_STRIPS],
     call_peak: AtomicU32,
     monitor_peak: AtomicU32,
+    /// Protect's largest gain reduction, as a positive dB figure (bits order like the float).
+    protect_reduction: AtomicU32,
 }
 
-/// `write - read`, whatever either holds: at most [`RING`].
-fn used(write: u64, read: u64) -> usize {
-    write.wrapping_sub(read).min(RING as u64) as usize
-}
+impl<const N: usize> Ring<N> {
+    /// `write - read`, whatever either holds: at most `N`.
+    fn used(write: u64, read: u64) -> usize {
+        write.wrapping_sub(read).min(N as u64) as usize
+    }
 
-fn at(position: u64, i: usize) -> usize {
-    (position.wrapping_add(i as u64) % RING as u64) as usize
-}
+    fn at(position: u64, i: usize) -> usize {
+        (position.wrapping_add(i as u64) % N as u64) as usize
+    }
 
-impl Ring {
     /// Samples waiting to be read: never more than the ring holds.
     pub(crate) fn available(&self) -> usize {
-        used(self.write.load(Acquire), self.read.load(Acquire))
+        Self::used(self.write.load(Acquire), self.read.load(Acquire))
     }
 
     /// Writes all of `samples`, or nothing when they don't fit (counted as dropped frames). Writer only.
@@ -82,17 +106,23 @@ impl Ring {
     }
 
     /// Writes both parts one after the other (an `rtrb` chunk's two halves), all or nothing. Writer only.
-    pub(crate) fn push_parts(&self, parts: [&[f32]; 2]) -> bool {
-        let len = parts[0].len() + parts[1].len();
+    pub(crate) fn push_parts(&self, [a, b]: [&[f32]; 2]) -> bool {
+        self.push_with(a.len() + b.len(), |i| {
+            a.get(i).copied().unwrap_or_else(|| b[i - a.len()])
+        })
+    }
+
+    /// Writes the `n` samples `f` makes from their index, all or nothing (counted as dropped frames). Writer only.
+    pub(crate) fn push_with(&self, n: usize, f: impl Fn(usize) -> f32) -> bool {
         let write = self.write.load(Relaxed);
-        if RING - used(write, self.read.load(Acquire)) < len {
-            self.dropped.fetch_add(len as u64 / 2, Relaxed);
+        if N - Self::used(write, self.read.load(Acquire)) < n {
+            self.dropped.fetch_add(n as u64 / 2, Relaxed);
             return false;
         }
-        for (i, s) in parts.iter().copied().flatten().enumerate() {
-            self.data[at(write, i)].store(s.to_bits(), Relaxed);
+        for i in 0..n {
+            self.data[Self::at(write, i)].store(f(i).to_bits(), Relaxed);
         }
-        self.write.store(write.wrapping_add(len as u64), Release);
+        self.write.store(write.wrapping_add(n as u64), Release);
         true
     }
 
@@ -104,9 +134,9 @@ impl Ring {
     /// Hands up to `n` samples to `f` with their index; returns how many. Reader only.
     pub(crate) fn pop_with(&self, n: usize, mut f: impl FnMut(usize, f32)) -> usize {
         let read = self.read.load(Relaxed);
-        let n = n.min(used(self.write.load(Acquire), read));
+        let n = n.min(Self::used(self.write.load(Acquire), read));
         for i in 0..n {
-            f(i, f32::from_bits(self.data[at(read, i)].load(Relaxed)));
+            f(i, f32::from_bits(self.data[Self::at(read, i)].load(Relaxed)));
         }
         self.read.store(read.wrapping_add(n as u64), Release);
         n
@@ -115,7 +145,7 @@ impl Ring {
     /// Drops the oldest samples past `keep` (a whole number of frames). Reader only.
     pub(crate) fn skip_to(&self, keep: usize) {
         let read = self.read.load(Relaxed);
-        let extra = used(self.write.load(Acquire), read).saturating_sub(keep) & !1;
+        let extra = Self::used(self.write.load(Acquire), read).saturating_sub(keep) & !1;
         if extra > 0 {
             self.read.store(read.wrapping_add(extra as u64), Release);
         }
@@ -169,6 +199,17 @@ impl SharedMeters {
 
     pub(crate) fn monitor_peak(&self) -> f32 {
         f32::from_bits(self.monitor_peak.swap(0, Relaxed))
+    }
+
+    /// Protect's gain reduction (dB, ≤ 0), the most since the last call.
+    pub(crate) fn put_protect(&self, reduction_db: f32) {
+        self.protect_reduction
+            .fetch_max((-reduction_db).max(0.0).to_bits(), Relaxed);
+    }
+
+    /// Protect's largest gain reduction since the last read, dB (≤ 0); reading starts it over.
+    pub(crate) fn protect_reduction_db(&self) -> f32 {
+        -f32::from_bits(self.protect_reduction.swap(0, Relaxed))
     }
 }
 

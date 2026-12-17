@@ -207,6 +207,20 @@ fn rebase(notes: &[Value], k: f64) -> Vec<Value> {
         .collect()
 }
 
+/// Past what a room ever lets a song hold (a relayed song can be anything): the words, or `None` when it fits.
+pub(crate) fn over_limits(song: &Value) -> Option<String> {
+    let clips = clips_of(song).count() as f64;
+    let big = |c: &Value| list(c, "lanes").len() as f64 > LANES || list(c, "comp").len() > COMP;
+    (list(song, "tracks").len() as f64 > TRACKS
+        || clips > CLIPS
+        || segments_of(song) > SEGMENTS
+        || notes_in(song) > SONG_NOTES
+        || list(song, "markers").len() > MARKERS
+        || list(song, "comments").len() > COMMENTS
+        || clips_of(song).any(big))
+    .then(|| "This song is bigger than a room lets a song be, so it isn't shown.".to_owned())
+}
+
 fn notes_in(song: &Value) -> f64 {
     clips_of(song).map(|c| list(c, "notes").len() as f64 / 4.0).sum()
 }
@@ -401,17 +415,18 @@ fn piece(lane: Option<&Value>, from: f64) -> Value {
     obj([("lane", lane.cloned()), ("from", Some(n(from)))])
 }
 
-/// A comp cut to the window [from, from + length) of its clip, rebased to it.
-fn cut_comp(comp: &[Value], from: f64, length: f64) -> Value {
+/// A comp cut to the window [from, from + length) of its clip, rebased to it; `None` for one with no pieces (a hostile
+/// song's: TS throws there, so the room refuses).
+fn cut_comp(comp: &[Value], from: f64, length: f64) -> Option<Value> {
     let k = comp.iter().rposition(|s| nan(s, "from") <= from).unwrap_or(0);
-    let mut out = vec![piece(get(&comp[k], "lane"), 0.0)];
+    let mut out = vec![piece(get(comp.get(k)?, "lane"), 0.0)];
     out.extend(
         comp[k + 1..]
             .iter()
             .filter(|s| nan(s, "from") < from + length)
             .map(|s| piece(get(s, "lane"), nan(s, "from") - from)),
     );
-    Value::Array(out)
+    Some(Value::Array(out))
 }
 
 /// A comp sent by an app: `Some(Some(comp))`, `Some(None)` for null (none), `None` when it isn't one.
@@ -1180,7 +1195,10 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
                 if i + l > end && !span {
                     return err("A take can't play past the end of its recording.");
                 }
-                let comp = truthy(get(&c, "comp")).then(|| cut_comp(list(&c, "comp"), s - nan(&c, "start"), l));
+                let comp = match truthy(get(&c, "comp")).then(|| cut_comp(list(&c, "comp"), s - nan(&c, "start"), l)) {
+                    Some(None) => return err("That take is gone."),
+                    comp => comp.flatten(),
+                };
                 set(&mut c, "start", n(s));
                 set(&mut c, "in", n(i));
                 set(&mut c, "length", n(l));
@@ -1284,8 +1302,11 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
             del(&mut b, "fadeIn");
             if truthy(get(clip, "comp")) {
                 let comp = list(clip, "comp");
-                set(&mut a, "comp", cut_comp(comp, 0.0, d));
-                set(&mut b, "comp", cut_comp(comp, d, len - d));
+                let (Some(ca), Some(cb)) = (cut_comp(comp, 0.0, d), cut_comp(comp, d, len - d)) else {
+                    return err("That take is gone.");
+                };
+                set(&mut a, "comp", ca);
+                set(&mut b, "comp", cb);
             }
             if is_midi(Some(clip)) {
                 let k = ticks_of(nan(song, "bpm"), d);

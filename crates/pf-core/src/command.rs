@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use pf_proto::{MemberId, MsgId, Presence, Profile, Reply, Search, Src};
+use pf_proto::{AdminReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src};
+
+use crate::call::{AudioQuality, Ears, VoiceBuffer};
 
 /// A room server's WebSocket address, e.g. `wss://ping.shittydev.com/room/jam` or `ws://127.0.0.1:8787/room/x`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -151,7 +153,7 @@ pub enum Command {
     Typing {
         channel: String,
     },
-    /// Join a voice channel, or leave voice with `None`. (The calls themselves are a later issue.)
+    /// Join a voice channel, or leave voice with `None`; calls follow the roster (`CallEvent::Peers`).
     SetVoice(Option<String>),
     /// Our mute and deafen, as friends see them.
     SetMic {
@@ -167,11 +169,29 @@ pub enum Command {
     },
     /// Change our name.
     Rename(String),
+    /// A call's signalling to one friend (the platform's calls hand it over; sent only while joined).
+    Signal {
+        to: MemberId,
+        data: Signal,
+    },
+    /// Your own mix of a friend (My ears), kept by their name.
+    SetEars {
+        name: String,
+        ears: Ears,
+    },
+    /// Mute friends' instruments: every friend's instrument track, their voices left alone.
+    SetInstrumentsOff(bool),
+    /// The Audio quality choice (per device).
+    SetAudioQuality(AudioQuality),
+    /// The voice buffer.
+    SetVoiceBuffer(VoiceBuffer),
     /// Our profile picture (a JPEG data URL, the UI crops it to 128 px), or `None` to remove it. Kept across joins and
     /// sent after every welcome.
     SetAvatar(Option<String>),
     /// Our name colour and font, and about me. Kept across joins and sent after every welcome.
     SetProfile(Profile),
+    /// An admin request (or `/claim`, `/ee`): the room checks we may, and answers with a notice.
+    Admin(AdminReq),
     /// The jam room (jam-next.md).
     Jam(crate::jam::state::JamCmd),
 }
