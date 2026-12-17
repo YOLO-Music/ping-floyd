@@ -5,6 +5,9 @@ edition = "2024"
 publish = false
 license = "MIT"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 [dependencies]
 anyhow = "1"
 pf-core = { path = "../../crates/pf-core" }
