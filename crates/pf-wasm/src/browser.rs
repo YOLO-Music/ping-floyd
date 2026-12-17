@@ -365,6 +365,18 @@ impl App {
         self.calls.mic_level()
     }
 
+    /// The packet-loss hint ("Audio to friends is losing packets: try High."), or "" while no friend keeps losing our audio.
+    #[wasm_bindgen(js_name = lossHint)]
+    pub fn loss_hint(&self) -> String {
+        self.calls.loss_hint().unwrap_or_default()
+    }
+
+    /// Each connected friend's `[id, round trip ms, loss 0 to 1 on our audio]` from `getStats`, as JSON.
+    #[wasm_bindgen(js_name = linkStats)]
+    pub fn link_stats(&self) -> String {
+        serde_json::to_string(&self.calls.links()).unwrap_or_default()
+    }
+
     /// iPhone: friends from the loudspeaker (Web Audio, `true`) or the earpiece (an `<audio>` each).
     #[wasm_bindgen(js_name = setSpeaker)]
     pub fn set_speaker(&self, on: bool) {

@@ -7,6 +7,8 @@ const RATE = 48000;
 /** Decoded audio of a song's takes, summed (~0.4 MB a second): past this a phone runs out of memory (shortcut: decode on demand to lift it). */
 const MAX_SECONDS = 400;
 
+// a `jam:<song>@<bar>` chat link waiting for its song to open (Song.svelte seeks to the bar)
+export const want = $state({ id: '', bar: 0 });
 export const player = $state({ song: null, playing: false, pos: 0, len: 0, loading: false, error: '' });
 
 let ctx = null;

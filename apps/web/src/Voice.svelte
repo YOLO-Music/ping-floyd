@@ -3,7 +3,7 @@
   // focused). In a call: who's in it and the controls.
   // A friend's tile opens their volume sheet (My ears): your own mix of them, kept by their name.
   import { tick } from 'svelte';
-  import { core, send, myVoice, camera, myCamera, cameraOf } from './core.svelte.js';
+  import { core, send, myVoice, camera, myCamera, cameraOf, lossHint, linkStats } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import { copyLink } from './clip.js';
@@ -19,6 +19,16 @@
 
   // a friend whose call isn't up yet (pf-wasm's calls say who is: CallVm.up)
   const connecting = (m) => !m.isMe && !m.ghost && !core.room.call.up.includes(m.id);
+
+  // the packet-loss hint (pf-core's rule on getStats), polled while in a call; a quiet chip, never a switch
+  let hint = $state('');
+  let rtt = $state(0);
+  $effect(() => {
+    if (!here) return (hint = '');
+    const read = () => ((hint = lossHint()), (rtt = Math.max(0, ...linkStats().map((l) => l[1]))));
+    const t = setInterval(read, 2000);
+    return () => clearInterval(t);
+  });
 
   // a channel previewed from the drawer: its Join takes the focus
   $effect(() => {
@@ -56,6 +66,7 @@
         </li>
       {/each}
     </ul>
+    {#if hint}<p class="chip loss-hint" role="status" title={rtt ? `Round trip to friends: ${rtt} ms` : undefined}><Icon name="triangle-alert" /> {hint}</p>{/if}
   </section>
 {:else}
   <ul class="voice-cards">
@@ -100,3 +111,7 @@
     </div>
   </Sheet>
 {/if}
+
+<style>
+  .loss-hint { display: flex; align-items: center; gap: 6px; width: fit-content; margin: 8px auto; font-size: 0.85em; opacity: 0.8; }
+</style>
