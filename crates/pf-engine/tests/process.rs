@@ -789,3 +789,52 @@ fn protect_reports_its_gain_reduction_and_turns_off() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(client.protect_reduction_db() < -6.0, "on again");
 }
+
+// ---- ASIO's follow-ups (#1008) ----
+
+/// A device whose driver changes its sample rate (ASIO's control panel) is reopened at the app's, with no
+/// restart of the engine.
+#[test]
+fn a_sample_rate_change_reopens_the_device_without_restarting_the_engine() {
+    let (client, notices, mut reader) = start("rate", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-rate-once");
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let pid = client.engine_pid();
+    let seen = wait_for(
+        &notices,
+        Duration::from_secs(5),
+        |n| matches!(n, Notice::Engine(EngineEvent::Ended { reason }) if reason.contains("sample rate")),
+    );
+    assert!(!seen.contains(&Notice::Restarting), "{seen:?}");
+    wait_for(&notices, Duration::from_secs(5), opened);
+    assert_eq!(client.engine_pid(), pid, "the same engine");
+    assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
+}
+
+/// A driver that can't be listed while it's open (ASIO loads every driver to list) still answers `Devices`:
+/// the engine listed before it opened.
+#[test]
+fn devices_listed_while_a_busy_driver_is_open_come_from_the_list_made_before_it_opened() {
+    let (client, notices, _reader) = start("busy", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-lists-busy");
+    wait_for(&notices, Duration::from_secs(10), opened);
+    client.send(&Request::Devices {
+        backend: BackendKind::Null,
+    });
+    let seen = wait_for(&notices, Duration::from_secs(5), |n| {
+        matches!(
+            n,
+            Notice::Engine(EngineEvent::Devices { .. } | EngineEvent::Failed { .. })
+        )
+    });
+    let Some(Notice::Engine(EngineEvent::Devices { devices, .. })) = seen.last() else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(devices.first().map(|d| d.id.as_str()), Some("null"));
+}

@@ -14,6 +14,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 out=$root/target/pkg-mac
 rm -rf "$out" && mkdir -p "$out/bin" "$out/dmg"
+# The key reaches no child process (cargo's build scripts, vpk): unexported, only `security` gets it.
+p12=${MAC_SIGN_P12:-} p12pw=${MAC_SIGN_PASSWORD:-}
+unset MAC_SIGN_P12 MAC_SIGN_PASSWORD
 cd "$root"
 
 archs=${ARCHS:-aarch64 x86_64}
@@ -30,16 +33,20 @@ lipo -create -output "$out/bin/pf-desktop" "${bins[@]}"
 lipo -create -output "$out/bin/pf-engine" "${engines[@]}"
 sed "s/VERSION/$version/g" "$here/Info.plist" > "$out/Info.plist"
 
-# The certificate goes into a temp keychain of our own, never the search list (as electron-builder does for today's app).
+# The certificate goes into a temp keychain of our own, kept off the search list.
 identity=- keychain=()
-if [ -n "${MAC_SIGN_P12:-}" ]; then
+if [ -n "$p12" ]; then
   kc=$out/sign.keychain-db kcpw=$(openssl rand -hex 16)
+  # create-keychain adds it to the search list: put the list back at once, so nothing else ever finds the key
+  searched=() # bash 3.2: no mapfile
+  while IFS= read -r k; do k=${k#*\"}; searched+=("${k%\"}"); done < <(security list-keychains -d user)
   security create-keychain -p "$kcpw" "$kc"
+  security list-keychains -d user -s ${searched[@]+"${searched[@]}"}
   trap 'rm -f "$out/sign.p12"; security delete-keychain "$kc" 2>/dev/null || true' EXIT
   security set-keychain-settings "$kc" # no auto-lock mid-build
   security unlock-keychain -p "$kcpw" "$kc"
-  base64 --decode <<<"$MAC_SIGN_P12" > "$out/sign.p12"
-  security import "$out/sign.p12" -k "$kc" -P "$MAC_SIGN_PASSWORD" -T /usr/bin/codesign >/dev/null
+  printf %s "$p12" | base64 --decode > "$out/sign.p12"
+  security import "$out/sign.p12" -k "$kc" -P "$p12pw" -T /usr/bin/codesign >/dev/null
   rm "$out/sign.p12"
   security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null # codesign without a prompt
   # the SHA-1, not the name: the certificate is untrusted, so a lookup by name (find-identity -v) skips it

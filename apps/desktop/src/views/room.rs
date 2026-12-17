@@ -38,6 +38,7 @@ impl Shell {
             Some(self.channel),
             move |i, _, cx| {
                 t.update(cx, |s, cx| {
+                    s.voice_ui.show_chat = true;
                     s.channel = i;
                     s.selected_key = None;
                     if let Some(n) = s.chat.get(i).map(|c| c.keys.len()).filter(|n| *n > 0) {
@@ -99,6 +100,7 @@ impl Shell {
                 }
             )))
             .children(grid)
+            .children(self.render_stage(cx))
             .child(div().flex_1().min_h(px(0.)).child(messages));
         if let Some((channel, key)) = failed {
             let t = this.clone();
@@ -122,6 +124,7 @@ impl Shell {
             );
         }
         main = main.child(self.message.clone());
+        let main = self.render_call(cx).map_or(main, |c| c.flex_1().min_w(px(0.)));
 
         let mut side = div()
             .w(px(200.))
@@ -135,6 +138,8 @@ impl Shell {
             .child("People")
             .child(people_list)
             .child(voice)
+            .child(self.render_share_buttons(cx))
+            .child(self.render_voice_list(cx))
             .child(leave);
         let t = this.clone();
         side = side.child(update_box(&self.update, move |_, cx| {
@@ -143,6 +148,13 @@ impl Shell {
         if reconnecting {
             side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
         }
-        div().size_full().flex().child(side).child(main)
+        let dialogs = self.render_share_dialogs(cx);
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .child(side)
+            .child(main)
+            .children(dialogs)
     }
 }
