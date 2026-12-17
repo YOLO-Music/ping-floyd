@@ -76,7 +76,7 @@ pub(crate) struct DragStrip(pub StripId, pub SharedString, pub usize, pub u32);
 pub(crate) struct DragSlot(pub SlotAt, pub SharedString);
 
 /// What follows the pointer while dragging.
-pub(crate) struct Ghost(SharedString, u32);
+pub(crate) struct Ghost(pub(crate) SharedString, pub(crate) u32);
 
 impl Render for Ghost {
     /// A strip lifted off the lane: its name plate in its colour, a deep shadow.
