@@ -2,7 +2,8 @@
 //!
 //! One platform-neutral API; `windows/` and `mac/` implement the `platform` functions behind it.
 #![allow(unsafe_code)] // FFI crate (ADR-051)
-#![allow(dead_code)] // shortcut: plumbing unused until a backend lands; narrow to not(any(windows, macos)) then
+// the stream plumbing is unused where no backend is built (and on the Mac until its half lands)
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod audio;
 mod camera;
@@ -29,3 +30,8 @@ pub use midi::{MidiEvent, MidiInput, MidiPort, MidiPortId, midi_inputs, open_mid
 pub use running::Running;
 pub use source::{Source, SourceId, SourceKind, Thumbnail, list_sources};
 pub use video::{Fps, PixelFormat, Pixels, Res, VideoFrame, VideoStream, start_video};
+
+// capture callbacks must not allocate past their pools: tests check with assert_no_alloc
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;

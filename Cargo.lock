@@ -3952,8 +3952,11 @@ dependencies = [
 name = "pf-capture"
 version = "0.0.0"
 dependencies = [
+ "assert_no_alloc",
  "rtrb",
  "thiserror 2.0.21",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
