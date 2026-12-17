@@ -134,7 +134,7 @@
         </div>
         <button class="toggle" aria-pressed={mixer.protect && !mixer.protectError} disabled={!!mixer.protectError} title={mixer.protectError} onclick={() => setMix({ protect: !mixer.protect })}><Icon name="shield-check" /> Protect</button>
         <div class="gr" role="meter" aria-label="Protect gain reduction" aria-valuemin="0" aria-valuemax="20" aria-valuenow={Math.round(-mixer.reduction)}><i style:width="{Math.min(100, -mixer.reduction * 5)}%"></i></div>
-        <p class="hint">{mixer.protectError ? `Protect is off: ${mixer.protectError.toLowerCase()}` : mixer.protect ? 'Peaks past full scale are turned down before friends hear them' : 'Off: a hot mix only soft-clips'}</p>
+        <p class="hint">{mixer.protectError ? `Protect is off: ${mixer.protectError.toLowerCase()}` : mixer.protect ? 'Peaks past full scale are turned down before friends hear them (while Trim, Pan or the Gate have your voice in the mixer)' : 'Off: a hot mix only soft-clips'}</p>
       </section>
     {:else if view === 'scenes'}
       <form class="row" onsubmit={(e) => (e.preventDefault(), save())}>

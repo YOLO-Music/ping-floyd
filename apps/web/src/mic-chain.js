@@ -40,8 +40,11 @@ export async function sync() {
 function drop() {
   if (via) app?.setSentTrack(undefined); // back to the mic itself, before its graph closes
   via = false;
-  g?.ctx.close().catch(() => {});
+  const old = g;
   g = null;
+  // the swap back is queued: the old track keeps playing a moment, so friends hear no gap
+  if (old) setTimeout(() => old.ctx.close().catch(() => {}), 500);
+  hooks.gr(0);
 }
 
 /** The mic closed (left voice): the graph goes with it. */
@@ -49,6 +52,15 @@ export const detach = () => drop();
 
 async function build(mic) {
   const ctx = new AudioContext({ latencyHint: 'interactive' });
+  try {
+    return await make(ctx, mic);
+  } catch (e) {
+    ctx.close().catch(() => {});
+    throw e;
+  }
+}
+
+async function make(ctx, mic) {
   const n = {};
   const src = ctx.createMediaStreamSource(mic);
   n.trim = ctx.createGain();
@@ -91,7 +103,7 @@ async function build(mic) {
   return { ctx, mic, track: dest.stream.getAudioTracks()[0], ...n };
 }
 
-function apply() {
+async function apply() {
   const { ctx } = g;
   const t = ctx.currentTime;
   const ramp = (p, v) => p.setTargetAtTime(v, t, 0.015); // a short ramp, so dragging doesn't click
@@ -104,8 +116,8 @@ function apply() {
   const hear = !want.deaf && (want.listen || want.solo);
   ramp(g.hear.gain, hear && !want.solo ? 1 : 0);
   ramp(g.solo.gain, hear && want.solo ? 1 : 0);
-  if (ctx.state !== 'running') ctx.resume().catch(() => {});
-  if (needed() !== via) {
+  if (ctx.state !== 'running') await ctx.resume().catch(() => {}); // a suspended graph would send silence
+  if (g?.ctx === ctx && needed() !== via) {
     via = needed();
     app.setSentTrack(via ? g.track : undefined);
   }

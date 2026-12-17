@@ -135,6 +135,7 @@ const deviceLabel = () => {
   return `${/iPad/.test(ua) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Win/.test(ua) ? 'Windows' : 'Linux'} browser`;
 };
 
+let deaf = false;
 export async function start() {
   await init();
   scenes.list = JSON.parse(scenesFrom(localStorage.scenes ?? null));
@@ -145,7 +146,8 @@ export async function start() {
       else if (kind === 'notifyAlerts') showAlerts(v);
       else if (kind === 'accountEvent') onAccount(v);
       else core[kind] = v;
-      if (kind === 'people') chain.set({ deaf: !!v.members.find((m) => m.isMe)?.deafened }); // Deafen silences Hear and Solo too
+      if (kind === 'people' && !!v.members.find((m) => m.isMe)?.deafened !== deaf) chain.set({ deaf: !!v.members.find((m) => m.isMe)?.deafened }); // Deafen silences Hear and Solo too
+      if (kind === 'people') deaf = !!v.members.find((m) => m.isMe)?.deafened;
       // a share we watch that ended is no longer watched (pf-wasm forgets it the same way)
       if (kind === 'room') watching.ids = watching.ids.filter((i) => v.call.shares.includes(i));
       if (kind === 'account') onAccountVm(v);
@@ -230,7 +232,7 @@ export const setOutputDevice = (id) => (app.setOutputDevice(id), chain.setSink(i
 export const openMic = async () => (await app.openMic(), applyTrim());
 /** The To call strip's Trim in dB (±24, kept per device): the mixer's input gain; 0 sends the mic direct. With Auto level
  * on (kept per device) the gain is the rider's, -12 to +24, and Trim is left as it was for when Auto goes off. */
-const num = (k, d, lo, hi) => Math.max(lo, Math.min(hi, Number(localStorage[k] ?? d) || 0));
+const num = (k, d, lo, hi) => Math.max(lo, Math.min(hi, Number(localStorage[k] ?? d) || (localStorage[k] === '0' ? 0 : d)));
 export const mixer = $state({
   trim: num('trim', 0, -24, 24),
   auto: localStorage.autoLevel === 'on',
