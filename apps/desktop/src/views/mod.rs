@@ -2,6 +2,7 @@
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
 pub mod call_model;
 pub mod call_view;
+pub mod ears;
 mod join;
 mod room;
 mod share;
