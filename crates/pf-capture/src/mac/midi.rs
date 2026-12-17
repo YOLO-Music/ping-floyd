@@ -289,6 +289,93 @@ mod tests {
         assert_eq!(ump_words(0x4090_3C00), 2);
     }
 
+    /// Through two virtual endpoints of our own: nothing is sent to a real device.
+    #[test]
+    #[ignore = "needs CoreMIDI's server (run on a Mac: cargo test -p pf-capture -- --ignored)"]
+    fn loopback_through_our_own_virtual_endpoints() {
+        use objc2_core_midi::{
+            MIDIDestinationCreateWithProtocol, MIDIEndpointDispose, MIDIReceivedEventList, MIDISourceCreateWithProtocol,
+        };
+        use std::time::Duration;
+
+        let client = client().unwrap();
+        let note = [0x90, 60, 100];
+        let one = |message: &[u8]| {
+            let mut words = [0; 64];
+            words[0] = to_ump(message).unwrap();
+            MIDIEventList {
+                protocol: MIDIProtocolID::Protocol_1_0,
+                numPackets: 1,
+                packet: [MIDIEventPacket {
+                    timeStamp: 0,
+                    wordCount: 1,
+                    words,
+                }],
+            }
+        };
+
+        // in: a virtual source of ours, listed as an input, opened, then fed
+        let mut source = 0;
+        // SAFETY: a valid client, name and out pointer.
+        check(unsafe {
+            MIDISourceCreateWithProtocol(
+                client,
+                &CFString::from_str("pf-capture test in"),
+                MIDIProtocolID::Protocol_1_0,
+                NonNull::from(&mut source),
+            )
+        })
+        .unwrap();
+        let id = MidiPortId(unique_id(source).unwrap().to_string());
+        assert!(
+            midi_inputs()
+                .unwrap()
+                .iter()
+                .any(|p| p.id == id && p.name == "pf-capture test in")
+        );
+        let input = open_midi(&id).unwrap();
+        let mut list = one(&note);
+        // SAFETY: our own source and a one-packet list.
+        check(unsafe { MIDIReceivedEventList(source, NonNull::from(&mut list)) }).unwrap();
+        let got = input.events.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(got.message(), note);
+        assert!(got.at <= Instant::now());
+
+        // out: a virtual destination of ours, listed as an output, sent to
+        let (tx, rx) = std::sync::mpsc::channel();
+        let read = RcBlock::new(move |list: NonNull<MIDIEventList>, _: *mut c_void| {
+            // SAFETY: CoreMIDI passes a valid list for this call.
+            for_each_message(unsafe { list.as_ref() }, |_, bytes, len| {
+                drop(tx.send(bytes[..usize::from(len)].to_vec()));
+            });
+        });
+        let mut dest = 0;
+        // SAFETY: a valid client, name, out pointer and block (kept alive below).
+        check(unsafe {
+            MIDIDestinationCreateWithProtocol(
+                client,
+                &CFString::from_str("pf-capture test out"),
+                MIDIProtocolID::Protocol_1_0,
+                NonNull::from(&mut dest),
+                block_ptr(&read),
+            )
+        })
+        .unwrap();
+        let id = MidiPortId(unique_id(dest).unwrap().to_string());
+        assert!(midi_outputs().unwrap().iter().any(|p| p.id == id));
+        open_midi_out(&id).unwrap().send(&note).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), note);
+        assert!(open_midi_out(&id).unwrap().send(&[0x90, 60]).is_err()); // not a whole message
+
+        drop(input);
+        // SAFETY: our own endpoints.
+        unsafe {
+            MIDIEndpointDispose(source);
+            MIDIEndpointDispose(dest);
+        }
+        assert_eq!(open_midi(&MidiPortId("1".into())).err(), Some(CaptureError::NotFound));
+    }
+
     #[test]
     fn a_list_of_packets_gives_each_message() {
         let mut words = [0; 64];

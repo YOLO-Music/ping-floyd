@@ -502,6 +502,68 @@ mod tests {
         assert_eq!(drain(&mut rx), [0.5, 0.5]);
     }
 
+    /// Captures only a dialog this test opens: no one else's window is pictured, and nothing is kept.
+    #[test]
+    #[ignore = "needs Screen Recording permission and a display (run on a Mac: cargo test -p pf-capture -- --ignored)"]
+    fn our_own_window_its_picture_and_sound() {
+        use std::time::Duration;
+
+        if !CGPreflightScreenCaptureAccess() {
+            eprintln!("screen capture refused: this process has no Screen Recording permission (not asked)");
+            return;
+        }
+        let title = "pf-capture test window";
+        // detached (reparented away from us), or it would count as our own process and not be offered
+        // a plain window (a dialog is a modal panel, which isn't offered), closed by the kill below or after 30 s
+        let script = format!(
+            "ObjC.import('Cocoa'); var app = $.NSApplication.sharedApplication; \
+             var w = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(80, 80, 480, 270), 15, 2, false); \
+             w.title = '{title}'; w.makeKeyAndOrderFront(null); \
+             $.NSTimer.scheduledTimerWithTimeIntervalRepeatsBlock(30, false, () => $.exit(0)); app.run;"
+        );
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "osascript -l JavaScript -e \"$0\" >/dev/null 2>&1 & echo $!",
+                &script,
+            ])
+            .output()
+            .unwrap();
+        let dialog: libc::pid_t = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        let ours = |s: &Source| s.title == title;
+        let mut found = None;
+        for _ in 0..50 {
+            found = sources(ours).unwrap().into_iter().find(ours);
+            if found.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let result = std::panic::catch_unwind(|| {
+            let window = found.expect("the test dialog is listed");
+            assert_eq!(window.kind, SourceKind::Window);
+            let thumb = window.thumbnail.as_ref().expect("a thumbnail");
+            assert!(thumb.width <= 320 && thumb.height <= 180);
+            assert_eq!(thumb.bgra.len(), (thumb.width * thumb.height * 4) as usize);
+
+            let video = start_video(&window, Res::P720, Fps::F15).unwrap();
+            let frame = video.frames.recv_timeout(Duration::from_secs(5)).expect("a frame");
+            assert_eq!(frame.format, crate::PixelFormat::Nv12);
+            assert_eq!((frame.width % 2, frame.height % 2), (0, 0));
+            assert_eq!(frame.pixels.len(), (frame.stride * frame.height * 3 / 2) as usize);
+            assert!(frame.at <= Instant::now());
+            drop(frame); // nothing kept
+            drop(video);
+
+            let sound = start_app_audio(&window).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!sound.ring.is_abandoned()); // still running (the window makes no sound)
+        });
+        // SAFETY: signals only the dialog this test started.
+        unsafe { libc::kill(dialog, libc::SIGTERM) };
+        result.unwrap();
+    }
+
     #[test]
     fn a_full_ring_drops_the_rest() {
         let (mut tx, mut rx) = rtrb::RingBuffer::new(4);

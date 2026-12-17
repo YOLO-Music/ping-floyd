@@ -193,3 +193,38 @@ impl CameraOutput {
         unsafe { msg_send![super(this), init] }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Opens the first camera only if this process may already use it (never asks), reads one frame and drops it.
+    #[test]
+    #[ignore = "needs a camera and Camera permission (run on a Mac: cargo test -p pf-capture -- --ignored)"]
+    fn a_camera_opens_and_sends_a_frame() {
+        let cameras = cameras().unwrap();
+        eprintln!("{} camera(s)", cameras.len());
+        let Some(first) = cameras.first() else { return };
+        // SAFETY: a framework constant and a valid media type.
+        let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(AVMediaTypeVideo.unwrap()) };
+        if status != AVAuthorizationStatus::Authorized {
+            eprintln!("camera refused: this process has no Camera permission (not asked)");
+            return;
+        }
+        let stream = crate::start_camera(&first.id, Res::P480, Fps::F15).unwrap();
+        assert_eq!(
+            crate::start_camera(&first.id, Res::P480, Fps::F15).err(),
+            Some(CaptureError::CameraBusy)
+        );
+        let frame = stream.frames.recv_timeout(Duration::from_secs(5)).expect("a frame");
+        assert_eq!(frame.format, crate::PixelFormat::Nv12);
+        drop(frame); // no camera frame is kept
+        drop(stream);
+        assert_eq!(
+            crate::start_camera(&CameraId("gone".into()), Res::P480, Fps::F15).err(),
+            Some(CaptureError::NotFound)
+        );
+    }
+}
