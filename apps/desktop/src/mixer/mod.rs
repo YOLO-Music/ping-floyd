@@ -651,6 +651,7 @@ fn add_input(
 }
 
 impl MixerWindow {
+    #[allow(clippy::too_many_lines)] // the bus strip's element tree
     fn render_master(&self, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
         let m = &self.vm.master;
         let now = Instant::now();

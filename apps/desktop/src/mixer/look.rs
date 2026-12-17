@@ -13,13 +13,14 @@ pub const LED_GREEN: u32 = P_GREEN;
 pub const LED_AMBER: u32 = P_AMBER;
 pub const LED_RED: u32 = P_RED;
 pub const LED_LISTEN: u32 = 0x4e_a1ff;
-/// The meter's colour zones in dBFS: green to GREEN_TO, a blend to AMBER_FROM, amber to RED_FROM, red above.
+/// The meter's colour zones in dBFS: green to `GREEN_TO`, a blend to `AMBER_FROM`, amber to `RED_FROM`, red above.
 const GREEN_TO: f64 = -18.0;
 const AMBER_FROM: f64 = -6.0;
 const RED_FROM: f64 = -1.0;
 
 /// `a` moved `k` of the way to `b`, per channel.
 #[must_use]
+#[allow(clippy::many_single_char_names)] // a colour mix: a, b, k, x, y
 pub fn mix(a: u32, b: u32, k: f32) -> u32 {
     [16, 8, 0].iter().fold(0, |acc, s| {
         let (x, y) = (((a >> s) & 0xff) as f32, ((b >> s) & 0xff) as f32);
@@ -84,7 +85,7 @@ pub fn lamp_text(c: u32) -> u32 {
 
 /// A meter bar `h` px tall at `w` rem px wide: zones coloured by position, a peak line and the clip LED. `max` is
 /// the fader's top, so meter and fader share one scale. Layout only: nothing is allocated while painting.
-#[allow(clippy::too_many_arguments)] // one call per meter: a struct would only rename these
+#[allow(clippy::too_many_arguments, clippy::many_single_char_names)] // one call per meter: a struct would only rename these
 pub fn meter(
     id: impl Into<gpui::ElementId>,
     label: String,

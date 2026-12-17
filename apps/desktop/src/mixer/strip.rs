@@ -604,6 +604,7 @@ impl MixerWindow {
             })
     }
 
+    #[allow(clippy::too_many_lines)] // one slot's row, each state in turn
     fn slot_row(
         &self,
         s: &StripVm,
