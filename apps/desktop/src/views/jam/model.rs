@@ -15,9 +15,10 @@ use serde_json::{Map, Value, json};
 /// Pixels a second: today's 4…400 widened to Logic's range (a whole song in view, down to single cycles).
 pub const PPS_MIN: f64 = 1.0;
 pub const PPS_MAX: f64 = 4000.0;
-/// The ruler: the cycle strip on top (Logic's), the bar numbers under it.
+/// The ruler: the cycle strip on top (Logic's), the punch strip under it, then the bar numbers and times.
 pub const CYCLE_H: f32 = 14.;
-pub const RULER_H: f32 = 34.;
+pub const PUNCH_H: f32 = 9.;
+pub const RULER_H: f32 = 44.;
 /// A region's name strip, a take folder's lane, the grab zones.
 pub const NAME_H: f32 = 16.;
 pub const LANE_H: f32 = 40.;
@@ -121,6 +122,8 @@ pub struct Track {
     pub by: String,
     pub color: Option<usize>,
     pub mute: bool,
+    /// The song's volume for the track (1 at 0 dB; the room's 0…2).
+    pub gain: f64,
     pub instrument: bool,
     pub clips: Vec<Clip>,
 }
@@ -211,6 +214,7 @@ impl Song {
                     .and_then(Value::as_u64)
                     .and_then(|c| usize::try_from(c).ok()),
                 mute: t.get("mute").and_then(Value::as_bool).unwrap_or(false),
+                gain: t.get("gain").and_then(Value::as_f64).unwrap_or(1.0),
                 instrument: t.get("sound").is_some_and(|s| !s.is_null()),
                 clips: arr(t, "clips").iter().map(clip_of).collect(),
             })
@@ -408,6 +412,8 @@ pub enum Part {
 pub enum Hit {
     /// The cycle strip at a sample.
     Cycle(f64),
+    /// The punch strip under it (a ruler while Punch is off).
+    Punch(f64),
     /// The ruler under it: seeks.
     Ruler(f64),
     Region {
@@ -435,6 +441,9 @@ pub fn hit(song: &Song, g: &Geo, rows: &[Row], open: &BTreeSet<String>, x: f64, 
     let at = g.at(x);
     if y < CYCLE_H {
         return Hit::Cycle(at);
+    }
+    if y < CYCLE_H + PUNCH_H {
+        return Hit::Punch(at);
     }
     if y < RULER_H {
         return Hit::Ruler(at);
@@ -515,7 +524,9 @@ pub enum Drag {
         x0: f64,
         x1: f64,
     },
+    /// A brace: the cycle, or the punch range (`punch`).
     Cycle {
+        punch: bool,
         mode: CycleMode,
         from: f64,
         was: Option<(f64, f64)>,
@@ -523,6 +534,14 @@ pub enum Drag {
     },
     /// The ruler: the playhead follows.
     Scrub,
+    /// A box drawn from an empty lane: the regions it touches get selected. Samples across, the rows' y (scroll
+    /// included) down.
+    Marquee {
+        x0: f64,
+        y0: f32,
+        x1: f64,
+        y1: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -557,7 +576,12 @@ fn fields(kv: &[(&str, Value)]) -> Map<String, Value> {
 
 /// The cycle as a drag leaves it: whole bars, at least one.
 pub fn cycle_after(song: &Song, mode: CycleMode, from: f64, was: Option<(f64, f64)>, now: f64) -> (f64, f64) {
-    let bar = song.bar();
+    brace_after(song.bar(), mode, from, was, now)
+}
+
+/// A brace as a drag leaves it, in whole units of `bar` (the cycle's a bar; the punch's a beat with Snap, else a
+/// bar), at least one.
+pub fn brace_after(bar: f64, mode: CycleMode, from: f64, was: Option<(f64, f64)>, now: f64) -> (f64, f64) {
     let on = |p: f64| ((p / bar).round() * bar).max(0.0);
     match (mode, was) {
         (CycleMode::Draw, _) | (_, None) => {
@@ -632,7 +656,7 @@ pub fn ops_of(song: &Song, d: &Drag, free: bool) -> Result<Vec<Value>, String> {
                 Ok(comp) => vec![op("clip", tr, cl, fields(&[("comp", comp.unwrap_or(Value::Null))]))],
             }
         }
-        Drag::Cycle { .. } | Drag::Scrub => Vec::new(),
+        Drag::Cycle { .. } | Drag::Scrub | Drag::Marquee { .. } => Vec::new(),
     })
 }
 
@@ -671,6 +695,51 @@ pub fn picked<'a>(song: &'a Song, sel: &BTreeSet<String>) -> Vec<(&'a Track, &'a
         .iter()
         .flat_map(|t| t.clips.iter().filter(|c| sel.contains(&c.key)).map(move |c| (t, c)))
         .collect()
+}
+
+/// The regions a marquee touches: samples `[a, b]` across, the rows' y `[y0, y1]` (scroll included) down.
+pub fn marquee(song: &Song, rows: &[Row], (a, b): (f64, f64), (y0, y1): (f32, f32)) -> BTreeSet<String> {
+    let (a, b, y0, y1) = (a.min(b), a.max(b), y0.min(y1), y0.max(y1));
+    song.tracks
+        .iter()
+        .zip(rows)
+        .filter(|(_, r)| r.y < y1 && r.y + r.base > y0)
+        .flat_map(|(t, _)| {
+            t.clips
+                .iter()
+                .filter(|c| c.start < b && c.end() > a)
+                .map(|c| c.key.clone())
+        })
+        .collect()
+}
+
+/// Where copied regions land: each on its own track, the first at `at`, the others as far after it as they were.
+pub fn pasted(copied: &[(Value, Value)], at: f64) -> Vec<(Value, Value, f64)> {
+    let low = copied.iter().map(|(_, c)| f(c, "start")).fold(f64::INFINITY, f64::min);
+    copied
+        .iter()
+        .map(|(t, c)| (t.clone(), c.clone(), (at.max(0.0) + f(c, "start") - low).round()))
+        .collect()
+}
+
+/// The track with id `id` as the song has it.
+pub fn track_raw(song: &Value, id: &Value) -> Option<Value> {
+    arr(song, "tracks").iter().find(|t| t.get("id") == Some(id)).cloned()
+}
+
+/// A track's volume (dB; −60 is silence) as the song's op, within the room's 0…2.
+pub fn volume_op(t: &Track, db: f64) -> Value {
+    let g = if db <= -60.0 {
+        0.0
+    } else {
+        10f64.powf(db / 20.0).min(2.0)
+    };
+    json!({ "do": "track", "track": t.id, "gain": (g * 1e4).round() / 1e4 })
+}
+
+/// A track's volume in dB (−60 for silence).
+pub fn volume_db(t: &Track) -> f64 {
+    if t.gain <= 0.001 { -60.0 } else { 20.0 * t.gain.log10() }
 }
 
 /// S / Ctrl+T: split each selected region the playhead is inside.
@@ -909,7 +978,8 @@ mod tests {
         assert_eq!(r[1].h, 96.0 + 2.0 * LANE_H);
         let y = RULER_H + 50.0;
         assert_eq!(hit(&s, &g, &r, &open, 5.0, 2.0, 0.0), Hit::Cycle(2400.0));
-        assert!(matches!(hit(&s, &g, &r, &open, 5.0, 20.0, 0.0), Hit::Ruler(_)));
+        assert_eq!(hit(&s, &g, &r, &open, 5.0, 18.0, 0.0), Hit::Punch(2400.0));
+        assert!(matches!(hit(&s, &g, &r, &open, 5.0, 30.0, 0.0), Hit::Ruler(_)));
         let region = |c, part| Hit::Region { t: 0, c, part };
         assert_eq!(hit(&s, &g, &r, &open, 250.0, y, 0.0), region(0, Part::Body));
         assert_eq!(hit(&s, &g, &r, &open, 201.0, y, 0.0), region(0, Part::TrimStart));
@@ -1062,6 +1132,33 @@ mod tests {
         );
         assert_eq!(cycle_after(&s, CycleMode::Start, 0.0, was, 0.0), (0.0, 192_000.0));
         assert_eq!(cycle_after(&s, CycleMode::Move, 0.0, was, -1e9), (0.0, 96000.0));
+        // the punch brace in beats (Snap): drawn across beats 2–3 of bar 2
+        assert_eq!(
+            brace_after(s.beat(), CycleMode::Draw, 100_000.0, None, 130_000.0),
+            (96000.0, 144_000.0)
+        );
+    }
+
+    #[test]
+    fn a_marquee_picks_what_it_touches_and_a_paste_keeps_the_gaps() {
+        let s = song();
+        let r = rows(&s, TrackSize::M, &BTreeSet::new());
+        // bar 2 to bar 2.5 over the first track only: clip 10
+        assert_eq!(marquee(&s, &r, (100_000.0, 140_000.0), (10.0, 50.0)), sel(&["10"]));
+        // both tracks, bar 1 to bar 3: everything
+        assert_eq!(
+            marquee(&s, &r, (200_000.0, 0.0), (150.0, 5.0)),
+            sel(&["10", "11", "20"])
+        );
+        assert!(marquee(&s, &r, (300_000.0, 400_000.0), (0.0, 200.0)).is_empty());
+        let c = |id: u32, start: u32| (json!(1), json!({ "id": id, "start": start }));
+        let p = pasted(&[c(10, 96000), c(11, 192_000)], 480_000.4);
+        assert_eq!((p[0].2, p[1].2), (480_000.0, 576_000.0));
+        let t = &s.tracks[0];
+        assert_eq!(volume_op(t, 0.0)["gain"], json!(1.0));
+        assert_eq!(volume_op(t, -60.0)["gain"], json!(0.0));
+        assert_eq!(volume_op(t, 12.0)["gain"], json!(2.0), "the room's most");
+        assert!((volume_db(t) - 0.0).abs() < 1e-9);
     }
 
     #[test]

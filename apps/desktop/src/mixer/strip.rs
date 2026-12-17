@@ -517,7 +517,7 @@ impl MixerWindow {
                         ),
                 );
         }
-        p
+        p.child(self.strip_presets(s, this))
     }
 
     fn slot_row(

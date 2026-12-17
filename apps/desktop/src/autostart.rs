@@ -33,8 +33,7 @@ pub fn set(on: bool) -> Result<(), String> {
     {
         if on {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            // shortcut: no --hidden until the tray lands (#997 follow-up): a hidden start with no tray would be invisible
-            let cmd = format!("\"{}\"", exe.display());
+            let cmd = format!("\"{}\" {HIDDEN}", exe.display());
             reg(&["add", RUN, "/v", NAME, "/t", "REG_SZ", "/d", &cmd, "/f"])?;
             // a stale "disabled" from Settings would keep it off
             let _ = reg(&["delete", APPROVED, "/v", NAME, "/f"]);

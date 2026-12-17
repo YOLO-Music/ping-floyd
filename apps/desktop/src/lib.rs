@@ -7,6 +7,7 @@ pub mod invite;
 pub mod jam_export;
 pub mod keys;
 pub mod me;
+pub mod media;
 pub mod mixer;
 pub mod palette;
 pub mod platform;
@@ -71,7 +72,7 @@ impl Args {
                 }
                 "--exit-after-first-frame" => out.exit_after_first_frame = true,
                 "--open-mixer" => out.open_mixer = true,
-                // shortcut: no tray yet, so a login launch stays visible; Start with the computer writes no --hidden until it lands.
+                // read from the process arguments (`platform::launched_at_login`): the Run key's flag
                 crate::autostart::HIDDEN => {}
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
                 "--server" => out.server = Some(it.next().ok_or("--server needs an address")?),

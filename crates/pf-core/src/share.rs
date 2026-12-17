@@ -136,8 +136,8 @@ impl Default for ShareOptions {
 /// Why a capture didn't start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureError {
-    /// No backend here (yet).
-    Unsupported,
+    /// Not on this computer, and why (the backend's words: "screen sharing needs macOS 14").
+    Unsupported(String),
     /// The OS refused (macOS privacy settings).
     PermissionDenied,
     /// The screen, window or camera is gone.
@@ -440,7 +440,7 @@ impl<C: Capture> Task<C> {
             Err(e) => {
                 p.sources = Some(Vec::new());
                 p.error = Some(match e {
-                    CaptureError::Unsupported => "Screen share isn't available on this computer yet.".into(),
+                    CaptureError::Unsupported(why) => format!("Screen share isn't available on this computer: {why}."),
                     CaptureError::PermissionDenied => "Screen Recording is off for Ping Floyd Next. Allow it in \
                                                        System Settings → Privacy & Security → Screen & System Audio \
                                                        Recording."
@@ -619,7 +619,7 @@ impl<C: Capture> Task<C> {
 
 fn error_text(e: &CaptureError) -> String {
     match e {
-        CaptureError::Unsupported => "not available on this computer yet".into(),
+        CaptureError::Unsupported(why) => format!("not available on this computer: {why}"),
         CaptureError::PermissionDenied => "permission denied".into(),
         CaptureError::NotFound => "it's gone".into(),
         CaptureError::Busy => "it's busy".into(),
@@ -635,7 +635,7 @@ fn camera_error(e: &CaptureError) -> String {
         }
         CaptureError::NotFound => "No camera found.".into(),
         CaptureError::Busy => "The camera is busy in another app, or turned off.".into(),
-        CaptureError::Unsupported => "Camera isn't available on this computer yet.".into(),
+        CaptureError::Unsupported(why) => format!("Camera isn't available on this computer: {why}."),
         CaptureError::Failed(s) => format!("Could not open the camera: {s}"),
     }
 }

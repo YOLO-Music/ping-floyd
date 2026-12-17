@@ -147,4 +147,67 @@ mod tests {
         );
         assert_eq!(to_value(PersonVm { voice: Voice::Out, ..p }).unwrap()["voice"], false);
     }
+
+    #[test]
+    fn the_account_keeps_the_pages_names() {
+        use pf_core::{AccountCommand, AccountEvent, AccountVm, SignedInVm};
+        let start: AccountCommand =
+            from_value(json!({"t": "discordStart", "c": {"link": false, "web": true}})).unwrap();
+        assert_eq!(start, AccountCommand::DiscordStart { link: false, web: true });
+        assert_eq!(
+            from_value::<AccountCommand>(json!({"t": "discordResume", "c": "flow1"})).unwrap(),
+            AccountCommand::DiscordResume("flow1".into())
+        );
+        assert_eq!(
+            from_value::<AccountCommand>(json!({"t": "discordCancel"})).unwrap(),
+            AccountCommand::DiscordCancel
+        );
+        assert_eq!(
+            from_value::<AccountCommand>(json!({"t": "signOut", "c": {"everywhere": false}})).unwrap(),
+            AccountCommand::SignOut { everywhere: false }
+        );
+        assert!(from_value::<AccountCommand>(json!({"t": "signOut"})).is_err());
+        let vm = AccountVm {
+            ready: true,
+            discord_on: true,
+            private: true,
+            signed_in: Some(SignedInVm {
+                user: "<b>dev</b>".into(),
+                discord: true,
+                ..SignedInVm::default()
+            }),
+            ..AccountVm::default()
+        };
+        let v = to_value(&vm).unwrap();
+        assert_eq!(
+            (
+                v["ready"].as_bool(),
+                v["discordOn"].as_bool(),
+                v["private"].as_bool(),
+                v["discordWaiting"].as_bool()
+            ),
+            (Some(true), Some(true), Some(true), Some(false))
+        );
+        assert_eq!(
+            (v["signedIn"]["user"].as_str(), v["signedIn"]["relink"].as_bool()),
+            (Some("<b>dev</b>"), Some(false))
+        );
+        assert_eq!(
+            to_value(AccountVm::default()).unwrap()["signedIn"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            to_value(AccountEvent::NotListed("outsider".into())).unwrap(),
+            json!({"t": "notListed", "c": "outsider"})
+        );
+        assert_eq!(
+            to_value(AccountEvent::OpenDiscord {
+                url: "u".into(),
+                flow: "f".into()
+            })
+            .unwrap(),
+            json!({"t": "openDiscord", "c": {"url": "u", "flow": "f"}})
+        );
+        assert_eq!(to_value(AccountEvent::SignedOut).unwrap(), json!({"t": "signedOut"}));
+    }
 }

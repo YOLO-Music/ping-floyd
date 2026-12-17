@@ -283,6 +283,7 @@ pub fn spawn(
     (engine, taps): (Arc<Client>, Taps),
     in_call: impl Fn(bool) + Send + 'static,
     mode: Mode,
+    media: crate::media::CallMedia,
 ) -> CallView {
     let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
     let (links_tx, links) = watch::channel(BTreeMap::new());
@@ -322,6 +323,7 @@ pub fn spawn(
         speaking: speaking_tx,
         links: links_tx,
         commands,
+        media,
     };
     let guard = runtime.enter();
     tokio::spawn(bridge.run(events));
@@ -355,11 +357,14 @@ struct Bridge {
     speaking: watch::Sender<BTreeSet<MemberId>>,
     links: watch::Sender<BTreeMap<MemberId, Link>>,
     commands: mpsc::UnboundedSender<Command>,
+    /// Our share and camera in, friends' out (#1002).
+    media: crate::media::CallMedia,
 }
 
 impl Bridge {
     async fn run(mut self, mut events: mpsc::UnboundedReceiver<CallEvent>) {
         let mut meter = tokio::time::interval(METER);
+        let mut sending = self.media.sending();
         loop {
             let output = async {
                 match &mut self.calls {
@@ -374,6 +379,7 @@ impl Bridge {
                 },
                 Some(o) = output => self.output(o),
                 _ = meter.tick() => self.meter(),
+                Ok(()) = sending.changed() => self.send_media(),
             }
         }
     }
@@ -466,6 +472,7 @@ impl Bridge {
                 self.sending();
                 self.input(Input::Quality(self.quality));
                 self.input(Input::Buffer(self.buffer));
+                self.send_media();
             }
             Err(e) => tracing::warn!("calls: {e}"),
         }
@@ -487,12 +494,21 @@ impl Bridge {
         });
     }
 
+    /// Our share, its sound and our camera as they are now (#1002).
+    fn send_media(&self) {
+        for i in self.media.inputs() {
+            self.input(i);
+        }
+    }
+
     fn output(&mut self, o: Output) {
+        // friends' video and who watches ours go to the views
+        let Some(o) = self.media.take(o) else { return };
         match o {
             Output::Send(ClientMsg::Signal { to, data }) => {
                 let _ = self.commands.send(Command::Signal { to, data });
             }
-            Output::Send(_) => {}
+            Output::Send(_) | Output::Video { .. } | Output::Watching { .. } => {}
             Output::Connected(id) => tracing::info!("call: connected to {}", id.0),
             Output::Closed(id) => {
                 tracing::info!("call: closed with {}", id.0);
@@ -514,12 +530,11 @@ impl Bridge {
         let owners = lock(&self.owners).clone();
         for (slot, owner) in owners.iter().enumerate() {
             if let Some((id, kind)) = owner {
-                let g = self.gains.get(id).copied().unwrap_or(Gains {
-                    voice: 1.0,
-                    instrument: 1.0,
-                });
+                let g = self.gains.get(id).copied().unwrap_or(Gains::UNITY);
                 let gain = if *kind == TrackKind::Instrument {
                     g.instrument
+                } else if *kind == TrackKind::Share {
+                    g.share
                 } else {
                     g.voice
                 };
