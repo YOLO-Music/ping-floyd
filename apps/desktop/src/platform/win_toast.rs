@@ -1,17 +1,19 @@
 //! Windows toast notifications (#1082): a notification whose click comes back to the UI (the same rule as the Mac's:
 //! a click opens the chat or the song). `WinRT`'s toast API; an unpackaged app needs its `AppUserModelID` named under
 //! HKCU once (`autostart::toast_name`), which the uninstaller removes. This is the `windows` crate's safe projection,
-//! so the file needs no `unsafe`.
+//! so the file needs no `unsafe` but the thread's COM start.
 //!
 //! Not done (#1153): a click after the app quit starts nothing. That needs a registered COM activator (a CLSID under the
 //! AUMID plus a `LocalServer32` entry and `ToastActivatorCLSID` on a Start-menu shortcut), the installer's job; the
 //! toast just goes to the Action Center and does nothing until the app is opened.
-use std::sync::{Mutex, Once};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, Once, OnceLock};
 
 use tokio::sync::mpsc::UnboundedSender;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::{HSTRING, IInspectable};
 
 /// Toasts shown but not yet dismissed: dropping one would drop its click handler.
@@ -34,8 +36,41 @@ fn escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+
+/// `Show` pumps window messages, so called on the UI thread it re-entered GPUI mid-update ("RefCell already
+/// borrowed"): toasts are made and shown on this one worker thread instead, in a multithreaded apartment.
+#[allow(unsafe_code)] // one COM start call
+fn worker() -> &'static Sender<Job> {
+    static TX: OnceLock<Sender<Job>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        std::thread::Builder::new()
+            .name("toasts".into())
+            .spawn(move || {
+                // SAFETY: first thing on this thread, which holds no COM objects yet.
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            })
+            .expect("the toast thread");
+        tx
+    })
+}
+
 /// Shows `title` and `body`; a click sends `back` on `clicks`.
 pub fn show<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender<T>, back: T) {
+    let (title, body, clicks) = (title.to_owned(), body.to_owned(), clicks.clone());
+    let job: Job = Box::new(move || show_now(&title, &body, &clicks, back));
+    if worker().send(job).is_err() {
+        tracing::warn!("a notification: the toast thread is gone");
+    }
+}
+
+fn show_now<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender<T>, back: T) {
     static NAMED: Once = Once::new();
     NAMED.call_once(|| crate::autostart::toast_name(true));
     let clicks = clicks.clone();

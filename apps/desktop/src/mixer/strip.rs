@@ -810,7 +810,7 @@ impl MixerWindow {
                         format!("{cable}: a free virtual cable for your DAW's output"),
                         cable.into(),
                     )
-                    .on_click(move |_, _, cx| cx.open_url(url)),
+                    .on_click(move |_, _, cx| crate::platform::open_url(&url, cx)),
                 )
             })
             // a cable strip isn't on the device, so "your DAW already plays here" doesn't apply
