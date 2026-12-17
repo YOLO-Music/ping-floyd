@@ -3,7 +3,7 @@
 
 use std::ptr::NonNull;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
@@ -25,7 +25,8 @@ pub(crate) struct Editor {
 impl Editor {
     pub(crate) fn open(au: AudioUnit, title: &str) -> Result<Self, Error> {
         let mtm = MainThreadMarker::new().ok_or(Error::Unsupported("plug-in editors off the main thread"))?;
-        let view = cocoa_view(au).unwrap_or_else(|| {
+        // Its own pool: the view comes back autoreleased, and must not outlive the AU in an outer one.
+        let view = autoreleasepool(|_| cocoa_view(au)).unwrap_or_else(|| {
             // SAFETY: a live instance; the view holds it only while the editor is open (the AuPlugin drops the
             // editor before disposing of it).
             let v = unsafe { AUGenericView::initWithAudioUnit(AUGenericView::alloc(mtm), au) };

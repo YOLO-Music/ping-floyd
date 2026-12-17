@@ -195,9 +195,10 @@ impl AuPlugin {
             if outs == 0 {
                 continue;
             }
-            if let (Some(input), true) = (input, ins > 0) {
+            if let Some(input) = input {
+                // With no input, clear the callback: an earlier one may point at a dropped processor's buffers.
                 let cb = AURenderCallbackStruct {
-                    inputProc: Some(feed),
+                    inputProc: (ins > 0).then_some(feed as _),
                     inputProcRefCon: input.as_ptr().cast(),
                 };
                 // SAFETY: a live instance; `input` is the processor's, alive while it renders (the only time the
@@ -210,7 +211,9 @@ impl AuPlugin {
                         &cb,
                     )
                 };
-                check(r, "SetRenderCallback")?;
+                if ins > 0 {
+                    check(r, "SetRenderCallback")?;
+                }
             }
             // SAFETY: a live, configured instance.
             result = check(unsafe { AudioUnitInitialize(self.au) }, "AudioUnitInitialize").map(|()| (ins, outs));
