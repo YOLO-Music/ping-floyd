@@ -94,6 +94,16 @@ pub enum JamCmd {
         blob: String,
         ok: bool,
     },
+    /// A file onto the open song (a new track named `name`, or onto `track`), `length` samples at `start`: it goes up
+    /// through the outbox (offline too), and into the cache once it lands. The app has checked it's audio.
+    Import {
+        path: PathBuf,
+        ext: String,
+        name: String,
+        start: f64,
+        length: f64,
+        track: Option<Value>,
+    },
 }
 
 /// What the app does for the jam room.
@@ -494,6 +504,16 @@ impl JamState {
             JamCmd::TakeArmed(s) => self.armed(s),
             JamCmd::TakeDone { id, passes } => self.take_done(&id, passes, now),
             JamCmd::Uploaded { out, result } => self.uploaded(out, result, now, &mut fx),
+            JamCmd::Import {
+                path,
+                ext,
+                name,
+                start,
+                length,
+                track,
+            } => {
+                self.import(&path, &ext, &name, start, length, track);
+            }
             JamCmd::Fetched { blob, ok } => {
                 if ok {
                     self.have.insert(blob.clone());

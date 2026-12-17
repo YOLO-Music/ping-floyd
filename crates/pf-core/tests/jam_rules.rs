@@ -58,9 +58,13 @@ struct Case {
 }
 
 fn cases() -> Vec<Case> {
-    let songs = load("songs.json");
+    cases_of("songs.json", "change.json")
+}
+
+fn cases_of(songs: &str, change: &str) -> Vec<Case> {
+    let songs = load(songs);
     let songs = songs.as_array().unwrap();
-    let all = load("change.json");
+    let all = load(change);
     all.as_array()
         .unwrap()
         .iter()
@@ -125,6 +129,29 @@ fn jam_change_matches_the_typescript() {
         }
     }
     report(&bad, all.len());
+}
+
+/// Every rules call today's host.test.js jam tests make, recorded by `tools/jam-fixtures/host-cases.mjs` on main: the
+/// hand-written cases (each test's edges) next to the generator's random ones.
+#[test]
+fn the_host_tests_jam_cases_match_the_typescript() {
+    let all = cases_of("host-songs.json", "host.json");
+    let mut bad = Vec::new();
+    for c in &all {
+        let got = norm(&run(c, &c.songs, &c.me));
+        let want = norm(&c.want);
+        if got != want {
+            bad.push(format!("case {}: {}\n  want {}\n  got  {}", c.i, c.msg, want, got));
+        }
+    }
+    assert!(all.len() >= 800, "only {} host.test.js cases", all.len());
+    assert!(
+        bad.is_empty(),
+        "{} of {} host.test.js cases differ:\n{}",
+        bad.len(),
+        all.len(),
+        bad[..bad.len().min(8)].join("\n\n")
+    );
 }
 
 /// An app never sees byKeys: it decides who may delete from the song's `mine` list instead (rules.ts jamSongFor). With

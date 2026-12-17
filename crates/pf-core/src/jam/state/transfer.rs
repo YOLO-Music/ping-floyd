@@ -251,6 +251,28 @@ impl JamState {
         self.db_ok(r);
     }
 
+    pub(super) fn import(
+        &mut self,
+        path: &std::path::Path,
+        ext: &str,
+        name: &str,
+        start: f64,
+        length: f64,
+        track: Option<Value>,
+    ) {
+        let Some(song) = self.open.as_ref().map(|o| o.id.clone()) else {
+            return;
+        };
+        let size = disk::size(path).unwrap_or(0);
+        let mut msg = json!({ "name": name, "ext": ext, "size": size, "start": start, "in": 0, "length": length });
+        if let Some(t) = track {
+            msg["track"] = t;
+        }
+        let payload = json!({ "import": true, "song": song, "ext": ext, "path": path.to_string_lossy(), "msg": msg });
+        let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "file", &payload, 0));
+        self.db_ok(r);
+    }
+
     /// The next outbox row due for this room gets its ticket asked, one at a time.
     pub(super) fn pump_out(&mut self, now: u64, fx: &mut Effects) {
         if !self.online || self.up.is_some() || self.room.is_empty() {
@@ -343,6 +365,19 @@ impl JamState {
         let Some(up) = self.up.take() else { return };
         let row = self.db.0.as_ref().map(JamDb::outbox);
         let row = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == up.out);
+        if let Some(r) = row.as_ref().filter(|r| r.payload["import"] == true) {
+            // the user's own file stays theirs: the row goes first (a crash then never sends it twice), a copy is cached
+            let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
+            self.db_ok(d);
+            let ext = str_of(&r.payload, "ext").unwrap_or("wav");
+            if let (Some(dir), Some(from)) = (self.dir.clone(), str_of(&r.payload, "path"))
+                && let Some(to) = cache_file(&dir, blob, ext)
+                && disk::copy(from.as_ref(), &to)
+            {
+                self.have.insert(blob.to_owned());
+            }
+            return;
+        }
         if let (Some(dir), Some(r)) = (self.dir.clone(), row) {
             let ext = str_of(&r.payload, "ext").unwrap_or("wav");
             // moved first: a crash after it finds the row's file gone and drops the row, never uploading twice

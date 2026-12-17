@@ -55,6 +55,10 @@ mod native {
         let _ = fs::remove_file(p);
     }
 
+    pub fn copy(from: &Path, to: &Path) -> bool {
+        to.parent().is_none_or(|d| fs::create_dir_all(d).is_ok()) && fs::copy(from, to).is_ok()
+    }
+
     pub fn rename(from: &Path, to: &Path) -> bool {
         to.parent().is_none_or(|d| fs::create_dir_all(d).is_ok()) && fs::rename(from, to).is_ok()
     }
@@ -145,6 +149,9 @@ mod web {
     }
     pub fn remove(_: &Path) {}
     pub fn rename(_: &Path, _: &Path) -> bool {
+        false
+    }
+    pub fn copy(_: &Path, _: &Path) -> bool {
         false
     }
     pub fn scan(_: &Path) -> Scan {
