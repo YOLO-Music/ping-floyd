@@ -14,12 +14,17 @@ rm -rf "$out" && mkdir -p "$out/bin" "$out/dmg"
 cd "$root"
 
 archs=${ARCHS:-aarch64 x86_64}
-bins=()
+bins=() engines=()
 for arch in $archs; do
   cargo build --release --locked -p pf-desktop --target "$arch-apple-darwin" "$@"
+  # The audio engine's own process (#947), beside the app in Contents/MacOS: its child, so macOS counts its mic use
+  # as the app's (NSMicrophoneUsageDescription), and vpk signs it with the app's identity and entitlements.
+  cargo build --release --locked -p pf-engine --target "$arch-apple-darwin"
   bins+=("target/$arch-apple-darwin/release/pf-desktop")
+  engines+=("target/$arch-apple-darwin/release/pf-engine")
 done
 lipo -create -output "$out/bin/pf-desktop" "${bins[@]}"
+lipo -create -output "$out/bin/pf-engine" "${engines[@]}"
 sed "s/VERSION/$version/g" "$here/Info.plist" > "$out/Info.plist"
 
 # Identity "-" is ad-hoc (codesign -s -), with the hardened runtime, as today's app. The bundle id comes from Info.plist.
@@ -32,12 +37,20 @@ ditto -x -k "$out/releases/PingFloydNext-osx-Portable.zip" "$out/dmg"
 ln -s /Applications "$out/dmg/Applications"
 hdiutil create -volname "Ping Floyd Next" -srcfolder "$out/dmg" -format UDZO -ov "$out/PingFloydNext-$version.dmg"
 
-# Self-check: signed and sealed, Next's own id, every arch, the mic/camera entitlements and never DYLD variables.
+# Self-check: signed and sealed, Next's own id, every arch of both executables, the mic and plug-in entitlements on
+# each and never DYLD variables, and the engine starting from inside the bundle.
 app="$out/dmg/Ping Floyd Next.app"
 codesign --verify --deep --strict "$app"
 [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = app.pingfloyd.next ]
-lipo "$app/Contents/MacOS/pf-desktop" -verify_arch ${archs//aarch64/arm64}
-ents=$(codesign -d --entitlements - --xml "$app" 2>/dev/null)
-grep -q device.audio-input <<<"$ents"
-if grep -q allow-dyld <<<"$ents"; then echo "DYLD variables must stay blocked" >&2; exit 1; fi
+for exe in pf-desktop pf-engine; do
+  lipo "$app/Contents/MacOS/$exe" -verify_arch ${archs//aarch64/arm64}
+done
+for code in "$app" "$app/Contents/MacOS/pf-engine"; do # the engine opens the device and loads plug-ins: same rights
+  ents=$(codesign -d --entitlements - --xml "$code" 2>/dev/null)
+  grep -q device.audio-input <<<"$ents"
+  grep -q disable-library-validation <<<"$ents"
+  if grep -q allow-dyld <<<"$ents"; then echo "DYLD variables must stay blocked" >&2; exit 1; fi
+done
+# It starts from the bundle: no arguments is a usage error, not a crash or a missing library.
+if "$app/Contents/MacOS/pf-engine" 2>&1 | grep -q -- '--shm is required'; then :; else echo "pf-engine didn't start" >&2; exit 1; fi
 echo "ok: $out/PingFloydNext-$version.dmg"

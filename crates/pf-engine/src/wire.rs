@@ -234,6 +234,19 @@ pub enum InsertSpec {
         #[serde(default)]
         controller: Vec<u8>,
     },
+    /// An Audio Unit (Mac only; elsewhere the engine answers `Failed`), by its component description.
+    /// The fields are Apple's `AudioComponentDescription` names: `kind` is this enum's tag.
+    Au {
+        /// Its type code (`aufx`, `aumf`), as a big-endian four-char code.
+        component_type: u32,
+        /// Its subtype code.
+        sub_type: u32,
+        /// Its manufacturer code.
+        manufacturer: u32,
+        /// Its saved state: the `ClassInfo` binary plist pf-plugins' `AuPlugin::state` writes, if any.
+        #[serde(default)]
+        state: Vec<u8>,
+    },
     /// Test-only: aborts the engine process on its first block (the crash-marker test). Refused unless the
     /// engine was started with `--test-inserts`.
     TestAbort,
@@ -373,6 +386,30 @@ mod tests {
             assert_eq!(read::<Request>(&mut input).unwrap().as_ref(), Some(m));
         }
         assert_eq!(read::<Request>(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn an_audio_unit_slot_round_trips_tagged_au() {
+        let slot = super::SlotSpec {
+            uid: "au:aufx:dely:appl".into(),
+            name: "AUDelay".into(),
+            insert: super::InsertSpec::Au {
+                component_type: u32::from_be_bytes(*b"aufx"),
+                sub_type: u32::from_be_bytes(*b"dely"),
+                manufacturer: u32::from_be_bytes(*b"appl"),
+                state: vec![0x62, 0x70, 0x6c, 0x69],
+            },
+            bypass: false,
+        };
+        let json = serde_json::to_string(&slot).unwrap();
+        assert!(json.contains(r#""kind":"au""#), "{json}");
+        assert_eq!(serde_json::from_str::<super::SlotSpec>(&json).unwrap(), slot);
+        let stateless =
+            r#"{"uid":"u","name":"n","insert":{"kind":"au","component_type":1,"sub_type":2,"manufacturer":3}}"#;
+        assert!(
+            serde_json::from_str::<super::SlotSpec>(stateless).is_ok(),
+            "the state is optional"
+        );
     }
 
     #[test]

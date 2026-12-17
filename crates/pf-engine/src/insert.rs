@@ -2,7 +2,8 @@
 //! marker in shared memory names the slot while it runs.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Release;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::{Relaxed, Release};
 
 use pf_audio::{Insert, Planar};
 use pf_plugins::Processor;
@@ -35,18 +36,38 @@ impl Insert for Marked {
     }
 }
 
-/// A VST3 plug-in's processor. `token` tells the engine when this is gone, so it can release the `Plugin`
-/// after it (the processor must go first); fields drop in order.
-pub(crate) struct PluginInsert {
-    processor: Processor,
-    latency: usize,
+/// A hosted plug-in's processor for the audio thread: VST3's or an Audio Unit's, which both give finite output (a
+/// failed block is silence).
+pub(crate) trait Run: Send {
+    fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error>;
+}
+
+impl Run for Processor {
+    fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error> {
+        self.process(input, output)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Run for pf_plugins::mac::AuProcessor {
+    fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error> {
+        self.process(input, output)
+    }
+}
+
+/// A plug-in's processor. `token` tells the engine when this is gone, so it can release the instance after it
+/// (the processor must go first); `latency` is the instance's, which the engine updates when the plug-in says it
+/// changed; fields drop in order.
+pub(crate) struct PluginInsert<P> {
+    processor: P,
+    latency: Arc<AtomicUsize>,
     /// The block's input, copied out so the plug-in writes the block in place.
     scratch: Vec<f32>,
     _token: Arc<()>,
 }
 
-impl PluginInsert {
-    pub(crate) fn new(processor: Processor, latency: usize, token: Arc<()>) -> Self {
+impl<P> PluginInsert<P> {
+    pub(crate) fn new(processor: P, latency: Arc<AtomicUsize>, token: Arc<()>) -> Self {
         Self {
             processor,
             latency,
@@ -56,7 +77,7 @@ impl PluginInsert {
     }
 }
 
-impl Insert for PluginInsert {
+impl<P: Run> Insert for PluginInsert<P> {
     fn process(&mut self, audio: &mut Planar<'_>) {
         let n = audio.frames();
         if n > BLOCK {
@@ -70,11 +91,11 @@ impl Insert for PluginInsert {
         l_in[..n].copy_from_slice(l);
         r_in[..n].copy_from_slice(r);
         // An error leaves what the plug-in wrote; nothing to log from here (ADR-032).
-        let _ = self.processor.process(&[&l_in[..n], &r_in[..n]], &mut [l, r]);
+        let _ = self.processor.run(&[&l_in[..n], &r_in[..n]], &mut [l, r]);
     }
 
     fn latency_frames(&self) -> usize {
-        self.latency
+        self.latency.load(Relaxed)
     }
 }
 

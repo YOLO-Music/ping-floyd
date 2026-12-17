@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering::Release};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed, Ordering::Release};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use pf_audio::{
     Strip, StripIndex,
 };
 use pf_audio_io::{Backend, DeviceId, Stream};
-use pf_plugins::{ClassId, Module, Plugin, PluginState};
+use pf_plugins::{ClassId, Module, Plugin, PluginState, Restart};
 
 use crate::Error;
 use crate::callback::Callback;
@@ -29,10 +29,49 @@ use crate::wire::{
 /// How often the main thread drops garbage, copies meters and pumps editor windows when no request comes.
 const TICK: Duration = Duration::from_millis(5);
 
-/// A built slot: its plug-in instance, if hosted, with the token its processor holds.
+/// A built slot: its plug-in instance, if hosted.
 type Built = Option<Hosted>;
-/// A hosted plug-in, with the token its processor holds.
-type Hosted = (Plugin, Arc<()>);
+
+/// A hosted plug-in on the main thread, with what its processor shares: the token that says it's still out, and
+/// the latency it reports.
+struct Hosted {
+    instance: Instance,
+    token: Arc<()>,
+    latency: Arc<AtomicUsize>,
+}
+
+/// A plug-in instance: VST3, or an Audio Unit on the Mac. One type for the editor and restart handling.
+enum Instance {
+    Vst3(Plugin),
+    #[cfg(target_os = "macos")]
+    Au(pf_plugins::mac::AuPlugin),
+}
+
+impl Instance {
+    fn open_editor(&mut self, title: &str) -> Result<(), pf_plugins::Error> {
+        match self {
+            Self::Vst3(p) => p.open_editor(title),
+            #[cfg(target_os = "macos")]
+            Self::Au(p) => p.open_editor(title),
+        }
+    }
+
+    fn take_restart_flags(&mut self) -> Restart {
+        match self {
+            Self::Vst3(p) => p.take_restart_flags(),
+            #[cfg(target_os = "macos")]
+            Self::Au(p) => p.take_restart_flags(),
+        }
+    }
+
+    fn latency_frames(&self) -> usize {
+        match self {
+            Self::Vst3(p) => p.latency_frames() as usize,
+            #[cfg(target_os = "macos")]
+            Self::Au(p) => p.latency_frames() as usize,
+        }
+    }
+}
 
 /// The open device.
 struct Running {
@@ -308,7 +347,7 @@ impl Host {
             .get_mut(strip)
             .and_then(|l| l.get_mut(slot)?.as_mut()?.as_mut());
         let opened = match (plugin, name) {
-            (Some((plugin, _)), Some(name)) => plugin.open_editor(&name).map_err(|e| e.to_string()),
+            (Some(hosted), Some(name)) => hosted.instance.open_editor(&name).map_err(|e| e.to_string()),
             _ => Err("no plug-in in that slot".into()),
         };
         if let Err(reason) = opened {
@@ -329,6 +368,12 @@ impl Host {
                 component,
                 controller,
             } => load_vst3(bundle, class, component, controller).map(|(insert, built)| (insert, Some(built))),
+            InsertSpec::Au {
+                component_type,
+                sub_type,
+                manufacturer,
+                state,
+            } => load_au(*component_type, *sub_type, *manufacturer, state).map(|(insert, built)| (insert, Some(built))),
         };
         self.shared.loading.store(0, Release);
         match made {
@@ -398,13 +443,26 @@ impl Host {
                 self.emit(e);
             }
         }
+        self.restarts();
         self.retire();
         os::pump_windows();
     }
 
+    /// Acts on what plug-ins asked since the last tick: a new latency goes to their insert, which the engine
+    /// reads each block for the compensation (ADR-030).
+    /// shortcut: a bus or setup change (`needs_reactivation` without a latency change) isn't acted on yet; it
+    /// needs the processor back before `activate`, as a device change does. Upgrade when a plug-in needs it.
+    fn restarts(&mut self) {
+        for hosted in self.live.iter_mut().flatten().flatten().flatten() {
+            if hosted.instance.take_restart_flags().latency_changed() {
+                hosted.latency.store(hosted.instance.latency_frames(), Relaxed);
+            }
+        }
+    }
+
     /// Releases the plug-ins whose processor has come back and been dropped (the processor must go first).
     fn retire(&mut self) {
-        self.retired.retain(|(_, token)| Arc::strong_count(token) > 1);
+        self.retired.retain(|h| Arc::strong_count(&h.token) > 1);
     }
 
     fn write_live(&self) {
@@ -447,9 +505,46 @@ fn load_vst3(
     let processor = plugin
         .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
         .map_err(|e| e.to_string())?;
-    let token = Arc::new(());
-    let insert = PluginInsert::new(processor, plugin.latency_frames() as usize, Arc::clone(&token));
-    Ok((Box::new(insert), (plugin, token)))
+    hosted(Instance::Vst3(plugin), processor)
+}
+
+/// The insert for `processor` and the instance that stays on the main thread.
+fn hosted<P: crate::insert::Run + 'static>(
+    instance: Instance,
+    processor: P,
+) -> Result<(Box<dyn Insert>, Hosted), String> {
+    let (token, latency) = (Arc::new(()), Arc::new(AtomicUsize::new(instance.latency_frames())));
+    let insert = PluginInsert::new(processor, Arc::clone(&latency), Arc::clone(&token));
+    Ok((
+        Box::new(insert),
+        Hosted {
+            instance,
+            token,
+            latency,
+        },
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn load_au(kind: u32, sub: u32, maker: u32, state: &[u8]) -> Result<(Box<dyn Insert>, Hosted), String> {
+    use pf_plugins::mac::{AuId, AuPlugin};
+    let mut plugin = AuPlugin::new(AuId { kind, sub, maker }).map_err(|e| e.to_string())?;
+    if !state.is_empty() {
+        let state = PluginState {
+            component: state.to_vec(),
+            controller: Vec::new(),
+        };
+        plugin.set_state(&state).map_err(|e| e.to_string())?;
+    }
+    let processor = plugin
+        .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
+        .map_err(|e| e.to_string())?;
+    hosted(Instance::Au(plugin), processor)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn load_au(_: u32, _: u32, _: u32, _: &[u8]) -> Result<(Box<dyn Insert>, Hosted), String> {
+    Err("Audio Units are Mac only".into())
 }
 
 fn buffer(frames: u32) -> Result<BufferSize, String> {

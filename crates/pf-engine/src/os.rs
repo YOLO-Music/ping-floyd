@@ -247,6 +247,36 @@ pub(crate) fn pump_windows() {
     }
 }
 
-/// Editors are Windows-only in pf-plugins so far: nothing to pump.
-#[cfg(not(windows))]
+/// Runs the main thread's AppKit events, so plug-in editors (VST3 and AU) draw and take input. Never blocks: at
+/// most `TICK`'s worth of events, so an editor that keeps posting can't stall the engine's requests. The first call
+/// makes the engine an accessory app: windows of its own, no Dock icon or menu bar.
+#[cfg(target_os = "macos")]
+pub(crate) fn pump_windows() {
+    use std::time::{Duration, Instant};
+
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
+    use objc2_foundation::NSDefaultRunLoopMode;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return; // a test's engine on another thread: no editors there
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    if app.activationPolicy() != NSApplicationActivationPolicy::Accessory {
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.finishLaunching();
+    }
+    let end = Instant::now() + Duration::from_millis(5);
+    while Instant::now() < end {
+        // SAFETY: on the main thread; a nil date returns at once; the mode is AppKit's own constant.
+        let event = unsafe {
+            app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, None, NSDefaultRunLoopMode, true)
+        };
+        let Some(event) = event else { break };
+        app.sendEvent(&event);
+    }
+}
+
+/// No editors elsewhere: nothing to pump.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn pump_windows() {}
