@@ -9,11 +9,15 @@ use crate::Kernel;
 pub const TARGET_DB: f32 = -20.0;
 /// The lowest and highest gain it applies, dB.
 pub const RANGE_DB: (f32, f32) = (-12.0, 24.0);
-/// Under this level (dBFS RMS) it holds its gain: a pause, or the gate closed.
-const FLOOR_DB: f32 = -55.0;
+/// Under this level (dBFS RMS) it holds its gain: a pause, the gate closed, or (gate off) a room's hiss or fan.
+const FLOOR_DB: f32 = -45.0;
 /// dB per second up, and down (faster, so a shout comes down within a word or two).
 const UP_DB_S: f32 = 3.0;
 const DOWN_DB_S: f32 = 12.0;
+/// dB per second down while the fast level is [`OVER_DB`] over the target: a shout after a quiet stretch comes
+/// down within a syllable, so Hear and takes (no Protect there) aren't run hot.
+const FAST_DB_S: f32 = 60.0;
+const OVER_DB: f32 = 10.0;
 /// Within this many dB of the target it leaves the gain alone, so it never hunts.
 const DEAD_DB: f32 = 2.0;
 /// The level detector's time constant, seconds.
@@ -39,10 +43,12 @@ pub struct AutoLevel {
     k_now: f32,
     up: f32,
     down: f32,
+    fast: f32,
     /// Powers: the floor, and the dead band's bottom and top.
     floor: f32,
     low: f32,
     high: f32,
+    over: f32,
     min: f32,
     max: f32,
 }
@@ -61,9 +67,11 @@ impl AutoLevel {
             k_now: smooth(PAUSE_S),
             up: step(UP_DB_S),
             down: 1.0 / step(DOWN_DB_S),
+            fast: 1.0 / step(FAST_DB_S),
             floor: power(FLOOR_DB),
             low: power(TARGET_DB - DEAD_DB),
             high: power(TARGET_DB + DEAD_DB),
+            over: power(TARGET_DB + OVER_DB),
             min: 10f32.powf(RANGE_DB.0 / 20.0),
             max: 10f32.powf(RANGE_DB.1 / 20.0),
         }
@@ -86,8 +94,11 @@ impl Kernel for AutoLevel {
         }
         if self.now > self.floor && self.level > self.floor {
             let out = self.level * self.gain * self.gain;
-            if out < self.low {
+            // up only once the slow level has caught up with the fast one: no creep at each phrase's start
+            if out < self.low && self.now * self.gain * self.gain < self.low {
                 self.gain = (self.gain * self.up).min(self.max);
+            } else if self.now * self.gain * self.gain > self.over {
+                self.gain = (self.gain * self.fast).max(self.min);
             } else if out > self.high {
                 self.gain = (self.gain * self.down).max(self.min);
             }
@@ -102,7 +113,7 @@ impl Kernel for AutoLevel {
 
 #[cfg(test)]
 mod tests {
-    use super::{AutoLevel, RANGE_DB, TARGET_DB};
+    use super::{AutoLevel, TARGET_DB};
     use crate::Fx;
     use crate::tests::{SR, sine};
 
@@ -166,8 +177,16 @@ mod tests {
     }
 
     #[test]
-    fn it_tops_out_at_its_range() {
-        let (fx, _, _) = ride(0.003); // −53 dBFS: over the floor, 33 dB under the target
-        assert!((fx.kernel().gain_db() - RANGE_DB.1).abs() < 0.01);
+    fn a_shout_after_a_quiet_stretch_comes_down_within_half_a_second() {
+        let (mut fx, _, _) = ride(0.0141); // about +18 dB
+        let mut shout = sine(220.0, 0.447, 24_000); // −10 dBFS for 0.5 s
+        fx.process(&mut shout, None);
+        assert!(fx.kernel().gain_db() < 2.0, "still {} dB", fx.kernel().gain_db());
+    }
+
+    #[test]
+    fn room_noise_with_the_gate_off_is_left_alone() {
+        let (fx, _, _) = ride(0.004_5); // −50 dBFS: a fan, under the floor
+        assert_eq!(fx.kernel().gain_db(), 0.0);
     }
 }

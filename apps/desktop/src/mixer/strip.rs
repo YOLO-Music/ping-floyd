@@ -210,13 +210,13 @@ impl MixerWindow {
             // Auto level: a toggle right here, showing the gain it applies now
             let on = g.auto_level;
             let db = if on {
-                self.auto_db.get(i).copied().unwrap_or(0.0)
+                self.auto_db.get(i).copied().unwrap_or(0.0).round()
             } else {
                 0.0
             };
-            let sign = if db >= 0.5 {
+            let sign = if db > 0.0 {
                 "+"
-            } else if db <= -0.5 {
+            } else if db < 0.0 {
                 "−"
             } else {
                 ""

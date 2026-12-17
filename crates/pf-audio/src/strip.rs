@@ -272,6 +272,9 @@ impl Strip {
 
     pub(crate) fn auto_level_on(&mut self, on: bool) {
         if let Some(a) = &mut self.auto {
+            if on && a.is_bypassed() {
+                a.reset(); // starts again from 0 dB: no fade into a gain found long ago
+            }
             a.set_bypass(!on);
         }
     }

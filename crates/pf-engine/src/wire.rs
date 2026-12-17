@@ -560,7 +560,8 @@ pub struct GateSpec {
     /// Strong noise suppression (`RNNoise`) ahead of the gate; it adds 10 ms to this strip. Off, it passes as is.
     #[serde(default)]
     pub strong: bool,
-    /// Auto level (a slow gain rider) after the gate. Off, it passes as is.
+    /// Auto level (a slow gain rider) after the gate. Off, it passes as is. Off when missing; pf-core always sends
+    /// it (on unless saved off).
     #[serde(default)]
     pub auto_level: bool,
 }
