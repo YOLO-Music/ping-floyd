@@ -175,11 +175,9 @@ impl Loader {
             }
             let stem = t.stem.filter(|&k| k < STEMS);
             song.stems |= stem.is_some();
-            // a stem's gain and pan are its strip's fader and pan, after the rack
-            let (gain, pan) = if stem.is_some() { (1.0, 0.0) } else { (t.gain, t.pan) };
             song.tracks.push(Track {
-                gain: gain as f32,
-                bal: [(1.0 - pan).min(1.0) as f32, (1.0 + pan).min(1.0) as f32],
+                gain: t.gain as f32,
+                bal: [(1.0 - t.pan).min(1.0) as f32, (1.0 + t.pan).min(1.0) as f32],
                 mono: t.mono,
                 pieces,
                 stem,
@@ -907,7 +905,7 @@ impl Player {
                     }
                     m = m.min((b - at) as usize);
                 }
-                mix_track(track, at, m, offset + done, &mut left, &mut right);
+                mix_track(track, at, m, offset + done, &mut left, &mut right, true);
                 done += m;
             }
         }
@@ -1053,7 +1051,7 @@ fn mix(
 ) {
     // without stems (a block past STEM_FRAMES) a stem track plays on the pair, dry, rather than not at all
     for track in song.tracks.iter().filter(|t| !stems || t.stem.is_none()) {
-        mix_track(track, from, frames, offset, left, right);
+        mix_track(track, from, frames, offset, left, right, false);
     }
 }
 
@@ -1065,7 +1063,14 @@ fn mix_track(
     offset: usize,
     left: &mut Option<&mut [f32]>,
     right: &mut Option<&mut [f32]>,
+    stem: bool,
 ) {
+    // into a stem at unity: its gain and pan are its strip's fader and pan, after the rack
+    let (gain, bal) = if stem {
+        (1.0, [1.0, 1.0])
+    } else {
+        (track.gain, track.bal)
+    };
     {
         for piece in &track.pieces {
             let end = piece.start + piece.len;
@@ -1078,7 +1083,7 @@ fn mix_track(
                 if to_end < piece.fade_out {
                     level *= to_end as f64 / piece.fade_out as f64;
                 }
-                let (level, i) = (level as f32 * track.gain, (piece.at + into) as usize);
+                let (level, i) = (level as f32 * gain, (piece.at + into) as usize);
                 let first = piece.audio[0][i] * level;
                 let second = piece.audio.get(1).map(|ch| ch[i] * level);
                 let pair = if track.mono {
@@ -1089,10 +1094,10 @@ fn mix_track(
                 };
                 let frame = offset + (at - from) as usize;
                 if let Some(out) = left.as_deref_mut().and_then(|side| side.get_mut(frame)) {
-                    *out += pair[0] * track.bal[0];
+                    *out += pair[0] * bal[0];
                 }
                 if let Some(out) = right.as_deref_mut().and_then(|side| side.get_mut(frame)) {
-                    *out += pair[1] * track.bal[1];
+                    *out += pair[1] * bal[1];
                 }
             }
         }
@@ -1200,6 +1205,20 @@ mod tests {
         assert_eq!(sl[32], ramp[0], "then from its start, as the playhead will be");
         assert_eq!(sr[39], ramp[7]);
         assert_eq!(sr[40], ramp[8], "the playhead wrapped: 8 ahead of 0");
+    }
+
+    #[test]
+    fn a_stem_is_read_ahead_by_its_strips_latency_which_follows_it_through_a_rebuild() {
+        use crate::wire::InputSpec;
+        let mut c = super::Control::start().unwrap();
+        c.stems([InputSpec::Mono(0), InputSpec::Jam(0)]);
+        c.chain(1, 64);
+        assert_eq!(c.ahead[0], 64);
+        c.remap(&[Some(1), None]); // the jam strip moved up; a new strip came in after it
+        c.stems([InputSpec::Jam(0), InputSpec::Mono(0)]);
+        assert_eq!(c.ahead[0], 64, "carried with its strip");
+        c.remap(&[None, Some(0)]);
+        assert_eq!(c.ahead[0], 0, "a new strip has none until it reports");
     }
 
     #[test]

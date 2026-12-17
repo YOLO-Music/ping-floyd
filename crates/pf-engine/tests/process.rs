@@ -1297,6 +1297,7 @@ fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_devic
 /// reaches the call and never plays on the pair as well.
 #[test]
 fn a_stem_track_plays_through_its_jam_strip_only() {
+    let (mut client, notices, mut reader) = start("stem", &[]); // first: it empties the folder
     let dir = state_dir("stem");
     std::fs::create_dir_all(&dir).unwrap();
     let wav = dir.join("take.wav");
@@ -1305,7 +1306,6 @@ fn a_stem_track_plays_through_its_jam_strip_only() {
         pf_files::wav_bytes(&[vec![0.5_f32; 96_000]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
     )
     .unwrap();
-    let (mut client, notices, mut reader) = start("stem", &[]);
     let mut played = client.played_reader().unwrap();
     let jam = client.jam();
     let mut rack = strip(vec![]);

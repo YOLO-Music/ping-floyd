@@ -731,6 +731,9 @@ impl Mixer {
     /// The racks for `tracks` of `song`: a kept track keeps its strip (its plug-ins run on), a new one loads its
     /// saved rack.
     fn jam_racks(&mut self, song: &str, tracks: Vec<JamRack>, st: &impl Storage) -> Vec<EngineChange> {
+        let same = self.jam.len() == tracks.len()
+            && (self.jam.iter().zip(&tracks))
+                .all(|(s, t)| s.input.key.as_deref() == Some(&format!("jam-{song}-{}", t.track)));
         let mut old = std::mem::take(&mut self.jam);
         for t in tracks {
             let key = format!("jam-{song}-{}", t.track);
@@ -747,12 +750,24 @@ impl Mixer {
             strip.input.pan = Some(t.pan.clamp(-1.0, 1.0));
             self.jam.push(strip);
         }
-        vec![self.layout()]
+        if !same {
+            return vec![self.layout()];
+        }
+        // the same racks: only their volumes and pans
+        let n = self.strips.len();
+        (self.jam_shown().iter().enumerate())
+            .map(|(k, s)| EngineChange::Mix {
+                strip: n + k,
+                mix: self.jam_strip(k, s).mix,
+            })
+            .collect()
     }
 
     /// The strip at engine place `i`: the mixer's, then the jam's.
     fn place(&self, i: usize) -> Option<&Strip> {
-        self.strips.get(i).or_else(|| self.jam.get(i - self.strips.len()))
+        self.strips
+            .get(i)
+            .or_else(|| self.jam_shown().get(i - self.strips.len()))
     }
 
     fn place_mut(&mut self, i: usize) -> Option<&mut Strip> {
@@ -760,7 +775,8 @@ impl Mixer {
         if i < n {
             self.strips.get_mut(i)
         } else {
-            self.jam.get_mut(i - n)
+            let shown = self.jam_shown().len();
+            self.jam[..shown].get_mut(i - n)
         }
     }
 
@@ -844,7 +860,7 @@ impl Mixer {
     /// A slot's strip by id, the jam's racks too: its engine place.
     fn slot_at(&self, id: StripId) -> Option<usize> {
         self.at(id)
-            .or_else(|| (self.jam.iter().position(|s| s.id == id)).map(|k| self.strips.len() + k))
+            .or_else(|| (self.jam_shown().iter().position(|s| s.id == id)).map(|k| self.strips.len() + k))
     }
 
     /// Applies one command, saves what it changed, and gives what the engine must hear.
