@@ -724,7 +724,10 @@ test(
       // 2.5 MB for every room together: one room's 1.5 MB riff leaves another room 1 MB, open tickets counted
       const [a] = await member('q1', 'alice', '198.51.100.62');
       const { ticket: ta } = await riff(a, 1.5 * MB, 1);
-      assert.equal((await post('q1', ta, 1.5 * MB)).status, 200);
+      const landed = await post('q1', ta, 1.5 * MB);
+      assert.equal(landed.status, 200);
+      const { blob } = await landed.json();
+      assert.deepEqual(await (await post('q1', ta, 10)).json(), { blob }, 'a retry whose answer was lost: the same blob (#1078)');
       const { msg } = await a.next('chat');
       const [b] = await member('q2', 'bob', '198.51.100.63');
       assert.equal((await riff(b, 1.5 * MB, 2)).error, 'The server is full of recordings (all rooms together): delete a song, some takes or riffs first.');
@@ -2059,7 +2062,7 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   assert.equal(up.status, 200);
   assert.equal(up.headers.get('access-control-allow-origin'), '*');
   const { blob } = await up.json();
-  assert.equal((await http(`/jam/${t1}`, { method: 'POST', body: new Uint8Array(10) })).status, 403); // one use
+  assert.deepEqual(await (await http(`/jam/${t1}`, { method: 'POST', body: new Uint8Array(10) })).json(), { blob }); // one use: a retry gets its blob (#1078)
   const song = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length)).song;
   const clip = song.tracks[0].clips[0];
   assert.deepEqual([clip.blob, clip.by, clip.ext, clip.size, clip.lane, clip.in, clip.lanes.length], [blob, 'bob', 'flac', big.length, 1, 128 + 96000, 2]);

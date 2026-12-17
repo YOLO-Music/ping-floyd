@@ -1039,7 +1039,7 @@ impl MixerWindow {
                 }),
         );
         // empty, or not: the free ones are one click away (Windows: BYOD and ChowTapeModel come from their sites)
-        p = p.when(!super::fx_install::pinned().is_empty(), |p| {
+        p = p.when(!super::fx_install::pinned().is_empty() && !self.scanning, |p| {
             p.child(
                 chip(
                     ("get-free-effects", at.strip.0 * 100 + at.slot as u32),
@@ -1054,6 +1054,35 @@ impl MixerWindow {
                     let t = this.clone();
                     move |_, _, cx| {
                         t.update(cx, super::MixerWindow::get_free_effects).ok();
+                    }
+                }),
+            )
+        });
+        // the amp comes from the user's own TONE3000 plug-in: without it, the link and a rescan
+        let has_t3k = self.vm.plugins.iter().any(|x| {
+            format!("{} {}", x.name, x.vendor)
+                .to_ascii_uppercase()
+                .contains("TONE3000")
+        });
+        p = p.when(!has_t3k && !self.scanning, |p| {
+            p.child(
+                chip(
+                    ("get-tone3000", at.strip.0 * 100 + at.slot as u32),
+                    "Install the TONE3000 plug-in (free)".into(),
+                    "Install the TONE3000 plug-in (free)".into(),
+                )
+                .on_click(|_, _, cx| crate::platform::open_url("https://www.tone3000.com/plugin/download", cx)),
+            )
+            .child(
+                chip(
+                    ("check-tone3000", at.strip.0 * 100 + at.slot as u32),
+                    "Check again for the plug-in".into(),
+                    "Check again".into(),
+                )
+                .on_click({
+                    let t = this.clone();
+                    move |_, _, cx| {
+                        t.update(cx, super::MixerWindow::rescan).ok();
                     }
                 }),
             )

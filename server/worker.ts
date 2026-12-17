@@ -59,6 +59,7 @@ const OFFLINE_MAX = 100; // signed-in accounts listed as Offline (#610; OFFLINE_
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
 const DAY = 864e5;
+const DONE_MS = 3600e3; // a landed upload's ticket answers a retry with its blob this long (#1078; the app retries within ~15 min)
 // The free plan's ~100k Durable Object rows written a day are the whole account's (#523): one address sends at most
 // ADDR_WRITES messages that write a UTC day in each room (spend: a join or resume is one, a wrong password WRONG_COST), and
 // makes at most ROOMS_MADE rooms in a room's lifetime (the quota object's made), so it costs at most ~5 x 1000 x ~3 rows a
@@ -959,7 +960,8 @@ export class Room extends DurableObject {
     const { drive } = change;
     const now = Date.now();
     const open = await this.ctx.storage.list({ prefix: 'jamUp:' });
-    const spent = [...open].filter(([, t]) => now > t.until).map(([k]) => k);
+    const done = await this.ctx.storage.list({ prefix: 'jamDone:' });
+    const spent = [...open, ...done].filter(([, t]) => now > t.until).map(([k]) => k);
     if (spent.length) await this.ctx.storage.delete(spent.slice(0, 128)); // the most one delete takes
     if ([...open.values()].filter((t) => t.id === me.id && now <= t.until).length >= JAM.TICKETS) return { error: `You have ${JAM.TICKETS} uploads going: wait for one to finish.` };
     // a chat file's rows count in the daily write budget (#523): ~1 a MB, on top of this message's 1
@@ -988,7 +990,12 @@ export class Room extends DurableObject {
     const ticket = str(msg.ticket).slice(0, 40);
     const key = `jamUp:${ticket}`;
     const up = await this.ctx.storage.get(key);
-    if (!up?.drive) return fail('That upload ticket was used, or is unknown.');
+    if (!up?.drive) {
+      // a retry of a confirmation whose answer was lost (#1078): the same file, answered again
+      const done = await this.ctx.storage.get(`jamDone:${ticket}`);
+      if (done?.blob && done.blob === str(msg.file) && Date.now() <= done.until) return this.send(ws, { t: 'jamTicket', req, blob: done.blob });
+      return fail('That upload ticket was used, or is unknown.');
+    }
     await this.ctx.storage.delete(key); // one use
     const file = str(msg.file);
     const has = (songs) => jamFiles(songs).some((f) => f.blob === file);
@@ -1016,6 +1023,7 @@ export class Room extends DurableObject {
     const change: any = up.move ? jamMove(songs, up, file, { locks: jamLocksOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget(true));
     if (change.error) return refuse(change.error);
     await this.core().jamDone(change, this.ticketOwner(up));
+    await this.ctx.storage.put(`jamDone:${ticket}`, { blob: file, until: Date.now() + DONE_MS });
     this.send(ws, { t: 'jamTicket', req, blob: file });
   }
   // A stored blob's MD5 (hex, as Drive's md5Checksum), a 1 MB row at a time; null: no rows (gone)
@@ -1191,7 +1199,12 @@ export class Room extends DurableObject {
     if (ticket && req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Max-Age': '86400' } });
     if (!ticket || req.method !== 'POST') return no(404, 'Not found.');
     const up = await this.ctx.storage.get(`jamUp:${ticket}`);
-    if (!up) return no(403, 'That upload ticket was used, or is unknown.');
+    if (!up) {
+      // a retry of an upload whose answer was lost (#1078): its blob, never a second copy
+      const done = await this.ctx.storage.get(`jamDone:${ticket}`);
+      if (!done || Date.now() > done.until) return no(403, 'That upload ticket was used, or is unknown.');
+      return done.blob ? Response.json({ blob: done.blob }, { headers: cors }) : no(409, 'That upload is still on its way.');
+    }
     if (up.drive) return no(403, 'That upload goes to Google Drive.'); // a Drive ticket skips the room's caps
     await this.ctx.storage.delete(`jamUp:${ticket}`); // one use
     if (Date.now() > up.until) {
@@ -1203,6 +1216,7 @@ export class Room extends DurableObject {
       return no(413, 'Bigger than announced.');
     }
     const me = this.ticketOwner(up);
+    await this.ctx.storage.put(`jamDone:${ticket}`, { until: Date.now() + JAM.TICKET_MS }); // a retry meanwhile waits; a lost one frees it soon
     this.jamUploading = (this.jamUploading ?? 0) + 1; // join's cleanup waits
     const id = crypto.randomUUID(); // never reused
     const buf = new Uint8Array(JAM.CHUNK);
@@ -1248,11 +1262,13 @@ export class Room extends DurableObject {
       if (change.entry)
         await this.core().post(change.entry); // a riff or a chat file: its chat message
       else await this.core().jamDone(change, me);
+      await this.ctx.storage.put(`jamDone:${ticket}`, { blob: id, until: Date.now() + DONE_MS });
       return Response.json({ blob: id }, { headers: cors });
     } catch (e) {
       try {
         this.sql('DELETE FROM jam_chunks WHERE blob = ?', id);
       } catch {}
+      await this.ctx.storage.delete(`jamDone:${ticket}`); // nothing landed: a retry asks a new ticket
       if (e.status) return no(e.status, e.error);
       console.error('jam upload failed', e); // e.g. SQLITE_FULL: the account's storage is used up
       return no(507, 'The room is full: delete a song or some takes, then try again.');

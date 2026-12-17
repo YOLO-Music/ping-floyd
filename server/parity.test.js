@@ -1097,15 +1097,20 @@ const cases = {
     const bytes = Buffer.alloc(2000, 7);
     bytes.write('\xff\xfb\x90\x64', 0, 'latin1'); // an MPEG frame header: riffs are mp3
     const t1 = await ticket(1);
-    const bad = await fetch(`${base}/${await ticket(2)}`, { method: 'POST', body: Buffer.alloc(2000, 7) });
+    const t2 = await ticket(2);
+    const bad = await fetch(`${base}/${t2}`, { method: 'POST', body: Buffer.alloc(2000, 7) });
     assert.deepEqual([bad.status, await bad.json()], [415, { error: "That file isn't mp3 audio." }]);
+    const retry = await fetch(`${base}/${t2}`, { method: 'POST', body: Buffer.alloc(2000, 7) }); // nothing landed: a new ticket's needed
+    assert.deepEqual([retry.status, await retry.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
     const up = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes });
     assert.equal(up.status, 200);
     const { blob } = await up.json();
     const { msg } = await b.next('chat');
     assert.deepEqual([msg.text, msg.name, msg.riff], ['🎸 Riff (0:03)', 'alice', { blob, ext: 'mp3', size: 2000, length: 2.5, peaks: [0.25, 0.75] }]);
-    const again = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes });
-    assert.deepEqual([again.status, await again.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
+    const again = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes }); // a retry whose answer was lost (#1078)
+    assert.deepEqual([again.status, await again.json()], [200, { blob }], 'the same blob, not a second riff');
+    const unknown = await fetch(`${base}/${t1}x`, { method: 'POST', body: bytes });
+    assert.deepEqual([unknown.status, await unknown.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
     const down = await fetch(`${base}/blob/${blob}?key=${b.welcome.jamKey}`);
     assert.deepEqual([down.status, Buffer.from(await down.arrayBuffer()).equals(bytes)], [200, true]);
     const no = await fetch(`${base}/blob/${blob}?key=nope`);
