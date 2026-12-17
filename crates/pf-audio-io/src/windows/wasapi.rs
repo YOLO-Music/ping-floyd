@@ -391,7 +391,7 @@ fn init_exclusive(
             Err(e) => return Err(e.into()),
         }
     }
-    Err(Error::Unsupported(format!("{rate} Hz in exclusive mode")))
+    Err(Error::Rate(None))
 }
 
 /// A Win32 event, closed on drop.
@@ -514,9 +514,7 @@ impl Session {
             WasapiMode::Shared => {
                 let mixed = mix.wave().nSamplesPerSec;
                 if mixed != rate {
-                    return Err(Error::Unsupported(format!(
-                        "{rate} Hz; Windows mixes this device at {mixed} Hz"
-                    )));
+                    return Err(Error::Rate(Some(mixed)));
                 }
                 if !shared_periods(&client, &mix)?.iter().any(|b| b.frames() == frames) {
                     return Err(Error::Unsupported(format!(
