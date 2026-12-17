@@ -1,0 +1,35 @@
+# The private test copy of Ping Floyd Next at https://next.shittydev.com (.github/workflows/next-test.yml deploys it;
+# owner steps: .claude/notes/next-test-site.md). Its own Worker and its own rooms: nothing here touches the real site's
+# rooms. Accounts are the real site's: ACCOUNTS is the ping-floyd Worker's Accounts object (script_name), so the same
+# sign-ins, the same Discord app and keys (they stay on ping-floyd: this Worker has no Discord secret) and the same list.
+# Private always (PRIVATE_SERVER): only accounts the real site's list allows (its ALLOWED_DISCORD, plus names added in the
+# app) join rooms here; with no list, nobody does. Free plan only: SQLite Durable Objects, static assets, a custom domain.
+name = "ping-floyd-next"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "next.shittydev.com", custom_domain = true }]
+
+[vars]
+PRIVATE_SERVER = "1"
+# Discord sends the browser back here (registered in the Discord app's OAuth2 > Redirects, 2026-12-17)
+DISCORD_REDIRECT = "https://next.shittydev.com/auth/discord"
+# the accounts (and the Discord keys) live in that Worker: Sign in with Discord is on here without keys of its own
+ACCOUNTS_WORKER = "ping-floyd"
+
+# Next's web app (apps/web: node apps/web/build.mjs); /room/*, /account/* and /auth/* match no file and reach the Worker
+[assets]
+directory = "../apps/web/dist"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[durable_objects.bindings]]
+name = "ACCOUNTS"
+class_name = "Accounts"
+script_name = "ping-floyd"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
