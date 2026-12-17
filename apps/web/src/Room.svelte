@@ -8,6 +8,7 @@
   import Voice from './Voice.svelte';
   import People from './People.svelte';
   import Sheet from './Sheet.svelte';
+  import { longpress } from './longpress.js';
 
   const self = $derived(me());
   const here = $derived(myVoice());
@@ -99,6 +100,15 @@
     closeDrawer();
     send('leave');
   }
+  // a room's menu in the rail (a long press or right-click; today's menu.ts roomItems, less what the web can't do yet)
+  let roomMenu = $state(null); // { room, forgetting }
+  let voiceMenu = $state(null); // a voice channel's menu in the drawer
+  const markRoomRead = () => channels.forEach((c) => c.unread && send('markRead', { channel: c.name }));
+  function forget(r) {
+    roomMenu = null;
+    forgetRoom(r.address);
+    if (r.address === session.address) leaveRoom();
+  }
 
   // the message box on a phone: the app fits above the keyboard (iPhone Safari doesn't shrink the page for it)
   let height = $state(null);
@@ -139,7 +149,13 @@
   <div class="drawer" class:open={ui.drawer} bind:this={drawer} inert={ui.phone && !ui.drawer} aria-label="Rooms and channels">
     <nav class="rail" aria-label="Rooms">
       {#each saved.rooms as r (r.address)}
-        <button class="room-icon" class:here={r.address === session.address} aria-label={r.address} title={r.address} onclick={() => switchRoom(r)}
+        <button
+          class="room-icon"
+          class:here={r.address === session.address}
+          aria-label={r.address}
+          title={r.address}
+          use:longpress={() => (roomMenu = { room: r, forgetting: false })}
+          onclick={() => switchRoom(r)}
           >{r.address.slice(0, 2).toUpperCase()}</button
         >
       {/each}
@@ -173,7 +189,7 @@
       <ul>
         {#each core.room.voiceChannels as c (c)}
           <li>
-            <button class="chan" class:here={here === c} onclick={() => pickVoice(c)}>🔊 {c}</button>
+            <button class="chan voice-chan" class:here={here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}>🔊 {c}</button>
             <ul class="in-voice-list">
               {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}<li>{m.name}</li>{/each}
             </ul>
@@ -229,6 +245,43 @@
     {/if}
   </div>
 </div>
+
+{#if roomMenu}
+  {@const r = roomMenu.room}
+  {@const here = r.address === session.address}
+  <Sheet label={r.address} onclose={() => (roomMenu = null)}>
+    <h2 class="sheet-title">{r.address}</h2>
+    {#if roomMenu.forgetting}
+      <p class="confirm">Forget {r.address}? This device drops it and its saved password{here ? ', and you leave it.' : '.'}</p>
+      <div class="rows">
+        <button class="danger" onclick={() => forget(r)}>Forget</button>
+        <button onclick={() => (roomMenu = null)}>Cancel</button>
+      </div>
+    {:else}
+      <div class="rows">
+        {#if here}
+          <button onclick={() => ((roomMenu = null), markRoomRead())}>Mark as read</button>
+          <button class="danger" onclick={() => ((roomMenu = null), leaveRoom())}>Leave room</button>
+        {:else}
+          <button onclick={() => ((roomMenu = null), switchRoom(r))}>Open</button>
+        {/if}
+        <button class="danger" onclick={() => (roomMenu.forgetting = true)}>Forget room</button>
+      </div>
+    {/if}
+  </Sheet>
+{/if}
+
+{#if voiceMenu}
+  <Sheet label={voiceMenu} onclose={() => (voiceMenu = null)}>
+    <div class="rows">
+      {#if here === voiceMenu}
+        <button onclick={() => (send('setVoice', null), (voiceMenu = null))}>Leave voice</button>
+      {:else}
+        <button onclick={() => (send('setVoice', voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>Join {voiceMenu}</button>
+      {/if}
+    </div>
+  </Sheet>
+{/if}
 
 {#if more === 'menu'}
   <Sheet label="More" onclose={() => (more = null)}>

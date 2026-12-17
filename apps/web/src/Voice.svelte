@@ -59,7 +59,11 @@
 {#if menu}
   <Sheet label={menu} onclose={() => (menu = null)}>
     <div class="rows">
-      <button onclick={() => (joinVoice(menu), (menu = null))}>Join {menu}</button>
+      {#if here === menu}
+        <button onclick={() => (send('setVoice', null), (menu = null))}>Leave voice</button>
+      {:else}
+        <button onclick={() => (joinVoice(menu), (menu = null))}>Join {menu}</button>
+      {/if}
     </div>
   </Sheet>
 {/if}
