@@ -293,6 +293,8 @@ struct Confirm {
     focus: FocusHandle,
     focused: bool,
     back: Option<FocusHandle>,
+    /// Asked from the song in its own window: shown there, as today's `ask()` opens where it was asked.
+    in_song: bool,
     /// Runs when it is closed with Cancel or Escape (a question something waits on).
     declined: Option<Then>,
 }
@@ -509,8 +511,14 @@ impl Shell {
             .detach();
         cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
             .detach();
-        cx.subscribe(&jam, |s, _, _: &jam::rec::StopAsk, cx| s.ask_stop_take(cx))
-            .detach();
+        cx.subscribe(&jam, |s, _, _: &jam::rec::StopAsk, cx| {
+            s.ask_stop_take(cx);
+            // the song's ← asked: in its own window when it's out
+            if let Some(c) = s.confirm.as_mut() {
+                c.in_song = s.jam_window.is_some();
+            }
+        })
+        .detach();
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
         let mut room = w.room;
@@ -962,15 +970,25 @@ impl Shell {
             return; // open, or on its way (a double click)
         }
         let me = cx.weak_entity();
+        let ask = me.clone();
+        let ask = move |w: &mut gpui::Window, cx: &mut gpui::App| {
+            (ask.upgrade()?).update(cx, |s, cx| {
+                s.confirm_in_song().then(|| s.render_confirm(w, cx)).flatten()
+            })
+        };
         let closed = move |cx: &mut gpui::App| {
             me.update(cx, |s, cx| {
+                // its window closed the song: the question asked there goes with it
+                if s.confirm.as_ref().is_some_and(|c| c.in_song) {
+                    s.confirm = None;
+                }
                 s.jam_window = None;
                 s.focus = Some(Focus::Message);
                 cx.notify();
             })
             .ok();
         };
-        let opening = jam::popout::open(jam, closed, cx);
+        let opening = jam::popout::open(jam, closed, ask, cx);
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
             this.update(cx, |s, cx| {
@@ -992,6 +1010,11 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+
+    /// The open question belongs to the song's own window (see [`Confirm::in_song`]).
+    fn confirm_in_song(&self) -> bool {
+        self.jam_window.is_some() && self.confirm.as_ref().is_some_and(|c| c.in_song)
     }
 
     /// The Mixer button: opens the mixer in its own window, or closes it when it's open (parity, 0.5.6).
@@ -1101,7 +1124,9 @@ impl Render for Shell {
                 .child(format!("Connecting to {to}…"))
         });
         let settings = self.settings_ui.is_some().then(|| self.render_settings(cx));
-        let confirm = self.render_confirm(window, cx);
+        let confirm = (!self.confirm_in_song())
+            .then(|| self.render_confirm(window, cx))
+            .flatten();
         let overlays = self.render_overlays(window, cx);
         let viewer = rich::viewer_overlay(&self.compose.rich, window, cx);
         let root = div()

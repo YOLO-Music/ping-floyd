@@ -143,7 +143,7 @@ struct Host {
 
 /// Runs the engine process until the app closes its stdin. Arguments: `--shm <name>` (made by the client),
 /// `--events <pipe>` (where events go), `--state <folder>` (for `last-plugins.json`), and `--test-inserts` to
-/// allow the test-only inserts.
+/// allow the test-only inserts; `--null-silent <file>` silences the null device's tone while that file exists.
 #[allow(clippy::too_many_lines, reason = "the process's setup in order, read top to bottom")]
 pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     let (mut shm, mut events, mut state_dir, mut test_inserts) = (None, None, None, false);
@@ -154,6 +154,11 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
             "--events" => events = args.next(),
             "--state" => state_dir = args.next().map(PathBuf::from),
             "--test-inserts" => test_inserts = true,
+            "--null-silent" => crate::null::silent_while(
+                args.next()
+                    .ok_or_else(|| Error::Args("--null-silent needs a file".into()))?
+                    .into(),
+            ),
             _ => return Err(Error::Args(format!("unknown argument {a}"))),
         }
     }
