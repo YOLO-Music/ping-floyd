@@ -8,15 +8,20 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, hsla, px, rems, rgb,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, hsla,
+    pulsating_between, px, rems, rgb,
 };
 use pf_core::{Command, RiffVm};
 use pf_engine::{Kind, Sound};
 use pf_proto::BoardReq;
 
 use super::{Shell, pal};
-use crate::widgets::{TextInput, a11y::focus_ring, icon};
+use crate::widgets::{
+    TextInput,
+    a11y::{focus_ring, reduced_motion},
+    icon,
+};
 
 const RATE: usize = 48_000;
 /// Board sounds playing at once; a fourth stops the oldest (soundboard.ts `MAX_PLAYING`).
@@ -206,7 +211,7 @@ impl Shell {
         self.player.ended.get_or_insert_with(|| out.ended());
         match want {
             Want::Riff => {
-                out.stop_kind(Kind::Riff);
+                self.stop_players(None);
                 self.player.riff = out.play(Kind::Riff, pcm).map(|s| (key.to_owned(), s));
             }
             // a sound that came in while we left voice or deafened is skipped (pf-core checked when it arrived)
@@ -223,13 +228,29 @@ impl Shell {
                 }
             }
             Want::Preview => {
-                if let Some((_, s)) = self.player.preview.take() {
-                    out.stop(s);
-                }
+                self.stop_players(None);
                 self.player.preview = out.play(Kind::Board, pcm).map(|s| (key.to_owned(), s));
             }
         }
         self.riff_tick_on(cx);
+    }
+
+    /// One player at a time across riffs, audio files and board previews (riff.ts `riffNow`): a new one stops the
+    /// rest, `but` one kind playing on from a pause (a preview is `Kind::Board`). Their handles clear on their ends.
+    pub(super) fn stop_players(&mut self, but: Option<Kind>) {
+        let Some(out) = &self.voice_ui.cue_out else {
+            return;
+        };
+        for k in [Kind::Riff, Kind::File] {
+            if but != Some(k) {
+                out.stop_kind(k);
+            }
+        }
+        if but != Some(Kind::Board)
+            && let Some((_, s)) = self.player.preview.take()
+        {
+            out.stop(s);
+        }
     }
 
     /// The riff's button: play it, or pause and play on (one riff at a time).
@@ -241,7 +262,11 @@ impl Shell {
             && *blob == r.blob
             && let Some(p) = out.state(*sound)
         {
-            out.pause(*sound, !p.paused);
+            let sound = *sound;
+            if p.paused {
+                self.stop_players(Some(Kind::Riff));
+            }
+            out.pause(sound, !p.paused);
             return cx.notify();
         }
         out.stop_kind(Kind::Riff);
@@ -641,7 +666,15 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
                     }),
             );
         }
-        grid = grid.child(tile);
+        // a playing tile pulses (its ring stays lit with reduced motion)
+        grid = if lit && !reduced_motion() {
+            let pulse = Animation::new(Duration::from_millis(900))
+                .repeat()
+                .with_easing(pulsating_between(0.6, 1.));
+            grid.child(tile.with_animation(("sound-pulse", i), pulse, |t, d| t.opacity(d)))
+        } else {
+            grid.child(tile)
+        };
     }
     grid.into_any_element()
 }
@@ -744,6 +777,7 @@ mod tests {
     #[test]
     fn the_board_cap_is_three_and_voice_kinds_are_the_players() {
         assert_eq!(BOARD_MAX, 3);
+        assert_eq!(BOARD_CUT, 15 * 48_000, "each cut at 15 s");
         assert_ne!(Kind::Board, Kind::Riff);
     }
 }

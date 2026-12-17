@@ -531,11 +531,15 @@ impl Shell {
     /// The player's Play: pauses or plays on the one playing; else ours from its data, a friend's fetched into memory
     /// first, decoded, then played (one file at a time).
     fn play(&mut self, from: Option<pf_proto::MemberId>, f: &FileVm, cx: &mut Context<Self>) {
-        if let (Some((id, sound)), Some(out)) = (&self.files_ui.sound, &self.voice_ui.cue_out)
+        if let (Some((id, sound)), Some(out)) = (&self.files_ui.sound, self.voice_ui.cue_out.clone())
             && *id == f.id
         {
-            let paused = out.state(*sound).is_some_and(|p| p.paused);
-            out.pause(*sound, !paused);
+            let sound = *sound;
+            let paused = out.state(sound).is_some_and(|p| p.paused);
+            if paused {
+                self.stop_players(Some(Kind::File)); // one at a time with riffs and board previews
+            }
+            out.pause(sound, !paused);
             return self.player_tick(cx);
         }
         let fetching = matches!(
@@ -621,6 +625,7 @@ impl Shell {
         let Some(out) = self.voice_ui.cue_out.clone() else {
             return self.note(&id, "Nothing to play it on", cx);
         };
+        self.stop_players(None); // one at a time with riffs and board previews
         // decoded and handed to the voices (which copy it) off the UI thread; nothing is kept after it ends
         let started = cx.background_spawn(async move {
             let ch = pf_files::decode_48k_max(bytes, ext.as_deref(), PLAY_SECS)?;
