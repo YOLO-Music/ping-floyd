@@ -88,6 +88,8 @@ pub struct MixerWindow {
     pub(crate) meters: Vec<Meter>,
     pub(crate) inputs: Vec<f64>,
     pub(crate) master: Meter,
+    /// Protect's gain reduction this frame, dB (≤ 0).
+    reduction: f32,
     pub(crate) open: Option<Open>,
     pub(crate) adding: bool,
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
@@ -146,6 +148,7 @@ impl MixerWindow {
             meters: vec![Meter::default(); n],
             inputs: vec![meter::SILENT_DB; n],
             master: Meter::default(),
+            reduction: 0.0,
             open: None,
             adding: false,
             name: None,
@@ -185,6 +188,7 @@ impl MixerWindow {
         }
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
         self.master.feed(levels.call, now);
+        self.reduction = levels.protect_db;
         cx.notify();
     }
 
@@ -413,16 +417,22 @@ impl MixerWindow {
                                     .bg(rgb(if self.master.clipping(now) { RED } else { BG })),
                             ),
                     )
-                    // Protect's gain reduction: shortcut: 0 until #979 puts it in shared memory
+                    // Protect's gain reduction, hanging from the top: its full height is 24 dB
                     .child(
                         div()
                             .id("protect-reduction")
                             .role(Role::Meter)
                             .aria_label("Protect gain reduction")
+                            .aria_numeric_value(f64::from(self.reduction))
                             .w(px(4.))
                             .h_full()
                             .bg(rgb(BG))
-                            .child(div().w_full().h(px(0.)).bg(rgb(AMBER))),
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(gpui::relative((-self.reduction / 24.0).clamp(0.0, 1.0)))
+                                    .bg(rgb(AMBER)),
+                            ),
                     ),
             )
             .child(

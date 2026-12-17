@@ -8,7 +8,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pf_core::{EngineChange, EngineInput, EngineMix, EngineSlot, EngineStrip, MixerCommand, Plugin};
-use pf_engine::{Client, Config, EngineEvent, InputSpec, InsertSpec, MixSpec, Notice, Request, SlotSpec, StripSpec};
+use pf_engine::{
+    Client, Config, EngineEvent, GateSpec, InputSpec, InsertSpec, MixSpec, Notice, Request, SlotSpec, StripSpec,
+};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// How long one bundle may take to scan before it's skipped (a hung plug-in).
@@ -82,6 +84,7 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
         },
         mix: mix(s.mix),
         instrument: s.instrument,
+        gate: s.gate.map(|(on, threshold_db)| GateSpec { on, threshold_db }),
         slots: s
             .slots
             .iter()
@@ -90,8 +93,7 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
     }
 }
 
-/// The request for `change`, or `None` where today's wire has no word for it yet: Protect and the gate wait for the
-/// engine's next requests (pf-audio already runs both).
+/// The request for `change`, or `None` where the wire has no word for it.
 #[must_use]
 pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>) -> Option<Request> {
     Some(match change {
@@ -126,7 +128,18 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>) -> Opt
             order: order.clone(),
         },
         EngineChange::Move { from, to } => Request::Move { from: *from, to: *to },
-        EngineChange::Protect { .. } | EngineChange::Gate { .. } => return None,
+        EngineChange::Protect { on } => Request::Protect { on: *on },
+        EngineChange::Gate {
+            strip,
+            on,
+            threshold_db,
+        } => Request::Gate {
+            strip: *strip,
+            gate: GateSpec {
+                on: *on,
+                threshold_db: *threshold_db,
+            },
+        },
     })
 }
 
@@ -171,6 +184,8 @@ pub struct Levels {
     pub inputs: Vec<f32>,
     /// What friends get, before Protect.
     pub call: f32,
+    /// Protect's largest gain reduction since the last frame, dB (≤ 0).
+    pub protect_db: f32,
 }
 
 /// The app's one engine: started on first use (never with `--mute-audio`), fed the mixer's changes.
@@ -230,6 +245,7 @@ impl Engine {
                 strips: vec![0.0; strips],
                 inputs: vec![0.0; strips],
                 call: 0.0,
+                protect_db: 0.0,
             };
         };
         let each: Vec<_> = (0..strips).map(|i| c.strip_level(i)).collect();
@@ -237,6 +253,7 @@ impl Engine {
             strips: each.iter().map(|l| l.map_or(0.0, |l| l.peak)).collect(),
             inputs: each.iter().map(|l| l.map_or(0.0, |l| l.input_peak)).collect(),
             call: c.call_peak(),
+            protect_db: c.protect_reduction_db(),
         }
     }
 
@@ -350,13 +367,22 @@ mod tests {
             strips[0].slots[2].is_none(),
             "a plug-in that isn't installed isn't loaded"
         );
-        assert!(to_request(&EngineChange::Protect { on: true }, &f).is_none());
+        assert_eq!(
+            to_request(&EngineChange::Protect { on: false }, &f),
+            Some(Request::Protect { on: false })
+        );
         let gate = EngineChange::Gate {
             strip: 0,
             on: true,
             threshold_db: -50.0,
         };
-        assert!(to_request(&gate, &f).is_none());
+        assert!(matches!(
+            to_request(&gate, &f),
+            Some(Request::Gate {
+                strip: 0,
+                gate: GateSpec { on: true, .. }
+            })
+        ));
         let state = state_text(&[1, 2], &[]);
         assert_eq!(
             state_bytes(Some(&state)),
