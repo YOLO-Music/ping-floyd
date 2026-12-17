@@ -3209,6 +3209,7 @@ dependencies = [
  "bitflags",
  "objc2 0.6.5",
  "objc2-core-audio-types",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -3220,6 +3221,19 @@ checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
 dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-core-audio-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cb1ed90bfaa2ecfa46b66e17d0b343fb10a8d95148437c083ce309a676957ea"
+dependencies = [
+ "bitflags",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -3676,6 +3690,13 @@ name = "pf-plugins"
 version = "0.0.0"
 dependencies = [
  "libloading",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-kit",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
  "rtrb",
  "thiserror",
  "tracing",
