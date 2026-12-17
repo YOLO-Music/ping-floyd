@@ -10,12 +10,12 @@ const lin = (db) => 10 ** (db / 20);
 
 let app = null;
 let hooks = { gr() {}, errors() {} };
-const want = { trim: 0, pan: 0, gate: false, threshold: -50, protect: true, listen: false, solo: false, deaf: false, awake: false, sink: '' };
+const want = { trim: 0, pan: 0, gate: false, threshold: -50, protect: true, listen: false, solo: false, send: true, deaf: false, awake: false, sink: '' };
 let g = null; // { ctx, mic, track, nodes… }
 let building = null;
 let via = false; // the sent track is the graph's
 
-const needed = () => want.trim !== 0 || want.gate || want.pan !== 0;
+const needed = () => want.trim !== 0 || want.gate || want.pan !== 0 || !want.send; // Send off silences the sent track: it needs the graph
 const active = () => needed() || want.listen || want.solo || want.awake;
 
 export const init = (a, h) => ((app = a), (hooks = h));
@@ -91,7 +91,8 @@ async function make(ctx, mic) {
     head = n.protect;
   }
   const dest = ctx.createMediaStreamDestination();
-  head.connect(dest);
+  n.out = ctx.createGain(); // Send: friends hear the graph through this; Hear taps before it
+  head.connect(n.out).connect(dest);
   // Hear (after Pan) and Solo (before the fader) go to your output, which the Output picker moves
   n.hear = ctx.createGain();
   n.solo = ctx.createGain();
@@ -113,6 +114,7 @@ async function apply() {
   g.gate?.parameters.get('threshold').setValueAtTime(want.threshold, t);
   g.gate?.port.postMessage({ on: want.gate });
   g.protect?.port.postMessage({ on: want.protect });
+  g.out.gain.setValueAtTime(want.send ? 1 : 0, t); // not a ramp: nothing to click, and Hear and Solo stay the last ramps
   const hear = !want.deaf && (want.listen || want.solo);
   ramp(g.hear.gain, hear && !want.solo ? 1 : 0);
   ramp(g.solo.gain, hear && want.solo ? 1 : 0);

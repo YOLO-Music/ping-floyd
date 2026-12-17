@@ -173,7 +173,7 @@ export async function start() {
     delete sessionStorage.discordRejoin;
   });
   chain.init(app, { gr: (db) => (mixer.reduction = db), errors: (e) => ((mixer.gateError = e.gate), (mixer.protectError = e.protect)) });
-  chain.set({ trim: mixer.auto ? 0 : mixer.trim, pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, sink: localStorage.outId ?? '' });
+  chain.set({ trim: mixer.auto ? 0 : mixer.trim, pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, send: mixer.send, sink: localStorage.outId ?? '' });
   app.setSpeaker(iphone && speaker.on);
   refreshLater();
   app.setInputDevice(localStorage.micId ?? '');
@@ -247,7 +247,9 @@ export const mixer = $state({
   gateError: '',
   protectError: '',
   listen: false,
-  solo: false
+  solo: false,
+  /** Send (To call): friends hear this input; off, only you do (Hear). Kept per device. */
+  send: localStorage.send !== 'off'
 });
 // a gain of exactly 0 sends the mic direct, which swaps the sent track: the rider never rests on it
 const applyTrim = () => chain.set({ trim: mixer.auto ? mixer.rider || 0.05 : mixer.trim, awake: meterOpen || mixer.auto });
@@ -269,8 +271,8 @@ export function setRider(db) {
 /** The mixer's own settings, each kept and applied live (the graph in mic-chain.js; none of them rebuilds the sent track). */
 export function setMix(patch) {
   Object.assign(mixer, patch);
-  for (const [k, v] of Object.entries(patch)) if (k === 'gate') put('gate', v ? 'on' : 'off'); else if (k === 'protect') put('protect', v ? 'on' : 'off'); else if (['pan', 'threshold'].includes(k)) put(k, v);
-  chain.set({ pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, listen: mixer.listen, solo: mixer.solo });
+  for (const [k, v] of Object.entries(patch)) if (k === 'gate') put('gate', v ? 'on' : 'off'); else if (k === 'protect') put('protect', v ? 'on' : 'off'); else if (k === 'send') put('send', v ? 'on' : 'off'); else if (['pan', 'threshold'].includes(k)) put(k, v);
+  chain.set({ pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, listen: mixer.listen, solo: mixer.solo, send: mixer.send });
 }
 /** The mic's RMS now, 0 to 1, after the gain (what the auto level rides). */
 export const micRms = () => chain.level().rms;
@@ -296,7 +298,7 @@ const keepScenes = (list) => {
   return true;
 };
 export const saveScene = (name) => {
-  const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: true, ...(mixer.pan && { pan: mixer.pan }), ...(mixer.gate && { gate: true }), threshold: mixer.threshold };
+  const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: mixer.send, ...(mixer.pan && { pan: mixer.pan }), ...(mixer.gate && { gate: true }), threshold: mixer.threshold };
   return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input], protect: mixer.protect }]);
 };
 export const renameScene = (id, name) => !!name.trim() && keepScenes(scenes.list.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
@@ -307,7 +309,7 @@ export function loadScene(id) {
   const i = inputs.find((x) => x.label === 'To call') ?? inputs.find((x) => x.send);
   if (!i) return;
   setTrim(i.trim ?? 0);
-  setMix({ pan: i.pan ?? 0, gate: !!i.gate, threshold: i.threshold ?? -50, ...(typeof scene.protect === 'boolean' && { protect: scene.protect }) });
+  setMix({ send: i.send !== false, pan: i.pan ?? 0, gate: !!i.gate, threshold: i.threshold ?? -50, ...(typeof scene.protect === 'boolean' && { protect: scene.protect }) });
   if (i.muted && !me()?.muted) send('setMic', { muted: !!i.muted, deafened: !!me()?.deafened });
 }
 export const closeMic = () => (chain.detach(), app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic

@@ -1,8 +1,9 @@
 <script>
   // The phone's mixer (mixer.md): a card per strip in a sheet, dB everywhere. Inputs: To call (your mic: its meter, peak
   // readout, Mute). Friends: your own mix of each friend, kept by their name (My ears), and Deafen.
-  // The web has one input (the mic), so its card holds the strip: Trim, Auto level, Pan, Gate, Hear and Solo; To call is what friends
-  // get (Protect, Mute); Friends adds the Output picker; and Scenes (the mix as pf-core keeps it). The graph is mic-chain.js.
+  // The web has one input (the mic), so its card is the strip, as the computer's phone card (#650): Trim's fader and level, then
+  // Adjust (Auto level, Pan, Gate, Solo), Send, Hear and Mute. The header's ⋯ holds To call (Protect) and Scenes (the mix as
+  // pf-core keeps it); Friends adds the Output picker. The graph is mic-chain.js.
   // shortcut: a scene loads without asking (and only ever mutes, never un-mutes), and it doesn't sync to an account yet.
   import { core, send, me, micPeak, mixer, setTrim, setAuto, setMix, meterWake, outputDevices, setOutputDevice, scenes, saveScene, renameScene, deleteScene, loadScene, put } from './core.svelte.js';
   import { onDestroy, onMount } from 'svelte';
@@ -10,7 +11,7 @@
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();
-  let view = $state(['friends', 'scenes'].includes(localStorage.mixerTab) ? localStorage.mixerTab : 'inputs');
+  let view = $state(['friends', 'scenes', 'call'].includes(localStorage.mixerTab) ? localStorage.mixerTab : 'inputs');
   $effect(() => put('mixerTab', view));
 
   const self = $derived(me());
@@ -31,7 +32,7 @@
   let now = $state(Date.now());
   const clipping = $derived(now - clipAt < 3000);
   $effect(() => {
-    if (view !== 'inputs') return;
+    if (view !== 'inputs' && view !== 'call') return;
     let frame;
     let last = 0;
     const tick = (t) => {
@@ -49,6 +50,9 @@
   // the mic's meter sleeps with the mixer, unless the auto level is reading it
   onMount(() => meterWake(true));
   onDestroy(() => meterWake(false));
+  let adjust = $state(false); // the card's Adjust: its settings open under Trim
+  let more = $state(false); // the ⋯ menu
+  const go = (v) => ((view = v), (more = false));
   let sceneName = $state('');
   let status = $state('');
   const save = () => {
@@ -81,10 +85,16 @@
 <Sheet label="Mixer" {onclose}>
   <div class="mixer">
     <div class="seg" role="group" aria-label="View">
-      <button aria-pressed={view === 'inputs'} onclick={() => (view = 'inputs')}>Inputs</button>
-      <button aria-pressed={view === 'friends'} onclick={() => (view = 'friends')}>Friends</button>
-      <button aria-pressed={view === 'scenes'} onclick={() => (view = 'scenes')}>Scenes</button>
+      <button aria-pressed={view === 'inputs'} onclick={() => go('inputs')}>Inputs</button>
+      <button aria-pressed={view === 'friends'} onclick={() => go('friends')}>Friends</button>
+      <button class="more" aria-label="Mixer options" aria-haspopup="menu" aria-expanded={more} aria-pressed={view === 'scenes' || view === 'call'} onclick={() => (more = !more)}><Icon name="ellipsis" /></button>
     </div>
+    {#if more}
+      <div class="menu" role="menu" aria-label="Mixer options">
+        <button role="menuitem" onclick={() => go('call')}><Icon name="mic" /> To call</button>
+        <button role="menuitem" onclick={() => go('scenes')}><Icon name="list" /> Scenes</button>
+      </div>
+    {/if}
 
     {#if view === 'inputs'}
       <section class="card" aria-label="Voice">
@@ -99,44 +109,49 @@
           <output>{trimDb > 0 ? '+' : ''}{trimDb.toFixed(1)} dB</output>
           <button class="icon" aria-label="Reset trim" disabled={mixer.auto || mixer.trim === 0} onclick={() => setTrim(0)}><Icon name="x" /></button>
         </div>
-        <button class="toggle" aria-pressed={mixer.auto} onclick={() => setAuto(!mixer.auto)}><Icon name="sparkles" /> Auto level</button>
-        {#if mixer.auto}<p class="hint">Rides the gain to about -20 dBFS (-12 to +24 dB) while you talk.</p>{/if}
-        <div class="row">
-          <label for="pan"><Icon name="move-horizontal" /> Pan</label>
-          <input id="pan" type="range" min="-100" max="100" step="1" aria-label="Pan" aria-valuetext={panText} value={mixer.pan * 100} oninput={(e) => setMix({ pan: +e.currentTarget.value / 100 })} ondblclick={() => setMix({ pan: 0 })} />
-          <output>{panText}</output>
-          <button class="icon" aria-label="Centre pan" disabled={mixer.pan === 0} onclick={() => setMix({ pan: 0 })}><Icon name="x" /></button>
-        </div>
-        <button class="toggle" aria-pressed={mixer.gate} disabled={!!mixer.gateError} title={mixer.gateError} onclick={() => setMix({ gate: !mixer.gate })}><Icon name="audio-lines" /> Gate</button>
-        {#if mixer.gateError}<p class="hint">Gate is off: this browser could not load it.</p>{/if}
-        {#if mixer.gate}
+        {#if adjust}
+          <div class="adjust" id="adjust" role="group" aria-label="Adjust">
+          <button class="toggle" aria-pressed={mixer.auto} onclick={() => setAuto(!mixer.auto)}><Icon name="sparkles" /> Auto level</button>
+          {#if mixer.auto}<p class="hint">Rides the gain to about -20 dBFS (-12 to +24 dB) while you talk.</p>{/if}
           <div class="row">
-            <label for="gate">Threshold</label>
-            <input id="gate" type="range" min={FLOOR} max="0" step="1" aria-label="Gate threshold" value={mixer.threshold} oninput={(e) => setMix({ threshold: +e.currentTarget.value })} />
-            <output>{mixer.threshold} dB</output>
+            <label for="pan"><Icon name="move-horizontal" /> Pan</label>
+            <input id="pan" type="range" min="-100" max="100" step="1" aria-label="Pan" aria-valuetext={panText} value={mixer.pan * 100} oninput={(e) => setMix({ pan: +e.currentTarget.value / 100 })} ondblclick={() => setMix({ pan: 0 })} />
+            <output>{panText}</output>
+            <button class="icon" aria-label="Centre pan" disabled={mixer.pan === 0} onclick={() => setMix({ pan: 0 })}><Icon name="x" /></button>
           </div>
-          <p class="hint">Friends hear silence while you are quieter than the line on the meter.</p>
+          <button class="toggle" aria-pressed={mixer.gate} disabled={!!mixer.gateError} title={mixer.gateError} onclick={() => setMix({ gate: !mixer.gate })}><Icon name="audio-lines" /> Gate</button>
+          {#if mixer.gateError}<p class="hint">Gate is off: this browser could not load it.</p>{/if}
+          {#if mixer.gate}
+            <div class="row">
+              <label for="gate">Threshold</label>
+              <input id="gate" type="range" min={FLOOR} max="0" step="1" aria-label="Gate threshold" value={mixer.threshold} oninput={(e) => setMix({ threshold: +e.currentTarget.value })} />
+              <output>{mixer.threshold} dB</output>
+            </div>
+            <p class="hint">Friends hear silence while you are quieter than the line on the meter.</p>
+          {/if}
+            <button class="toggle" aria-pressed={mixer.solo} onclick={() => setMix({ solo: !mixer.solo })}><Icon name="ear" /> Solo</button>
+          </div>
         {/if}
-        <div class="row">
-          <button class="toggle" aria-pressed={mixer.listen} onclick={() => setMix({ listen: !mixer.listen })}><Icon name="headphones" /> Hear</button>
-          <button class="toggle" aria-pressed={mixer.solo} onclick={() => setMix({ solo: !mixer.solo })}><Icon name="ear" /> Solo</button>
+        <div class="row actions">
+          <button class="chip" aria-expanded={adjust} aria-controls="adjust" onclick={() => (adjust = !adjust)}><Icon name="sliders-horizontal" /> Adjust</button>
+          <button class="chip" aria-pressed={mixer.send} title="To call: friends hear this input. Off: only you hear it (Hear)." onclick={() => setMix({ send: !mixer.send })}><Icon name="send" /> Send</button>
+          <button class="chip" aria-pressed={mixer.listen} onclick={() => setMix({ listen: !mixer.listen })}><Icon name="headphones" /> Hear</button>
+          <button class="chip" aria-pressed={self?.muted} title="Friends stop hearing you (the call's Mute)" onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}><Icon name={self?.muted ? 'mic-off' : 'mic'} /> Mute</button>
         </div>
-        {#if mixer.listen || mixer.solo}<p class="hint">{mixer.solo ? 'Solo plays your mic before Trim' : 'Hear plays your mic'} on your output: use headphones. Never kept.</p>{/if}
+        {#if !mixer.send}<p class="hint">Send is off: friends don't hear this input. Hear still plays it.</p>
+        {:else if mixer.listen || mixer.solo}<p class="hint">{mixer.solo ? 'Solo plays your mic before Trim' : 'Hear plays your mic'} on your output: use headphones. Never kept.</p>{/if}
       </section>
+    {:else if view === 'call'}
       <section class="card" aria-label="To call">
         <h3>To call</h3>
         <div class="meter" class:clip={clipping} role="meter" aria-label="To call level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}><i style:width="{meterPct}%"></i></div>
-        <div class="row">
-          <button class="peak" class:hot={toDb(peak) > -6} title="Highest peak: tap to reset" onclick={() => (peak = 0)}>Peak {text(peak)}</button>
-          <button class="icon" aria-pressed={self?.muted} aria-label={self?.muted ? 'Unmute' : 'Mute'} onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}
-            ><Icon name={self?.muted ? 'mic-off' : 'mic'} /></button
-          >
-        </div>
+        <button class="peak" class:hot={toDb(peak) > -6} title="Highest peak: tap to reset" onclick={() => (peak = 0)}>Peak {text(peak)}</button>
         <button class="toggle" aria-pressed={mixer.protect && !mixer.protectError} disabled={!!mixer.protectError} title={mixer.protectError} onclick={() => setMix({ protect: !mixer.protect })}><Icon name="shield-check" /> Protect</button>
         <div class="gr" role="meter" aria-label="Protect gain reduction" aria-valuemin="0" aria-valuemax="20" aria-valuenow={Math.round(-mixer.reduction)}><i style:width="{Math.min(100, -mixer.reduction * 5)}%"></i></div>
         <p class="hint">{mixer.protectError ? `Protect is off: ${mixer.protectError.toLowerCase()}` : mixer.protect ? 'Peaks past full scale are turned down before friends hear them (while Trim, Pan or the Gate have your voice in the mixer)' : 'Off: a hot mix only soft-clips'}</p>
       </section>
     {:else if view === 'scenes'}
+      <h3>Scenes</h3>
       <form class="row" onsubmit={(e) => (e.preventDefault(), save())}>
         <input type="text" aria-label="Scene name" placeholder="Scene name" maxlength="40" bind:value={sceneName} />
         <button class="primary">Save current</button>
