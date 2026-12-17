@@ -30,6 +30,14 @@ const GARBAGE: usize = 16;
 const TAKE_RING: usize = 2 * 2 * 48_000;
 /// How often the take writer empties the rings.
 const WRITE_EVERY: Duration = Duration::from_millis(20);
+/// Jam stems: a Mix mode track each, read by an `InputSpec::Jam` strip (today's 16 strips in all).
+pub(crate) const STEMS: usize = pf_audio::MAX_STRIPS;
+/// The input channel of stem 0's left side: past the aux slots.
+pub(crate) const STEM_BASE: usize = crate::edge::AUX_BASE + 2 * crate::edge::AUX;
+/// The longest block whose stems are played; a longer one plays the song on the pair, as before Mix.
+pub(crate) const STEM_FRAMES: usize = 4_096;
+/// The most a stem is read ahead (pf-audio's compensation cap, 200 ms).
+const MAX_AHEAD: u64 = 9_600;
 /// The click: its length and level's decay, in samples.
 const CLICK_LEN: f64 = 1_440.0;
 
@@ -40,6 +48,8 @@ type Audio = Arc<Vec<Vec<f32>>>;
 #[derive(Default)]
 pub(crate) struct Song {
     tracks: Vec<Track>,
+    /// Some track plays into a stem.
+    stems: bool,
 }
 
 struct Track {
@@ -48,6 +58,8 @@ struct Track {
     bal: [f32; 2],
     mono: bool,
     pieces: Vec<Piece>,
+    /// Into this stem instead of the pair.
+    stem: Option<usize>,
 }
 
 struct Piece {
@@ -80,6 +92,8 @@ pub(crate) enum Msg {
     Taps(Vec<Tap>),
     /// Record (while it plays), and the request's number for [`Recording::acked`].
     Record(bool, u64),
+    /// How far ahead each stem is read: its strip's latency, so its rack's output lands in time.
+    Ahead([u64; STEMS]),
 }
 
 /// The metronome.
@@ -157,11 +171,14 @@ impl Loader {
                     audio,
                 });
             }
+            let stem = t.stem.filter(|&k| k < STEMS);
+            song.stems |= stem.is_some();
             song.tracks.push(Track {
                 gain: t.gain as f32,
                 bal: [(1.0 - t.pan).min(1.0) as f32, (1.0 + t.pan).min(1.0) as f32],
                 mono: t.mono,
                 pieces,
+                stem,
             });
         }
         self.files = files; // files no song plays now go
@@ -235,6 +252,9 @@ pub(crate) struct Control {
     /// Each strip's inserts' latency (pf-audio's `Event::Latency`).
     chains: Vec<usize>,
     adjust: f64,
+    /// The strip reading each stem, and how far ahead each is read as last sent.
+    stem_strips: [Option<usize>; STEMS],
+    ahead: [u64; STEMS],
 }
 
 impl Control {
@@ -270,6 +290,8 @@ impl Control {
             latency: Latency::default(),
             chains: Vec::new(),
             adjust: 0.0,
+            stem_strips: [None; STEMS],
+            ahead: [0; STEMS],
         })
     }
 
@@ -284,6 +306,32 @@ impl Control {
             self.chains.resize(strip + 1, 0);
         }
         self.chains[strip] = frames;
+        self.send_ahead(false);
+    }
+
+    /// The strips now: which reads each stem.
+    pub(crate) fn stems(&mut self, inputs: impl IntoIterator<Item = crate::wire::InputSpec>) {
+        self.stem_strips = [None; STEMS];
+        for (i, input) in inputs.into_iter().enumerate() {
+            if let crate::wire::InputSpec::Jam(k) = input
+                && let Some(s) = self.stem_strips.get_mut(k)
+            {
+                s.get_or_insert(i);
+            }
+        }
+        self.send_ahead(false);
+    }
+
+    /// Tells the player each stem's read-ahead when it changed (or `always`).
+    fn send_ahead(&mut self, always: bool) {
+        let chains = &self.chains;
+        let ahead = self
+            .stem_strips
+            .map(|s| s.and_then(|s| chains.get(s)).map_or(0, |&f| (f as u64).min(MAX_AHEAD)));
+        if always || ahead != self.ahead {
+            self.ahead = ahead;
+            self.send(Msg::Ahead(ahead));
+        }
     }
 
     /// Arms `takes` (`mono[i]`: strip `i` reads one input, so its take is one channel), ending any take before.
@@ -407,6 +455,7 @@ impl Control {
         self.send(Msg::Click(self.click));
         self.send(Msg::Group(self.group));
         self.send(Msg::Late(latency.output));
+        self.send_ahead(true);
         let pos = pos as f64;
         self.send(if self.playing {
             Msg::Play(pos, 0.0)
@@ -619,6 +668,7 @@ pub(crate) struct Player {
     record: bool,
     tapping: bool,
     rec: Arc<Recording>,
+    ahead: [u64; STEMS],
 }
 
 /// A player and its main-thread ends (tests; the host's comes from [`Control::player`]).
@@ -652,6 +702,7 @@ fn player_with(rec: Arc<Recording>) -> (Ends, Player) {
         record: false,
         tapping: false,
         rec,
+        ahead: [0; STEMS],
     };
     (Ends { tx, garbage: old, taps }, player)
 }
@@ -662,7 +713,12 @@ impl Player {
     #[cfg(test)]
     pub(crate) fn process(&mut self, l: Option<&mut [f32]>, r: Option<&mut [f32]>, frames: usize) -> (u64, bool) {
         self.take_messages();
-        self.render(l, r, frames)
+        self.render(l, r, None, frames)
+    }
+
+    /// Whether the song plays into stems, so the callback lays them out.
+    pub(crate) fn has_stems(&self) -> bool {
+        self.song.as_ref().is_some_and(|s| s.stems)
     }
 
     /// A block's start: the messages, then whether the armed strips are tapped this block (a take records while
@@ -689,11 +745,18 @@ impl Player {
         }
     }
 
-    /// Mixes `frames` frames of the song and the click into the pair (when playing); the heard playhead after them
-    /// and whether it plays.
-    pub(crate) fn render(&mut self, l: Option<&mut [f32]>, r: Option<&mut [f32]>, frames: usize) -> (u64, bool) {
+    /// Mixes `frames` frames of the song and the click into the pair (when playing), and its stem tracks into
+    /// `stems` (planar, two channels a stem, written whole: silence where nothing plays); the heard playhead after
+    /// them and whether it plays.
+    pub(crate) fn render(
+        &mut self,
+        l: Option<&mut [f32]>,
+        r: Option<&mut [f32]>,
+        stems: Option<&mut [f32]>,
+        frames: usize,
+    ) -> (u64, bool) {
         let t0 = self.heard_at(wall_ms());
-        let out = self.render_at(t0, l, r, frames);
+        let out = self.render_at(t0, l, r, stems, frames);
         self.rendered += frames as u64;
         out
     }
@@ -718,8 +781,12 @@ impl Player {
         t0: f64,
         mut l: Option<&mut [f32]>,
         mut r: Option<&mut [f32]>,
+        mut stems: Option<&mut [f32]>,
         frames: usize,
     ) -> (u64, bool) {
+        if let Some(s) = stems.as_deref_mut() {
+            s.fill(0.0);
+        }
         if self.tapping {
             self.rec.frames.fetch_add(frames as u64, Relaxed);
         }
@@ -771,6 +838,9 @@ impl Player {
             }
             if let Some(song) = &self.song {
                 mix(song, self.pos, n as usize, done, &mut l, &mut r);
+                if let Some(s) = stems.as_deref_mut() {
+                    self.mix_stems(song, n as usize, done, frames, s);
+                }
             }
             self.click_into(self.pos.cast_signed(), n as usize, done, &mut l, &mut r, false);
             self.pos += n;
@@ -786,6 +856,33 @@ impl Player {
             *x = x.clamp(-1.0, 1.0);
         }
         (self.heard(), true)
+    }
+
+    /// The stem tracks' `n` frames from the playhead into `stems` from `offset` (blocks of `frames`), each read its
+    /// `ahead` further on, wrapping at the cycle's end as the playhead will.
+    fn mix_stems(&self, song: &Song, count: usize, offset: usize, frames: usize, stems: &mut [f32]) {
+        let wrap = self.cycle.filter(|&(a, b)| b > a && self.pos < b);
+        for track in &song.tracks {
+            let Some(stem) = track.stem else { continue };
+            let Some(pair) = stems.get_mut(2 * stem * frames..2 * (stem + 1) * frames) else {
+                continue;
+            };
+            let (left, right) = pair.split_at_mut(frames);
+            let (mut left, mut right) = (Some(left), Some(right));
+            let mut done = 0;
+            while done < count {
+                let mut at = self.pos + self.ahead[stem] + done as u64;
+                let mut m = count - done;
+                if let Some((a, b)) = wrap {
+                    if at >= b {
+                        at = a + (at - b) % (b - a);
+                    }
+                    m = m.min((b - at) as usize);
+                }
+                mix_track(track, at, m, offset + done, &mut left, &mut right);
+                done += m;
+            }
+        }
     }
 
     /// The playhead as heard: `late` behind, back across the cycle's wrap once it has wrapped, never before where
@@ -866,6 +963,7 @@ impl Player {
                     self.record = on;
                     self.rec.acked.store(seq, Release);
                 }
+                Msg::Ahead(ahead) => self.ahead = ahead,
             }
         }
     }
@@ -924,7 +1022,21 @@ fn mix(
     left: &mut Option<&mut [f32]>,
     right: &mut Option<&mut [f32]>,
 ) {
-    for track in &song.tracks {
+    for track in song.tracks.iter().filter(|t| t.stem.is_none()) {
+        mix_track(track, from, frames, offset, left, right);
+    }
+}
+
+/// Adds `track`'s samples `[from, from + frames)` into the pair's frames from `offset` on.
+fn mix_track(
+    track: &Track,
+    from: u64,
+    frames: usize,
+    offset: usize,
+    left: &mut Option<&mut [f32]>,
+    right: &mut Option<&mut [f32]>,
+) {
+    {
         for piece in &track.pieces {
             let end = piece.start + piece.len;
             for at in piece.start.max(from)..end.min(from + frames as u64) {
@@ -984,6 +1096,7 @@ mod tests {
             bal: [1.0, 1.0],
             mono: false,
             pieces,
+            stem: None,
         }
     }
 
@@ -1004,7 +1117,14 @@ mod tests {
         let mut t = track(vec![clip]);
         t.bal = [1.0, 0.5]; // pan 0.5
         t.gain = 2.0;
-        assert!(ends.tx.push(Msg::Song(Arc::new(Song { tracks: vec![t] }))).is_ok());
+        assert!(
+            ends.tx
+                .push(Msg::Song(Arc::new(Song {
+                    tracks: vec![t],
+                    stems: false
+                })))
+                .is_ok()
+        );
         assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
         let (left, right, pos, on) = block(&mut p, 64);
         assert_eq!((pos, on), (64, true));
@@ -1017,12 +1137,53 @@ mod tests {
     }
 
     #[test]
+    fn a_stem_track_plays_into_its_stem_read_ahead_and_wraps_at_the_cycle() {
+        let (mut ends, mut p) = player();
+        let ramp: Vec<f32> = (0..100).map(|i| i as f32 / 100.0).collect();
+        let mut ramped = track(vec![piece(vec![ramp.clone()], 0, 0, 100)]);
+        ramped.stem = Some(1);
+        let plain = track(vec![piece(vec![vec![0.25; 100]], 0, 0, 100)]);
+        let song = Song {
+            tracks: vec![ramped, plain],
+            stems: true,
+        };
+        let mut ahead = [0; super::STEMS];
+        ahead[1] = 8;
+        assert!(ends.tx.push(Msg::Song(Arc::new(song))).is_ok());
+        assert!(ends.tx.push(Msg::Ahead(ahead)).is_ok());
+        assert!(ends.tx.push(Msg::Loop(Some((0.0, 40.0)))).is_ok());
+        assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
+        let frames = 48;
+        let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+        let mut stems = vec![9.0; 2 * super::STEMS * frames];
+        assert_no_alloc(|| {
+            p.take_messages();
+            p.render_at(0.0, Some(&mut l), Some(&mut r), Some(&mut stems), frames);
+        });
+        assert!(l.iter().all(|&x| x == 0.25), "only the plain track on the pair");
+        assert!(stems[..2 * frames].iter().all(|&x| x == 0.0), "stem 0 plays nothing");
+        let (sl, sr) = stems[2 * frames..4 * frames].split_at(frames);
+        assert_eq!(sl[0], ramp[8], "read 8 ahead");
+        assert_eq!(sl[31], ramp[39], "up to the cycle's end");
+        assert_eq!(sl[32], ramp[0], "then from its start, as the playhead will be");
+        assert_eq!(sr[39], ramp[7]);
+        assert_eq!(sr[40], ramp[8], "the playhead wrapped: 8 ahead of 0");
+    }
+
+    #[test]
     fn a_mono_track_downmixes_and_the_sum_is_clamped() {
         let (mut ends, mut p) = player();
         let mut t = track(vec![piece(vec![vec![0.2; 8], vec![0.6; 8]], 0, 0, 8)]);
         t.mono = true;
         let loud = track(vec![piece(vec![vec![0.9; 8]], 0, 0, 8)]);
-        assert!(ends.tx.push(Msg::Song(Arc::new(Song { tracks: vec![t] }))).is_ok());
+        assert!(
+            ends.tx
+                .push(Msg::Song(Arc::new(Song {
+                    tracks: vec![t],
+                    stems: false
+                })))
+                .is_ok()
+        );
         assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
         let (l, r, ..) = block(&mut p, 4);
         assert_eq!((l[0], r[0]), (0.4, 0.4));
@@ -1031,7 +1192,10 @@ mod tests {
         t.mono = true;
         assert!(
             ends.tx
-                .push(Msg::Song(Arc::new(Song { tracks: vec![t, loud] })))
+                .push(Msg::Song(Arc::new(Song {
+                    tracks: vec![t, loud],
+                    stems: false
+                })))
                 .is_ok()
         );
         let (l, _, pos, _) = block(&mut p, 4);
@@ -1096,7 +1260,7 @@ mod tests {
     fn block_at(p: &mut super::Player, t0: f64, n: usize) -> (Vec<f32>, u64, bool) {
         p.take_messages();
         let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
-        let (pos, on) = p.render_at(t0, Some(&mut l), Some(&mut r), n);
+        let (pos, on) = p.render_at(t0, Some(&mut l), Some(&mut r), None, n);
         (l, pos, on)
     }
 
@@ -1130,7 +1294,14 @@ mod tests {
         let (mut ends, mut p) = player();
         let ones: Vec<f32> = vec![1.0; 100_000];
         let t = track(vec![piece(vec![ones], 0, 0, 100_000)]);
-        assert!(ends.tx.push(Msg::Song(Arc::new(Song { tracks: vec![t] }))).is_ok());
+        assert!(
+            ends.tx
+                .push(Msg::Song(Arc::new(Song {
+                    tracks: vec![t],
+                    stems: false
+                })))
+                .is_ok()
+        );
         assert!(ends.tx.push(Msg::PlayAt(2_000.0, 1_010.0)).is_ok());
         let (l, _, on) = block_at(&mut p, 1_000.0, 240); // 5 ms: not yet
         assert!(!on && l.iter().all(|&x| x == 0.0), "waits");
@@ -1194,11 +1365,11 @@ mod tests {
         assert!(ends.tx.push(Msg::Play(4_800.0, 256.0)).is_ok());
         let (_, on) = p.begin();
         assert!(on);
-        p.render(None, None, 128);
+        p.render(None, None, None, 128);
         p.begin();
-        p.render(None, None, 128);
+        p.render(None, None, None, 128);
         p.begin();
-        p.render(None, None, 128);
+        p.render(None, None, None, 128);
         assert!(ends.tx.push(Msg::Record(false, 2)).is_ok());
         let (_, on) = p.begin();
         assert!(!on);
@@ -1213,7 +1384,7 @@ mod tests {
             (4_800, 256, 384, 2)
         );
         assert!(!rec.on.load(Relaxed));
-        assert_eq!(p.render(None, None, 128).0, 5_056, "the song plays on");
+        assert_eq!(p.render(None, None, None, 128).0, 5_056, "the song plays on");
     }
 
     #[test]
@@ -1237,6 +1408,7 @@ mod tests {
             pan: 0.0,
             mono: false,
             mute: false,
+            stem: None,
             pieces: vec![piece(wav.clone()), piece(dir.join("gone.wav"))],
         };
         let mut loader = super::Loader::default();

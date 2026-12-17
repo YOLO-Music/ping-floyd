@@ -14,9 +14,9 @@ use objc2_core_audio::{
     kAudioDevicePermissionsError, kAudioDevicePropertyBufferFrameSizeRange,
     kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyNominalSampleRate,
     kAudioDevicePropertyStreamConfiguration, kAudioHardwareBadDeviceError, kAudioHardwareBadObjectError,
-    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput,
-    kAudioObjectSystemObject,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyElementName,
+    kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioValueRange};
 use objc2_core_foundation::{CFRetained, CFString};
@@ -101,11 +101,12 @@ fn info(id: AudioObjectID) -> Result<DeviceInfo, Error> {
             mMaximum: 0.0,
         },
     )?;
+    let inputs = channels(id, kAudioObjectPropertyScopeInput)?;
     Ok(DeviceInfo {
         // The UID, unlike the object id, survives restarts and replugging.
         id: DeviceId(string(id, kAudioDevicePropertyDeviceUID)?),
         name: string(id, kAudioObjectPropertyName)?,
-        inputs: channels(id, kAudioObjectPropertyScopeInput)?,
+        inputs,
         outputs: channels(id, kAudioObjectPropertyScopeOutput)?,
         // Only the current rate: setting another is system-wide, so other rates go through the resampler.
         sample_rates: vec![SampleRate(rate.round() as u32)],
@@ -113,6 +114,7 @@ fn info(id: AudioObjectID) -> Result<DeviceInfo, Error> {
             .into_iter()
             .filter(|b| (range.mMinimum..=range.mMaximum).contains(&(b.frames() as f64)))
             .collect(),
+        input_names: (1..=u32::from(inputs)).map(|c| input_name(id, c)).collect(),
     })
 }
 
@@ -157,9 +159,36 @@ fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
     }
 }
 
+/// Input channel `channel`'s name (from 1), as the driver names it ("Loopback 1"), else `In N`.
+fn input_name(id: AudioObjectID, channel: u32) -> String {
+    let named = get_at(
+        id,
+        kAudioObjectPropertyElementName,
+        kAudioObjectPropertyScopeInput,
+        channel,
+        null(),
+    )
+    .ok()
+    .and_then(|raw: *const CFString| NonNull::new(raw.cast_mut()))
+    // SAFETY: the HAL returns the name at +1, so we own one reference.
+    .map(|raw| unsafe { CFRetained::from_raw(raw) }.to_string());
+    named
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| format!("In {channel}"))
+}
+
 /// Reads a fixed-size property.
-fn get<T: Copy>(id: AudioObjectID, selector: u32, scope: u32, mut value: T) -> Result<T, Error> {
-    let address = address(selector, scope);
+fn get<T: Copy>(id: AudioObjectID, selector: u32, scope: u32, value: T) -> Result<T, Error> {
+    get_at(id, selector, scope, kAudioObjectPropertyElementMain, value)
+}
+
+/// Reads a fixed-size property of one element (a channel, from 1).
+fn get_at<T: Copy>(id: AudioObjectID, selector: u32, scope: u32, element: u32, mut value: T) -> Result<T, Error> {
+    let address = AudioObjectPropertyAddress {
+        mSelector: selector,
+        mScope: scope,
+        mElement: element,
+    };
     let mut size = size_of::<T>() as u32;
     // SAFETY: `value` is a T and `size` says so; the HAL writes at most `size` bytes.
     let status = unsafe {

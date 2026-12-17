@@ -1,13 +1,22 @@
 //! The macOS calls behind pf-desktop's `platform` module (#1031): the Dock badge, the About panel, the
 //! permission statuses (queried only, never asked or changed), the login item through `SMAppService`, and the
 //! spell checker's fixes for the message box and the menu bar item (`MenuBarItem`).
+//! Global hotkeys (Carbon's `RegisterEventHotKey`, no permission prompt) and the in-game overlay's panel.
 //! Each one does nothing, or answers "allowed", off Mac.
 #![allow(unsafe_code)] // FFI crate (ADR-051)
 
 #[cfg(target_os = "macos")]
+mod hotkey;
+#[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
+pub use hotkey::{CMD, CONTROL, HotKeys, OPTION, SHIFT};
+#[cfg(target_os = "macos")]
+mod overlay;
+#[cfg(target_os = "macos")]
 pub use mac::*;
+#[cfg(target_os = "macos")]
+pub use overlay::{overlay_style, work_area};
 
 /// What macOS lets the app do with a device. Screen recording has no "not asked" answer from macOS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

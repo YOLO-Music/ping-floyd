@@ -467,6 +467,7 @@ fn slots_take_any_plug_in_bypass_reorder_move_copy_and_are_saved() {
         C::InsertFailed {
             strip: 0,
             slot: 0,
+            uid: None,
             reason: "no bundle".into(),
         },
         &st,
@@ -771,6 +772,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
         name: name.into(),
         inputs,
         outputs: 2,
+        loopback: None,
     };
     m.apply(
         C::Devices(vec![
@@ -879,6 +881,7 @@ fn a_daw_strips_pair_stays_on_the_device() {
         name: id.into(),
         inputs,
         outputs: 2,
+        loopback: None,
     };
     m.apply(C::Devices(vec![dev("Big", 4), dev("Three", 3)]), &st);
     m.apply(C::Device("Big".into()), &st);
@@ -1125,6 +1128,7 @@ fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_
         name: id.into(),
         inputs: 2,
         outputs,
+        loopback: None,
     };
     m.apply(C::Devices(vec![dev("18i20", 10), dev("2i2", 2)]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1220,6 +1224,7 @@ fn a_daw_strip_is_a_stereo_pair_without_a_gate_on_the_device_in_use() {
         name: "Scarlett 2i2".into(),
         inputs: 4,
         outputs: 2,
+        loopback: None,
     };
     m.apply(C::Devices(vec![dev]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1248,4 +1253,127 @@ fn a_daw_strip_is_a_stereo_pair_without_a_gate_on_the_device_in_use() {
         EngineInput::Stereo(2),
         "saved"
     );
+}
+
+fn device(id: &str, inputs: u16, outputs: u16, loopback: Option<u16>) -> pf_core::AudioDevice {
+    pf_core::AudioDevice {
+        id: id.into(),
+        name: id.into(),
+        inputs,
+        outputs,
+        loopback,
+    }
+}
+
+#[test]
+fn add_app_plays_an_app_in_an_aux_slot_and_its_slot_holds_while_others_come_and_go() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let out = m.apply(C::AddApp("Spotify".into()), &st);
+    assert_eq!(strips(&out)[1].input, EngineInput::Aux(0));
+    assert!(out.contains(&EngineChange::Aux {
+        slot: 0,
+        app: Some("Spotify".into())
+    }));
+    assert_eq!(m.vm().strips[1].name, "Spotify");
+    assert!(m.vm().strips[1].gate.is_none(), "an app has no gate");
+    let out = m.apply(C::AddApp("Music".into()), &st);
+    assert_eq!(strips(&out)[2].input, EngineInput::Aux(1));
+    // Spotify goes: Music keeps slot 1 (its capture runs on), slot 0 empties
+    let spotify = m.vm().strips[1].id;
+    let out = m.apply(C::Remove(spotify), &st);
+    assert_eq!(strips(&out)[1].input, EngineInput::Aux(1));
+    assert!(out.contains(&EngineChange::Aux { slot: 0, app: None }));
+    assert!(!out.iter().any(|c| matches!(c, EngineChange::Aux { slot: 1, .. })));
+    // a problem shows on its strip; a restarted engine hears the slots again
+    m.apply(
+        C::AppProblem {
+            slot: 1,
+            problem: Some("Music isn't running".into()),
+        },
+        &st,
+    );
+    assert_eq!(m.vm().strips[1].note.as_deref(), Some("Music isn't running"));
+    let out = m.apply(C::Resync, &st);
+    assert_eq!(
+        strips(&out)[1].input,
+        EngineInput::Aux(0),
+        "a new engine: slots from the first"
+    );
+    assert!(out.contains(&EngineChange::Aux {
+        slot: 0,
+        app: Some("Music".into())
+    }));
+    // four apps at most
+    for a in ["A", "B", "C"] {
+        m.apply(C::AddApp(a.into()), &st);
+    }
+    assert!(!m.vm().can_add_app);
+    assert!(m.apply(C::AddApp("E".into()), &st).is_empty());
+    // saved as today's app saves an app strip
+    let again = Mixer::load(&st);
+    assert_eq!(again.vm().strips[1].source, "Music");
+}
+
+#[test]
+fn an_input_only_device_opens_without_outputs_and_friends_play_on_another() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let list = vec![
+        device("mic", 1, 0, None),
+        device("speakers", 0, 2, None),
+        device("2i2", 2, 2, None),
+    ];
+    m.apply(C::Devices(list), &st);
+    let out = m.apply(C::Device("mic".into()), &st);
+    assert!(out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.outputs == 0)));
+    assert!(out.contains(&EngineChange::Output(Some("speakers".into()))), "{out:?}");
+    let vm = m.vm();
+    assert!(vm.outputs.is_empty(), "no pairs of its own");
+    assert_eq!(vm.devices.len(), 2, "the strips' picker lists input devices only");
+    let picked: Vec<_> = vm.output_devices.iter().map(|d| (d.name.as_str(), d.picked)).collect();
+    assert_eq!(picked, [("speakers", true), ("2i2", false)]);
+    // pick 2i2's outputs, then run the strips on 2i2: friends follow the pick, never "elsewhere" on itself
+    let out = m.apply(C::OutputDevice(Some("2i2".into())), &st);
+    assert_eq!(out, [EngineChange::Output(Some("2i2".into()))]);
+    assert_eq!(st.get("monitorDevice").as_deref(), Some("2i2"));
+    let out = m.apply(C::Device("2i2".into()), &st);
+    assert!(out.contains(&EngineChange::Output(None)));
+    m.apply(C::OutputProblem(Some("gone".into())), &st);
+    assert_eq!(m.vm().output_problem.as_deref(), Some("gone"));
+}
+
+#[test]
+fn a_daw_strip_lands_on_the_devices_loopback_pair() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(C::Devices(vec![device("x", 6, 2, Some(4))]), &st);
+    m.apply(C::Device("x".into()), &st);
+    let out = m.apply(C::AddDaw, &st);
+    assert_eq!(strips(&out)[1].input, EngineInput::Stereo(4));
+}
+
+#[test]
+fn an_insert_failure_marks_its_slot_only_while_that_plug_in_sits_there() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Place {
+            at: at(0, 0),
+            uid: Some("a".into()),
+        },
+        &st,
+    );
+    let failed = |uid: &str| C::InsertFailed {
+        strip: 0,
+        slot: 0,
+        uid: Some(uid.into()),
+        reason: "no bundle".into(),
+    };
+    m.apply(failed("b"), &st);
+    assert_eq!(m.vm().strips[0].slots[0].problem, None, "another plug-in failed there");
+    m.apply(failed("a"), &st);
+    assert_eq!(m.vm().strips[0].slots[0].problem.as_deref(), Some("no bundle"));
 }

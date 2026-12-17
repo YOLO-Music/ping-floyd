@@ -169,6 +169,7 @@ fn asio_loop() {
         outputs: 2,
         sample_rates: vec![SampleRate::ENGINE],
         buffer_sizes: vec![size],
+        input_names: Vec::new(),
     };
     run(&backend, &info);
 }

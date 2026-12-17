@@ -85,7 +85,14 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
         .rounded_lg()
         .bg(rgb(pal().panel))
         .text_color(rgb(pal().text))
-        .child(vm.title.clone())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(crate::widgets::icon("volume-2", 16., rgb(pal().muted)))
+                .child(vm.title.clone()),
+        )
         .child(
             div()
                 .flex()

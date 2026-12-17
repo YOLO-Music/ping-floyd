@@ -21,6 +21,7 @@ mod acts {
         [
             OpenSwitcher,
             OpenShortcuts,
+            OpenSettings,
             CloseDialog,
             SwitcherNext,
             SwitcherPrev,
@@ -43,6 +44,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SWITCH, OpenSwitcher, None),
         KeyBinding::new(HELP, OpenShortcuts, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("alt-up", ChannelPrev, None),
         KeyBinding::new("alt-down", ChannelNext, None),
         KeyBinding::new("alt-shift-up", UnreadPrev, None),
@@ -406,12 +409,19 @@ impl Shell {
             s.sync_midi();
             s.hot.blur = Some(cx.observe_window_activation(window, |s, w, cx| {
                 if !w.is_window_active() {
-                    s.ptt_release(Talker::Key, cx);
+                    s.ptt_release(cx);
                 }
             }));
             s.sync_hotkeys();
         });
         follow.detach();
+        // the keys go back to the OS as the app quits
+        let weak = shell.downgrade();
+        cx.on_app_quit(move |cx| {
+            weak.update(cx, |s, _| s.hot.keys = None).ok();
+            async {}
+        })
+        .detach();
     }
 
     /// Opens (or closes) the pedal the user chose, once the app can hear it.
@@ -444,7 +454,7 @@ impl Shell {
         let pf_midi::Msg::Data(data) = m else {
             // unplugged: a held talk ends with it
             self.hot.pedal = None;
-            self.ptt_release(Talker::Pedal, cx);
+            self.let_go(Talker::Pedal, cx);
             let name = self.keys.midi_device.clone().unwrap_or_default();
             self.say_midi(&format!("MIDI pedal {name} was unplugged."));
             cx.notify();
@@ -464,12 +474,12 @@ impl Shell {
         match midi_action(data, &self.keys.midi) {
             Some(("mute", true)) => self.toggle_mic(false, cx),
             Some(("ptt", true)) => self.talk(Talker::Pedal),
-            Some(("ptt", false)) => self.ptt_release(Talker::Pedal, cx),
+            Some(("ptt", false)) => self.let_go(Talker::Pedal, cx),
             _ => {}
         }
     }
 
-    fn typing(&self, window: &Window, cx: &App) -> bool {
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
         let Some(f) = window.focused(cx) else { return false };
         let fields = [
             self.message.focus_handle(cx),
@@ -482,7 +492,8 @@ impl Shell {
 
     /// Push-to-talk's key goes down: while muted, the microphone opens until it is let go. Only while the app has the
     /// focus, and a plain key is ignored while typing.
-    pub(super) fn ptt_down(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+    /// `typing`: a text field has the focus (the main window's or the mixer's).
+    pub(crate) fn ptt_down(&mut self, e: &KeyDownEvent, typing: bool) {
         let Some(acc) = self.keys.ptt.clone() else { return };
         let k = &e.keystroke;
         let m = Mods {
@@ -494,7 +505,7 @@ impl Shell {
         if e.is_held || chord_of(&k.key, m, MAC).as_deref() != Some(&acc) {
             return;
         }
-        if ptt_ignored_while_typing(&acc) && self.typing(window, cx) {
+        if typing && ptt_ignored_while_typing(&acc) {
             return;
         }
         self.talk(Talker::Key);
@@ -514,7 +525,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn ptt_up(&mut self, e: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
+    pub(crate) fn ptt_up(&mut self, e: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
         let Some(acc) = self.keys.ptt.as_deref() else { return };
         let k = &e.keystroke;
         let m = Mods {
@@ -524,12 +535,17 @@ impl Shell {
             shift: k.modifiers.shift,
         };
         if ptt_released(acc, &k.key, m, MAC) {
-            self.ptt_release(Talker::Key, cx);
+            self.ptt_release(cx);
         }
     }
 
     /// Mutes again after a push-to-talk (the key came up, or the window lost the focus).
-    fn ptt_release(&mut self, by: Talker, cx: &mut Context<Self>) {
+    pub(crate) fn ptt_release(&mut self, cx: &mut Context<Self>) {
+        self.let_go(Talker::Key, cx);
+    }
+
+    /// Mutes again when whoever held the talk (the key or the pedal) lets go.
+    fn let_go(&mut self, by: Talker, cx: &mut Context<Self>) {
         if self.hot.ptt.up(by) {
             let deafened = super::call_model::my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
             self.send_command(pf_core::Command::SetMic { muted: true, deafened });
@@ -549,6 +565,9 @@ impl Shell {
                 s.open_dialog(w, cx);
                 s.save_keys(cx);
             }))
+            .on_action(
+                cx.listener(|s, _: &OpenSettings, _, cx| s.open_settings(crate::settings_nav::Section::Appearance, cx)),
+            )
             .on_action(cx.listener(|s, _: &CloseDialog, _, cx| s.close_dialog(cx)))
             .on_action(cx.listener(|s, _: &SwitcherNext, _, cx| {
                 let n = s.found(cx).len();

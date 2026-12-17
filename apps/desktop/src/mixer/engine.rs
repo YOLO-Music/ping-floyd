@@ -11,8 +11,8 @@ use pf_core::{
     AudioDevice, EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, MixerCommand, Plugin,
 };
 use pf_engine::{
-    BackendKind, Client, Config, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, MixSpec, Notice, Request,
-    SlotSpec, StripSpec,
+    AuxSource, BackendKind, Client, Config, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, MixSpec, Notice,
+    OutputSpec, Request, SlotSpec, StripSpec,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -86,6 +86,7 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
         input: match s.input {
             EngineInput::Mono(c) => InputSpec::Mono(usize::from(c)),
             EngineInput::Stereo(c) => InputSpec::Stereo(usize::from(c)),
+            EngineInput::Aux(k) => InputSpec::Aux(usize::from(k)),
         },
         mix: mix(s.mix),
         instrument: s.instrument,
@@ -173,6 +174,18 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
             input: pick(o, backend),
         },
         EngineChange::Close => Request::Close,
+        EngineChange::Aux { slot, app } => Request::Aux {
+            slot: *slot,
+            source: app.clone().map(|name| AuxSource::App { name }),
+        },
+        EngineChange::Output(id) => Request::Output {
+            // shortcut: Out 1 + 2 of the other device; a pair picker there comes when someone needs it
+            output: id.clone().map(|id| OutputSpec {
+                backend,
+                id,
+                first_output: 0,
+            }),
+        },
         EngineChange::Measure { output, input } => Request::Measure {
             output: *output,
             input: *input,
@@ -199,7 +212,27 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
             what,
             at: Some((strip, slot)),
             reason,
-        }) if what == "insert" => Some(MixerCommand::InsertFailed { strip, slot, reason }),
+            uid,
+        }) if what == "insert" => Some(MixerCommand::InsertFailed {
+            strip,
+            slot,
+            uid,
+            reason,
+        }),
+        Notice::Engine(EngineEvent::Failed {
+            what,
+            at: Some((slot, _)),
+            reason,
+            ..
+        }) if what == "aux" => Some(MixerCommand::AppProblem {
+            slot,
+            problem: Some(reason),
+        }),
+        Notice::Engine(EngineEvent::AuxRunning { slot, .. }) => Some(MixerCommand::AppProblem { slot, problem: None }),
+        Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "output" => {
+            Some(MixerCommand::OutputProblem(Some(reason)))
+        }
+        Notice::Engine(EngineEvent::OutputRunning { .. }) => Some(MixerCommand::OutputProblem(None)),
         Notice::Engine(EngineEvent::Picked { device, path, refused }) => {
             Some(MixerCommand::Picked { device, path, refused })
         }
@@ -213,10 +246,8 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         Notice::Engine(EngineEvent::Devices { devices, .. }) => Some(MixerCommand::Devices(
             devices
                 .into_iter()
-                // shortcut: Core Audio opens a device only with 2 outputs of its own (friends and Hear play there), so
-                // an input-only one (a built-in mic) isn't offered; offer it once the engine runs input-only devices (#979)
-                .filter(|d| !cfg!(target_os = "macos") || d.outputs >= 2)
                 .map(|d| AudioDevice {
+                    loopback: pf_engine::loopback_pair(&d.input_names).and_then(|c| u16::try_from(c).ok()),
                     id: d.id,
                     name: d.name,
                     inputs: d.inputs,
@@ -232,6 +263,7 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         Notice::Bypassed { strip, slot, name } => Some(MixerCommand::InsertFailed {
             strip,
             slot,
+            uid: None,
             reason: format!("{name} crashed the engine twice, so it's bypassed"),
         }),
         other => {
@@ -578,6 +610,7 @@ mod tests {
                 outputs: 2,
                 sample_rates: vec![48_000],
                 buffer_sizes: vec![128],
+                input_names: vec!["Mic".into(), "Loopback L".into(), "Loopback R".into()],
             }],
         });
         assert_eq!(
@@ -586,7 +619,8 @@ mod tests {
                 id: "null".into(),
                 name: "Null".into(),
                 inputs: 2,
-                outputs: 2
+                outputs: 2,
+                loopback: Some(1),
             }]))
         );
         let trip = Notice::Engine(EngineEvent::RoundTrip { frames: Some(300) });

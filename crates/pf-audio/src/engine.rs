@@ -167,9 +167,13 @@ pub struct Engine {
     monitor_bus: [f32; 2 * MAX_BLOCK],
     call_bus: [f32; 2 * MAX_BLOCK],
     instrument_bus: [f32; 2 * MAX_BLOCK],
+    /// The jam tracks' racks ([`Strip::on_jam_track`]): onto the monitor after its master, so heard with it off.
+    jam_bus: [f32; 2 * MAX_BLOCK],
     /// Protect on each call bus, as today's `makeBus` (one `ProtectParams`: the master shows the larger reduction).
     call_protect: Fx<Protect>,
     instrument_protect: Fx<Protect>,
+    /// This thread has made Strong noise suppression's one-time allocations.
+    warm: bool,
 }
 
 /// The core's side of the engine, on a normal thread.
@@ -214,8 +218,10 @@ impl Engine {
             monitor_bus: [0.0; 2 * MAX_BLOCK],
             call_bus: [0.0; 2 * MAX_BLOCK],
             instrument_bus: [0.0; 2 * MAX_BLOCK],
+            jam_bus: [0.0; 2 * MAX_BLOCK],
             call_protect: Fx::new(Protect::new(rate, protect.clone())),
             instrument_protect: Fx::new(Protect::new(rate, protect.clone())),
+            warm: false,
         };
         let controller = Controller {
             commands: commands_in,
@@ -333,7 +339,7 @@ impl Engine {
     }
 
     fn render(&mut self, input: &Planar<'_>, output: &mut Planar<'_>, offset: usize, frames: usize) {
-        let any_solo = self.graph.strips.iter().any(|s| s.mix.solo);
+        let any_solo = self.graph.strips.iter().any(|s| s.mix.solo && !s.jam);
         for (i, strip) in self.graph.strips.iter_mut().enumerate() {
             // marked told only once the event is in the ring, so a full ring retries next block
             if let Some(frames) = strip.update_latency()
@@ -352,6 +358,7 @@ impl Engine {
             .graph
             .strips
             .iter()
+            .filter(|s| !s.jam)
             .map(Strip::latency)
             .max()
             .unwrap_or(0)
@@ -359,31 +366,25 @@ impl Engine {
         let monitor = &mut self.monitor_bus[..2 * frames];
         let call = &mut self.call_bus[..2 * frames];
         let instrument = &mut self.instrument_bus[..2 * frames];
+        let jam = &mut self.jam_bus[..2 * frames];
         monitor.fill(0.0);
         call.fill(0.0);
         instrument.fill(0.0);
+        jam.fill(0.0);
         for (i, strip) in self.graph.strips.iter_mut().enumerate() {
             if let Some(meter) = self.meters.strip_meter(i) {
                 let delay = slowest.saturating_sub(strip.latency());
                 let bus = if strip.instrument { &mut *instrument } else { &mut *call };
-                strip.process(input, offset, frames, any_solo, monitor, bus, delay, meter);
+                let (heard, solo) = if strip.jam {
+                    (&mut *jam, false)
+                } else {
+                    (&mut *monitor, any_solo)
+                };
+                strip.process(input, offset, frames, solo, heard, bus, delay, meter);
             }
         }
         if self.tapping {
-            for tap in &mut self.taps {
-                let Some(strip) = self.graph.strips.get(tap.strip) else {
-                    continue;
-                };
-                let (l, r) = strip.rendered(frames);
-                if tap.ring.slots() < 2 * frames {
-                    tap.dropped += frames as u64;
-                    continue;
-                }
-                for (a, b) in l.iter().zip(r) {
-                    let _ = tap.ring.push(*a); // room was checked
-                    let _ = tap.ring.push(*b);
-                }
-            }
+            tap(&mut self.taps, &self.graph.strips, frames);
         }
 
         guard(instrument, GUARD);
@@ -415,6 +416,9 @@ impl Engine {
         let step = (self.master - start) / frames as f32;
         for (i, x) in monitor.iter_mut().enumerate() {
             *x *= start + step * (i % frames + 1) as f32;
+        }
+        for (x, j) in monitor.iter_mut().zip(&*jam) {
+            *x += j;
         }
         guard(monitor, 1.0); // the clamp: the monitor is the only output a speaker hears
         let (call_meter, monitor_meter) = self.meters.bus_peaks();
@@ -457,9 +461,33 @@ impl Engine {
     }
 }
 
+/// Copies each tapped strip's last `frames` into its tap's ring (a full ring counts them dropped).
+fn tap(taps: &mut [Tap], strips: &[Strip], frames: usize) {
+    for tap in taps {
+        let Some(strip) = strips.get(tap.strip) else {
+            continue;
+        };
+        let (l, r) = strip.rendered(frames);
+        if tap.ring.slots() < 2 * frames {
+            tap.dropped += frames as u64;
+            continue;
+        }
+        for (a, b) in l.iter().zip(r) {
+            let _ = tap.ring.push(*a); // room was checked
+            let _ = tap.ring.push(*b);
+        }
+    }
+}
+
 impl AudioCallback for Engine {
     fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
         self.drain_commands();
+        if !self.warm && self.graph.strips.iter().any(Strip::has_denoise) {
+            // RNNoise's FFT plans are per thread: made the block its strip arrives (as the stream starts), not at
+            // its first frame of sound, mid-song
+            pf_dsp::Denoise::warm_thread();
+            self.warm = true;
+        }
         let frames = output.frames();
         let mut offset = 0;
         while offset < frames {
