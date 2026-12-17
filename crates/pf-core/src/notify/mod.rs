@@ -370,12 +370,24 @@ impl<S: Storage> Notifier<S> {
             })
     }
 
-    /// The level a channel follows: its own, else the room's default.
+    /// The level a channel follows: its own, else the room's default; a song's chat (`jam:<id>`) follows User settings'
+    /// Song chats instead (`songLevel`, All unless set).
     pub fn level_of(&self, url: &str, channel: &str) -> Level {
-        self.levels(url)
-            .get(channel)
-            .copied()
-            .unwrap_or_else(|| self.room_level(url))
+        self.levels(url).get(channel).copied().unwrap_or_else(|| {
+            if channel.starts_with("jam:") {
+                self.song_level()
+            } else {
+                self.room_level(url)
+            }
+        })
+    }
+
+    /// The default for a song's chat and notes (`songLevel`).
+    pub fn song_level(&self) -> Level {
+        self.st
+            .get("songLevel")
+            .and_then(|v| Level::parse(&v))
+            .unwrap_or(Level::All)
     }
 
     /// A mute's end while it counts (0: until turned back on).
@@ -419,6 +431,19 @@ impl<S: Storage> Notifier<S> {
             let last = self.dm_newest.entry(d.with.clone()).or_default();
             fresh.extend(news(&d.messages, last).map(|m| (Target::Dm(d.with.clone()), m)));
         }
+        // a song's chat, as it comes: the history it was opened with is only counted
+        for c in &chat.songs {
+            let Some(id) = c.name.strip_prefix("jam:") else {
+                continue;
+            };
+            let first = !self.newest.contains_key(&c.name);
+            let last = self.newest.entry(c.name.clone()).or_default();
+            let mut seen: Vec<&MessageVm> = news(&c.messages, last).collect();
+            if first {
+                seen.clear();
+            }
+            fresh.extend(seen.into_iter().map(|m| (Target::Song(id.to_owned()), m)));
+        }
         let mut out = Alerts::default();
         if prime {
             return out; // the welcome's history: counted, never announced
@@ -430,10 +455,19 @@ impl<S: Storage> Notifier<S> {
     }
 
     fn raise(&mut self, target: &Target, m: &MessageVm, now: u64, out: &mut Alerts) {
+        let song = match target {
+            Target::Song(id) => format!("jam:{id}"),
+            _ => String::new(),
+        };
         let (dm, channel, here) = match target {
             Target::Channel(c) => (false, c.as_str(), self.view.channel.as_deref() == Some(c)),
             Target::Dm(with) => (true, "", self.view.dm.as_ref() == Some(with)),
-            Target::Schedule | Target::Song(_) | Target::Room(_) => return, // not chat messages
+            Target::Song(_) => (
+                false,
+                song.as_str(),
+                self.view.channel.as_deref() == Some(song.as_str()),
+            ),
+            Target::Schedule | Target::Room(_) => return, // not chat messages
         };
         let a = alert_of(AlertIn {
             level: if dm {
@@ -460,7 +494,8 @@ impl<S: Storage> Notifier<S> {
         let (title, tag) = match target {
             Target::Dm(with) => (format!("{} (direct message)", m.name), format!("dm-{}", with.0)),
             Target::Channel(c) => (format!("{} in #{c}", m.name), format!("chat-{c}")),
-            Target::Schedule | Target::Song(_) | Target::Room(_) => return,
+            Target::Song(_) => (format!("{} in the song chat", m.name), format!("chat-{channel}")),
+            Target::Schedule | Target::Room(_) => return,
         };
         if !a.notify || now.saturating_sub(self.toast_at.get(&tag).copied().unwrap_or(0)) < TOAST_GAP_MS {
             return;
@@ -478,11 +513,18 @@ impl<S: Storage> Notifier<S> {
     /// (a note for you always counts), Do Not Disturb is off, and the room is neither muted nor set to Nothing. Someone
     /// starting to jam shows at most once per song per 10 minutes.
     pub fn jam(&mut self, a: &JamAlert, now: u64) -> Option<Toast> {
+        let channel = format!("jam:{}", a.song);
+        let level = self.level_of(&self.url, &channel);
         let on = match a.kind {
             JamAlertKind::Voice => self.switch(Switch::JamVoice),
             JamAlertKind::Song => self.switch(Switch::JamSongs),
             JamAlertKind::Take => self.switch(Switch::JamTakes),
-            JamAlertKind::Note => true,
+            // the song's bell: a note for you comes unless it is Nothing or muted, any other only at All
+            JamAlertKind::Note => {
+                level != Level::Nothing
+                    && (a.ping || level == Level::All)
+                    && self.muted(&self.url, Some(&channel), now).is_none()
+            }
         };
         let quiet = self.muted(&self.url, None, now).is_some() || self.room_level(&self.url) == Level::Nothing;
         if !on || !self.view.away || self.dnd || quiet || !self.switch(Switch::Toast) {

@@ -800,7 +800,7 @@ impl Render for TextInput {
             .text_size(gpui::rems(15. / 16.))
             .child(
                 div()
-                    .h(px(22. + 4. * 2.))
+                    .h(gpui::rems((22. + 4. * 2.) / 16.)) // rems: the text scales with the zoom, so must its box (#1194)
                     .rounded(gpui::rems(6. / 16.))
                     .w_full()
                     .p(gpui::rems(4. / 16.))
