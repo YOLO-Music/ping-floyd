@@ -32,13 +32,14 @@ pub enum Section {
     Channels,
     Emoji,
     Magic,
+    Storage,
     People,
     Access,
     Danger,
 }
 
 impl Section {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Account,
         Self::Appearance,
         Self::Notifications,
@@ -46,6 +47,7 @@ impl Section {
         Self::Channels,
         Self::Emoji,
         Self::Magic,
+        Self::Storage,
         Self::People,
         Self::Access,
         Self::Danger,
@@ -61,6 +63,7 @@ impl Section {
             Self::Channels => "Channels",
             Self::Emoji => "Room emoji",
             Self::Magic => "Magic words",
+            Self::Storage => "Jam storage",
             Self::People => "Admins and bans",
             Self::Access => "Password and access",
             Self::Danger => "Danger zone",
@@ -99,7 +102,7 @@ const fn e(section: Section, control: &'static str, words: &'static str) -> Entr
 }
 
 /// Every control, in section order.
-pub const ENTRIES: [Entry; 25] = [
+pub const ENTRIES: [Entry; 26] = [
     e(
         Section::Account,
         "Sign in with Discord",
@@ -148,6 +151,11 @@ pub const ENTRIES: [Entry; 25] = [
         Section::Magic,
         "Magic words",
         "animation sound word phrase custom built in",
+    ),
+    e(
+        Section::Storage,
+        "Google Drive",
+        "link unlink jam audio takes kept files storage account",
     ),
 ];
 

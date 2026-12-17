@@ -794,6 +794,7 @@ impl Shell {
                 self.announcer.say(&s);
                 self.got_notice(s);
             }
+            Event::DriveSignIn(url) => cx.open_url(&url),
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
             // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
             Event::Key(k) => {

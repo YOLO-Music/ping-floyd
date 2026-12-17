@@ -5,8 +5,8 @@ use anyhow::Context as _;
 
 /// The file at `path`, planar at 48 kHz.
 pub fn load(path: &Path) -> anyhow::Result<Vec<Vec<f32>>> {
-    let bytes = std::fs::read(path).context("the file is gone")?;
-    Ok(pf_files::decode_48k(bytes, path.extension().and_then(|e| e.to_str()))?)
+    path.metadata().context("the file is gone")?;
+    Ok(pf_files::decode_48k_file(path, u32::MAX)?)
 }
 
 #[cfg(test)]

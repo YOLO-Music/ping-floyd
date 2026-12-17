@@ -371,8 +371,7 @@ fn fetch_decode(url: &str, dir: &std::path::Path, name: &str, ext: &str, cut: us
     if !to.exists() {
         pf_core::jam::net::fetch(url, &dir.join(format!("{name}.{ext}.part")), &to)?;
     }
-    let bytes = std::fs::read(&to).map_err(|e| e.to_string())?;
-    let mut pcm = pf_files::decode_48k(bytes, Some(&ext)).map_err(|e| {
+    let mut pcm = pf_files::decode_48k_file(&to, u32::MAX).map_err(|e| {
         let _ = std::fs::remove_file(&to); // a bad copy isn't kept
         e.to_string()
     })?;
