@@ -23,6 +23,8 @@ pub struct Player {
     plan: Vec<TrackPlan>,
     /// The cycle the engine was last told.
     looped: Option<(f64, f64)>,
+    /// Your solo (track ids): only these play while any is soloed.
+    solo: Vec<serde_json::Value>,
 }
 
 impl Player {
@@ -43,9 +45,29 @@ impl Player {
     /// The core's plan changed: the song goes to the engine whole.
     pub fn plan(&mut self, cmd: EngineCmd) {
         if apply(&mut self.plan, cmd) {
-            let tracks = self.plan.iter().map(track).collect();
-            self.send(&Request::JamSong { tracks });
+            self.send_song();
         }
+    }
+
+    /// Your solo (it's your own, never the song's): the song goes again when it changed.
+    pub fn solo(&mut self, ids: Vec<serde_json::Value>) {
+        if ids != self.solo {
+            self.solo = ids;
+            self.send_song();
+        }
+    }
+
+    fn send_song(&self) {
+        let tracks = self
+            .plan
+            .iter()
+            .map(|t| {
+                let mut j = track(t);
+                j.mute |= !self.solo.is_empty() && !self.solo.contains(&t.id);
+                j
+            })
+            .collect();
+        self.send(&Request::JamSong { tracks });
     }
 
     /// A song opened (or closed): the device opens for it (or may close).

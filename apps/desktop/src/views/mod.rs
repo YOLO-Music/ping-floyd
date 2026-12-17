@@ -465,14 +465,14 @@ impl Shell {
             }
         })
         .detach();
-        let mut cue_out: Option<call_view::SoundOut> = None;
+        let mut cue_out = None;
         if let Some(crate::call::CallView {
             mut speaking,
             mut links,
             cues,
         }) = w.call
         {
-            cue_out = Some(Box::new(move |s| cues.play(s)));
+            cue_out = Some(cues);
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();

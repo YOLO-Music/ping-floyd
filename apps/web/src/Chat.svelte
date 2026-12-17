@@ -181,8 +181,15 @@
         aria-label="Message"
         placeholder={dm ? `Message ${dm.name}` : `Message #${channel?.name ?? ''}`}
       />
-      <button type="button" class="gif-btn" aria-label="GIFs" onclick={() => (picking = true)}>GIF</button>
-      <button class="primary" type="submit" aria-label="Send">➤</button>
+      <!-- as today's composer: GIF is a word, Send is Lucide's send-horizontal (ISC) -->
+      <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => (picking = true)}>GIF</button>
+      <button class="primary send" type="submit" aria-label="Send">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+          ><path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" /><path
+            d="M6 12h16"
+          /></svg
+        >
+      </button>
     </form>
   {/if}
 </section>
@@ -218,3 +225,10 @@
     </div>
   </Sheet>
 {/if}
+
+<style>
+  .gif-btn { background: none; color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: 0.5px; }
+  .gif-btn:hover { color: var(--fg); }
+  .send { display: grid; place-items: center; }
+  .send svg { width: 20px; height: 20px; }
+</style>

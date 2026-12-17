@@ -9,7 +9,7 @@ pub mod edit;
 pub mod engine;
 pub mod export;
 pub mod files;
-mod js;
+pub(crate) mod js;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 pub mod news;

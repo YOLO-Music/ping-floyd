@@ -19,6 +19,8 @@ pub(crate) const RING: usize = 1 << 14;
 pub const FRIEND_RING: usize = 1 << 15;
 /// Received tracks the engine plays at once: 8 friends, each a voice and an instrument.
 pub const FRIENDS: usize = 16;
+/// Sounds the app plays at once on the monitor pair (cues, riffs, the soundboard, file audio: `voices`).
+pub const VOICES: usize = 8;
 /// A friend's ring starts playing once it holds this many frames, and waits for it again after running dry, as
 /// pf-rtc's `Incoming::read` does (its `TARGET`; pf-desktop checks they match).
 pub const PRIME_FRAMES: usize = 720;
@@ -51,6 +53,8 @@ pub(crate) struct Shared {
     pub(crate) played: Ring,
     /// App → engine: each received track, played on the monitor pair at its own gain.
     pub(crate) friends: [Friend; FRIENDS],
+    /// App → engine: the sounds it plays, mixed beside friends.
+    pub(crate) voices: [Voice; VOICES],
     pub(crate) meters: SharedMeters,
     /// Engine → app: the jam song's playhead after the last block, in samples at 48 kHz.
     pub(crate) jam_pos: AtomicU64,
@@ -66,6 +70,21 @@ pub(crate) struct Friend {
     pub(crate) gain: AtomicU32,
     pub(crate) peak: AtomicU32,
 }
+
+/// One sound's slot (`voices`): its samples (interleaved stereo) and what the app tells the callback.
+#[repr(C)]
+pub(crate) struct Voice {
+    pub(crate) ring: Ring<FRIEND_RING>,
+    /// App → engine: a play number shifted left 2, or'd with [`OFF`], [`PLAY`] or [`PAUSE`]. Each Off gets a new number.
+    pub(crate) cmd: AtomicU32,
+    /// Engine → app: the last Off the callback carried out (its ring emptied), so the app can use the slot again.
+    pub(crate) took: AtomicU32,
+}
+
+/// A voice's [`Voice::cmd`] modes. Off empties its ring once; Pause holds it, silent.
+pub(crate) const OFF: u32 = 0;
+pub(crate) const PLAY: u32 = 1;
+pub(crate) const PAUSE: u32 = 2;
 
 /// A single-producer, single-consumer ring of `f32` samples. Positions only grow (wrapping); the writer owns
 /// `write`, the reader `read`. Samples go in as bits through relaxed atomics, published by the release store of
