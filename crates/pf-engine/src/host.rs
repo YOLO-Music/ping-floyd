@@ -367,6 +367,7 @@ impl Host {
                     return self.fail("aux", None, format!("aux slots are 0 to {}", AUX - 1));
                 }
                 self.aux[slot] = source;
+                self.reopened[slot] = None; // picked again: a later stop is reopened once more
                 self.slow(|h| h.start_aux(slot, None));
             }
             Request::Output { output } => {

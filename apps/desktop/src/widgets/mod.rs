@@ -15,7 +15,7 @@ pub mod title_bar;
 
 pub use icons::icon;
 pub use list::{list, list_picking, virtual_list};
-pub use menu::{Menu, MenuItem};
+pub use menu::{Menu, MenuItem, Tooltip};
 pub use slider::{Slider, slider, slider_tinted};
 pub use text_field::{TextInput, bind_keys as bind_text_field_keys};
 pub mod editor;

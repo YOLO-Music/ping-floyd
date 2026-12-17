@@ -25,7 +25,7 @@ pub(crate) struct Modal {
 /// The open menu and where it hangs.
 pub(crate) struct OpenMenu {
     at: Point<Pixels>,
-    menu: Entity<Menu>,
+    pub(super) menu: Entity<Menu>,
     back: Option<FocusHandle>,
 }
 

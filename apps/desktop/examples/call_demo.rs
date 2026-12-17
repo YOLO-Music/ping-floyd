@@ -83,6 +83,7 @@ impl Demo {
             CallAction::DeleteVoice(c) => self.channels.retain(|x| *x != c),
             // the shell's menus, dialog, clipboard, the room's ring and screen share: not in this demo
             CallAction::ChannelMenu(_)
+            | CallAction::PersonMenu(_)
             | CallAction::CopyLink(_)
             | CallAction::AskVoiceName
             | CallAction::Ring(_)
