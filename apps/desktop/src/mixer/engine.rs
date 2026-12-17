@@ -2,7 +2,7 @@
 //! plug-ins, and the levels for the 30 Hz meters. One engine per app: the call wiring takes its call bus from here.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -191,7 +191,8 @@ pub struct Levels {
 /// The app's one engine: started on first use (never with `--mute-audio`), fed the mixer's changes.
 #[derive(Default)]
 pub struct Engine {
-    client: Mutex<Option<Client>>,
+    /// Cloned out for each use, so a send blocked on the pipe never holds up the meters (the UI thread).
+    client: Mutex<Option<Arc<Client>>>,
     found: Mutex<BTreeMap<String, Found>>,
 }
 
@@ -219,28 +220,27 @@ impl Engine {
                         }
                     }
                 });
-                *c = Some(client);
+                *c = Some(Arc::new(client));
             }
             Err(e) => tracing::warn!("the audio engine didn't start: {e}"),
         }
     }
 
+    fn client(&self) -> Option<Arc<Client>> {
+        self.client.lock().ok()?.clone()
+    }
+
     /// Sends one change, if an engine runs and the wire has a word for it.
     pub fn apply(&self, change: &EngineChange) {
-        let found = self.found.lock().map(|f| to_request(change, &f));
-        if let (Ok(Some(request)), Ok(c)) = (found, self.client.lock())
-            && let Some(c) = c.as_ref()
-        {
+        let request = self.found.lock().ok().and_then(|f| to_request(change, &f));
+        if let (Some(request), Some(c)) = (request, self.client()) {
             c.send(&request);
         }
     }
 
     /// The meters' levels for `strips` strips; silence with no engine.
     pub fn levels(&self, strips: usize) -> Levels {
-        let Ok(c) = self.client.lock() else {
-            return Levels::default();
-        };
-        let Some(c) = c.as_ref() else {
+        let Some(c) = self.client() else {
             return Levels {
                 strips: vec![0.0; strips],
                 inputs: vec![0.0; strips],
@@ -258,8 +258,14 @@ impl Engine {
     }
 
     /// Scans the installed VST3 plug-ins, each bundle in a child (this app with [`SCAN_ARG`]), and keeps them for
-    /// the slots. Slow: run it off the UI thread.
+    /// the slots; once per run of the app (later calls give the same list). Slow: run it off the UI thread.
+    // shortcut: no Rescan yet; a plug-in installed while the app runs shows after a restart.
     pub fn scan(&self) -> Vec<Plugin> {
+        if let Ok(f) = self.found.lock()
+            && !f.is_empty()
+        {
+            return f.values().map(|f| f.plugin.clone()).collect();
+        }
         let Ok(exe) = std::env::current_exe() else {
             return Vec::new();
         };

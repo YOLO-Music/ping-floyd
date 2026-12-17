@@ -763,3 +763,22 @@ fn a_mic_strips_gate_closes_at_the_top_and_opens_when_turned_off() {
     }
     assert_eq!(*call_left(&mut c).last().unwrap(), 0.1, "off: the strip passes as is");
 }
+
+/// A new layout keeps a carried mic strip's gate as it was: open mid-word stays open, no dip.
+#[test]
+fn a_carried_strips_gate_stays_open_through_a_new_layout() {
+    let params = pf_dsp::GateParams::default();
+    let mic = Strip::new(InputRoute::Mono(0), listening()).with_gate(params.clone(), true);
+    let (mut engine, mut c) = engine_with(vec![mic]);
+    let mut input = [0.1; N];
+    for _ in 0..8 {
+        block(&mut engine, &mut input, 1);
+    }
+    assert_eq!(*call_left(&mut c).last().unwrap(), 0.1, "open");
+    let carried = Strip::new(InputRoute::Mono(0), listening())
+        .with_gate(params, true)
+        .carrying(StripIndex(0));
+    send(&mut c, Command::Graph(Box::new(Graph::try_new(vec![carried]).unwrap())));
+    block(&mut engine, &mut input, 1);
+    assert!(call_left(&mut c).iter().all(|&x| x == 0.1), "no dip at the swap");
+}
