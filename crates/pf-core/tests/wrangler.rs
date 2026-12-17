@@ -243,3 +243,147 @@ async fn two_headless_clients_chat_see_each_other_and_resume() {
     .await;
     assert!(!matches!(d.events.try_recv(), Ok(Event::SessionReset)));
 }
+
+/// The chat extras against the real room server (local `wrangler dev` only): what the fake-socket tests assume the
+/// server answers.
+#[tokio::test]
+#[ignore = "needs wrangler dev (cd server && npm ci)"]
+#[allow(clippy::too_many_lines)] // one story against one server
+async fn chat_extras_against_the_real_room() {
+    let w = Wrangler::start();
+    let room = format!(
+        "pfextras{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+    );
+    let mut a = client(WsSocket);
+    let mut b = client(WsSocket);
+    join(&a, w.1, &room, "alice", "pw", false);
+    until(&mut a.room, |r| r.phase == Phase::Joined).await;
+    join(&b, w.1, &room, "bob", "pw", false);
+    until(&mut b.room, |r| r.phase == Phase::Joined).await;
+    until(&mut a.people, |p| p.members.len() == 2).await;
+    let bob = until(&mut b.room, |r| r.me.is_some()).await.me.unwrap();
+
+    // a reaction, an edit and a pin by alice on her own message show for bob
+    say(&a, "hello");
+    let c = until(&mut a.chat, |c| {
+        c.channels[0]
+            .messages
+            .iter()
+            .any(|m| m.text == "hello" && m.id.is_some())
+    })
+    .await;
+    let id = c.channels[0]
+        .messages
+        .iter()
+        .find(|m| m.text == "hello")
+        .unwrap()
+        .id
+        .clone()
+        .unwrap();
+    let ch = "general".to_owned();
+    a.commands
+        .send(Command::Edit {
+            channel: ch.clone(),
+            id: id.clone(),
+            text: "hello!".into(),
+        })
+        .unwrap();
+    a.commands
+        .send(Command::Pin {
+            channel: ch.clone(),
+            id: id.clone(),
+            pinned: true,
+        })
+        .unwrap();
+    until(&mut b.chat, |c| {
+        c.channels[0]
+            .messages
+            .iter()
+            .any(|m| m.text == "hello!" && m.edited && m.pinned)
+    })
+    .await;
+    b.commands
+        .send(Command::React {
+            channel: ch.clone(),
+            id: id.clone(),
+            emoji: "🎸".into(),
+        })
+        .unwrap();
+    let c = until(&mut a.chat, |c| {
+        c.channels[0].messages.iter().any(|m| !m.reactions.is_empty())
+    })
+    .await;
+    let chip = &c.channels[0]
+        .messages
+        .iter()
+        .find(|m| m.id.as_ref() == Some(&id))
+        .unwrap()
+        .reactions[0];
+    assert_eq!(
+        (chip.emoji.as_str(), chip.who.clone(), chip.mine),
+        ("🎸", vec!["bob".to_owned()], false)
+    );
+    b.commands.send(Command::Pins { channel: ch.clone() }).unwrap();
+    until(&mut b.chat, |c| c.channels[0].pins.len() == 1).await;
+
+    // a poll and a vote
+    a.commands
+        .send(Command::SendPoll {
+            channel: ch.clone(),
+            question: "Pizza?".into(),
+            options: vec!["yes".into(), "no".into()],
+            hours: None,
+        })
+        .unwrap();
+    let c = until(&mut b.chat, |c| c.channels[0].messages.iter().any(|m| m.poll.is_some())).await;
+    let poll_id = c.channels[0]
+        .messages
+        .iter()
+        .find(|m| m.poll.is_some())
+        .unwrap()
+        .id
+        .clone()
+        .unwrap();
+    b.commands
+        .send(Command::Vote {
+            channel: ch.clone(),
+            id: poll_id,
+            option: Some(1),
+        })
+        .unwrap();
+    let c = until(&mut a.chat, |c| {
+        c.channels[0]
+            .messages
+            .iter()
+            .any(|m| m.poll.as_ref().is_some_and(|p| !p.options[1].who.is_empty()))
+    })
+    .await;
+    let p = c.channels[0].messages.iter().find_map(|m| m.poll.clone()).unwrap();
+    assert_eq!(p.options[1].who, ["bob"]);
+
+    // typing and a direct message
+    b.commands.send(Command::Typing { channel: ch.clone() }).unwrap();
+    until(&mut a.chat, |c| c.channels[0].typing == ["bob"]).await;
+    a.commands
+        .send(Command::SendDm {
+            to: bob,
+            text: "psst".into(),
+            image: None,
+            w: None,
+            h: None,
+        })
+        .unwrap();
+    let c = until(&mut b.chat, |c| {
+        c.dms.iter().any(|d| d.messages.iter().any(|m| m.text == "psst"))
+    })
+    .await;
+    assert_eq!((c.dms[0].name.as_str(), c.dms[0].unread), ("alice", 1));
+    let c = until(&mut a.chat, |c| {
+        c.dms
+            .iter()
+            .any(|d| d.messages.iter().any(|m| m.delivery == Delivery::Sent))
+    })
+    .await;
+    assert_eq!(c.dms[0].messages.len(), 1, "the echo replaced the pending copy");
+}
