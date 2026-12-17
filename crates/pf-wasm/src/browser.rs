@@ -303,6 +303,47 @@ impl App {
         self.calls.camera(id)
     }
 
+    /// Shares the screen: the browser's picker, capped at `width` x `height` (0: the source's own) and `fps`, with its
+    /// sound if `sound` and the browser offers it. Friends get it once they watch. `ended` runs when the browser's own
+    /// Stop sharing ends it. Resolves to whether the share has sound; a refusal rejects, in the browser's words.
+    #[wasm_bindgen(js_name = openShare)]
+    pub fn open_share(
+        &self,
+        width: u32,
+        height: u32,
+        fps: u32,
+        sound: bool,
+        ended: js_sys::Function,
+    ) -> js_sys::Promise {
+        let calls = self.calls.clone();
+        wasm_bindgen_futures::future_to_promise(async move {
+            let sound = calls.open_share((width, height), fps, sound, ended).await?;
+            Ok(JsValue::from(sound))
+        })
+    }
+
+    /// Stops our share.
+    #[wasm_bindgen(js_name = closeShare)]
+    pub fn close_share(&self) {
+        self.calls.close_share();
+    }
+
+    /// Our share's stream while it's on (our own preview).
+    #[wasm_bindgen(js_name = myShare)]
+    pub fn my_share(&self) -> Option<web_sys::MediaStream> {
+        self.calls.my_share()
+    }
+
+    /// A friend's share stream (their id), once they send it: they do while we watch.
+    pub fn share(&self, id: u32) -> Option<web_sys::MediaStream> {
+        self.calls.share(id)
+    }
+
+    /// Watches a friend's share (or stops): they send it only to those who do.
+    pub fn watch(&self, id: u32, on: bool) {
+        self.calls.watch(id, on);
+    }
+
     /// The mic's peak now, 0 to 1 (the mixer's meter; 0 with no mic).
     #[wasm_bindgen(js_name = micLevel)]
     pub fn mic_level(&self) -> f64 {

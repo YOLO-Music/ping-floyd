@@ -2,7 +2,7 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera, stopSounds } from './core.svelte.js';
+  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera, stopSounds, share } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
@@ -10,6 +10,7 @@
   import Sheet from './Sheet.svelte';
   import Mixer from './Mixer.svelte';
   import Soundboard from './Soundboard.svelte';
+  import ShareSheet from './ShareSheet.svelte';
   import Icon from './Icon.svelte';
   import { longpress } from './longpress.js';
 
@@ -19,9 +20,10 @@
     if (self?.deafened) stopSounds(); // Deafen stops the soundboard
   });
   let mixer = $state(false);
+  let sharing = $state(false);
   let board = $state(false);
   $effect(() => {
-    if (!here) mixer = board = false;
+    if (!here) mixer = board = sharing = false;
   });
   const channels = $derived(core.chat.channels);
   const news = $derived(channels.some((c) => c.unread > 0) || core.chat.dms.some((d) => d.unread > 0));
@@ -254,6 +256,9 @@
           ><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button
         >
         <button class="icon cam" aria-pressed={camera.on} aria-label={camera.on ? 'Turn camera off' : 'Turn camera on'} onclick={() => setCamera(!camera.on)}><Icon name={camera.on ? 'video' : 'video-off'} /></button>
+        <button class="icon share-btn" class:live={share.on} class:dot={core.room.call.shares.length > 0} aria-haspopup="dialog" aria-pressed={share.on} aria-label="Screen share" onclick={() => (sharing = true)}
+          ><Icon name={share.on ? 'monitor-up' : 'monitor'} /></button
+        >
         <button class="icon mixer-btn" aria-haspopup="dialog" aria-label="Mixer" onclick={() => (mixer = true)}><Icon name="sliders-horizontal" /></button>
         <button class="icon board-btn" aria-haspopup="dialog" aria-label="Soundboard" onclick={() => (board = true)}><Icon name="audio-lines" /></button>
         {#if iphone}
@@ -278,6 +283,10 @@
 
 {#if mixer}
   <Mixer onclose={() => (mixer = false)} />
+{/if}
+
+{#if sharing}
+  <ShareSheet onclose={() => (sharing = false)} />
 {/if}
 
 {#if board}

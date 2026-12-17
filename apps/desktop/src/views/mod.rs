@@ -338,6 +338,8 @@ pub struct Shell {
     react_use: BTreeMap<String, u32>,
     saved_msgs: Vec<saved::SavedMsg>,
     menu: Option<overlay::OpenMenu>,
+    /// The menu being opened came from Shift+F10 or the Menu key: light its first row.
+    menu_by_key: bool,
     modal: Option<overlay::Modal>,
     host_ui: host::HostUi,
     name: Entity<TextInput>,
@@ -347,6 +349,8 @@ pub struct Shell {
     focus: Option<Focus>,
     /// The jam room, and what fills the room view: the chat or it.
     jam: Entity<jam::JamView>,
+    /// The jam room's view model, read for whether a take is under way (the switcher won't leave it).
+    jam_vm: watch::Receiver<JamVm>,
     pane: Pane,
     started: Instant,
     bench_log: Option<PathBuf>,
@@ -447,6 +451,7 @@ impl Shell {
             layout: jam::load_layout(&w.settings),
         }));
         let (jam_tx, jam_vms, jam_dir) = (w.commands.clone(), w.jam, w.settings.join("jam"));
+        let jam_vm = jam_vms.clone();
         let prefs = prefs::load(&w.settings);
         crate::palette::apply(prefs.theme(), prefs.accent_rgb(), false);
         let admin_in = AdminInputs {
@@ -579,6 +584,7 @@ impl Shell {
             react_use: Self::load_react_use(&w.settings),
             saved_msgs: Self::load_saved(&w.settings),
             menu: None,
+            menu_by_key: false,
             modal: None,
             name,
             address,
@@ -586,6 +592,7 @@ impl Shell {
             message,
             focus: Some(Focus::Join),
             jam,
+            jam_vm,
             pane: Pane::Chat,
             started: w.started,
             bench_log: w.bench_log,
@@ -923,6 +930,9 @@ impl Render for Shell {
     #[allow(clippy::too_many_lines)] // the window's element tree
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.baby_frame();
+        if let Some(said) = self.announcer.take_unsaid() {
+            crate::platform::announce(window, &said);
+        }
         if let Some(file) = self.bench_log.take() {
             // the first render is the first interactive frame
             if let Err(e) = write_bench_line(&file, self.started) {

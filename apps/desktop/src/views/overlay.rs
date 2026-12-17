@@ -45,6 +45,9 @@ impl Shell {
         };
         let label = label.into();
         let menu = cx.new(|cx| Menu::new(label, items, close, cx));
+        if std::mem::take(&mut self.menu_by_key) {
+            menu.update(cx, |m, _| m.light_first());
+        }
         // what had focus before the menu takes it, so closing gives it back
         let back = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);

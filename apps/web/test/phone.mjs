@@ -269,6 +269,30 @@ try {
   check('Camera on a second time: B receives it again', await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000));
   await a.tap('.voice-bar .cam');
   await b.until(`return !$('.tile video')`, 10000);
+  // the screen share (#978; a fake screen only, never kept): the iPhone has none to send, B shares, A watches it
+  await a.tap('.voice-bar .share-btn');
+  check("Screen share: an iPhone can't send one (no Share screen), and says nobody is sharing", (await a.until(`return !!$('dialog.sheet[aria-label="Screen share"]')`)) && (await a.evaluate(`return !$('.share .primary') && $('.share .card .empty')?.textContent.includes('Nobody')`)));
+  await a.key('Escape');
+  await b.tap('.voice-bar .share-btn');
+  check('Screen share: resolution and frame rate are chips (1080p and 60 fps pressed), sound is a toggle', await b.until(`const p = (l) => $$('.share ul[aria-label="' + l + '"] [aria-pressed=true]').map((x) => x.textContent.trim()).join(); return p('Resolution') === '1080p' && p('Frame rate') === '60 fps' && $('.share .toggle').getAttribute('aria-pressed') === 'true'`));
+  await b.evaluate(`$$('.share .chip').find((x) => x.textContent.trim() === '720p').click(); $$('.share .chip').find((x) => x.textContent.trim() === '30 fps').click()`);
+  check('Screen share: the choices are kept', await b.until(`return localStorage.shareRes === '720' && localStorage.shareFps === '30'`));
+  await b.tap('.share .primary');
+  check('Screen share: B shares (its preview plays, the bar button is pressed, Stop share shows)', (await b.until(`const v = $('.share video.mine'); return !!v && v.videoWidth > 0 && !!$('.share .stop')`, 15000)) && (await b.evaluate(`return $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'true'`)));
+  check('Screen share: A is told who shares (a dot on its bar button)', await a.until(`return $('.voice-bar .share-btn').classList.contains('dot')`, 10000));
+  await a.tap('.voice-bar .share-btn');
+  check("Screen share: A's sheet has a chip for B, not watched yet", await a.until(`const c = $('.share ul[aria-label=Sharing] .chip'); return !!c && c.getAttribute('aria-pressed') === 'false' && !$('.share video')`));
+  await a.tap('.share ul[aria-label=Sharing] .chip');
+  check('Screen share: a tap on the chip watches it (frames arrive), with Full screen, a dB share-sound fader and Mute', await a.until(`const v = $('.share video'); return !!v && v.videoWidth > 0 && !!$('.share [aria-label="Full screen"]') && !!$('.share input[type=range]') && !!$('.share [aria-label="Mute the share sound"]')`, 15000));
+  await a.evaluate(`const r = $('.share input[type=range]'); r.value = -12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check("Screen share: the fader sets the share sound's volume in dB", await a.until(`return $('.share output').textContent === '-12.0 dB'`));
+  check('Screen share: the sharer sends with maintain-resolution', await b.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.getSenders().some((x) => x.getParameters().degradationPreference === 'maintain-resolution')`));
+  await a.evaluate(`$$('.share button').find((x) => x.textContent.trim() === 'Stop watching').click()`);
+  check('Screen share: Stop watching ends the video', await a.until(`return !$('.share video') && $('.share ul[aria-label=Sharing] .chip').getAttribute('aria-pressed') === 'false'`));
+  await a.key('Escape');
+  await b.tap('.share .stop');
+  check('Screen share: Stop share ends it for the friend too', (await b.until(`return !!$('.share .primary') && $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'false'`)) && (await a.until(`return !$('.voice-bar .share-btn').classList.contains('dot')`, 10000)));
+  await b.key('Escape');
   // the mixer card (phone): A's own mic meter moves with the fake beep; Friends has B's dB fader and Mute for me
   await a.tap('.voice-bar .mixer-btn');
   check('Mixer: a sheet with Inputs and Friends segments and a To call card', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .card[aria-label="To call"]')`));

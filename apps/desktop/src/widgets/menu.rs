@@ -127,6 +127,11 @@ impl Menu {
         }
     }
 
+    /// Lights the first row, as a menu opened by keyboard does (a mouse-opened one lights nothing).
+    pub fn light_first(&mut self) {
+        self.at = Some(0);
+    }
+
     fn items(&self) -> Rc<Vec<MenuItem>> {
         self.stack.last().cloned().unwrap_or_default()
     }
@@ -243,7 +248,19 @@ impl Render for Menu {
                     Key::Pick(i) => m.pick(i, w, cx),
                     Key::Back => m.back(cx),
                     Key::Close => (m.on_close)(w, cx),
-                    Key::Nothing => return,
+                    Key::Nothing => {
+                        // type-ahead: letters jump to the row that starts with them
+                        let back = (m.stack.len() > 1).then_some("‹ Back");
+                        let items = m.items();
+                        let labels = back.into_iter().chain(items.iter().map(|i| i.label.as_ref()));
+                        match crate::widgets::a11y::typeahead(e.keystroke.key_char.as_deref(), labels, m.at) {
+                            Some(i) => {
+                                m.at = Some(i);
+                                cx.notify();
+                            }
+                            None => return,
+                        }
+                    }
                 }
                 cx.stop_propagation();
             }))

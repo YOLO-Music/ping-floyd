@@ -5,13 +5,13 @@
 //! iPhone through Web Audio (web.md "iPhone speaker"), at the gains the core worked out.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use pf_core::{AudioQuality, CallEvent, Clock, Command, Gains, VoiceBuffer};
 use pf_proto::{IceCandidate, IceServer, MemberId, SessionDescription, Signal, StreamKind, StreamLabel};
-use pf_rtc::munge_opus;
+use pf_rtc::{munge_opus, share_bitrate};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -33,6 +33,8 @@ const SMOOTHEST_MS: f64 = 60.0;
 const TICK: Duration = Duration::from_millis(200);
 /// A friend's audio level (0 to 1, linear) over this (about -34 dBFS, desktop's threshold) lights their ring.
 const SPEAKING: f64 = 0.02;
+/// A share's sound bitrate, as today's and pf-rtc's.
+const SHARE_SOUND_BPS: u32 = 256_000;
 /// The ring stays this long after the last loud sample.
 const RING_HOLD_MS: f64 = 1000.0;
 
@@ -50,6 +52,9 @@ pub(crate) struct Media {
     cams: HashMap<u32, MediaStream>,
     /// The mic's level meter (its own context, resumed in taps), made the first time the mixer asks.
     meter: Option<(AudioContext, AnalyserNode)>,
+    /// Our screen share while it's on, with its caps (width, height, fps) for the senders; friends' shares we receive.
+    share: Option<(MediaStream, (u32, u32, u32))>,
+    shares: HashMap<u32, MediaStream>,
 }
 
 /// The page's end: the mic, the speaker path and the audio's resume (`App`'s methods).
@@ -141,6 +146,84 @@ impl Handle {
         f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs())))
     }
 
+    /// Asks the browser for a screen (`getDisplayMedia`; its picker and permission are the browser's), capped at `size`
+    /// (width, height; 0 for the source's own) and `fps`, with its sound if `sound` and the browser offers it. It is sent
+    /// to every friend who watches. `ended` runs when the browser's own Stop sharing ends it. Gives back whether a sound
+    /// track came.
+    pub(crate) async fn open_share(
+        self,
+        size: (u32, u32),
+        fps: u32,
+        sound: bool,
+        ended: js_sys::Function,
+    ) -> Result<bool, JsValue> {
+        let video = if size.0 == 0 {
+            format!(r#"{{"frameRate":{{"max":{fps}}}}}"#)
+        } else {
+            format!(
+                r#"{{"width":{{"max":{}}},"height":{{"max":{}}},"frameRate":{{"max":{fps}}}}}"#,
+                size.0, size.1
+            )
+        };
+        // without these Chromium runs the computer sound through voice processing (mono, as voice-call.md says)
+        let audio = if sound {
+            r#"{"echoCancellation":false,"noiseSuppression":false,"autoGainControl":false}"#
+        } else {
+            "false"
+        };
+        let constraints = js_sys::JSON::parse(&format!(r#"{{"video":{video},"audio":{audio}}}"#))?;
+        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
+        let get = js_sys::Reflect::get(&devices, &"getDisplayMedia".into())?;
+        let get = get
+            .dyn_into::<js_sys::Function>()
+            .map_err(|_| "This browser can't share its screen.")?;
+        let stream: MediaStream = JsFuture::from(js_sys::Promise::from(get.call1(&devices, &constraints)?))
+            .await?
+            .unchecked_into();
+        let Ok(track) = stream.get_video_tracks().get(0).dyn_into::<MediaStreamTrack>() else {
+            stop(&stream);
+            return Err("The browser gave no picture.".into());
+        };
+        let (media, tx) = (Rc::clone(&self.media), self.tx.clone());
+        track.set_onended(Some(
+            Closure::once_into_js(move || {
+                media.borrow_mut().share = None;
+                let _ = tx.send(In::Share);
+                let _ = ended.call0(&JsValue::NULL);
+            })
+            .unchecked_ref(),
+        ));
+        let has_sound = stream.get_audio_tracks().length() > 0;
+        if let Some((old, _)) = self.media.borrow_mut().share.replace((stream, (size.0, size.1, fps))) {
+            stop(&old);
+        }
+        let _ = self.tx.send(In::Share);
+        Ok(has_sound)
+    }
+
+    /// Stops our share: friends see it end.
+    pub(crate) fn close_share(&self) {
+        if let Some((share, _)) = self.media.borrow_mut().share.take() {
+            stop(&share);
+        }
+        let _ = self.tx.send(In::Share);
+    }
+
+    /// Our share, for our own preview.
+    pub(crate) fn my_share(&self) -> Option<MediaStream> {
+        self.media.borrow().share.as_ref().map(|(s, _)| s.clone())
+    }
+
+    /// A friend's share we receive (their id), playing only once we watch it.
+    pub(crate) fn share(&self, id: u32) -> Option<MediaStream> {
+        self.media.borrow().shares.get(&id).cloned()
+    }
+
+    /// Watch or stop watching a friend's share: they send it to us only while we do.
+    pub(crate) fn watch(&self, id: u32, on: bool) {
+        let _ = self.tx.send(In::Watch(MemberId(id), on));
+    }
+
     /// Our camera, for our own tile.
     pub(crate) fn my_camera(&self) -> Option<MediaStream> {
         self.media.borrow().cam.clone()
@@ -153,7 +236,8 @@ impl Handle {
 
     /// Closes the mic (left voice): the browser's recording light goes out.
     pub(crate) fn close_mic(&self) {
-        self.close_camera(); // the camera is only for a call
+        self.close_camera(); // the camera and a share are only for a call
+        self.close_share();
         self.media.borrow_mut().meter = None; // it listened to this mic
         if let Some(mic) = self.media.borrow_mut().mic.take() {
             stop(&mic);
@@ -227,7 +311,8 @@ pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: Unbounde
         gains: BTreeMap::new(),
         quality: AudioQuality::default(),
         buffer: VoiceBuffer::default(),
-        shown: (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        shown: Default::default(),
+        watching: HashSet::new(),
         cam_labels: HashMap::new(),
         loud: HashMap::new(),
     };
@@ -253,6 +338,10 @@ enum In {
     Tick,
     /// Our camera came on or went off.
     Camera,
+    /// Our share started or ended.
+    Share,
+    /// The page watches (or stops watching) a friend's share.
+    Watch(MemberId, bool),
 }
 
 /// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).
@@ -260,6 +349,8 @@ enum In {
 enum Kind {
     Voice,
     Instrument,
+    /// A share's sound (an audio track in a stream with video).
+    Share,
 }
 
 type Handler = Closure<dyn FnMut(JsValue)>;
@@ -278,6 +369,11 @@ struct Peer {
     /// An offer wanted while an exchange ran: made when it ends.
     pending: bool,
     cam_in: Option<(MediaStream, RtcRtpTransceiver)>,
+    /// Our share's senders (its picture and sound), and the friend's share we receive.
+    share_out: Vec<RtcRtpSender>,
+    share_in: Option<(MediaStream, RtcRtpTransceiver)>,
+    /// They said whether they watch our share; `None` (an older app never says) still sends.
+    watched: Option<bool>,
     /// The kinds of track received so far: one of each is taken.
     kinds: Vec<Kind>,
     _handlers: [Handler; 3],
@@ -339,8 +435,10 @@ struct Calls {
     gains: BTreeMap<MemberId, Gains>,
     quality: AudioQuality,
     buffer: VoiceBuffer,
-    /// The (connected, speaking) friends the core was last told.
-    shown: (Vec<MemberId>, Vec<MemberId>, Vec<MemberId>, Vec<MemberId>),
+    /// The (connected, speaking, camera, instrument, share) friends the core was last told.
+    shown: [Vec<MemberId>; 5],
+    /// The friends whose share the page watches.
+    watching: HashSet<MemberId>,
     /// Each friend's camera stream id, from their `label`.
     cam_labels: HashMap<MemberId, String>,
     /// When each friend was last loud (ms): the ring holds a second, as speech has gaps.
@@ -369,6 +467,15 @@ impl Calls {
             }
             In::Tick => self.report(),
             In::Camera => self.send_camera().await,
+            In::Share => self.send_share().await,
+            In::Watch(id, on) => {
+                if on {
+                    self.watching.insert(id.clone());
+                } else {
+                    self.watching.remove(&id);
+                }
+                self.send(&id, Signal::Watch { watch: on });
+            }
             In::Speaker => {
                 // the same streams through the other path
                 let streams: Vec<(MemberId, Kind, MediaStream)> = self
@@ -506,6 +613,9 @@ impl Calls {
                 cam_out: None,
                 pending: false,
                 cam_in: None,
+                share_out: Vec::new(),
+                share_in: None,
+                watched: None,
                 kinds: Vec::new(),
                 _handlers: [on_candidate, on_state, on_track],
             },
@@ -514,51 +624,105 @@ impl Calls {
         if cam.is_some() {
             self.attach_camera(id, cam.as_ref());
         }
+        let share = self.media.borrow().share.as_ref().map(|(s, _)| s.clone());
+        if share.is_some() {
+            self.attach_share(id, share.as_ref());
+        }
     }
 
-    /// Tells the core who is connected, speaking and sending a camera (sorted), when any changed.
+    /// Tells the core who is connected, speaking and sending a camera, an instrument or a share (sorted), when any changed.
     fn report(&mut self) {
-        let mut now = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut now: [Vec<MemberId>; 5] = Default::default();
         let at = js_sys::Date::now();
-        let mut cams = HashMap::new();
+        let (mut cams, mut shares, mut ended) = (HashMap::new(), HashMap::new(), Vec::new());
+        let receiving = |t: &RtcRtpTransceiver| {
+            matches!(
+                t.current_direction(),
+                Some(RtcRtpTransceiverDirection::Recvonly | RtcRtpTransceiverDirection::Sendrecv)
+            )
+        };
         for (id, peer) in &self.peers {
             if peer.pc.connection_state() != RtcPeerConnectionState::Connected {
                 continue;
             }
-            now.0.push(id.clone());
+            now[0].push(id.clone());
             if peer.pc.get_receivers().iter().any(|r| speaking(&r.unchecked_into())) {
                 self.loud.insert(id.clone(), at);
             }
             if peer.kinds.contains(&Kind::Instrument) {
-                now.3.push(id.clone());
+                now[3].push(id.clone());
             }
             if self.loud.get(id).is_some_and(|t| at - t < RING_HOLD_MS) {
-                now.1.push(id.clone());
+                now[1].push(id.clone());
             }
-            // a camera whose sender stopped is renegotiated to a direction we no longer receive
+            // a camera or share whose sender stopped is renegotiated to a direction we no longer receive
             if let Some((stream, t)) = &peer.cam_in
-                && matches!(
-                    t.current_direction(),
-                    Some(RtcRtpTransceiverDirection::Recvonly | RtcRtpTransceiverDirection::Sendrecv)
-                )
+                && receiving(t)
             {
-                now.2.push(id.clone());
+                now[2].push(id.clone());
                 cams.insert(id.0, stream.clone());
             }
+            if let Some((stream, t)) = &peer.share_in {
+                if receiving(t) {
+                    now[4].push(id.clone());
+                    shares.insert(id.0, stream.clone());
+                } else {
+                    ended.push(id.clone());
+                }
+            }
         }
-        now.0.sort();
-        now.1.sort();
-        now.2.sort();
-        now.3.sort();
-        self.media.borrow_mut().cams = cams;
+        for id in ended {
+            // the share's sound ends with it; the next share asks to be watched again
+            self.watching.remove(&id);
+            self.playing.retain(|p| !(p.from == id && p.kind == Kind::Share));
+            if let Some(peer) = self.peers.get_mut(&id) {
+                peer.share_in = None;
+                peer.kinds.retain(|k| *k != Kind::Share);
+            }
+        }
+        for v in &mut now {
+            v.sort();
+        }
+        let mut media = self.media.borrow_mut();
+        (media.cams, media.shares) = (cams, shares);
+        drop(media);
         if now != self.shown {
             self.shown = now.clone();
+            let [up, speaking, cameras, instruments, shares] = now;
             let _ = self.commands.send(Command::CallState {
-                up: now.0,
-                speaking: now.1,
-                cameras: now.2,
-                instruments: now.3,
+                up,
+                speaking,
+                cameras,
+                instruments,
+                shares,
             });
+        }
+    }
+
+    /// Our share started or ended: every call sends it (the watching ones carry it) or stops sending it.
+    async fn send_share(&mut self) {
+        let share = self.media.borrow().share.as_ref().map(|(s, _)| s.clone());
+        let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
+        for id in ids {
+            self.attach_share(&id, share.as_ref());
+            self.offer(&id, false).await;
+        }
+    }
+
+    fn attach_share(&mut self, id: &MemberId, share: Option<&MediaStream>) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        match (share, peer.share_out.is_empty()) {
+            (Some(stream), true) => {
+                peer.share_out = (stream.get_tracks().iter())
+                    .map(|t| peer.pc.add_track_0(&t.unchecked_into(), stream))
+                    .collect();
+            }
+            (None, false) => {
+                for sender in peer.share_out.drain(..) {
+                    peer.pc.remove_track(&sender);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -596,6 +760,7 @@ impl Calls {
         self.playing.retain(|p| p.from != *id);
         self.labels.remove(id); // a rebuilt call labels again before its offer
         self.cam_labels.remove(id);
+        self.watching.remove(id);
         self.loud.remove(id);
     }
 
@@ -635,8 +800,16 @@ impl Calls {
                     warn(&format!("candidate from {}", from.0), &e);
                 }
             }
-            // a share's watch, a file transfer: not calls
-            Signal::Reset { .. } | Signal::Watch { .. } | Signal::File { .. } => {}
+            Signal::Watch { watch } => {
+                if let Some(peer) = self.peers.get_mut(&from) {
+                    peer.watched = Some(watch);
+                }
+                if let Some(peer) = self.peers.get(&from) {
+                    self.tune(peer);
+                }
+            }
+            // a file transfer: not calls
+            Signal::Reset { .. } | Signal::File { .. } => {}
         }
     }
 
@@ -742,16 +915,23 @@ impl Calls {
             return;
         };
         if event.track().kind() == "video" {
-            // only a labelled camera; an unlabelled video is a screen share, not shown on the web yet
-            if self.cam_labels.get(&id) == Some(&stream.id())
-                && let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation)
-            {
+            // a labelled camera; any other video is a screen share, which the sharer sends once we say we watch
+            let camera = self.cam_labels.get(&id) == Some(&stream.id());
+            let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
+                return;
+            };
+            if camera {
                 peer.cam_in = Some((stream, event.transceiver()));
+            } else {
+                peer.share_in = Some((stream, event.transceiver()));
+                let watch = self.watching.contains(&id);
+                self.send(&id, Signal::Watch { watch });
             }
             return;
         }
         let kind = match self.labels.get(&id) {
             Some(l) if *l == stream.id() => Kind::Instrument,
+            _ if stream.get_video_tracks().length() > 0 => Kind::Share,
             _ => Kind::Voice,
         };
         let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
@@ -803,6 +983,7 @@ impl Calls {
         let v = match p.kind {
             Kind::Voice => g.voice,
             Kind::Instrument => g.instrument,
+            Kind::Share => g.share,
         };
         match &p.out {
             // shortcut: iOS ignores <audio>.volume, so the iPhone's earpiece path is mute-only; route it through a
@@ -831,26 +1012,50 @@ impl Calls {
     }
 
     /// Sets the voice track's rate, and turns it off while muted; only takes once negotiated, so it's called on every
-    /// change.
+    /// change. A share's senders get its rate, maintain-resolution (other modes started at ~417x269 and climbed back
+    /// very slowly: voice-call.md) and are off for a friend who doesn't watch.
     fn tune(&self, peer: &Peer) {
-        let Some(sender) = &peer.voice else { return };
-        let params = sender.get_parameters();
-        // a dictionary: no class for dyn_into to check against
-        let Some(encoding) = params
-            .get_encodings()
-            .map(|e| e.get(0))
-            .filter(JsValue::is_object)
-            .map(JsCast::unchecked_into::<RtcRtpEncodingParameters>)
-        else {
-            return;
-        };
-        encoding.set_max_bitrate(voice_bps(self.quality));
-        encoding.set_active(!self.muted);
-        let set = sender.set_parameters_with_parameters(&params);
-        spawn_local(async move {
-            let _ = JsFuture::from(set).await; // refused mid-negotiation: the next tune sets it
-        });
+        if let Some(sender) = &peer.voice {
+            adjust(sender, |e, _| {
+                e.set_max_bitrate(voice_bps(self.quality));
+                e.set_active(!self.muted);
+            });
+        }
+        let caps = self.media.borrow().share.as_ref().map(|(_, c)| *c);
+        let watched = peer.watched != Some(false);
+        for sender in &peer.share_out {
+            let video = sender.track().is_some_and(|t| t.kind() == "video");
+            adjust(sender, |e, params| {
+                e.set_active(watched);
+                if !video {
+                    return e.set_max_bitrate(SHARE_SOUND_BPS);
+                }
+                let (w, h, fps) = caps.unwrap_or((1920, 1080, 60));
+                let (w, h) = if w == 0 { (2560, 1440) } else { (w, h) };
+                e.set_max_bitrate(share_bitrate(w, h, fps) as u32);
+                let _ = js_sys::Reflect::set(params, &"degradationPreference".into(), &"maintain-resolution".into());
+            });
+        }
     }
+}
+
+/// Changes a sender's first encoding (and the parameters it sits in), when it has one.
+fn adjust(sender: &RtcRtpSender, change: impl FnOnce(&RtcRtpEncodingParameters, &JsValue)) {
+    let params = sender.get_parameters();
+    // a dictionary: no class for dyn_into to check against
+    let Some(encoding) = params
+        .get_encodings()
+        .map(|e| e.get(0))
+        .filter(JsValue::is_object)
+        .map(JsCast::unchecked_into::<RtcRtpEncodingParameters>)
+    else {
+        return;
+    };
+    change(&encoding, &params);
+    let set = sender.set_parameters_with_parameters(&params);
+    spawn_local(async move {
+        let _ = JsFuture::from(set).await; // refused mid-negotiation: the next tune sets it
+    });
 }
 
 /// Whether a receiver's newest audio source is loud enough (an unstable web-sys API: read as properties; a browser
