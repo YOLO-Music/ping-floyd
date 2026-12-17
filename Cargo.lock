@@ -4154,15 +4154,18 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "mac-notification-sys",
  "pf-core",
  "pf-proto",
  "serde",
  "serde_json",
+ "tauri-winrt-notification",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
  "velopack",
+ "windows-registry",
 ]
 
 [[package]]
