@@ -11,6 +11,7 @@ use serde_json::Value;
 const ALLOWED: &[(&str, &[&str])] = &[
     ("pf-proto", &[]),
     ("pf-dsp", &[]),
+    ("pf-files", &[]),
     ("pf-core", &["pf-proto"]),
     ("pf-audio", &["pf-dsp", "pf-plugins"]),
     ("pf-audio-io", &["pf-audio"]),

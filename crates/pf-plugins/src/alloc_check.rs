@@ -3,14 +3,117 @@
 //! `assert_no_alloc` sees only Rust's allocator, so a plug-in's C/C++ allocations are invisible to it (spike M0f).
 //! In Windows debug builds each loaded plug-in's import table is patched so its `HeapAlloc`, `HeapReAlloc` and
 //! CRT `malloc`/`calloc`/`realloc`/`_aligned_malloc` count on the calling thread while `count` runs, then go on
-//! to the real function. Release builds and other OSes count nothing.
-//! shortcut: delay-loaded imports and DLLs the plug-in loads itself aren't patched; the Mac's `malloc_zone` hook
-//! is the Mac session's.
+//! to the real function. In Mac debug builds libmalloc's `malloc_logger` counts every malloc, calloc and realloc on
+//! the thread, whichever library makes it. Release builds and other OSes count nothing.
+//! shortcut: on Windows, delay-loaded imports and DLLs the plug-in loads itself aren't patched.
 
 /// Runs `f`, returning its result and the plug-in heap allocations made on this thread meanwhile.
-#[cfg(not(all(windows, debug_assertions)))]
+#[cfg(not(all(any(windows, target_os = "macos"), debug_assertions)))]
 pub(crate) fn count<R>(f: impl FnOnce() -> R) -> (R, u64) {
     (f(), 0)
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(crate) use mac::count;
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod mac {
+    use std::sync::OnceLock;
+
+    use libc::{pthread_getspecific, pthread_key_t, pthread_setspecific};
+
+    /// libmalloc's `malloc_logger_t`: (type, zone or arg, arg, arg, result, frames to skip).
+    type Logger = unsafe extern "C" fn(u32, usize, usize, usize, usize, u32);
+    /// `MALLOC_LOG_TYPE_ALLOCATE`: set for malloc, calloc, valloc, memalign and realloc.
+    const ALLOCATE: u32 = 2;
+
+    unsafe extern "C" {
+        /// The hook every malloc zone calls when set (`MallocStackLogging` uses it). Patching the default zone's
+        /// function table, the older way, sees nothing on macOS 15+: `malloc` takes the xzone fast path around it.
+        static mut malloc_logger: Option<Logger>;
+    }
+
+    /// The thread's count plus one while `count` runs, 0 otherwise: a TSD slot, which never allocates (a Rust
+    /// `thread_local!` may, on a thread's first use, and that malloc would come straight back here).
+    static KEY: OnceLock<Option<pthread_key_t>> = OnceLock::new();
+
+    unsafe extern "C" fn log(kind: u32, _: usize, _: usize, _: usize, _: usize, _: u32) {
+        if kind & ALLOCATE == 0 {
+            return;
+        }
+        if let Some(Some(key)) = KEY.get() {
+            // SAFETY: a key `install` made; the slot holds an integer, never dereferenced.
+            unsafe {
+                let n = pthread_getspecific(*key) as usize;
+                if n != 0 {
+                    pthread_setspecific(*key, std::ptr::without_provenance(n + 1));
+                }
+            }
+        }
+    }
+
+    /// Makes the key and sets the logger, once per process (debug builds only: it slows every allocation).
+    fn install() -> Option<pthread_key_t> {
+        let mut key: pthread_key_t = 0;
+        // SAFETY: a fresh key with no destructor; then the logger, a process-wide pointer libmalloc reads on each
+        // allocation: set once, before any thread can be counting, and never unset.
+        unsafe {
+            if libc::pthread_key_create(&raw mut key, None) != 0 {
+                return None;
+            }
+            let current = malloc_logger;
+            if current.is_none() {
+                malloc_logger = Some(log);
+            }
+        }
+        Some(key)
+    }
+
+    pub(crate) fn count<R>(f: impl FnOnce() -> R) -> (R, u64) {
+        let Some(key) = *KEY.get_or_init(install) else {
+            return (f(), 0);
+        };
+        // SAFETY: our own key; the slot holds an integer.
+        unsafe { pthread_setspecific(key, std::ptr::without_provenance(1)) };
+        let r = f();
+        // SAFETY: as above.
+        let n = unsafe {
+            let n = pthread_getspecific(key) as usize;
+            pthread_setspecific(key, std::ptr::null());
+            n
+        };
+        (r, n.saturating_sub(1) as u64)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::count;
+
+        #[test]
+        fn counts_allocations_on_this_thread_only() {
+            // SAFETY: plain libc allocations, freed below.
+            let (p, n) = count(|| unsafe { libc::malloc(64) });
+            assert_eq!(n, 1, "malloc");
+            // SAFETY: as above.
+            let (p, n) = count(|| unsafe { libc::realloc(p, 100_000) });
+            assert_eq!(n, 1, "realloc");
+            // SAFETY: as above.
+            let ((), n) = count(|| unsafe { libc::free(p) });
+            assert_eq!(n, 0, "a free isn't an allocation");
+            let (v, n) = count(|| Vec::<u8>::with_capacity(4096));
+            assert_eq!(n, 1, "Rust's allocator (malloc)");
+            drop(v);
+            let worker = std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_millis(50)));
+            let ((), n) = count(|| {
+                for _ in 0..1000 {
+                    drop(std::hint::black_box(Box::new(1_u64)));
+                }
+            });
+            assert_eq!(n, 1000);
+            worker.join().unwrap();
+            assert_eq!(count(|| 1 + 1).1, 0);
+        }
+    }
 }
 
 #[cfg(all(windows, debug_assertions))]

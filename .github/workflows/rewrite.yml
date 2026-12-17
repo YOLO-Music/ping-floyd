@@ -101,7 +101,8 @@ jobs:
       - run: cargo test --workspace
       - run: cargo build -p pf-desktop
 
-  # Velopack packages for Next (ADR-015, #888), uploaded as artifacts. Build-only: publishing next-v0.N.M
+  # Velopack packages for Next (ADR-015, #888), uploaded as artifacts with their SHA256SUMS-<os>.txt, which publishing
+  # must attach to the release for install.sh/install.ps1 (#964). Build-only: publishing next-v0.N.M
   # pre-releases to GitHub Releases is not wired yet.
   # Installers build after merge, not per PR (owner, 2026-12-16: merging was the bottleneck; these are the slowest jobs and
   # package-mac holds a scarce macOS runner). A red one on `rewrite` is fixed forward at once by the lead.
@@ -111,6 +112,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # install.sh (#964) end to end against fake local releases: installs ours, refuses tampered and wrongly signed
+      - run: bash apps/desktop/packaging/install-test.sh
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -122,10 +125,14 @@ jobs:
       # vpk: keep in step with the velopack crate in apps/desktop/Cargo.toml
       - run: dotnet tool install -g vpk --version 1.3.39-g8d2844f && echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
       - run: apps/desktop/packaging/mac/build.sh 0.0.${{ github.run_number }}
+      # The release folder: the dmg, Velopack's files and SHA256SUMS-osx.txt, which install.sh checks (#964).
+      # The glob expands before the redirect makes the list, so the list leaves itself out.
+      - working-directory: target/pkg-mac
+        run: mv ./*.dmg releases/ && cd releases && shasum -a 256 -- * > SHA256SUMS-osx.txt
       - uses: actions/upload-artifact@v4
         with:
           name: next-mac
-          path: target/pkg-mac/*.dmg
+          path: target/pkg-mac/releases/
 
   package-windows:
     runs-on: windows-latest
@@ -150,6 +157,25 @@ jobs:
           mkdir -p target/pkg-win/bin && cp target/release/pf-desktop.exe target/pkg-win/bin/
           vpk pack --packId PingFloydNext --packVersion 0.0.${{ github.run_number }} --packTitle "Ping Floyd Next" \
             --mainExe pf-desktop.exe --packDir target/pkg-win/bin --outputDir target/pkg-win/releases
+          # SHA256SUMS-win.txt, which install.ps1 checks (#964); the glob expands before the redirect makes the list
+          cd target/pkg-win/releases && sha256sum -- * > SHA256SUMS-win.txt
+      # install.ps1 (#964) in Windows PowerShell 5.1 against a local copy of this release: installs, then refuses a tampered Setup
+      - shell: powershell
+        run: |
+          $feed = "$env:RUNNER_TEMP\feed"
+          Copy-Item target\pkg-win\releases $feed -Recurse
+          $server = Start-Process python -ArgumentList '-m', 'http.server', '8964', '--bind', '127.0.0.1', '--directory', $feed -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep 3
+            $env:PF_NEXT_BASE = 'http://127.0.0.1:8964'
+            $script = Get-Content -Raw apps\desktop\packaging\install.ps1
+            Invoke-Expression $script
+            if (-not (Test-Path "$env:LOCALAPPDATA\PingFloydNext\current\pf-desktop.exe")) { throw 'install.ps1 installed nothing' }
+            Add-Content "$feed\PingFloydNext-win-Setup.exe" 'tampered'
+            $refused = $false
+            try { Invoke-Expression $script } catch { if ("$_" -like '*was not installed*checksum*') { $refused = $true; "refused: $_" } else { throw } }
+            if (-not $refused) { throw 'install.ps1 ran a tampered Setup' }
+          } finally { Stop-Process $server.Id -ErrorAction SilentlyContinue }
       - uses: actions/upload-artifact@v4
         with:
           name: next-windows
