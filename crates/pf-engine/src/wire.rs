@@ -421,7 +421,7 @@ pub struct GateSpec {
     pub on: bool,
     /// The level that opens it, dBFS (−100 to 0).
     pub threshold_db: f32,
-    /// Strong noise suppression (RNNoise) ahead of the gate; it adds 10 ms to this strip. Off, it passes as is.
+    /// Strong noise suppression (`RNNoise`) ahead of the gate; it adds 10 ms to this strip. Off, it passes as is.
     #[serde(default)]
     pub strong: bool,
 }

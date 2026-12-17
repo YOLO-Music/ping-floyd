@@ -181,7 +181,7 @@ pub struct Strip {
     pub(crate) instrument: bool,
     /// A mic strip's noise gate, after the trim and before the slots (today's place for it).
     gate: Option<Fx<Gate>>,
-    /// A mic strip's Strong noise suppression (RNNoise), after the trim and before the gate.
+    /// A mic strip's Strong noise suppression (`RNNoise`), after the trim and before the gate.
     denoise: Option<Fx<Denoise>>,
     run: Running,
 }
@@ -237,7 +237,7 @@ impl Strip {
         self
     }
 
-    /// Gives a mic strip Strong noise suppression (RNNoise), after the trim and before the gate; off it crossfades
+    /// Gives a mic strip Strong noise suppression (`RNNoise`), after the trim and before the gate; off it crossfades
     /// out over 5 ms ([`crate::Command::Noise`]). It adds 10 ms to this strip's sound. Allocates (its network):
     /// build it off the audio thread.
     #[must_use]

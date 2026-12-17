@@ -840,7 +840,11 @@ fn strong_noise_suppression_takes_hiss_down_and_off_passes_it_as_is() {
             x ^= x >> 17;
             x ^= x << 5;
             let hiss = 0.1 * ((x >> 8) as f32 / 8_388_608.0 - 1.0);
-            if i < 1_000 { 0.2 * (i as f32 * 0.0287).sin() } else { hiss }
+            if i < 1_000 {
+                0.2 * (i as f32 * 0.0287).sin()
+            } else {
+                hiss
+            }
         })
         .collect();
     let hiss = |n: usize| all[n * N..(n + 1) * N].to_vec();
@@ -851,7 +855,6 @@ fn strong_noise_suppression_takes_hiss_down_and_off_passes_it_as_is() {
         let _mon = block(&mut engine, &mut input, 1);
         let out = call_left(&mut c);
         if n >= 2500 {
-            
             raw += energy(&hiss(n));
             heard += energy(&out);
         }

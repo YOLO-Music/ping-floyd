@@ -752,7 +752,7 @@ fn a_strips_gate_follows_its_threshold_live() {
 }
 
 /// Strong noise suppression rides on the gate's spec: given live (a graph swap) and taken off again, the strip
-/// keeps passing sound (RNNoise leaves a clean tone alone, so this guards the swap, not the suppression: that
+/// keeps passing sound (`RNNoise` leaves a clean tone alone, so this guards the swap, not the suppression: that
 /// is pf-audio's test).
 #[test]
 fn a_strips_strong_noise_suppression_turns_on_and_off_live() {
@@ -772,7 +772,10 @@ fn a_strips_strong_noise_suppression_turns_on_and_off_live() {
     };
     client.send(&strong(true));
     let _ = settled_peak(&mut reader);
-    assert!((settled_peak(&mut reader) - TONE).abs() < 0.01, "Strong: the tone gets through");
+    assert!(
+        (settled_peak(&mut reader) - TONE).abs() < 0.01,
+        "Strong: the tone gets through"
+    );
     client.send(&strong(false));
     assert!((settled_peak(&mut reader) - TONE).abs() < 0.01, "off passes it");
 }

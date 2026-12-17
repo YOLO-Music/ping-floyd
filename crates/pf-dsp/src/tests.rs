@@ -188,7 +188,10 @@ fn rnnoise_takes_steady_hiss_down_and_adds_10_ms() {
         assert_no_alloc(|| fx.process(chunk, None));
     }
     let energy = |v: &[f32]| v[72_000..].iter().map(|s| s * s).sum::<f32>();
-    assert!(energy(&x) < energy(&hiss) * 0.1, "steady hiss is at least 10 dB down after half a second");
+    assert!(
+        energy(&x) < energy(&hiss) * 0.1,
+        "steady hiss is at least 10 dB down after half a second"
+    );
     // the delay: the very first frame out is the silence the first one in was waiting behind
     assert!(x[..Denoise::LATENCY].iter().all(|&v| v == 0.0));
 }

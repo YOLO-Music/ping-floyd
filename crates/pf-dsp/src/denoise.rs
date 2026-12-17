@@ -1,16 +1,16 @@
-//! Strong noise suppression: RNNoise (BSD-3, through the pure-Rust `nnnoiseless` port). It works in 10 ms frames
+//! Strong noise suppression: `RNNoise` (BSD-3, through the pure-Rust `nnnoiseless` port). It works in 10 ms frames
 //! (480 samples at 48 kHz), so it adds 10 ms of delay: input is gathered a frame at a time and the last
 //! finished frame is played out meanwhile. The model is compiled in, so loading can't fail.
 
 use crate::Kernel;
 use nnnoiseless::DenoiseState;
 
-/// RNNoise's frame: 10 ms at 48 kHz.
+/// `RNNoise`'s frame: 10 ms at 48 kHz.
 const FRAME: usize = DenoiseState::FRAME_SIZE;
-/// RNNoise wants samples in 16-bit range.
+/// `RNNoise` wants samples in 16-bit range.
 const SCALE: f32 = 32_768.0;
 
-/// RNNoise on both channels (each its own state). shortcut: a mono strip runs the second channel too, for the
+/// `RNNoise` on both channels (each its own state). shortcut: a mono strip runs the second channel too, for the
 /// same sound twice; split it when a mic strip's CPU shows up in a profile.
 pub struct Denoise {
     state: [Box<DenoiseState<'static>>; 2],
