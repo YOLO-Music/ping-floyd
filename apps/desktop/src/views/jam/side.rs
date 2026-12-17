@@ -6,12 +6,13 @@ use gpui::{
     StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::*, rgb,
 };
 use pf_core::Command;
+use pf_core::jam::state::JamCmd;
 use pf_core::{ChannelVm, ChatVm, MessageVm};
 use pf_proto::{MsgId, Reply};
 
 use super::{JamView, LIT, btn, ibtn, u};
 use crate::palette::pal;
-use crate::widgets::TextInput;
+use crate::widgets::{MenuItem, TextInput};
 
 /// What fills the panel beside the tracks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,6 +43,9 @@ pub(super) struct SongChat {
     pub scrolled: Option<usize>,
 }
 
+/// A song row's right-click.
+type OnRight = Box<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App)>;
+
 const QUICK: [&str; 5] = ["👍", "❤️", "😂", "🔥", "🎸"];
 
 impl SongChat {
@@ -70,6 +74,108 @@ impl JamView {
         let id = self.song_id.as_deref()?;
         let name = format!("jam:{id}");
         self.sc.chat.songs.iter().find(|c| c.name == name)
+    }
+
+    /// Song `id`'s chat as the list shows it: messages since you read it, and those @mentioning you (none while
+    /// it's muted: today's "a muted one never looks unread").
+    pub(super) fn song_chat_look(&self, id: &str) -> (u32, u32) {
+        let name = format!("jam:{id}");
+        match self.sc.chat.songs.iter().find(|c| c.name == name) {
+            Some(_) if self.muted_songs.contains(&name) => (0, 0),
+            Some(c) => (c.unread, c.mentions),
+            None => (0, 0),
+        }
+    }
+
+    /// Song `id`'s chat has messages you haven't read (muted or not: Mark as read is offered either way).
+    pub(super) fn song_chat_unread(&self, id: &str) -> bool {
+        let name = format!("jam:{id}");
+        self.sc.chat.songs.iter().any(|c| c.name == name && c.unread > 0)
+    }
+
+    /// The sidebar's Jam room row: whether a song looks unread (changed since you were in it, or its chat), and the
+    /// @mentions across the songs' chats.
+    pub fn songs_look(&self) -> (bool, u32) {
+        self.vm.songs.iter().fold((false, 0), |(any, m), r| {
+            let (n, at) = self.song_chat_look(&r.id);
+            (any || r.news || n > 0, m + at)
+        })
+    }
+
+    /// Mark as read on a song (today's song menu): its chat.
+    pub(super) fn song_read(&self, id: &str) {
+        self.chat_cmd(Command::MarkRead {
+            channel: format!("jam:{id}"),
+        });
+    }
+
+    /// Each song row's look in the list (today's Jams list): bold and bright with a pill while it changed since you
+    /// were in it or its chat has news, its @mentions, and a right-click menu (Mark as read, Open).
+    pub(super) fn song_row_look(
+        &self,
+        picked: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> impl FnMut(usize, gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> + use<> {
+        let mut rows: Vec<_> = (self.vm.songs.iter())
+            .map(|r| {
+                let (n, mentions) = self.song_chat_look(&r.id);
+                let id = r.id.clone();
+                let menu: OnRight = Box::new(
+                    cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| s.song_menu(&id, e.position, w, cx)),
+                );
+                (r.news || n > 0, mentions, Some(menu))
+            })
+            .collect();
+        move |i, row| {
+            let Some((unread, mentions, menu)) = rows.get_mut(i) else {
+                return row;
+            };
+            let p = pal();
+            let row = row
+                .relative()
+                .gap_2()
+                .text_color(rgb(if *unread || picked == Some(i) { p.text } else { p.muted }))
+                .when(*unread, |d| {
+                    d.font_weight(gpui::FontWeight::BOLD).child(
+                        div()
+                            .absolute()
+                            .left(u(-8.))
+                            .top(u(8.))
+                            .w(u(4.))
+                            .h(u(8.))
+                            .rounded_r(u(4.))
+                            .bg(rgb(p.text)),
+                    )
+                })
+                .when(*mentions > 0, |d| d.child(crate::views::frame::badge(*mentions)));
+            match menu.take() {
+                Some(f) => row.on_mouse_down(gpui::MouseButton::Right, f),
+                None => row,
+            }
+        }
+    }
+
+    /// A song's right-click menu: Mark as read while its chat has news, and Open.
+    fn song_menu(&mut self, id: &str, at: gpui::Point<gpui::Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.vm.songs.iter().find(|r| r.id == id).map(|r| r.name.clone()) else {
+            return;
+        };
+        let mut items = Vec::new();
+        if self.song_chat_unread(id) {
+            let (me, id) = (cx.weak_entity(), id.to_owned());
+            items.push(MenuItem::new("Mark as read", move |_, cx| {
+                me.update(cx, |s, cx| {
+                    s.song_read(&id);
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        let (me, id) = (cx.weak_entity(), id.to_owned());
+        items.push(MenuItem::new("Open", move |_, cx| {
+            me.update(cx, |s, _| s.send(JamCmd::Open(id.clone()))).ok();
+        }));
+        self.open_menu(format!("♫ {name}"), at, items, w, cx);
     }
 
     pub(super) fn chan_name(&self) -> Option<String> {

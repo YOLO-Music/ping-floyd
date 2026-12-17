@@ -152,9 +152,17 @@ impl Shell {
         let channel_list = self.render_channels(cx);
         let voice_list = self.render_voice_list(cx);
         let jam_on = self.pane == super::Pane::Jam && self.jam_window.is_none(); // popped out: the row brings that window up
+        // today's Jams list's song look, on the one row (a muted song chat never: paint_unread tells the jam room)
+        let (songs_new, song_mentions) = self.jam.read(cx).songs_look();
+        let jam_name = match (jam_on, song_mentions, songs_new) {
+            (true, ..) => "Back to chat".to_owned(),
+            (false, 0, false) => "Jam room".to_owned(),
+            (false, 0, true) => "Jam room, unread".to_owned(),
+            (false, m, _) => format!("Jam room, {m} mentioning you"),
+        };
         let jam_row = crate::widgets::a11y::focus_ring(div().id("jam-room"))
             .role(Role::Button)
-            .aria_label(if jam_on { "Back to chat" } else { "Jam room" })
+            .aria_label(jam_name)
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
@@ -166,9 +174,23 @@ impl Shell {
             .rounded(gpui::rems(4. / 16.))
             .when(jam_on, |d| d.bg(rgb(p.row)))
             .hover(move |s| s.bg(rgb(p.row)))
-            .text_color(rgb(if jam_on { p.text } else { p.muted }))
+            .text_color(rgb(if jam_on || songs_new { p.text } else { p.muted }))
+            .when(songs_new && !jam_on, |d| {
+                // today's song rows: bold and bright with the pill at the sidebar's edge
+                d.relative().font_weight(gpui::FontWeight::BOLD).child(
+                    div()
+                        .absolute()
+                        .left(gpui::rems(-8. / 16.))
+                        .top(gpui::rems(12. / 16.))
+                        .w(gpui::rems(4. / 16.))
+                        .h(gpui::rems(8. / 16.))
+                        .rounded_r(gpui::rems(4. / 16.))
+                        .bg(rgb(p.text)),
+                )
+            })
             .child(icon(if jam_on { "arrow-left" } else { "guitar" }, 18., rgb(p.muted)))
-            .child(if jam_on { "Back to chat" } else { "Jam room" })
+            .child(div().flex_1().child(if jam_on { "Back to chat" } else { "Jam room" }))
+            .when(song_mentions > 0 && !jam_on, |d| d.child(badge(song_mentions)))
             .on_click(cx.listener(|s, _, window, cx| {
                 // the song is in its own window: bring that forward instead
                 if let Some(h) = s.jam_window

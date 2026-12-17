@@ -1646,18 +1646,18 @@ impl JamView {
                     0 => String::new(),
                     n => format!(" · {n} in jam voice"),
                 };
-                let chat = match self.sc.chat.songs.iter().find(|c| c.name == format!("jam:{}", r.id)) {
-                    Some(c) if self.muted_songs.contains(&c.name) => String::new(),
-                    Some(c) if c.mentions > 0 => format!(" · ● {} new in chat, {} mention you", c.unread, c.mentions),
-                    Some(c) if c.unread > 0 => format!(" · ● {} new in chat", c.unread),
-                    _ => String::new(),
+                let chat = match self.song_chat_look(&r.id) {
+                    (0, _) => String::new(),
+                    (n, 0) => format!(" · {n} new in chat"),
+                    (n, m) => format!(" · {n} new in chat, {m} mentioning you"),
                 };
                 format!("{} — {} · {tracks}{new}{kept}{voice}{chat}", r.name, r.by).into()
             })
             .collect();
         let row = self.row.filter(|r| *r < labels.len());
         let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
-        let songs = crate::widgets::list_picking(
+        let look = self.song_row_look(row, cx);
+        let songs = crate::widgets::list_picking_with(
             "jam-songs",
             "Songs",
             &labels,
@@ -1677,6 +1677,7 @@ impl JamView {
                 })
                 .ok();
             }),
+            look,
         );
         let picked = row.and_then(|r| self.vm.songs.get(r)).map(|r| r.id.clone());
         let mut bar =
@@ -1690,7 +1691,13 @@ impl JamView {
                 })),
             );
         if let Some(id) = picked {
-            let (a, b) = (id.clone(), id);
+            let (a, b, c) = (id.clone(), id.clone(), id);
+            if self.song_chat_unread(&c) {
+                bar = bar.child(
+                    btn("jam-song-read", "Mark as read", "Mark the song's chat as read")
+                        .on_click(cx.listener(move |s, _, _, _| s.song_read(&c))),
+                );
+            }
             bar = bar
                 .child(
                     btn("jam-dup", "Duplicate", "Duplicate song").on_click(cx.listener(move |s, _, _, _| {
