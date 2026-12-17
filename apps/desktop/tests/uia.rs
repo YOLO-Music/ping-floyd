@@ -35,3 +35,82 @@ fn every_widget_is_reachable_through_uia() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "UIA check failed:\n{text}");
 }
+
+/// A free local port.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// The app joins its saved last room on a local `wrangler dev`, and UIA sees the lists and the message box.
+#[test]
+#[ignore = "needs an interactive Windows desktop and `npm ci` in server/"]
+fn the_room_view_exposes_the_message_list_and_box() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let built = Command::new(env!("CARGO"))
+        .args(["build", "-q", "-p", "pf-desktop", "--bin", "pf-desktop"])
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), Into::into);
+    // wrangler.toml serves ../out/renderer, which must exist (an empty page will do)
+    std::fs::create_dir_all(root.join("out/renderer")).unwrap();
+    let tmp = std::env::temp_dir().join(format!("pf-uia-shell-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let port = free_port();
+    let mut wrangler = Command::new("cmd")
+        .args(["/C", "npx", "wrangler", "dev", "--port", &port.to_string()])
+        .args(["--inspector-port", &free_port().to_string(), "--persist-to"])
+        .arg(tmp.join("wrangler"))
+        .current_dir(root.join("server"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let up = (0..120).any(|_| {
+        std::thread::sleep(Duration::from_millis(500));
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+    // the settings folder the app reads: a name and one saved room
+    let appdata = tmp.join("appdata");
+    let settings = appdata.join("Ping Floyd Next");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("name.txt"), "Ann").unwrap();
+    std::fs::write(
+        settings.join("rooms.json"),
+        r#"[{"address":"uiashell","password":"pw","t":1}]"#,
+    )
+    .unwrap();
+    let mut app = Command::new(target.join("debug/pf-desktop.exe"))
+        .args(["--mute-audio", "--server", &format!("ws://127.0.0.1:{port}")])
+        .env("APPDATA", &appdata)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let out = if up {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/uia-shell.ps1");
+        Some(
+            Command::new("powershell")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script])
+                .output()
+                .unwrap(),
+        )
+    } else {
+        None
+    };
+    app.kill().ok();
+    app.wait().ok();
+    // `cmd` starts node: kill the whole tree
+    Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &wrangler.id().to_string()])
+        .output()
+        .ok();
+    wrangler.wait().ok();
+    let _ = std::fs::remove_dir_all(&tmp);
+    let out = out.expect("wrangler dev did not come up");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "UIA shell check failed:\n{text}");
+}

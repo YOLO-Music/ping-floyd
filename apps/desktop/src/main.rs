@@ -1,44 +1,19 @@
-//! Ping Floyd Next: the hello window.
+//! Ping Floyd Next.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context as _, anyhow};
-use gpui::{Bounds, Context, IntoElement, Render, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size};
+use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use pf_desktop::{APP_NAME, Args, prepare_settings, settings_base, write_bench_line};
+use pf_core::{TokioClock, WsSocket};
+use pf_desktop::rooms::DEFAULT_SERVER;
+use pf_desktop::views::{Shell, Wiring};
+use pf_desktop::widgets::bind_text_field_keys;
+use pf_desktop::{APP_NAME, Args, prepare_settings, settings_base};
 use tracing_subscriber::fmt::writer::MakeWriterExt as _;
-
-struct Hello {
-    started: Instant,
-    bench_log: Option<PathBuf>,
-    exit_after_first_frame: bool,
-}
-
-impl Render for Hello {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(file) = self.bench_log.take() {
-            // the first render is the first interactive frame
-            if let Err(e) = write_bench_line(&file, self.started) {
-                tracing::warn!("bench-log: {e}");
-            }
-        }
-        if self.exit_after_first_frame {
-            self.exit_after_first_frame = false;
-            cx.defer(|cx| cx.quit());
-        }
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x001e_1e2e))
-            .text_color(rgb(0x00cd_d6f4))
-            .child(APP_NAME)
-    }
-}
 
 /// Logs to stderr and to `<settings>/logs/` (ADR-053).
 // shortcut: one plain file, no rotation (5 x 5 MB); add it with the first real logging.
@@ -63,10 +38,19 @@ fn main() -> anyhow::Result<()> {
     init_logging(&settings).context("starting the log")?;
     // shortcut: no audio exists yet, so --mute-audio only parses; the engine must honour it when it lands.
     let _ = args.mute_audio;
+    // ADR-025: the core owns a tokio runtime of 2 workers; the UI thread only sends commands and reads view models
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .context("starting the core runtime")?;
+    let (core, store) = pf_core::spawn(WsSocket, TokioClock);
+    runtime.spawn(store);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
     application().run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(640.), px(400.)), cx);
+        bind_text_field_keys(cx);
+        let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
@@ -75,12 +59,19 @@ fn main() -> anyhow::Result<()> {
             }),
             ..Default::default()
         };
-        let view = Hello {
+        let wiring = Wiring {
+            commands: core.commands,
+            room: core.room,
+            chat: core.chat,
+            people: core.people,
+            events: core.events,
+            server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
+            settings,
             started,
             bench_log: args.bench_log,
             exit_after_first_frame: args.exit_after_first_frame,
         };
-        let opening = cx.open_window(opts, move |_, cx| cx.new(|_| view));
+        let opening = cx.open_window(opts, move |_, cx| cx.new(|cx| Shell::new(wiring, cx)));
         // the window opens on a task: a failure must end the process, not leave it running without a window
         cx.spawn(async move |cx| {
             if let Err(e) = opening.await {
