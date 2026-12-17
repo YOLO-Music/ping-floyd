@@ -75,6 +75,8 @@ pub struct RoomVm {
     pub board: Vec<Sound>,
     /// The soundboard's last sound search (Add sounds) and its answer.
     pub sounds: Option<SoundsVm>,
+    /// Baby talk's seed while it's on: everyone's baby picture comes from it and the name.
+    pub baby_seed: Option<u32>,
 }
 revised!(RoomVm);
 
@@ -328,4 +330,8 @@ pub enum Event {
     Sound { from: MemberId, name: String, url: String },
     /// A friend rings us into their voice channel.
     Ring { from: MemberId, channel: String },
+    /// A live message set off room effects (never history): at most 3, layered.
+    Effects(Vec<crate::helpers::beth::Effect>),
+    /// An admin turned baby talk on or off just now (never the welcome): its fanfare.
+    Babytalk(bool),
 }

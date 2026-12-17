@@ -4,17 +4,22 @@ pub mod call_model;
 pub mod call_view;
 mod chat;
 pub mod ears;
+mod frame;
 pub mod jam;
 mod join;
 mod overlay;
+mod rail;
 mod room;
 mod saved;
+mod settings;
 mod share;
 mod shortcuts;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod dms;
+mod effects;
+mod notify;
 mod people;
 mod profile;
 mod rich;
@@ -41,9 +46,10 @@ use crate::mixer::{MixerWindow, MixerWiring};
 use crate::rooms::{Saved, address_error, is_room, room_url};
 use crate::update::{UpdateState, Updater};
 use crate::widgets::{Editor, TextInput};
-use crate::write_bench_line;
+use crate::{APP_NAME, write_bench_line};
 
-use crate::theme::{ACCENT, BG, ERROR, ON_ACCENT, PANEL, TEXT};
+use crate::prefs::{self, Prefs};
+use crate::theme::{ERROR, PANEL, TEXT};
 
 /// What start-up hands the shell.
 pub struct Wiring {
@@ -99,7 +105,7 @@ enum Screen {
 /// ("Could not connect. Trying again…"), where Cancel is.
 fn screen(phase: &Phase, entered: bool) -> Screen {
     match phase {
-        Phase::Joined | Phase::Reconnecting { .. } if entered => Screen::Room,
+        Phase::Joined | Phase::Reconnecting { .. } | Phase::Connecting if entered => Screen::Room,
         _ => Screen::Join,
     }
 }
@@ -158,15 +164,35 @@ pub(super) enum Focus {
 
 #[allow(missing_docs)] // the macro writes the types
 mod keys {
-    gpui::actions!(shell, [FocusNext, FocusPrev]);
+    gpui::actions!(shell, [FocusNext, FocusPrev, ZoomIn, ZoomOut, ZoomReset]);
 }
-use keys::{FocusNext, FocusPrev};
+use keys::{FocusNext, FocusPrev, ZoomIn, ZoomOut, ZoomReset};
 
 /// Binds Tab and Shift-Tab to the focus order (GPUI never moves focus on Tab by itself).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-=" } else { "ctrl-=" }, ZoomIn, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-="
+            } else {
+                "ctrl-shift-="
+            },
+            ZoomIn,
+            None,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" },
+            ZoomOut,
+            None,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" },
+            ZoomReset,
+            None,
+        ),
     ]);
     jam::bind_keys(cx);
 }
@@ -182,10 +208,53 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
             .tab_stop(true)
             .px_3()
             .py_1()
-            .bg(rgb(ACCENT))
-            .text_color(rgb(ON_ACCENT)),
+            .bg(rgb(pal().accent))
+            .text_color(rgb(pal().on_accent)),
     )
     .child(label)
+}
+
+/// The colours in force (the user's theme and accent).
+pub(super) fn pal() -> crate::palette::Palette {
+    crate::palette::current()
+}
+
+/// A button that is not the main action.
+fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    let label = label.into();
+    crate::widgets::a11y::focus_ring(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .focusable()
+            .tab_stop(true)
+            .px_3()
+            .py_1()
+            .bg(rgb(pal().row))
+            .text_color(rgb(pal().text)),
+    )
+    .child(label)
+}
+
+type Then = Box<dyn FnOnce(&mut Shell, &mut Context<Shell>)>;
+
+/// A question waiting for Yes.
+struct Confirm {
+    text: String,
+    yes: &'static str,
+    then: Then,
+    focus: FocusHandle,
+    focused: bool,
+    back: Option<FocusHandle>,
+}
+
+/// The text boxes of Room settings.
+struct AdminInputs {
+    text: Entity<TextInput>,
+    voice: Entity<TextInput>,
+    pw: Entity<TextInput>,
+    pw2: Entity<TextInput>,
 }
 
 /// What fills the room view beside the sidebar.
@@ -196,13 +265,14 @@ enum Pane {
 }
 
 /// The window's one view.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Shell {
     commands: mpsc::UnboundedSender<Command>,
     server: String,
     saved: Saved,
     room: RoomVm,
     chat: Rc<ChatVm>,
-    people: PeopleVm,
+    people: Rc<PeopleVm>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
     joining: Option<Joining>,
@@ -261,10 +331,31 @@ pub struct Shell {
     mixer_window: Option<gpui::WindowHandle<MixerWindow>>,
     /// Its window is on its way: a second click waits for it instead of opening two.
     mixer_opening: bool,
+    /// User settings, kept in `settings.json`.
+    prefs: Prefs,
+    /// The settings window, when open.
+    settings_ui: Option<settings::SettingsUi>,
+    /// An "are you sure?" waiting for its answer.
+    confirm: Option<Confirm>,
+    /// "+" in the rail: the join card over the room we are in.
+    adding: bool,
+    /// The room we are leaving for, while it connects (the room view's "Connecting to …" pill).
+    switching: Option<String>,
+    /// A line that is not a problem ("Invite link copied").
+    info: Option<String>,
+    /// A password we asked the room to change to, kept once it says it did.
+    new_password: Option<String>,
+    /// The window title last set.
+    title: String,
+    admin_in: AdminInputs,
+    /// The OS is dark (for Follow system).
+    os_dark: bool,
     /// The message box's drafts, recall, picker and suggestions, and message bodies' pictures (composer.rs).
     compose: composer::Compose,
     /// The member list, your status, the person card, your profile and conversations (#998).
     people_ui: people::PeopleUi,
+    /// Notifications, the unread look and the room effects (#998).
+    notify_ui: notify::NotifyUi,
 }
 
 impl Shell {
@@ -281,16 +372,26 @@ impl Shell {
                 });
             }
         };
-        let (t1, t2, t3) = (this.clone(), this.clone(), this.clone());
+        let (t1, t2, t3, t6) = (this.clone(), this.clone(), this.clone(), this.clone());
         let name =
-            cx.new(|cx| TextInput::new("Your name", "what friends see", cx).on_submit(submit(t1, Self::join_typed)));
+            cx.new(|cx| TextInput::new("Your name", "what friends see", cx).on_submit(submit(t1, Self::join_another)));
         let address = cx.new(|cx| {
-            TextInput::new("Room", "your room name, or a host's IP address", cx).on_submit(submit(t2, Self::join_typed))
+            TextInput::new("Room", "your room name, an invite link, or a host's IP address", cx)
+                .on_submit(submit(t2, Self::join_another))
+                .on_change(move |text, _, cx| {
+                    // an invite link pasted in the box fills in the room and its password
+                    if text.contains("#join=") {
+                        let (text, this) = (text.to_string(), t6.clone());
+                        cx.defer(move |cx| {
+                            this.update(cx, |s, cx| s.fill_invite(&text, cx)).ok();
+                        });
+                    }
+                })
         });
         let password = cx.new(|cx| {
             TextInput::new("Room password", "a new room: pick one", cx)
                 .secret()
-                .on_submit(submit(t3, Self::join_typed))
+                .on_submit(submit(t3, Self::join_another))
         });
         let (message, edit) = composer::boxes(&this, cx);
         let compose = composer::Compose::new(&w.settings, w.commands.clone(), this, cx);
@@ -301,6 +402,14 @@ impl Shell {
             layout: jam::load_layout(&w.settings),
         }));
         let (jam_tx, jam_vms, jam_dir) = (w.commands.clone(), w.jam, w.settings.join("jam"));
+        let prefs = prefs::load(&w.settings);
+        crate::palette::apply(prefs.theme(), prefs.accent_rgb(), false);
+        let admin_in = AdminInputs {
+            text: cx.new(|cx| TextInput::new("New text channel", "channel name", cx)),
+            voice: cx.new(|cx| TextInput::new("New voice channel", "voice channel name", cx)),
+            pw: cx.new(|cx| TextInput::new("New room password", "new password", cx).secret()),
+            pw2: cx.new(|cx| TextInput::new("Confirm the password", "type it again", cx).secret()),
+        };
         // the song plays on the app's one engine, and an open song holds its device open
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
         let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()));
@@ -353,11 +462,15 @@ impl Shell {
             }
         })
         .detach();
+        let mut cue_out: Option<Box<dyn FnMut(call_model::cues::Cue)>> = None;
         if let Some(crate::call::CallView {
             mut speaking,
             mut links,
+            cues,
+            clip: _, // shortcut: the clip switch, Clip that, Save and Riff aren't drawn yet; they read these taps
         }) = w.call
         {
+            cue_out = Some(Box::new(move |c| cues.play(&call_model::cues::sound(c, 48_000))));
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
@@ -393,7 +506,7 @@ impl Shell {
             saved,
             room: RoomVm::default(),
             chat: Rc::default(),
-            people: PeopleVm::default(),
+            people: Rc::default(),
             share,
             voice_ui: call_view::VoiceUi::default(),
             joining: None,
@@ -440,9 +553,21 @@ impl Shell {
             mixer: w.mixer,
             mixer_window: None,
             mixer_opening: false,
+            prefs,
+            settings_ui: None,
+            confirm: None,
+            adding: false,
+            switching: None,
+            info: None,
+            new_password: None,
+            title: String::new(),
+            admin_in,
+            os_dark: false,
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
+            notify_ui: notify::NotifyUi::new(&w.settings, cx),
         };
+        shell.voice_ui.cue_out = cue_out;
         shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
@@ -457,6 +582,8 @@ impl Shell {
 
     fn set_room(&mut self, v: RoomVm, cx: &mut Context<Self>) {
         if v.phase == Phase::Joined {
+            self.switching = None;
+            self.adding = false;
             if !self.entered {
                 self.focus = Some(Focus::Message);
                 self.send_status(true); // a new join starts with none
@@ -487,6 +614,8 @@ impl Shell {
             self.current = None;
             self.entered = false;
             self.focus = Some(Focus::Join);
+            self.switching = None;
+            self.adding = false;
         }
         self.room = v;
         self.sync_feed();
@@ -497,6 +626,7 @@ impl Shell {
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
         let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         self.chat = Rc::new(v.clone());
+        self.notify_chat(cx);
         self.dms_changed();
         let now = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if now.is_none() || now != was {
@@ -527,11 +657,12 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        self.keep_my_name(&v, cx);
         self.voice_roster(&v);
         if in_voice(&self.people) && !in_voice(&v) {
             self.left_voice();
         }
-        self.people = v;
+        self.people = Rc::new(v);
         cx.notify();
     }
 
@@ -540,7 +671,7 @@ impl Shell {
             Event::Notice(s) => {
                 self.box_notice(&s, cx);
                 self.announcer.say(&s);
-                self.notice = Some(s);
+                self.got_notice(s);
             }
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
             // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
@@ -561,6 +692,12 @@ impl Shell {
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
+            Event::Effects(e) => self.notify_ui.fx.play(&e),
+            Event::Babytalk(on) => {
+                self.notify_ui.fx.baby(on);
+                self.announcer
+                    .say(if on { "Baby talk is on." } else { "Baby talk is over." });
+            }
         }
         cx.notify();
     }
@@ -583,7 +720,11 @@ impl Shell {
             return;
         }
         self.notice = None;
-        self.entered = false;
+        self.info = None;
+        // from inside a room the app stays up with a "Connecting to …" pill (never the join card)
+        let switching = self.entered;
+        self.switching = switching.then(|| address.to_string());
+        self.entered = switching;
         let req = join_request(&self.server, &self.saved, name, address, password, retry);
         self.joining = Some(Joining {
             address: address.to_string(),
@@ -631,12 +772,16 @@ impl Shell {
             room_has_admin: self.people.members.iter().any(|p| p.admin),
             channel: Some(&channel),
             members: &members,
-            babytalk: false,
+            babytalk: self.room.babytalk,
         };
         match pf_core::chat::slash::run(&text, &here) {
             pf_core::chat::slash::Outcome::Chat => {}
             pf_core::chat::slash::Outcome::Run(c) => {
                 self.notice = None;
+                // a new password is saved here once the room says it changed (`got_notice`)
+                if let Command::Admin(pf_proto::AdminReq::Password { password }) = &*c {
+                    self.new_password = Some(password.clone());
+                }
                 self.send_command(*c);
                 self.clear_box(&text, cx);
                 cx.notify();
@@ -697,6 +842,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.baby_frame();
         if let Some(file) = self.bench_log.take() {
             // the first render is the first interactive frame
             if let Err(e) = write_bench_line(&file, self.started) {
@@ -715,20 +861,67 @@ impl Render for Shell {
             };
             window.focus(&field, cx);
         }
+        self.notify_frame(window, cx);
         self.settle_dialog_focus(window, cx);
-        let dialog = self.render_dialog(cx);
-        let body = match screen(&self.room.phase, self.entered) {
-            Screen::Room => self.render_room(window, cx).into_any_element(),
-            Screen::Join => self.render_join(cx).into_any_element(),
+        let dark = !matches!(window.appearance(), gpui::WindowAppearance::Light);
+        if dark != self.os_dark || self.prefs.theme() == crate::palette::Theme::System {
+            self.os_dark = dark;
+            crate::palette::apply(self.prefs.theme(), self.prefs.accent_rgb(), dark);
+        }
+        // zoom: spacing and inherited text sizes follow the rem size
+        window.set_rem_size(px(16. * self.prefs.zoom_pct() as f32 / 100.));
+        let title = match (&self.current, self.entered) {
+            (Some(room), true) => format!("{room} - {APP_NAME}"),
+            _ => APP_NAME.to_string(),
         };
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+        let dialog = self.render_dialog(cx);
+        let in_room = screen(&self.room.phase, self.entered) == Screen::Room;
+        let page = if in_room && !self.adding {
+            self.render_room(window, cx).into_any_element()
+        } else {
+            self.render_join(cx).into_any_element()
+        };
+        let body = if in_room {
+            div()
+                .size_full()
+                .flex()
+                .child(self.render_rail(cx))
+                .child(div().flex_1().min_w(px(0.)).h_full().child(page))
+                .into_any_element()
+        } else {
+            page
+        };
+        let pill = self.switching.as_ref().map(|to| {
+            div()
+                .id("switching")
+                .role(Role::Status)
+                .absolute()
+                .top(px(8.))
+                .left(px(72.))
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .bg(rgb(pal().accent))
+                .text_color(rgb(pal().on_accent))
+                .child(format!("Connecting to {to}…"))
+        });
+        let settings = self.settings_ui.is_some().then(|| self.render_settings(cx));
+        let confirm = self.render_confirm(window, cx);
         let overlays = self.render_overlays(window, cx);
         let viewer = rich::viewer_overlay(&self.compose.rich, window, cx);
         let root = div()
             .size_full()
             .relative()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(14.))
+            .bg(rgb(pal().bg))
+            .text_color(rgb(pal().text))
+            .text_size(gpui::rems(14. / 16.))
+            .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(Some(true), cx)))
+            .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(Some(false), cx)))
+            .on_action(cx.listener(|s, _: &ZoomReset, _, cx| s.zoom(None, cx)))
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
             // any input ends auto idle
@@ -736,9 +929,13 @@ impl Render for Shell {
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
             .child(body);
         Self::on_shortcut_actions(root, cx)
+            .children(pill)
+            .children(settings)
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
+            .children(self.render_effects(window))
+            .children(confirm)
             .children(viewer)
     }
 }

@@ -5,11 +5,13 @@ use gpui::{
 };
 use pf_core::Phase;
 
-use super::{ERROR, Shell, button, problem_text, retry_text};
+use super::{Shell, button, pal, problem_text, quiet, retry_text};
+use crate::settings_nav::Section;
 use crate::update::update_box;
 use crate::widgets::list_picking;
 
 impl Shell {
+    #[allow(clippy::too_many_lines)]
     pub(super) fn render_join(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let typed = self.address.read(cx).text().trim().to_string();
@@ -56,7 +58,7 @@ impl Shell {
                         .update(cx, |s, cx| {
                             s.address.update(cx, |t, cx| t.set_text(&r.address, cx));
                             s.password.update(cx, |t, cx| t.set_text(&r.password, cx));
-                            s.join_typed(cx);
+                            s.join_another(cx);
                         })
                         .ok();
                 }),
@@ -64,9 +66,24 @@ impl Shell {
         }
         let t = this.clone();
         let join = button("join", if waiting { "Joining…" } else { "Join" }).on_click(move |_, _, cx| {
-            t.update(cx, Shell::join_typed).ok();
+            t.update(cx, Shell::join_another).ok();
         });
-        card = card.child(div().flex().gap_2().child(join));
+        let mut row = div().flex().gap_2().child(join);
+        if self.adding && !waiting {
+            let t = this.clone();
+            row = row.child(quiet("back", "Back to the room").on_click(move |_, _, cx| {
+                t.update(cx, |s, cx| {
+                    s.adding = false;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        let t = this.clone();
+        row = row.child(quiet("settings", "Settings").on_click(move |_, _, cx| {
+            t.update(cx, |s, cx| s.open_settings(Section::Appearance, cx)).ok();
+        }));
+        card = card.child(row);
         if waiting {
             let t = this.clone();
             card = card.child(button("cancel", "Cancel").on_click(move |_, _, cx| {
@@ -78,14 +95,13 @@ impl Shell {
             card = card.child(button("forget", "Forget this room").on_click(move |_, _, cx| {
                 t.update(cx, |s, cx| {
                     let a = s.address.read(cx).text().trim().to_string();
-                    if let Err(e) = s.saved.forget(&a) {
-                        tracing::warn!("forgetting the room: {e}");
-                    }
-                    s.saved_row = None;
-                    cx.notify();
+                    s.forget_room(&a, cx);
                 })
                 .ok();
             }));
+        }
+        if let Some(i) = &self.info {
+            card = card.child(div().id("join-info").role(gpui::Role::Status).child(i.clone()));
         }
         if let Some(s) = status {
             card = card.child(div().id("join-status").role(gpui::Role::Status).child(s));
@@ -95,7 +111,7 @@ impl Shell {
                 div()
                     .id("join-error")
                     .role(gpui::Role::Alert)
-                    .text_color(rgb(ERROR))
+                    .text_color(rgb(pal().error))
                     .child(e),
             );
         }

@@ -49,9 +49,9 @@ pub(crate) struct Handle {
 
 impl Handle {
     /// Opens the mic with today's voice mode processing; the calls send it from their next peer on. One already open
-    /// (a switch of voice channel) is kept: the calls still send it.
+    /// and live (a switch of voice channel) is kept: the calls still send it.
     pub(crate) async fn open_mic(self) -> Result<(), JsValue> {
-        if self.media.borrow().mic.is_some() {
+        if self.media.borrow().mic.as_ref().is_some_and(live) {
             return Ok(());
         }
         let constraints = js_sys::JSON::parse(
@@ -61,8 +61,19 @@ impl Handle {
         let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
             .await?
             .unchecked_into();
-        if let Some(old) = self.media.borrow_mut().mic.replace(stream) {
-            stop(&old); // two joins raced
+        let mut media = self.media.borrow_mut();
+        match media.mic.take() {
+            // two joins raced: the first one's mic may already be on the calls
+            Some(first) if live(&first) => {
+                stop(&stream);
+                media.mic = Some(first);
+            }
+            dead => {
+                if let Some(dead) = dead {
+                    stop(&dead);
+                }
+                media.mic = Some(stream);
+            }
         }
         Ok(())
     }
@@ -91,6 +102,12 @@ impl Handle {
             let _ = actx.resume();
         }
     }
+}
+
+/// A mic whose track still records (not unplugged, revoked or taken by a phone call).
+fn live(stream: &MediaStream) -> bool {
+    (stream.get_audio_tracks().get(0).dyn_into::<MediaStreamTrack>())
+        .is_ok_and(|t| t.ready_state() == web_sys::MediaStreamTrackState::Live)
 }
 
 fn stop(stream: &MediaStream) {
@@ -271,7 +288,9 @@ impl Calls {
                 members,
                 ice_servers,
             } => {
-                if self.me.as_ref() != Some(&me) || self.ice != ice_servers {
+                // a new id is a new session; new ICE servers (a reconnect's fresh TURN credentials) only go to new
+                // calls, so working ones stay up
+                if self.me.as_ref() != Some(&me) {
                     let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
                     for id in ids {
                         self.close(&id);
@@ -363,6 +382,7 @@ impl Calls {
         pc.set_ontrack(Some(on_track.as_ref().unchecked_ref()));
         let voice = self.media.borrow().mic.as_ref().and_then(|mic| {
             let track = mic.get_audio_tracks().get(0).dyn_into::<MediaStreamTrack>().ok()?;
+            track.set_enabled(!self.muted); // a mic opened after Mute (a reload's rejoin)
             Some(pc.add_track_0(&track, mic))
         });
         if !polite {
@@ -572,6 +592,8 @@ impl Calls {
             Kind::Instrument => g.instrument,
         };
         match &p.out {
+            // shortcut: iOS ignores <audio>.volume, so the iPhone's earpiece path is mute-only; route it through a
+            // GainNode too if iPhone users ask
             Out::Element(a) => {
                 a.set_volume(f64::from(v));
                 a.set_muted(v == 0.0);
@@ -604,7 +626,7 @@ impl Calls {
         let Some(encoding) = params
             .get_encodings()
             .map(|e| e.get(0))
-            .filter(|e| e.is_object())
+            .filter(JsValue::is_object)
             .map(JsCast::unchecked_into::<RtcRtpEncodingParameters>)
         else {
             return;

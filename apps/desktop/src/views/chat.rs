@@ -37,7 +37,7 @@ struct RowCtx {
     /// Message bodies (rich.rs): pictures, spoilers, the viewer.
     rich: Entity<super::rich::Rich>,
     /// Who is here, for the bylines' pictures and styled names.
-    people: Rc<Vec<pf_core::PersonVm>>,
+    people: Rc<pf_core::PeopleVm>,
 }
 
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
@@ -115,10 +115,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// Marks the open channel read while its newest messages are in view.
+    /// Marks the open channel read while its newest messages are in view in a focused window.
     pub(super) fn mark_read(&self) {
         if let Some(c) = self.chat.channels.get(self.channel)
             && c.unread > 0
+            && !self.notify_ui.away()
+            && self.channel_shown()
             && self.list.is_following_tail()
         {
             self.send_command(Command::MarkRead {
@@ -413,7 +415,7 @@ impl Shell {
             top: tools::top_reactions(&self.react_use),
             this: cx.weak_entity(),
             rich: self.compose.rich.clone(),
-            people: Rc::new(self.people.members.clone()),
+            people: self.people.clone(),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
             .size_full()
@@ -735,7 +737,7 @@ fn message_row(
             .items_center()
             .gap_2()
             .child(super::people::byline(
-                &ctx.people,
+                &ctx.people.members,
                 m.from.as_ref(),
                 &m.name,
                 &key,
@@ -858,8 +860,13 @@ fn message_row(
 
 /// The message's markdown, pictures and card (rich.rs): dimmed while pending.
 fn body(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> AnyElement {
-    let names: Vec<&str> = ctx.people.iter().map(|p| p.name.as_str()).collect();
-    let me = ctx.people.iter().find(|p| p.is_me).map_or("", |p| p.name.as_str());
+    let names: Vec<&str> = ctx.people.members.iter().map(|p| p.name.as_str()).collect();
+    let me = ctx
+        .people
+        .members
+        .iter()
+        .find(|p| p.is_me)
+        .map_or("", |p| p.name.as_str());
     let bc = super::rich::BodyCtx {
         chat: &ctx.chat,
         names: pf_core::chat::Names { me, members: &names },

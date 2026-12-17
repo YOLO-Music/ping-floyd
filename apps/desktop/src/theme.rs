@@ -2,23 +2,35 @@
 //! Every view takes its colours from here so the check below covers them all.
 
 /// The window's background.
-pub const BG: u32 = 0x001e_1e2e;
+pub const BG: u32 = 0x0031_3338;
 /// Panels and dialogs.
-pub const PANEL: u32 = 0x0031_3244;
+pub const PANEL: u32 = 0x002b_2d31;
 /// Rows and idle buttons.
-pub const SURFACE: u32 = 0x0045_475a;
+pub const SURFACE: u32 = 0x0040_4249;
 /// Body text.
-pub const TEXT: u32 = 0x00cd_d6f4;
+pub const TEXT: u32 = 0x00db_dee1;
 /// Quieter text (hints, topics): still 4.5:1 on every surface.
-pub const MUTED: u32 = 0x00ba_c2de;
+pub const MUTED: u32 = 0x00b5_bac1;
 /// Errors.
-pub const ERROR: u32 = 0x00f3_8ba8;
+pub const ERROR: u32 = 0x00fa_777c;
 /// The accent (primary buttons, the selected row).
-pub const ACCENT: u32 = 0x0089_b4fa;
+pub const ACCENT: u32 = 0x0058_65f2;
 /// Text on the accent.
-pub const ON_ACCENT: u32 = 0x001e_1e2e;
+pub const ON_ACCENT: u32 = 0x00ff_ffff;
 /// The focus ring: 3:1 or more against every surface, as the guidelines ask of a control's boundary.
 pub const FOCUS: u32 = 0x00f9_e2af;
+/// Good news text (the person card's "In Lounge" chip).
+pub const POSITIVE: u32 = 0x00a6_e3a1;
+/// Caution text (the person card's "Idle" chip).
+pub const CAUTION: u32 = 0x00f9_e2af;
+/// A picture's status dot (graphics: 3:1): Online.
+pub const ONLINE: u32 = 0x0023_a55a;
+/// Idle's dot.
+pub const IDLE: u32 = 0x00f0_b232;
+/// Do Not Disturb's dot.
+pub const DND: u32 = 0x00f2_3f43;
+/// Offline's (and Invisible's) dot.
+pub const OFFLINE: u32 = 0x0080_848e;
 
 fn channel(c: u32) -> f64 {
     let c = f64::from(c) / 255.0;
@@ -61,6 +73,18 @@ mod tests {
             assert!(contrast(ERROR, bg) >= 4.5, "error on {bg:06x}");
         }
         assert!(contrast(ON_ACCENT, ACCENT) >= 4.5, "text on the accent");
+    }
+
+    #[test]
+    fn chips_and_status_dots_stand_out() {
+        for fg in [POSITIVE, CAUTION] {
+            assert!(contrast(fg, BG) >= 4.5, "chip text {fg:06x}");
+        }
+        for dot in [ONLINE, IDLE, DND, OFFLINE] {
+            for bg in [BG, PANEL] {
+                assert!(contrast(dot, bg) >= 3.0, "dot {dot:06x} on {bg:06x}");
+            }
+        }
     }
 
     #[test]
