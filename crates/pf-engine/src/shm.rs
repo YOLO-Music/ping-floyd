@@ -15,7 +15,7 @@ use pf_audio::{Level, MAX_STRIPS};
 /// Samples (interleaved stereo) each ring holds: 170 ms at 48 kHz, a power of two.
 pub(crate) const RING: usize = 1 << 14;
 /// Layout version and size, so an engine from another build refuses the mapping instead of misreading it.
-pub(crate) const MAGIC: u32 = 0x7066_0002 ^ (size_of::<Shared>() as u32);
+pub(crate) const MAGIC: u32 = 0x7066_0003 ^ (size_of::<Shared>() as u32);
 
 /// The shared block. All-zero is its valid empty state (a fresh mapping is zeroed).
 #[repr(C)]
@@ -59,6 +59,8 @@ pub(crate) struct SharedMeters {
     strips: [[AtomicU32; 3]; MAX_STRIPS],
     call_peak: AtomicU32,
     monitor_peak: AtomicU32,
+    /// Protect's largest gain reduction, as a positive dB figure (bits order like the float).
+    protect_reduction: AtomicU32,
 }
 
 /// `write - read`, whatever either holds: at most [`RING`].
@@ -169,6 +171,17 @@ impl SharedMeters {
 
     pub(crate) fn monitor_peak(&self) -> f32 {
         f32::from_bits(self.monitor_peak.swap(0, Relaxed))
+    }
+
+    /// Protect's gain reduction (dB, ≤ 0), the most since the last call.
+    pub(crate) fn put_protect(&self, reduction_db: f32) {
+        self.protect_reduction
+            .fetch_max((-reduction_db).max(0.0).to_bits(), Relaxed);
+    }
+
+    /// Protect's largest gain reduction since the last read, dB (≤ 0); reading starts it over.
+    pub(crate) fn protect_reduction_db(&self) -> f32 {
+        -f32::from_bits(self.protect_reduction.swap(0, Relaxed))
     }
 }
 
