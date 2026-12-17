@@ -88,7 +88,7 @@ impl DragOut {
         let (dir, r) = (self.dir.clone(), r.clone());
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(make(&dir, &r).map_err(|e| e.to_string())); // the view went: nobody waits
+            let _ = tx.send(make(&dir, &dir.join("drag"), &r).map_err(|e| e.to_string())); // the view went: nobody waits
         });
         cx.spawn(async move |this, cx| {
             let made = rx.await.unwrap_or_else(|_| Err("it stopped unexpectedly".into())); // a panic: never stuck
@@ -128,8 +128,8 @@ impl DragOut {
     }
 }
 
-/// The region's file under `<dir>/drag/<id>/`.
-fn make(dir: &Path, r: &Region) -> anyhow::Result<PathBuf> {
+/// The region's file under `<base>/<id>/` (dragging: `<dir>/drag`; a paste keeps its own), `dir` the jam folder.
+pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBuf> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (name, one, from, to) = region(&r.song, &r.track, &r.clip);
     let id = format!(
@@ -139,7 +139,7 @@ fn make(dir: &Path, r: &Region) -> anyhow::Result<PathBuf> {
             .map_or(0, |d| d.as_nanos()),
         N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) // two threads in one clock tick
     );
-    let folder = dir.join("drag").join(id);
+    let folder = base.join(id);
     std::fs::create_dir_all(&folder)?;
     let blob = r.clip.get("blob").and_then(Value::as_str).unwrap_or("");
     let ext = r.clip.get("ext").and_then(Value::as_str).unwrap_or("flac");
@@ -254,7 +254,7 @@ mod tests {
             track: track.clone(),
             clip: json!({ "id": 1, "blob": "b1", "ext": "wav", "start": 96_000, "length": 9600 }),
         };
-        let f = make(&dir, &plain).unwrap();
+        let f = make(&dir, &dir.join("drag"), &plain).unwrap();
         assert_eq!(f.file_name().unwrap(), "Tune - Gtr_Lead - bar 2.wav");
         assert_eq!(std::fs::read(&f).unwrap(), wav, "its own file, as is");
 
@@ -271,14 +271,14 @@ mod tests {
             }
             .key()
         );
-        let f = make(&dir, &edited).unwrap();
+        let f = make(&dir, &dir.join("drag"), &edited).unwrap();
         let b = std::fs::read(&f).unwrap();
         assert_eq!(b.len(), 44 + 4800 * 2 * 3, "stereo 24-bit, unity and centre");
         assert_eq!(u16::from_le_bytes([b[34], b[35]]), 24);
 
         let mut d = DragOut::new(dir.clone());
         assert!(!dir.join("drag").exists(), "emptied at launch");
-        let f = make(&dir, &edited).unwrap();
+        let f = make(&dir, &dir.join("drag"), &edited).unwrap();
         d.ready.push_back(("k".into(), f));
         let out = d.hand_out("k").unwrap();
         assert!(out.starts_with(dir.join("dragged")) && out.exists());

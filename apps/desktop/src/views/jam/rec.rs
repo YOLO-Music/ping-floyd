@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, IntoElement, StatefulInteractiveElement, Styled, prelude::*, rgb};
+use gpui::{Context, IntoElement, StatefulInteractiveElement, Styled, Window, prelude::*, rgb};
 use pf_core::jam::files::take_file;
 use pf_core::jam::pass::Span;
 use pf_core::jam::record::{self, Transport};
@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::model::Track;
 use super::{BG, JamView, btn, lamp};
+use crate::widgets::MenuItem;
 
 const REC: u32 = 0x00f3_8ba8;
 /// How long the room has to give the lock, and the engine to close a take's files.
@@ -32,8 +33,28 @@ pub(super) struct Rec {
     click: bool,
     /// Bars of count-in: 0, 1 or 2.
     count_in: u32,
-    punch: bool,
+    pub(super) punch: bool,
+    /// The punch brace (in samples), its own range apart from the cycle's (Logic's and today's).
+    pub(super) range: Option<(f64, f64)>,
+    /// The count-in clicks until the playhead gets here, Click on or not (Logic's).
+    click_until: Option<f64>,
     phase: Phase,
+}
+
+/// What `rec.json` in the jam folder keeps across launches: Click, Count-in, and each song's arms.
+#[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    click: bool,
+    count_in: u32,
+    /// Song id → its arms (strip key, the track's id or none for a new track).
+    songs: std::collections::BTreeMap<String, Vec<(String, Option<Value>)>>,
+}
+
+fn kept(dir: &std::path::Path) -> Kept {
+    std::fs::read(dir.join("rec.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 #[derive(Default)]
@@ -64,6 +85,47 @@ impl Rec {
 }
 
 impl JamView {
+    /// A song opened: Click, Count-in and its arms as they were last.
+    pub(super) fn rec_load(&mut self, song: Option<&str>) {
+        let Some(dir) = &self.dir else { return };
+        let k = kept(dir);
+        self.rec.click = k.click;
+        self.rec.count_in = k.count_in.min(2);
+        self.rec.arms = song.and_then(|s| k.songs.get(s).cloned()).unwrap_or_default();
+    }
+
+    /// Keeps Click, Count-in and this song's arms for the next launch (written whole, then renamed).
+    fn rec_save(&self) {
+        let (Some(dir), Some(song)) = (&self.dir, &self.song_id) else {
+            return;
+        };
+        let mut k = kept(dir);
+        k.click = self.rec.click;
+        k.count_in = self.rec.count_in;
+        if self.rec.arms.is_empty() {
+            k.songs.remove(song);
+        } else {
+            k.songs.insert(song.clone(), self.rec.arms.clone());
+        }
+        let tmp = dir.join("rec.json.tmp");
+        let ok = serde_json::to_vec(&k)
+            .ok()
+            .and_then(|b| std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&tmp, b)).ok())
+            .and_then(|()| std::fs::rename(&tmp, dir.join("rec.json")).ok());
+        if ok.is_none() {
+            tracing::warn!("couldn't keep the jam room's arms");
+        }
+    }
+
+    /// A track is being recorded on (someone's lock holds it, or the whole song).
+    pub(super) fn track_recording(&self, t: &Track) -> bool {
+        self.vm.open.as_ref().is_some_and(|o| {
+            o.locks
+                .iter()
+                .any(|l| l.tracks.as_ref().is_none_or(|ts| ts.contains(&t.id)))
+        })
+    }
+
     /// The armed strips as (engine place, key, track); arms whose strip is gone are left out.
     fn armed(&self) -> Vec<(usize, String, Option<Value>)> {
         let strips = self.player.strips();
@@ -144,9 +206,11 @@ impl JamView {
             count_in: self.rec.count_in,
             snap: self.snap,
             cycle: self.loop_span().map(span),
-            punch: self.cycle.filter(|_| self.rec.punch).map(span),
+            punch: self.rec.range.filter(|_| self.rec.punch).map(span),
         };
         let st = record::start(&t);
+        // the count-in and pre-roll click whether Click is on or not, up to the record point
+        self.rec.click_until = st.cut.map(|c| c.start).filter(|p| st.restart && *p > st.from);
         if let Err(e) = std::fs::create_dir_all(dir.join("takes")) {
             self.status = Some(format!("Couldn't record: {e}"));
             self.send(JamCmd::Unlock);
@@ -288,6 +352,7 @@ impl JamView {
             lamp("jam-click", "Click", "The metronome", self.rec.click, REC)
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.rec.click = !s.rec.click;
+                    s.rec_save();
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -301,6 +366,7 @@ impl JamView {
             btn("jam-count-in", count, "Bars counted in before a take (none, 1, 2)")
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.rec.count_in = (s.rec.count_in + 1) % 3;
+                    s.rec_save();
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -309,12 +375,13 @@ impl JamView {
             lamp(
                 "jam-punch",
                 "Punch",
-                "Punch: record only inside the cycle brace, after a bar of pre-roll",
+                "Punch: record only inside the red punch brace under the cycle's, after a bar of pre-roll",
                 self.rec.punch,
                 REC,
             )
             .on_click(cx.listener(|s, _, _, cx| {
                 s.rec.punch = !s.rec.punch;
+                s.punch_default();
                 cx.notify();
             }))
             .into_any_element(),
@@ -344,6 +411,7 @@ impl JamView {
                             } else {
                                 s.rec.arms.push((k.clone(), None));
                             }
+                            s.rec_save();
                         }
                         cx.notify();
                     }))
@@ -353,8 +421,8 @@ impl JamView {
         out
     }
 
-    /// A track's R: records the next mixer strip onto it (each click the next strip, then off), like "Record <name>
-    /// here". Not on an instrument track.
+    /// A track's R (#1102, today's menu): "Record <strip> here" for each of the mixer's strips, ticked on the one
+    /// armed here, and Don't record here. Not on an instrument track.
     pub(super) fn track_arm(&self, t: &Track, i: usize, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if t.instrument || self.read_only() {
             return None;
@@ -370,46 +438,80 @@ impl JamView {
             .as_ref()
             .and_then(|k| strips.iter().find(|s| &s.0 == k))
             .map(|s| s.1.clone());
-        let next = match &here {
-            None => strips.first(),
-            Some(k) => strips.iter().skip_while(|s| &s.0 != k).nth(1),
-        }
-        .cloned();
-        let tip = match &next {
-            Some((_, n)) => format!("Record {n} here"),
-            None => "Disarm this track".to_owned(),
-        };
-        let id = t.id.clone();
         let label = name.map_or_else(|| "R".to_owned(), |n| format!("R ← {n}"));
+        let (id, track) = (t.id.clone(), t.name.clone());
         Some(
-            btn(("jam-track-arm", i), label, &tip)
+            btn(("jam-track-arm", i), label, &format!("Record on {track}…"))
                 .aria_toggled(if here.is_some() {
                     gpui::Toggled::True
                 } else {
                     gpui::Toggled::False
                 })
                 .when(here.is_some(), |d| d.bg(rgb(REC)).text_color(rgb(BG)))
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    if !s.rec.busy() {
-                        s.rec.arms.retain(|a| a.1.as_ref() != Some(&id));
-                        if let Some((k, _)) = &next {
-                            // one strip records onto one place
-                            s.rec.arms.retain(|a| &a.0 != k);
-                            s.rec.arms.push((k.clone(), Some(id.clone())));
-                        }
+                .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                    if s.rec.busy() {
+                        s.status = Some("The arms wait for the take.".into());
+                        return cx.notify();
                     }
-                    cx.notify();
+                    let me = cx.weak_entity();
+                    let id2 = id.clone();
+                    let arm = move |key: Option<String>| {
+                        let (me, id) = (me.clone(), id2.clone());
+                        move |_: &mut Window, cx: &mut gpui::App| {
+                            me.update(cx, |s, cx| {
+                                s.rec.arms.retain(|a| a.1.as_ref() != Some(&id));
+                                if let Some(k) = &key {
+                                    // one strip records onto one place
+                                    s.rec.arms.retain(|a| &a.0 != k);
+                                    s.rec.arms.push((k.clone(), Some(id.clone())));
+                                }
+                                s.rec_save();
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    };
+                    let mut items: Vec<MenuItem> = s
+                        .player
+                        .strips()
+                        .into_iter()
+                        .map(|(k, n)| {
+                            let on = s.rec.arms.iter().any(|a| a.0 == k && a.1.as_ref() == Some(&id));
+                            MenuItem::new(format!("Record {n} here"), arm(Some(k))).checked(on)
+                        })
+                        .collect();
+                    if items.is_empty() {
+                        items.push(MenuItem::new("Add an input in the mixer to record", |_, _| {}));
+                    }
+                    items.push(MenuItem::new("Don't record here", arm(None)));
+                    s.open_menu(format!("Record on {track}"), e.position(), items, w, cx);
                 }))
                 .into_any_element(),
         )
     }
 
-    /// The click as set, for the engine (sent only when it changes).
+    /// The click as set, for the engine (sent only when it changes): on with Click, and through a take's count-in.
     pub(super) fn sync_click(&mut self) {
+        let counting = matches!(self.rec.phase, Phase::Recording { .. })
+            && self.rec.click_until.is_some_and(|p| self.now() < p - 1.0);
+        if !counting {
+            self.rec.click_until = None;
+        }
         if let Some(s) = &self.song {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1 to 12 beats
             let beats = s.beats.round().clamp(1.0, 12.0) as u32;
-            self.player.click(self.rec.click, s.bpm, beats);
+            self.player.click(self.rec.click || counting, s.bpm, beats);
+        }
+    }
+
+    /// The punch brace when Punch turns on with none: the cycle's, else two bars from the playhead's bar.
+    pub(super) fn punch_default(&mut self) {
+        if self.rec.range.is_none()
+            && let Some(s) = &self.song
+        {
+            let bar = s.bar();
+            let a = (self.now() / bar).floor() * bar;
+            self.rec.range = Some(self.cycle.unwrap_or((a, a + 2.0 * bar)));
         }
     }
 }
