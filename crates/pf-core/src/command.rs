@@ -167,6 +167,6 @@ pub enum Command {
     SetAvatar(Option<String>),
     /// Our name colour and font, and about me. Kept across joins and sent after every welcome.
     SetProfile(Profile),
-    /// An admin request (Make admin, Kick, Ban…); the room answers with a notice.
+    /// An admin request (or `/claim`, `/ee`): the room checks we may, and answers with a notice.
     Admin(AdminReq),
 }

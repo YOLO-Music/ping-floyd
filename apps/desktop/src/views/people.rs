@@ -43,7 +43,8 @@ pub(crate) struct PeopleUi {
     pub status_emoji: Entity<TextInput>,
     /// The custom status dialog's Clear after.
     pub clear_after: people::ClearAfter,
-    pub overlay: super::profile::Overlay,
+    /// Our dialog that is open, saved when it closes.
+    pub pending: Option<super::profile::Pending>,
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -188,6 +189,12 @@ impl Render for Tip {
     }
 }
 
+/// A message's sender among the people here: by id, else by name (a byline from history).
+pub(crate) fn who_is<'a>(people: &'a [PersonVm], from: Option<&MemberId>, name: &str) -> Option<&'a PersonVm> {
+    from.and_then(|id| people.iter().find(|p| &p.id == id))
+        .or_else(|| people.iter().find(|p| p.name == name))
+}
+
 pub(crate) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text = text.into();
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
@@ -211,8 +218,8 @@ impl PeopleUi {
         let rename = field("Your name", "your name", |s, _, cx| s.end_rename(true, cx), cx);
         let dm_box = field("Message", "Message", |s, _, cx| s.submit_dm(cx), cx);
         let about = field("About me", "a line or two about you", Shell::about_typed, cx);
-        let status_text = field("Custom status", "What's up?", |s, _, cx| s.close_overlay(cx), cx);
-        let status_emoji = field("Emoji", "🙂", |s, _, cx| s.close_overlay(cx), cx);
+        let status_text = field("Custom status", "What's up?", |s, _, cx| s.save_custom(cx), cx);
+        let status_emoji = field("Emoji", "🙂", |s, _, cx| s.save_custom(cx), cx);
         Self {
             me: MeFile::load(settings),
             idle: Idle::new(now_ms()),
@@ -229,7 +236,7 @@ impl PeopleUi {
             status_text,
             status_emoji,
             clear_after: people::ClearAfter::Never,
-            overlay: super::profile::Overlay::None,
+            pending: None,
         }
     }
 }
@@ -326,9 +333,9 @@ impl Shell {
         }
         let (id, me) = (p.id.clone(), p.is_me);
         let t = cx.weak_entity();
-        let open = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+        let open = move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
             let id = id.clone();
-            t.update(cx, |s, cx| s.open_person(&id, me, cx)).ok();
+            t.update(cx, |s, cx| s.open_person(&id, me, w, cx)).ok();
         };
         let (id2, t2) = (p.id.clone(), cx.weak_entity());
         let mut who = div()
@@ -518,9 +525,9 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_person(&mut self, id: &MemberId, me: bool, cx: &mut Context<Self>) {
+    fn open_person(&mut self, id: &MemberId, me: bool, w: &mut Window, cx: &mut Context<Self>) {
         if me {
-            self.open_profile(cx);
+            self.open_profile(w, cx);
         } else {
             self.people_ui.card = Some(id.clone());
         }
