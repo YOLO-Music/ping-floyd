@@ -360,7 +360,10 @@
     const f = m.file;
     if (urls[f.id]) return urls[f.id];
     if (m.mine) {
-      if (!mine[f.id]) throw new Error('Share the file again to play it here');
+      if (!mine[f.id]) {
+        if (f.stored && f.url) return (urls[f.id] = f.url); // after a reload the room still has it
+        throw new Error('Share the file again to play it here');
+      }
       return (urls[f.id] = URL.createObjectURL(mine[f.id]));
     }
     if (fromRoom(m)) return (urls[f.id] = f.url); // the element streams it with range requests
