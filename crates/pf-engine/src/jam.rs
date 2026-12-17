@@ -384,7 +384,7 @@ impl Control {
             };
             files.push((from, t.path, mono(t.strip), lag));
         }
-        let strips = taps.iter().map(|t| t.strip).collect();
+        let strips: Vec<usize> = taps.iter().map(|t| t.strip).collect();
         if self.ends.is_some() {
             self.send(Msg::Taps(taps));
         } else {
@@ -397,9 +397,15 @@ impl Control {
         let rec = Arc::clone(&self.rec);
         // tapping already (armed mid-take): these taps join the take under way
         let since = (!rec.on.load(Acquire)).then(|| rec.begun.load(Acquire));
+        // its place as it stands now, kept in `<file>.rec` for an engine that dies mid-take
+        let guess = Finish {
+            seq: None,
+            latency: strips.iter().map(|&s| self.latency_of(s)).collect(),
+            cycle: self.cycle,
+        };
         let spawned = std::thread::Builder::new()
             .name("pf-engine-take".into())
-            .spawn(move || write_takes(files, &rec, since, &done));
+            .spawn(move || write_takes(files, &rec, since, &done, &guess));
         match spawned {
             Ok(_) => self.writer = Some(Writer { finish, strips }),
             Err(e) => eprintln!("jam: no take writer: {e}"),
@@ -607,7 +613,15 @@ impl TakeOut {
             Ok((flac, f)) => (t.flac, t.file) = (Some(flac), Some(f)),
             Err(e) => t.error = Some(e),
         }
+        t.keep_place(None);
         t
+    }
+
+    /// `<file>.rec` while it's open: its place once it taps (`None` before), for [`recover`].
+    fn keep_place(&self, place: Option<&JamTakeDone>) {
+        if let Err(e) = write_json(&rec_file(&self.path), &place) {
+            eprintln!("jam: {}: {e}", self.path.display()); // stderr is engine.log
+        }
     }
 
     /// Everything in the ring onto the file (dropped, after a write failed).
@@ -665,27 +679,81 @@ impl TakeOut {
         if let Err(e) = write_done(&self.path, &done) {
             eprintln!("jam: {}: {e}", self.path.display()); // stderr is engine.log
         }
+        let _ = std::fs::remove_file(rec_file(&self.path));
     }
 }
 
-/// `<file>.done`, through a `.tmp`: the app reads it whole or not at all.
-fn write_done(path: &Path, done: &JamTakeDone) -> std::io::Result<()> {
+/// `path` with `.<ext>` added.
+fn beside(path: &Path, ext: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
-    name.push(".done");
-    let to = PathBuf::from(name);
-    let tmp = to.with_extension("done.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(done).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, &to)
+    name.push(".");
+    name.push(ext);
+    PathBuf::from(name)
+}
+
+/// `<file>.rec`: a take still open, and its place once it taps.
+pub(crate) fn rec_file(path: &Path) -> PathBuf {
+    beside(path, "rec")
+}
+
+/// JSON through a `.tmp`: the reader gets it whole or not at all.
+fn write_json(to: &Path, v: &impl serde::Serialize) -> std::io::Result<()> {
+    let tmp = beside(to, "tmp");
+    std::fs::write(&tmp, serde_json::to_vec(v).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, to)
+}
+
+/// `<file>.done`: the app lands the take by it.
+fn write_done(path: &Path, done: &JamTakeDone) -> std::io::Result<()> {
+    write_json(&beside(path, "done"), done)
+}
+
+/// On the app's side, after its engine died: a take it left open (its `<file>.rec`) gets its `.done`, placed where
+/// it began tapping with the length its FLAC's header has (every whole frame written), or empty if it never tapped.
+pub(crate) fn recover(path: &Path) {
+    let rec = rec_file(path);
+    let Ok(kept) = std::fs::read(&rec) else { return };
+    let place = serde_json::from_slice::<Option<JamTakeDone>>(&kept).ok().flatten();
+    let done = place.map_or(
+        JamTakeDone {
+            at: 0,
+            head: 0,
+            frames: 0,
+            latency: 0.0,
+            cycle: None,
+            dropped: 0,
+            error: None,
+        },
+        |d| JamTakeDone {
+            frames: flac_length(path).unwrap_or(0),
+            ..d
+        },
+    );
+    if let Err(e) = write_done(path, &done) {
+        eprintln!("jam: {}: {e}", path.display());
+    }
+    let _ = std::fs::remove_file(rec);
+}
+
+/// The frames a FLAC's STREAMINFO says it holds.
+fn flac_length(path: &Path) -> Option<u64> {
+    let mut head = [0u8; 8];
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(pf_files::FLAC_LENGTH_AT)).ok()?;
+    std::io::Read::read_exact(&mut f, &mut head).ok()?;
+    Some(u64::from_be_bytes(head) & ((1 << 36) - 1))
 }
 
 /// The take writer: empties the rings into the files every [`WRITE_EVERY`], and once told the take is over (and
 /// the callback has stopped tapping), closes them.
-/// `since`: the takes begun when it was armed, if none was under way.
+/// `since`: the takes begun when it was armed, if none was under way; `guess`: its place as armed, kept in
+/// `<file>.rec` once it taps.
 fn write_takes(
     files: Vec<(Consumer<f32>, PathBuf, bool, usize)>,
     rec: &Recording,
     since: Option<u64>,
     finish: &Receiver<Finish>,
+    guess: &Finish,
 ) {
     let mut outs: Vec<TakeOut> = files
         .into_iter()
@@ -696,8 +764,24 @@ fn write_takes(
         f.seq
             .is_none_or(|s| rec.acked.load(Acquire) >= s && !rec.on.load(Acquire))
     };
+    let tapped = || since.is_none_or(|b| rec.begun.load(Acquire) != b);
+    let mut placed = false;
     loop {
         outs.iter_mut().for_each(TakeOut::drain);
+        if !placed && tapped() {
+            placed = true;
+            for (i, out) in outs.iter().enumerate() {
+                out.keep_place(Some(&JamTakeDone {
+                    at: rec.at.load(Relaxed),
+                    head: rec.head.load(Relaxed),
+                    frames: 0,
+                    latency: guess.latency.get(i).copied().unwrap_or(0.0),
+                    cycle: guess.cycle,
+                    dropped: 0,
+                    error: None,
+                }));
+            }
+        }
         if asked.as_ref().is_some_and(over) {
             break;
         }
@@ -719,8 +803,7 @@ fn write_takes(
         latency: Vec::new(),
         cycle: None,
     });
-    let tapped = since.is_none_or(|b| rec.begun.load(Acquire) != b);
-    let (at, head, frames) = if tapped {
+    let (at, head, frames) = if tapped() {
         (rec.at.load(Relaxed), rec.head.load(Relaxed), rec.frames.load(Relaxed))
     } else {
         (0, 0, 0) // stopped before it played: an empty take
@@ -1204,7 +1287,7 @@ mod tests {
 
     use assert_no_alloc::assert_no_alloc;
 
-    use super::{Click, Control, Msg, Piece, Song, TakeOut, Track, player};
+    use super::{Click, Control, Msg, Piece, Song, TakeOut, Track, beside, player, rec_file, recover};
     use crate::wire::{JamArmTake, JamTakeDone, Request};
 
     fn piece(audio: Vec<Vec<f32>>, start: u64, at: u64, len: u64) -> Piece {
@@ -1713,11 +1796,142 @@ mod tests {
         assert!(taps.is_some_and(|t| t.len() == 1) && on, "armed and tapping");
         assert_eq!(p.rec.at.load(Relaxed), 9_600);
         p.render(None, None, None, 128);
+        // #1245: its place kept beside it once it taps, for an engine that dies
+        let rec = rec_file(&path);
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let kept = loop {
+            let k = std::fs::read(&rec)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Option<JamTakeDone>>(&b).ok())
+                .flatten();
+            if k.is_some() || std::time::Instant::now() > end {
+                break k;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
         c.request(Request::JamStop);
         p.begin();
         let d = done_of(&path);
+        let left = rec.exists();
         let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept.map(|k| k.at), Some(9_600));
         assert_eq!((d.at, d.dropped), (9_600, 128), "{d:?}");
+        assert!(!left, "a closed take's .rec goes");
+    }
+
+    /// #1245: an engine that died mid-take left its `.rec`; the app's side gives it a `.done` placed where it began,
+    /// as long as its FLAC's header says (every whole frame), and an empty one to a take that never tapped.
+    #[test]
+    fn a_dead_engines_take_is_closed_by_what_it_kept() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-dead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut ring, from) = rtrb::RingBuffer::new(2 * 5_000);
+        for _ in 0..2 * 5_000 {
+            ring.push(0.25).unwrap();
+        }
+        let (cut, idle, never) = (dir.join("cut.flac"), dir.join("idle.flac"), dir.join("never.flac"));
+        let mut out = TakeOut::open(from, cut.clone(), true, 0);
+        out.drain();
+        let place = JamTakeDone {
+            at: 4_800,
+            head: 256,
+            frames: 0,
+            latency: 130.0,
+            cycle: Some((0.0, 96_000.0)),
+            dropped: 0,
+            error: None,
+        };
+        out.keep_place(Some(&place));
+        drop(out); // never closed: the engine died
+        drop(TakeOut::open(rtrb::RingBuffer::new(2).1, idle.clone(), true, 0)); // armed, never tapped
+        std::fs::write(&never, b"").unwrap();
+        for p in [&cut, &idle, &never] {
+            recover(p);
+        }
+        let (a, b) = (done_of(&cut), done_of(&idle));
+        let gone = !rec_file(&cut).exists() && !rec_file(&idle).exists();
+        let untouched = !beside(&never, "done").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            a,
+            JamTakeDone { frames: 4_096, ..place },
+            "one whole frame of the 5 000"
+        );
+        assert_eq!((b.at, b.frames), (0, 0), "empty: the app drops it");
+        assert!(gone && untouched, "only open takes are closed, once");
+    }
+
+    /// #1245: a punched take cut by a device close ends there; armed again with the same punch while it's closed
+    /// (the app carrying it on), it goes on from the reopened device's first block and ends by itself at the
+    /// punch-out plus its latency, on that block's edge.
+    #[test]
+    fn a_punched_take_cut_by_a_close_goes_on_to_its_punch_out() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-punch-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let latency = super::Latency {
+            take: 100.0,
+            output: 0,
+            measured: 0.0,
+        };
+        let arm = |c: &mut Control, name: &str| {
+            c.arm(
+                vec![JamArmTake {
+                    strip: 0,
+                    path: dir.join(name),
+                    dry: false,
+                }],
+                0.0,
+                |_| true,
+            );
+            c.request(Request::JamRecord {
+                on: true,
+                until: Some(1_000.0),
+            });
+        };
+        let mut c = Control::start().unwrap();
+        let (e, mut p) = c.player();
+        c.opened(e, 0, latency);
+        arm(&mut c, "a.flac");
+        c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
+        for _ in 0..3 {
+            // the taps the engine would keep: dropped here, off the audio thread
+            let taps = assert_no_alloc(|| {
+                let (taps, _) = p.begin();
+                p.render(None, None, None, 128);
+                taps
+            });
+            drop(taps);
+        }
+        c.closed();
+        let first = done_of(&dir.join("a.flac"));
+        arm(&mut c, "b.flac");
+        let (e, mut p) = c.player();
+        c.opened(e, 640, latency);
+        let mut blocks = 0;
+        loop {
+            let (taps, on) = assert_no_alloc(|| {
+                let (taps, on) = p.begin();
+                if on {
+                    p.render(None, None, None, 128);
+                }
+                (taps, on)
+            });
+            drop(taps);
+            if !on {
+                break;
+            }
+            blocks += 1;
+            assert!(blocks < 100, "it never ended");
+        }
+        c.tick();
+        let second = done_of(&dir.join("b.flac"));
+        let _ = std::fs::remove_dir_all(&dir);
+        // no engine fed the rings: every frame tapped shows as dropped
+        assert_eq!((first.at, first.dropped), (0, 384), "{first:?}");
+        // from 640 to the stop at 1 100 is 460 frames: the fourth block's edge
+        assert_eq!((second.at, second.dropped, blocks), (640, 512, 4), "{second:?}");
     }
 
     /// #1121: a dry copy's file starts with its lag of silence, then what was tapped; its `.done` counts both.
