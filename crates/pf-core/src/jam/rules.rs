@@ -221,7 +221,8 @@ pub(crate) fn over_limits(song: &Value) -> Option<String> {
     .then(|| "This song is bigger than a room lets a song be, so it isn't shown.".to_owned())
 }
 
-fn notes_in(song: &Value) -> f64 {
+/// The notes in every MIDI region of `song`.
+pub fn notes_in(song: &Value) -> f64 {
     clips_of(song).map(|c| list(c, "notes").len() as f64 / 4.0).sum()
 }
 

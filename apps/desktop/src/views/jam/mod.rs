@@ -438,7 +438,7 @@ impl JamView {
             self.rec_stopped();
             self.player.hold(id.is_some());
             self.song_id = id;
-            self.mix_sync();
+            self.mix_sync(); // off for a song closed; a new one's racks follow its plan
             self.sel.clear();
             self.folders.clear();
             self.transport = Transport::default();
