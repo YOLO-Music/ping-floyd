@@ -92,16 +92,17 @@ fn main() -> anyhow::Result<()> {
     if args.profile.is_some() && !args.mute_audio {
         return Err(anyhow!("--profile is for test copies: add --mute-audio"));
     }
-    let _single = if args.mute_audio {
+    let base = settings_base().context("no settings folder")?;
+    let settings = prepare_settings(&base).context("creating the settings folder")?;
+    let mut single = if args.mute_audio {
         None
     } else {
-        match pf_desktop::single_instance::acquire() {
+        match pf_desktop::single_instance::acquire(&settings) {
             Some(g) => Some(g),
             None => return Ok(()), // the first copy's window is shown
         }
     };
-    let base = settings_base().context("no settings folder")?;
-    let settings = prepare_settings(&base).context("creating the settings folder")?;
+    let shows = single.as_mut().and_then(|g| g.shows.take());
     let settings =
         pf_desktop::profile_dir(&settings, args.profile.as_deref()).context("creating the profile folder")?;
     init_logging(&settings).context("starting the log")?;
@@ -180,10 +181,19 @@ fn main() -> anyhow::Result<()> {
         let opening = cx.open_window(opts, move |_, cx| cx.new(|cx| Shell::new(wiring, cx)));
         // the window opens on a task: a failure must end the process, not leave it running without a window
         cx.spawn(async move |cx| {
-            if let Err(e) = opening.await {
-                tracing::error!("opening the window failed: {e:#}");
-                failed_in.store(true, Ordering::SeqCst);
-                cx.update(|cx| cx.quit());
+            let window = match opening.await {
+                Ok(w) => w,
+                Err(e) => {
+                    tracing::error!("opening the window failed: {e:#}");
+                    failed_in.store(true, Ordering::SeqCst);
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+            };
+            // the Mac: a second launch asks this copy to show itself
+            let Some(mut shows) = shows else { return };
+            while shows.recv().await.is_some() {
+                let _ = window.update(cx, |_, w, cx| pf_desktop::platform::show_window(w, cx));
             }
         })
         .detach();

@@ -467,7 +467,6 @@ impl Shell {
             mut speaking,
             mut links,
             cues,
-            clip: _, // shortcut: the clip switch, Clip that, Save and Riff aren't drawn yet; they read these taps
         }) = w.call
         {
             cue_out = Some(Box::new(move |c| cues.play(&call_model::cues::sound(c, 48_000))));
