@@ -37,6 +37,19 @@ pub enum Request {
         /// Its mix.
         mix: MixSpec,
     },
+    /// A strip's gate on or off and its threshold, live (no rebuild). On a strip built without one it does
+    /// nothing until the next `Strips`; the app keeps it in its state either way.
+    Gate {
+        /// The strip's index.
+        strip: usize,
+        /// Its settings.
+        gate: GateSpec,
+    },
+    /// Protect from clipping on both tracks to friends (on by default), as today's master Protect lamp.
+    Protect {
+        /// On.
+        on: bool,
+    },
     /// The monitor master and the output pair it plays on (friends' audio plays there too).
     Monitor {
         /// Monitor on.
@@ -210,6 +223,19 @@ pub struct StripSpec {
     /// of the voice track: every Low latency strip.
     #[serde(default)]
     pub instrument: bool,
+    /// A mic strip's noise gate, after its trim and before its slots; `None`: no gate.
+    #[serde(default)]
+    pub gate: Option<GateSpec>,
+}
+
+/// A noise gate's settings (today's mixer: Gate on, its threshold).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateSpec {
+    /// On (off, it passes everything; turned live, it crossfades over 5 ms).
+    pub on: bool,
+    /// The level that opens it, dBFS (−100 to 0).
+    pub threshold_db: f32,
 }
 
 /// Which device inputs feed a strip.
@@ -448,12 +474,24 @@ mod tests {
                     mix: super::MixSpec::default(),
                     slots: vec![None],
                     instrument: true,
+                    gate: Some(super::GateSpec {
+                        on: true,
+                        threshold_db: -42.5,
+                    }),
                 }],
             },
             Request::Move {
                 from: (0, 1),
                 to: (1, 0),
             },
+            Request::Gate {
+                strip: 1,
+                gate: super::GateSpec {
+                    on: false,
+                    threshold_db: -60.0,
+                },
+            },
+            Request::Protect { on: false },
             Request::Devices {
                 backend: BackendKind::Null,
             },

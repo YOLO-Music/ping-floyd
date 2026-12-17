@@ -19,8 +19,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use pf_audio::{
-    BufferSize, Command, Controller, Edit, Engine, Event, Graph, Insert, MAX_STRIPS, SLOTS, SampleRate, SlotOrder,
-    SlotRef, StreamConfig, Strip, StripIndex,
+    BufferSize, Command, Controller, Edit, Engine, Event, GateParams, Graph, Insert, MAX_STRIPS, SLOTS, SampleRate,
+    SlotOrder, SlotRef, StreamConfig, Strip, StripIndex,
 };
 use pf_audio_io::{Backend, DeviceId, Stream};
 use pf_plugins::{ClassId, Module, Plugin, PluginState};
@@ -31,8 +31,8 @@ use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
 use crate::null::Null;
 use crate::os::{self, Mapping};
 use crate::wire::{
-    self, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, InsertSpec, LIVE_PLUGINS, LivePlugin, LivePlugins,
-    Request, SlotSpec, StripSpec,
+    self, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InsertSpec, LIVE_PLUGINS, LivePlugin,
+    LivePlugins, Request, SlotSpec, StripSpec,
 };
 
 /// How often the main thread drops garbage, copies meters and pumps editor windows when no request comes.
@@ -88,6 +88,10 @@ struct Host {
     /// Requests waiting for the main loop (a load can't run inside a modal loop); in order.
     deferred: VecDeque<Result<Request, String>>,
     next_id: u32,
+    /// Each strip's gate settings, shared with its gate on the audio thread (`None`: built without one).
+    gates: Vec<Option<GateParams>>,
+    /// Protect from clipping on the tracks to friends.
+    protect: bool,
     polled: Instant,
 }
 
@@ -153,6 +157,8 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         pending: VecDeque::new(),
         deferred: VecDeque::new(),
         next_id: 1,
+        gates: Vec::new(),
+        protect: true,
         polled: Instant::now(),
     }));
     let rx = Rc::new(rx);
@@ -197,7 +203,8 @@ impl Host {
     fn light(&mut self, rx: &mpsc::Receiver<Result<Request, String>>) {
         while let Ok(message) = rx.try_recv() {
             let light = match &message {
-                Ok(Request::Mix { .. } | Request::Monitor { .. }) | Err(_) => true,
+                Ok(Request::Mix { .. } | Request::Monitor { .. } | Request::Protect { .. }) | Err(_) => true,
+                Ok(Request::Gate { strip, .. }) => self.gates.get(*strip).is_some_and(Option::is_some),
                 Ok(Request::Bypass { strip, slot, .. }) => self.built(*strip, *slot),
                 Ok(_) => false,
             };
@@ -230,6 +237,11 @@ impl Host {
                         mix: mix.to_mix(),
                     });
                 }
+            }
+            Request::Gate { strip, gate } => self.gate(strip, gate),
+            Request::Protect { on } => {
+                self.protect = on;
+                self.send(Command::Protect { on });
             }
             Request::Monitor { on, first_output } => {
                 self.monitor = (on, first_output);
@@ -298,6 +310,7 @@ impl Host {
                 self.build_all();
                 let (on, first_output) = self.monitor;
                 self.send(Command::Monitor { on, first_output });
+                self.send(Command::Protect { on: self.protect });
             }
             Err(reason) => self.fail("open", None, reason),
         }
@@ -361,6 +374,7 @@ impl Host {
     /// `last-plugins.json` before anything loads, so a crash meanwhile still names its plug-in.
     fn build(&mut self, specs: Vec<StripSpec>, carry: Vec<Option<(usize, Rack)>>, carried: &[Option<StripSpec>]) {
         self.live.clear();
+        let old_gates = std::mem::take(&mut self.gates);
         self.strips.clear();
         let mut from = Vec::with_capacity(specs.len());
         let mut tell = Vec::new();
@@ -394,6 +408,17 @@ impl Host {
             if spec.instrument {
                 strip = strip.on_instrument_track();
             }
+            let mut kept = None;
+            if let Some(gate) = spec.gate {
+                // a carried strip keeps its gate's settings handle: the threshold stays live
+                let params = from
+                    .and_then(|j| old_gates.get(j).cloned().flatten())
+                    .unwrap_or_default();
+                params.threshold.set(gate.threshold_db.clamp(-100.0, 0.0));
+                strip = strip.with_gate(params.clone(), gate.on);
+                kept = Some(params);
+            }
+            self.gates.push(kept);
             if let Some(j) = from {
                 strip = strip.carrying(StripIndex(j));
             } else {
@@ -439,6 +464,26 @@ impl Host {
             at: at(strip, slot),
             insert,
         }));
+    }
+
+    /// A strip's gate, live. One built without a gate gets one through a graph swap that carries every strip's
+    /// plug-ins (nothing reloads).
+    fn gate(&mut self, strip: usize, gate: GateSpec) {
+        let Some(spec) = self.strips.get_mut(strip) else {
+            return self.fail("gate", None, "no such strip".into());
+        };
+        spec.gate = Some(gate);
+        match self.gates.get(strip).and_then(Option::as_ref) {
+            Some(params) => {
+                params.threshold.set(gate.threshold_db.clamp(-100.0, 0.0));
+                self.send(Command::Gate {
+                    strip: StripIndex(strip),
+                    on: gate.on,
+                });
+            }
+            None if self.run.is_some() => self.set_strips(self.strips.clone()),
+            None => {}
+        }
     }
 
     fn built(&self, strip: usize, slot: usize) -> bool {
@@ -666,6 +711,11 @@ impl Host {
                 }
             }
             self.shared.meters.put_buses(meters.call_peak(), meters.monitor_peak());
+            let reduction = run.controller.take_protect_reduction_db();
+            // off, its idle kernel may still read a reduction: the lamp shows none
+            self.shared
+                .meters
+                .put_protect(if self.protect { reduction } else { 0.0 });
             ended = run.stream.ended();
         }
         for e in &events {
@@ -1004,6 +1054,7 @@ mod tests {
             mix: MixSpec::default(),
             slots,
             instrument: false,
+            gate: None,
         }
     }
 
