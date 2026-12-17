@@ -23,6 +23,7 @@ mod effects;
 mod events;
 mod files;
 mod find;
+mod ingame;
 mod notify;
 mod people;
 mod player;
@@ -342,6 +343,10 @@ pub struct Shell {
     started: Instant,
     bench_log: Option<PathBuf>,
     keys: crate::keys::Keys,
+    /// The global hotkeys and push-to-talk (shortcuts.rs).
+    hot: shortcuts::Hot,
+    /// The in-game overlay (ingame.rs).
+    ingame: ingame::IngameUi,
     settings: PathBuf,
     switcher: Option<shortcuts::Switcher>,
     shortcuts: Option<shortcuts::Shortcuts>,
@@ -577,6 +582,8 @@ impl Shell {
             started: w.started,
             bench_log: w.bench_log,
             keys: crate::keys::Keys::load(&w.settings),
+            hot: shortcuts::Hot::default(),
+            ingame: ingame::IngameUi::default(),
             settings: w.settings.clone(),
             switcher: None,
             shortcuts: None,
@@ -733,7 +740,13 @@ impl Shell {
             Event::Reminder(r) => self.reminded(&r.text, cx),
             Event::JamAlert(a) => self.jam_alert(&a),
             // the jam room's file transfers and engine commands: its view runs them
-            Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
+            Event::Jam(e) => {
+                // the dock's Click is lit while the shared metronome runs
+                if let JamEvent::Together(pf_core::jam::together::TogetherEvent::Click(g)) = &e {
+                    self.voice_ui.feed.click = g.is_some();
+                }
+                self.jam.update(cx, |j, cx| j.event(e, cx));
+            }
             Event::Sound { url, .. } => self.board_play(url, cx),
             Event::Moved => {}
             Event::Effects(_) if self.notify_ui.hidden => {}
@@ -979,7 +992,11 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
             // any input ends auto idle
-            .capture_key_down(cx.listener(|s, _, _, _| s.people_input()))
+            .capture_key_down(cx.listener(|s, e, w, cx| {
+                s.people_input();
+                s.ptt_down(e, w, cx);
+            }))
+            .capture_key_up(cx.listener(|s, e, _, cx| s.ptt_up(e, cx)))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
             .flex()
             .flex_col()

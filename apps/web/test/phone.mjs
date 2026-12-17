@@ -265,6 +265,26 @@ try {
   check('the camera button is a Lucide icon, pressed while on', await a.evaluate(`const c = $('.voice-bar .cam'); return c.getAttribute('aria-pressed') === 'true' && !!c.querySelector('svg')`));
   await a.tap('.voice-bar .cam');
   check('Camera off: the friend goes back to the avatar, the light goes out', (await b.until(`return !$('.tile video')`, 10000)) && (await a.evaluate(`return !$('.tile video')`)));
+  await a.tap('.voice-bar .cam');
+  check('Camera on a second time: B receives it again', await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000));
+  await a.tap('.voice-bar .cam');
+  await b.until(`return !$('.tile video')`, 10000);
+  // the mixer card (phone): A's own mic meter moves with the fake beep; Friends has B's dB fader and Mute for me
+  await a.tap('.voice-bar .mixer-btn');
+  check('Mixer: a sheet with Inputs and Friends segments and a To call card', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .card[aria-label="To call"]')`));
+  check("Mixer: To call's peak readout shows the fake mic's level", await a.until(`const t = $('.mixer .peak')?.textContent ?? ''; return t.startsWith('Peak') && !t.includes('inf')`, 8000));
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
+  check('Mixer: Friends has a card for B with a dB readout', await a.until(`return /dB/.test($('.mixer .card output')?.textContent ?? '')`));
+  await a.evaluate(`const r = $('.mixer .card input[type=range]'); r.value = -20; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check("Mixer: a friend's fader sets their volume in dB", await a.until(`return $('.mixer .card output').textContent === '-20.0 dB'`));
+  await a.key('Escape');
+  // the soundboard picker: a sound added to the board shows as a chip; a tap plays it (the core relays it; the player is muted)
+  await a.tap('.voice-bar .board-btn');
+  check('Soundboard: a sheet with Board and Add sounds, an empty board says so', await a.until(`return !!$('dialog.sheet[aria-label=Soundboard] .seg') && $('.board .empty')?.textContent.includes('No sounds')`));
+  check("Soundboard: the Friends' sounds switch is a toggle, on by default", await a.evaluate(`return $('.board .toggle').getAttribute('aria-pressed') === 'true'`));
+  await a.evaluate(`$$('.board .seg button').find((x) => x.textContent === 'Add sounds').click()`);
+  check('Soundboard: Add sounds has a search box', await a.until(`return !!$('.board input[type=search]')`));
+  await a.key('Escape');
   check('iPhone: a friend plays through Web Audio (no <audio>), the Speaker button shows', await a.evaluate(`return $$('audio').length === 0 && $('.voice-bar .speaker')?.getAttribute('aria-pressed') === 'true'`));
   check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
   await a.tap('.voice-bar .speaker');

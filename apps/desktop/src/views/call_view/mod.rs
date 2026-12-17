@@ -12,8 +12,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba, transparent_black,
 };
 
-use pf_core::PeopleVm;
+use pf_core::jam::state::JamCmd;
 use pf_core::people::ink_on;
+use pf_core::{Command, PeopleVm};
 use pf_proto::MemberId;
 
 mod ring;
@@ -76,14 +77,27 @@ fn tint(color: u32) -> u32 {
 }
 
 fn avatar(t: &TileVm, size: f32) -> gpui::Div {
+    let dot = (size * 0.3).max(8.);
+    // the status dot sits on the picture's corner, ringed in the tile's own colour so it reads on any picture
+    let status = div()
+        .absolute()
+        .right(gpui::rems(-1. / 16.))
+        .bottom(gpui::rems(-1. / 16.))
+        .size(px(dot))
+        .rounded_full()
+        .border_2()
+        .border_color(rgb(tint(t.color)))
+        .bg(rgb(super::people::dot_color(t.shown)));
     if let Some(i) = t.pic.as_deref().and_then(super::people::pic_image) {
         return div()
+            .relative()
             .flex_none()
             .size(px(size))
-            .rounded_full()
-            .child(gpui::img(i).size_full().rounded_full());
+            .child(gpui::img(i).size_full().rounded_full())
+            .child(status);
     }
     div()
+        .relative()
         .flex_none()
         .size(px(size))
         .rounded_full()
@@ -95,6 +109,7 @@ fn avatar(t: &TileVm, size: f32) -> gpui::Div {
         .text_size(px(size * 0.45))
         .font_weight(gpui::FontWeight::BOLD)
         .child(t.initial.clone())
+        .child(status)
 }
 
 /// 1–3 bars in green, amber or red, with the connection in their tooltip.
@@ -293,6 +308,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         "dock-camera" if lit => "video-off",
         "dock-camera" => "video",
         "dock-mixer" => "sliders-vertical",
+        "dock-click" => "timer",
         _ => "x",
     };
     let red = b.apart || lit;
@@ -546,7 +562,7 @@ pub(super) struct VoiceUi {
 }
 
 impl VoiceUi {
-    fn cue(&mut self, cue: Option<Cue>) {
+    pub(super) fn cue(&mut self, cue: Option<Cue>) {
         if let (Some(c), Some(out)) = (cue, &self.cue_out) {
             out.play(
                 pf_engine::Kind::Cue,
@@ -643,6 +659,12 @@ impl Shell {
                 pf_core::ShareCommand::StopShare
             }),
             CallAction::Mixer => self.toggle_mixer(cx),
+            // the shared metronome lives in the jam room's core; the dock only starts and stops it
+            CallAction::Click(on) => self.send_command(Command::Jam(if *on {
+                JamCmd::Click { bpm: None, beats: None }
+            } else {
+                JamCmd::StopClick
+            })),
             CallAction::Soundboard => self.open_board(window, cx),
             CallAction::Camera(on) => self.share_cmd(if *on {
                 pf_core::ShareCommand::OpenCamera

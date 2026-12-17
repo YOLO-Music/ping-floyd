@@ -107,6 +107,24 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .ghost { opacity: 0.5; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); display: inline-grid; place-items: center; font-weight: 600; flex: none; }
 .avatar.speaking { box-shadow: 0 0 0 3px var(--bg-2), 0 0 0 5px var(--green, #23a55a); }
+.mixer { display: grid; gap: 12px; padding: 4px; }
+.mixer .seg { display: grid; grid-auto-flow: column; gap: 4px; background: var(--bg-2); border-radius: 10px; padding: 4px; }
+.mixer .seg button { min-height: var(--tap); border-radius: 8px; }
+.mixer [aria-pressed='true'] { background: var(--accent); color: #fff; }
+.mixer .card { background: var(--bg-2); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
+.mixer .card h3 { margin: 0; }
+.mixer .row { display: flex; align-items: center; gap: 8px; }
+.mixer .row input[type='range'] { flex: 1; min-height: var(--tap); }
+.mixer .row output { min-width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+.mixer .meter { height: 12px; background: var(--bg); border-radius: 6px; overflow: hidden; }
+.mixer .meter i { display: block; height: 100%; background: var(--green); }
+.mixer .peak { min-height: var(--tap); flex: 1; text-align: left; background: none; }
+.mixer .peak.hot { color: var(--red); }
+.mixer .toggle { min-height: var(--tap); }
+.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.chips li { display: flex; gap: 2px; }
+.chip { min-height: var(--tap); padding: 0 14px; border-radius: 22px; background: var(--bg-2); }
+.chip.icon { padding: 0; width: var(--tap); }
 .cam-video { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; background: #000; }
 .cam-video.mine { transform: scaleX(-1); }
 .avatar.big { width: 72px; height: 72px; font-size: 28px; }

@@ -637,8 +637,12 @@ impl Shell {
                 .gap_2()
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .text_color(rgb(pal().muted))
-                        .child(format!("🔕 Muted {}", until(end))),
+                        .child(crate::widgets::icon("bell-off", 16., rgb(pal().muted)))
+                        .child(format!("Muted {}", until(end))),
                 )
                 .child(
                     super::button(

@@ -1756,7 +1756,7 @@ LIMITS.rings = { n: 5, ms: 60000, error: 'Slow down: too many rings this minute.
 export { ringOf };
 // ---------- scheduled jams (renderer/events.ts): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
 // one stored value (room server: storage 'events'; host.ts: chat.json's "!events"), written only on a change. Anyone adds
-// one (going to it); Going is by name; its maker (byKey when it has one, else the name) or an admin deletes it. At most
+// one (going to it); Going is by name; its maker (byKey when it has one, else the name) or an admin edits or deletes it. At most
 // EVENTS.MAX; one a day past its time is dropped (eventsNow, on every read). Reminders are each app's own timers.
 const EVENTS = { MAX: 20, TITLE: 80, GOING: 50, PAST_MS: 864e5, AHEAD_MS: 366 * 864e5 };
 LIMITS.event = { n: 10, ms: 10000, error: 'Slow down: too many changes to scheduled jams.' }; // per address: each is a write
@@ -1778,6 +1778,17 @@ function eventChange(events, msg, me, { admin = false, voices = [], now = Date.n
     const going = e.going.filter((n) => n !== me.name);
     if (msg.going && going.length >= EVENTS.GOING) return { error: `${EVENTS.GOING} people are going already.` };
     return { events: events.map((x) => (x === e ? { ...e, going: msg.going ? [...going, me.name] : going } : x)) };
+  }
+  if (msg.do === 'edit') {
+    // title, time and channel (same checks as add); Going stays; a missing or unknown voice clears the channel
+    if (!(admin || ownEvent(e, me))) return { error: 'Only whoever made it, or an admin, can change it.' };
+    const title = plain(typeof msg.title === 'string' ? msg.title.replace(/\s+/g, ' ') : '', EVENTS.TITLE);
+    const when = typeof msg.when === 'number' ? Math.round(msg.when) : NaN;
+    if (!title) return { error: 'Give the jam a title.' };
+    if (!(when === e.when || (when >= now - 60000 && when <= now + EVENTS.AHEAD_MS))) return { error: 'Pick a time in the coming year.' }; // the same time stays, even once started
+    const { voice: _old, ...rest } = e;
+    const edited = { ...rest, title, when, ...(voices.includes(msg.voice) && { voice: msg.voice }) };
+    return { events: events.map((x) => (x === e ? edited : x)).sort((a, b) => a.when - b.when) };
   }
   if (msg.do === 'delete') {
     return admin || ownEvent(e, me) ? { events: events.filter((x) => x !== e) } : { error: 'Only whoever made it, or an admin, can delete it.' };

@@ -1,0 +1,350 @@
+//! The in-game overlay (#710, today's `desktop/overlay.ts`): a small window over your game, on top of everything and
+//! click-through, that lists who is in your voice channel with a ring on whoever talks, and your Mute and Deafen. It
+//! shows only while the setting is on and you are in voice, and keeps updating while the app is hidden (it follows the
+//! shell's state, not its window's frames). Its hotkey (registered only while it shows) makes it live: it takes clicks
+//! and the focus so Mute and Deafen can be pressed; Back to game, Escape, the hotkey again or a click elsewhere hands
+//! them back. The window is the Windows half so far; the Mac's panel over full-screen Spaces comes with the Mac half.
+use gpui::{
+    AppContext as _, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    div, point, px, rgb, rgba, size,
+};
+
+use super::call_model::{Mic, call_screen};
+use super::{Shell, in_voice};
+use crate::ingame::{Corner, SIZE, place};
+use crate::palette::{GREEN, pal};
+use crate::platform;
+use crate::widgets::a11y::{focus_ring, toggle};
+
+/// A person in the overlay.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Row {
+    name: String,
+    initial: String,
+    color: u32,
+    speaking: bool,
+    mic: Mic,
+}
+
+/// What the overlay draws.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) struct Feed {
+    rows: Vec<Row>,
+    /// Our own `(muted, deafened)`.
+    mic: (bool, bool),
+    corner: Corner,
+    live: bool,
+}
+
+/// The shell's side of the overlay.
+#[derive(Default)]
+pub(super) struct IngameUi {
+    window: Option<gpui::WindowHandle<Overlay>>,
+    opening: bool,
+    live: bool,
+    sent: Option<Feed>,
+}
+
+impl IngameUi {
+    /// Is the overlay's window up (its hotkey exists while it is)?
+    pub(super) fn shows(&self) -> bool {
+        self.window.is_some() || self.opening
+    }
+}
+
+/// The overlay's window.
+struct Overlay {
+    feed: Feed,
+    shell: gpui::WeakEntity<Shell>,
+    _blur: gpui::Subscription,
+}
+
+impl Overlay {
+    fn press(&self, deafen: bool, cx: &mut Context<Self>) {
+        self.shell.update(cx, |s, cx| s.toggle_mic(deafen, cx)).ok();
+    }
+
+    fn done(&self, cx: &mut Context<Self>) {
+        self.shell.update(cx, |s, cx| s.set_live(false, cx)).ok();
+    }
+}
+
+impl Render for Overlay {
+    #[allow(clippy::too_many_lines)] // one card: rows, controls, Back to game
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal();
+        let f = &self.feed;
+        let bottom = matches!(f.corner, Corner::BottomLeft | Corner::BottomRight);
+        let right = matches!(f.corner, Corner::TopRight | Corner::BottomRight);
+        let rows = f.rows.iter().enumerate().map(|(i, r)| {
+            let label = match r.mic.label() {
+                Some(m) => format!("{}, {}{}", r.name, m, if r.speaking { ", talking" } else { "" }),
+                None if r.speaking => format!("{}, talking", r.name),
+                None => r.name.clone(),
+            };
+            div()
+                .id(("overlay-row", i))
+                .role(Role::ListItem)
+                .aria_label(label)
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    // the talking ring: always 2 px, only its colour changes, so nothing moves
+                    div()
+                        .size(px(28.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(if r.speaking { rgb(GREEN) } else { rgba(0) })
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(r.color))
+                                .text_color(rgb(pal().text))
+                                .text_size(px(12.))
+                                .child(r.initial.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(r.name.clone()),
+                )
+                .children(
+                    r.mic
+                        .label()
+                        .map(|m| div().text_color(rgb(p.muted)).text_size(px(11.)).child(m)),
+                )
+        });
+        let (muted, deafened) = f.mic;
+        let mut controls = div().flex().gap_1();
+        for (id, name, on, deafen) in [
+            ("overlay-mute", "Mute", muted || deafened, false),
+            ("overlay-deafen", "Deafen", deafened, true),
+        ] {
+            let mut b = toggle(id, name, on).py_1().rounded_md();
+            if on {
+                b = b.bg(rgb(crate::palette::RED)).text_color(rgb(0x00ff_ffff));
+            }
+            // click-through until live: only a live overlay ever gets the click
+            controls = controls.child(b.on_click(cx.listener(move |o, _, _, cx| o.press(deafen, cx))));
+        }
+        let mut card = div()
+            .id("overlay")
+            .role(Role::Group)
+            .aria_label("In-game overlay")
+            .key_context("Overlay")
+            .on_key_down(cx.listener(|o, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" {
+                    o.done(cx);
+                }
+            }))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .w(px(SIZE.0))
+            .rounded_lg()
+            .bg(rgba(0x0000_00b3))
+            .text_color(rgb(p.text))
+            .text_size(px(13.))
+            .children(rows)
+            .child(controls);
+        if f.live {
+            card = card.child(
+                focus_ring(div().id("overlay-done"))
+                    .role(Role::Button)
+                    .aria_label("Back to game")
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(p.row))
+                    .child("Back to game")
+                    .on_click(cx.listener(|o, _, _, cx| o.done(cx))),
+            );
+        }
+        let mut col = div().size_full().flex().flex_col();
+        if bottom {
+            col = col.justify_end();
+        }
+        if right {
+            col = col.items_end();
+        }
+        col.child(card)
+    }
+}
+
+impl Shell {
+    /// Opens or closes the overlay's window, and gives it the call as it is now. Runs on every change of the shell, so
+    /// it stays current while the app's own window is hidden.
+    pub(super) fn sync_ingame(&mut self, cx: &mut Context<Self>) {
+        let want = self.prefs.overlay && in_voice(&self.people);
+        if want && !self.ingame.shows() {
+            self.open_ingame(cx);
+        } else if !want && self.ingame.window.is_some() {
+            self.close_ingame(cx);
+        }
+        let Some(h) = self.ingame.window else { return };
+        let me = super::call_model::my_mic(&self.people, &self.voice_ui.feed);
+        let rows = call_screen(&self.people, &self.voice_ui.feed)
+            .into_iter()
+            .flat_map(|c| c.tiles)
+            .map(|t| Row {
+                name: t.name,
+                initial: t.initial,
+                color: t.color,
+                speaking: t.speaking,
+                mic: t.mic,
+            })
+            .collect();
+        let feed = Feed {
+            rows,
+            mic: me.unwrap_or_default(),
+            corner: Corner::from_key(&self.prefs.overlay_corner),
+            live: self.ingame.live,
+        };
+        if self.ingame.sent.as_ref() == Some(&feed) {
+            return;
+        }
+        let moved = self.ingame.sent.as_ref().is_none_or(|s| s.corner != feed.corner);
+        self.ingame.sent = Some(feed.clone());
+        h.update(cx, |o, w, cx| {
+            o.feed = feed.clone();
+            if moved {
+                move_to(feed.corner, w, cx);
+            }
+            cx.notify();
+        })
+        .ok();
+    }
+
+    fn open_ingame(&mut self, cx: &mut Context<Self>) {
+        self.ingame.opening = true;
+        let corner = Corner::from_key(&self.prefs.overlay_corner);
+        let shell = cx.weak_entity();
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(16.), px(16.)),
+                size: size(px(SIZE.0), px(SIZE.1)),
+            })),
+            titlebar: None,
+            focus: false,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let opening = cx.open_window(opts, move |window, cx| {
+            platform::overlay_setup(window);
+            move_to(corner, window, cx);
+            cx.new(|cx: &mut Context<Overlay>| Overlay {
+                feed: Feed::default(),
+                _blur: cx.observe_window_activation(window, move |o, w, cx| {
+                    // a click back in the game: the clicks go back to it
+                    if !w.is_window_active() && o.feed.live {
+                        o.done(cx);
+                    }
+                }),
+                shell,
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |s, cx| {
+                s.ingame.opening = false;
+                match opened {
+                    Ok(h) => s.ingame.window = Some(h),
+                    Err(e) => tracing::warn!("opening the overlay: {e:#}"),
+                }
+                s.sync_hotkeys();
+                s.sync_ingame(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close_ingame(&mut self, cx: &mut Context<Self>) {
+        if let Some(h) = self.ingame.window.take() {
+            h.update(cx, |_, w, _| w.remove_window()).ok();
+        }
+        self.ingame.live = false;
+        self.ingame.sent = None;
+        self.sync_hotkeys(); // its hotkey is let go with it
+    }
+
+    /// Live: the overlay takes clicks and the focus; not live: the game does.
+    pub(super) fn set_live(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(h) = self.ingame.window else { return };
+        if self.ingame.live == on {
+            return;
+        }
+        self.ingame.live = on;
+        h.update(cx, |_, w, _| {
+            platform::overlay_live(w, on);
+            if on {
+                w.activate_window();
+            }
+        })
+        .ok();
+        self.sync_ingame(cx);
+    }
+
+    /// The overlay's hotkey: live, or back to the game.
+    pub(super) fn toggle_live(&mut self, cx: &mut Context<Self>) {
+        self.set_live(!self.ingame.live, cx);
+    }
+
+    /// Our Mute or Deafen toggled (the dock's buttons, the global hotkeys, the overlay), each only its own flag, with
+    /// the dock's blip. Only in voice.
+    pub(super) fn toggle_mic(&mut self, deafen: bool, cx: &mut Context<Self>) {
+        use super::call_model::cues::{BlipRules, dock_cue};
+        use super::call_model::{CallAction, my_channel, my_mic};
+        if my_channel(&self.people).is_none() {
+            return;
+        }
+        let Some((muted, deafened)) = my_mic(&self.people, &self.voice_ui.feed) else {
+            return;
+        };
+        let a = CallAction::SetMic {
+            muted: muted == deafen,
+            deafened: deafened != deafen,
+        };
+        let rules = BlipRules {
+            in_voice: true,
+            ..BlipRules::default()
+        };
+        self.voice_ui.cue(dock_cue(&a, (muted, deafened), rules));
+        if let Some(c) = a.command() {
+            self.send_command(c);
+        }
+        cx.notify();
+    }
+}
+
+/// Puts the overlay in its corner of the main display's work area.
+fn move_to(corner: Corner, window: &mut Window, cx: &mut gpui::App) {
+    let Some(area) = platform::work_area(window, cx) else {
+        return;
+    };
+    let (x, y) = place(corner, area);
+    window.set_bounds(
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(SIZE.0), px(SIZE.1)),
+        },
+        None,
+    );
+}
