@@ -70,7 +70,7 @@ impl Host {
             // a slow disk must not freeze the window for long
             let _ = self
                 .rt
-                .block_on(tokio::time::timeout(std::time::Duration::from_secs(5), r.close()));
+                .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), r.close()).await });
         }
     }
 }
