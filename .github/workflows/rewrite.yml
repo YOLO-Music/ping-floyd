@@ -22,7 +22,7 @@ env:
 jobs:
   # Every Linux check in one job (fmt, clippy, tests, depcheck, licences, the proto types, the wasm build, advisories and
   # wrangler): one runner instead of five. Jobs took 2 to 7 min but waited up to 36 min for a free runner, so the job
-  # count was what slowed merges. Required: rust-lint and rust-windows.
+  # count was what slowed merges. The only required check (merges wait on this alone; Windows and Mac fix forward).
   rust-lint:
     runs-on: ubuntu-latest
     timeout-minutes: 30
