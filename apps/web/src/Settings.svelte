@@ -4,6 +4,7 @@
   import { core, signin, maxAll, setMaxAll, send, me, setInputDevice, setOutputDevice } from './core.svelte.js';
   import { THEMES, ACCENTS, theme, accent, setTheme, setAccent } from './appearance.js';
   import { PRESENCE, COLORS, FONTS, presence, statusText, profile, setPresence, setStatusText, setProfile, avatar, avatarFrom, setAvatar } from './me.js';
+  import AudioQuality from './AudioQuality.svelte';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -163,6 +164,8 @@
     <div class="chips-row"><button class="chip" onclick={allowNames}><Icon name="mic" /> Allow the microphone to show device names</button></div>
   {/if}
   <button class="switch-row" role="switch" aria-checked={maxAll.on} onclick={() => setMaxAll(!maxAll.on)}><span>Max everything<br /><small class="hint">Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original.</small></span><i class="knob"></i></button>
+
+  <AudioQuality />
 
   <h3>Notifications</h3>
   <div class="rows"><button onclick={onnotify}><Icon name="bell" /> Notifications</button></div>

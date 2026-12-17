@@ -4,6 +4,7 @@
   import { core, session, notifyChange } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import { permission, askPermission } from './notify.svelte.js';
+  import { cues, setBlips } from './cues.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -13,8 +14,8 @@
   const channel = $derived(ui.view.kind === 'channel' ? ui.view.name : null);
   const chan = $derived(channel ? vm.channels[channel] : null);
   // only what a browser can do: Desktop notifications (here, browser ones) and the unread badge
-  const switches = $derived(vm.switches.filter((s) => s.key === 'notifyToast' || s.key === 'notifyBadge'));
-  const words = { notifyToast: 'Notifications when this tab is in the background', notifyBadge: 'Unread count on the tab and app icon' };
+  const switches = $derived(vm.switches.filter((s) => s.key === 'notifyToast' || s.key === 'notifyBadge' || s.key === 'soundJoin'));
+  const words = { notifyToast: 'Notifications when this tab is in the background', notifyBadge: 'Unread count on the tab and app icon', soundJoin: 'Knock and door when someone joins or leaves voice' };
 
   const until = (t) => (t === 0 ? 'until you turn it back on' : `until ${new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
   async function flip(s) {
@@ -60,6 +61,9 @@
       <span>{words[s.key] ?? s.label}</span><i class="knob" aria-hidden="true"></i>
     </button>
   {/each}
+  <button class="switch-row" role="switch" aria-checked={cues.blips} onclick={() => setBlips(!cues.blips)}>
+    <span>Blips for mute, deafen and leaving voice</span><i class="knob" aria-hidden="true"></i>
+  </button>
   {#if permission.v === 'denied'}
     <p class="hint">Your browser blocks notifications for this site. Allow them in its site settings to get them in the background.</p>
   {:else if permission.v === 'unsupported'}

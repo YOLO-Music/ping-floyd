@@ -3,7 +3,8 @@
   // readout, Mute). Friends: your own mix of each friend, kept by their name (My ears), and Deafen.
   // The web has one input, so no per-input strips or Low latency: Trim and Mute on To call, and Scenes (the mix as pf-core keeps it).
   // shortcut: a scene loads without asking (and only ever mutes, never un-mutes), and it doesn't sync to an account yet.
-  import { core, send, me, micLevel, mixer, setTrim, scenes, saveScene, renameScene, deleteScene, loadScene, put } from './core.svelte.js';
+  import { core, send, me, micLevel, mixer, setTrim, setAuto, sleepMeter, scenes, saveScene, renameScene, deleteScene, loadScene, put } from './core.svelte.js';
+  import { onDestroy } from 'svelte';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -21,20 +22,31 @@
   const text = (v) => (v <= 0 ? '-inf dB' : `${toDb(v).toFixed(1)} dB`);
   const ears = (m, change) => send('setEars', { name: m.name, ears: { ...m.ears, ...change } });
 
-  // the meter: peak since the card opened, a tap on the readout resets it
+  // the meter: peak since the card opened, a tap on the readout resets it. 30 frames a second is plenty for a meter; hidden,
+  // it stops. A peak at full scale lights the clip warning for 3 s.
   let level = $state(0);
   let peak = $state(0);
+  let clipAt = $state(0);
+  let now = $state(Date.now());
+  const clipping = $derived(now - clipAt < 3000);
   $effect(() => {
     if (view !== 'inputs') return;
     let frame;
-    const tick = () => {
+    let last = 0;
+    const tick = (t) => {
+      frame = requestAnimationFrame(tick);
+      if (t - last < 33 || document.hidden) return;
+      last = t;
       level = micLevel();
       peak = Math.max(peak, level);
-      frame = requestAnimationFrame(tick);
+      now = Date.now();
+      if (level >= 0.98) clipAt = now;
     };
-    tick();
+    frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   });
+  // the mic's meter sleeps with the mixer, unless the auto level is reading it
+  onDestroy(() => !mixer.auto && sleepMeter());
   let sceneName = $state('');
   let status = $state('');
   const save = () => {
@@ -60,13 +72,16 @@
     {#if view === 'inputs'}
       <section class="card" aria-label="To call">
         <h3>To call</h3>
-        <div class="meter" role="meter" aria-label="Mic level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}><i style:width="{meterPct}%"></i></div>
+        <div class="meter" class:clip={clipping} role="meter" aria-label="Mic level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}><i style:width="{meterPct}%"></i></div>
+        {#if clipping}<p class="clip-warning" role="alert"><Icon name="triangle-alert" /> Clipping: turn your interface's gain or Trim down.</p>{/if}
         <div class="row">
           <label for="trim">Trim</label>
-          <input id="trim" type="range" min="-24" max="24" step="0.5" aria-label="Trim" value={mixer.trim} oninput={(e) => setTrim(+e.currentTarget.value)} />
-          <output>{mixer.trim > 0 ? '+' : ''}{mixer.trim.toFixed(1)} dB</output>
-          <button class="icon" aria-label="Reset trim" disabled={mixer.trim === 0} onclick={() => setTrim(0)}><Icon name="x" /></button>
+          <input id="trim" type="range" min="-24" max="24" step="0.5" aria-label="Trim" disabled={mixer.auto} value={mixer.auto ? mixer.rider : mixer.trim} oninput={(e) => setTrim(+e.currentTarget.value)} />
+          <output>{(mixer.auto ? mixer.rider : mixer.trim) > 0 ? '+' : ''}{(mixer.auto ? mixer.rider : mixer.trim).toFixed(1)} dB</output>
+          <button class="icon" aria-label="Reset trim" disabled={mixer.auto || mixer.trim === 0} onclick={() => setTrim(0)}><Icon name="x" /></button>
         </div>
+        <button class="toggle" aria-pressed={mixer.auto} onclick={() => setAuto(!mixer.auto)}><Icon name="sparkles" /> Auto level</button>
+        {#if mixer.auto}<p class="hint">Rides the gain to about -20 dBFS (-12 to +24 dB) while you talk.</p>{/if}
         <div class="row">
           <button class="peak" class:hot={toDb(peak) > -6} title="Highest peak: tap to reset" onclick={() => (peak = 0)}>Peak {text(peak)}</button>
           <button class="icon" aria-pressed={self?.muted} aria-label={self?.muted ? 'Unmute' : 'Mute'} onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}

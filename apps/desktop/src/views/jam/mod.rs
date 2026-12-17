@@ -3279,6 +3279,7 @@ impl Render for JamView {
         if w > 0.0 {
             self.geo.width = w;
         }
+        self.engine_check();
         let pos = self.now();
         // a play for everyone that reaches the song's end ends for each app: its starter sends the stop
         let ended = self.transport.playing()
