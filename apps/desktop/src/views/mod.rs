@@ -460,6 +460,7 @@ impl Shell {
             self.focus = Some(Focus::Join);
         }
         self.room = v;
+        self.sync_feed();
         cx.notify();
     }
 
