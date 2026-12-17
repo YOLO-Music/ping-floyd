@@ -300,6 +300,9 @@ pub struct JamView {
     pub(super) text_channel: Option<String>,
     /// A marker being dragged: its id, and the beat it would land on (a press that never moves only seeks).
     pub(super) mark_drag: Option<(Value, u32)>,
+    /// A note flag being dragged (its writer's own): its id, where it would land in song samples, and whether the
+    /// pointer moved (a press that never moves opens the Notes panel).
+    pub(super) note_drag: Option<(Value, f64, bool)>,
 }
 
 impl JamView {
@@ -412,6 +415,7 @@ impl JamView {
             link_song: None,
             text_channel: None,
             mark_drag: None,
+            note_drag: None,
         }
     }
 
@@ -1291,6 +1295,18 @@ impl JamView {
             cx.notify();
             return;
         }
+        if self.note_drag.is_some() {
+            let x = self.local(e.position).0;
+            let at = self
+                .song
+                .as_ref()
+                .map(|s| model::snap(s, self.geo.at(x).max(0.0), !self.snap));
+            if let (Some(d), Some(at)) = (&mut self.note_drag, at) {
+                *d = (d.0.clone(), at, true);
+            }
+            cx.notify();
+            return;
+        }
         if let Some((f, _, g)) = self.reorder {
             self.reorder = Some((f, self.local(e.position).1 - RULER_H + self.y0, g));
             cx.notify();
@@ -1363,6 +1379,20 @@ impl JamView {
                 .is_some_and(|m| m.at != beat);
             if moved {
                 self.send(JamCmd::Op(json!({ "do": "marker", "marker": id, "at": beat })));
+            }
+            cx.notify();
+            return;
+        }
+        if let Some((id, at, moved)) = self.note_drag.take() {
+            let was = self
+                .song
+                .as_ref()
+                .and_then(|s| s.notes.iter().find(|n| n.id == id))
+                .map(|n| n.at);
+            if !moved {
+                self.side = side::Side::Notes;
+            } else if was.is_some_and(|w| (w - at).abs() >= 1.0) {
+                self.send(JamCmd::Op(json!({ "do": "comment", "comment": id, "at": at as u32 })));
             }
             cx.notify();
             return;
@@ -2322,7 +2352,10 @@ impl JamView {
         // a lifted header follows the pointer while the others slide into the places they would take
         let lifted = self.reorder.filter(|(f, ..)| *f < rows.len());
         let slots = slots(rows, lifted);
-        for (i, (t, r)) in s.tracks.iter().zip(rows).enumerate() {
+        // the lifted one is added last, so it paints over the rows it passes
+        let order = (0..s.tracks.len().min(rows.len())).filter(|k| Some(*k) != lifted.map(|l| l.0));
+        for i in order.chain(lifted.map(|l| l.0)) {
+            let (t, r) = (&s.tracks[i], &rows[i]);
             let up = matches!(lifted, Some((f, ..)) if f == i);
             let top = slots[i] - self.y0;
             let ry = r.y;
@@ -2675,6 +2708,8 @@ struct Paint {
     rows: Vec<Row>,
     /// Each row's y (a lifted track's regions travel with its header).
     tops: Vec<f32>,
+    /// The track lifted for reordering, if any.
+    lifted: Option<usize>,
     y0: f32,
     sel: BTreeSet<String>,
     folders: BTreeSet<String>,
@@ -2781,7 +2816,12 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(CYCLE, 0.06));
         }
     }
-    for (ti, ((t, r), y)) in p.song.tracks.iter().zip(&p.rows).zip(&p.tops).enumerate() {
+    // the lifted track is painted last, over the rows it passes
+    let order = (0..p.song.tracks.len())
+        .filter(|k| Some(*k) != p.lifted)
+        .chain(p.lifted);
+    for ti in order {
+        let (t, r, y) = (&p.song.tracks[ti], &p.rows[ti], &p.tops[ti]);
         let top = RULER_H + y - p.y0;
         if top + r.h < RULER_H || top > h {
             continue;
@@ -3156,6 +3196,7 @@ impl Render for JamView {
             song: shown.clone(),
             geo: self.geo,
             tops: slots(&rows, self.reorder),
+            lifted: self.reorder.map(|l| l.0).filter(|f| *f < rows.len()),
             rows: rows.clone(),
             y0: self.y0,
             sel: self.sel.clone(),
