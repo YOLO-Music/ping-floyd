@@ -79,11 +79,15 @@ fn start_call(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse. No auto-apply:
     // a downloaded package installs only through Restart to update, after the updater's signature check.
-    velopack::VelopackApp::build().set_auto_apply_on_startup(false).run();
+    velopack::VelopackApp::build()
+        .set_auto_apply_on_startup(false)
+        .on_before_uninstall_fast_callback(|_| pf_desktop::autostart::remove())
+        .run();
     // the plug-in scan's child: load one bundle, list what it offers, exit (pf_plugins::scan_bundle runs it)
     let mut raw = std::env::args_os().skip(1);
     if raw.next().is_some_and(|a| a == pf_desktop::mixer::engine::SCAN_ARG) {
@@ -91,8 +95,22 @@ fn main() -> anyhow::Result<()> {
         return pf_plugins::scan_child(Path::new(&bundle), &mut std::io::stdout().lock()).map_err(|e| anyhow!(e));
     }
     let args = Args::parse(std::env::args().skip(1)).map_err(|e| anyhow!(e))?;
+    // the app opens once per computer; test copies (--mute-audio) skip the lock, and only they may take a --profile
+    if args.profile.is_some() && !args.mute_audio {
+        return Err(anyhow!("--profile is for test copies: add --mute-audio"));
+    }
+    let _single = if args.mute_audio {
+        None
+    } else {
+        match pf_desktop::single_instance::acquire() {
+            Some(g) => Some(g),
+            None => return Ok(()), // the first copy's window is shown
+        }
+    };
     let base = settings_base().context("no settings folder")?;
     let settings = prepare_settings(&base).context("creating the settings folder")?;
+    let settings =
+        pf_desktop::profile_dir(&settings, args.profile.as_deref()).context("creating the profile folder")?;
     init_logging(&settings).context("starting the log")?;
     // ADR-025: the core owns a tokio runtime of 2 workers; the UI thread only sends commands and reads view models
     let runtime = tokio::runtime::Builder::new_multi_thread()

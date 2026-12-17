@@ -1,4 +1,5 @@
 //! Next's identity and start-up files (ADR-003).
+pub mod autostart;
 pub mod call;
 pub mod capture;
 pub mod invite;
@@ -9,6 +10,8 @@ pub mod palette;
 pub mod platform;
 pub mod prefs;
 pub mod rooms;
+pub mod settings_nav;
+pub mod single_instance;
 pub mod theme;
 pub mod update;
 pub mod views;
@@ -40,6 +43,8 @@ pub struct Args {
     pub open_mixer: bool,
     /// Share made-up screens, windows and cameras that draw test pictures (UI tests, and where pf-capture has no backend).
     pub fake_capture: bool,
+    /// Keep this copy's settings in `profiles/<name>` of the settings folder, so two copies never share files (#1058).
+    pub profile: Option<String>,
 }
 
 impl Args {
@@ -52,8 +57,21 @@ impl Args {
             match a.as_str() {
                 "--mute-audio" => out.mute_audio = true,
                 "--fake-capture" => out.fake_capture = true,
+                "--profile" => {
+                    let n = it.next().ok_or("--profile needs a name")?;
+                    // a folder name only: never a path out of the settings folder
+                    if n.is_empty()
+                        || n.len() > 40
+                        || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
+                        return Err("--profile takes letters, digits, - and _".into());
+                    }
+                    out.profile = Some(n);
+                }
                 "--exit-after-first-frame" => out.exit_after_first_frame = true,
                 "--open-mixer" => out.open_mixer = true,
+                // shortcut: no tray yet, so a login launch stays visible; Start with the computer writes no --hidden until it lands.
+                crate::autostart::HIDDEN => {}
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
                 "--server" => out.server = Some(it.next().ok_or("--server needs an address")?),
                 "--fake-update" => out.fake_update = Some(it.next().ok_or("--fake-update needs a state")?),
@@ -79,6 +97,13 @@ pub fn settings_base() -> Option<PathBuf> {
 /// Creates Next's own settings folder under `base` and returns it. Nothing else is written outside it.
 pub fn prepare_settings(base: &Path) -> io::Result<PathBuf> {
     let dir = base.join(APP_NAME);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// The folder this copy keeps its files in: `settings` itself, or `settings/profiles/<name>` for a `--profile` copy.
+pub fn profile_dir(settings: &Path, profile: Option<&str>) -> io::Result<PathBuf> {
+    let dir = profile.map_or_else(|| settings.to_path_buf(), |p| settings.join("profiles").join(p));
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -126,6 +151,7 @@ mod tests {
                 fake_update: None,
                 open_mixer: true,
                 fake_capture: false,
+                profile: None,
             }
         );
         assert!(Args::parse(["--nope".to_string()]).is_err());
@@ -141,8 +167,18 @@ mod tests {
                 fake_update: None,
                 open_mixer: false,
                 fake_capture: false,
+                profile: None,
             }
         );
         assert!(Args::parse(["--bench-log".to_string()]).is_err());
+        assert_eq!(
+            Args::parse(["--profile", "b2"].map(String::from))
+                .unwrap()
+                .profile
+                .as_deref(),
+            Some("b2")
+        );
+        assert!(Args::parse(["--profile", "../x"].map(String::from)).is_err());
+        assert!(Args::parse(["--profile".to_string()]).is_err());
     }
 }

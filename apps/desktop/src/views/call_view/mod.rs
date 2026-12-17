@@ -30,7 +30,7 @@ use crate::widgets::{MenuItem, TextInput};
 /// Runs a voice UI action; the shell turns it into a `Command`.
 pub type OnAction = Rc<dyn Fn(CallAction, &mut Window, &mut App)>;
 
-const WELL: u32 = 0x0011_111b;
+const WELL: u32 = 0x001e_1f22;
 pub(super) const TILE: u32 = 0x0018_1825;
 // the call's own colours; the rest are the theme's (its contrast test covers those, ours is below)
 pub(super) const GREEN: u32 = 0x00a6_e3a1;
@@ -357,7 +357,17 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
 /// The sidebar's voice channels: each joins on click, ours highlighted, with who is in each under it. Right-click or
 /// Shift+F10 opens a channel's menu; `can_add` shows the admins' "+".
 pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui::Div {
-    let mut head = div().flex().items_center().justify_between().child("Voice");
+    let mut head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .pt_3()
+        .pb_1()
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(crate::palette::current().muted))
+        .child("VOICE CHANNELS");
     if can_add {
         let a = on.clone();
         head = head.child(
