@@ -147,6 +147,8 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         told: Told::default(),
         jam: JamState::default(),
         jam_timer: None,
+        schedule: crate::schedule::Schedule::default(),
+        schedule_timer: None,
         ee: Vec::new(),
     };
     (
@@ -293,6 +295,9 @@ struct Store<S, C, I, R> {
     /// The jam room (jam-next.md): one field of the one Store, and when it wants a tick.
     jam: JamState,
     jam_timer: Option<(u64, Sleep)>,
+    /// Scheduled jams, and when the next reminder is due.
+    schedule: crate::schedule::Schedule,
+    schedule_timer: Option<(u64, Sleep)>,
     /// The room's own phrases for the room effects (`ee`, from the welcome and admins' `/ee`).
     ee: Vec<String>,
 }
@@ -430,6 +435,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     self.jam_timer = None;
                     let fx = self.jam.tick(self.clock.now_ms());
                     self.jam_effects(fx);
+                }
+                () = async { match &mut self.schedule_timer { Some((_, t)) => t.await, None => std::future::pending().await } } => {
+                    self.schedule_timer = None;
+                    self.paint_schedule();
                 }
                 nonce = next_deadline(&mut self.deadlines) => {
                     self.deadlines.retain(|(n, _)| *n != nonce);
@@ -645,6 +654,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     self.send(&ClientMsg::Avatar { pic });
                 }
             }
+            Command::Schedule(c) => self.schedule_command(c),
             Command::Jam(c) => {
                 let fx = self.jam.command(c, self.clock.now_ms());
                 self.jam_effects(fx);
@@ -1159,6 +1169,27 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
     }
 
+    fn schedule_command(&mut self, c: crate::schedule::ScheduleCmd) {
+        if let Some(req) = self.schedule.request(c, &self.my_name()) {
+            self.change(&ClientMsg::Event(req));
+        }
+        self.paint_schedule();
+    }
+
+    /// The list for the UI, the reminders due now, and the timer for the next one.
+    fn paint_schedule(&mut self) {
+        let (me, now) = (self.my_name(), self.clock.now_ms());
+        for r in self.schedule.due(&me, now) {
+            self.event(Event::Reminder(r));
+        }
+        self.room.schedule = self.schedule.vm(&me);
+        let at = self.schedule.wake_at(&me, now);
+        if at != self.schedule_timer.as_ref().map(|(t, _)| *t) {
+            let wait = at.map(|t| Duration::from_millis(t.saturating_sub(now)));
+            self.schedule_timer = at.zip(wait).map(|(t, w)| (t, Box::pin(self.clock.sleep(w)) as Sleep));
+        }
+    }
+
     fn my_name(&self) -> String {
         self.raw
             .iter()
@@ -1211,6 +1242,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.accounts = false;
         self.sent_profile = NO_PROFILE.into();
         self.profile_timer = None;
+        self.schedule.clear();
+        self.schedule_timer = None;
         self.room = RoomVm::default();
         self.chat = ChatVm::default();
         self.people = PeopleVm::default();
@@ -1489,6 +1522,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
             ServerMsg::Jams { jams } => self.jam.list(jams),
             ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
+            ServerMsg::Events { events, mine } => {
+                self.schedule.set(events, mine);
+                self.paint_schedule();
+            }
             ServerMsg::Board { sounds } => self.room.board = sounds,
             ServerMsg::Sounds(a) => {
                 if let Some(v) = self.room.sounds.as_mut().filter(|v| v.q == a.q) {

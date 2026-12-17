@@ -21,6 +21,7 @@ pub mod notify;
 /// People and status rules the UIs share (#998).
 pub mod people;
 mod platform;
+pub mod schedule;
 mod share;
 mod store;
 pub mod testing;

@@ -19,6 +19,7 @@ pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod dms;
 mod effects;
+mod events;
 mod files;
 mod notify;
 mod people;
@@ -366,6 +367,7 @@ pub struct Shell {
     people_ui: people::PeopleUi,
     /// Notifications, the unread look and the room effects (#998).
     notify_ui: notify::NotifyUi,
+    events_ui: events::EventsUi,
     /// The tray and the close button, once the window exists (#1082).
     tray_ui: Option<tray::TrayUi>,
     /// Files in chat (#998).
@@ -586,6 +588,7 @@ impl Shell {
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(&w.settings, cx),
+            events_ui: events::EventsUi::default(),
             tray_ui: None,
             files_ui: files::FilesUi::default(),
         };
@@ -715,6 +718,7 @@ impl Shell {
                 }
             }
             Event::Ring { from, channel } => self.rang(from, channel, cx),
+            Event::Reminder(r) => self.reminded(&r.text, cx),
             // the jam room's file transfers and engine commands: its view runs them
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             Event::Sound { url, .. } => self.board_play(url, cx),

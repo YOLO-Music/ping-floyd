@@ -20,6 +20,7 @@ icons!(
     "bell",
     "bell-off",
     "bookmark",
+    "calendar-days",
     "chevron-down",
     "chevron-right",
     "copy",
