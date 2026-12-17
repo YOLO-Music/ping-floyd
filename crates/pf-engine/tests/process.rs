@@ -1740,17 +1740,77 @@ fn a_rebounce_cut_off_by_a_dead_engine_says_so() {
     // one that ended, and that the app took away: the engine's death later says nothing of it
     let done = dir.join("done.wav");
     render(0, &done);
-    let until = Instant::now() + Duration::from_secs(10);
-    while !done.exists() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(appears(&done));
     std::fs::remove_file(&done).unwrap();
     let out = dir.join("rb.wav");
     render(1, &out);
+    // under way: the engine took it up (one it never took up would go to the next engine)
+    assert!(
+        appears(&dir.join("rb.wav.started")),
+        "the engine never took the render up"
+    );
     kill(client.engine_pid().unwrap());
     wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarting);
     let why = std::fs::read_to_string(dir.join("rb.wav.err")).unwrap();
     assert!(why.contains("engine stopped"), "{why}");
     assert!(!out.exists());
-    assert!(!dir.join("done.wav.err").exists() && !dir.join("rb.wav.run").exists());
+    assert!(!dir.join("done.wav.err").exists() && !dir.join("rb.wav.started").exists());
+}
+
+/// A render's end is told only on disk: whether `file` shows within 10 s.
+fn appears(file: &std::path::Path) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !file.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    file.exists()
+}
+
+#[test]
+fn rebounces_queued_behind_one_that_kills_the_engine_finish_on_the_next() {
+    let (client, notices, _reader) = start("rebounce-requeue", &["--test-inserts"]);
+    let dir = state_dir("rebounce-requeue");
+    let src = dir.join("dry.wav");
+    std::fs::write(
+        &src,
+        pf_files::wav_bytes(&[vec![0.5; 4_800]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    // strip 0's plug-in aborts the engine as the rebounce loads it; strip 1 has no rack to load
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("abort-load", &[]))]), strip(vec![])],
+    });
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        *n == Notice::Engine(EngineEvent::Ready)
+    });
+    let render = |strip: usize, name: &str| {
+        client.send(&Request::JamRender(pf_engine::JamRender {
+            strip,
+            source: src.clone(),
+            from: 0,
+            length: 4_800,
+            tail: 0,
+            out: dir.join(name),
+        }));
+    };
+    render(0, "crash.wav");
+    render(1, "b.wav");
+    render(1, "c.wav");
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    assert!(
+        appears(&dir.join("b.wav")) && appears(&dir.join("c.wav")),
+        "the queued ones never came"
+    );
+    let why = std::fs::read_to_string(dir.join("crash.wav.err")).unwrap();
+    assert!(why.contains("engine stopped"), "{why}");
+    for left in [
+        "crash.wav",
+        "b.wav.err",
+        "c.wav.err",
+        "b.wav.run",
+        "c.wav.started",
+        "crash.wav.started",
+    ] {
+        assert!(!dir.join(left).exists(), "{left}");
+    }
 }
