@@ -162,10 +162,15 @@ impl Files {
         let (mut meta, mut got, mut shown): (Option<Meta>, u64, u64) = (None, 0, u64::MAX);
         let parts = js_sys::Array::new();
         loop {
-            let wait = Duration::from_millis((deadline - js_sys::Date::now()).max(0.0) as u64);
+            // before the file starts: the ask's deadline; after: a sender gone quiet this long has stalled
             let started = meta.is_some();
+            let wait = if started {
+                SERVE_WAIT
+            } else {
+                Duration::from_millis((deadline - js_sys::Date::now()).max(0.0) as u64)
+            };
             tokio::select! {
-                () = WebClock.sleep(wait), if !started => return Err(Failure::Connect),
+                () = WebClock.sleep(wait) => return Err(if started { Failure::Lost } else { Failure::Connect }),
                 Some(a) = answers.recv() => {
                     if let Some(e) = a.error {
                         return Err(match e {
@@ -182,7 +187,7 @@ impl Files {
                 e = events.recv() => match e.ok_or(Failure::Lost)? {
                     // the sender waits for it (#412)
                     Ev::Open => drop(dc.send_with_str("ready")),
-                    Ev::Text(s) if s.starts_with("ping:") => drop(dc.send_with_str(&s)),
+                    Ev::Ping(s, _) => drop(dc.send_with_str(&s)),
                     Ev::Text(s) => {
                         let m = meta_ok(&s, name).filter(|_| meta.is_none()).ok_or(Failure::Wrong)?;
                         if m.size == 0 {
@@ -256,8 +261,12 @@ impl Files {
         spawn_local(async move {
             let ice = me.0.borrow().ice.clone();
             if let Ok(mut c) = Conn::new(&ice) {
-                let _ = me.serve(&mut c, &from, &file, &offer.sdp, &shared).await;
+                if me.serve(&mut c, &from, &file, &offer.sdp, &shared).await == Err(Served::Never) {
+                    reply_failed(&me, &from, &file.xfer); // today's files.ts: the asker needn't wait out its 20 s
+                }
                 c.pc.close();
+            } else {
+                reply_failed(&me, &from, &file.xfer);
             }
             me.0.borrow_mut().serving -= 1;
         });
@@ -270,13 +279,21 @@ impl Files {
         ask: &FileSignal,
         offer: &str,
         file: &File,
-    ) -> Result<(), JsValue> {
+    ) -> Result<(), Served> {
         let init = RtcSessionDescriptionInit::new(RtcSdpType::Offer);
         init.set_sdp(offer);
-        JsFuture::from(c.pc.set_remote_description(&init)).await?;
-        let answer: RtcSessionDescriptionInit = JsFuture::from(c.pc.create_answer()).await?.unchecked_into();
-        JsFuture::from(c.pc.set_local_description(&answer)).await?;
-        let sdp = c.gathered().await.ok_or("no description")?;
+        let never = |_| Served::Never;
+        JsFuture::from(c.pc.set_remote_description(&init))
+            .await
+            .map_err(never)?;
+        let answer: RtcSessionDescriptionInit = JsFuture::from(c.pc.create_answer())
+            .await
+            .map_err(never)?
+            .unchecked_into();
+        JsFuture::from(c.pc.set_local_description(&answer))
+            .await
+            .map_err(never)?;
+        let sdp = c.gathered().await.ok_or(Served::Never)?;
         self.send(
             to,
             FileSignal {
@@ -317,8 +334,10 @@ impl Files {
             s = start => s,
             () = WebClock.sleep(SERVE_WAIT) => false,
         };
-        let dc = dc.filter(|_| started).ok_or("never opened")?;
-        self.send_file(&dc, events, ask, file).await
+        let dc = dc.filter(|_| started).ok_or(Served::Stopped)?;
+        self.send_file(&dc, events, ask, file)
+            .await
+            .map_err(|_| Served::Stopped)
     }
 
     /// The name line, then the bytes, paced in a call (by pings when the asker echoes them).
@@ -346,9 +365,9 @@ impl Files {
             while i < len {
                 while let Ok(e) = events.try_recv() {
                     match e {
-                        Ev::Text(s) => {
+                        Ev::Ping(s, at) => {
                             if let Some(sent) = s.strip_prefix("ping:").and_then(|t| t.parse::<f64>().ok()) {
-                                pace.ping(js_sys::Date::now() - sent);
+                                pace.ping(at - sent);
                             }
                         }
                         Ev::Closed | Ev::Failed => return Err("closed".into()),
@@ -396,6 +415,28 @@ impl Files {
     }
 }
 
+/// How a serve ended badly: before its answer went (the asker is told), or after.
+#[derive(PartialEq)]
+enum Served {
+    Never,
+    Stopped,
+}
+
+fn reply_failed(files: &Files, to: &MemberId, xfer: &str) {
+    files.send(
+        to,
+        FileSignal {
+            want: None,
+            xfer: xfer.to_owned(),
+            description: None,
+            voice: None,
+            pings: None,
+            ready: None,
+            error: Some(FileError::Failed),
+        },
+    );
+}
+
 fn blob(parts: &js_sys::Array, kind: &str) -> Result<Blob, Failure> {
     let opts = BlobPropertyBag::new();
     opts.set_type(kind);
@@ -410,6 +451,8 @@ enum Ev {
     Open,
     Closed,
     Text(String),
+    /// A pace ping (`ping:<ms>`) and when it arrived: an echo is timed then, not when the sender gets round to it.
+    Ping(String, f64),
     Bytes(js_sys::ArrayBuffer),
 }
 
@@ -506,6 +549,7 @@ fn wire(dc: &RtcDataChannel, tx: &UnboundedSender<Ev>) -> [Handler; 3] {
     let message = Handler::new(move |e: JsValue| {
         let data = e.unchecked_into::<MessageEvent>().data();
         let _ = t.send(match data.as_string() {
+            Some(s) if s.starts_with("ping:") => Ev::Ping(s, js_sys::Date::now()),
             Some(s) => Ev::Text(s),
             None => match data.dyn_into::<js_sys::ArrayBuffer>() {
                 Ok(b) => Ev::Bytes(b),

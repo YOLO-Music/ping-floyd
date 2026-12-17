@@ -272,7 +272,6 @@
           ><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" /></svg
         >
       </button>
-      <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
       <input
         {onpaste}
         bind:this={box}
@@ -285,6 +284,8 @@
         aria-label="Message"
         placeholder={dm ? `Message ${dm.name}` : `Message #${channel?.name ?? ''}`}
       />
+      <!-- after the message box: `.composer input` stays the message box -->
+      <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
       <!-- as today's composer: GIF is a word, Send is Lucide's send-horizontal (ISC) -->
       <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => (picking = true)}>GIF</button>
       <button class="primary send" type="submit" aria-label="Send">
