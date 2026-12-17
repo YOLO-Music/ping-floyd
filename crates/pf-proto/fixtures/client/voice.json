@@ -1,0 +1,5 @@
+[
+  {"t":"voice","joined":true,"channel":"lounge"},
+  {"t":"voice","joined":true,"channel":"jam:song-1","click":{"bpm":120.0,"beats":4,"at":1700000000000,"id":2}},
+  {"t":"voice","joined":false}
+]

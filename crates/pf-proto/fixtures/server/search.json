@@ -1,0 +1,4 @@
+[
+  {"t":"search","q":"riff","results":[{"channel":"general","name":"bob","text":"a riff","ts":1700000000000}]},
+  {"t":"search","q":"x","error":"Search is busy."}
+]

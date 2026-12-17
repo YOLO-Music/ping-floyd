@@ -33,6 +33,8 @@ impl Render for Hello {
 
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
+    // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse.
+    velopack::VelopackApp::build().run();
     let args = Args::parse(std::env::args().skip(1)).map_err(|e| anyhow!(e))?;
     let base = settings_base().context("no settings folder")?;
     prepare_settings(&base).context("creating the settings folder")?;
