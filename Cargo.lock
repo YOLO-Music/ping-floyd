@@ -4152,17 +4152,22 @@ version = "0.0.0"
 dependencies = [
  "accesskit",
  "anyhow",
+ "base64 0.23.1",
  "gpui",
  "gpui_platform",
+ "image",
+ "jiff",
  "pf-core",
  "pf-proto",
  "serde",
  "serde_json",
+ "sysinfo",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
  "velopack",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

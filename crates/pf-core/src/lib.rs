@@ -13,6 +13,7 @@ mod error;
 pub mod helpers;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+pub mod people;
 mod platform;
 mod store;
 pub mod testing;
