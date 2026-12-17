@@ -575,7 +575,7 @@ impl Shell {
             confirm: None,
             adding: false,
             switching: None,
-            info: None,
+            info: crate::import::summary(),
             new_password: None,
             title: String::new(),
             admin_in,
