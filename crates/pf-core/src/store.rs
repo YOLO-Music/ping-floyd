@@ -797,7 +797,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let nonce = format!("n{}", self.nonce);
         let sent_ms = self.clock.now_ms();
         let (name, me) = (self.my_name(), self.room.me.clone());
-        let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == channel) else {
+        let Some(ch) = self.chan_mut(channel) else {
             return;
         };
         ch.messages.push(MessageVm {
@@ -871,8 +871,36 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
     }
 
+    /// A text channel, or a song's chat (`jam:<id>`, kept apart so the room's lists never show it).
+    fn chan(&self, name: &str) -> Option<&ChannelVm> {
+        (self.chat.channels.iter().chain(&self.chat.songs)).find(|c| c.name == name)
+    }
+
+    fn chan_mut(&mut self, name: &str) -> Option<&mut ChannelVm> {
+        (self.chat.channels.iter_mut().chain(&mut self.chat.songs)).find(|c| c.name == name)
+    }
+
+    /// A song's chat when it is opened: its history (`msgs`), or `rationed` (the room kept it back: keep what we have).
+    fn song_chat(&mut self, c: &pf_proto::JamChat) {
+        if !self.chat.songs.iter().any(|s| s.name == c.channel) {
+            self.chat.songs.push(blank_channel(&c.channel));
+        }
+        if c.rationed == Some(true) {
+            return;
+        }
+        if let Some(s) = self.chat.songs.iter_mut().find(|s| s.name == c.channel) {
+            s.messages.retain(|m| m.id.is_none());
+        }
+        for m in c.msgs.iter().flatten() {
+            if let ChatMessage::Stored(m) = m {
+                self.put(m, None, false);
+            }
+        }
+        self.recount(&c.channel);
+    }
+
     fn mark_read(&mut self, channel: &str) {
-        let Some(ch) = self.chat.channels.iter().find(|c| c.name == channel) else {
+        let Some(ch) = self.chan(channel) else {
             return;
         };
         let newest = ch.messages.iter().filter(|m| m.id.is_some()).map(|m| m.ts.0).max();
@@ -1023,7 +1051,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     /// Messages from others newer than the channel's read time; also its `read`.
     fn recount(&mut self, channel: &str) {
         let read = self.reads.get(channel).map_or(0, |r| r.0);
-        if let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == channel) {
+        if let Some(ch) = self.chan_mut(channel) {
             ch.read = Ms(read);
             let new = || ch.messages.iter().filter(|m| !m.mine && m.ts.0 > read);
             ch.unread = u32::try_from(new().count()).unwrap_or(u32::MAX);
@@ -1168,7 +1196,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.event(Event::Notice("Not connected to the room.".into()));
             return;
         }
-        let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == channel) else {
+        let Some(ch) = self.chan_mut(channel) else {
             return;
         };
         let Some(i) = ch
@@ -1492,7 +1520,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 // a change to a message we don't hold (older than our history) is ignored, as `messageUpdate` does
                 ChatMessage::Stored(m) => self.put(&m, None, true),
                 ChatMessage::Deleted(t) => {
-                    if let Some(c) = self.chat.channels.iter_mut().find(|c| c.name == t.channel) {
+                    if let Some(c) = self.chan_mut(&t.channel) {
                         c.messages.retain(|m| m.id.as_ref() != Some(&t.id));
                         c.pins.retain(|m| m.id.as_ref() != Some(&t.id));
                     }
@@ -1508,7 +1536,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                         ChatMessage::Deleted(_) => None,
                     })
                     .collect();
-                if let Some(c) = self.chat.channels.iter_mut().find(|c| c.name == channel) {
+                if let Some(c) = self.chan_mut(&channel) {
                     c.pins = pins;
                     self.pins_known.insert(channel);
                 }
@@ -1554,7 +1582,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 let v = a.preview.flatten().map_or(PreviewVm::Unavailable, PreviewVm::Card);
                 self.chat.previews.insert(a.url, v);
             }
+            ServerMsg::JamChat(c) => self.song_chat(&c),
             ServerMsg::Jams { jams } => {
+                // a deleted song takes its chat with it
+                self.chat.songs.retain(|c| {
+                    jams.iter()
+                        .any(|j| c.name.strip_prefix("jam:") == Some(j.id.0.as_str()))
+                });
                 self.jam_watch.list(&jams);
                 self.jam.list(jams);
             }
@@ -1837,11 +1871,15 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.mine.insert(m.id.clone());
         }
         let mut vm = self.stored_vm(m);
+        let pins_known = self.pins_known.contains(&m.channel);
         if let Some(n) = nonce {
             self.outgoing.remove(n);
             self.deadlines.retain(|(d, _)| d != n);
         }
-        let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == m.channel) else {
+        if m.channel.starts_with("jam:") && self.chan(&m.channel).is_none() {
+            self.chat.songs.push(blank_channel(&m.channel)); // a song's chat we haven't opened: it still counts unread
+        }
+        let Some(ch) = self.chan_mut(&m.channel) else {
             return;
         };
         // a pin list kept in step (only once asked for)
@@ -1851,7 +1889,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             } else {
                 ch.pins.remove(i);
             }
-        } else if vm.pinned && self.pins_known.contains(&m.channel) {
+        } else if vm.pinned && pins_known {
             // the room lists pins oldest first
             let at = ch
                 .pins

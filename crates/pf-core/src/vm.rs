@@ -233,6 +233,8 @@ pub struct DmVm {
 pub struct ChatVm {
     pub revision: u64,
     pub channels: Vec<ChannelVm>,
+    /// The open songs' chats (`jam:<id>`), apart from the room's channels.
+    pub songs: Vec<ChannelVm>,
     /// Open conversations, in the order they began.
     pub dms: Vec<DmVm>,
     /// The last search and its answer.

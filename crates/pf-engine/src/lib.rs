@@ -21,6 +21,9 @@ pub use client::{CallReader, Client, Config, FriendWriter, Friends, JamHandle, N
 pub use edge::AUX;
 pub use error::Error;
 pub use host::serve;
+/// Calls back when the Mac's default output changes (Core Audio's thread, not the audio thread).
+#[cfg(target_os = "macos")]
+pub use pf_audio_io::mac::{DefaultOutputWatch, watch_default_output};
 pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES, VOICES};
 pub use voices::{Kind, Played, Sound, Voices};
 pub use wire::{

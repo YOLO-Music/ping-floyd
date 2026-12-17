@@ -322,6 +322,21 @@ impl JamState {
         self.db_ok(r);
     }
 
+    /// A MIDI region's bounce into the outbox: the room's `upload` with `bounce`, cached like an import once it lands.
+    pub(super) fn bounce(&mut self, path: &std::path::Path, job: &super::super::pass::BounceJob, tail: f64, end: f64) {
+        let Some(song) = self.open.as_ref().map(|o| o.id.clone()) else {
+            return;
+        };
+        let size = disk::size(path).unwrap_or(0);
+        let msg = json!({
+            "bounce": job.clip, "track": job.track, "name": job.name, "ext": "wav", "size": size,
+            "pre": 0, "tail": tail.round(), "end": end.round(), "v": job.v,
+        });
+        let payload = json!({ "import": true, "song": song, "ext": "wav", "path": path.to_string_lossy(), "msg": msg });
+        let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "file", &payload, 0));
+        self.db_ok(r);
+    }
+
     /// The next outbox row due for this room gets its ticket asked, one at a time.
     pub(super) fn pump_out(&mut self, now: u64, fx: &mut Effects) {
         if !self.online || self.up.is_some() || self.room.is_empty() {

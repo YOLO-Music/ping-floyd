@@ -22,14 +22,31 @@ pub struct Part {
     pub end: f64,
 }
 
+/// A Standard MIDI File as the room takes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MidiFile {
+    pub parts: Vec<Part>,
+    /// Its first tempo, and the beats in its first bar's time signature: an empty song takes them.
+    pub bpm: Option<f64>,
+    pub beats: Option<u32>,
+    /// What the room has no word for, in the user's words: said after the import.
+    pub left_out: Vec<String>,
+}
+
 /// The parts of a Standard MIDI File, or why not.
 pub fn parts(bytes: &[u8]) -> Result<Vec<Part>, String> {
+    read(bytes).map(|f| f.parts)
+}
+
+/// A Standard MIDI File read, or why not.
+pub fn read(bytes: &[u8]) -> Result<MidiFile, String> {
     let smf = Smf::parse(bytes).map_err(|e| format!("not a MIDI file ({e})"))?;
     let Timing::Metrical(ppq) = smf.header.timing else {
         return Err("time-code MIDI files aren't supported".into());
     };
     let scale = PPQ / f64::from(ppq.as_int().max(1));
     let mut out = Vec::new();
+    let (mut tempos, mut beats, mut controls) = (Vec::new(), None, false);
     for (ti, track) in smf.tracks.iter().enumerate() {
         let mut title = String::new();
         let mut at = 0u64;
@@ -39,8 +56,15 @@ pub fn parts(bytes: &[u8]) -> Result<Vec<Part>, String> {
         for ev in track {
             at += u64::from(ev.delta.as_int());
             let TrackEventKind::Midi { channel, message } = ev.kind else {
-                if let TrackEventKind::Meta(MetaMessage::TrackName(n)) = ev.kind {
-                    String::from_utf8_lossy(n).trim().clone_into(&mut title);
+                match ev.kind {
+                    TrackEventKind::Meta(MetaMessage::TrackName(n)) => {
+                        String::from_utf8_lossy(n).trim().clone_into(&mut title);
+                    }
+                    TrackEventKind::Meta(MetaMessage::Tempo(us)) => tempos.push((at, us.as_int())),
+                    TrackEventKind::Meta(MetaMessage::TimeSignature(n, ..)) if beats.is_none() => {
+                        beats = Some(u32::from(n));
+                    }
+                    _ => {}
                 }
                 continue;
             };
@@ -64,6 +88,9 @@ pub fn parts(bytes: &[u8]) -> Result<Vec<Part>, String> {
                 }
                 MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => end(key.as_int(), &mut held),
                 MidiMessage::ProgramChange { program } => chans.entry(ch).or_default().1 = program.as_int(),
+                // sustain, the mod wheel and bends change what's heard; volume, pan and bank selects don't matter here
+                MidiMessage::PitchBend { .. } => controls = true,
+                MidiMessage::Controller { controller, .. } if matches!(controller.as_int(), 1 | 64) => controls = true,
                 _ => {}
             }
         }
@@ -98,12 +125,7 @@ pub fn parts(bytes: &[u8]) -> Result<Vec<Part>, String> {
                 _ if n_ch > 1 => format!("Part {}.{k}", ti + 1),
                 _ => format!("Part {}", ti + 1),
             };
-            let kind = match (drums, program) {
-                (true, _) => "drums",
-                (_, 32..=39) => "bass",
-                (_, 88..=95) => "pad",
-                _ => "keys",
-            };
+            let kind = kind_of(drums, program);
             out.push(Part {
                 name,
                 drums,
@@ -116,7 +138,38 @@ pub fn parts(bytes: &[u8]) -> Result<Vec<Part>, String> {
     if out.is_empty() {
         return Err("it has no notes".into());
     }
-    Ok(out)
+    Ok(finish(out, tempos, beats, controls))
+}
+
+/// The sound a part gets from its General MIDI program.
+fn kind_of(drums: bool, program: u8) -> &'static str {
+    match (drums, program) {
+        (true, _) => "drums",
+        (_, 32..=39) => "bass",
+        (_, 88..=95) => "pad",
+        _ => "keys",
+    }
+}
+
+/// The file's parts with its first tempo and meter, naming what it had that the room has no word for.
+fn finish(parts: Vec<Part>, mut tempos: Vec<(u64, u32)>, beats: Option<u32>, controls: bool) -> MidiFile {
+    tempos.sort_unstable();
+    let bpm = tempos
+        .first()
+        .map(|&(_, us)| (60_000_000.0 / f64::from(us.max(1)) * 100.0).round() / 100.0);
+    let mut left_out = Vec::new();
+    if tempos.iter().any(|&(_, us)| Some(us) != tempos.first().map(|t| t.1)) {
+        left_out.push("tempo changes (it plays at its first tempo)".to_owned());
+    }
+    if controls {
+        left_out.push("pitch bends, the sustain pedal and the mod wheel".to_owned());
+    }
+    MidiFile {
+        parts,
+        bpm: bpm.filter(|b| (20.0..=300.0).contains(b)),
+        beats: beats.filter(|b| (1..=12).contains(b)),
+        left_out,
+    }
 }
 
 #[cfg(test)]
@@ -171,6 +224,25 @@ mod tests {
             ["Part 1.1", "Part 1.2"]
         );
         assert_eq!(p[1].notes, [0.0, 480.0, 62.0, 100.0]);
+    }
+
+    #[test]
+    fn its_first_tempo_and_meter_are_read_and_what_is_left_out_is_named() {
+        let mut b = b"MThd\0\0\0\x06\0\0\0\x01\x01\xe0".to_vec(); // format 0, 480 PPQ
+        let t = [
+            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, // 120 bpm
+            0x00, 0xFF, 0x58, 0x04, 3, 2, 24, 8, // 3/4
+            0x00, 0x90, 60, 100, 0x00, 0xE0, 0, 0x40, // a note, a pitch bend
+            0x83, 0x60, 0x80, 60, 0, //
+            0x00, 0xFF, 0x51, 0x03, 0x0F, 0x42, 0x40, // 60 bpm later
+            0x00, 0xFF, 0x2F, 0x00,
+        ];
+        b.extend(b"MTrk");
+        b.extend((t.len() as u32).to_be_bytes());
+        b.extend(t);
+        let f = read(&b).unwrap();
+        assert_eq!((f.bpm, f.beats), (Some(120.0), Some(3)));
+        assert_eq!(f.left_out.len(), 2, "{:?}", f.left_out);
     }
 
     #[test]

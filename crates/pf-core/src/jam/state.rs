@@ -189,6 +189,14 @@ pub enum JamCmd {
         length: f64,
         track: Option<Value>,
     },
+    /// A MIDI region's bounce, rendered into `path` (WAV): it goes up through the outbox and replaces the region's
+    /// sound once it lands. `end` is the file's length in samples, its synth tail past the region's end.
+    Bounce {
+        path: PathBuf,
+        job: super::pass::BounceJob,
+        tail: f64,
+        end: f64,
+    },
     /// Move N takes to Google Drive (the room has one linked): the open song's files in the room's own storage, one at a
     /// time through the outbox, skipping takes on someone else's locked track.
     MoveToDrive,
@@ -224,6 +232,8 @@ pub enum JamCmd {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum JamEvent {
     Engine(EngineCmd),
+    /// MIDI regions of ours to bounce with the built-in synth (new or changed): render each, then `JamCmd::Bounce`.
+    Bounce(Vec<super::pass::BounceJob>),
     /// Keep this for the user (`JamCmd::Init` gives it back).
     Layout(Layout),
     /// A song we made was opened.
@@ -359,6 +369,8 @@ pub struct JamState {
     /// The voice channel we're in (`jam:<id>` for a song's), and the room's names by member id.
     voice: Option<String>,
     names: BTreeMap<u64, String>,
+    /// Who is in each song's jam voice (`jam:<song id>`), by song id.
+    voices: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -585,6 +597,18 @@ impl JamState {
         self.admin = admin;
         let mut fx = Effects::default();
         self.names = members.iter().map(|m| (u64::from(m.id.0), m.name.clone())).collect();
+        let mut voices: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for m in members {
+            if let Voice::In(c) = &m.voice
+                && let Some(id) = c.strip_prefix("jam:")
+            {
+                voices.entry(id.to_owned()).or_default().push(m.name.clone());
+            }
+        }
+        if voices != self.voices {
+            self.voices = voices;
+            self.touch();
+        }
         let voice = members
             .iter()
             .find(|m| Some(&m.id) == self.me.as_ref())
@@ -826,6 +850,7 @@ impl JamState {
             } => {
                 self.import(&path, &ext, &name, start, length, track);
             }
+            JamCmd::Bounce { path, job, tail, end } => self.bounce(&path, &job, tail, end),
             JamCmd::Fetched { blob, ok } => {
                 if ok {
                     self.cached(&blob);
@@ -1247,6 +1272,10 @@ impl JamState {
         }
         o.plan = Some(next);
         if o.shown.as_deref() != Some(&song) {
+            let jobs = super::pass::bounce_jobs(o.shown.as_deref(), &song, &self.name);
+            if !jobs.is_empty() {
+                fx.events.push(JamEvent::Bounce(jobs));
+            }
             o.shown = Some(Arc::new(song));
         }
         o
@@ -1314,6 +1343,12 @@ impl JamState {
             transfers: self.transfers(),
             status: self.status.clone(),
             moving: self.moving_vm(),
+            voices: self.voices.clone(),
+            voice: self
+                .voice
+                .as_deref()
+                .and_then(|v| v.strip_prefix("jam:"))
+                .map(str::to_owned),
             together: self.together_vm(),
         };
     }

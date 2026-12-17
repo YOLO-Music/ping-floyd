@@ -2,7 +2,7 @@
   // The join card: a room name, your name and the room's password, and the rooms joined on this device as rows. On a
   // private server, signed out, Sign in with Discord leads and the rest folds under "Join a room another way" (today's #who,
   // #694); signed in, "Signed in as" with Sign out. Names are text, never markup.
-  import { core, signin, join, saved, forgetRoom, account, discordSignIn } from './core.svelte.js';
+  import { core, signin, join, saved, forgetRoom, account, discordSignIn, put } from './core.svelte.js';
   import { setTypedPassword } from './page.svelte.js';
   import { untrack } from 'svelte';
 
@@ -66,7 +66,7 @@
     account('discordCancel');
   }
   function another() {
-    localStorage.guest = '1';
+    put('guest', '1');
     guest = true;
   }
 </script>
