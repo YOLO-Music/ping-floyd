@@ -27,7 +27,14 @@ const ALLOWED: &[(&str, &[&str])] = &[
 ];
 
 /// The crates whose source may say `allow(unsafe_code)` (ADR-051).
-const UNSAFE_OK: &[&str] = &["pf-audio-io", "pf-plugins", "pf-rtc", "pf-capture", "pf-mac", "pf-engine"];
+const UNSAFE_OK: &[&str] = &[
+    "pf-audio-io",
+    "pf-plugins",
+    "pf-rtc",
+    "pf-capture",
+    "pf-mac",
+    "pf-engine",
+];
 
 /// Edges between our crates that the table forbids, as "a -> b".
 fn bad_edges(pairs: &[(String, Vec<String>)]) -> Vec<String> {
