@@ -44,6 +44,8 @@ pub struct SettingsUi {
     magic_emoji: Entity<TextInput>,
     magic_style: usize,
     magic_sound: usize,
+    /// The custom word being edited (its old name: Save sends `was`).
+    magic_was: Option<String>,
     search: Entity<TextInput>,
     hit: Option<usize>,
     hex: Entity<TextInput>,
@@ -59,6 +61,7 @@ impl SettingsUi {
             magic_emoji: cx.new(|cx| TextInput::new("Emoji", "one to three, with spaces", cx)),
             magic_style: 0,
             magic_sound: 0,
+            magic_was: None,
             search: cx.new(|cx| TextInput::new("Search settings", "Search settings", cx)),
             hit: None,
             hex: cx.new(|cx| TextInput::new("Custom accent colour", "#rrggbb", cx)),
@@ -1122,6 +1125,23 @@ impl Shell {
                         if c.sound.is_empty() { "silent" } else { &c.sound }
                     )))
                     .child(
+                        quiet(("magic-edit", i), "Edit")
+                            .aria_label(format!("Edit {word}"))
+                            .on_click(click(this, {
+                                let c = c.clone();
+                                move |s, cx| {
+                                    // the add form, filled with this word; Save then renames it (`was`)
+                                    let Some(u) = &mut s.settings_ui else { return };
+                                    u.magic_style = MAGIC_STYLES.iter().position(|(id, _)| *id == c.style).unwrap_or(0);
+                                    u.magic_sound = MAGIC_SOUNDS.iter().position(|(id, _)| *id == c.sound).unwrap_or(0);
+                                    u.magic_was = Some(c.word.clone());
+                                    u.magic_word.update(cx, |t, cx| t.set_text(&c.word, cx));
+                                    u.magic_emoji.update(cx, |t, cx| t.set_text(&c.emoji.join(" "), cx));
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
                         quiet(("magic-del", i), "Delete")
                             .aria_label(format!("Delete {word}"))
                             .on_click(click(this, move |s, cx| {
@@ -1174,53 +1194,70 @@ impl Shell {
                 }),
             ));
         }
-        let add = card("Add a magic word")
+        let editing = ui.magic_was.is_some();
+        let add = card(if editing { "Edit magic word" } else { "Add a magic word" })
             .child(ui.magic_word.clone())
             .child(styles)
             .child(ui.magic_emoji.clone())
             .child(sounds)
-            .child(quiet("magic-add", "Add magic word").on_click(click(this, |s, cx| {
-                let Some(u) = &s.settings_ui else { return };
-                let word = u
-                    .magic_word
-                    .read(cx)
-                    .text()
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_lowercase();
-                let emoji: Vec<String> = u
-                    .magic_emoji
-                    .read(cx)
-                    .text()
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect();
-                if word.chars().count() < 2 {
-                    s.notice = Some("A magic word is 2–40 letters, numbers and spaces.".into());
-                    return;
-                }
-                if emoji.is_empty() || emoji.len() > 3 {
-                    s.notice = Some("Pick one to three emoji, with spaces between them.".into());
-                    return;
-                }
-                s.notice = None;
-                let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
-                s.admin(AdminReq::Magic(MagicChange {
-                    op: MagicOp::Save,
-                    id: None,
-                    word: Some(word),
-                    on: None,
-                    was: None,
-                    style: Some(style.into()),
-                    emoji: Some(emoji),
-                    sound: Some(sound.into()),
-                }));
-                if let Some(u) = &s.settings_ui {
-                    u.magic_word.update(cx, |t, cx| t.set_text("", cx));
-                    u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
-                }
-            })));
+            .children(editing.then(|| {
+                quiet("magic-cancel", "Cancel").on_click(click(this, |s, cx| {
+                    if let Some(u) = &mut s.settings_ui {
+                        u.magic_was = None;
+                        u.magic_word.update(cx, |t, cx| t.set_text("", cx));
+                        u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
+                    }
+                    cx.notify();
+                }))
+            }))
+            .child(
+                quiet("magic-add", if editing { "Save magic word" } else { "Add magic word" }).on_click(click(
+                    this,
+                    |s, cx| {
+                        let Some(u) = &s.settings_ui else { return };
+                        let word = u
+                            .magic_word
+                            .read(cx)
+                            .text()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .to_lowercase();
+                        let emoji: Vec<String> = u
+                            .magic_emoji
+                            .read(cx)
+                            .text()
+                            .split_whitespace()
+                            .map(str::to_owned)
+                            .collect();
+                        if word.chars().count() < 2 {
+                            s.notice = Some("A magic word is 2–40 letters, numbers and spaces.".into());
+                            return;
+                        }
+                        if emoji.is_empty() || emoji.len() > 3 {
+                            s.notice = Some("Pick one to three emoji, with spaces between them.".into());
+                            return;
+                        }
+                        s.notice = None;
+                        let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
+                        s.admin(AdminReq::Magic(MagicChange {
+                            op: MagicOp::Save,
+                            id: None,
+                            word: Some(word),
+                            on: None,
+                            was: u.magic_was.clone(),
+                            style: Some(style.into()),
+                            emoji: Some(emoji),
+                            sound: Some(sound.into()),
+                        }));
+                        if let Some(u) = &mut s.settings_ui {
+                            u.magic_was = None;
+                            u.magic_word.update(cx, |t, cx| t.set_text("", cx));
+                            u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
+                        }
+                    },
+                )),
+            );
         let mut built = card("Built in");
         for (i, (id, words)) in MAGIC_DEFS.iter().enumerate() {
             let on = !m.off.iter().any(|o| o == id);
