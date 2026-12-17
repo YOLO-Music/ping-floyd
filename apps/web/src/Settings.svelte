@@ -3,7 +3,7 @@
   // segments and swatches (no dropdowns). Check for updates, Host and zoom are the desktop app's.
   import { send, me, setInputDevice, setOutputDevice } from './core.svelte.js';
   import { THEMES, ACCENTS, theme, accent, setTheme, setAccent } from './appearance.js';
-  import { PRESENCE, COLORS, presence, statusText, profile, setPresence, setStatusText, setProfile } from './me.js';
+  import { PRESENCE, COLORS, FONTS, presence, statusText, profile, setPresence, setStatusText, setProfile, avatar, avatarFrom, setAvatar } from './me.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -18,6 +18,21 @@
   let name = $state(self?.name ?? localStorage.name ?? '');
   let status = $state(statusText());
   let about = $state(profile().about ?? '');
+  let font = $state(profile().font ?? null);
+  let pic = $state(avatar());
+  let picFailed = $state(false);
+  let picker;
+  async function pickPic(e) {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      setAvatar((pic = await avatarFrom(file)));
+      picFailed = false;
+    } catch {
+      picFailed = true;
+    }
+  }
 
   function rename(e) {
     e.preventDefault();
@@ -60,6 +75,13 @@
   <h2 class="sheet-title">Settings</h2>
 
   <h3>Profile</h3>
+  <div class="pic-row">
+    <span class="avatar big">{#if pic}<img src={pic} alt="You" />{:else}{(name.trim() || '?').slice(0, 1).toUpperCase()}{/if}</span>
+    <button class="chip" onclick={() => picker.click()}><Icon name="image" /> {pic ? 'Change picture' : 'Choose a picture'}</button>
+    {#if pic}<button class="chip" onclick={() => setAvatar((pic = null))}>Remove</button>{/if}
+    <input type="file" accept="image/*" hidden bind:this={picker} onchange={pickPic} />
+  </div>
+  {#if picFailed}<p class="hint">Couldn't read that picture. Try a JPEG or PNG.</p>{/if}
   <form class="search" onsubmit={rename}>
     <input bind:value={name} aria-label="Your name" maxlength="32" autocomplete="off" />
     <button class="primary" type="submit" disabled={!name.trim() || name.trim() === self?.name}>Rename</button>
@@ -77,6 +99,12 @@
     <button class="chip" aria-pressed={!color} onclick={() => setProfile({ color: (color = null) })}>Default</button>
     {#each COLORS as c (c)}
       <button class="swatch" style:background={c} aria-label={`Name colour ${c}`} aria-pressed={color === c} onclick={() => setProfile({ color: (color = c) })}></button>
+    {/each}
+  </div>
+  <div class="chips-row" role="group" aria-label="Name font">
+    <button class="chip" aria-pressed={!font} onclick={() => setProfile({ font: (font = null) })}>Default</button>
+    {#each FONTS as [k, words, family] (k)}
+      <button class="chip" style:font-family={family} aria-pressed={font === k} onclick={() => setProfile({ font: (font = k) })}>{words}</button>
     {/each}
   </div>
   <form class="search" onsubmit={(e) => (e.preventDefault(), setProfile({ about: about.trim().slice(0, 190) }))}>
@@ -100,7 +128,7 @@
   </div>
 
   <h3>Audio</h3>
-  <p class="hint">Microphone (used the next time you join voice)</p>
+  <p class="hint">Microphone</p>
   <div class="chips-row" role="group" aria-label="Microphone">
     <button class="chip" aria-pressed={!micId} onclick={() => pickMic('')}>Default</button>
     {#each inputs.filter((d) => d.deviceId !== 'default') as d, i (d.deviceId)}
@@ -125,3 +153,7 @@
   <h3>Notifications</h3>
   <div class="rows"><button onclick={onnotify}><Icon name="bell" /> Notifications</button></div>
 </Sheet>
+
+<style>
+  .pic-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+</style>

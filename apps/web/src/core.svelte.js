@@ -180,7 +180,7 @@ export function setSpeaker(on) {
   app.setSpeaker(iphone && on);
 }
 /** Settings: the microphone the next join opens, and where friends are heard (a device id; '' is the default). */
-export const setInputDevice = (id) => app.setInputDevice(id);
+export const setInputDevice = (id) => app.setInputDevice(id).catch((e) => notice(`Microphone: ${e?.message || e}`)); // in a call it switches now
 export const setOutputDevice = (id) => app.setOutputDevice(id);
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
 export const openMic = async () => (await app.openMic(), app.setTrim(mixer.trim));

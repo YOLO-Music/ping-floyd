@@ -365,10 +365,12 @@ impl App {
         self.calls.set_speaker(on);
     }
 
-    /// Settings: the microphone the next join opens (a `deviceId`; empty: the default).
+    /// Settings: the microphone (a `deviceId`; empty: the default): the next join opens it, a call in progress
+    /// switches to it now; a refusal rejects, the old mic stays.
     #[wasm_bindgen(js_name = setInputDevice)]
-    pub fn set_input_device(&self, id: &str) {
-        self.calls.set_input(id);
+    pub fn set_input_device(&self, id: String) -> js_sys::Promise {
+        let calls = self.calls.clone();
+        wasm_bindgen_futures::future_to_promise(async move { calls.set_input(&id).await.map(|()| JsValue::UNDEFINED) })
     }
 
     /// Settings: where friends are heard, by `setSinkId` where the browser has it (empty: the default).
