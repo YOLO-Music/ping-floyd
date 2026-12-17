@@ -371,6 +371,8 @@ pub struct JamState {
     /// Outbox entries the room won't take as they are, with its words.
     stuck: BTreeMap<i64, String>,
     retry_at: Option<u64>,
+    /// Takes landed this run, by id: their blobs, for the pieces that join them (`Sidecar::join`).
+    joined: BTreeMap<String, String>,
     /// Takes being moved to the room's Google Drive.
     moving: Option<transfer::Moving>,
     /// The room clock, the click and the play for everyone.

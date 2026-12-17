@@ -661,6 +661,8 @@ impl Host {
         self.sides = [const { None }; AUX];
         self.out_side = None;
         self.jam.closed();
+        // nothing plays now: the app reads a stopped song until a device runs it again (#1245)
+        self.shared.jam_playing.store(0, Relaxed);
         self.probe.ask.store(0, Relaxed);
         if std::mem::take(&mut self.measuring) {
             self.fail("measure", None, "the device closed".into());

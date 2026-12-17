@@ -1338,6 +1338,61 @@ fn a_punched_take_ends_by_itself_and_its_dry_copy_lines_up() {
     );
 }
 
+/// #1245: an engine killed mid-take: the client closes the take for it, placed where it began, with every whole
+/// frame that reached the disk; and a device close stops the song the app reads (it used to read on as playing).
+#[test]
+fn a_take_cut_by_an_engine_kill_still_lands_and_a_close_stops_the_song() {
+    let (client, notices, _call) = start("killtake", &[]);
+    let dir = state_dir("killtake");
+    let jam = client.jam();
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    let take = dir.join("t.flac");
+    jam.send(&Request::JamArm {
+        takes: vec![JamArmTake {
+            strip: 0,
+            path: take.clone(),
+            dry: false,
+        }],
+        adjust: 0.0,
+    });
+    jam.send(&Request::JamRecord { on: true, until: None });
+    jam.send(&Request::JamPlay {
+        from: 4_800.0,
+        lead: 0.0,
+    });
+    std::thread::sleep(Duration::from_millis(500)); // ~24 000 frames: whole FLAC frames on the disk
+    kill(client.engine_pid().unwrap());
+    let d = done_of(&take);
+    let audio = pf_files::decode(std::fs::read(&take).unwrap(), Some("flac")).unwrap();
+    assert_eq!((d.at, d.head, d.error.as_deref()), (4_800, 0, None), "{d:?}");
+    assert!(d.frames >= 4_096 && d.frames.is_multiple_of(4_096), "whole frames: {d:?}");
+    assert!(
+        audio.samples.len() as u64 >= d.frames,
+        "{} decoded",
+        audio.samples.len()
+    );
+    assert!(!take.with_extension("flac.rec").exists(), "closed once");
+
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let until = |playing: bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while jam.position().1 != playing && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        jam.position().1 == playing
+    };
+    assert!(until(true), "the reopened device plays the song");
+    client.send(&Request::Close);
+    assert!(until(false), "closed: the song the app reads stops");
+}
+
 #[test]
 fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_device() {
     let (client, notices, mut reader) = start("aux", &[]);

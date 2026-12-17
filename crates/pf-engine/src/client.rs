@@ -99,6 +99,8 @@ struct State {
     aux: [Option<wire::AuxSource>; crate::AUX],
     output: Option<wire::OutputSpec>,
     jam_group: Option<Request>,
+    /// Take files armed that may still be open (their `<file>.rec` there): a dead engine's get their `.done` here.
+    jam_takes: Vec<PathBuf>,
 }
 
 struct Inner {
@@ -536,9 +538,12 @@ impl State {
             }
             Request::Output { output } => self.output.clone_from(output),
             Request::JamGroupClick { .. } => self.jam_group = Some(request.clone()),
-            // a restart ends a take: it isn't armed again
-            Request::JamArm { .. }
-            | Request::JamRender(_)
+            // a restart ends a take: it isn't armed again, but its files are closed for it ([`crate::jam::recover`])
+            Request::JamArm { takes, .. } => {
+                self.jam_takes.retain(|p| crate::jam::rec_file(p).exists());
+                self.jam_takes.extend(takes.iter().map(|t| t.path.clone()));
+            }
+            Request::JamRender(_)
             | Request::JamRecord { .. }
             | Request::Devices { .. }
             | Request::OpenEditor { .. }
@@ -725,6 +730,11 @@ impl Supervisor {
             };
             if matches!(end, End::Quit) {
                 return;
+            }
+            // its takes end here, with what reached the disk (#1245)
+            let takes = std::mem::take(&mut lock(&self.inner).state.jam_takes);
+            for p in &takes {
+                crate::jam::recover(p);
             }
 
             // A crash or a hang: count it, blame the plug-in it was in, restart (or give up).
