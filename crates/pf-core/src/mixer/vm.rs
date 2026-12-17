@@ -130,6 +130,8 @@ pub struct MixerVm {
     pub devices: Vec<DeviceChoiceVm>,
     /// Instead of the chips: still looking, or none listed.
     pub devices_text: Option<String>,
+    /// Where friends and Hear play: the device's output pairs, the one in use lit.
+    pub outputs: Vec<InputChoiceVm>,
     pub scenes: Vec<SavedVm>,
     pub presets: Vec<SavedVm>,
     /// Loading a scene asks first: the mix isn't a saved scene, or a Low latency strip is in it.
@@ -222,6 +224,7 @@ impl Mixer {
             can_add: count < super::MAX_STRIPS,
             devices,
             devices_text,
+            outputs: self.outputs_vm(),
             scenes,
             presets,
             ask_before_load: self.ask_before_load(),

@@ -10,7 +10,7 @@ use super::call_model::{CallFeed, can_ring};
 use pf_core::people::{color_of, letter_of};
 
 mod view;
-pub use view::{EarsPop, card_voice as draw_card_voice};
+pub use view::{EarsPop, card_voice as draw_card_voice, fader_row};
 
 /// The fader's bottom: −∞, silence (today's fader.ts `FLOOR`).
 pub const FLOOR_DB: f32 = -60.0;

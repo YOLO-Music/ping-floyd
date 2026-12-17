@@ -210,6 +210,8 @@ pub enum MixerCommand {
         strip: StripId,
         channel: Option<u16>,
     },
+    /// Where friends and Hear play: the device's output pair from this channel (0: Out 1 + 2).
+    Output(u16),
     /// Scenes and strip presets.
     Scene(SceneCommand),
 }
@@ -267,9 +269,11 @@ pub enum EngineChange {
         strip: usize,
         mix: EngineMix,
     },
-    /// The monitor master: on while any strip listens or is soloed.
+    /// The monitor master: on while any strip listens or is soloed; friends and it play on the output pair from
+    /// `first_output`.
     Monitor {
         on: bool,
+        first_output: u16,
     },
     Place {
         strip: usize,
@@ -325,6 +329,8 @@ pub struct EngineOpen {
     pub shared: bool,
     /// Input channels to open: the device's own, up to 8.
     pub inputs: u16,
+    /// Output channels to open: the device's own, up to 8 (friends and Hear play on a pair of them).
+    pub outputs: u16,
 }
 
 /// What the engine said of the device, for its strip.
@@ -449,6 +455,8 @@ pub struct Mixer {
     strips: Vec<Strip>,
     next: u32,
     protect: bool,
+    /// Where friends and Hear play: the output pair from this channel (0: Out 1 + 2).
+    first_output: u16,
     plugins: Vec<Plugin>,
     /// The engine's input devices; `None` until it lists them.
     devices: Option<Vec<AudioDevice>>,
@@ -506,6 +514,7 @@ impl Mixer {
             strips: Vec::new(),
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
+            first_output: st.get("monitorOutput").and_then(|t| t.parse().ok()).unwrap_or(0),
             plugins: Vec::new(),
             devices: None,
             device: Device::default(),
@@ -572,7 +581,7 @@ impl Mixer {
     pub fn start(&self) -> Vec<EngineChange> {
         vec![
             self.layout(),
-            EngineChange::Monitor { on: self.monitor() },
+            self.monitor_change(),
             EngineChange::Protect { on: self.protect },
         ]
     }
@@ -583,6 +592,15 @@ impl Mixer {
 
     fn monitor(&self) -> bool {
         self.strips.iter().any(|s| s.listen || s.solo)
+    }
+
+    fn monitor_change(&self) -> EngineChange {
+        // a saved pair the device doesn't have (yet): Out 1 + 2
+        let first = Some(self.first_output).filter(|f| f + 1 < self.open_outputs());
+        EngineChange::Monitor {
+            on: self.monitor(),
+            first_output: first.unwrap_or(0),
+        }
     }
 
     fn fader_max(&self) -> f32 {
@@ -667,7 +685,7 @@ impl Mixer {
             | C::Picked { .. }
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
-            C::Devices(_) | C::Device(_) | C::Channel { .. } => return self.picker_command(cmd, st),
+            C::Devices(_) | C::Device(_) | C::Channel { .. } | C::Output(_) => return self.picker_command(cmd, st),
             C::Scene(c) => return self.scene_command(c, st),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
@@ -710,7 +728,7 @@ impl Mixer {
                     if let Some(k) = gone.rack_key() {
                         st.remove(&k);
                     }
-                    vec![self.layout(), EngineChange::Monitor { on: self.monitor() }]
+                    vec![self.layout(), self.monitor_change()]
                 }
                 _ => return vec![],
             },
@@ -799,7 +817,7 @@ impl Mixer {
                 let (EngineInput::Mono(input) | EngineInput::Stereo(input)) =
                     self.engine_strip(&self.strips[lead]).input;
                 self.device.round_trip = Some("Measuring…".into());
-                // shortcut: Out 1, where the monitor plays; an output picker lands with device settings
+                // shortcut: the click goes out on Out 1 whatever pair the monitor plays on
                 vec![EngineChange::Measure {
                     output: 0,
                     input: usize::from(input),
@@ -846,6 +864,7 @@ impl Mixer {
             others,
             shared: !self.strips[lead].low_latency(),
             inputs: self.open_inputs(),
+            outputs: self.open_outputs(),
         };
         Some((lead, open))
     }
@@ -907,7 +926,7 @@ impl Mixer {
             mix: self.engine_mix(&self.strips[i]),
         }];
         if monitor {
-            out.push(EngineChange::Monitor { on: self.monitor() });
+            out.push(self.monitor_change());
         } else {
             self.save_inputs(st); // Listen and Solo are never saved
         }
@@ -1045,7 +1064,7 @@ impl Mixer {
                 });
             }
         }
-        out.push(EngineChange::Monitor { on: false });
+        out.push(self.monitor_change()); // off: nothing listens now
         out
     }
 
