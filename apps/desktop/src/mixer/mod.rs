@@ -144,6 +144,8 @@ pub struct MixerWindow {
     help_low: bool,
     /// The shell, so push-to-talk works while this window has the focus.
     pub(crate) ptt: Option<WeakEntity<crate::views::Shell>>,
+    /// The call's packet-loss hint, read from the main window each frame.
+    loss: Option<String>,
     /// The lane's scroll, so a drag at its edge can move it.
     lane: gpui::ScrollHandle,
     mute_audio: bool,
@@ -313,6 +315,7 @@ impl MixerWindow {
             drops: (0, 0, 0),
             help_low: false,
             ptt: None,
+            loss: None,
             lane: gpui::ScrollHandle::new(),
             mute_audio: w.mute_audio,
         }
@@ -486,6 +489,7 @@ impl MixerWindow {
         self.auto_db = levels.auto_db;
         self.master.feed(levels.call, now, calm);
         self.reduction = levels.protect_db;
+        self.loss = (self.ptt.as_ref().and_then(WeakEntity::upgrade)).and_then(|s| s.read(cx).loss_hint());
         let raw = self.engine.dropouts();
         // a reopened stream counts from 0 again: what it has now is all new
         self.drops.0 += if raw >= self.drops.1 { raw - self.drops.1 } else { raw };
@@ -636,8 +640,8 @@ fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui
 pub(crate) fn readout_color(r: Readout) -> u32 {
     match r {
         Readout::Plain => pal().muted,
-        Readout::Amber => AMBER,
-        Readout::Red => RED,
+        Readout::Amber => look::ink(AMBER),
+        Readout::Red => look::ink(RED),
     }
 }
 
@@ -863,7 +867,7 @@ impl MixerWindow {
                     ),
                     format!("{n} dropouts"),
                 )
-                .text_color(rgb(AMBER))
+                .text_color(rgb(look::ink(AMBER)))
                 .on_click(cx.listener(|m, _, _, cx| {
                     m.drops.2 = m.drops.0;
                     cx.notify();
@@ -992,6 +996,12 @@ impl MixerWindow {
                     .text_size(gpui::rems(11. / 16.))
                     .child(m.protect_text.clone()),
             )
+            // a quiet warning, as the dropouts chip
+            .children(self.loss.clone().map(|hint| {
+                chip("packet-loss", hint.clone(), hint)
+                    .role(Role::Status)
+                    .text_color(rgb(look::ink(AMBER)))
+            }))
             .child(
                 div()
                     .flex()
