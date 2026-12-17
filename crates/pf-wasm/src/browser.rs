@@ -344,6 +344,12 @@ impl App {
         self.calls.watch(id, on);
     }
 
+    /// Sets the To call strip's Trim in dB (the mixer's input gain; 0 sends the mic direct).
+    #[wasm_bindgen(js_name = setTrim)]
+    pub fn set_trim(&self, db: f64) {
+        self.calls.set_trim(db);
+    }
+
     /// The mic's peak now, 0 to 1 (the mixer's meter; 0 with no mic).
     #[wasm_bindgen(js_name = micLevel)]
     pub fn mic_level(&self) -> f64 {
@@ -405,6 +411,15 @@ impl App {
         let c: AccountCommand = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.account.send(c).map_err(|_| JsError::new("the account stopped"))
     }
+}
+
+/// Saved mixer scenes as pf-core keeps them (`localStorage.scenes`, today's shapes): the good ones of `text`, as JSON.
+/// A scene that doesn't pass (no uuid, name or input, past 12) is left out, so a save that comes back unchanged failed.
+#[wasm_bindgen(js_name = scenesFrom)]
+#[allow(clippy::needless_pass_by_value)] // wasm-bindgen hands over an owned string
+#[must_use]
+pub fn scenes_from(text: Option<String>) -> String {
+    pf_core::helpers::presets::Json::Arr(pf_core::helpers::presets::scenes_from(text.as_deref())).stringify()
 }
 
 /// A file's 📎 line as every app writes it (`📎 name (size)`): a DM's small GIF goes with it.

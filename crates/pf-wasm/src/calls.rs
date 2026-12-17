@@ -55,6 +55,9 @@ pub(crate) struct Media {
     /// Our screen share while it's on, with its caps (width, height, fps) for the senders; friends' shares we receive.
     share: Option<(MediaStream, (u32, u32, u32))>,
     shares: HashMap<u32, MediaStream>,
+    /// The To call strip's Trim in dB. Not 0: the mic goes through `trimmed` (a gain), else it is sent direct.
+    trim_db: f64,
+    trimmed: Option<(AudioContext, GainNode, MediaStreamTrack)>,
 }
 
 /// The page's end: the mic, the speaker path and the audio's resume (`App`'s methods).
@@ -137,13 +140,14 @@ impl Handle {
                 Some((ctx, an))
             })();
         }
+        let trim = 10f64.powf(m.trim_db / 20.0);
         let Some((ctx, an)) = &m.meter else { return 0.0 };
         if ctx.state() != web_sys::AudioContextState::Running {
             let _ = ctx.resume();
         }
         let mut buf = vec![0.0f32; an.fft_size() as usize];
         an.get_float_time_domain_data(&mut buf);
-        f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs())))
+        (f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs()))) * trim).min(1.0) // post-trim, as the strip's meter
     }
 
     /// Asks the browser for a screen (`getDisplayMedia`; its picker and permission are the browser's), capped at `size`
@@ -224,6 +228,41 @@ impl Handle {
         let _ = self.tx.send(In::Watch(MemberId(id), on));
     }
 
+    /// Sets the To call strip's Trim (dB, ±24): 0 sends the mic direct (no added delay), else through a gain.
+    pub(crate) fn set_trim(&self, db: f64) {
+        let mut m = self.media.borrow_mut();
+        m.trim_db = db.clamp(-24.0, 24.0);
+        let gain = 10f32.powf(m.trim_db as f32 / 20.0);
+        if let Some((ctx, g, _)) = &m.trimmed {
+            g.gain().set_value(gain);
+            let _ = ctx.resume();
+        } else if m.trim_db != 0.0
+            && let Some(mic) = m.mic.clone().filter(live)
+        {
+            m.trimmed = (|| {
+                let ctx = AudioContext::new().ok()?;
+                let g = ctx.create_gain().ok()?;
+                g.gain().set_value(gain);
+                let dest = ctx.create_media_stream_destination().ok()?;
+                ctx.create_media_stream_source(&mic)
+                    .ok()?
+                    .connect_with_audio_node(&g)
+                    .ok()?;
+                g.connect_with_audio_node(&dest).ok()?;
+                let track = dest
+                    .stream()
+                    .get_audio_tracks()
+                    .get(0)
+                    .dyn_into::<MediaStreamTrack>()
+                    .ok()?;
+                let _ = ctx.resume();
+                Some((ctx, g, track))
+            })();
+        }
+        drop(m);
+        let _ = self.tx.send(In::Trim);
+    }
+
     /// Our camera, for our own tile.
     pub(crate) fn my_camera(&self) -> Option<MediaStream> {
         self.media.borrow().cam.clone()
@@ -238,7 +277,12 @@ impl Handle {
     pub(crate) fn close_mic(&self) {
         self.close_camera(); // the camera and a share are only for a call
         self.close_share();
-        self.media.borrow_mut().meter = None; // it listened to this mic
+        let mut m = self.media.borrow_mut();
+        m.meter = None; // it listened to this mic
+        if let Some((ctx, ..)) = m.trimmed.take() {
+            let _ = ctx.close();
+        }
+        drop(m);
         if let Some(mic) = self.media.borrow_mut().mic.take() {
             stop(&mic);
         }
@@ -340,6 +384,8 @@ enum In {
     Camera,
     /// Our share started or ended.
     Share,
+    /// The Trim changed: each call sends the mic direct or through the gain.
+    Trim,
     /// The page watches (or stops watching) a friend's share.
     Watch(MemberId, bool),
 }
@@ -468,6 +514,17 @@ impl Calls {
             In::Tick => self.report(),
             In::Camera => self.send_camera().await,
             In::Share => self.send_share().await,
+            In::Trim => {
+                let track = self.sent_track();
+                for peer in self.peers.values() {
+                    if let (Some(sender), Some(track)) = (&peer.voice, &track) {
+                        let swap = JsFuture::from(sender.replace_track(Some(track)));
+                        spawn_local(async move {
+                            let _ = swap.await;
+                        });
+                    }
+                }
+            }
             In::Watch(id, on) => {
                 if on {
                     self.watching.insert(id.clone());
@@ -554,6 +611,15 @@ impl Calls {
         }
     }
 
+    /// The track the calls send as our voice: the mic, or its Trim gain's output.
+    fn sent_track(&self) -> Option<MediaStreamTrack> {
+        let m = self.media.borrow();
+        if let Some((_, _, t)) = m.trimmed.as_ref().filter(|_| m.trim_db != 0.0) {
+            return Some(t.clone());
+        }
+        m.mic.as_ref()?.get_audio_tracks().get(0).dyn_into().ok()
+    }
+
     /// Makes our end of a call: as its starter (the lower id), or for a friend's offer.
     fn open(&mut self, id: &MemberId) {
         let Some(me) = &self.me else { return };
@@ -589,10 +655,11 @@ impl Calls {
         pc.set_onicecandidate(Some(on_candidate.as_ref().unchecked_ref()));
         pc.set_onconnectionstatechange(Some(on_state.as_ref().unchecked_ref()));
         pc.set_ontrack(Some(on_track.as_ref().unchecked_ref()));
+        let sent = self.sent_track();
         let voice = self.media.borrow().mic.as_ref().and_then(|mic| {
-            let track = mic.get_audio_tracks().get(0).dyn_into::<MediaStreamTrack>().ok()?;
-            track.set_enabled(!self.muted); // a mic opened after Mute (a reload's rejoin)
-            Some(pc.add_track_0(&track, mic))
+            let raw = mic.get_audio_tracks().get(0).dyn_into::<MediaStreamTrack>().ok()?;
+            raw.set_enabled(!self.muted); // a mic opened after Mute (a reload's rejoin)
+            Some(pc.add_track_0(sent.as_ref().unwrap_or(&raw), mic))
         });
         if !polite {
             let (tx, i) = (self.tx.clone(), id.clone());
@@ -663,10 +730,11 @@ impl Calls {
                 cams.insert(id.0, stream.clone());
             }
             if let Some((stream, t)) = &peer.share_in {
+                // no direction yet: the answer isn't applied, so it isn't over
                 if receiving(t) {
                     now[4].push(id.clone());
                     shares.insert(id.0, stream.clone());
-                } else {
+                } else if t.current_direction().is_some() {
                     ended.push(id.clone());
                 }
             }
@@ -687,7 +755,7 @@ impl Calls {
         (media.cams, media.shares) = (cams, shares);
         drop(media);
         if now != self.shown {
-            self.shown = now.clone();
+            self.shown.clone_from(&now);
             let [up, speaking, cameras, instruments, shares] = now;
             let _ = self.commands.send(Command::CallState {
                 up,
@@ -713,6 +781,7 @@ impl Calls {
         let Some(peer) = self.peers.get_mut(id) else { return };
         match (share, peer.share_out.is_empty()) {
             (Some(stream), true) => {
+                peer.watched = None; // a new share: the last one's watchers say again
                 peer.share_out = (stream.get_tracks().iter())
                     .map(|t| peer.pc.add_track_0(&t.unchecked_into(), stream))
                     .collect();
