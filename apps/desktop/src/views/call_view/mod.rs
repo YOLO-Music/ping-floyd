@@ -16,7 +16,7 @@ mod ring;
 pub use ring::RingPop;
 
 use super::Shell;
-use super::call_model::cues::{BlipRules, Cue, action_cue, blip, roster_cues};
+use super::call_model::cues::{BlipRules, Cue, dock_cue, roster_cues};
 use super::call_model::{
     CallAction, CallFeed, CallScreen, DockButton, Mic, Status, TileVm, VoiceChannelVm, call_screen, fit_grid,
     my_channel, my_mic,
@@ -131,6 +131,16 @@ fn chip(text: &'static str) -> gpui::Div {
 /// The marks after a name: you, their mic, Mute for me, Connecting…, their delay and bars.
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
     let mut out = Vec::new();
+    // first, so a narrow row never cuts who is recording
+    if t.clip {
+        out.push(
+            chip("● clip buffer on")
+                .id(SharedString::from(format!("{key}-clip-{}", t.id.0)))
+                .role(Role::Image)
+                .aria_label("Keeps a clip buffer of this call")
+                .into_any_element(),
+        );
+    }
     if t.you {
         out.push(div().text_color(rgb(MUTED)).child("you").into_any_element());
     }
@@ -149,15 +159,6 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
                 .id(SharedString::from(format!("{key}-mfm-{}", t.id.0)))
                 .role(Role::Image)
                 .aria_label("Muted for you")
-                .into_any_element(),
-        );
-    }
-    if t.clip {
-        out.push(
-            chip("● clip buffer on")
-                .id(SharedString::from(format!("{key}-clip-{}", t.id.0)))
-                .role(Role::Image)
-                .aria_label("Keeps a clip buffer of this call")
                 .into_any_element(),
         );
     }
@@ -451,8 +452,6 @@ pub(super) struct VoiceUi {
     /// Where cues go; `None` plays nothing (tests, and until there is an output).
     /// shortcut: unset until #994's engine can play a one-shot sound (asked on #978); `cues::sound` makes the samples
     pub(super) cue_out: Option<Box<dyn FnMut(Cue)>>,
-    /// The roster last drawn, for the knocks and doors.
-    last_people: Option<PeopleVm>,
 }
 
 impl VoiceUi {
@@ -476,10 +475,9 @@ impl Shell {
             // shortcut: the Notifications switch and jam takes join the rules once their settings land here
             let rules = BlipRules {
                 in_voice: mine.is_some(),
-                deafened: mic.1,
                 ..BlipRules::default()
             };
-            self.voice_ui.cue(action_cue(a, mic).and_then(|c| blip(c, rules)));
+            self.voice_ui.cue(dock_cue(a, mic, rules));
         }
         if matches!(a, CallAction::RingJoin(_)) {
             self.voice_ui.ringing = None;
@@ -496,10 +494,6 @@ impl Shell {
             CallAction::CloseEars | CallAction::OpenProfile(_) => {
                 self.voice_ui.ears_open = None;
                 self.ears_pop(cx).update(cx, |p, cx| p.closing(cx));
-            }
-            // shortcut: kept in the UI's feed until #994 adds `Command::SetEars` (then sent, and the Store keeps it)
-            CallAction::SetEars { name, ears } => {
-                self.voice_ui.feed.ears.insert(name.clone(), *ears);
             }
             // shortcut: opened by keyboard it sits at the pointer too; anchor it to the row then
             CallAction::ChannelMenu(name) => self.voice_menu(name, at, window, cx),
@@ -592,7 +586,7 @@ impl Shell {
     /// Admins: a name for a new voice channel (the room checks it and says why when it refuses).
     fn ask_voice_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        let add = move |name: &str, w: &mut Window, cx: &mut App| {
+        let add = Rc::new(move |name: &str, w: &mut Window, cx: &mut App| {
             let name = name.to_string();
             this.update(cx, |s, cx| {
                 if !name.trim().is_empty() {
@@ -601,12 +595,16 @@ impl Shell {
                 }
             })
             .ok();
-        };
-        let field = cx.new(|cx| TextInput::new("Voice channel name", "letters, numbers, - or _", cx).on_submit(add));
+        });
+        let submit = add.clone();
+        let field = cx.new(|cx| {
+            TextInput::new("Voice channel name", "letters, numbers, - or _", cx)
+                .on_submit(move |n, w, cx| submit(n, w, cx))
+        });
         self.voice_ui.voice_name = Some(field.clone());
         self.open_modal(
             "Add a voice channel",
-            |s, _, cx| {
+            move |s, _, _| {
                 let Some(field) = s.voice_ui.voice_name.clone() else {
                     return div().into_any_element();
                 };
@@ -621,15 +619,13 @@ impl Shell {
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(
-                                super::button("add-voice", "Add").on_click(cx.listener(move |s, _, w, cx| {
+                            .child(super::button("add-voice", "Add").on_click({
+                                let add = add.clone();
+                                move |_, w, cx| {
                                     let name = f2.read(cx).text().to_string();
-                                    if !name.trim().is_empty() {
-                                        s.voice_action(&CallAction::AddVoice(name), Point::default(), w, cx);
-                                        s.close_modal(w, cx);
-                                    }
-                                })),
-                            ),
+                                    add(&name, w, cx);
+                                }
+                            })),
                     )
                     .into_any_element()
             },
@@ -641,15 +637,21 @@ impl Shell {
     }
 
     /// The sidebar's voice channels and who is in each, and the quick popover when one is open.
+    /// A new roster's knock or door, before it replaces ours (`set_people`), so none waits for a frame.
+    pub(super) fn voice_roster(&mut self, next: &PeopleVm) {
+        let deafened = my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
+        self.voice_ui.cue(roster_cues(&self.people, next, deafened));
+    }
+
+    /// The Store's call state into the feed: our Mute and Deafen as pressed, and Mute friends' instruments.
+    fn sync_feed(&mut self) {
+        let call = &self.room.call;
+        self.voice_ui.feed.mic = Some((call.muted, call.deafened));
+        self.voice_ui.feed.instruments_off = call.instruments_off;
+    }
+
     pub(super) fn render_voice_list(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        if self.voice_ui.last_people.as_ref() != Some(&self.people) {
-            let deafened = my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
-            if let Some(was) = self.voice_ui.last_people.replace(self.people.clone()) {
-                for c in roster_cues(&was, &self.people, deafened) {
-                    self.voice_ui.cue(Some(c));
-                }
-            }
-        }
+        self.sync_feed();
         let on = Self::on_action(cx);
         let list = super::call_model::voice_list(&self.room.voice_channels, &self.people, &self.voice_ui.feed);
         let feed = &self.voice_ui.feed;
@@ -680,7 +682,8 @@ impl Shell {
     }
 
     /// The call view, while we are in voice and haven't picked a text channel.
-    pub(super) fn render_call(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_call(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.sync_feed();
         if self.voice_ui.show_chat {
             return None;
         }
