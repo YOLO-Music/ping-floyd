@@ -5,7 +5,9 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb};
+use gpui::{
+    AppContext as _, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb,
+};
 use pf_core::{JamRack, JamStripVm, MixerCommand, MixerVm, Plugin, SlotAt, StripId};
 use serde_json::Value;
 
@@ -13,6 +15,7 @@ use super::model::{volume_db, volume_op};
 use super::{INK, JamView, LIT, bar_well, btn, ibtn, lamp};
 use crate::mixer::look::{self, glow};
 use crate::mixer::meter::Meter;
+use crate::mixer::{DragSlot, Ghost};
 use crate::palette::pal;
 use crate::widgets::fader::{FADER_H, fader, scale};
 
@@ -400,7 +403,20 @@ impl JamView {
                 slot: slot.index,
             };
             let id = n * 100 + slot.index;
-            let mut line = div().flex().gap(px(2.)).items_center();
+            // the mixer's drag (Alt copies) and its move up and down (#1187), on the same `MoveInsert`
+            let mut line = div()
+                .id(("jam-ins-row", id))
+                .flex()
+                .gap(px(2.))
+                .items_center()
+                .drag_over::<DragSlot>(|st, _, _, _| st.bg(look::tint(LIT, 0.25)))
+                .on_drop(cx.listener(move |s, d: &DragSlot, w, _| {
+                    s.player.mixer(MixerCommand::MoveInsert {
+                        from: d.0,
+                        to: at,
+                        copy: w.modifiers().alt,
+                    });
+                }));
             match &slot.name {
                 Some(name) => {
                     line = line
@@ -420,8 +436,15 @@ impl JamView {
                                 .truncate()
                                 .text_size(px(11.))
                                 .when(slot.problem.is_some(), |d| d.text_color(rgb(0x00ff_6b6b)))
+                                .on_drag(DragSlot(at, SharedString::from(name.clone())), |d, _, _, cx| {
+                                    cx.new(|_| Ghost(d.1.clone(), LIT))
+                                })
                                 .on_click(cx.listener(move |s, _, _, _| s.player.mixer(MixerCommand::OpenEditor(at)))),
                         )
+                        .when(slot.index > 0, |d| d.child(Self::move_insert(id, at, true, cx)))
+                        .when(r.slots.get(slot.index + 1).is_some_and(|x| x.name.is_some()), |d| {
+                            d.child(Self::move_insert(id, at, false, cx))
+                        })
                         .child(
                             ibtn(("jam-ins-swap", id), "chevron-down", "Swap the plug-in", false, LIT)
                                 .w(px(22.))
@@ -460,6 +483,28 @@ impl JamView {
             .bg(rgb(pal().row))
             .child(col)
             .child(level)
+    }
+
+    /// A Console insert's ↑ or ↓: the mixer's `MoveInsert` to the slot above or below.
+    fn move_insert(id: usize, at: SlotAt, up: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let to = SlotAt {
+            slot: if up { at.slot.saturating_sub(1) } else { at.slot + 1 },
+            ..at
+        };
+        let (icon, tip) = if up {
+            ("chevron-up", "Move the plug-in up")
+        } else {
+            ("chevron-down", "Move the plug-in down")
+        };
+        ibtn(("jam-ins-move", id * 2 + usize::from(up)), icon, tip, false, LIT)
+            .w(px(18.))
+            .on_click(cx.listener(move |s, _, _, _| {
+                s.player.mixer(MixerCommand::MoveInsert {
+                    from: at,
+                    to,
+                    copy: false,
+                });
+            }))
     }
 
     /// A Console strip's fader (the track's volume for everyone), the dB scale and its meter; and the volume's text.

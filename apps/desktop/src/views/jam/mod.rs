@@ -129,14 +129,15 @@ mod keys {
             Record,
             Copy,
             Paste,
-            AddMarker
+            AddMarker,
+            ToggleMix
         ]
     );
 }
 use keys::{
     AddMarker, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, Enter, Escape, Fit, Fwd, FwdBar, FwdFine,
     GainDown, GainUp, Join, NextChange, Paste, PlayStop, Record, Redo, SelectAll, Shorter, Split, Taller, ToStart,
-    ToggleCycle, Undo, ZoomIn, ZoomOut,
+    ToggleCycle, ToggleMix, Undo, ZoomIn, ZoomOut,
 };
 
 /// The jam room's keys (Logic's where it has one; today's otherwise), only while the jam room has the keyboard.
@@ -197,6 +198,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-down", GainDown, c),
         KeyBinding::new("n", NextChange, k),
         KeyBinding::new("m", AddMarker, k),
+        KeyBinding::new("x", ToggleMix, k), // Logic's mixer key: Jam | Mix
         KeyBinding::new("alt-shift-up", Taller, c),
         KeyBinding::new("alt-shift-down", Shorter, c),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, Copy, c),
@@ -2171,6 +2173,7 @@ impl JamView {
         if pending > 0 {
             row = row.child(div().flex_none().text_color(rgb(pal().muted)).child("Saving…"));
         }
+        // Mix tints the song (today's `.jam.mixing`): an accent line under the bar
         div()
             .flex()
             .flex_col()
@@ -2178,6 +2181,7 @@ impl JamView {
             .bg(rgb(pal().panel))
             .border_b_1()
             .border_color(rgb(line()))
+            .when(self.mix.on, |d| d.border_b_3().border_color(rgb(pal().accent)))
             .child(row)
             .child(sub)
     }
@@ -2921,6 +2925,10 @@ impl JamView {
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &AddMarker, _, cx| s.add_marker(cx)))
+            .on_action(cx.listener(|s, _: &ToggleMix, _, cx| {
+                let on = s.mix.on;
+                s.set_mix(!on, cx);
+            }))
             .on_action(cx.listener(|s, _: &ToggleCycle, _, cx| {
                 s.toggle_cycle();
                 cx.notify();
@@ -3135,6 +3143,7 @@ impl Render for JamView {
         let heads = div()
             .w(u(HEAD_W))
             .h_full()
+            .when(self.mix.on, |d| d.bg(tint(pal().accent, 0.06)))
             .flex()
             .flex_col()
             .border_r_1()
