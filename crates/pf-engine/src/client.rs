@@ -202,12 +202,12 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
         drop(g);
         return refuse(reason);
     }
-    if let Request::JamRender(r) = request {
-        let _ = File::create(crate::render::run_path(&r.out)); // before the engine can end it
-    }
     g.state.apply(request);
     if matches!(request, Request::Open { .. } | Request::OpenInput { .. }) {
         g.revive = true;
+    }
+    if let (Request::JamRender(r), Some(_)) = (request, &g.stdin) {
+        let _ = File::create(crate::render::run_path(&r.out)); // before the engine can end it
     }
     // a dead pipe: the restart sends the state
     let sent = g
@@ -822,10 +822,11 @@ impl Supervisor {
                         let _ = wire::write(pipe, &request);
                     }
                     for request in std::mem::take(&mut g.renders) {
-                        let _ = wire::write(pipe, &request);
-                        if let Request::JamRender(r) = request {
-                            g.rendering.push(r.out);
+                        if let Request::JamRender(r) = &request {
+                            let _ = File::create(crate::render::run_path(&r.out));
+                            g.rendering.push(r.out.clone());
                         }
+                        let _ = wire::write(pipe, &request);
                     }
                 }
                 g.stdin = stdin;
@@ -1321,6 +1322,7 @@ mod tests {
             revive: false,
             broken: false,
             renders: Vec::new(),
+            rendering: Vec::new(),
             ended: 0,
         });
         let (tx, _rx) = std::sync::mpsc::channel();
