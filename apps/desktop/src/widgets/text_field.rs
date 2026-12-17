@@ -747,6 +747,7 @@ impl Render for TextInput {
                 cx.on_blur(&focus, window, |this, window, _| this.sync_secure_input(window)),
                 cx.observe_window_activation(window, |this, window, _| this.sync_secure_input(window)),
             ];
+            self.sync_secure_input(window); // it may have had focus before these listeners existed
         }
         div()
             .flex()

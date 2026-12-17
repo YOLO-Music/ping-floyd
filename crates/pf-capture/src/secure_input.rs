@@ -16,6 +16,7 @@ pub fn secure_input(on: bool) {
     let _ = (on, &HOLDERS);
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the tests use it off Mac
 /// Counts a holder in or out; calls `enable` when the first comes in and `disable` when the last goes out.
 fn set(holders: &AtomicUsize, on: bool, enable: fn(), disable: fn()) {
     if on {

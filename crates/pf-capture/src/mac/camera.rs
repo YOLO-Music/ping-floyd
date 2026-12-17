@@ -12,12 +12,14 @@ use objc2_av_foundation::{
     AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput,
     AVCaptureDeviceWasDisconnectedNotification, AVCaptureOutput, AVCaptureSession, AVCaptureSessionPreset640x480,
     AVCaptureSessionPreset1280x720, AVCaptureSessionPreset1920x1080, AVCaptureSessionPresetHigh,
-    AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaTypeVideo,
+    AVCaptureSessionRuntimeErrorNotification, AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate,
+    AVMediaTypeVideo,
 };
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange};
 use objc2_foundation::{
-    NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSObject, NSObjectProtocol, NSString,
+    NSDictionary, NSNotification, NSNotificationCenter, NSNotificationName, NSNumber, NSObject, NSObjectProtocol,
+    NSString,
 };
 
 use super::{Sendable, os_error, pixels};
@@ -90,33 +92,54 @@ pub(crate) fn start_camera(id: &CameraId, res: Res, fps: Fps) -> Result<VideoStr
         session.addOutput(&data);
         session.commitConfiguration();
         session.startRunning(); // blocks until it runs
+        if !session.isRunning() {
+            return Err(CaptureError::Os(
+                "the camera didn't start (another app may have it)".into(),
+            ));
+        }
         cap_fps(&device, fps); // after the start, or the preset resets it
         (session, queue)
     };
-    // an unplugged camera ends the stream: the reader sees it as the end
-    let unplugged = {
-        let output = output.clone();
-        RcBlock::new(move |_: NonNull<NSNotification>| drop(output.ivars().lock().map(|mut s| s.take())))
-    };
-    // SAFETY: a valid block, observing only this device; removed when the stream stops.
-    let observer = unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(AVCaptureDeviceWasDisconnectedNotification),
-            Some(&device),
-            None,
-            &unplugged,
+    // an unplugged camera, or a session error (another app took it), ends the stream: the reader sees the end
+    // SAFETY: framework constants.
+    let (unplugged, failed) = unsafe {
+        (
+            AVCaptureDeviceWasDisconnectedNotification,
+            AVCaptureSessionRuntimeErrorNotification,
         )
     };
-    let held = Sendable((session, output, queue, observer));
+    let observers = [end_on(unplugged, &device, &output), end_on(failed, &session, &output)];
+    let held = Sendable((session, output, queue, observers));
     let running = Running::new(move || {
-        let (session, _output, _queue, observer) = held.get();
-        // SAFETY: stopping a running session and removing our own observer.
+        let (session, _output, _queue, observers) = held.get();
+        // SAFETY: stopping a running session and removing our own observers.
         unsafe {
             session.stopRunning(); // blocks until stopped: no callback comes after
-            NSNotificationCenter::defaultCenter().removeObserver(observer.as_ref());
+            for o in observers {
+                NSNotificationCenter::defaultCenter().removeObserver(o.as_ref());
+            }
         }
     });
     Ok(VideoStream { frames, running })
+}
+
+/// Ends `output`'s stream when `object` posts `name`. Remove the returned observer when the stream stops.
+fn end_on(
+    name: &NSNotificationName,
+    object: &NSObject,
+    output: &Retained<CameraOutput>,
+) -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
+    let output = output.clone();
+    let end = RcBlock::new(move |_: NonNull<NSNotification>| drop(output.ivars().lock().map(|mut s| s.take())));
+    // SAFETY: a valid name, object and block (the center copies it), observing only `object`.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(name),
+            Some(object),
+            None,
+            &end,
+        )
+    }
 }
 
 /// Asks for the camera on first use (the prompt shows `NSCameraUsageDescription`) and waits for the answer.
@@ -156,6 +179,8 @@ fn cap_fps(device: &AVCaptureDevice, fps: Fps) {
             .iter()
             .any(|r| r.minFrameRate() <= want && want <= r.maxFrameRate());
         if fits && device.lockForConfiguration().is_ok() {
+            // the longest frame first, so the shortest never exceeds it (that throws)
+            device.setActiveVideoMaxFrameDuration(CMTime::new(1, want as i32));
             device.setActiveVideoMinFrameDuration(CMTime::new(1, want as i32));
             device.unlockForConfiguration();
         }

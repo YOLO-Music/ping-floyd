@@ -64,7 +64,8 @@ pub(crate) fn open_midi(id: &MidiPortId) -> Result<MidiInput, CaptureError> {
     }
     let held = Sendable((port, receive));
     let running = Running::new(move || {
-        // SAFETY: disposing our own port disconnects it; no callback comes after.
+        // SAFETY: disposing our own port disconnects it. CoreMIDI copied the receive block when the port was made
+        // and keeps that copy until the port is gone, so dropping ours never frees a block a callback is in.
         let _ = unsafe { MIDIPortDispose(held.get().0) };
     });
     Ok(MidiInput { events, running })

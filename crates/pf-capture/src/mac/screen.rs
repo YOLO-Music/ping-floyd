@@ -40,7 +40,7 @@ pub(crate) fn list_sources() -> Result<Vec<Source>, CaptureError> {
 
 /// The sources, with thumbnails only for those `thumb_for` picks (the tests picture only their own window).
 pub(super) fn sources(thumb_for: impl Fn(&Source) -> bool) -> Result<Vec<Source>, CaptureError> {
-    let content = content()?;
+    let content = content(true)?;
     let ours = our_process_tree();
     let mut found: Vec<(Source, Retained<SCContentFilter>)> = Vec::new();
     // SAFETY: reading properties of the valid objects `ScreenCaptureKit` gave us, and making filters from them.
@@ -136,7 +136,7 @@ fn add_thumbnails(found: &mut [(Source, Retained<SCContentFilter>)], thumb_for: 
 }
 
 pub(crate) fn start_video(source: &Source, res: Res, fps: Fps) -> Result<VideoStream, CaptureError> {
-    let content = content()?;
+    let content = content(true)?;
     let filter = match find(&content, source)? {
         Found::Screen(display) => screen_filter(&display),
         // SAFETY: a filter from a valid window.
@@ -159,46 +159,25 @@ pub(crate) fn start_video(source: &Source, res: Res, fps: Fps) -> Result<VideoSt
     }
     let (sink, frames) = frame_channel();
     let output = StreamOutput::new(Output::Video(Mutex::new(Some(sink))));
-    let running = start(&filter, &config, output, &[SCStreamOutputType::Screen])?;
+    let (running, _) = start(&filter, &config, output, &[SCStreamOutputType::Screen])?;
     Ok(VideoStream { frames, running })
 }
 
 pub(crate) fn start_app_audio(source: &Source) -> Result<AudioStream, CaptureError> {
-    let content = content()?;
-    let none = NSArray::<SCWindow>::new();
-    // SAFETY: reading the valid objects `ScreenCaptureKit` gave us and making filters from them.
-    let filter = unsafe {
-        let Some(first) = content.displays().firstObject() else {
-            return Err(CaptureError::NotFound);
-        };
-        match find(&content, source)? {
-            // a window's app only, whichever display it's on: sound isn't per display
-            Found::Window(window) => {
-                let app = window.owningApplication().ok_or(CaptureError::NotFound)?;
-                let apps = NSArray::from_retained_slice(&[app]);
-                SCContentFilter::initWithDisplay_includingApplications_exceptingWindows(
-                    SCContentFilter::alloc(),
-                    &first,
-                    &apps,
-                    &none,
-                )
-            }
-            // every app but ours: this process and its children (the engine's helper plays friends' voices)
-            Found::Screen(display) => {
-                let ours = our_process_tree();
-                let apps: Vec<Retained<SCRunningApplication>> = content
-                    .applications()
-                    .iter()
-                    .filter(|a| ours.contains(&a.processID()))
-                    .collect();
-                let apps = NSArray::from_retained_slice(&apps);
-                SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
-                    SCContentFilter::alloc(),
-                    &display,
-                    &apps,
-                    &none,
-                )
-            }
+    // every app, not only those with a window on screen
+    let content = content(false)?;
+    let (filter, screen) = match find(&content, source)? {
+        // a window's app only, whichever display it's on: sound isn't per display
+        Found::Window(window) => {
+            // SAFETY: reading a property of the valid window ScreenCaptureKit gave us.
+            let app = unsafe { window.owningApplication() }.ok_or(CaptureError::NotFound)?;
+            // SAFETY: as above.
+            let first = unsafe { content.displays().firstObject() }.ok_or(CaptureError::NotFound)?;
+            (including(&first, &[app]), None)
+        }
+        Found::Screen(display) => {
+            let (apps, pids) = others(&content);
+            (including(&display, &apps), Some((display, pids)))
         }
     };
     // SAFETY: a fresh configuration; plain property setters.
@@ -217,17 +196,94 @@ pub(crate) fn start_app_audio(source: &Source) -> Result<AudioStream, CaptureErr
     let (ring_in, ring) = audio_ring();
     let output = StreamOutput::new(Output::Audio(Mutex::new(Some(ring_in))));
     // the picture output too, or ScreenCaptureKit logs every dropped picture
-    let running = start(
+    let (running, stream) = start(
         &filter,
         &config,
         output,
         &[SCStreamOutputType::Audio, SCStreamOutputType::Screen],
     )?;
+    let running = match screen {
+        Some((display, pids)) => follow_apps(stream, &display, pids, running),
+        None => running,
+    };
     Ok(AudioStream { ring, running })
 }
 
-/// The shareable content; the first call asks for screen recording permission (TCC).
-fn content() -> Result<Retained<SCShareableContent>, CaptureError> {
+/// The apps listed now that aren't ours (this process and its children), and their pids.
+///
+/// A screen's sound includes these rather than excluding ours: `ScreenCaptureKit` only lists apps with a window,
+/// so the engine's windowless helper (which plays friends' voices) could not be excluded, and friends would hear
+/// themselves. shortcut: a windowless sound source of someone else's (a command-line player) isn't heard either.
+fn others(content: &SCShareableContent) -> (Vec<Retained<SCRunningApplication>>, Vec<libc::pid_t>) {
+    let ours = our_process_tree();
+    // SAFETY: reading properties of the valid apps ScreenCaptureKit gave us.
+    let apps: Vec<_> = unsafe { content.applications() }
+        .iter()
+        .filter(|a| !ours.contains(&unsafe { a.processID() }))
+        .collect();
+    // SAFETY: as above.
+    let pids = apps.iter().map(|a| unsafe { a.processID() }).collect();
+    (apps, pids)
+}
+
+/// A filter that hears `apps` only.
+fn including(display: &SCDisplay, apps: &[Retained<SCRunningApplication>]) -> Retained<SCContentFilter> {
+    // SAFETY: a filter from a valid display and apps, excepting no windows.
+    unsafe {
+        SCContentFilter::initWithDisplay_includingApplications_exceptingWindows(
+            SCContentFilter::alloc(),
+            display,
+            &NSArray::from_retained_slice(apps),
+            &NSArray::new(),
+        )
+    }
+}
+
+/// How often a screen's sound looks for apps opened (or closed) since it started.
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Keeps a screen's sound on every app but ours as apps open and close; stops with `running`.
+fn follow_apps(
+    stream: Retained<SCStream>,
+    display: &SCDisplay,
+    mut pids: Vec<libc::pid_t>,
+    running: Running,
+) -> Running {
+    // SAFETY: reading a property of a valid display.
+    let display_id = unsafe { display.displayID() };
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let stream = Sendable(stream);
+    let follower = std::thread::spawn(move || {
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(FOLLOW_EVERY) {
+            let Ok(content) = content(false) else { continue };
+            // SAFETY: reading the valid content ScreenCaptureKit gave us.
+            let Some(display) = (unsafe { content.displays() })
+                .iter()
+                .find(|d| unsafe { d.displayID() } == display_id)
+            else {
+                continue;
+            };
+            let (apps, now) = others(&content);
+            if now != pids {
+                pids = now;
+                // SAFETY: updating our own running stream with a valid filter; no handler.
+                unsafe {
+                    stream
+                        .get()
+                        .updateContentFilter_completionHandler(&including(&display, &apps), None);
+                };
+            }
+        }
+    });
+    running.then(move || {
+        drop(stop);
+        let _ = follower.join();
+    })
+}
+
+/// The shareable content: with `on_screen_only`, the windows the picker offers; without, every app too (windowless
+/// ones included). The first call asks for screen recording permission (TCC).
+fn content(on_screen_only: bool) -> Result<Retained<SCShareableContent>, CaptureError> {
     if !available!(macos = 14.0) {
         return Err(CaptureError::Unsupported("screen sharing needs macOS 14"));
     }
@@ -248,7 +304,9 @@ fn content() -> Result<Retained<SCShareableContent>, CaptureError> {
         // SAFETY: a valid block that only sends on a channel.
         unsafe {
             SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
-                true, true, &done,
+                true,
+                on_screen_only,
+                &done,
             );
         }
     })?;
@@ -309,7 +367,7 @@ fn start(
     config: &SCStreamConfiguration,
     output: Retained<StreamOutput>,
     kinds: &[SCStreamOutputType],
-) -> Result<Running, CaptureError> {
+) -> Result<(Running, Retained<SCStream>), CaptureError> {
     let queue = DispatchQueue::new("app.pingfloyd.capture", None);
     // SAFETY: valid filter, configuration and delegate; the output and queue are kept alive with the stream.
     let stream = unsafe {
@@ -339,8 +397,8 @@ fn start(
     if let Some(e) = error {
         return Err(e);
     }
-    let held = Sendable((stream, output, queue));
-    Ok(Running::new(move || {
+    let held = Sendable((stream.clone(), output, queue));
+    let running = Running::new(move || {
         let (stream, _output, _queue) = held.get();
         // the output must outlive the stream's last callback: wait for the stop
         let _ = wait(|tx| {
@@ -350,7 +408,8 @@ fn start(
             // SAFETY: a valid block that only sends on a channel.
             unsafe { stream.stopCaptureWithCompletionHandler(Some(&done)) };
         });
-    }))
+    });
+    Ok((running, stream))
 }
 
 /// Where a stream's samples go. Dropped (`None`) when the stream stops, which the reader sees as the end.
@@ -564,6 +623,11 @@ mod tests {
             assert!(frame.at <= Instant::now());
             drop(frame); // nothing kept
             drop(video);
+
+            // a screen's sound hears every listed app but ours, the test window's included
+            let (_, pids) = others(&content(false).unwrap());
+            let ours = our_process_tree();
+            assert!(pids.iter().all(|p| !ours.contains(p)) && pids.contains(&dialog));
 
             let sound = start_app_audio(&window).unwrap();
             std::thread::sleep(Duration::from_millis(300));

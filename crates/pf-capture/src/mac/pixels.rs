@@ -5,7 +5,7 @@ use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRow,
     CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
     CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA,
-    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 
 use super::instant_at;
@@ -73,9 +73,8 @@ impl<'a> Locked<'a> {
         #[allow(non_upper_case_globals)]
         let format = match CVPixelBufferGetPixelFormatType(self.0) {
             kCVPixelFormatType_32BGRA => Some(PixelFormat::Bgra),
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange | kCVPixelFormatType_420YpCbCr8BiPlanarFullRange => {
-                Some(PixelFormat::Nv12)
-            }
+            // video range only: the API's NV12 is limited range, so a full-range buffer would show crushed blacks
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange => Some(PixelFormat::Nv12),
             _ => None,
         };
         // NV12 needs even sides; a stray odd row or column is dropped
