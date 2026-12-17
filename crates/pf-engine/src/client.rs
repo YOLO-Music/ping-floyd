@@ -207,7 +207,7 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
         g.revive = true;
     }
     if let (Request::JamRender(r), Some(_)) = (request, &g.stdin) {
-        let _ = File::create(crate::render::run_path(&r.out)); // before the engine can end it
+        crate::render::mark_handed(&r.out); // before the engine can take it up
     }
     // a dead pipe: the restart sends the state
     let sent = g
@@ -219,7 +219,7 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     if let Request::JamRender(r) = request {
         if sent {
             g.rendering
-                .retain(|r| crate::render::run_path(&r.out).exists() || crate::render::started_path(&r.out).exists());
+                .retain(|x| crate::render::run_path(&x.out).exists() || crate::render::started_path(&x.out).exists());
             g.rendering.push(r.clone());
         } else {
             wait_for_engine(&mut g, request.clone());
@@ -227,11 +227,13 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     }
 }
 
-/// Keeps a rebounce for the next engine; past [`MAX_RENDERS`] the oldest is dropped.
+/// Keeps a rebounce for the next engine; past [`MAX_RENDERS`] the oldest is dropped, and says so on disk.
 fn wait_for_engine(g: &mut Inner, request: Request) {
     if g.renders.len() >= MAX_RENDERS {
         eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
-        g.renders.remove(0);
+        if let Request::JamRender(r) = g.renders.remove(0) {
+            crate::render::refuse(&r.out, "Too many rebounces waited for the engine.");
+        }
     }
     g.renders.push(request);
 }
@@ -829,7 +831,7 @@ impl Supervisor {
                     }
                     for request in std::mem::take(&mut g.renders) {
                         if let Request::JamRender(r) = &request {
-                            let _ = File::create(crate::render::run_path(&r.out));
+                            crate::render::mark_handed(&r.out);
                             g.rendering.push(r.clone());
                         }
                         let _ = wire::write(pipe, &request);
@@ -988,6 +990,12 @@ impl Supervisor {
 
     /// After giving up: waits until the app opens a device again (true) or quits (false).
     fn wait_for_revive(&self) -> bool {
+        // no engine until the app opens one again: the rebounces waiting for one fail now, not whenever that is
+        for request in std::mem::take(&mut lock(&self.inner).renders) {
+            if let Request::JamRender(r) = request {
+                crate::render::refuse(&r.out, "The engine stopped and won't restart until you open a device.");
+            }
+        }
         loop {
             {
                 let g = lock(&self.inner);
@@ -1337,6 +1345,8 @@ mod tests {
             ended: 0,
         });
         let (tx, _rx) = std::sync::mpsc::channel();
+        let dir = std::env::temp_dir().join(format!("pf-render-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         let render = |n: usize| {
             Request::JamRender(crate::wire::JamRender {
                 strip: n,
@@ -1344,7 +1354,7 @@ mod tests {
                 from: 0,
                 length: 1,
                 tail: 0,
-                out: "b.wav".into(),
+                out: dir.join(format!("{n}.wav")),
             })
         };
         for n in 0..super::MAX_RENDERS + 5 {
@@ -1359,5 +1369,11 @@ mod tests {
             (g.renders.len(), g.renders.last()),
             (super::MAX_RENDERS, Some(&render(99)))
         );
+        assert!(
+            dir.join("4.wav.err").exists() && dir.join("5.wav.err").exists(),
+            "a dropped one says so"
+        );
+        drop(g);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

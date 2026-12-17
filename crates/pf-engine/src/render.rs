@@ -86,10 +86,18 @@ pub(crate) fn unmark(out: &Path) {
     let _ = std::fs::remove_file(started_path(out));
 }
 
+/// The client hands the render to an engine: a fresh `.run` mark (a dead app's `.started` there would fail it).
+pub(crate) fn mark_handed(out: &Path) {
+    unmark(out);
+    let _ = std::fs::File::create(run_path(out));
+}
+
 /// The engine took the render up: its `.run` mark becomes `.started` (a dead engine's started one isn't sent
 /// again; one it never started is).
 pub(crate) fn mark_started(out: &Path) {
-    let _ = std::fs::rename(run_path(out), started_path(out));
+    // made, not renamed: a `.run` that couldn't go (a scanner holding it) still leaves `.started`, which wins
+    let _ = std::fs::File::create(started_path(out));
+    let _ = std::fs::remove_file(run_path(out));
 }
 
 /// The render's end is on disk: `out` came, or why not.
