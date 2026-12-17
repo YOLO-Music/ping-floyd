@@ -167,29 +167,7 @@ impl Shell {
                         }
                         "plays-for" | "play" | "notes" | "note" => s.jam.update(cx, |j, cx| j.smoke_step(st, cx)),
                         // Voice and audio in User settings: what its chips and switch send (a script has no mouse)
-                        "quality" => {
-                            let q = match st["to"].as_str() {
-                                Some("high") => pf_core::AudioQuality::High,
-                                Some("data") => pf_core::AudioQuality::DataSaver,
-                                _ => pf_core::AudioQuality::Max,
-                            };
-                            s.send_command(Command::SetAudioQuality(q));
-                            s.set_prefs(|p| p.audio_quality = q, cx);
-                        }
-                        "max-all" => {
-                            let on = st["on"].as_bool().unwrap_or(true);
-                            s.send_command(Command::SetMaxEverything(on));
-                            s.set_prefs(|p| p.max_all = on, cx);
-                        }
-                        "buffer" => {
-                            let b = if st["to"].as_str() == Some("smoothest") {
-                                pf_core::VoiceBuffer::Smoothest
-                            } else {
-                                pf_core::VoiceBuffer::Lowest
-                            };
-                            s.send_command(Command::SetVoiceBuffer(b));
-                            s.set_prefs(|p| p.voice_buffer = b, cx);
-                        }
+                        "quality" | "max-all" | "buffer" => s.smoke_setting(st, cx),
                         "settings" => {
                             let name = st["section"].as_str().unwrap_or("account");
                             let found = Section::ALL.into_iter().find(|x| x.label().to_lowercase() == name);
@@ -225,5 +203,34 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// Voice and audio in User settings, by script: what its chips and switch send (a script has no mouse).
+    fn smoke_setting(&mut self, st: &serde_json::Value, cx: &mut Context<Self>) {
+        match st["do"].as_str().unwrap_or_default() {
+            "quality" => {
+                let q = match st["to"].as_str() {
+                    Some("high") => pf_core::AudioQuality::High,
+                    Some("data") => pf_core::AudioQuality::DataSaver,
+                    _ => pf_core::AudioQuality::Max,
+                };
+                self.send_command(Command::SetAudioQuality(q));
+                self.set_prefs(|p| p.audio_quality = q, cx);
+            }
+            "max-all" => {
+                let on = st["on"].as_bool().unwrap_or(true);
+                self.send_command(Command::SetMaxEverything(on));
+                self.set_prefs(|p| p.max_all = on, cx);
+            }
+            _ => {
+                let b = if st["to"].as_str() == Some("smoothest") {
+                    pf_core::VoiceBuffer::Smoothest
+                } else {
+                    pf_core::VoiceBuffer::Lowest
+                };
+                self.send_command(Command::SetVoiceBuffer(b));
+                self.set_prefs(|p| p.voice_buffer = b, cx);
+            }
+        }
     }
 }
