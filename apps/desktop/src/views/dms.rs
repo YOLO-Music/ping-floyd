@@ -69,6 +69,7 @@ impl Shell {
     }
 
     /// The sidebar's Direct messages: a row each, with their picture and an ×.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn render_dm_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dms = &self.chat.dms;
         if dms.is_empty() {
@@ -106,6 +107,19 @@ impl Shell {
                             .focusable()
                             .tab_stop(true),
                     )
+                    .on_key_down({
+                        let (t, w) = (cx.weak_entity(), d.with.clone());
+                        move |e, win, cx| {
+                            if crate::widgets::a11y::is_menu_key(e) {
+                                let pos = win.mouse_position();
+                                t.update(cx, |s, cx| {
+                                    s.menu_by_key = true;
+                                    s.dm_menu(&w, pos, win, cx);
+                                })
+                                .ok();
+                            }
+                        }
+                    })
                     .flex()
                     .flex_1()
                     .items_center()

@@ -21,7 +21,7 @@ use crate::vm::Revised;
 
 pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
 pub use scenes::{SavedVm, SceneCommand};
-pub use vm::{AudioDeviceVm, GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
+pub use vm::{AudioDeviceVm, GateVm, JamStripVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
 /// Insert slots per strip (ADR-030, Logic's count).
 pub const SLOTS: usize = 15;
@@ -266,6 +266,23 @@ pub enum MixerCommand {
     AddDaw,
     /// Scenes and strip presets.
     Scene(SceneCommand),
+    /// The jam room's Mix mode: a rack per track of `song` (empty: Mix off). Each is strip `n` of the jam's,
+    /// after the mixer's own while there's room (16 in all), its slots saved as `rack:jam-<song>-<track>`.
+    JamRacks {
+        song: String,
+        tracks: Vec<JamRack>,
+    },
+}
+
+/// One jam track in Mix mode: its rack's strip plays the track's stem (`EngineInput::Jam`), at its gain and pan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JamRack {
+    /// The song's track id.
+    pub track: String,
+    pub name: String,
+    pub gain_db: f32,
+    /// −1 (left) to 1 (right).
+    pub pan: f32,
 }
 
 /// A strip's mix as the engine takes it.
@@ -290,6 +307,8 @@ pub enum EngineInput {
     Stereo(u16),
     /// Aux slot `n` (an app's sound); past the last, silence.
     Aux(u16),
+    /// Jam stem `n`: a Mix mode track, through this strip's rack.
+    Jam(u16),
 }
 
 /// One slot's insert as the engine loads it.
@@ -540,6 +559,8 @@ impl Strip {
 /// The mixer's state. [`Mixer::apply`] changes it and says what the engine must hear; [`Mixer::vm`] draws it.
 pub struct Mixer {
     strips: Vec<Strip>,
+    /// The jam's Mix mode racks, after `strips` in the engine (as many as fit); the jam track's id in `input.id`.
+    jam: Vec<Strip>,
     next: u32,
     protect: bool,
     /// Where friends and Hear play: the output pair from this channel (0: Out 1 + 2).
@@ -613,6 +634,7 @@ impl Mixer {
             .collect();
         let mut m = Self {
             strips: Vec::new(),
+            jam: Vec::new(),
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
             first_output: st.get("monitorOutput").and_then(|t| t.parse().ok()).unwrap_or(0),
@@ -675,7 +697,71 @@ impl Mixer {
     }
 
     fn layout(&self) -> EngineChange {
-        EngineChange::Strips(self.strips.iter().map(|s| self.engine_strip(s)).collect())
+        let jam = self.jam_shown().iter().enumerate().map(|(k, s)| self.jam_strip(k, s));
+        EngineChange::Strips(self.strips.iter().map(|s| self.engine_strip(s)).chain(jam).collect())
+    }
+
+    /// The jam racks that fit beside the mixer's strips.
+    fn jam_shown(&self) -> &[Strip] {
+        &self.jam[..self.jam.len().min(MAX_STRIPS.saturating_sub(self.strips.len()))]
+    }
+
+    /// Jam rack `k`: stem `k` through its slots, heard and never sent (the engine makes sure of both).
+    fn jam_strip(&self, k: usize, s: &Strip) -> EngineStrip {
+        EngineStrip {
+            input: EngineInput::Jam(k as u16),
+            mix: EngineMix {
+                trim_db: 0.0,
+                fader_db: to_db(s.input.gain),
+                pan: s.input.pan.unwrap_or(0.0),
+                send: false,
+                listen: true,
+                solo: false,
+                mute: false,
+            },
+            instrument: false,
+            gate: None,
+            strong: false,
+            slots: (s.slots.iter())
+                .map(|x| x.as_ref().map(|x| self.engine_slot(&x.saved)))
+                .collect(),
+        }
+    }
+
+    /// The racks for `tracks` of `song`: a kept track keeps its strip (its plug-ins run on), a new one loads its
+    /// saved rack.
+    fn jam_racks(&mut self, song: &str, tracks: Vec<JamRack>, st: &impl Storage) -> Vec<EngineChange> {
+        let mut old = std::mem::take(&mut self.jam);
+        for t in tracks {
+            let key = format!("jam-{song}-{}", t.track);
+            let kept = old.iter().position(|s| s.input.key.as_deref() == Some(&key));
+            let mut strip = if let Some(i) = kept {
+                old.swap_remove(i)
+            } else {
+                let mut input = new_input(t.track, String::new(), false);
+                input.key = Some(key);
+                self.strip_of(input, st)
+            };
+            strip.input.name = Some(t.name);
+            strip.input.gain = from_db(t.gain_db);
+            strip.input.pan = Some(t.pan.clamp(-1.0, 1.0));
+            self.jam.push(strip);
+        }
+        vec![self.layout()]
+    }
+
+    /// The strip at engine place `i`: the mixer's, then the jam's.
+    fn place(&self, i: usize) -> Option<&Strip> {
+        self.strips.get(i).or_else(|| self.jam.get(i - self.strips.len()))
+    }
+
+    fn place_mut(&mut self, i: usize) -> Option<&mut Strip> {
+        let n = self.strips.len();
+        if i < n {
+            self.strips.get_mut(i)
+        } else {
+            self.jam.get_mut(i - n)
+        }
     }
 
     fn monitor(&self) -> bool {
@@ -753,6 +839,12 @@ impl Mixer {
 
     fn at(&self, id: StripId) -> Option<usize> {
         self.strips.iter().position(|s| s.id == id)
+    }
+
+    /// A slot's strip by id, the jam's racks too: its engine place.
+    fn slot_at(&self, id: StripId) -> Option<usize> {
+        self.at(id)
+            .or_else(|| (self.jam.iter().position(|s| s.id == id)).map(|k| self.strips.len() + k))
     }
 
     /// Applies one command, saves what it changed, and gives what the engine must hear.
@@ -845,6 +937,7 @@ impl Mixer {
                 return self.picker_command(cmd, st);
             }
             C::Scene(c) => return self.scene_command(c, st),
+            C::JamRacks { song, tracks } => return self.jam_racks(&song, tracks, st),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
@@ -858,7 +951,7 @@ impl Mixer {
                 uid,
                 state,
             } => {
-                if let Some(Some(s)) = self.strips.get_mut(strip).and_then(|s| s.slots.get_mut(slot))
+                if let Some(Some(s)) = self.place_mut(strip).and_then(|s| s.slots.get_mut(slot))
                     && s.saved.uid == uid
                 {
                     s.saved.state = Some(state);
@@ -873,7 +966,7 @@ impl Mixer {
                 uid,
                 reason,
             } => {
-                if let Some(Some(s)) = self.strips.get_mut(strip).and_then(|s| s.slots.get_mut(slot))
+                if let Some(Some(s)) = self.place_mut(strip).and_then(|s| s.slots.get_mut(slot))
                     && uid.as_ref().is_none_or(|u| *u == s.saved.uid)
                 {
                     s.failed = Some(reason);
@@ -1136,7 +1229,7 @@ impl Mixer {
 
     fn slot_command(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         use MixerCommand as C;
-        let find = |m: &Self, at: SlotAt| m.at(at.strip).filter(|_| at.slot < SLOTS);
+        let find = |m: &Self, at: SlotAt| m.slot_at(at.strip).filter(|_| at.slot < SLOTS);
         let out = match cmd {
             C::Place { at, uid } => {
                 let Some(i) = find(self, at) else { return vec![] };
@@ -1149,7 +1242,7 @@ impl Mixer {
                     failed: None,
                 });
                 let insert = slot.as_ref().map(|s| self.engine_slot(&s.saved));
-                self.strips[i].slots[at.slot] = slot;
+                self.st(i).slots[at.slot] = slot;
                 self.save_rack(i, st);
                 vec![EngineChange::Place {
                     strip: i,
@@ -1159,7 +1252,7 @@ impl Mixer {
             }
             C::Bypass { at, on } => {
                 let Some(i) = find(self, at) else { return vec![] };
-                let Some(s) = &mut self.strips[i].slots[at.slot] else {
+                let Some(s) = &mut self.st(i).slots[at.slot] else {
                     return vec![];
                 };
                 s.saved.bypass = on;
@@ -1171,7 +1264,7 @@ impl Mixer {
                 }]
             }
             C::OpenEditor(at) => match find(self, at) {
-                Some(i) if self.strips[i].slots[at.slot].is_some() => vec![EngineChange::OpenEditor {
+                Some(i) if self.st(i).slots[at.slot].is_some() => vec![EngineChange::OpenEditor {
                     strip: i,
                     slot: at.slot,
                 }],
@@ -1181,16 +1274,16 @@ impl Mixer {
                 let (Some(a), Some(b)) = (find(self, from), find(self, to)) else {
                     return vec![];
                 };
-                if self.strips[a].slots[from.slot].is_none() || (a == b && from.slot == to.slot) {
+                if self.st(a).slots[from.slot].is_none() || (a == b && from.slot == to.slot) {
                     return vec![];
                 }
                 if copy {
-                    let mut slot = self.strips[a].slots[from.slot].clone();
+                    let mut slot = self.st(a).slots[from.slot].clone();
                     if let Some(s) = &mut slot {
                         s.failed = None;
                     }
                     let insert = slot.as_ref().map(|s| self.engine_slot(&s.saved));
-                    self.strips[b].slots[to.slot] = slot;
+                    self.st(b).slots[to.slot] = slot;
                     self.save_rack(b, st);
                     return vec![EngineChange::Place {
                         strip: b,
@@ -1200,7 +1293,7 @@ impl Mixer {
                 }
                 let change = if a == b {
                     // a drag: the dragged one lands at `to`, the ones between shift over
-                    let slots = &mut self.strips[a].slots;
+                    let slots = &mut self.st(a).slots;
                     let mut order: Vec<usize> = (0..SLOTS).collect();
                     if from.slot < to.slot {
                         slots[from.slot..=to.slot].rotate_left(1);
@@ -1211,9 +1304,9 @@ impl Mixer {
                     }
                     EngineChange::Reorder { strip: a, order }
                 } else {
-                    let taken = self.strips[a].slots[from.slot].take();
-                    self.strips[a].slots[from.slot] = self.strips[b].slots[to.slot].take();
-                    self.strips[b].slots[to.slot] = taken;
+                    let taken = self.st(a).slots[from.slot].take();
+                    self.st(a).slots[from.slot] = self.st(b).slots[to.slot].take();
+                    self.st(b).slots[to.slot] = taken;
                     self.save_rack(b, st);
                     EngineChange::Move {
                         from: (a, from.slot),
@@ -1271,7 +1364,7 @@ impl Mixer {
     /// Strip `i`'s plug-ins placed again, so each loads its saved state (the engine keeps a rack whose plug-ins
     /// match, with their running state).
     fn reload(&self, i: usize) -> impl Iterator<Item = EngineChange> + '_ {
-        (self.strips[i].slots.iter().enumerate()).filter_map(move |(k, s)| {
+        (self.place(i).into_iter().flat_map(|s| s.slots.iter().enumerate())).filter_map(move |(k, s)| {
             Some(EngineChange::Place {
                 strip: i,
                 slot: k,
@@ -1280,8 +1373,14 @@ impl Mixer {
         })
     }
 
+    /// The strip at engine place `i`, which a lookup just found.
+    #[allow(clippy::expect_used)] // places come from `slot_at`
+    fn st(&mut self, i: usize) -> &mut Strip {
+        self.place_mut(i).expect("a strip found by its place")
+    }
+
     fn save_rack(&mut self, i: usize, st: &impl Storage) {
-        let s = &mut self.strips[i];
+        let Some(s) = self.place_mut(i) else { return };
         // a random key, as today's app (`crypto.randomUUID()`): a strip's place or id would land on another's rack
         let key = format!("rack:{}", s.input.key.get_or_insert_with(new_key));
         if s.slots.iter().all(Option::is_none) {

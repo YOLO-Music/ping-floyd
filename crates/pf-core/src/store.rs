@@ -508,9 +508,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 speaking,
                 cameras,
                 instruments,
+                shares,
             } => {
                 let c = &mut self.room.call;
-                (c.up, c.speaking, c.cameras, c.instruments) = (up, speaking, cameras, instruments);
+                (c.up, c.speaking, c.cameras, c.instruments, c.shares) = (up, speaking, cameras, instruments, shares);
             }
             Command::SetAudioQuality(q) if q != self.room.call.quality => {
                 self.room.call.quality = q;

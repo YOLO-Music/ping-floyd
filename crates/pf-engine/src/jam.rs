@@ -175,9 +175,11 @@ impl Loader {
             }
             let stem = t.stem.filter(|&k| k < STEMS);
             song.stems |= stem.is_some();
+            // a stem's gain and pan are its strip's fader and pan, after the rack
+            let (gain, pan) = if stem.is_some() { (1.0, 0.0) } else { (t.gain, t.pan) };
             song.tracks.push(Track {
-                gain: t.gain as f32,
-                bal: [(1.0 - t.pan).min(1.0) as f32, (1.0 + t.pan).min(1.0) as f32],
+                gain: gain as f32,
+                bal: [(1.0 - pan).min(1.0) as f32, (1.0 + pan).min(1.0) as f32],
                 mono: t.mono,
                 pieces,
                 stem,
@@ -308,6 +310,16 @@ impl Control {
             self.chains.resize(strip + 1, 0);
         }
         self.chains[strip] = frames;
+        self.send_ahead(false);
+    }
+
+    /// The strips were rebuilt: strip `i` is the old strip `from[i]` (carried, its latency known) or new (none yet).
+    pub(crate) fn remap(&mut self, from: &[Option<usize>]) {
+        let old = std::mem::take(&mut self.chains);
+        self.chains = from
+            .iter()
+            .map(|j| j.and_then(|j| old.get(j).copied()).unwrap_or(0))
+            .collect();
         self.send_ahead(false);
     }
 
@@ -853,7 +865,7 @@ impl Player {
                 n = n.min(b - self.pos);
             }
             if let Some(song) = &self.song {
-                mix(song, self.pos, n as usize, done, &mut l, &mut r);
+                mix(song, self.pos, n as usize, done, &mut l, &mut r, stems.is_some());
                 if let Some(s) = stems.as_deref_mut() {
                     self.mix_stems(song, n as usize, done, frames, s);
                 }
@@ -1037,8 +1049,10 @@ fn mix(
     offset: usize,
     left: &mut Option<&mut [f32]>,
     right: &mut Option<&mut [f32]>,
+    stems: bool,
 ) {
-    for track in song.tracks.iter().filter(|t| t.stem.is_none()) {
+    // without stems (a block past STEM_FRAMES) a stem track plays on the pair, dry, rather than not at all
+    for track in song.tracks.iter().filter(|t| !stems || t.stem.is_none()) {
         mix_track(track, from, frames, offset, left, right);
     }
 }
@@ -1186,6 +1200,21 @@ mod tests {
         assert_eq!(sl[32], ramp[0], "then from its start, as the playhead will be");
         assert_eq!(sr[39], ramp[7]);
         assert_eq!(sr[40], ramp[8], "the playhead wrapped: 8 ahead of 0");
+    }
+
+    #[test]
+    fn without_stems_a_stem_track_plays_on_the_pair() {
+        let (mut ends, mut p) = player();
+        let mut t = track(vec![piece(vec![vec![0.5; 8]], 0, 0, 8)]);
+        t.stem = Some(0);
+        let song = Song {
+            tracks: vec![t],
+            stems: true,
+        };
+        assert!(ends.tx.push(Msg::Song(Arc::new(song))).is_ok());
+        assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
+        let (l, ..) = block(&mut p, 4);
+        assert_eq!(l[0], 0.5, "a block too long for stems still plays it");
     }
 
     #[test]
@@ -1419,7 +1448,7 @@ mod tests {
         assert!(e.tx.push(Msg::Record(true, 1)).is_ok());
         assert!(e.tx.push(Msg::Play(4_800.0, 2_400.0)).is_ok());
         p.begin();
-        p.render(None, None, 128);
+        p.render(None, None, None, 128);
         assert!(e.tx.push(Msg::Record(false, 2)).is_ok());
         p.begin();
         assert_eq!(c.rec.frames.load(Relaxed), 128);

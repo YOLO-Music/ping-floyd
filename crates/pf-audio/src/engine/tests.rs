@@ -965,3 +965,20 @@ fn a_jam_tracks_rack_is_heard_with_the_monitor_off_never_sent_and_never_delays_t
         heard[7 * N]
     );
 }
+
+#[test]
+fn a_soloed_strip_leaves_the_jam_tracks_racks_playing() {
+    let solo = Mix {
+        solo: true,
+        ..listening()
+    };
+    let voice = Strip::new(InputRoute::Mono(0), solo);
+    let jam = Strip::new(InputRoute::Mono(1), listening()).on_jam_track();
+    let (mut engine, _c) = engine_with(vec![voice, jam]);
+    let mut heard = Vec::new();
+    for _ in 0..8 {
+        let mut input = [vec![0.25_f32; N], vec![0.5_f32; N]].concat();
+        heard.extend(block(&mut engine, &mut input, 2));
+    }
+    assert!((heard[8 * N - 1] - 0.75).abs() < 1e-4, "{}", heard[8 * N - 1]);
+}

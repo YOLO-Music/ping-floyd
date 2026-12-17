@@ -1,13 +1,14 @@
 <script>
   // The phone's mixer (mixer.md): a card per strip in a sheet, dB everywhere. Inputs: To call (your mic: its meter, peak
   // readout, Mute). Friends: your own mix of each friend, kept by their name (My ears), and Deafen.
-  // shortcut: no Trim, Scenes or per-input strips yet: the web has one mic and no Low latency engine.
-  import { core, send, me, micLevel } from './core.svelte.js';
+  // The web has one input, so no per-input strips or Low latency: Trim and Mute on To call, and Scenes (the mix as pf-core keeps it).
+  // shortcut: a scene loads without asking, renames aren't there (delete and save again), and it doesn't sync to an account yet.
+  import { core, send, me, micLevel, mixer, setTrim, scenes, saveScene, deleteScene, loadScene } from './core.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();
-  let view = $state(localStorage.mixerTab === 'friends' ? 'friends' : 'inputs');
+  let view = $state(['friends', 'scenes'].includes(localStorage.mixerTab) ? localStorage.mixerTab : 'inputs');
   $effect(() => void (localStorage.mixerTab = view));
 
   const self = $derived(me());
@@ -34,6 +35,12 @@
     tick();
     return () => cancelAnimationFrame(frame);
   });
+  let sceneName = $state('');
+  let status = $state('');
+  const save = () => {
+    status = saveScene(sceneName) ? 'Saved' : 'Up to 12 scenes: delete one first';
+    sceneName = '';
+  };
   const meterPct = $derived(Math.max(0, ((toDb(level) - FLOOR) / -FLOOR) * 100));
 </script>
 
@@ -42,6 +49,7 @@
     <div class="seg" role="group" aria-label="View">
       <button aria-pressed={view === 'inputs'} onclick={() => (view = 'inputs')}>Inputs</button>
       <button aria-pressed={view === 'friends'} onclick={() => (view = 'friends')}>Friends</button>
+      <button aria-pressed={view === 'scenes'} onclick={() => (view = 'scenes')}>Scenes</button>
     </div>
 
     {#if view === 'inputs'}
@@ -49,12 +57,34 @@
         <h3>To call</h3>
         <div class="meter" role="meter" aria-label="Mic level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}><i style:width="{meterPct}%"></i></div>
         <div class="row">
+          <label for="trim">Trim</label>
+          <input id="trim" type="range" min="-24" max="24" step="0.5" aria-label="Trim" value={mixer.trim} oninput={(e) => setTrim(+e.currentTarget.value)} />
+          <output>{mixer.trim > 0 ? '+' : ''}{mixer.trim.toFixed(1)} dB</output>
+          <button class="icon" aria-label="Reset trim" disabled={mixer.trim === 0} onclick={() => setTrim(0)}><Icon name="x" /></button>
+        </div>
+        <div class="row">
           <button class="peak" class:hot={toDb(peak) > -6} title="Highest peak: tap to reset" onclick={() => (peak = 0)}>Peak {text(peak)}</button>
           <button class="icon" aria-pressed={self?.muted} aria-label={self?.muted ? 'Unmute' : 'Mute'} onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}
             ><Icon name={self?.muted ? 'mic-off' : 'mic'} /></button
           >
         </div>
       </section>
+    {:else if view === 'scenes'}
+      <form class="row" onsubmit={(e) => (e.preventDefault(), save())}>
+        <input type="text" aria-label="Scene name" placeholder="Scene name" maxlength="40" bind:value={sceneName} />
+        <button class="primary">Save current</button>
+      </form>
+      {#if status}<p class="empty" role="status">{status}</p>{/if}
+      <ul class="chips">
+        {#each scenes.list as s (s.id)}
+          <li>
+            <button class="chip play" onclick={() => (loadScene(s.id), (status = `Loaded ${s.name}`))}>{s.name}</button>
+            <button class="chip icon" aria-label={`Delete ${s.name}`} onclick={() => deleteScene(s.id)}><Icon name="x" /></button>
+          </li>
+        {:else}
+          <li class="empty">No scenes yet. Save the mix to bring it back later.</li>
+        {/each}
+      </ul>
     {:else}
       <div class="row">
         <button aria-pressed={call.instruments_off} onclick={() => send('setInstrumentsOff', !call.instruments_off)}>Mute friends' instruments</button>

@@ -26,6 +26,8 @@ pub struct Player {
     looped: Option<(f64, f64)>,
     /// Your solo (track ids): only these play while any is soloed.
     solo: Vec<serde_json::Value>,
+    /// Mix mode: each track (its id as JSON text) with a rack plays into this stem.
+    stems: Vec<(String, usize)>,
 }
 
 impl Player {
@@ -65,10 +67,37 @@ impl Player {
             .map(|t| {
                 let mut j = track(t);
                 j.mute |= !self.solo.is_empty() && !self.solo.contains(&t.id);
+                let id = t.id.to_string();
+                j.stem = self.stems.iter().find(|(k, _)| *k == id).map(|&(_, n)| n);
                 j
             })
             .collect();
         self.send(&Request::JamSong { tracks });
+    }
+
+    /// Mix mode's stems (track id as JSON text, stem): the song goes again when they changed.
+    pub fn stems(&mut self, stems: Vec<(String, usize)>) {
+        if stems != self.stems {
+            self.stems = stems;
+            self.send_song();
+        }
+    }
+
+    /// The song's tracks as the engine plays them.
+    pub fn tracks(&self) -> &[TrackPlan] {
+        &self.plan
+    }
+
+    /// Tells the mixer (Mix mode's racks, its slots).
+    pub fn mixer(&self, cmd: MixerCommand) {
+        if let Some(m) = &self.mixer {
+            let _ = m.send(cmd);
+        }
+    }
+
+    /// The mixer's view, as it changes.
+    pub fn mixer_vms(&self) -> Option<watch::Receiver<MixerVm>> {
+        self.strips.clone()
     }
 
     /// A song opened (or closed): the device opens for it (or may close).

@@ -1,10 +1,10 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
-import init, { App, roomUrl, fileLine } from './pkg/pf_wasm.js';
+import init, { App, roomUrl, fileLine, scenesFrom } from './pkg/pf_wasm.js';
 export { fileLine };
 
 export const core = $state({
   ready: false,
-  room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [], cameras: [] } },
+  room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [], cameras: [], instruments: [], shares: [] } },
   chat: { channels: [], dms: [], search: null },
   people: { members: [], offline: [] },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
@@ -103,12 +103,15 @@ const deviceLabel = () => {
 
 export async function start() {
   await init();
+  scenes.list = JSON.parse(scenesFrom(localStorage.scenes ?? null));
   app = new App(
     (kind, json) => {
       const v = JSON.parse(json);
       if (kind === 'event') onEvent(v);
       else if (kind === 'accountEvent') onAccount(v);
       else core[kind] = v;
+      // a share we watch that ended is no longer watched (pf-wasm forgets it the same way)
+      if (kind === 'room') watching.ids = watching.ids.filter((i) => v.call.shares.includes(i));
       if (kind === 'account') onAccountVm(v);
     },
     location.origin,
@@ -169,8 +172,43 @@ export function setSpeaker(on) {
   app.setSpeaker(iphone && on);
 }
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
-export const openMic = () => app.openMic();
-export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false)); // the camera closes with the mic
+export const openMic = async () => (await app.openMic(), app.setTrim(mixer.trim));
+/** The To call strip's Trim in dB (±24, kept per device): the mixer's input gain; 0 sends the mic direct. */
+export const mixer = $state({ trim: Math.max(-24, Math.min(24, Number(localStorage.trim) || 0)) });
+export function setTrim(db) {
+  mixer.trim = db;
+  localStorage.trim = db;
+  app?.setTrim(db);
+}
+/** Saved scenes (pf-core's shapes, `localStorage.scenes`: a scene is the inputs and Protect, as on the computer). The web has
+ * one input, the To call mic: its Trim and Mute. Saving fails (false) at 12 scenes or when pf-core rejects the scene. */
+export const scenes = $state({ list: [] }); // read in start(), once pf-wasm is up
+const uuid = () => {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+};
+const keepScenes = (list) => {
+  const kept = JSON.parse(scenesFrom(JSON.stringify(list)));
+  if (kept.length !== list.length) return false;
+  scenes.list = kept;
+  localStorage.scenes = JSON.stringify(kept);
+  return true;
+};
+export const saveScene = (name) => {
+  const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: true };
+  return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input] }]);
+};
+export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
+export function loadScene(id) {
+  const i = scenes.list.find((s) => s.id === id)?.inputs[0];
+  if (!i) return;
+  setTrim(i.trim ?? 0);
+  if (!!i.muted !== !!me()?.muted) send('setMic', { muted: !!i.muted, deafened: !!me()?.deafened });
+}
+export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
 /** The camera: on in a call (its own tap), sent to every friend; a refusal says so as a notice. */
 export const camera = $state({ on: false });
 export async function setCamera(on) {
@@ -183,6 +221,47 @@ export async function setCamera(on) {
     notice(`Camera: ${e?.message || e}`);
   }
 }
+/** Screen share (#978): a browser with getDisplayMedia sends its screen (not an iPhone's, which has none) to the friends who
+ * watch it; res and fps are the chips' choices, kept per device. */
+export const canShare = !iphone && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+export const SHARE_SIZES = { 720: [1280, 720], 1080: [1920, 1080], 1440: [2560, 1440], source: [0, 0] };
+export const share = $state({
+  on: false,
+  /** the share has sound: the browser offered it (a tab or the whole screen on Chrome, not a window) */
+  sound: false,
+  include: localStorage.shareSound !== 'off',
+  res: localStorage.shareRes in SHARE_SIZES ? localStorage.shareRes : '1080',
+  fps: ['15', '30', '60'].includes(localStorage.shareFps) ? localStorage.shareFps : '60'
+});
+export function setShare(change) {
+  Object.assign(share, change);
+  localStorage.shareRes = share.res;
+  localStorage.shareFps = share.fps;
+  localStorage.shareSound = share.include ? 'on' : 'off';
+}
+/** Opens the browser's screen picker (in a tap) and sends the pick to the friends who watch; a refusal says so. */
+export async function startShare() {
+  try {
+    const [w, h] = SHARE_SIZES[share.res];
+    share.sound = await app.openShare(w, h, +share.fps, share.include, () => (share.on = share.sound = false));
+    share.on = true;
+    if (!me()?.voice) stopShare(); // left the call while the browser asked
+  } catch (e) {
+    if (e?.name !== 'NotAllowedError') notice(`Share: ${e?.message || e}`); // Cancel in the picker is no error
+  }
+}
+export function stopShare() {
+  app?.closeShare();
+  share.on = share.sound = false;
+}
+/** The friends whose share we watch (they send it only to those who do). */
+export const watching = $state({ ids: [] });
+export function watch(id, on) {
+  app.watch(id, on);
+  watching.ids = on ? [...watching.ids, id] : watching.ids.filter((i) => i !== id);
+}
+export const myShare = () => app.myShare();
+export const shareOf = (id) => app.share(id);
 /** The mic's peak now, 0 to 1 (the mixer's meter). */
 export const micLevel = () => app.micLevel();
 export const myCamera = () => app.myCamera();
