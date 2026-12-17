@@ -18,22 +18,102 @@ pub fn flac_bytes<C: AsRef<[f32]>>(channels: &[C], rate: u32) -> Result<Vec<u8>,
     }
     let mut w = Bits::default();
     w.out.reserve(n * channels.len() * 2); // ~2 of a sample's 3 bytes
+    head(&mut w, rate, channels.len(), n as u64);
+    for (f, at) in (0..n).step_by(BLOCK).enumerate() {
+        frame(&mut w, channels, f as u64, at..n.min(at + BLOCK), rate);
+    }
+    Ok(w.out)
+}
+
+/// "fLaC" and STREAMINFO for `n` samples (0: not known, which decoders read to the end).
+fn head(w: &mut Bits, rate: u32, channels: usize, n: u64) {
     w.out.extend_from_slice(b"fLaC");
     w.put(1 << 7, 8); // the last metadata block, STREAMINFO
     w.put(34, 24);
     w.put(BLOCK as u64, 16);
     w.put(BLOCK as u64, 16);
     w.put(0, 48); // frame sizes unknown
-    w.put(u64::from(rate), 20);
-    w.put(channels.len() as u64 - 1, 3);
-    w.put(u64::from(BITS - 1), 5);
-    w.put(n as u64, 36);
+    w.out.extend_from_slice(&info(rate, channels, n));
     w.put(0, 64);
     w.put(0, 64); // MD5 not computed
-    for (f, at) in (0..n).step_by(BLOCK).enumerate() {
-        frame(&mut w, channels, f as u64, at..n.min(at + BLOCK), rate);
+}
+
+/// STREAMINFO's rate, channels, bits and length: the 8 bytes at [`FLAC_LENGTH_AT`].
+fn info(rate: u32, channels: usize, n: u64) -> [u8; 8] {
+    let v =
+        (u64::from(rate) << 44) | ((channels as u64 - 1) << 41) | (u64::from(BITS - 1) << 36) | (n & ((1 << 36) - 1));
+    v.to_be_bytes()
+}
+
+/// Where a file's length sits: [`FlacStream::finish`]'s bytes go there.
+pub const FLAC_LENGTH_AT: u64 = 18;
+
+/// A 24-bit FLAC written as it records (a take): frames as their samples come, so a crash keeps all but the last
+/// frame (its STREAMINFO says the length isn't known), and the length written over [`FLAC_LENGTH_AT`] at the end.
+pub struct FlacStream {
+    rate: u32,
+    held: Vec<Vec<f32>>,
+    frames: u64,
+    total: u64,
+}
+
+impl FlacStream {
+    /// 1 or 2 channels at `rate` Hz.
+    pub fn new(channels: usize, rate: u32) -> Result<Self, Error> {
+        if !(1..=2).contains(&channels) || !(1..1 << 20).contains(&rate) {
+            return Err(Error::Unsupported("FLAC rate or channels"));
+        }
+        Ok(Self {
+            rate,
+            held: vec![Vec::with_capacity(BLOCK); channels],
+            frames: 0,
+            total: 0,
+        })
     }
-    Ok(w.out)
+
+    /// The file's first bytes.
+    pub fn head(&self) -> Vec<u8> {
+        let mut w = Bits::default();
+        head(&mut w, self.rate, self.held.len(), 0);
+        w.out
+    }
+
+    /// Adds samples, a slice per channel (the shortest sets how many); gives the bytes of the frames now whole.
+    pub fn push(&mut self, channels: &[&[f32]]) -> Vec<u8> {
+        let n = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        let mut w = Bits::default();
+        let mut at = 0;
+        while at < n {
+            let take = (BLOCK - self.held[0].len()).min(n - at);
+            for (h, c) in self.held.iter_mut().zip(channels.iter().cycle()) {
+                h.extend_from_slice(&c[at..at + take]);
+            }
+            at += take;
+            if self.held[0].len() == BLOCK {
+                self.frame(&mut w);
+            }
+        }
+        w.out
+    }
+
+    /// The last (short) frame's bytes, and the 8 bytes to write at [`FLAC_LENGTH_AT`].
+    pub fn finish(&mut self) -> (Vec<u8>, [u8; 8]) {
+        let mut w = Bits::default();
+        if !self.held[0].is_empty() {
+            self.frame(&mut w);
+        }
+        (w.out, info(self.rate, self.held.len(), self.total))
+    }
+
+    fn frame(&mut self, w: &mut Bits) {
+        let len = self.held[0].len();
+        frame(w, &self.held, self.frames, 0..len, self.rate);
+        self.frames += 1;
+        self.total += len as u64;
+        for h in &mut self.held {
+            h.clear();
+        }
+    }
 }
 
 /// One frame of `range`, each channel's block converted to 24-bit here (not the whole input at once).
@@ -287,5 +367,39 @@ mod tests {
         assert_eq!(utf8(0x20AC), [0xE2, 0x82, 0xAC]); // "€"
         assert_eq!(crc8(b"123456789"), 0xF4); // CRC-8 (poly 0x07) check value
         assert_eq!(crc16(b"123456789"), 0xFEE8); // CRC-16/UMTS (poly 0x8005) check value
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    /// Streamed in odd pieces and patched, it is the whole-buffer file byte for byte; unpatched it still decodes.
+    #[test]
+    fn a_streamed_flac_equals_the_whole_one() {
+        let l: Vec<f32> = (0..10_000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        let r: Vec<f32> = l.iter().map(|x| -x).collect();
+        let whole = flac_bytes(&[&l, &r], 48_000).unwrap();
+        let mut s = FlacStream::new(2, 48_000).unwrap();
+        let mut file = s.head();
+        for piece in [0..1, 1..4_097, 4_097..9_000, 9_000..10_000] {
+            file.extend(s.push(&[&l[piece.clone()], &r[piece]]));
+        }
+        let cut = file.clone();
+        let (last, length) = s.finish();
+        file.extend(last);
+        file[FLAC_LENGTH_AT as usize..FLAC_LENGTH_AT as usize + 8].copy_from_slice(&length);
+        assert_eq!(file, whole);
+        // a crash: no last frame, no length; what was written reads back
+        let got = crate::decode(cut, Some("flac")).unwrap();
+        assert_eq!(got.samples.len(), 2 * 8_192);
+        // mono: one slice
+        let mut m = FlacStream::new(1, 48_000).unwrap();
+        let mut one = m.head();
+        one.extend(m.push(&[&l]));
+        let (last, length) = m.finish();
+        one.extend(last);
+        one[18..26].copy_from_slice(&length);
+        assert_eq!(one, flac_bytes(&[&l], 48_000).unwrap());
     }
 }

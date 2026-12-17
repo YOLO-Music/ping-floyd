@@ -14,9 +14,9 @@ pub fn show<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender
         // move to the UNUserNotificationCenter delegate once Next is always bundled
         std::thread::spawn(move || {
             // only the first call sets it; later ones say so, which is fine
-            let _ = mac_notification_sys::set_application(&mac_notification_sys::get_bundle_identifier_or_default(
-                crate::APP_NAME,
-            ));
+            // our id, set once: looking it up runs an AppleScript, which belongs on the main thread
+            static APP: std::sync::Once = std::sync::Once::new();
+            APP.call_once(|| drop(mac_notification_sys::set_application(crate::APP_ID)));
             let mut n = mac_notification_sys::Notification::new();
             n.title(&title).message(&body).wait_for_click(true);
             match n.send() {

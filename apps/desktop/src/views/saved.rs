@@ -172,11 +172,14 @@ impl Shell {
             let text = format!("Reminder: {}: {}", s.name, s.snippet);
             self.announcer.say(&text);
             self.notice = Some(text);
-            self.notify_ui.toast(
-                &format!("Reminder: {}", s.name),
-                &s.snippet,
-                Target::Channel(s.channel.clone()),
-            );
+            // another room's: the click only brings the window forward (no channel has an empty name)
+            let channel = if self.saved_here(s) {
+                s.channel.clone()
+            } else {
+                String::new()
+            };
+            self.notify_ui
+                .remind(&format!("Reminder: {}", s.name), &s.snippet, Target::Channel(channel));
         }
         cx.notify();
     }
@@ -196,8 +199,7 @@ impl Shell {
         };
         self.close_modal(window, cx);
         if let Some(c) = self.chat.channels.iter().position(|c| c.name == s.channel) {
-            self.people_ui.dm = None;
-            self.open_channel(c, cx);
+            self.show_channel(c, cx);
             self.jump_to(&s.id, cx);
         }
     }
@@ -243,11 +245,12 @@ impl Shell {
             .py_1()
             .rounded(px(4.))
             .hover(|s| s.bg(rgb(pal().row)))
-            .child(label);
+            .child(label.clone());
         jump = if here {
             jump.on_click(cx.listener(move |s, _, w, cx| s.open_saved(i, w, cx)))
         } else {
-            jump.text_color(rgb(pal().muted)).aria_label("Saved in another room")
+            jump.text_color(rgb(pal().muted))
+                .aria_label(format!("{label}, saved in another room"))
         };
         let when = if m.done.is_some() {
             "Reminder sent".to_owned()
