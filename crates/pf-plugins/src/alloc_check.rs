@@ -19,7 +19,6 @@ pub(crate) use mac::count;
 
 #[cfg(all(target_os = "macos", debug_assertions))]
 mod mac {
-    use std::ffi::c_void;
     use std::sync::OnceLock;
 
     use libc::{pthread_getspecific, pthread_key_t, pthread_setspecific};
@@ -48,7 +47,7 @@ mod mac {
             unsafe {
                 let n = pthread_getspecific(*key) as usize;
                 if n != 0 {
-                    pthread_setspecific(*key, (n + 1) as *const c_void);
+                    pthread_setspecific(*key, std::ptr::without_provenance(n + 1));
                 }
             }
         }
@@ -63,8 +62,9 @@ mod mac {
             if libc::pthread_key_create(&raw mut key, None) != 0 {
                 return None;
             }
-            if (*(&raw const malloc_logger)).is_none() {
-                *(&raw mut malloc_logger) = Some(log);
+            let current = malloc_logger;
+            if current.is_none() {
+                malloc_logger = Some(log);
             }
         }
         Some(key)
@@ -75,7 +75,7 @@ mod mac {
             return (f(), 0);
         };
         // SAFETY: our own key; the slot holds an integer.
-        unsafe { pthread_setspecific(key, 1 as *const c_void) };
+        unsafe { pthread_setspecific(key, std::ptr::without_provenance(1)) };
         let r = f();
         // SAFETY: as above.
         let n = unsafe {
@@ -99,13 +99,13 @@ mod mac {
             let (p, n) = count(|| unsafe { libc::realloc(p, 100_000) });
             assert_eq!(n, 1, "realloc");
             // SAFETY: as above.
-            let (_, n) = count(|| unsafe { libc::free(p) });
+            let ((), n) = count(|| unsafe { libc::free(p) });
             assert_eq!(n, 0, "a free isn't an allocation");
             let (v, n) = count(|| Vec::<u8>::with_capacity(4096));
             assert_eq!(n, 1, "Rust's allocator (malloc)");
             drop(v);
             let worker = std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_millis(50)));
-            let (_, n) = count(|| {
+            let ((), n) = count(|| {
                 for _ in 0..1000 {
                     drop(std::hint::black_box(Box::new(1_u64)));
                 }

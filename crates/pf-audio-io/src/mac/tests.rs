@@ -166,8 +166,7 @@ impl AudioCallback for Clicker {
     }
 }
 
-/// VB-Cable at 48 kHz, to write zeros to while other apps may hold it too.
-fn vb_cable_shared() -> DeviceInfo {
+fn vb_cable() -> DeviceInfo {
     let vb = CoreAudio
         .devices()
         .unwrap()
@@ -179,12 +178,6 @@ fn vb_cable_shared() -> DeviceInfo {
         [SampleRate::ENGINE],
         "VB-Cable must already run at 48 kHz"
     );
-    vb
-}
-
-/// VB-Cable with no other client, for the loop measurements.
-fn vb_cable() -> DeviceInfo {
-    let vb = vb_cable_shared();
     let busy = get(
         find(&vb.id).unwrap(),
         kAudioDevicePropertyDeviceIsRunningSomewhere,
@@ -306,7 +299,7 @@ fn a_device_rate_change_is_counted() {
 #[test]
 #[ignore = "needs VB-Cable"]
 fn a_stopped_device_ends_the_stream() {
-    let vb = vb_cable_shared();
+    let vb = vb_cable();
     let config = StreamConfig {
         sample_rate: SampleRate::ENGINE,
         buffer: BufferSize::F128,
@@ -395,7 +388,7 @@ fn flush_to_zero_on_the_io_thread() {
         "subnormals stick unflushed and flush to zero inside"
     );
 
-    let vb = vb_cable_shared();
+    let vb = vb_cable();
     let tail = Tail {
         state: [1e-30; 64], // normal, and below f32's normal range about 0.4 s in
         fpcr_inside: Arc::default(),

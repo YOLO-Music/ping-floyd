@@ -349,7 +349,7 @@ impl Plugin {
     }
 
     /// Every parameter: (id, step count (0: continuous), flags, default).
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(crate) fn params(&self) -> Vec<(ParamId, i32, i32, f64)> {
         use vst3::Steinberg::Vst::ParameterInfo;
         // SAFETY: a live controller; ParameterInfo is plain data the call fills in.
