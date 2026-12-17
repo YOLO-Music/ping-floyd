@@ -404,7 +404,7 @@ pub enum JamReq {
         lane: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[serde(with = "crate::double_option")]
-        #[ts(type = "Array<CompPiece> | null", optional)]
+        #[ts(type = "Array<import('./CompPiece').CompPiece> | null", optional)]
         comp: Option<Option<Vec<CompPiece>>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gain: Option<f64>,
