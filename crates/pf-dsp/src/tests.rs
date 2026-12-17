@@ -3,7 +3,7 @@
 
 #![allow(clippy::float_cmp)] // exact values are the point of these tests
 
-use crate::{Denoise, Fx, Gate, GateParams, Kernel, Protect, ProtectParams, SoftClip};
+use crate::{AutoLevel, Denoise, Fx, Gate, GateParams, Kernel, Protect, ProtectParams, SoftClip};
 use assert_no_alloc::assert_no_alloc;
 
 pub(crate) const SR: f32 = 48_000.0;
@@ -82,6 +82,11 @@ fn ten_minutes_of_random_input_through_the_gate() {
     soak(Fx::new(Gate::new(SR, p.clone())), |rng| {
         p.threshold.set(-100.0 * rng.unit());
     });
+}
+
+#[test]
+fn ten_minutes_of_random_input_through_auto_level() {
+    soak(Fx::new(AutoLevel::new(SR)), |_| {});
 }
 
 #[test]

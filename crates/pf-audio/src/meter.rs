@@ -21,6 +21,8 @@ pub struct Level {
     pub rms: f32,
     /// The raw input's peak before the trim (the converter-clipping check), held 100 ms.
     pub input_peak: f32,
+    /// The gain Auto level applies now, dB (0 without it or off).
+    pub auto_db: f32,
 }
 
 #[derive(Default)]
@@ -28,11 +30,17 @@ pub(crate) struct StripMeter {
     peak: AtomicU32,
     rms: AtomicU32,
     input_peak: AtomicU32,
+    auto_db: AtomicU32,
 }
 
 impl StripMeter {
+    /// The gain Auto level applies now, dB.
+    pub(crate) fn put_auto(&self, db: f32) {
+        self.auto_db.store(db.to_bits(), Relaxed);
+    }
+
     fn clear(&self) {
-        for a in [&self.peak, &self.rms, &self.input_peak] {
+        for a in [&self.peak, &self.rms, &self.input_peak, &self.auto_db] {
             a.store(0, Relaxed);
         }
     }
@@ -63,6 +71,7 @@ impl Meters {
             peak: load(&m.peak),
             rms: load(&m.rms),
             input_peak: load(&m.input_peak),
+            auto_db: load(&m.auto_db),
         })
     }
 
