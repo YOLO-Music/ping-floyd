@@ -278,6 +278,13 @@ try {
   await a.evaluate(`const r = $('.mixer .card input[type=range]'); r.value = -20; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check("Mixer: a friend's fader sets their volume in dB", await a.until(`return $('.mixer .card output').textContent === '-20.0 dB'`));
   await a.key('Escape');
+  // the soundboard picker: a sound added to the board shows as a chip; a tap plays it (the core relays it; the player is muted)
+  await a.tap('.voice-bar .board-btn');
+  check('Soundboard: a sheet with Board and Add sounds, an empty board says so', await a.until(`return !!$('dialog.sheet[aria-label=Soundboard] .seg') && $('.board .empty')?.textContent.includes('No sounds')`));
+  check("Soundboard: the Friends' sounds switch is a toggle, on by default", await a.evaluate(`return $('.board .toggle').getAttribute('aria-pressed') === 'true'`));
+  await a.evaluate(`$$('.board .seg button').find((x) => x.textContent === 'Add sounds').click()`);
+  check('Soundboard: Add sounds has a search box', await a.until(`return !!$('.board input[type=search]')`));
+  await a.key('Escape');
   check('iPhone: a friend plays through Web Audio (no <audio>), the Speaker button shows', await a.evaluate(`return $$('audio').length === 0 && $('.voice-bar .speaker')?.getAttribute('aria-pressed') === 'true'`));
   check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
   await a.tap('.voice-bar .speaker');

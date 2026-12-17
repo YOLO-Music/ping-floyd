@@ -124,6 +124,7 @@ impl Handle {
             m.meter = (|| {
                 let ctx = AudioContext::new().ok()?;
                 let an = ctx.create_analyser().ok()?;
+                an.set_fft_size(256); // a peak needs no more
                 ctx.create_media_stream_source(&mic)
                     .ok()?
                     .connect_with_audio_node(&an)
@@ -132,7 +133,9 @@ impl Handle {
             })();
         }
         let Some((ctx, an)) = &m.meter else { return 0.0 };
-        let _ = ctx.resume();
+        if ctx.state() != web_sys::AudioContextState::Running {
+            let _ = ctx.resume();
+        }
         let mut buf = vec![0.0f32; an.fft_size() as usize];
         an.get_float_time_domain_data(&mut buf);
         f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs())))
