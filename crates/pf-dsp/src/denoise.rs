@@ -2,8 +2,15 @@
 //! (480 samples at 48 kHz), so it adds 10 ms of delay: input is gathered a frame at a time and the last
 //! finished frame is played out meanwhile. The model is compiled in, so loading can't fail.
 
+use std::cell::Cell;
+
 use crate::Kernel;
 use nnnoiseless::DenoiseState;
+
+thread_local! {
+    /// The network has run on this thread, so its FFT plans are made.
+    static WARM: Cell<bool> = const { Cell::new(false) };
+}
 
 /// `RNNoise`'s frame: 10 ms at 48 kHz.
 const FRAME: usize = DenoiseState::FRAME_SIZE;
@@ -35,6 +42,22 @@ impl Denoise {
     }
 }
 
+impl Denoise {
+    /// Runs the network once on this thread. `nnnoiseless`'s FFT planner is per thread and allocates the first time
+    /// it runs there, so an audio thread calls this as its stream starts, not at a strip's first Strong frame
+    /// (#979). Allocates, the first time on a thread only.
+    pub fn warm_thread() {
+        if WARM.get() {
+            return; // nothing to do, and nothing allocated
+        }
+        let mut state = DenoiseState::new();
+        let input: [f32; FRAME] = std::array::from_fn(|i| 1_000.0 * (i as f32 * 0.05).sin());
+        let mut output = [0.0; FRAME];
+        state.process_frame(&mut output, &input);
+        WARM.set(true);
+    }
+}
+
 impl Default for Denoise {
     fn default() -> Self {
         Self::new()
@@ -55,6 +78,7 @@ impl Kernel for Denoise {
                     output.fill(0.0);
                 } else {
                     state.process_frame(output, input);
+                    WARM.set(true);
                 }
             }
         }

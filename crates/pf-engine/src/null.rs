@@ -65,6 +65,7 @@ impl Backend for Null {
             outputs: 2,
             sample_rates: vec![SampleRate::ENGINE],
             buffer_sizes: vec![BufferSize::F64, BufferSize::F128, BufferSize::F256],
+            input_names: vec!["In 1 (tone)".into(), "In 2".into()],
         }])
     }
 

@@ -224,6 +224,10 @@ fn describe(driver: &Driver, name: String) -> Result<DeviceInfo, Error> {
         outputs: u16::try_from(outputs.max(0)).unwrap_or(u16::MAX),
         sample_rates: rates.map(SampleRate).collect(),
         buffer_sizes: asio_sizes(min, max, preferred, granularity),
+        // a driver that names no input gives an empty name: the list stays one per input
+        input_names: (0..inputs.max(0))
+            .map(|c| driver.channel(true, c).map_or_else(|_| String::new(), |(_, n)| n))
+            .collect(),
     })
 }
 
