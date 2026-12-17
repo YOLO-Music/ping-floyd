@@ -2,7 +2,9 @@
 name: Rewrite CI
 on:
   pull_request:
-    branches: [rewrite]
+    # rw/** too: a PR stacked on another PR's branch gets CI from the start, and its checks (on the head commit)
+    # still count once GitHub retargets it to `rewrite`; a retarget alone is an `edited` event, which runs nothing
+    branches: [rewrite, 'rw/**']
   push:
     branches: [rewrite]
   workflow_dispatch: # run the installer builds on demand, e.g. on a PR branch
