@@ -51,6 +51,15 @@ fn main() -> anyhow::Result<()> {
     let failed_in = failed.clone();
     application().run(move |cx| {
         bind_text_field_keys(cx);
+        pf_desktop::views::bind_keys(cx);
+        // macOS keeps an app alive with no window, and the Store would stay in the room: closing the window quits (Windows does
+        // this already). shortcut: no tray yet; when one lands, closing hides the window and Quit is the tray's.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

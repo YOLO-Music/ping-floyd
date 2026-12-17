@@ -1,5 +1,6 @@
 //! Rooms joined on this device and the name last used, in Next's own settings folder (ADR-003, ADR-040).
 //! `rooms.json` has today's `localStorage.rooms` shape: `[{address, password, t}]`, newest first.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -31,6 +32,8 @@ pub struct Saved {
     pub rooms: Vec<SavedRoom>,
     /// The name last used.
     pub name: String,
+    /// Admin keys by room URL.
+    keys: BTreeMap<String, String>,
 }
 
 /// A room's id: a room name is case-less, a host's address stays as typed.
@@ -41,7 +44,8 @@ pub fn room_id(address: &str) -> String {
 }
 
 /// A name is a room on the room server; a dot or colon means a friend hosting.
-fn is_room(address: &str) -> bool {
+#[must_use]
+pub fn is_room(address: &str) -> bool {
     !address.contains(['.', ':'])
 }
 
@@ -60,29 +64,85 @@ pub fn room_url(server: &str, address: &str) -> RoomUrl {
     })
 }
 
+/// Writes `bytes` to `path` through a temp file and a rename, so a crash leaves the old file or the new one, never half.
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)
+}
+
+/// Reads a JSON file. A file that is missing is the default. One that won't parse is set aside as `<file>.bad-<ms>`
+/// (never overwritten by the next save) and the default is used.
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(text) = fs::read_to_string(path) else {
+        return T::default();
+    };
+    serde_json::from_str(&text).unwrap_or_else(|e| {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let bad = path.with_extension(format!("json.bad-{ms}"));
+        tracing::warn!("{} is damaged ({e}); kept as {}", path.display(), bad.display());
+        if let Err(e) = fs::rename(path, &bad) {
+            tracing::warn!("setting it aside: {e}");
+        }
+        T::default()
+    })
+}
+
+/// Why `address` can't be a room, in today's words (connect.ts `addressError`); `None` when it can.
+#[must_use]
+pub fn address_error(address: &str) -> Option<&'static str> {
+    let a = address.trim();
+    if a.is_empty() {
+        return Some("Enter a room name or the host's address, or host a server yourself.");
+    }
+    if a.contains("#join=") {
+        return Some("That invite link isn't valid: ask for a new one.");
+    }
+    let name_ok = a.len() <= 40 && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if is_room(a) && !name_ok {
+        return Some("Room names use letters, numbers and dashes (up to 40).");
+    }
+    None
+}
+
 impl Saved {
-    /// Reads `dir`; a missing or broken file is an empty list (nothing to lose, the next save rewrites it).
+    /// Reads `dir`. A missing file is an empty list; a damaged one is kept as `.bad-<time>` and not overwritten.
     #[must_use]
     pub fn load(dir: &Path) -> Self {
-        let rooms = fs::read_to_string(dir.join("rooms.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
         let name = fs::read_to_string(dir.join("name.txt"))
             .unwrap_or_default()
             .trim()
             .to_string();
         Self {
             dir: dir.to_path_buf(),
-            rooms,
+            rooms: read_json(&dir.join("rooms.json")),
             name,
+            keys: read_json(&dir.join("admin-keys.json")),
         }
+    }
+
+    /// The saved room the user typed, ignoring case (a host's address is kept as typed).
+    #[must_use]
+    pub fn find(&self, typed: &str) -> Option<&SavedRoom> {
+        let id = room_id(typed);
+        self.rooms.iter().find(|r| r.address.eq_ignore_ascii_case(&id))
+    }
+
+    /// The room to open at launch: the newest, if it is a named room (a friend's host is often off and would sit retrying
+    /// every launch) and a name is saved (boot.js).
+    #[must_use]
+    pub fn launch(&self) -> Option<&SavedRoom> {
+        self.rooms
+            .first()
+            .filter(|r| is_room(&r.address) && !self.name.is_empty())
     }
 
     /// Puts a room first (replacing its older entry) and remembers the name.
     pub fn remember(&mut self, address: &str, password: &str, name: &str, now_ms: u64) -> io::Result<()> {
         let id = room_id(address);
-        self.rooms.retain(|r| r.address != id);
+        self.rooms.retain(|r| !r.address.eq_ignore_ascii_case(&id));
         self.rooms.insert(
             0,
             SavedRoom {
@@ -96,15 +156,34 @@ impl Saved {
         self.write()
     }
 
-    /// Forgets a room.
+    /// Forgets a room (case-insensitively), with its admin key.
     pub fn forget(&mut self, address: &str) -> io::Result<()> {
-        self.rooms.retain(|r| r.address != address);
+        let id = room_id(address);
+        self.rooms.retain(|r| !r.address.eq_ignore_ascii_case(&id));
         self.write()
     }
 
+    /// This room's admin key, if the room gave us one.
+    #[must_use]
+    pub fn key_for(&self, url: &str) -> Option<String> {
+        self.keys.get(url).cloned()
+    }
+
+    /// Keeps the admin key a room gave us (`adminKey:<url>` today).
+    pub fn set_key(&mut self, url: &str, key: &str) -> io::Result<()> {
+        self.keys.insert(url.to_string(), key.to_string());
+        write_atomic(
+            &self.dir.join("admin-keys.json"),
+            serde_json::to_string(&self.keys)?.as_bytes(),
+        )
+    }
+
     fn write(&self) -> io::Result<()> {
-        fs::write(self.dir.join("rooms.json"), serde_json::to_string(&self.rooms)?)?;
-        fs::write(self.dir.join("name.txt"), &self.name)
+        write_atomic(
+            &self.dir.join("rooms.json"),
+            serde_json::to_string(&self.rooms)?.as_bytes(),
+        )?;
+        write_atomic(&self.dir.join("name.txt"), self.name.as_bytes())
     }
 }
 
@@ -140,5 +219,83 @@ mod tests {
         back.forget("jam").unwrap();
         assert_eq!(Saved::load(&dir).rooms.len(), 1);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pf-rooms-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_torn_rooms_file_is_kept_aside_not_overwritten() {
+        let dir = tmp("torn");
+        let mut s = Saved::load(&dir);
+        for (i, a) in ["a", "b", "c"].iter().enumerate() {
+            s.remember(a, "pw", "Ann", i as u64).unwrap();
+        }
+        let full = fs::read_to_string(dir.join("rooms.json")).unwrap();
+        fs::write(dir.join("rooms.json"), &full[..full.len() / 2]).unwrap();
+        let mut s = Saved::load(&dir);
+        assert_eq!(s.rooms, []);
+        s.remember("d", "pw", "Ann", 9).unwrap();
+        let aside: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("rooms.json.bad-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        let kept = fs::read_to_string(dir.join(&aside[0])).unwrap();
+        assert_eq!(kept, full[..full.len() / 2], "the damaged file is kept as it was");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_leaves_no_temp_file_and_names_survive() {
+        let dir = tmp("atomic");
+        let mut s = Saved::load(&dir);
+        s.remember("jam", "", "Ann", 1).unwrap();
+        s.set_key("ws://h/room/jam", "k1").unwrap();
+        let mut names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["admin-keys.json", "name.txt", "rooms.json"]);
+        assert_eq!(Saved::load(&dir).key_for("ws://h/room/jam").as_deref(), Some("k1"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_hosts_address_is_found_and_forgotten_whatever_its_case() {
+        let dir = tmp("host");
+        let mut s = Saved::load(&dir);
+        s.remember("MyPC.tail1234.ts.net", "", "Ann", 1).unwrap();
+        assert!(s.find(" mypc.TAIL1234.ts.net ").is_some());
+        s.forget("MYPC.tail1234.ts.net").unwrap();
+        assert_eq!(s.rooms, []);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn launch_opens_only_a_named_room_and_only_with_a_name() {
+        let dir = tmp("launch");
+        let mut s = Saved::load(&dir);
+        s.remember("jam", "pw", "Ann", 1).unwrap();
+        assert_eq!(s.launch().map(|r| r.address.as_str()), Some("jam"));
+        s.remember("100.1.2.3", "", "Ann", 2).unwrap();
+        assert!(s.launch().is_none(), "a host's address is not launched into");
+        s.name.clear();
+        s.remember("jam", "pw", "", 3).unwrap();
+        assert!(s.launch().is_none(), "no name, no launch");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bad_addresses_get_todays_words() {
+        assert!(address_error("jam").is_none());
+        assert!(address_error("10.0.0.2:9000").is_none());
+        assert!(address_error("").unwrap().starts_with("Enter a room name"));
+        assert!(address_error("my room").unwrap().starts_with("Room names use"));
+        assert!(address_error(&"a".repeat(41)).unwrap().starts_with("Room names use"));
+        assert!(address_error("x#join=abc").unwrap().contains("invite link"));
     }
 }

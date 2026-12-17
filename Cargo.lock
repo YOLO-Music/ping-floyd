@@ -3975,6 +3975,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "pf-core",
+ "pf-proto",
  "serde",
  "serde_json",
  "tokio",
@@ -4000,7 +4001,7 @@ dependencies = [
  "rtrb",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "windows 0.62.2",
 ]
 

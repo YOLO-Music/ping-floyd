@@ -10,6 +10,8 @@ use gpui::{
 };
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+/// Runs when a row is chosen (clicked, or Enter on the selected one), as opposed to merely moved to.
+type OnPick = Option<OnSelect>;
 
 fn row(
     id: &SharedString,
@@ -18,8 +20,9 @@ fn row(
     label: SharedString,
     selected: bool,
     on_select: &OnSelect,
+    pick: &OnPick,
 ) -> gpui::Stateful<gpui::Div> {
-    let on_select = on_select.clone();
+    let (on_select, pick) = (on_select.clone(), pick.clone());
     div()
         .id((id.clone(), i))
         .role(Role::ListBoxOption)
@@ -27,7 +30,12 @@ fn row(
         .aria_position_in_set(i + 1)
         .aria_size_of_set(count)
         .aria_selected(selected)
-        .on_click(move |_, w, cx| on_select(i, w, cx))
+        .on_click(move |_, w, cx| {
+            on_select(i, w, cx);
+            if let Some(p) = &pick {
+                p(i, w, cx);
+            }
+        })
         .px_2()
         .h(px(24.))
         .flex()
@@ -54,8 +62,9 @@ fn container(
     count: usize,
     selected: Option<usize>,
     on_select: &OnSelect,
+    pick: &OnPick,
 ) -> gpui::Stateful<gpui::Div> {
-    let on_select = on_select.clone();
+    let (on_select, pick) = (on_select.clone(), pick.clone());
     div()
         .id(ElementId::from(id))
         .role(Role::ListBox)
@@ -64,6 +73,13 @@ fn container(
         .focusable()
         .tab_stop(true)
         .on_key_down(move |e, w, cx| {
+            if e.keystroke.key == "enter"
+                && let (Some(p), Some(i)) = (&pick, selected)
+            {
+                p(i, w, cx);
+                cx.stop_propagation();
+                return;
+            }
             if let Some(i) = step(e.keystroke.key.as_str(), selected, count) {
                 on_select(i, w, cx);
                 cx.stop_propagation();
@@ -82,14 +98,35 @@ pub fn list(
     selected: Option<usize>,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    list_picking(
+        id,
+        label,
+        items,
+        selected,
+        on_select,
+        None::<fn(usize, &mut Window, &mut App)>,
+    )
+}
+
+/// Like [`list`], but `on_pick` runs only when a row is clicked or Enter is pressed on the selected one: the arrow keys
+/// move the selection through `on_select` without choosing anything.
+pub fn list_picking(
+    id: impl Into<SharedString>,
+    label: &str,
+    items: &[SharedString],
+    selected: Option<usize>,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+    on_pick: Option<impl Fn(usize, &mut Window, &mut App) + 'static>,
+) -> gpui::Stateful<gpui::Div> {
+    let pick: OnPick = on_pick.map(|f| Rc::new(f) as OnSelect);
     let id: SharedString = id.into();
     let on_select: OnSelect = Rc::new(on_select);
     let rows = items
         .iter()
         .enumerate()
-        .map(|(i, l)| row(&id, i, items.len(), l.clone(), selected == Some(i), &on_select))
+        .map(|(i, l)| row(&id, i, items.len(), l.clone(), selected == Some(i), &on_select, &pick))
         .collect::<Vec<_>>();
-    container(id, label, items.len(), selected, &on_select).children(rows)
+    container(id, label, items.len(), selected, &on_select, &pick).children(rows)
 }
 
 /// A scrolling list of `count` rows of which only the visible ones are built; `label_of` names row `i`.
@@ -112,13 +149,23 @@ pub fn virtual_list(
         count,
         move |range: Range<usize>, _, _| {
             range
-                .map(|i| row(&rows_id, i, count, label_of(i), selected == Some(i), &rows_select))
+                .map(|i| {
+                    row(
+                        &rows_id,
+                        i,
+                        count,
+                        label_of(i),
+                        selected == Some(i),
+                        &rows_select,
+                        &None,
+                    )
+                })
                 .collect::<Vec<_>>()
         },
     )
     .track_scroll(scroll)
     .h_full();
-    container(id, label, count, selected, &on_select)
+    container(id, label, count, selected, &on_select, &None)
         .size_full()
         .child(rows)
 }
