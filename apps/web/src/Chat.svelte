@@ -4,6 +4,7 @@
   import { tick } from 'svelte';
   import { core, send, me } from './core.svelte.js';
   import { ui } from './page.svelte.js';
+  import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
 
   const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
@@ -25,17 +26,21 @@
   // read while we look at it (and the tab is visible): the dot on ☰ and the Chat tab clears
   $effect(() => {
     if (ui.phone && ui.tab !== 'chat') return;
-    if (document.visibilityState !== 'visible') return;
+    if (!ui.visible) return;
     if (channel?.unread) send('markRead', { channel: channel.name });
     if (dm?.unread) send('readDm', { with: dm.with });
   });
 
-  // the newest message in view as they come, unless we've scrolled up to read
+  // opens at the newest message and follows new ones, unless we've scrolled up to read (measured before the update,
+  // so a tall new message doesn't count as scrolled up). Room remounts this per conversation.
+  let stick = true;
+  $effect.pre(() => {
+    messages.length;
+    if (list) stick = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  });
   $effect(() => {
     messages.length;
-    if (!list) return;
-    const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
-    if (atEnd) tick().then(() => list && (list.scrollTop = list.scrollHeight));
+    if (stick && list) list.scrollTop = list.scrollHeight;
   });
 
   let typingAt = 0;
@@ -57,22 +62,7 @@
   }
 
   // --- the message action sheet (#648): a long press on a phone, right-click or ⋯ on a computer ---
-  let press = null;
-  function onpointerdown(e, m) {
-    if (e.pointerType !== 'touch') return;
-    const { clientX: x, clientY: y, currentTarget: el } = e;
-    // 350 ms: before Android starts its own text selection at ~400 ms
-    press = { x, y, timer: setTimeout(() => open(m, el), 350) };
-  }
-  function onpointermove(e) {
-    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) cancelPress();
-  }
-  function cancelPress() {
-    clearTimeout(press?.timer);
-    press = null;
-  }
   function open(m, el) {
-    cancelPress();
     el?.focus({ preventScroll: true }); // the sheet gives the focus back to the message
     actions = m;
     more = false;
@@ -91,12 +81,12 @@
     editing = m;
     reply = null;
     text = m.text;
-    box?.focus();
+    tick().then(() => box?.focus()); // once the sheet is gone (the page behind it is inert)
   };
   const startReply = (m) => {
     reply = { id: m.id, name: m.name, text: m.text.slice(0, 100) };
     editing = null;
-    box?.focus();
+    tick().then(() => box?.focus());
   };
   const timeOf = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 </script>
@@ -110,11 +100,7 @@
         class:mine={m.mine}
         class:mention={m.mentionsMe}
         tabindex="-1"
-        onpointerdown={(e) => onpointerdown(e, m)}
-        {onpointermove}
-        onpointerup={cancelPress}
-        onpointercancel={cancelPress}
-        oncontextmenu={(e) => (e.preventDefault(), open(m, e.currentTarget))}
+        use:longpress={(el) => open(m, el)}
       >
         <div class="msg-head">
           <span class="who">{m.name}</span>

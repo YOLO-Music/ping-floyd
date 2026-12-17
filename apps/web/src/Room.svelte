@@ -2,7 +2,7 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
-  import { core, session, send, me, join, savedRooms, forgetRoom } from './core.svelte.js';
+  import { core, session, send, me, myVoice, join, saved, forgetRoom } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
@@ -10,16 +10,18 @@
   import Sheet from './Sheet.svelte';
 
   const self = $derived(me());
-  const here = $derived(self && self.voice !== false ? self.voice : null);
+  const here = $derived(myVoice());
   const channels = $derived(core.chat.channels);
   const news = $derived(channels.some((c) => c.unread > 0) || core.chat.dms.some((d) => d.unread > 0));
   const dm = $derived(ui.view.kind === 'dm' ? core.chat.dms.find((d) => d.with === ui.view.with) : null);
-  const rooms = $derived(savedRooms());
 
   // a channel that's gone (or none picked yet): the first one
+  let shownDm = null;
   $effect(() => {
     if (ui.view.kind === 'channel' && channels.length && !channels.some((c) => c.name === ui.view.name)) ui.view = { kind: 'channel', name: channels[0].name };
-    if (ui.view.kind === 'dm' && !dm && core.chat.dms.length === 0) ui.view = { kind: 'channel', name: channels[0]?.name ?? '' };
+    // a DM that was here and is gone (a new one isn't in the view model until the core has handled readDm)
+    if (dm) shownDm = dm.with;
+    else if (ui.view.kind === 'dm' && shownDm === ui.view.with) ui.view = { kind: 'channel', name: channels[0]?.name ?? '' };
   });
 
   const title = $derived(
@@ -136,7 +138,7 @@
   {#if ui.phone && ui.drawer}<div class="scrim drawer-scrim" onclick={closeDrawer} role="presentation"></div>{/if}
   <div class="drawer" class:open={ui.drawer} bind:this={drawer} inert={ui.phone && !ui.drawer} aria-label="Rooms and channels">
     <nav class="rail" aria-label="Rooms">
-      {#each rooms as r (r.address)}
+      {#each saved.rooms as r (r.address)}
         <button class="room-icon" class:here={r.address === session.address} aria-label={r.address} title={r.address} onclick={() => switchRoom(r)}
           >{r.address.slice(0, 2).toUpperCase()}</button
         >
@@ -195,7 +197,8 @@
     </header>
 
     <main class="main">
-      {#if !ui.phone || ui.tab === 'chat'}<Chat />{/if}
+      <!-- one Chat per conversation: its scroll, reply and edit never carry over to another -->
+      {#if !ui.phone || ui.tab === 'chat'}{#key ui.view.kind === 'dm' ? `dm:${ui.view.with}` : `#${ui.view.name}`}<Chat />{/key}{/if}
       {#if ui.phone && ui.tab === 'voice'}<Voice />{/if}
       {#if !ui.phone && (here || ui.preview)}<div class="voice-pane"><Voice /></div>{/if}
       {#if ui.phone && ui.tab === 'jams'}

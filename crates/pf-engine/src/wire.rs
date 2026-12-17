@@ -32,6 +32,15 @@ pub enum Request {
         /// The input and how to run it.
         input: InputPick,
     },
+    /// Measures the round trip (#934): an impulse out on `output`, found again on `input` (a loopback cable from
+    /// that output to that input), in frames on the device's clock. Answered by [`EngineEvent::RoundTrip`].
+    /// The impulse is loud (−6 dBFS): only on a cable, never into speakers.
+    Measure {
+        /// The output channel.
+        output: usize,
+        /// The input channel.
+        input: usize,
+    },
     /// Closes the device. Sent while an open blocks (Windows audio's ~2 s exclusive check), it cancels that open.
     Close,
     /// Every strip, replacing the running ones: built off the audio thread and swapped in at a block boundary.
@@ -135,6 +144,11 @@ pub enum EngineEvent {
         /// Why a better way was passed over (exclusive mode clicked), in plain words.
         refused: Option<String>,
     },
+    /// A round trip measured: input plus output latency, in frames; `None` when no click came back in a second.
+    RoundTrip {
+        /// The frames from the impulse going out to it coming back.
+        frames: Option<u32>,
+    },
     /// A strip's insert chain now delays it by `frames`.
     Latency {
         /// The strip.
@@ -167,7 +181,7 @@ pub enum EngineEvent {
     },
     /// Something asked couldn't be done; `reason` is the underlying error.
     Failed {
-        /// What was asked: "open", "devices", "insert", "editor", "strips", "request" or "state".
+        /// What was asked: "open", "devices", "insert", "editor", "strips", "request", "measure" or "state".
         what: String,
         /// The strip and slot it was about, if any.
         at: Option<(usize, usize)>,
@@ -561,6 +575,7 @@ mod tests {
                 },
             },
             Request::Close,
+            Request::Measure { output: 1, input: 0 },
             Request::Devices {
                 backend: BackendKind::Null,
             },

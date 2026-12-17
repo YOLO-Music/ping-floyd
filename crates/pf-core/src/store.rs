@@ -3,13 +3,14 @@ use std::task::Poll;
 use std::time::Duration;
 
 use pf_proto::{
-    Chat, ChatMessage, ClientMsg, DirectMessage, Dm, ErrorCode, FileRef, FullWelcome, Join, Lite, Member, MemberId, Ms,
-    MsgId, PollSpec, Profile, Reply, Resume, Search, ServerMsg, Src, StoredMessage, Voice, Welcome,
+    Chat, ChatMessage, ClientMsg, DirectMessage, Dm, ErrorCode, FileRef, FullWelcome, IceServer, Join, Lite, Member,
+    MemberId, Ms, MsgId, PollSpec, Profile, Reply, Resume, Search, ServerMsg, Src, StoredMessage, Voice, Welcome,
 };
 use tokio::sync::{mpsc, watch};
 
 use crate::Error;
 use crate::alerts::mentions;
+use crate::call::{CallEvent, Ears, Gains};
 use crate::command::{Command, JoinRequest, RoomUrl};
 use crate::jam::state::{Effects, JamState};
 use crate::jam::vm::JamVm;
@@ -48,6 +49,8 @@ pub struct Core {
     pub chat: watch::Receiver<ChatVm>,
     pub people: watch::Receiver<PeopleVm>,
     pub events: mpsc::UnboundedReceiver<Event>,
+    /// What the platform's calls should do (desktop: pf-rtc and the engine; nothing reads it on the web yet).
+    pub calls: mpsc::UnboundedReceiver<CallEvent>,
     pub jam: watch::Receiver<JamVm>,
 }
 
@@ -79,6 +82,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
     let (chat_tx, chat) = watch::channel(ChatVm::default());
     let (people_tx, people) = watch::channel(PeopleVm::default());
     let (events_tx, events) = mpsc::unbounded_channel();
+    let (calls_tx, calls) = mpsc::unbounded_channel();
     let (jam_tx, jam) = watch::channel(JamVm::default());
     let store = Store {
         socket,
@@ -90,6 +94,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
             chat: chat_tx,
             people: people_tx,
             events: events_tx,
+            calls: calls_tx,
             jam: jam_tx,
         },
         room: RoomVm::default(),
@@ -131,6 +136,9 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         sent_profile: NO_PROFILE.into(),
         profile_at: 0,
         profile_timer: None,
+        ears: BTreeMap::new(),
+        ice_servers: Vec::new(),
+        told: Told::default(),
         jam: JamState::default(),
         jam_timer: None,
     };
@@ -141,6 +149,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
             chat,
             people,
             events,
+            calls,
             jam,
         },
         store.run(rx),
@@ -152,6 +161,7 @@ struct Out {
     chat: watch::Sender<ChatVm>,
     people: watch::Sender<PeopleVm>,
     events: mpsc::UnboundedSender<Event>,
+    calls: mpsc::UnboundedSender<CallEvent>,
     jam: watch::Sender<JamVm>,
 }
 
@@ -264,6 +274,13 @@ struct Store<S, C, I, R> {
     sent_profile: String,
     profile_at: u64,
     profile_timer: Option<Sleep>,
+    /// Our own mix of each friend, by lowercase name (names are unique in a room); the user's, so kept across joins.
+    // shortcut: kept for this run only, and not moved on a rename; save it with pf-core's settings (SQLite).
+    ears: BTreeMap<String, Ears>,
+    /// The room's TURN/STUN servers, from the last full welcome.
+    ice_servers: Vec<IceServer>,
+    /// What the calls were last told, so they're told only changes.
+    told: Told,
     /// The jam room (jam-next.md): one field of the one Store, and when it wants a tick.
     jam: JamState,
     jam_timer: Option<(u64, Sleep)>,
@@ -335,6 +352,14 @@ fn file_of(text: &str, stored: Option<&FileRef>) -> Option<FileVm> {
     })
 }
 
+/// What the calls were last told (`sync_calls`).
+#[derive(Default)]
+struct Told {
+    peers: Option<(MemberId, Vec<MemberId>)>,
+    gains: BTreeMap<MemberId, Gains>,
+    muted: bool,
+}
+
 /// Completes with the key of the first sleep to end; pends forever with none.
 async fn next_deadline<K: Clone>(deadlines: &mut [(K, Sleep)]) -> K {
     std::future::poll_fn(|cx| {
@@ -394,6 +419,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     self.mark(&nonce, Delivery::Failed);
                 }
             }
+            self.sync_calls();
             self.publish();
         }
     }
@@ -437,6 +463,81 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     fn event(&self, e: Event) {
         // the UI may have dropped its end; nothing to tell then
         let _ = self.out.events.send(e);
+    }
+
+    fn call_command(&mut self, c: Command) {
+        match c {
+            Command::Signal { to, data } => self.send(&ClientMsg::Signal { to, data }),
+            Command::SetEars { name, ears } => {
+                self.ears.insert(name.to_lowercase(), ears);
+                self.paint_people();
+            }
+            Command::SetInstrumentsOff(off) => self.room.call.instruments_off = off,
+            Command::SetAudioQuality(q) if q != self.room.call.quality => {
+                self.room.call.quality = q;
+                self.call(CallEvent::Quality(q));
+            }
+            Command::SetVoiceBuffer(b) if b != self.room.call.buffer => {
+                self.room.call.buffer = b;
+                self.call(CallEvent::Buffer(b));
+            }
+            _ => {}
+        }
+    }
+
+    fn call(&self, e: CallEvent) {
+        let _ = self.out.calls.send(e);
+    }
+
+    /// Tells the calls what changed: who to call (our voice channel, as the roster has it; ghosts stay until they're
+    /// back or gone), Mute and Deafen, and each friend's gains.
+    fn sync_calls(&mut self) {
+        let (muted, deafened) = self.mic.unwrap_or_default();
+        self.room.call.voice.clone_from(&self.voice);
+        (self.room.call.muted, self.room.call.deafened) = (muted, deafened);
+        let mine = self.people.members.iter().find(|p| p.is_me).map(|p| &p.voice);
+        let members: Vec<MemberId> = match (mine, &self.voice) {
+            (Some(v @ Voice::In(_)), Some(_)) => {
+                let mut ids: Vec<MemberId> = (self.people.members.iter())
+                    .filter(|p| !p.is_me && p.voice == *v)
+                    .map(|p| p.id.clone())
+                    .collect();
+                ids.sort();
+                ids.dedup();
+                ids
+            }
+            _ => Vec::new(),
+        };
+        let me = self
+            .room
+            .me
+            .clone()
+            .or_else(|| self.told.peers.as_ref().map(|(me, _)| me.clone()));
+        if let Some(me) = me {
+            let now = Some((me.clone(), members.clone()));
+            // nothing to say to calls that never started
+            if now != self.told.peers && (self.told.peers.is_some() || !members.is_empty()) {
+                self.told.peers = now;
+                self.call(CallEvent::Peers {
+                    me,
+                    members,
+                    ice_servers: self.ice_servers.clone(),
+                });
+            }
+        }
+        let silent = muted || deafened;
+        if silent != self.told.muted {
+            self.told.muted = silent;
+            self.call(CallEvent::Muted(silent));
+        }
+        let gains: BTreeMap<MemberId, Gains> = (self.people.members.iter())
+            .filter(|p| !p.is_me)
+            .map(|p| (p.id.clone(), p.ears.gains(deafened, self.room.call.instruments_off)))
+            .collect();
+        if gains != self.told.gains {
+            self.told.gains.clone_from(&gains);
+            self.call(CallEvent::Gains(gains));
+        }
     }
 
     // ---- commands ----
@@ -497,6 +598,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.mic = Some((muted, deafened));
                 self.send(&ClientMsg::Mic { muted, deafened });
             }
+            c @ (Command::Signal { .. }
+            | Command::SetEars { .. }
+            | Command::SetInstrumentsOff(_)
+            | Command::SetAudioQuality(_)
+            | Command::SetVoiceBuffer(_)) => self.call_command(c),
             Command::SetStatus {
                 status,
                 emoji,
@@ -1216,6 +1322,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     fn handle(&mut self, msg: ServerMsg) {
         match msg {
             ServerMsg::Welcome(w) => self.welcome(w),
+            ServerMsg::Signal { from, data } => self.call(CallEvent::Signal { from, data }),
             ServerMsg::Members { members, gone } => self.members(members, gone.as_ref()),
             ServerMsg::Error { msg, code } => self.refused(Problem { message: msg, code }),
             ServerMsg::Notice { text, nonce } => {
@@ -1433,6 +1540,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     }
 
     fn full_welcome(&mut self, f: FullWelcome, id: MemberId) {
+        self.ice_servers = f.ice_servers.clone().unwrap_or_default();
         let name = self.req.as_ref().map_or_else(String::new, |r| r.name.clone());
         let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
         let fx = self
@@ -1785,6 +1893,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             pic: self.pics.get(&m.id).cloned(),
             profile: self.profiles.get(&m.id).cloned(),
             guest: self.accounts && !m.who.as_deref().is_some_and(|w| w.starts_with("a:")),
+            ears: self.ears.get(&m.name.to_lowercase()).copied().unwrap_or_default(),
             devices: Vec::new(),
         };
         let rows = self

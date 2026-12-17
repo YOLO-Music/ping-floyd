@@ -80,8 +80,9 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .chip { padding: 2px 8px; min-height: 28px; border: 1px solid transparent; }
 .chip.on { border-color: var(--accent); background: rgba(88, 101, 242, 0.15); }
 .failed { color: var(--red); margin: 0; font-size: 13px; }
-.tools-toggle { position: absolute; right: 8px; top: 2px; display: none; }
-.msg:hover .tools-toggle, .tools-toggle:focus-visible { display: block; }
+/* hidden by opacity, not display: a keyboard can still Tab to it */
+.tools-toggle { position: absolute; right: 8px; top: 2px; opacity: 0; }
+.msg:hover .tools-toggle, .tools-toggle:focus-visible { opacity: 1; }
 .typing { min-height: 1.4em; padding: 0 16px; margin: 0; }
 .composer { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
 .composer input { flex: 1; }
@@ -107,7 +108,10 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 
 /* sheets (every menu) and the toast */
 .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); z-index: 20; }
-.sheet { position: fixed; z-index: 21; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(360px, 92vw); max-height: 80vh; overflow-y: auto; background: var(--bg-2); border-radius: 10px; padding: 8px; }
+/* a modal <dialog>: its own box is the backdrop's hit area, so the body fills it (a press on the dialog itself is outside) */
+.sheet { width: min(360px, 92vw); max-height: 80vh; padding: 0; border: 0; color: inherit; background: var(--bg-2); border-radius: 10px; overflow: hidden; }
+.sheet::backdrop { background: rgba(0, 0, 0, 0.5); }
+.sheet-body { max-height: inherit; overflow-y: auto; padding: 8px; }
 .grip { display: none; }
 .rows { display: grid; }
 .rows button { text-align: left; background: none; min-height: var(--tap); }
@@ -132,7 +136,7 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
   .chip { min-height: var(--tap); }
   input { font-size: 16px; } /* Safari zooms into a smaller field */
   .behind { display: flex; flex-direction: column; width: 100%; }
-  .main { flex: 1; overflow-y: auto; }
+  .main { flex: 1; min-height: 0; overflow-y: auto; } /* min-height: the chat scrolls inside it, not past the screen */
   .drawer { position: fixed; z-index: 21; inset: 0 auto 0 0; transform: translateX(-100%); transition: transform 0.2s; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left); background: var(--bg-3); max-width: 90vw; }
   .drawer.open { transform: none; }
   .sidebar { width: min(260px, calc(90vw - 72px)); }
@@ -150,7 +154,8 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
   .tools-toggle:focus-visible { display: block; }
   .msg { user-select: none; -webkit-user-select: none; }
   /* menus are bottom sheets */
-  .sheet { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 85dvh; border-radius: 14px 14px 0 0; padding: 4px 8px calc(8px + env(safe-area-inset-bottom)); padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
+  .sheet { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 85dvh; border-radius: 14px 14px 0 0; }
+  .sheet-body { padding: 4px 8px calc(8px + env(safe-area-inset-bottom)); padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
   .grip { display: block; width: 36px; height: 4px; border-radius: 2px; background: #4e5058; margin: 6px auto; }
   .rows button { min-height: 52px; }
   .voice-cards { grid-template-columns: 1fr; }
@@ -168,7 +173,7 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 @media (pointer: coarse) {
   input { font-size: 16px; }
   button { min-height: var(--tap); }
-  .tools-toggle { display: block; position: static; }
+  .tools-toggle { display: block; position: static; opacity: 1; }
 }
 @media (pointer: coarse) and (max-width: 700px) {
   .tools-toggle { display: none; }

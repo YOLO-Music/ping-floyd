@@ -1,6 +1,6 @@
 //! Next ↔ Next, headless: two `Calls` in one process on localhost, signalled through each other as the room would
 //! relay them. Each sends a tone from a fake engine call bus; each must hear the other's, both ways, and the
-//! guitar track must arrive labelled as the guitar. Nothing is played: the audio only goes into rings.
+//! instrument track must arrive labelled as the instrument. Nothing is played: the audio only goes into rings.
 #![cfg(any(windows, target_os = "macos"))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use pf_proto::{ClientMsg, MemberId, ServerMsg};
+use pf_proto::{ClientMsg, MemberId, ServerMsg, SessionDescription, Signal};
 use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Mode, Output, TrackKind, ring};
 use rtrb::{Producer, RingBuffer};
 
@@ -96,12 +96,13 @@ fn side(
             Box::new(sink)
         }),
         mode: Mode::Music,
+        field_trials: pf_rtc::FIELD_TRIALS.into(),
     };
     Calls::start(config).unwrap()
 }
 
 #[test]
-fn next_calls_next_both_ways_with_a_guitar_track() {
+fn next_calls_next_both_ways_with_an_instrument_track() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));
@@ -109,24 +110,14 @@ fn next_calls_next_both_ways_with_a_guitar_track() {
     let (a, a_out) = side(1, 440.0, &stop, tracks_tx.clone());
     let (b, b_out) = side(2, 880.0, &stop, tracks_tx);
     let (a, b) = (Arc::new(a), Arc::new(b));
-    // the room's relay: what one sends `to` the other arrives `from` the sender
-    for (mut out, me, other) in [(a_out, 1, Arc::clone(&b)), (b_out, 2, Arc::clone(&a))] {
-        runtime.spawn(async move {
-            while let Some(o) = out.recv().await {
-                if let Output::Send(ClientMsg::Signal { data, .. }) = o {
-                    let _ = other.send(Input::Server(ServerMsg::Signal {
-                        from: MemberId(me),
-                        data,
-                    }));
-                }
-            }
-        });
-    }
+    let open = Arc::new(AtomicBool::new(true));
+    relay(&runtime, a_out, 1, Some(Arc::clone(&b)), &open, None);
+    relay(&runtime, b_out, 2, Some(Arc::clone(&a)), &open, None);
     a.send(Input::Members(vec![MemberId(2)])).unwrap();
     b.send(Input::Members(vec![MemberId(1)])).unwrap();
-    let (guitar, guitar_bus) = RingBuffer::new(FRAME * CHANNELS * 10);
-    tone(guitar, 660.0, Arc::clone(&stop));
-    a.send(Input::Guitar(Box::new(guitar_bus))).unwrap();
+    let (instrument, instrument_bus) = RingBuffer::new(FRAME * CHANNELS * 10);
+    tone(instrument, 660.0, Arc::clone(&stop));
+    a.send(Input::Instrument(Box::new(instrument_bus))).unwrap();
 
     let mut got = Vec::new();
     while got.len() < 3 {
@@ -141,17 +132,10 @@ fn next_calls_next_both_ways_with_a_guitar_track() {
         let heard = listen(&mut incoming);
         let (want, not) = match (at, kind) {
             (2, TrackKind::Voice) => (440.0, 880.0),
-            (2, TrackKind::Guitar) => (660.0, 440.0),
+            (2, TrackKind::Instrument) => (660.0, 440.0),
             (1, TrackKind::Voice) => (880.0, 440.0),
             other => panic!("unexpected track {other:?}"),
         };
-        eprintln!(
-            "DBG at {at} kind {kind:?} 440={:.3} 660={:.3} 880={:.3} nz={}",
-            median_level(&heard, 440.0),
-            median_level(&heard, 660.0),
-            median_level(&heard, 880.0),
-            heard.iter().filter(|s| **s != 0.0).count()
-        );
         assert_eq!(from, MemberId(3 - at));
         let (yes, no) = (median_level(&heard, want), median_level(&heard, not));
         // sent at 0.3; Opus at 510 kbps keeps it within a dB or two
@@ -160,5 +144,174 @@ fn next_calls_next_both_ways_with_a_guitar_track() {
             "{at} heard {want} Hz at {yes:.3} and {not} Hz at {no:.3}"
         );
     }
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// What a side did, for the tests that watch its signalling.
+#[derive(Debug)]
+enum Seen {
+    Signal(Signal),
+    Connected,
+    Track(TrackKind),
+}
+
+/// The room's relay: what `out`'s side sends `to` the other arrives at `other` `from` it. While `open` is off it
+/// holds what comes, in order, and lets it all through once it's on again. `seen` gets a copy of everything.
+fn relay(
+    runtime: &tokio::runtime::Runtime,
+    mut out: tokio::sync::mpsc::UnboundedReceiver<Output>,
+    me: u32,
+    other: Option<Arc<Calls>>,
+    open: &Arc<AtomicBool>,
+    seen: Option<mpsc::Sender<Seen>>,
+) {
+    let open = Arc::clone(open);
+    runtime.spawn(async move {
+        let mut held = Vec::new();
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            tokio::select! {
+                o = out.recv() => {
+                    let Some(o) = o else { break };
+                    let copy = match &o {
+                        Output::Send(ClientMsg::Signal { data, .. }) => Some(Seen::Signal(data.clone())),
+                        Output::Connected(_) => Some(Seen::Connected),
+                        Output::Track { kind, .. } => Some(Seen::Track(*kind)),
+                        _ => None,
+                    };
+                    if let (Some(seen), Some(copy)) = (&seen, copy) {
+                        let _ = seen.send(copy);
+                    }
+                    if let Output::Send(ClientMsg::Signal { data, .. }) = o {
+                        held.push(data);
+                    }
+                }
+                _ = tick.tick() => {}
+            }
+            if open.load(Ordering::Relaxed)
+                && let Some(other) = &other
+            {
+                for data in held.drain(..) {
+                    let _ = other.send(Input::Server(ServerMsg::Signal {
+                        from: MemberId(me),
+                        data,
+                    }));
+                }
+            }
+        }
+    });
+}
+
+fn offer(s: &Seen) -> bool {
+    matches!(s, Seen::Signal(Signal::Description { description }) if description.kind == "offer")
+}
+
+fn next(seen: &mpsc::Receiver<Seen>, secs: u64, what: &str, f: impl Fn(&Seen) -> bool) -> Instant {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if let Ok(s) = seen.recv_timeout(left)
+            && f(&s)
+        {
+            return Instant::now();
+        }
+    }
+    panic!("no {what} within {secs} s");
+}
+
+/// The starter's 10 s watchdog: a friend that never answers gets `{reset}` and a fresh offer.
+#[test]
+fn the_starter_rebuilds_a_call_that_never_connects() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks, _) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks);
+    let (seen_tx, seen) = mpsc::channel();
+    relay(
+        &runtime,
+        a_out,
+        1,
+        None,
+        &Arc::new(AtomicBool::new(true)),
+        Some(seen_tx),
+    );
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    let first = next(&seen, 5, "first offer", offer);
+    let reset = next(&seen, 15, "reset", |s| {
+        matches!(s, Seen::Signal(Signal::Reset { reset: true }))
+    });
+    assert!(
+        reset - first >= Duration::from_secs(9),
+        "reset after {:?}",
+        reset - first
+    );
+    next(&seen, 5, "the rebuilt call's offer", offer);
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Only an offer from a member of our voice channel opens our end; a stray answer does nothing.
+#[test]
+fn a_non_member_offer_and_a_stray_answer_are_refused() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks, _) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
+    let (b, b_out) = side(2, 880.0, &stop, tracks);
+    let b = Arc::new(b);
+    let (seen_tx, seen) = mpsc::channel();
+    let open = Arc::new(AtomicBool::new(true));
+    relay(&runtime, a_out, 1, Some(Arc::clone(&b)), &open, None);
+    relay(&runtime, b_out, 2, None, &open, Some(seen_tx));
+    b.send(Input::Members(vec![])).unwrap(); // b isn't in a's voice channel
+    b.send(Input::Server(ServerMsg::Signal {
+        from: MemberId(1),
+        data: Signal::Description {
+            description: SessionDescription {
+                kind: "answer".into(),
+                sdp: "v=0\r\n".into(),
+            },
+        },
+    }))
+    .unwrap();
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    let said: Vec<Seen> = std::iter::from_fn(|| seen.recv_timeout(Duration::from_secs(3)).ok()).collect();
+    assert!(said.is_empty(), "b answered: {said:?}");
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Both sides add their instrument track at once, so both offer at once: the polite side (the higher id) rolls
+/// its offer back and answers, and both instrument tracks still arrive.
+#[test]
+fn an_offer_collision_rolls_back_the_polite_side() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks, _) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
+    let (b, b_out) = side(2, 880.0, &stop, tracks);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (a_seen_tx, a_seen) = mpsc::channel();
+    let (b_seen_tx, b_seen) = mpsc::channel();
+    let open = Arc::new(AtomicBool::new(true));
+    relay(&runtime, a_out, 1, Some(Arc::clone(&b)), &open, Some(a_seen_tx));
+    relay(&runtime, b_out, 2, Some(Arc::clone(&a)), &open, Some(b_seen_tx));
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    b.send(Input::Members(vec![MemberId(1)])).unwrap();
+    next(&a_seen, 20, "a connected", |s| matches!(s, Seen::Connected));
+    next(&b_seen, 20, "b connected", |s| matches!(s, Seen::Connected));
+
+    open.store(false, Ordering::Relaxed); // hold both offers so each lands while the other's is out
+    for side in [&a, &b] {
+        let (bus, ring) = RingBuffer::new(FRAME * CHANNELS * 10);
+        tone(bus, 660.0, Arc::clone(&stop));
+        side.send(Input::Instrument(Box::new(ring))).unwrap();
+    }
+    next(&a_seen, 5, "a's offer", offer);
+    next(&b_seen, 5, "b's offer", offer);
+    open.store(true, Ordering::Relaxed);
+    let instrument = |s: &Seen| matches!(s, Seen::Track(TrackKind::Instrument));
+    next(&a_seen, 20, "b's instrument at a", instrument);
+    next(&b_seen, 20, "a's instrument at b", instrument);
     stop.store(true, Ordering::Relaxed);
 }

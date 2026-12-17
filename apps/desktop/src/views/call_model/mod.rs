@@ -523,6 +523,7 @@ pub(super) mod tests {
             profile: None,
             guest: false,
             devices: Vec::new(),
+            ears: pf_core::Ears::default(),
         }
     }
 

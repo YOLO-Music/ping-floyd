@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::Ordering::Acquire;
+use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -22,6 +22,7 @@ use pf_plugins::PluginState;
 use crate::Error;
 use crate::host::set_state;
 use crate::os::{self, Job, Mapping};
+use crate::shm::{FRIENDS, Ring, Shared};
 use crate::wire::{self, EngineEvent, LIVE_PLUGINS, LivePlugins, MAX_MESSAGE, Request, StripSpec};
 
 /// Crashes this close together count toward giving up and toward blaming a plug-in.
@@ -112,19 +113,30 @@ pub struct Client {
     supervisor: Option<JoinHandle<()>>,
     call: Option<CallReader>,
     instrument: Option<CallReader>,
-    friends: Option<FriendsWriter>,
+    played: Option<CallReader>,
+    friends: Friends,
 }
 
-/// Reads one of the engine's tracks to friends (the call bus, or the instrument track): interleaved stereo at
-/// 48 kHz, for the call's 10 ms frames (pf-rtc). One reader each.
+/// Reads one of the engine's rings: the call bus or the instrument track (friends get them), or what its output
+/// pair played (the echo reference). Interleaved stereo at 48 kHz, for the call's 10 ms frames (pf-rtc). One
+/// reader each.
 pub struct CallReader {
     shared: Arc<Mapping>,
-    instrument: bool,
+    ring: fn(&Shared) -> &Ring,
 }
 
-/// Writes friends' received audio for the engine to play on the monitor pair: interleaved stereo at 48 kHz.
-pub struct FriendsWriter {
+/// Friends' received tracks: a slot each in shared memory, which the engine plays on the monitor pair at the
+/// slot's gain. Cloned freely; slots are claimed one per track.
+#[derive(Clone)]
+pub struct Friends {
     shared: Arc<Mapping>,
+    used: Arc<Mutex<[bool; FRIENDS]>>,
+}
+
+/// Writes one received track into its slot: interleaved stereo at 48 kHz. Dropping it silences and frees the slot.
+pub struct FriendWriter {
+    friends: Friends,
+    slot: usize,
 }
 
 fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
@@ -170,16 +182,18 @@ impl Client {
                 .name("pf-engine-supervisor".into())
                 .spawn(move || run.supervise())?
         };
-        let reader = |instrument| CallReader {
+        let reader = |ring: fn(&Shared) -> &Ring| CallReader {
             shared: Arc::clone(&shared),
-            instrument,
+            ring,
         };
         let client = Self {
-            call: Some(reader(false)),
-            instrument: Some(reader(true)),
-            friends: Some(FriendsWriter {
+            call: Some(reader(|s| &s.call)),
+            instrument: Some(reader(|s| &s.instrument)),
+            played: Some(reader(|s| &s.played)),
+            friends: Friends {
                 shared: Arc::clone(&shared),
-            }),
+                used: Arc::new(Mutex::new([false; FRIENDS])),
+            },
             inner,
             shared,
             notices: tx,
@@ -238,9 +252,16 @@ impl Client {
         self.instrument.take()
     }
 
-    /// Friends' audio's writer; `None` once taken.
-    pub fn friends_writer(&mut self) -> Option<FriendsWriter> {
-        self.friends.take()
+    /// What the output pair played, for voice mode's echo cancelling; `None` once taken.
+    pub fn played_reader(&mut self) -> Option<CallReader> {
+        let reader = self.played.take()?;
+        reader.shared.played.pop_with(usize::MAX, |_, _| {}); // what played before anyone listened: no reference
+        Some(reader)
+    }
+
+    /// Friends' received tracks' slots.
+    pub fn friends(&self) -> Friends {
+        self.friends.clone()
     }
 
     /// A strip's levels for the 30 Hz meters; reading starts its peaks over.
@@ -285,11 +306,7 @@ impl Drop for Client {
 
 impl CallReader {
     fn ring(&self) -> &crate::shm::Ring {
-        if self.instrument {
-            &self.shared.instrument
-        } else {
-            &self.shared.call
-        }
+        (self.ring)(&self.shared)
     }
 
     /// Reads up to `out.len()` samples; returns how many.
@@ -303,15 +320,57 @@ impl CallReader {
     }
 }
 
-impl FriendsWriter {
-    /// Queues all of `samples` (whole frames), or none when there isn't room (the engine fell behind).
-    pub fn write(&mut self, samples: &[f32]) -> bool {
-        self.shared.friends.push(samples)
+impl Friends {
+    /// Claims a free slot for a received track; `None` when all [`FRIENDS`] are taken. It plays silent until
+    /// [`Friends::set_gain`] says otherwise.
+    pub fn claim(&self) -> Option<FriendWriter> {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = used.iter().position(|u| !u)?;
+        used[slot] = true;
+        Some(FriendWriter {
+            friends: self.clone(),
+            slot,
+        })
     }
 
-    /// Samples queued and not yet played: keep it near the call's jitter target.
+    /// Sets a slot's gain (linear; 0 silences it).
+    pub fn set_gain(&self, slot: usize, gain: f32) {
+        if let Some(f) = self.shared.friends.get(slot) {
+            f.gain.store(gain.max(0.0).to_bits(), Relaxed);
+        }
+    }
+
+    /// A slot's peak before its gain since the last read, for the speaking ring; reading starts it over.
+    pub fn take_peak(&self, slot: usize) -> f32 {
+        self.shared
+            .friends
+            .get(slot)
+            .map_or(0.0, |f| f32::from_bits(f.peak.swap(0, Relaxed)))
+    }
+}
+
+impl FriendWriter {
+    /// Its slot, for [`Friends::set_gain`] and [`Friends::take_peak`].
+    pub fn slot(&self) -> usize {
+        self.slot
+    }
+
+    /// Queues all of `samples` (whole frames), or none when there isn't room (the engine fell behind).
+    pub fn write(&mut self, samples: &[f32]) -> bool {
+        self.friends.shared.friends[self.slot].ring.push(samples)
+    }
+
+    /// Samples queued and not yet played.
     pub fn queued(&self) -> usize {
-        self.shared.friends.available()
+        self.friends.shared.friends[self.slot].ring.available()
+    }
+}
+
+impl Drop for FriendWriter {
+    fn drop(&mut self) {
+        self.friends.set_gain(self.slot, 0.0);
+        let mut used = self.friends.used.lock().unwrap_or_else(PoisonError::into_inner);
+        used[self.slot] = false;
     }
 }
 
@@ -398,7 +457,7 @@ impl State {
                     self.strips[from.0].slots[from.1] = b;
                 }
             }
-            Request::Devices { .. } | Request::OpenEditor { .. } => {}
+            Request::Devices { .. } | Request::OpenEditor { .. } | Request::Measure { .. } => {}
         }
     }
 

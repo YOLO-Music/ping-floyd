@@ -927,3 +927,55 @@ fn devices_listed_while_a_busy_driver_is_open_come_from_the_list_made_before_it_
     };
     assert_eq!(devices.first().map(|d| d.id.as_str()), Some("null"));
 }
+
+// ---- the measured round trip (#934) ----
+
+fn round_trip(notices: &Receiver<Notice>) -> Option<u32> {
+    let seen = wait_for(notices, Duration::from_secs(5), |n| {
+        matches!(
+            n,
+            Notice::Engine(EngineEvent::RoundTrip { .. } | EngineEvent::Failed { .. })
+        )
+    });
+    match seen.last() {
+        Some(Notice::Engine(EngineEvent::RoundTrip { frames })) => *frames,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// On a loopback (the null device's inputs are its outputs a block later) the round trip is one block, at each
+/// buffer size; an input nothing's looped to answers none; with no device it's refused.
+#[test]
+fn the_round_trip_is_measured_on_a_loopback_at_each_buffer_size() {
+    let (client, notices, _reader) = start("round-trip", &[]);
+    // a measure isn't state the client resends: it waits for the engine
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        *n == Notice::Engine(EngineEvent::Ready)
+    });
+    let measure = Request::Measure { output: 0, input: 0 };
+    client.send(&measure); // no device yet: refused
+    wait_for(
+        &notices,
+        Duration::from_secs(5),
+        |n| matches!(n, Notice::Engine(EngineEvent::Failed { what, .. }) if what == "measure"),
+    );
+    for buffer in [64, 128, 256] {
+        client.send(&Request::Open {
+            device: DeviceSpec {
+                backend: BackendKind::Null,
+                id: "null-loopback".into(),
+                sample_rate: 48_000,
+                buffer,
+                inputs: 2,
+                outputs: 2,
+            },
+        });
+        wait_for(&notices, Duration::from_secs(10), opened);
+        client.send(&measure);
+        assert_eq!(round_trip(&notices), Some(buffer), "at {buffer} frames");
+    }
+    open_null(&client); // its input 1 is silent: nothing comes back
+    wait_for(&notices, Duration::from_secs(10), opened);
+    client.send(&Request::Measure { output: 0, input: 1 });
+    assert_eq!(round_trip(&notices), None);
+}

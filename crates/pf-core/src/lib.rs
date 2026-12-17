@@ -8,6 +8,7 @@
 
 mod account;
 mod alerts;
+mod call;
 pub mod chat;
 mod command;
 mod error;
@@ -27,6 +28,7 @@ pub use account::{
     spawn_account,
 };
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
+pub use call::{AudioQuality, CallEvent, CallVm, Ears, Gains, VoiceBuffer};
 pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 pub use mixer::{

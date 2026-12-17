@@ -24,6 +24,9 @@ pub(crate) const RATE_ONCE: &str = "null-rate-once";
 pub(crate) const RESETS_ONCE: &str = "null-resets-once";
 /// One that takes 500 ms to open, as Windows audio's exclusive check blocks (~2.2 s).
 pub(crate) const SLOW_OPEN: &str = "null-slow-open";
+/// One whose inputs are its outputs one block later and carry no tone: a loopback cable, for the round trip
+/// (#934): it measures exactly one block.
+pub(crate) const LOOPBACK: &str = "null-loopback";
 /// One that makes listing devices fail as busy while it's open, as an ASIO driver does.
 pub(crate) const LISTS_BUSY: &str = "null-lists-busy";
 
@@ -82,6 +85,7 @@ impl Backend for Null {
             std::thread::sleep(Duration::from_millis(500));
         }
         let busy = device.0 == LISTS_BUSY;
+        let loopback = device.0 == LOOPBACK;
         let frames = config.buffer.frames();
         let rate = config.sample_rate.0.max(1);
         let halt = Arc::new(AtomicBool::new(false));
@@ -96,9 +100,14 @@ impl Backend for Null {
                 let step = 440.0 * std::f32::consts::TAU / rate as f32;
                 let (mut phase, mut next) = (0.0_f32, Instant::now());
                 while !quit.load(Relaxed) {
-                    for x in input.iter_mut().take(frames) {
-                        *x = TONE * phase.sin();
-                        phase = (phase + step) % std::f32::consts::TAU;
+                    if loopback {
+                        let n = input.len().min(output.len());
+                        input[..n].copy_from_slice(&output[..n]);
+                    } else {
+                        for x in input.iter_mut().take(frames) {
+                            *x = TONE * phase.sin();
+                            phase = (phase + step) % std::f32::consts::TAU;
+                        }
                     }
                     if let (Some(i), Some(mut o)) = (
                         Planar::try_new(&mut input, frames),

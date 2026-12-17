@@ -41,19 +41,28 @@ pub enum Note {
 /// Runs the export on its own thread; `tx` hears each step and then `Done` or `Failed`.
 pub fn start(ask: Ask, dest: Dest, tx: mpsc::UnboundedSender<Note>) {
     std::thread::spawn(move || {
-        let end = match work(&ask, &dest, &tx) {
-            Ok((saved, clipped)) => Note::Done { saved, clipped },
+        let mut saved = Vec::new();
+        let end = match work(&ask, &dest, &tx, &mut saved) {
+            Ok(clipped) => Note::Done { saved, clipped },
+            // stems already written stay: say so, or a retry leaves "(2)" copies beside them unexplained
+            Err(e) if !saved.is_empty() => Note::Failed(format!(
+                "Export failed after saving {} of {} stems: {e}",
+                saved.len(),
+                ask.jobs.len()
+            )),
             Err(e) => Note::Failed(format!("Export failed: {e}")),
         };
         let _ = tx.send(end); // the popover closed: nobody to tell
     });
 }
 
-fn work(ask: &Ask, dest: &Dest, tx: &mpsc::UnboundedSender<Note>) -> anyhow::Result<(Vec<PathBuf>, bool)> {
+/// The files, each pushed to `saved` once written; whether any clipped.
+fn work(ask: &Ask, dest: &Dest, tx: &mpsc::UnboundedSender<Note>, saved: &mut Vec<PathBuf>) -> anyhow::Result<bool> {
     let mut audio: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
-    let (mut saved, mut clipped) = (Vec::new(), false);
+    let mut clipped = false;
     let n = ask.jobs.len();
     for (k, job) in ask.jobs.iter().enumerate() {
+        audio.clear(); // a stem decodes only its own track's files: not every track's held to the last stem
         let of = if n > 1 {
             format!("stem {} of {n}: ", k + 1)
         } else {
@@ -85,15 +94,37 @@ fn work(ask: &Ask, dest: &Dest, tx: &mpsc::UnboundedSender<Note>) -> anyhow::Res
         clipped |= c;
         saved.push(write(dest, &job.name, ask.format.ext(), &bytes)?);
     }
-    Ok((saved, clipped))
+    Ok(clipped)
 }
 
-/// The save dialog's file is written as is (it asked before replacing one); a stem never replaces a file.
+/// The save dialog's file replaces what's there (it asked) only once whole; a stem never replaces a file.
 fn write(dest: &Dest, name: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     match dest {
-        Dest::File(f) => std::fs::write(f, bytes).map(|()| f.clone()),
+        Dest::File(f) => replace(f, ext, |part| std::fs::write(part, bytes)),
         Dest::Folder(d) => write_new(d, &file_name(name), ext, bytes),
     }
+}
+
+/// Writes `file` through `<file>.part` (`write` makes it), renamed over `file` only once whole: a full disk never
+/// loses the file it was replacing. A name typed without `.<ext>` (Windows' dialog doesn't add it) gets it, never
+/// over a file the dialog didn't ask about. The path written.
+pub fn replace(file: &Path, ext: &str, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<PathBuf> {
+    let typed = file.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let file = if typed {
+        file.to_owned()
+    } else {
+        let base = file.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+        let dir = file.parent().unwrap_or(Path::new("."));
+        let new = write_new(dir, &base, ext, &[])?; // claims a free name
+        let _ = std::fs::remove_file(&new);
+        new
+    };
+    let part = file.with_extension(format!("{ext}.part"));
+    if let Err(e) = write(&part).and_then(|()| std::fs::rename(&part, &file)) {
+        let _ = std::fs::remove_file(&part); // ours, cut short
+        return Err(e);
+    }
+    Ok(file)
 }
 
 /// The status line once it's done (today's words).
@@ -156,7 +187,8 @@ mod tests {
             dir: dir.clone(),
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let (saved, clipped) = work(&ask, &Dest::Folder(out.clone()), &tx).unwrap();
+        let mut saved = Vec::new();
+        let clipped = work(&ask, &Dest::Folder(out.clone()), &tx, &mut saved).unwrap();
         assert!(clipped, "a gain of 2 on a full-scale sine clips");
         let names: Vec<_> = saved
             .iter()
@@ -176,7 +208,22 @@ mod tests {
 
         // a take not in the cache says so
         std::fs::remove_file(dir.join("cache/b1.wav")).unwrap();
-        assert!(work(&ask, &Dest::Folder(out), &tx).is_err());
+        assert!(work(&ask, &Dest::Folder(out.clone()), &tx, &mut Vec::new()).is_err());
+
+        // the save dialog's file: replaced only once whole, its extension added when typed without one
+        let f = out.join("Mine.wav");
+        std::fs::write(&f, b"old").unwrap();
+        assert!(replace(&f, "wav", |_| Err(std::io::Error::other("disk full"))).is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"old", "the old file is still there");
+        assert_eq!(replace(&f, "wav", |p| std::fs::write(p, b"new")).unwrap(), f);
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        let typed = replace(&out.join("Mine"), "wav", |p| std::fs::write(p, b"x")).unwrap();
+        assert_eq!(
+            typed.file_name().unwrap(),
+            "Mine (2).wav",
+            "never over a file the dialog didn't ask about"
+        );
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 4, "no .part left");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

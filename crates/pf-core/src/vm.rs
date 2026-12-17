@@ -6,6 +6,8 @@ use pf_proto::{
     ErrorCode, FileRef, Fwd, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply, SearchHit, Voice,
 };
 
+use crate::call::{CallVm, Ears};
+
 /// A view model whose revision goes up each time it changes.
 pub(crate) trait Revised {
     fn revision_mut(&mut self) -> &mut u64;
@@ -60,6 +62,8 @@ pub struct RoomVm {
     pub voice_channels: Vec<String>,
     /// The admin key the room gave us (keep it, join with it next time).
     pub key: Option<String>,
+    /// Our voice channel, Mute and Deafen, and the call settings.
+    pub call: CallVm,
 }
 revised!(RoomVm);
 
@@ -253,6 +257,8 @@ pub struct PersonVm {
     pub profile: Option<Profile>,
     /// No signed identity, on a room server (listed under Guests). Always false on a host, which checks none.
     pub guest: bool,
+    /// Your own mix of them (My ears), only for you.
+    pub ears: Ears,
     /// One account is one person: its devices' labels ("Mac app", "Windows browser"), for the hover. Empty for a guest.
     pub devices: Vec<String>,
 }

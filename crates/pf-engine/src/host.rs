@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{
     AtomicUsize,
-    Ordering::{Relaxed, Release},
+    Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use pf_audio_io::{Backend, DeviceId, DeviceInfo, Stream};
 use pf_plugins::{ClassId, Module, Plugin, PluginState};
 
 use crate::Error;
-use crate::callback::Callback;
+use crate::callback::{Callback, IDLE, NONE_BACK, Probe};
 use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
 use crate::null::Null;
 use crate::os::{self, Mapping};
@@ -100,6 +100,9 @@ struct Host {
     protect: bool,
     /// Each device API's last list: an ASIO driver can't be listed while one is open (listing loads them all).
     listed: Vec<(BackendKind, Vec<DeviceEntry>)>,
+    /// The round trip's probe, shared with each callback (#934), and whether an answer is awaited.
+    probe: Arc<Probe>,
+    measuring: bool,
     /// The open asked last (`Open` or `OpenInput`), for a driver reset to reopen it.
     opening: Option<Request>,
     /// The app's requests: an open that blocks looks for a close or another open sent meanwhile.
@@ -133,7 +136,10 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     // Ours from now: what a dead engine left in the rings goes, and friends' backlog isn't played late.
     shared.call.reset_writer();
     shared.instrument.reset_writer();
-    shared.friends.reset_reader();
+    shared.played.reset_writer();
+    for f in &shared.friends {
+        f.ring.reset_reader();
+    }
 
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -174,6 +180,8 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         protect: true,
         listed: Vec::new(),
         opening: None,
+        probe: Arc::default(),
+        measuring: false,
         rx: Rc::clone(&rx),
         polled: Instant::now(),
     }));
@@ -244,6 +252,14 @@ impl Host {
             Request::Devices { backend } => self.slow(|h| h.devices(backend)),
             Request::Open { device } => self.slow(|h| h.open(&device)),
             Request::OpenInput { input } => self.slow(|h| h.open_input(&input)),
+            Request::Measure { output, input } => {
+                if self.run.is_some() {
+                    self.probe.ask(output, input);
+                    self.measuring = true;
+                } else {
+                    self.fail("measure", None, "no device is open".into());
+                }
+            }
             Request::Close => {
                 self.opening = None;
                 self.slow(Self::close);
@@ -431,7 +447,7 @@ impl Host {
     ) {
         let mut controller = None;
         let opened = {
-            let (shared, first_output) = (&self.shared, &self.first_output);
+            let (shared, first_output, probe) = (&self.shared, &self.first_output, &self.probe);
             let mut make = || -> Box<dyn AudioCallback> {
                 let (engine, mut c) = Engine::new();
                 let outs = [c.take_call_out(), c.take_instrument_out()];
@@ -441,6 +457,7 @@ impl Host {
                     outs,
                     Arc::clone(shared),
                     Arc::clone(first_output),
+                    Arc::clone(probe),
                 ))
             };
             open(&mut make)
@@ -485,6 +502,10 @@ impl Host {
     /// Stops the device; its engine and inserts go with it, and the plug-ins behind them once they're gone.
     fn close(&mut self) {
         self.run = None;
+        self.probe.ask.store(0, Relaxed);
+        if std::mem::take(&mut self.measuring) {
+            self.fail("measure", None, "the device closed".into());
+        }
         self.pending.clear();
         let live = std::mem::take(&mut self.live);
         self.retired.extend(live.into_iter().flatten().flatten());
@@ -902,6 +923,16 @@ impl Host {
                     });
                 }
             }
+        }
+        let answer = if self.measuring {
+            self.probe.answer.swap(IDLE, Acquire)
+        } else {
+            IDLE
+        };
+        if answer != IDLE {
+            self.measuring = false;
+            let frames = (answer != NONE_BACK).then(|| u32::try_from(answer).unwrap_or(u32::MAX));
+            self.emit(&EngineEvent::RoundTrip { frames });
         }
         self.reactivate();
         if self.polled.elapsed() >= STATE_POLL {
