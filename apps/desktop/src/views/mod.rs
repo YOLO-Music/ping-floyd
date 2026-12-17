@@ -8,13 +8,14 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
+    App, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
 };
-use pf_core::{ChatVm, Command, Delivery, Event, JoinRequest, PeopleVm, Phase, RoomVm};
+use pf_core::{ChatVm, Command, Delivery, Event, JoinRequest, PeopleVm, Phase, Problem, RoomVm};
+use pf_proto::ErrorCode;
 use tokio::sync::{mpsc, watch};
 
-use crate::rooms::{Saved, room_url};
+use crate::rooms::{Saved, address_error, is_room, room_url};
 use crate::update::{UpdateState, Updater};
 use crate::widgets::TextInput;
 use crate::write_bench_line;
@@ -56,34 +57,75 @@ struct Joining {
     name: String,
 }
 
-/// The window's one view.
-pub struct Shell {
-    commands: mpsc::UnboundedSender<Command>,
-    server: String,
-    saved: Saved,
-    room: RoomVm,
-    chat: ChatVm,
-    people: PeopleVm,
-    /// Message labels per channel, built when the chat changes, not per frame.
-    labels: Vec<Rc<Vec<SharedString>>>,
-    joining: Option<Joining>,
-    /// The room we're in, as the user typed it.
-    current: Option<String>,
-    notice: Option<String>,
-    /// The update, drawn by every screen through `update_box`.
-    update: UpdateState,
-    updater: Box<dyn Updater>,
-    form_error: Option<String>,
-    channel: usize,
-    selected: Option<usize>,
-    scroll: UniformListScrollHandle,
-    name: Entity<TextInput>,
-    address: Entity<TextInput>,
-    password: Entity<TextInput>,
-    message: Entity<TextInput>,
-    started: Instant,
-    bench_log: Option<PathBuf>,
-    exit_after_first_frame: bool,
+/// Where the user is: the join screen, or inside a room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Join,
+    Room,
+}
+
+/// The room view shows only once the room accepted us: a launch join that is still retrying stays on the join screen
+/// ("Could not connect. Trying again…"), where Cancel is.
+fn screen(phase: &Phase, entered: bool) -> Screen {
+    match phase {
+        Phase::Joined | Phase::Reconnecting { .. } if entered => Screen::Room,
+        _ => Screen::Join,
+    }
+}
+
+/// A room the server deleted must be forgotten here too, or the next launch would make it again (#772).
+fn forgets_room(phase: &Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Removed(Problem {
+            code: Some(ErrorCode::Deleted),
+            ..
+        })
+    )
+}
+
+/// What the join screen says about a failure, in today's words (connect.ts).
+fn problem_text(address: &str, p: &Problem) -> String {
+    let unreachable = p.message.starts_with("Could not reach the room server");
+    if unreachable && !is_room(address) {
+        format!("Could not reach {address}. Is the host's app open and Tailscale on?")
+    } else {
+        p.message.clone()
+    }
+}
+
+/// The retry line while a launch join waits (1, 2, 4 … 60 s, as today).
+fn retry_text(attempt: u32) -> String {
+    let wait = 2u64.pow(attempt.saturating_sub(1).min(6)).min(60);
+    format!("Could not connect. Trying again in {wait} s…")
+}
+
+/// The index of the message whose key is `key` (the highlighted row follows the message, not its place).
+fn index_of_key(keys: &[String], key: Option<&String>) -> Option<usize> {
+    let key = key?;
+    keys.iter().position(|k| k == key)
+}
+
+/// The join request for what was typed (or saved): a launch join retries, and a room we are admin of gets its key.
+fn join_request(server: &str, saved: &Saved, name: &str, address: &str, password: &str, retry: bool) -> JoinRequest {
+    let url = room_url(server, address);
+    JoinRequest {
+        key: saved.key_for(&url.0),
+        url,
+        name: name.to_string(),
+        password: password.to_string(),
+        retry,
+        ..JoinRequest::default()
+    }
+}
+
+/// One channel as the room view draws it, built from the chat view model without keeping a copy of it.
+struct ChannelView {
+    name: String,
+    topic: String,
+    labels: Rc<Vec<SharedString>>,
+    keys: Vec<String>,
+    failed: Vec<bool>,
 }
 
 fn label_of(m: &pf_core::MessageVm) -> SharedString {
@@ -94,6 +136,27 @@ fn label_of(m: &pf_core::MessageVm) -> SharedString {
         Delivery::Failed => " (Not sent)",
     };
     format!("{}: {}{tail}", m.name, m.text).into()
+}
+
+/// Which field gets the keyboard next time the window draws.
+#[derive(Debug, Clone, Copy)]
+enum Focus {
+    Join,
+    Message,
+}
+
+#[allow(missing_docs)] // the macro writes the types
+mod keys {
+    gpui::actions!(shell, [FocusNext, FocusPrev]);
+}
+use keys::{FocusNext, FocusPrev};
+
+/// Binds Tab and Shift-Tab to the focus order (GPUI never moves focus on Tab by itself).
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", FocusNext, None),
+        KeyBinding::new("shift-tab", FocusPrev, None),
+    ]);
 }
 
 /// A labelled button a screen reader can find and press.
@@ -111,8 +174,42 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
         .child(label)
 }
 
+/// The window's one view.
+pub struct Shell {
+    commands: mpsc::UnboundedSender<Command>,
+    server: String,
+    saved: Saved,
+    room: RoomVm,
+    chat: Vec<ChannelView>,
+    people: PeopleVm,
+    joining: Option<Joining>,
+    /// The room we're in, as the user typed it, and its URL.
+    current: Option<String>,
+    current_url: Option<String>,
+    /// Set once the room accepted this join: until then a retrying launch join stays on the join screen.
+    entered: bool,
+    notice: Option<String>,
+    /// The update, drawn by every screen through `update_box`.
+    update: UpdateState,
+    updater: Box<dyn Updater>,
+    form_error: Option<String>,
+    channel: usize,
+    selected_key: Option<String>,
+    /// The row highlighted in Your rooms (the arrow keys move it; Enter or a click joins).
+    saved_row: Option<usize>,
+    scroll: UniformListScrollHandle,
+    name: Entity<TextInput>,
+    address: Entity<TextInput>,
+    password: Entity<TextInput>,
+    message: Entity<TextInput>,
+    focus: Option<Focus>,
+    started: Instant,
+    bench_log: Option<PathBuf>,
+    exit_after_first_frame: bool,
+}
+
 impl Shell {
-    /// Builds the shell, starts watching the view models, and joins the last room when there is one.
+    /// Builds the shell, starts watching the view models, and opens the last named room when there is one.
     #[allow(clippy::too_many_lines)] // wiring: one watcher task per view model
     pub fn new(w: Wiring, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
@@ -167,8 +264,11 @@ impl Shell {
         .detach();
         cx.spawn(async move |this, cx| {
             while chat.changed().await.is_ok() {
-                let v = chat.borrow_and_update().clone();
-                if this.update(cx, |s, cx| s.set_chat(v, cx)).is_err() {
+                // read in place: the chat is the biggest view model, and the shell keeps only what it draws
+                if this
+                    .update(cx, |s, cx| s.set_chat(&chat.borrow_and_update(), cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -197,70 +297,95 @@ impl Shell {
             server: w.server,
             saved,
             room: RoomVm::default(),
-            chat: ChatVm::default(),
+            chat: Vec::new(),
             people: PeopleVm::default(),
-            labels: Vec::new(),
             joining: None,
             current: None,
+            current_url: None,
+            entered: false,
             notice: None,
             update: UpdateState::default(),
             updater: w.updater,
             form_error: None,
             channel: 0,
-            selected: None,
+            selected_key: None,
+            saved_row: None,
             scroll: UniformListScrollHandle::new(),
             name,
             address,
             password,
             message,
+            focus: Some(Focus::Join),
             started: w.started,
             bench_log: w.bench_log,
             exit_after_first_frame: w.exit_after_first_frame,
         };
-        // launch opens the last room (owner: no login page every time)
-        if let Some(r) = shell.saved.rooms.first().cloned()
-            && !shell.saved.name.is_empty()
-        {
+        // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
+        // its error over the room and password, and retries like a reconnect (boot.js)
+        if let Some(r) = shell.saved.launch().cloned() {
+            shell.address.update(cx, |t, cx| t.set_text(&r.address, cx));
+            shell.password.update(cx, |t, cx| t.set_text(&r.password, cx));
             let name = shell.saved.name.clone();
-            shell.join(&name, &r.address, &r.password, cx);
+            shell.join(&name, &r.address, &r.password, true, cx);
         }
         shell
     }
 
     fn set_room(&mut self, v: RoomVm, cx: &mut Context<Self>) {
-        if v.phase == Phase::Joined
-            && let Some(j) = self.joining.take()
-        {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            if let Err(e) = self.saved.remember(&j.address, &j.password, &j.name, now) {
-                tracing::warn!("saving the room: {e}");
+        if v.phase == Phase::Joined {
+            if !self.entered {
+                self.focus = Some(Focus::Message);
             }
-            self.current = Some(j.address);
+            self.entered = true;
+            if let Some(j) = self.joining.take() {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+                if let Err(e) = self.saved.remember(&j.address, &j.password, &j.name, now) {
+                    tracing::warn!("saving the room: {e}");
+                }
+                self.current = Some(j.address);
+            }
+        }
+        if forgets_room(&v.phase)
+            && let Some(a) = self
+                .current
+                .clone()
+                .or_else(|| self.joining.as_ref().map(|j| j.address.clone()))
+            && let Err(e) = self.saved.forget(&a)
+        {
+            tracing::warn!("forgetting the deleted room: {e}");
         }
         if matches!(v.phase, Phase::Idle | Phase::Failed(_) | Phase::Removed(_)) {
             self.joining = None;
             self.current = None;
+            self.entered = false;
+            self.focus = Some(Focus::Join);
         }
         self.room = v;
         cx.notify();
     }
 
-    fn set_chat(&mut self, v: ChatVm, cx: &mut Context<Self>) {
-        self.labels = v
+    fn set_chat(&mut self, v: &ChatVm, cx: &mut Context<Self>) {
+        // shortcut: every channel's labels are rebuilt per change (O(history)); only the clone of the ChatVm is gone.
+        self.chat = v
             .channels
             .iter()
-            .map(|c| Rc::new(c.messages.iter().map(label_of).collect()))
+            .map(|c| ChannelView {
+                name: c.name.clone(),
+                topic: c.topic.clone(),
+                labels: Rc::new(c.messages.iter().map(label_of).collect()),
+                keys: c.messages.iter().map(|m| m.key.clone()).collect(),
+                failed: c.messages.iter().map(|m| m.delivery == Delivery::Failed).collect(),
+            })
             .collect();
-        if self.channel >= v.channels.len() {
+        if self.channel >= self.chat.len() {
             self.channel = 0;
         }
         // shortcut: always jump to the newest message; keep the place when scrolled back once history paging lands.
-        if let Some(n) = self.labels.get(self.channel).map(|l| l.len()).filter(|n| *n > 0) {
+        if let Some(n) = self.chat.get(self.channel).map(|c| c.keys.len()).filter(|n| *n > 0) {
             self.scroll.scroll_to_item(n - 1, gpui::ScrollStrategy::Bottom);
         }
-        self.chat = v;
         cx.notify();
     }
 
@@ -287,8 +412,15 @@ impl Shell {
         match e {
             Event::Notice(s) => self.notice = Some(s),
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
-            // shortcut: the admin key isn't kept yet (a follow-up: adminKey:<url> per room).
-            Event::Key(_) | Event::Moved => {}
+            // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
+            Event::Key(k) => {
+                if let Some(url) = &self.current_url
+                    && let Err(e) = self.saved.set_key(url, &k)
+                {
+                    tracing::warn!("keeping the admin key: {e}");
+                }
+            }
+            Event::Moved => {}
         }
         cx.notify();
     }
@@ -298,26 +430,28 @@ impl Shell {
         let _ = self.commands.send(c);
     }
 
-    fn join(&mut self, name: &str, address: &str, password: &str, cx: &mut Context<Self>) {
+    /// Joins `address`. `retry` is for a launch join, which keeps trying when the server is down (1, 2, 4 … 60 s).
+    fn join(&mut self, name: &str, address: &str, password: &str, retry: bool, cx: &mut Context<Self>) {
         let (name, address) = (name.trim(), address.trim());
-        if name.is_empty() || address.is_empty() {
-            self.form_error = Some("Enter your name and a room.".into());
+        self.form_error = if name.is_empty() {
+            Some("Enter your name.".into())
+        } else {
+            address_error(address).map(Into::into)
+        };
+        if self.form_error.is_some() {
             cx.notify();
             return;
         }
-        self.form_error = None;
         self.notice = None;
+        self.entered = false;
+        let req = join_request(&self.server, &self.saved, name, address, password, retry);
         self.joining = Some(Joining {
             address: address.to_string(),
             password: password.to_string(),
             name: name.to_string(),
         });
-        self.send_command(Command::Join(Box::new(JoinRequest {
-            url: room_url(&self.server, address),
-            name: name.to_string(),
-            password: password.to_string(),
-            ..JoinRequest::default()
-        })));
+        self.current_url = Some(req.url.0.clone());
+        self.send_command(Command::Join(Box::new(req)));
         cx.notify();
     }
 
@@ -327,16 +461,30 @@ impl Shell {
             self.address.read(cx).text().to_string(),
             self.password.read(cx).text().to_string(),
         );
-        self.join(&n, &a, &p, cx);
+        self.join(&n, &a, &p, false, cx);
+    }
+
+    /// Cancel on the join screen: stop connecting or retrying.
+    fn cancel_join(&mut self, cx: &mut Context<Self>) {
+        self.send_command(Command::Leave);
+        self.joining = None;
+        cx.notify();
     }
 
     fn send_typed(&mut self, cx: &mut Context<Self>) {
         let text = self.message.read(cx).text().trim().to_string();
-        let Some(channel) = self.chat.channels.get(self.channel).map(|c| c.name.clone()) else {
+        let Some(channel) = self.chat.get(self.channel).map(|c| c.name.clone()) else {
             return;
         };
-        if text.is_empty() || self.room.phase != Phase::Joined {
-            return; // the box waits for the room (as online() does today)
+        if text.is_empty() {
+            return;
+        }
+        if self.room.phase != Phase::Joined {
+            // the text stays in the box (chat-send.ts)
+            self.notice =
+                Some("Reconnecting to the room… Your message stays in the box: send it once it's back.".into());
+            cx.notify();
+            return;
         }
         self.notice = None;
         self.send_command(Command::SendChat {
@@ -347,10 +495,15 @@ impl Shell {
         self.message.update(cx, |t, cx| t.set_text("", cx));
         cx.notify();
     }
+
+    /// The highlighted message's row in the open channel.
+    fn selected(&self) -> Option<usize> {
+        index_of_key(&self.chat.get(self.channel)?.keys, self.selected_key.as_ref())
+    }
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(file) = self.bench_log.take() {
             // the first render is the first interactive frame
             if let Err(e) = write_bench_line(&file, self.started) {
@@ -361,15 +514,100 @@ impl Render for Shell {
             self.exit_after_first_frame = false;
             cx.defer(|cx| cx.quit());
         }
-        let body = match self.room.phase {
-            Phase::Joined | Phase::Reconnecting { .. } => self.render_room(cx).into_any_element(),
-            _ => self.render_join(cx).into_any_element(),
+        if let Some(f) = self.focus.take() {
+            let field = match f {
+                Focus::Message => &self.message,
+                Focus::Join if self.name.read(cx).text().is_empty() => &self.name,
+                Focus::Join => &self.address,
+            };
+            window.focus(&field.focus_handle(cx), cx);
+        }
+        let body = match screen(&self.room.phase, self.entered) {
+            Screen::Room => self.render_room(cx).into_any_element(),
+            Screen::Join => self.render_join(cx).into_any_element(),
         };
         div()
             .size_full()
             .bg(rgb(0x001e_1e2e))
             .text_color(rgb(TEXT))
             .text_size(px(14.))
+            .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn problem(m: &str, code: Option<ErrorCode>) -> Problem {
+        Problem {
+            message: m.into(),
+            code,
+        }
+    }
+
+    #[test]
+    fn a_retrying_launch_join_stays_on_the_join_screen() {
+        let r = Phase::Reconnecting { attempt: 1 };
+        assert_eq!(screen(&r, false), Screen::Join, "never accepted: no room view yet");
+        assert_eq!(screen(&r, true), Screen::Room, "a real reconnect keeps the room");
+        assert_eq!(screen(&Phase::Joined, true), Screen::Room);
+        assert_eq!(screen(&Phase::Connecting, false), Screen::Join);
+        assert_eq!(screen(&Phase::Idle, true), Screen::Join);
+        assert_eq!(retry_text(1), "Could not connect. Trying again in 1 s…");
+        assert_eq!(retry_text(4), "Could not connect. Trying again in 8 s…");
+        assert_eq!(retry_text(40), "Could not connect. Trying again in 60 s…");
+    }
+
+    #[test]
+    fn only_a_deleted_room_is_forgotten() {
+        assert!(forgets_room(&Phase::Removed(problem("gone", Some(ErrorCode::Deleted)))));
+        assert!(!forgets_room(&Phase::Removed(problem("kicked", None))));
+        assert!(!forgets_room(&Phase::Failed(problem("x", Some(ErrorCode::Deleted)))));
+        assert!(!forgets_room(&Phase::Joined));
+    }
+
+    #[test]
+    fn an_unreachable_host_gets_its_own_words() {
+        let p = problem("Could not reach the room server. Check your internet connection.", None);
+        assert_eq!(problem_text("jam", &p), p.message);
+        assert_eq!(
+            problem_text("100.1.2.3", &p),
+            "Could not reach 100.1.2.3. Is the host's app open and Tailscale on?"
+        );
+        assert_eq!(
+            problem_text("100.1.2.3", &problem("Wrong password.", None)),
+            "Wrong password."
+        );
+    }
+
+    #[test]
+    fn a_launch_join_retries_and_carries_the_admin_key() {
+        let dir = std::env::temp_dir().join(format!("pf-join-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut saved = Saved::load(&dir);
+        saved.set_key("ws://s/room/jam", "KEY").unwrap();
+        let launch = join_request("ws://s", &saved, "Ann", "Jam", "pw", true);
+        assert!(launch.retry);
+        assert_eq!(
+            (launch.url.0.as_str(), launch.key.as_deref()),
+            ("ws://s/room/jam", Some("KEY"))
+        );
+        assert!(!join_request("ws://s", &saved, "Ann", "other", "", false).retry);
+        assert_eq!(join_request("ws://s", &saved, "Ann", "other", "", false).key, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_selection_follows_the_message_not_the_row() {
+        let keys: Vec<String> = ["a", "b", "c"].map(String::from).into();
+        assert_eq!(index_of_key(&keys, Some(&"b".to_string())), Some(1));
+        let after_older_history: Vec<String> = ["x", "a", "b", "c"].map(String::from).into();
+        assert_eq!(index_of_key(&after_older_history, Some(&"b".to_string())), Some(2));
+        assert_eq!(index_of_key(&keys, Some(&"gone".to_string())), None);
+        assert_eq!(index_of_key(&keys, None), None);
     }
 }
