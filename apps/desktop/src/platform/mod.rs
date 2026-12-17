@@ -25,6 +25,7 @@ pub fn clipboard_html() -> Option<String> {
     None
 }
 
+pub mod clip;
 pub mod hotkeys;
 mod overlay;
 #[cfg(windows)]
