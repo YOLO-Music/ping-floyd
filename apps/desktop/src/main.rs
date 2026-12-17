@@ -73,10 +73,12 @@ fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse. No auto-apply:
     // a downloaded package installs only through Restart to update, after the updater's signature check.
-    velopack::VelopackApp::build()
-        .set_auto_apply_on_startup(false)
-        .on_before_uninstall_fast_callback(|_| pf_desktop::autostart::remove())
-        .run();
+    let app = velopack::VelopackApp::build().set_auto_apply_on_startup(false);
+    // Velopack has the uninstall hook on Windows only (the Mac's login item goes with the app)
+    #[cfg(windows)]
+    let app = app.on_before_uninstall_fast_callback(|_| pf_desktop::autostart::remove());
+    let mut app = app;
+    app.run();
     // the plug-in scan's child: load one bundle, list what it offers, exit (pf_plugins::scan_bundle runs it)
     let mut raw = std::env::args_os().skip(1);
     if raw.next().is_some_and(|a| a == pf_desktop::mixer::engine::SCAN_ARG) {
