@@ -3,6 +3,7 @@
 //! drives it through [`Client`]: requests and events over pipes, audio and meters in shared memory, and a supervisor that
 //! restarts it with the full state (ADR-024, ADR-030, ADR-032).
 
+mod backing;
 mod callback;
 mod client;
 mod convert;
@@ -18,7 +19,7 @@ mod shm;
 mod voices;
 mod wire;
 
-pub use client::{CallReader, Client, Config, FriendWriter, Friends, JamHandle, Notice};
+pub use client::{Backing, CallReader, Client, Config, FriendWriter, Friends, JamHandle, Notice};
 pub use edge::AUX;
 pub use error::Error;
 pub use host::serve;
