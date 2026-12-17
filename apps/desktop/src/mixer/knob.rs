@@ -21,8 +21,9 @@ const THROW: f32 = 120.0;
 /// A drag within this of the centre lands on it.
 const SNAP: f64 = 0.03;
 
-/// Where the arc ends for `v` in -1..1: screen angle, clockwise from the +x axis. The centre is straight up (270).
 /// Knob tracks kept: one per knob on screen, with room to spare.
+// shortcut: keyed by place, so a scrolling lane misses every frame (a hit is an Arc clone); key by size and
+// paint at an offset if GPUI ever lets a built path move.
 const TRACKS_KEPT: usize = 32;
 
 /// A built track arc by the knob's centre and size (a GPUI path can't be moved once built).
@@ -33,6 +34,7 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Where the arc ends for `v` in -1..1: screen angle, clockwise from the +x axis. The centre is straight up (270).
 fn angle(v: f64) -> f32 {
     (270.0 + 135.0 * v.clamp(-1.0, 1.0) as f32) * PI / 180.0
 }
