@@ -56,6 +56,10 @@ pub struct FileSignal {
     pub pings: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready: Option<bool>,
+    /// The asker can pull byte ranges (`range:<start>-<end>` over the channel) to play a file as it comes; a sender
+    /// from before it ignores this and sends the whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranged: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<FileError>,
 }

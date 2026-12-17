@@ -544,18 +544,31 @@ impl Host {
         } else {
             Api::WindowsAudio
         };
+        // no inputs asked (only app or cable strips): an output alone clocks them, so they play and record (#1323)
+        let outs_only = input.inputs == 0;
         // nothing of ours is open now, so ASIO can list
-        let asio = if cfg!(windows) && input.backend == BackendKind::Wasapi {
+        let asio = if cfg!(windows) && input.backend == BackendKind::Wasapi && !outs_only {
             listed(BackendKind::Asio).unwrap_or_default()
         } else {
             Vec::new()
         };
         let endpoints: Vec<DeviceInfo> = match listed(input.backend) {
-            Ok(all) => all.into_iter().filter(|d| d.inputs > 0).collect(),
+            Ok(all) => all
+                .into_iter()
+                .filter(|d| if outs_only { d.outputs >= 2 } else { d.inputs > 0 })
+                .collect(),
             Err(reason) => return self.fail("open", None, reason),
         };
         let others: Vec<&str> = input.others.iter().map(String::as_str).collect();
-        let (device, api, kind) = match policy::device_for(&input.label, &asio, &endpoints, &others) {
+        let picked = if outs_only {
+            let default = default_output(input.backend);
+            (endpoints.iter().find(|d| Some(&d.id.0) == default.as_ref()))
+                .or(endpoints.first())
+                .map(Pick::WindowsAudio)
+        } else {
+            policy::device_for(&input.label, &asio, &endpoints, &others)
+        };
+        let (device, api, kind) = match picked {
             Some(Pick::Asio(d)) => (d.clone(), Api::Asio, BackendKind::Asio),
             Some(Pick::WindowsAudio(d)) => (d.clone(), endpoints_api, input.backend),
             None => {
@@ -786,6 +799,7 @@ impl Host {
         let first_output = if self.out_side.is_some() { 0 } else { pair };
         self.first_output.store(first_output, Release);
         self.send(Command::Monitor { on, first_output });
+        self.jam.monitor_late(self.out_side.as_ref().map(Side::late));
     }
 
     /// Drops a side whose device stopped by itself, and says so.
@@ -1581,11 +1595,19 @@ fn buffer(frames: u32) -> Result<BufferSize, String> {
     }
 }
 
-/// The system's default output device's id on Core Audio; `None` elsewhere (the Windows hook is #979's to add).
+/// The system's default output device's id on Core Audio and Windows audio; `None` elsewhere.
 fn default_output(kind: BackendKind) -> Option<String> {
     #[cfg(target_os = "macos")]
     if kind == BackendKind::CoreAudio {
         return pf_audio_io::mac::default_output()
+            .inspect_err(|e| eprintln!("pf-engine: the default output isn't known: {e}"))
+            .ok()
+            .flatten()
+            .map(|d| d.0);
+    }
+    #[cfg(windows)]
+    if kind == BackendKind::Wasapi {
+        return pf_audio_io::windows::default_output()
             .inspect_err(|e| eprintln!("pf-engine: the default output isn't known: {e}"))
             .ok()
             .flatten()

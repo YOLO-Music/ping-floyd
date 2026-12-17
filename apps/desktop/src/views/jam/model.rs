@@ -966,6 +966,20 @@ pub fn delete_ops(song: &Song, sel: &BTreeSet<String>) -> Vec<Value> {
         .collect()
 }
 
+/// A lane's ×: delete that pass (the room lets only its recorder, or an admin, and keeps one).
+pub fn dellane_op(t: &Track, c: &Clip, k: usize) -> Value {
+    op("dellane", t, c, fields(&[("lane", json!(k))]))
+}
+
+/// Whether lane `k` of `c` is mine, by the song's `mine` list (today's canDelLane): its own file when it names a
+/// maker, else the clip.
+pub fn lane_mine(src: &Value, c: &Clip, k: usize) -> bool {
+    let l = &c.raw["lanes"][k];
+    let own = l.get("by").and_then(Value::as_str).is_some_and(|b| !b.is_empty());
+    let x = if own { l.get("blob") } else { c.raw.get("id") };
+    x.is_some_and(|x| arr(src, "mine").contains(x))
+}
+
 /// A take folder's lane header: that whole pass plays.
 pub fn lane_op(song: &Song, t: usize, c: usize, k: usize) -> Option<Value> {
     let (tr, cl) = pick(song, t, c).ok()?;
@@ -1447,5 +1461,22 @@ mod tests {
         assert_eq!(t[1], (24000.0, None, false));
         assert_eq!(size_step(TrackSize::M, true), Some(TrackSize::L));
         assert_eq!(size_step(TrackSize::S, false), None);
+    }
+
+    #[test]
+    fn a_lane_is_deletable_by_its_recorder() {
+        let song = json!({ "id": "s", "name": "x", "bpm": 120, "beats": 4, "mine": ["b2", 7], "tracks": [{ "id": 1, "clips": [{
+            "id": 5, "blob": "b0", "length": 10, "lanes": [{ "blob": "b1", "by": "ann" }, { "blob": "b2", "by": "me" }],
+        }, {
+            "id": 7, "blob": "b3", "length": 10, "lanes": [{ "blob": "b4" }, { "blob": "b5" }],
+        }] }] });
+        let s = Song::from_json(&song);
+        let cs = &s.tracks[0].clips;
+        assert!(!lane_mine(&song, &cs[0], 0) && lane_mine(&song, &cs[0], 1));
+        assert!(lane_mine(&song, &cs[1], 0), "a lane without a maker is the clip's");
+        assert_eq!(
+            dellane_op(&s.tracks[0], &cs[0], 1),
+            json!({"do": "dellane", "track": 1, "clip": 5, "lane": 1})
+        );
     }
 }

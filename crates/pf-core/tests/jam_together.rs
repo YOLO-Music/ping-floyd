@@ -153,6 +153,31 @@ fn leaving_voice_ends_what_was_joined_and_the_click() {
     assert!(jam.vm().together.click.is_none() && jam.vm().together.play.is_none());
 }
 
+/// #1171 (two copies by hand): the room hands over a channel's running click and a jam voice's play before the roster
+/// that shows us there; asked into voice, they are ours, not dropped as another channel's. Moving on ends them.
+#[test]
+fn what_the_room_hands_over_on_joining_voice_is_kept() {
+    let mut jam = synced();
+    jam.voice_asked(Some("jam:s1".into()), 2_000);
+    let fx = jam.frame(
+        &json!({ "t": "click", "id": 2, "bpm": 100, "beats": 4, "at": 3_000 }).to_string(),
+        2_010,
+    );
+    assert!(matches!(together(&fx)[..], [TogetherEvent::Click(Some(_))]));
+    let fx = jam.frame(
+        &json!({ "t": "play", "id": 2, "song": "s1", "from": 0, "at": 1_000 }).to_string(),
+        2_010,
+    );
+    assert!(matches!(together(&fx)[..], [TogetherEvent::Played { .. }]));
+    let fx = roster(&mut jam, &json!("jam:s1"), 2_020);
+    assert!(together(&fx).is_empty(), "the roster that shows us there keeps them");
+    assert!(jam.vm().together.click.is_some() && jam.vm().together.play.is_some());
+    // into another channel: the old one's end at once, before the room's answer
+    let fx = jam.voice_asked(Some("lounge".into()), 3_000);
+    assert_eq!(together(&fx), vec![TogetherEvent::Click(None)]);
+    assert!(jam.vm().together.click.is_none() && jam.vm().together.play.is_none());
+}
+
 #[test]
 fn a_play_for_everyone_asks_the_room_500_ms_ahead() {
     let mut jam = synced();

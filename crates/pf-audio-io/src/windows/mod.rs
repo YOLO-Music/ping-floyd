@@ -9,7 +9,7 @@ mod wasapi;
 use pf_audio::{AudioCallback, StreamConfig};
 
 pub use asio::Asio;
-pub use wasapi::{Wasapi, WasapiMode};
+pub use wasapi::{Wasapi, WasapiMode, default_output};
 
 use crate::policy::{Attempt, Opened, open_first};
 use crate::{Backend, DeviceId, Error};
