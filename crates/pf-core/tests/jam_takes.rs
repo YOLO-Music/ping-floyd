@@ -88,9 +88,11 @@ fn ticket(jam: &mut JamState, req: &Value, now: u64) -> (i64, PathBuf) {
                 path,
                 size,
                 drive: None,
+                url,
             },
         ] => {
             assert_eq!(ticket, "tk");
+            assert_eq!(url, "http://127.0.0.1:8787/room/t/jam/tk");
             assert_eq!(*size, std::fs::metadata(path).unwrap().len());
             (*out, path.clone())
         }
@@ -226,7 +228,7 @@ fn a_kept_song_opens_offline_read_only_and_says_whats_new_since_you_closed_it() 
     assert!(
         fx.events
             .iter()
-            .any(|e| matches!(e, JamEvent::Fetch { file, .. } if file.blob == "b9")),
+            .any(|e| matches!(e, JamEvent::Fetch { file, url, .. } if file.blob == "b9" && url == "http://127.0.0.1:8787/room/t/jam/blob/b9?key=")),
         "{fx:?}"
     );
     let _ = std::fs::remove_dir_all(&d);

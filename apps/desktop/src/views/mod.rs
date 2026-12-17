@@ -525,9 +525,9 @@ impl Shell {
                     tracing::warn!("keeping the jam room's layout: {e}");
                 }
             }
-            // shortcut: engine commands, uploads and downloads wait for the jam engine and the app's file transfers
-            // (#1021, #1023); the core keeps its outbox and retries.
-            Event::Moved | Event::Jam(_) => {}
+            // the jam room's file transfers and engine commands: its view runs them
+            Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
+            Event::Moved => {}
         }
         cx.notify();
     }
