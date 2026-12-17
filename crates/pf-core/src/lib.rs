@@ -11,6 +11,7 @@ mod alerts;
 mod command;
 mod error;
 pub mod helpers;
+mod mixer;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod platform;
@@ -25,6 +26,10 @@ pub use account::{
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
 pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
+pub use mixer::{
+    COLORS, EngineChange, EngineInput, EngineMix, EngineSlot, EngineStrip, FLOOR_DB, GATE_DB, GateVm, MasterVm, Mixer,
+    MixerCommand, MixerCore, MixerVm, Plugin, SLOTS, SlotAt, SlotVm, StripId, StripVm, Track, spawn_mixer,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};
 pub use platform::{
