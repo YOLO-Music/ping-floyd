@@ -1,7 +1,7 @@
 //! The room view: channels, messages, the message box, and who is here.
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
-    rgb,
+    Context, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, div, px, rgb,
 };
 use pf_core::{Command, Phase};
 
@@ -131,6 +131,19 @@ impl Shell {
             .child(channel_list)
             .child("People")
             .child(people_list)
+            .child(
+                button("jam-room", if self.show_jam { "Back to chat" } else { "Jam room" }).on_click(cx.listener(
+                    |s, _, window, cx| {
+                        s.show_jam = !s.show_jam;
+                        if s.show_jam {
+                            window.focus(&s.jam.focus_handle(cx), cx);
+                        } else {
+                            s.focus = Some(super::Focus::Message);
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
             .child(leave);
         let t = this.clone();
         side = side.child(update_box(&self.update, move |_, cx| {
@@ -139,6 +152,11 @@ impl Shell {
         if reconnecting {
             side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
         }
+        let main = if self.show_jam {
+            div().flex_1().min_w(px(0.)).child(self.jam.clone())
+        } else {
+            main
+        };
         div().size_full().flex().child(side).child(main)
     }
 }

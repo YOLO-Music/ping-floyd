@@ -1,5 +1,6 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
+pub mod jam;
 mod join;
 mod room;
 mod shortcuts;
@@ -13,6 +14,8 @@ use gpui::{
     App, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Role,
     SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
 };
+use pf_core::jam::state::{JamCmd, JamEvent};
+use pf_core::jam::vm::JamVm;
 use pf_core::{ChatVm, Command, Delivery, Event, JoinRequest, PeopleVm, Phase, Problem, RoomVm};
 use pf_proto::ErrorCode;
 use tokio::sync::{mpsc, watch};
@@ -34,6 +37,8 @@ pub struct Wiring {
     pub chat: watch::Receiver<ChatVm>,
     /// The latest roster.
     pub people: watch::Receiver<PeopleVm>,
+    /// The jam room.
+    pub jam: watch::Receiver<JamVm>,
     /// One-off things (toasts).
     pub events: mpsc::UnboundedReceiver<Event>,
     /// The update flow (the Velopack one, or the fake).
@@ -158,6 +163,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
     ]);
+    jam::bind_keys(cx);
 }
 
 /// A labelled button a screen reader can find and press.
@@ -206,6 +212,9 @@ pub struct Shell {
     password: Entity<TextInput>,
     message: Entity<TextInput>,
     focus: Option<Focus>,
+    /// The jam room, and whether it fills the room view instead of the chat.
+    jam: Entity<jam::JamView>,
+    show_jam: bool,
     started: Instant,
     bench_log: Option<PathBuf>,
     keys: crate::keys::Keys,
@@ -244,6 +253,13 @@ impl Shell {
         });
         let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(this, Self::send_typed)));
         let saved = Saved::load(&w.settings);
+        // the jam room's files, and the layout kept for it (ADR-031: per user)
+        let _ = w.commands.send(Command::Jam(JamCmd::Init {
+            dir: Some(w.settings.join("jam")),
+            layout: jam::load_layout(&w.settings),
+        }));
+        let (jam_tx, jam_vms, jam_dir) = (w.commands.clone(), w.jam, w.settings.join("jam"));
+        let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), cx));
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
         let mut room = w.room;
@@ -325,6 +341,8 @@ impl Shell {
             password,
             message,
             focus: Some(Focus::Join),
+            jam,
+            show_jam: false,
             started: w.started,
             bench_log: w.bench_log,
             keys: crate::keys::Keys::load(&w.settings),
@@ -439,7 +457,13 @@ impl Shell {
                     tracing::warn!("keeping the admin key: {e}");
                 }
             }
-            // shortcut: the jam room has no view yet, its events are dropped; PR B (#958) shows them
+            Event::Jam(JamEvent::Layout(l)) => {
+                if let Err(e) = jam::save_layout(&self.settings, &l) {
+                    tracing::warn!("keeping the jam room's layout: {e}");
+                }
+            }
+            // shortcut: engine commands, uploads and downloads wait for the jam engine and the app's file transfers
+            // (#1021, #1023); the core keeps its outbox and retries.
             Event::Moved | Event::Jam(_) => {}
         }
         cx.notify();

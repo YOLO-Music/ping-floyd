@@ -83,6 +83,7 @@ fn main() -> anyhow::Result<()> {
             room: core.room,
             chat: core.chat,
             people: core.people,
+            jam: core.jam,
             events: core.events,
             server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
             settings,

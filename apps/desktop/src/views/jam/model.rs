@@ -1,0 +1,1107 @@
+//! The jam room's timeline as plain data (no GPUI): the song read for drawing, the view's geometry (zoom, scroll,
+//! follow), what the pointer is over, the gestures and the ops they send, the transport and the cycle. The view in
+//! `mod.rs` only draws this and forwards events, so everything here is unit-tested.
+
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+use pf_core::jam::edit::{Edge, trimmed};
+use pf_core::jam::pass::{TooManyPieces, source_at, swipe_comp};
+use pf_core::jam::rules::GAIN_MAX;
+pub use pf_core::jam::rules::RATE;
+use pf_core::jam::vm::TrackSize;
+use serde_json::{Map, Value, json};
+
+/// Pixels a second: today's 4…400 widened to Logic's range (a whole song in view, down to single cycles).
+pub const PPS_MIN: f64 = 1.0;
+pub const PPS_MAX: f64 = 4000.0;
+/// The ruler: the cycle strip on top (Logic's), the bar numbers under it.
+pub const CYCLE_H: f32 = 14.;
+pub const RULER_H: f32 = 34.;
+/// A region's name strip, a take folder's lane, the grab zones.
+pub const NAME_H: f32 = 16.;
+pub const LANE_H: f32 = 40.;
+pub const EDGE: f32 = 6.;
+pub const FADE_GRAB: f32 = 7.;
+/// The shortest a trim leaves a region (10 ms).
+const TRIM_MIN: f64 = 480.;
+
+/// A track's row height (today's HEIGHTS).
+pub fn row_h(size: TrackSize) -> f32 {
+    match size {
+        TrackSize::S => 56.,
+        TrackSize::M => 96.,
+        TrackSize::L => 150.,
+        TrackSize::Xl => 215.,
+    }
+}
+
+/// One size taller (`up`) or shorter, if there is one.
+pub fn size_step(size: TrackSize, up: bool) -> Option<TrackSize> {
+    const ALL: [TrackSize; 4] = [TrackSize::S, TrackSize::M, TrackSize::L, TrackSize::Xl];
+    let i = ALL.iter().position(|s| *s == size)?;
+    if up {
+        ALL.get(i + 1)
+    } else {
+        i.checked_sub(1).and_then(|i| ALL.get(i))
+    }
+    .copied()
+}
+
+fn f(v: &Value, k: &str) -> f64 {
+    v.get(k).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn s(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// A stretch of a region that plays one file: clip-relative `[from, to)`, its blob, file sample = clip sample + `off`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seg {
+    pub from: f64,
+    pub to: f64,
+    pub blob: String,
+    pub off: f64,
+}
+
+/// A take folder's pass, as a lane draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lane {
+    pub start: f64,
+    pub length: f64,
+    pub blob: String,
+    pub at: f64,
+    pub by: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clip {
+    pub id: Value,
+    pub key: String,
+    pub start: f64,
+    pub length: f64,
+    pub gain: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub by: String,
+    pub lanes: Vec<Lane>,
+    /// The lane playing whole (no comp).
+    pub lane: Option<usize>,
+    /// Comp pieces: (clip-relative from, lane).
+    pub comp: Vec<(f64, usize)>,
+    pub midi: bool,
+    pub segs: Vec<Seg>,
+    pub raw: Value,
+}
+
+impl Clip {
+    pub fn end(&self) -> f64 {
+        self.start + self.length
+    }
+
+    /// The gain in dB (0 at unity).
+    pub fn db(&self) -> f64 {
+        20.0 * self.gain.max(1e-6).log10()
+    }
+
+    /// Which lane plays at clip sample `u`.
+    pub fn lane_at(&self, u: f64) -> Option<usize> {
+        if self.comp.is_empty() {
+            return self.lane.or(Some(0)).filter(|_| !self.lanes.is_empty());
+        }
+        self.comp.iter().rev().find(|(from, _)| *from <= u).map(|(_, k)| *k)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    pub id: Value,
+    pub name: String,
+    pub by: String,
+    pub color: Option<usize>,
+    pub mute: bool,
+    pub instrument: bool,
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Song {
+    pub id: String,
+    pub name: String,
+    pub bpm: f64,
+    pub beats: f64,
+    pub tracks: Vec<Track>,
+}
+
+/// `v[k]` as an array, or none.
+fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+    v.get(k).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+fn clip_of(c: &Value) -> Clip {
+    let lanes: Vec<Lane> = arr(c, "lanes")
+        .iter()
+        .map(|l| Lane {
+            start: f(l, "start"),
+            length: f(l, "length"),
+            blob: l
+                .get("blob")
+                .and_then(Value::as_str)
+                .map_or_else(|| s(c, "blob"), str::to_owned),
+            at: f(l, "in"),
+            by: l
+                .get("by")
+                .and_then(Value::as_str)
+                .map_or_else(|| s(c, "by"), str::to_owned),
+        })
+        .collect();
+    let comp: Vec<(f64, usize)> = arr(c, "comp")
+        .iter()
+        .filter_map(|p| Some((f(p, "from"), usize::try_from(p.get("lane")?.as_u64()?).ok()?)))
+        .collect();
+    let length = f(c, "length");
+    // the file under each stretch: one per comp piece, else the whole region
+    let mut cuts: Vec<f64> = comp.iter().map(|p| p.0).filter(|x| *x > 0.0 && *x < length).collect();
+    cuts.insert(0, 0.0);
+    let segs = cuts
+        .iter()
+        .enumerate()
+        .map(|(i, from)| {
+            let src = source_at(c, *from);
+            Seg {
+                from: *from,
+                to: cuts.get(i + 1).copied().unwrap_or(length),
+                blob: src.blob.as_str().unwrap_or_default().to_owned(),
+                off: src.off,
+            }
+        })
+        .collect();
+    Clip {
+        id: c.get("id").cloned().unwrap_or(Value::Null),
+        key: c.get("id").map_or_else(String::new, Value::to_string),
+        start: f(c, "start"),
+        length,
+        gain: c.get("gain").and_then(Value::as_f64).unwrap_or(1.0),
+        fade_in: f(c, "fadeIn"),
+        fade_out: f(c, "fadeOut"),
+        by: s(c, "by"),
+        lane: c
+            .get("lane")
+            .and_then(Value::as_u64)
+            .and_then(|k| usize::try_from(k).ok()),
+        lanes,
+        comp,
+        midi: c.get("notes").is_some_and(|n| !n.is_null()),
+        segs,
+        raw: c.clone(),
+    }
+}
+
+impl Song {
+    pub fn from_json(v: &Value) -> Self {
+        let tracks = arr(v, "tracks")
+            .iter()
+            .map(|t| Track {
+                id: t.get("id").cloned().unwrap_or(Value::Null),
+                name: s(t, "name"),
+                by: s(t, "by"),
+                color: t
+                    .get("color")
+                    .and_then(Value::as_u64)
+                    .and_then(|c| usize::try_from(c).ok()),
+                mute: t.get("mute").and_then(Value::as_bool).unwrap_or(false),
+                instrument: t.get("sound").is_some_and(|s| !s.is_null()),
+                clips: arr(t, "clips").iter().map(clip_of).collect(),
+            })
+            .collect();
+        Self {
+            id: v
+                .get("id")
+                .map_or_else(String::new, |i| i.as_str().map_or_else(|| i.to_string(), str::to_owned)),
+            name: s(v, "name"),
+            bpm: v
+                .get("bpm")
+                .and_then(Value::as_f64)
+                .filter(|b| *b > 0.0)
+                .unwrap_or(120.0),
+            beats: v
+                .get("beats")
+                .and_then(Value::as_f64)
+                .filter(|b| *b > 0.0)
+                .unwrap_or(4.0),
+            tracks,
+        }
+    }
+
+    /// A beat and a bar in samples.
+    pub fn beat(&self) -> f64 {
+        RATE * 60.0 / self.bpm
+    }
+
+    pub fn bar(&self) -> f64 {
+        self.beat() * self.beats
+    }
+
+    /// The end of the last region.
+    pub fn end(&self) -> f64 {
+        self.clips().map(|(_, _, c)| c.end()).fold(0.0, f64::max)
+    }
+
+    pub fn clips(&self) -> impl Iterator<Item = (usize, usize, &Clip)> {
+        self.tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(t, tr)| tr.clips.iter().enumerate().map(move |(c, cl)| (t, c, cl)))
+    }
+
+    pub fn find(&self, key: &str) -> Option<(usize, usize)> {
+        self.clips().find(|(_, _, c)| c.key == key).map(|(t, c, _)| (t, c))
+    }
+
+    /// Bar.beat.division at sample `p` (1-based, divisions of a sixteenth), as Logic's LCD.
+    pub fn bar_beat(&self, p: f64) -> (u32, u32, u32) {
+        let beats = (p.max(0.0) / self.beat()).floor();
+        let bar = (beats / self.beats).floor();
+        let beat = beats - bar * self.beats;
+        let div = ((p.max(0.0) / self.beat() - beats) * 4.0).floor();
+        (bar as u32 + 1, beat as u32 + 1, div as u32 + 1)
+    }
+}
+
+/// m:ss.mmm.
+pub fn clock(p: f64) -> String {
+    let ms = (p.max(0.0) / RATE * 1000.0).round() as u64;
+    format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
+/// The horizontal view: zoom and scroll, in samples.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Geo {
+    /// Pixels a second.
+    pub pps: f64,
+    /// The sample at the lanes' left edge.
+    pub x0: f64,
+    /// The lanes' width in pixels.
+    pub width: f64,
+}
+
+impl Default for Geo {
+    fn default() -> Self {
+        Self {
+            pps: 40.0,
+            x0: 0.0,
+            width: 800.0,
+        }
+    }
+}
+
+impl Geo {
+    pub fn x(&self, sample: f64) -> f64 {
+        (sample - self.x0) / RATE * self.pps
+    }
+
+    pub fn at(&self, x: f64) -> f64 {
+        self.x0 + x / self.pps * RATE
+    }
+
+    /// Zooms by `k` keeping the time under `ax` (pixels from the lanes' left edge) where it is.
+    pub fn zoom(&mut self, k: f64, ax: f64) {
+        let ax = ax.clamp(0.0, self.width);
+        let t = self.at(ax);
+        self.pps = (self.pps * k).clamp(PPS_MIN, PPS_MAX);
+        self.x0 = (t - ax / self.pps * RATE).max(0.0);
+    }
+
+    pub fn scroll(&mut self, dx: f64) {
+        self.x0 = (self.x0 + dx / self.pps * RATE).max(0.0);
+    }
+
+    /// The whole span `[a, b)` in view, a little margin on the right.
+    pub fn fit(&mut self, a: f64, b: f64) {
+        let secs = ((b - a) / RATE).max(1.0);
+        self.pps = (self.width * 0.95 / secs).clamp(PPS_MIN, PPS_MAX);
+        self.x0 = a.max(0.0);
+    }
+
+    fn shown(&self, p: f64) -> bool {
+        let x = self.x(p);
+        (0.0..=self.width - 24.0).contains(&x)
+    }
+
+    /// While playing the view turns the page when the playhead leaves it, only if it was in view the frame before
+    /// (`was`), so you can scroll or zoom elsewhere meanwhile (today's `followHead`).
+    pub fn follow(&mut self, was: Option<f64>, pos: f64) {
+        if was.is_none_or(|w| self.shown(w)) && !self.shown(pos) {
+            self.x0 = (pos - 24.0 / self.pps * RATE).max(0.0);
+        }
+    }
+}
+
+/// The ruler's ticks for the view: (sample, bar number when labelled, is a bar line).
+pub fn ticks(song: &Song, g: &Geo) -> Vec<(f64, Option<u32>, bool)> {
+    let (beat, bar) = (song.beat(), song.bar());
+    let bar_px = bar / RATE * g.pps;
+    let mut every = 1u32;
+    while bar_px * f64::from(every) < 48.0 && every < 4096 {
+        every *= 2;
+    }
+    let beats = beat / RATE * g.pps >= 8.0;
+    let step = if beats { beat } else { bar };
+    let first = (g.x0 / step).floor().max(0.0);
+    let last = (g.at(g.width) / step).ceil();
+    let mut out = Vec::new();
+    let mut i = first;
+    while i <= last && out.len() < 4096 {
+        let p = i * step;
+        let n = (p / bar).round();
+        let on_bar = (p - n * bar).abs() < 1.0;
+        let label = (on_bar && (n as u32).is_multiple_of(every)).then_some(n as u32 + 1);
+        out.push((p, label, on_bar));
+        i += 1.0;
+    }
+    out
+}
+
+/// Where a track row starts and how tall it is: its own height plus the open take folders' lanes under it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Row {
+    pub y: f32,
+    pub h: f32,
+    pub base: f32,
+}
+
+pub fn rows(song: &Song, size: TrackSize, open: &BTreeSet<String>) -> Vec<Row> {
+    let base = row_h(size);
+    let mut y = 0.0;
+    song.tracks
+        .iter()
+        .map(|t| {
+            let lanes = t
+                .clips
+                .iter()
+                .filter(|c| open.contains(&c.key) && c.lanes.len() > 1)
+                .map(|c| c.lanes.len())
+                .max()
+                .unwrap_or(0);
+            let h = base + lanes as f32 * LANE_H;
+            let r = Row { y, h, base };
+            y += h;
+            r
+        })
+        .collect()
+}
+
+/// Which part of a region the pointer is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Body,
+    TrimStart,
+    TrimEnd,
+    FadeIn,
+    FadeOut,
+    /// The ▸ on the name strip: opens or closes its take folder.
+    Fold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Hit {
+    /// The cycle strip at a sample.
+    Cycle(f64),
+    /// The ruler under it: seeks.
+    Ruler(f64),
+    Region {
+        t: usize,
+        c: usize,
+        part: Part,
+    },
+    /// A take folder's lane `k` (newest on top) under region `c`; `head`: its header (picks the whole take).
+    Lane {
+        t: usize,
+        c: usize,
+        k: usize,
+        head: bool,
+    },
+    /// A track's lane where no region is.
+    Empty {
+        t: usize,
+    },
+    /// Under the last track.
+    Below,
+}
+
+/// What is at `(x, y)`: `x` from the lanes' left edge, `y` from the ruler's top; `y0` the vertical scroll.
+pub fn hit(song: &Song, g: &Geo, rows: &[Row], open: &BTreeSet<String>, x: f64, y: f32, y0: f32) -> Hit {
+    let at = g.at(x);
+    if y < CYCLE_H {
+        return Hit::Cycle(at);
+    }
+    if y < RULER_H {
+        return Hit::Ruler(at);
+    }
+    let y = y - RULER_H + y0;
+    let Some(t) = rows.iter().position(|r| y >= r.y && y < r.y + r.h) else {
+        return Hit::Below;
+    };
+    let r = rows[t];
+    let (ry, track) = (y - r.y, &song.tracks[t]);
+    for (c, clip) in track.clips.iter().enumerate().rev() {
+        let (x0, x1) = (g.x(clip.start), g.x(clip.end()));
+        if x < x0 - 1.0 || x > x1 + 1.0 {
+            continue;
+        }
+        if ry < r.base {
+            let (near0, near1) = (x - x0 < f64::from(EDGE), x1 - x < f64::from(EDGE));
+            let fi = g.x(clip.start + clip.fade_in);
+            let fo = g.x(clip.end() - clip.fade_out);
+            let mid = f64::midpoint(x0, x1);
+            let part = if ry < NAME_H && clip.lanes.len() > 1 && x - x0 < 14.0 {
+                Part::Fold
+            } else if ry < NAME_H && (x - fi).abs() < f64::from(FADE_GRAB) && x < mid {
+                Part::FadeIn
+            } else if ry < NAME_H && (x - fo).abs() < f64::from(FADE_GRAB) && x >= mid {
+                Part::FadeOut
+            } else if near0 && (!near1 || x - x0 < x1 - x) {
+                Part::TrimStart
+            } else if near1 {
+                Part::TrimEnd
+            } else {
+                Part::Body
+            };
+            return Hit::Region { t, c, part };
+        }
+        if open.contains(&clip.key) && clip.lanes.len() > 1 {
+            let row = ((ry - r.base) / LANE_H) as usize;
+            if row < clip.lanes.len() {
+                // newest on top
+                let k = clip.lanes.len() - 1 - row;
+                return Hit::Lane {
+                    t,
+                    c,
+                    k,
+                    head: x - x0 < 56.0,
+                };
+            }
+        }
+    }
+    Hit::Empty { t }
+}
+
+/// A pointer gesture in progress.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Drag {
+    /// The regions picked (track, clip, start before), moved by `by` samples.
+    Move {
+        picks: Vec<(usize, usize, f64)>,
+        from: f64,
+        by: f64,
+    },
+    Trim {
+        t: usize,
+        c: usize,
+        edge: Edge,
+        to: f64,
+    },
+    Fade {
+        t: usize,
+        c: usize,
+        out: bool,
+        to: f64,
+    },
+    Swipe {
+        t: usize,
+        c: usize,
+        k: usize,
+        x0: f64,
+        x1: f64,
+    },
+    Cycle {
+        mode: CycleMode,
+        from: f64,
+        was: Option<(f64, f64)>,
+        now: f64,
+    },
+    /// The ruler: the playhead follows.
+    Scrub,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleMode {
+    Draw,
+    Move,
+    Start,
+    End,
+}
+
+/// Snaps `p` to the nearest beat, unless free.
+pub fn snap(song: &Song, p: f64, free: bool) -> f64 {
+    if free {
+        p.round()
+    } else {
+        ((p / song.beat()).round() * song.beat()).round()
+    }
+}
+
+fn op(kind: &str, t: &Track, c: &Clip, more: Map<String, Value>) -> Value {
+    let mut m = Map::new();
+    m.insert("do".into(), json!(kind));
+    m.insert("track".into(), t.id.clone());
+    m.insert("clip".into(), c.id.clone());
+    m.extend(more);
+    Value::Object(m)
+}
+
+fn fields(kv: &[(&str, Value)]) -> Map<String, Value> {
+    kv.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect()
+}
+
+/// The cycle as a drag leaves it: whole bars, at least one.
+pub fn cycle_after(song: &Song, mode: CycleMode, from: f64, was: Option<(f64, f64)>, now: f64) -> (f64, f64) {
+    let bar = song.bar();
+    let on = |p: f64| ((p / bar).round() * bar).max(0.0);
+    match (mode, was) {
+        (CycleMode::Draw, _) | (_, None) => {
+            let (a, b) = (from.min(now), from.max(now));
+            let a = ((a / bar).floor() * bar).max(0.0);
+            (a, ((b / bar).ceil() * bar).max(a + bar))
+        }
+        (CycleMode::Move, Some((a, b))) => {
+            let d = (on(a + now - from) - a).max(-a);
+            (a + d, b + d)
+        }
+        (CycleMode::Start, Some((_, b))) => (on(now).min(b - bar), b),
+        (CycleMode::End, Some((a, _))) => (a, on(now).max(a + bar)),
+    }
+}
+
+/// What a finished drag sends (today's op frames, without `t` and `song`), or the status line's words.
+pub fn ops_of(song: &Song, d: &Drag, free: bool) -> Result<Vec<Value>, String> {
+    Ok(match d {
+        Drag::Move { picks, by, .. } => {
+            let by = if free {
+                by.round()
+            } else {
+                (by / song.beat()).round() * song.beat()
+            };
+            let low = picks.iter().map(|p| p.2).fold(f64::INFINITY, f64::min);
+            let by = by.max(-low).round();
+            if by == 0.0 {
+                return Ok(Vec::new());
+            }
+            picks
+                .iter()
+                .filter_map(|(t, c, s0)| {
+                    let (tr, cl) = pick(song, *t, *c).ok()?;
+                    Some(op("clip", tr, cl, fields(&[("start", json!((s0 + by).round()))])))
+                })
+                .collect()
+        }
+        Drag::Trim { t, c, edge, to } => {
+            let (tr, cl) = pick(song, *t, *c)?;
+            let p = trimmed(&cl.raw, *edge, snap(song, *to, free), TRIM_MIN);
+            if p.start == cl.start && p.length == cl.length {
+                return Ok(Vec::new());
+            }
+            vec![op(
+                "clip",
+                tr,
+                cl,
+                fields(&[
+                    ("start", json!(p.start)),
+                    ("in", json!(p.at)),
+                    ("length", json!(p.length)),
+                ]),
+            )]
+        }
+        Drag::Fade { t, c, out, to } => {
+            let (tr, cl) = pick(song, *t, *c)?;
+            let to = snap(song, *to, free);
+            let (key, len) = if *out {
+                ("fadeOut", (cl.end() - to).clamp(0.0, cl.length - cl.fade_in))
+            } else {
+                ("fadeIn", (to - cl.start).clamp(0.0, cl.length - cl.fade_out))
+            };
+            vec![op("clip", tr, cl, fields(&[(key, json!(len.round()))]))]
+        }
+        Drag::Swipe { t, c, k, x0, x1 } => {
+            let (tr, cl) = pick(song, *t, *c)?;
+            let grid = if free { 1.0 } else { song.beat() };
+            match swipe_comp(&cl.raw, *k, *x0, *x1, grid) {
+                Err(TooManyPieces) => return Err("A comp has 32 pieces at most.".into()),
+                Ok(comp) if comp.as_ref() == cl.raw.get("comp").filter(|v| !v.is_null()) => Vec::new(),
+                Ok(comp) => vec![op("clip", tr, cl, fields(&[("comp", comp.unwrap_or(Value::Null))]))],
+            }
+        }
+        Drag::Cycle { .. } | Drag::Scrub => Vec::new(),
+    })
+}
+
+/// The song as a drag in progress will leave it (drawn under the pointer; the core predicts it once it's sent).
+pub fn preview(song: &Song, d: &Drag, free: bool) -> Option<Song> {
+    let ops = ops_of(song, d, free).ok().filter(|o| !o.is_empty())?;
+    let mut out = song.clone();
+    for o in &ops {
+        let Some((t, c)) = out.find(&o["clip"].to_string()) else {
+            continue;
+        };
+        let cl = &mut out.tracks[t].clips[c];
+        let start = o["start"].as_f64().unwrap_or(cl.start);
+        // a trim from the start shifts what file sample each clip sample plays
+        if o.get("in").is_some() {
+            for s in &mut cl.segs {
+                s.off += start - cl.start;
+            }
+        }
+        cl.start = start;
+        cl.length = o["length"].as_f64().unwrap_or(cl.length);
+        cl.fade_in = o["fadeIn"].as_f64().unwrap_or(cl.fade_in);
+        cl.fade_out = o["fadeOut"].as_f64().unwrap_or(cl.fade_out);
+    }
+    Some(out)
+}
+
+fn pick(song: &Song, t: usize, c: usize) -> Result<(&Track, &Clip), String> {
+    let tr = song.tracks.get(t).ok_or("That track is gone.")?;
+    Ok((tr, tr.clips.get(c).ok_or("That take is gone.")?))
+}
+
+/// The selected regions, in song order.
+pub fn picked<'a>(song: &'a Song, sel: &BTreeSet<String>) -> Vec<(&'a Track, &'a Clip)> {
+    song.tracks
+        .iter()
+        .flat_map(|t| t.clips.iter().filter(|c| sel.contains(&c.key)).map(move |c| (t, c)))
+        .collect()
+}
+
+/// S / Ctrl+T: split each selected region the playhead is inside.
+pub fn split_ops(song: &Song, sel: &BTreeSet<String>, at: f64) -> Vec<Value> {
+    let at = at.round();
+    picked(song, sel)
+        .into_iter()
+        .filter(|(_, c)| at > c.start && at < c.end())
+        .map(|(t, c)| op("split", t, c, fields(&[("at", json!(at))])))
+        .collect()
+}
+
+/// Ctrl+J: join each selected region with the next part on its track that starts where it ends.
+pub fn join_ops(song: &Song, sel: &BTreeSet<String>) -> Vec<Value> {
+    picked(song, sel)
+        .into_iter()
+        .filter_map(|(t, c)| {
+            let next = t.clips.iter().find(|n| n.key != c.key && n.start == c.end())?;
+            Some(op("join", t, c, fields(&[("with", next.id.clone())])))
+        })
+        .collect()
+}
+
+/// ← → on the selection: a beat, Shift a bar, Alt 10 ms (sent at once: the core coalesces a run of nudges).
+pub fn nudge_ops(song: &Song, sel: &BTreeSet<String>, by: f64) -> Vec<Value> {
+    let all = picked(song, sel);
+    let low = all.iter().map(|(_, c)| c.start).fold(f64::INFINITY, f64::min);
+    let by = by.max(-low).round();
+    if by == 0.0 {
+        return Vec::new();
+    }
+    all.into_iter()
+        .map(|(t, c)| op("clip", t, c, fields(&[("start", json!((c.start + by).round()))])))
+        .collect()
+}
+
+/// The selection's gain moved by `db` (none: back to 0 dB), within the room's −60…+12 dB.
+pub fn gain_ops(song: &Song, sel: &BTreeSet<String>, db: Option<f64>) -> Vec<Value> {
+    picked(song, sel)
+        .into_iter()
+        .filter_map(|(t, c)| {
+            let g = db.map_or(1.0, |d| {
+                let now = (c.db() + d).clamp(-60.0, 20.0 * GAIN_MAX.log10());
+                10f64.powf(now / 20.0)
+            });
+            let g = (g * 1e6).round() / 1e6;
+            (g != c.gain).then(|| op("clip", t, c, fields(&[("gain", json!(g))])))
+        })
+        .collect()
+}
+
+/// The selection's fade in or out moved by `by` samples.
+pub fn fade_ops(song: &Song, sel: &BTreeSet<String>, out: bool, by: f64) -> Vec<Value> {
+    picked(song, sel)
+        .into_iter()
+        .filter_map(|(t, c)| {
+            let (key, now, other) = if out {
+                ("fadeOut", c.fade_out, c.fade_in)
+            } else {
+                ("fadeIn", c.fade_in, c.fade_out)
+            };
+            let to = (now + by).clamp(0.0, c.length - other).round();
+            (to != now).then(|| op("clip", t, c, fields(&[(key, json!(to))])))
+        })
+        .collect()
+}
+
+/// Delete: the selection (the rules refuse what isn't yours, with their words).
+pub fn delete_ops(song: &Song, sel: &BTreeSet<String>) -> Vec<Value> {
+    picked(song, sel)
+        .into_iter()
+        .map(|(t, c)| op("delclip", t, c, Map::new()))
+        .collect()
+}
+
+/// A take folder's lane header: that whole pass plays.
+pub fn lane_op(song: &Song, t: usize, c: usize, k: usize) -> Option<Value> {
+    let (tr, cl) = pick(song, t, c).ok()?;
+    (!cl.comp.is_empty() || cl.lane.unwrap_or(0) != k).then(|| op("clip", tr, cl, fields(&[("lane", json!(k))])))
+}
+
+/// A track's M lamp (the song's mute, for everyone).
+pub fn mute_op(t: &Track) -> Value {
+    json!({ "do": "track", "track": t.id, "mute": !t.mute })
+}
+
+/// The transport. The playhead runs on the wall clock: shortcut: no engine is wired to the app yet; read pf-engine's
+/// shm `(sample_pos, host_ns)` feed instead once the jam engine lands (#1023).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Transport {
+    pub pos: f64,
+    pub since: Option<Instant>,
+}
+
+impl Transport {
+    pub fn playing(&self) -> bool {
+        self.since.is_some()
+    }
+
+    /// Where the playhead is at `now`, the cycle looping it once it reaches the cycle's end from before it.
+    pub fn at(&self, now: Instant, cycle: Option<(f64, f64)>) -> f64 {
+        let Some(t0) = self.since else { return self.pos };
+        let p = self.pos + now.saturating_duration_since(t0).as_secs_f64() * RATE;
+        match cycle {
+            Some((a, b)) if b > a && self.pos < b && p >= b => a + (p - b) % (b - a),
+            _ => p,
+        }
+    }
+
+    /// Play from where it is: past the song's end it starts at the top (today's).
+    pub fn play(&mut self, now: Instant, end: f64) {
+        if self.pos >= end && end > 0.0 {
+            self.pos = 0.0;
+        }
+        self.since = Some(now);
+    }
+
+    pub fn stop(&mut self, now: Instant, cycle: Option<(f64, f64)>) {
+        self.pos = self.at(now, cycle);
+        self.since = None;
+    }
+
+    pub fn seek(&mut self, to: f64, now: Instant) {
+        self.pos = to.max(0.0);
+        if self.since.is_some() {
+            self.since = Some(now);
+        }
+    }
+}
+
+/// Peak files hold 8-bit (min, max) pairs, one per this many samples of the file.
+pub const PEAK_BLOCK: f64 = 256.0;
+
+/// The min and max of the peaks over file samples `[a, b)`.
+pub fn peak_span(peaks: &[i8], a: f64, b: f64) -> Option<(i8, i8)> {
+    let n = peaks.len() / 2;
+    let i0 = (a / PEAK_BLOCK).floor().max(0.0) as usize;
+    let i1 = ((b / PEAK_BLOCK).ceil().max(0.0) as usize).max(i0 + 1).min(n);
+    if i0 >= n {
+        return None;
+    }
+    let (mut lo, mut hi) = (i8::MAX, i8::MIN);
+    for i in i0..i1 {
+        lo = lo.min(peaks[2 * i]);
+        hi = hi.max(peaks[2 * i + 1]);
+    }
+    Some((lo, hi))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::float_cmp)]
+mod tests {
+    use super::*;
+
+    fn song() -> Song {
+        // 120 BPM in 4: a beat is 24,000 samples, a bar 96,000
+        Song::from_json(&json!({
+            "id": "s1", "name": "Riff", "bpm": 120, "beats": 4,
+            "tracks": [
+                { "id": 1, "name": "Gtr", "by": "Ann", "clips": [
+                    { "id": 10, "start": 96000, "in": 0, "length": 96000, "end": 480_000, "blob": "a", "by": "Ann" },
+                    { "id": 11, "start": 192_000, "in": 96000, "length": 96000, "end": 480_000, "blob": "a", "by": "Ann" }
+                ]},
+                { "id": 2, "name": "Vox", "by": "Sam", "clips": [
+                    { "id": 20, "start": 0, "in": 0, "length": 192_000, "blob": "b", "by": "Sam", "lane": 0,
+                      "lanes": [
+                        { "blob": "b", "start": 0, "in": 0, "length": 192_000 },
+                        { "blob": "b", "start": 0, "in": 192_000, "length": 192_000 }
+                      ]}
+                ]}
+            ]
+        }))
+    }
+
+    fn sel(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn reads_the_song_and_its_grid() {
+        let s = song();
+        assert_eq!((s.beat(), s.bar(), s.end()), (24000.0, 96000.0, 288_000.0));
+        assert_eq!(s.bar_beat(0.0), (1, 1, 1));
+        assert_eq!(s.bar_beat(96000.0 + 24000.0 + 6000.0), (2, 2, 2));
+        assert_eq!(s.find("11"), Some((0, 1)));
+        assert_eq!(s.tracks[1].clips[0].lanes.len(), 2);
+        assert_eq!(clock(48000.0 * 61.5), "1:01.500");
+        // a plain region: file sample = clip sample + its `in`
+        assert_eq!(s.tracks[0].clips[1].segs[0].off, 96000.0);
+    }
+
+    #[test]
+    fn zoom_keeps_the_time_under_the_pointer() {
+        let mut g = Geo {
+            pps: 40.0,
+            x0: 48000.0,
+            width: 1000.0,
+        };
+        let under = g.at(300.0);
+        g.zoom(2.5, 300.0);
+        assert!((g.at(300.0) - under).abs() < 1e-6);
+        assert_eq!(g.pps, 100.0);
+        g.zoom(1e9, 0.0);
+        assert_eq!(g.pps, PPS_MAX);
+        g.fit(0.0, 48000.0 * 95.0);
+        assert!((g.pps - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn follows_the_playhead_unless_scrolled_away() {
+        let mut g = Geo {
+            pps: 100.0,
+            x0: 0.0,
+            width: 500.0,
+        };
+        // in view the frame before, out now: the page turns
+        g.follow(Some(48000.0 * 4.0), 48000.0 * 5.0);
+        assert!(g.x0 > 0.0 && g.shown(48000.0 * 5.0));
+        // scrolled far away: it stays
+        g.x0 = 48000.0 * 100.0;
+        let x0 = g.x0;
+        g.follow(Some(48000.0 * 6.0), 48000.0 * 7.0);
+        assert_eq!(g.x0, x0);
+    }
+
+    #[test]
+    fn hits_regions_edges_fades_and_lanes() {
+        let s = song();
+        let g = Geo {
+            pps: 100.0,
+            x0: 0.0,
+            width: 2000.0,
+        };
+        let open = sel(&["20"]);
+        let r = rows(&s, TrackSize::M, &open);
+        assert_eq!(r[1].h, 96.0 + 2.0 * LANE_H);
+        let y = RULER_H + 50.0;
+        assert_eq!(hit(&s, &g, &r, &open, 5.0, 2.0, 0.0), Hit::Cycle(2400.0));
+        assert!(matches!(hit(&s, &g, &r, &open, 5.0, 20.0, 0.0), Hit::Ruler(_)));
+        let region = |c, part| Hit::Region { t: 0, c, part };
+        assert_eq!(hit(&s, &g, &r, &open, 250.0, y, 0.0), region(0, Part::Body));
+        assert_eq!(hit(&s, &g, &r, &open, 201.0, y, 0.0), region(0, Part::TrimStart));
+        assert_eq!(
+            hit(&s, &g, &r, &open, 205.0, RULER_H + 4.0, 0.0),
+            region(0, Part::FadeIn)
+        );
+        assert_eq!(hit(&s, &g, &r, &open, 900.0, y, 0.0), Hit::Empty { t: 0 });
+        let lane0 = RULER_H + r[1].y + 96.0 + 5.0;
+        assert_eq!(
+            hit(&s, &g, &r, &open, 100.0, lane0, 0.0),
+            Hit::Lane {
+                t: 1,
+                c: 0,
+                k: 1,
+                head: false
+            }
+        );
+        assert_eq!(hit(&s, &g, &r, &open, 100.0, 2000.0, 0.0), Hit::Below);
+        assert_eq!(
+            hit(&s, &g, &r, &open, 5.0, RULER_H + r[1].y + 4.0, 0.0),
+            Hit::Region {
+                t: 1,
+                c: 0,
+                part: Part::Fold
+            }
+        );
+    }
+
+    #[test]
+    fn a_move_snaps_its_delta_to_beats_and_never_before_the_song() {
+        let s = song();
+        let d = Drag::Move {
+            picks: vec![(0, 0, 96000.0), (0, 1, 192_000.0)],
+            from: 0.0,
+            by: 26000.0,
+        };
+        let ops = ops_of(&s, &d, false).unwrap();
+        assert_eq!(
+            ops[0],
+            json!({"do": "clip", "track": 1, "clip": 10, "start": 120_000.0})
+        );
+        assert_eq!(ops[1]["start"], json!(216_000.0));
+        assert_eq!(ops_of(&s, &d, true).unwrap()[0]["start"], json!(122_000.0));
+        let back = Drag::Move {
+            picks: vec![(0, 0, 96000.0)],
+            from: 0.0,
+            by: -1e9,
+        };
+        assert_eq!(ops_of(&s, &back, false).unwrap()[0]["start"], json!(0.0));
+    }
+
+    #[test]
+    fn trims_fades_and_swipes_make_todays_ops() {
+        let s = song();
+        let t = Drag::Trim {
+            t: 0,
+            c: 0,
+            edge: Edge::End,
+            to: 96000.0 + 70000.0,
+        };
+        assert_eq!(
+            ops_of(&s, &t, false).unwrap(),
+            vec![json!({"do": "clip", "track": 1, "clip": 10, "start": 96000.0, "in": 0.0, "length": 72000.0})]
+        );
+        let f = Drag::Fade {
+            t: 0,
+            c: 0,
+            out: false,
+            to: 96000.0 + 23000.0,
+        };
+        assert_eq!(ops_of(&s, &f, false).unwrap()[0]["fadeIn"], json!(24000.0));
+        let w = Drag::Swipe {
+            t: 1,
+            c: 0,
+            k: 1,
+            x0: 24000.0,
+            x1: 47000.0,
+        };
+        let comp = &ops_of(&s, &w, false).unwrap()[0]["comp"];
+        assert_eq!(comp.as_array().unwrap().len(), 3);
+        assert_eq!(comp[1]["lane"], json!(1));
+        assert_eq!(comp[1]["from"].as_f64(), Some(24000.0));
+        assert_eq!(comp[2]["from"].as_f64(), Some(48000.0));
+        assert_eq!(lane_op(&s, 1, 0, 1).unwrap()["lane"], json!(1));
+        assert_eq!(lane_op(&s, 1, 0, 0), None, "already playing whole");
+    }
+
+    #[test]
+    fn a_drag_is_drawn_where_it_will_land() {
+        let s = song();
+        let t = Drag::Trim {
+            t: 0,
+            c: 0,
+            edge: Edge::Start,
+            to: 120_000.0,
+        };
+        let p = preview(&s, &t, false).unwrap();
+        let c = &p.tracks[0].clips[0];
+        assert_eq!((c.start, c.length, c.segs[0].off), (120_000.0, 72000.0, 24000.0));
+        let m = Drag::Move {
+            picks: vec![(0, 1, 192_000.0)],
+            from: 0.0,
+            by: 1000.0,
+        };
+        assert_eq!(preview(&s, &m, false), None, "under half a beat: stays");
+    }
+
+    #[test]
+    fn keys_split_join_nudge_gain_and_fade_the_selection() {
+        let s = song();
+        let one = sel(&["10"]);
+        assert_eq!(
+            split_ops(&s, &one, 120_000.4)[0],
+            json!({"do": "split", "track": 1, "clip": 10, "at": 120_000.0})
+        );
+        assert!(split_ops(&s, &one, 10.0).is_empty(), "the playhead isn't in it");
+        assert_eq!(join_ops(&s, &one)[0]["with"], json!(11));
+        assert_eq!(join_ops(&s, &sel(&["11"])), Vec::<Value>::new());
+        assert_eq!(nudge_ops(&s, &one, -24000.0)[0]["start"], json!(72000.0));
+        assert_eq!(nudge_ops(&s, &one, -1e9)[0]["start"], json!(0.0));
+        let g = gain_ops(&s, &one, Some(-6.0))[0]["gain"].as_f64().unwrap();
+        assert!((20.0 * g.log10() + 6.0).abs() < 1e-4);
+        assert_eq!(
+            gain_ops(&s, &one, Some(40.0))[0]["gain"],
+            json!(4.0),
+            "the room's +12 dB"
+        );
+        assert!(gain_ops(&s, &one, None).is_empty(), "already at 0 dB");
+        assert_eq!(fade_ops(&s, &one, true, 4800.0)[0]["fadeOut"], json!(4800.0));
+        assert_eq!(delete_ops(&s, &sel(&["10", "20"])).len(), 2);
+        assert_eq!(mute_op(&s.tracks[0]), json!({"do": "track", "track": 1, "mute": true}));
+    }
+
+    #[test]
+    fn the_cycle_is_whole_bars() {
+        let s = song();
+        assert_eq!(
+            cycle_after(&s, CycleMode::Draw, 100_000.0, None, 150_000.0),
+            (96000.0, 192_000.0)
+        );
+        let was = Some((96000.0, 192_000.0));
+        assert_eq!(
+            cycle_after(&s, CycleMode::Move, 100_000.0, was, 200_000.0),
+            (192_000.0, 288_000.0)
+        );
+        assert_eq!(
+            cycle_after(&s, CycleMode::End, 0.0, was, 100_000.0),
+            (96000.0, 192_000.0)
+        );
+        assert_eq!(cycle_after(&s, CycleMode::Start, 0.0, was, 0.0), (0.0, 192_000.0));
+        assert_eq!(cycle_after(&s, CycleMode::Move, 0.0, was, -1e9), (0.0, 96000.0));
+    }
+
+    #[test]
+    fn the_transport_loops_the_cycle_and_restarts_past_the_end() {
+        let t0 = Instant::now();
+        let mut tr = Transport {
+            pos: 90000.0,
+            since: None,
+        };
+        tr.play(t0, 288_000.0);
+        let later = t0 + std::time::Duration::from_secs(1);
+        assert_eq!(tr.at(later, None), 138_000.0);
+        assert_eq!(tr.at(later, Some((0.0, 96000.0))), 42000.0);
+        tr.stop(later, None);
+        assert!(!tr.playing());
+        assert_eq!(tr.pos, 138_000.0);
+        let mut end = Transport {
+            pos: 300_000.0,
+            since: None,
+        };
+        end.play(t0, 288_000.0);
+        assert_eq!(end.pos, 0.0);
+    }
+
+    #[test]
+    fn peaks_and_ticks() {
+        let p: Vec<i8> = vec![-10, 10, -50, 20, -5, 90];
+        assert_eq!(peak_span(&p, 0.0, 256.0), Some((-10, 10)));
+        assert_eq!(peak_span(&p, 0.0, 768.0), Some((-50, 90)));
+        assert_eq!(peak_span(&p, 2000.0, 3000.0), None);
+        let s = song();
+        let g = Geo {
+            pps: 100.0,
+            x0: 0.0,
+            width: 400.0,
+        };
+        let t = ticks(&s, &g);
+        assert_eq!(t[0], (0.0, Some(1), true));
+        assert_eq!(t[1], (24000.0, None, false));
+        assert_eq!(size_step(TrackSize::M, true), Some(TrackSize::L));
+        assert_eq!(size_step(TrackSize::S, false), None);
+    }
+}
