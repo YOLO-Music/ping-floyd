@@ -7,10 +7,13 @@ pub mod text_field;
 pub mod fader;
 
 pub mod a11y;
+pub mod icons;
 mod list;
 mod menu;
 mod slider;
+pub mod title_bar;
 
+pub use icons::icon;
 pub use list::{list, list_picking, virtual_list};
 pub use menu::{Menu, MenuItem};
 pub use slider::{Slider, slider};

@@ -20,6 +20,7 @@ use crate::mixer::FileStorage;
 use crate::platform;
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::{focus_ring, toggle};
+use crate::widgets::icon;
 
 /// How often due Saved reminders are looked for (as today).
 const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
@@ -263,7 +264,7 @@ impl Shell {
             };
             let label = format!("# {}{state}{}", c.name, if muted { ", muted" } else { "" });
             let name = c.name.clone();
-            let pencil = if self.has_draft(&c.name) { " ✎" } else { "" };
+            let draft = self.has_draft(&c.name);
             div()
                 .id(("channel", i))
                 .role(Role::ListBoxOption)
@@ -272,38 +273,37 @@ impl Shell {
                 .aria_size_of_set(count)
                 .aria_selected(i == selected)
                 .relative()
-                .h(px(24.))
+                .py(px(5.))
+                .rounded(px(4.))
                 .px_2()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(px(6.))
+                .hover(|s| s.bg(rgb(pal().row)))
                 .when(i == selected, |d| d.bg(rgb(pal().row)))
-                .text_color(rgb(if unread { pal().text } else { pal().muted }))
+                .text_color(rgb(if unread || i == selected {
+                    pal().text
+                } else {
+                    pal().muted
+                }))
                 .when(muted, |d| d.opacity(0.6))
                 .when(unread, |d| {
                     d.font_weight(gpui::FontWeight::BOLD).child(
                         div()
                             .absolute()
-                            .left_0()
-                            .top(px(8.))
+                            .left(px(-8.))
+                            .top(px(12.))
                             .w(px(4.))
                             .h(px(8.))
                             .rounded_r(px(4.))
                             .bg(rgb(pal().text)),
                     )
                 })
-                .child(div().flex_1().truncate().child(format!("# {}{pencil}", c.name)))
-                .when(muted, |d| d.child("🔕"))
-                .when(mentions > 0, |d| {
-                    d.child(
-                        div()
-                            .px_1()
-                            .rounded(px(8.))
-                            .bg(rgb(pal().error))
-                            .text_color(rgb(pal().on_accent))
-                            .child(mentions.to_string()),
-                    )
-                })
+                .child(icon("hash", 18., rgb(pal().muted)))
+                .child(div().flex_1().min_w(px(0.)).truncate().child(c.name.clone()))
+                .when(draft, |d| d.child(icon("pencil", 14., rgb(pal().muted))))
+                .when(muted, |d| d.child(icon("bell-off", 14., rgb(pal().muted))))
+                .when(mentions > 0, |d| d.child(super::frame::badge(mentions)))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.show_channel(i, cx);
                 }))

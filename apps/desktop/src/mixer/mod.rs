@@ -106,10 +106,7 @@ pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHan
     let bounds = Bounds::centered(None, size(px(940.), px(670.)), cx);
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(gpui::TitlebarOptions {
-            title: Some("Mixer".into()),
-            ..Default::default()
-        }),
+        titlebar: Some(crate::widgets::title_bar::options("Mixer")),
         ..Default::default()
     };
     cx.open_window(opts, move |_, cx| cx.new(|cx| MixerWindow::new(w, cx)))
@@ -317,9 +314,10 @@ impl Render for MixerWindow {
                     }),
             )
         };
-        div()
+        let mixer = div()
             .id("mixer")
-            .size_full()
+            .flex_1()
+            .min_h(px(0.))
             .flex()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
@@ -344,7 +342,14 @@ impl Render for MixerWindow {
                     .children(strips)
                     .child(add),
             )
-            .child(self.render_master(&this))
+            .child(self.render_master(&this));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .child(crate::widgets::title_bar::title_bar("Mixer", window))
+            .child(mixer)
     }
 }
 

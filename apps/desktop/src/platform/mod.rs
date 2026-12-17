@@ -2,7 +2,7 @@
 //! computer. One API for every OS; `mac.rs` is the Mac half, and off Mac each call does nothing yet (Windows' halves
 //! come with #997 and #998). Attention (the Dock bounce, the taskbar flash) is GPUI's own `window.request_attention()`:
 //! both OSes, and only while the window isn't active.
-use gpui::App;
+use gpui::{App, Window};
 pub use pf_mac::{Access, LoginItem};
 
 #[cfg(target_os = "macos")]
@@ -91,6 +91,14 @@ fn settings_url(what: Permission) -> &'static str {
         Permission::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
         Permission::LoginItem => "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
     }
+}
+
+/// Brings the app and `window` to the front: hidden, minimized or behind other apps (a second launch, the tray).
+pub fn show_window(window: &mut Window, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    pf_mac::unhide_app();
+    cx.activate(true);
+    window.activate_window();
 }
 
 /// Puts the app menu in the menu bar. Windows has none.
