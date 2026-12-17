@@ -37,8 +37,8 @@ pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 pub use mixer::{
     AudioDevice, AudioDeviceVm, COLORS, DeviceChoiceVm, EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot,
-    EngineStrip, FLOOR_DB, GATE_DB, GateVm, InputChoiceVm, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm, Plugin,
-    SLOTS, SavedVm, SceneCommand, SlotAt, SlotVm, StripId, StripVm, Track, spawn_mixer,
+    EngineStrip, FLOOR_DB, GATE_DB, GateVm, InputChoiceVm, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm,
+    NoiseMode, Plugin, SLOTS, SavedVm, SceneCommand, SlotAt, SlotVm, StripId, StripVm, Track, spawn_mixer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};
@@ -46,9 +46,9 @@ pub use platform::{
     Clock, Conn, Http, HttpAnswer, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
 };
 pub use share::{
-    CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm, PickerVm,
-    ShareCommand, ShareCore, ShareFps, ShareOptions, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Started, Thumb,
-    spawn_share,
+    Allow, CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm,
+    PickerVm, ShareCommand, ShareCore, ShareFps, ShareOptions, ShareRes, ShareVm, SourceId, SourceKind, SourceVm,
+    Started, Thumb, spawn_share,
 };
 pub use store::{Core, spawn, spawn_with, spawn_with_reads};
 pub use vm::{

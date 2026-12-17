@@ -9,7 +9,8 @@ use gpui::{
     WindowOptions, div, img, prelude::*, px, rgb, size,
 };
 use pf_core::{
-    CameraRes, Command, ShareCommand, ShareCore, ShareFps, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Thumb,
+    Allow, CameraRes, Command, ShareCommand, ShareCore, ShareFps, ShareRes, ShareVm, SourceId, SourceKind, SourceVm,
+    Thumb,
 };
 use pf_proto::MemberId;
 use pf_rtc::VideoKind;
@@ -19,6 +20,7 @@ use super::call_view::Extras;
 use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
 use crate::media::{CallMedia, Remote};
+use crate::platform::Permission;
 
 const LIVE: u32 = 0x00fa_777c;
 
@@ -143,13 +145,25 @@ fn dialog(label: &'static str) -> gpui::Stateful<gpui::Div> {
         .rounded_md()
 }
 
-fn error(id: &'static str, e: Option<&String>) -> Option<gpui::Stateful<gpui::Div>> {
+/// The reason, and on a Mac that refused a permission the button that opens its pane (the mic notice's wording).
+fn error(id: &'static str, e: Option<&String>, allow: Option<Allow>) -> Option<gpui::Stateful<gpui::Div>> {
     e.map(|e| {
+        let open = allow.filter(|_| cfg!(target_os = "macos")).map(|a| {
+            let (id, label, what) = match a {
+                Allow::Camera => ("open-camera-settings", "Open Camera settings", Permission::Camera),
+                Allow::Screen => ("open-screen-settings", "Open settings", Permission::Screen),
+            };
+            button(id, label).on_click(move |_, _, cx| crate::platform::open_settings(what, cx))
+        });
         div()
             .id(id)
             .role(Role::Alert)
-            .text_color(rgb(pal().error))
-            .child(e.clone())
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(div().text_color(rgb(pal().error)).child(e.clone()))
+            .children(open)
     })
 }
 
@@ -680,7 +694,7 @@ impl Shell {
                 .child(div().text_size(gpui::rems(12. / 16.)).child(
                     "Sends what your computer plays, without Ping Floyd's own sound, so friends don't hear themselves.",
                 ))
-                .children(error("share-error", p.error.as_ref()))
+                .children(error("share-error", p.error.as_ref(), p.allow))
                 .child(Self::dialog_buttons(
                     "cancel-share",
                     ShareCommand::ClosePicker,
@@ -769,7 +783,7 @@ impl Shell {
                     "A phone can be your camera too: on a Mac with an iPhone nearby it shows up here (Continuity \
                      Camera), or join the room from the phone's browser.",
                 ))
-                .children(error("camera-error", d.error.as_ref()))
+                .children(error("camera-error", d.error.as_ref(), d.allow))
                 .child(Self::dialog_buttons(
                     "cancel-camera",
                     ShareCommand::CloseCamera,

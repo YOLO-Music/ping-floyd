@@ -24,7 +24,8 @@ export function notice(text) {
 
 function onEvent({ t, c }) {
   if (t === 'notice') notice(c);
-  else if (t === 'key' && session.url) localStorage[`adminKey:${session.url}`] = c; // the room's admin key: join with it next time
+  else if (t === 'key' && session.url)
+    localStorage[`adminKey:${session.url}`] = c; // the room's admin key: join with it next time
   else if (t === 'moved') notice('Your voice moved to your other device.');
 }
 
@@ -113,6 +114,10 @@ export async function start() {
 
 /** One command in pf-core's serde form: send('sendChat', {channel, text}). */
 export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
+/** Shares a file in chat (pf-wasm's files): gives back its chat message; throws over 1 GB, saying so. */
+export const shareFile = (file) => app.shareFile(file);
+/** A friend's file straight from them, checked against the card's name: a Blob, or a rejection with the status words. */
+export const downloadFile = (from, id, name, progress) => app.downloadFile(from, id, name, progress);
 /** One account command in pf-core's serde form: account('signOut', {everywhere: false}). */
 export const account = (t, c = null) => app.account(JSON.stringify({ t, c }));
 
@@ -124,7 +129,8 @@ export function discordSignIn(link, address, password) {
   try {
     if (address.trim()) rejoin = roomUrl(location.origin, address) && { address, password }; // only a room this page can join
   } catch {}
-  if (rejoin) sessionStorage.discordRejoin = JSON.stringify(rejoin); // the round trip through Discord is a new page
+  if (rejoin)
+    sessionStorage.discordRejoin = JSON.stringify(rejoin); // the round trip through Discord is a new page
   else delete sessionStorage.discordRejoin;
   account('discordStart', { link, web: true });
 }
@@ -171,8 +177,7 @@ const keep = (rooms) => {
   saved.rooms = rooms;
   localStorage.rooms = JSON.stringify(rooms);
 };
-export const saveRoom = (address, password) =>
-  keep([{ address, password, t: Date.now() }, ...saved.rooms.filter((r) => r.address !== address)].slice(0, 10));
+export const saveRoom = (address, password) => keep([{ address, password, t: Date.now() }, ...saved.rooms.filter((r) => r.address !== address)].slice(0, 10));
 export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
 
 export const me = () => core.people.members.find((m) => m.isMe);
