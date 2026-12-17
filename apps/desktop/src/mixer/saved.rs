@@ -38,6 +38,8 @@ impl FileStorage {
     }
 
     /// Reads racks Next hasn't saved yet from today's settings folder `dir` (read-only).
+    // shortcut: only racks under keys Next already holds come across; today's strips (`inputs`, in Electron's
+    // localStorage) and scenes aren't imported, so this answers once account sync or an import brings their keys
     #[must_use]
     pub fn reading(mut self, dir: PathBuf) -> Self {
         self.today = Some(dir);
@@ -78,6 +80,7 @@ impl pf_core::Storage for FileStorage {
     fn get(&self, key: &str) -> Option<String> {
         let mine = self.map.lock().ok()?.get(key).cloned();
         mine.or_else(|| super::racks::legacy(self.today.as_deref()?, key))
+            .filter(|v| !v.is_empty())
     }
 
     fn set(&self, key: &str, value: &str) {
@@ -88,6 +91,15 @@ impl pf_core::Storage for FileStorage {
     }
 
     fn remove(&self, key: &str) {
+        // a key today's folder answers is kept empty, so it stays gone (an empty value reads as none)
+        if self
+            .today
+            .as_deref()
+            .and_then(|t| super::racks::legacy(t, key))
+            .is_some()
+        {
+            return self.set(key, "");
+        }
         if let Ok(mut m) = self.map.lock()
             && m.remove(key).is_some()
         {

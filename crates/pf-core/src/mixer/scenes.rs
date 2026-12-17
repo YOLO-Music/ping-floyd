@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::{EngineChange, Input, Mixer, StripId, new_key};
 use crate::helpers::presets::{
     GONE_MAX, Json, PRESETS_CHARS, PRESETS_MAX, Recall, SCENES_CHARS, SCENES_MAX, gone_from, low_of, mix_sig,
-    preset_fits, preset_from, preset_onto, presets_from, recall_scene, scene_inputs, scenes_from,
+    preset_fits, preset_from, preset_onto, presets_from, recall_scene, scene_inputs, scene_name, scenes_from,
 };
 use crate::platform::Storage;
 
@@ -104,7 +104,10 @@ impl Mixer {
     /// strip is there (plug-in tweaks can't be compared, so they're never lost silently).
     pub(super) fn ask_before_load(&self) -> bool {
         let sig = self.sig();
-        self.strips.iter().any(super::Strip::low_latency)
+        // plug-in tweaks can't be compared, so a strip with plug-ins always asks
+        self.strips
+            .iter()
+            .any(|s| s.low_latency() || s.slots.iter().any(Option::is_some))
             || (self.last_scene.as_deref() != Some(sig.as_str())
                 && !self.scenes.iter().any(|s| {
                     let inputs = match s.get("inputs") {
@@ -198,7 +201,7 @@ impl Mixer {
             return;
         }
         let id = uuid();
-        let name = Some(name.trim().chars().take(40).collect::<String>())
+        let name = Some(scene_name(Some(&Json::Str(name.to_owned()))))
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("Scene {}", list.len() + 1));
         let inputs = self.inputs_json();
@@ -214,10 +217,7 @@ impl Mixer {
             self.scene_status = Some("Too much to keep: delete a scene first".into());
             return;
         }
-        let keys: Vec<String> = (self.strips.iter())
-            .filter(|s| s.low_latency())
-            .filter_map(|s| s.input.key.clone())
-            .collect();
+        let keys: Vec<String> = self.strips.iter().filter_map(|s| s.input.key.clone()).collect();
         Self::keep_racks(&id, &keys, st);
         st.set("scenes", &text);
         self.last_scene = Some(self.sig());
@@ -237,7 +237,25 @@ impl Mixer {
             low_ok: true,
             apps_ok: cfg!(windows),
         };
-        let recalled = recall_scene(&scene, &with, new_key);
+        let mut recalled = recall_scene(&scene, &with, new_key);
+        // today's recall re-keys only Low latency strips; in Next any strip can hold plug-ins, so a mic strip saved
+        // with a rack gets a new key for it too (the kept inputs are the saved ones less apps this computer can't run)
+        let saved = match scene.get("inputs") {
+            Some(Json::Arr(a)) => a.clone(),
+            _ => vec![],
+        };
+        let kept = saved
+            .iter()
+            .filter(|s| with.apps_ok || !s.get("app").is_some_and(Json::truthy));
+        for (s, r) in kept.zip(recalled.inputs.iter_mut()) {
+            if let (Some(Json::Str(old)), None) = (s.get("key").filter(|k| k.truthy()), r.get("key")) {
+                let fresh = new_key();
+                recalled.racks.push((old.clone(), fresh.clone()));
+                if let Json::Obj(fields) = r {
+                    fields.push(("key".into(), Json::Str(fresh)));
+                }
+            }
+        }
         let inputs: Vec<Input> = recalled
             .inputs
             .iter()
@@ -273,10 +291,14 @@ impl Mixer {
             ));
         }
         if missing {
-            said.push("Plug-in settings for its Low latency strips are on the computer that saved it".into());
+            said.push("Plug-in settings for its strips are on the computer that saved it".into());
         }
         self.scene_status = Some(said.join(". "));
+        self.adopt(st); // racks from today's app take the scanned plug-ins' uids
         let mut out = self.start();
+        for i in 0..self.strips.len() {
+            out.extend(self.reload(i));
+        }
         out.extend(self.reopen());
         out
     }
@@ -306,7 +328,7 @@ impl Mixer {
         }
         let s = &self.strips[i];
         let id = uuid();
-        let name = Some(name.trim().chars().take(40).collect::<String>())
+        let name = Some(scene_name(Some(&Json::Str(name.to_owned()))))
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("Preset {}", list.len() + 1));
         list.push(obj(vec![
@@ -348,23 +370,7 @@ impl Mixer {
             let copied = !Self::copy_racks(id, &[(from.clone(), to.clone())], st);
             match old.as_ref().map(|k| format!("rack:{k}")) {
                 // the strip's own channels and Record a dry copy stay
-                Some(old) if copied => {
-                    let own: Value = st
-                        .get(&old)
-                        .and_then(|t| serde_json::from_str(&t).ok())
-                        .unwrap_or_default();
-                    let key = format!("rack:{to}");
-                    if let Some(mut rack) = st.get(&key).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-                        for k in ["inputs", "dry"] {
-                            match own.get(k) {
-                                Some(v) => rack[k] = v.clone(),
-                                None => _ = rack.as_object_mut().map(|o| o.remove(k)),
-                            }
-                        }
-                        st.set(&key, &rack.to_string());
-                    }
-                    st.remove(&old);
-                }
+                Some(old) if copied => st.remove(&old),
                 // not on this computer: the strip keeps its own rack
                 _ if !copied => {
                     input.key.clone_from(old);
@@ -387,13 +393,15 @@ impl Mixer {
         } else {
             format!("Loaded {}", name_of(&preset))
         });
+        self.adopt(st);
         let mut out = vec![self.layout()];
+        out.extend(self.reload(i));
         out.extend(self.reopen());
         out
     }
 
     fn rename(key: &str, id: &str, name: &str, st: &impl Storage) {
-        let name: String = name.trim().chars().take(40).collect();
+        let name = scene_name(Some(&Json::Str(name.to_owned())));
         if name.is_empty() {
             return;
         }

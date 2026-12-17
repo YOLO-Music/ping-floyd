@@ -284,7 +284,7 @@ pub fn input_of(i: &Json) -> Option<Json> {
     Some(Obj(out))
 }
 
-fn scene_name(s: Option<&Json>) -> String {
+pub(crate) fn scene_name(s: Option<&Json>) -> String {
     s.and_then(Json::as_str)
         .map_or(String::new(), |s| js::slice_units(js::trim(s), 40))
 }
