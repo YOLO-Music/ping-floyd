@@ -4,6 +4,9 @@
 #[allow(clippy::pedantic, missing_docs)] // copied from GPUI's example, kept close to the original
 pub mod text_field;
 
+pub mod fader;
+
+pub mod a11y;
 mod list;
 mod menu;
 mod slider;

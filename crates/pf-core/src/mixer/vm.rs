@@ -1,0 +1,292 @@
+//! What the mixer window draws: every label, value text and lamp state, so the UI formats nothing (ADR-026).
+
+use super::{COLORS, FLOOR_DB, GATE_DB, Mixer, Plugin, SLOTS, Strip, StripId, to_db};
+use crate::vm::Revised;
+
+/// Which of the two call tracks a strip is sent on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Track {
+    Voice,
+    /// The generic second track every Low latency strip sends onto.
+    Instrument,
+}
+
+/// A mic strip's noise gate, on its Gate slot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GateVm {
+    pub on: bool,
+    pub threshold_db: f32,
+    /// The slot's value: the threshold when on, else `Off`.
+    pub text: String,
+    /// The threshold slider's value text.
+    pub threshold_text: String,
+}
+
+/// One insert slot. Empty slots have no `name`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotVm {
+    pub index: usize,
+    pub uid: Option<String>,
+    pub name: Option<String>,
+    pub bypass: bool,
+    /// The engine couldn't load it.
+    pub problem: Option<String>,
+    /// TONE3000's credit on any slot that holds it (ADR-030).
+    pub credit: Option<String>,
+    /// For screen readers: `Input 1 slot 3: Fuzz, bypassed`.
+    pub label: String,
+}
+
+/// One channel strip.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // a strip's lamps, as the UI draws them
+pub struct StripVm {
+    pub id: StripId,
+    /// Its place, from 1: `Input N` in every label.
+    pub number: usize,
+    /// Its own name, else what it is (Voice, Instrument, the app's name).
+    pub name: String,
+    /// Its colour, `#rrggbb`.
+    pub color: String,
+    /// Its own colour's name, if one was picked.
+    pub color_name: Option<String>,
+    pub source: String,
+    pub low_latency: bool,
+    /// An app strip has no Low latency lamp.
+    pub can_low_latency: bool,
+    pub track: Track,
+    /// `Voice track` or `Instrument track`.
+    pub track_text: String,
+    pub fader_db: f32,
+    pub fader_max_db: f32,
+    pub fader_text: String,
+    pub pan: f32,
+    pub pan_text: String,
+    pub trim_db: f32,
+    pub trim_text: String,
+    pub send: bool,
+    pub mute: bool,
+    pub listen: bool,
+    pub solo: bool,
+    /// Mic strips only.
+    pub gate: Option<GateVm>,
+    /// All 15, top to bottom.
+    pub slots: Vec<SlotVm>,
+    /// How many slots to draw: the filled ones and one empty below, as Logic shows them.
+    pub slots_shown: usize,
+    /// One line under the strip (a rack's dropped built-ins).
+    pub note: Option<String>,
+    /// More than one strip: its × and grip show.
+    pub removable: bool,
+}
+
+/// To call, the master strip: what friends get.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MasterVm {
+    pub protect: bool,
+    /// Under the Protect lamp.
+    pub protect_text: String,
+    /// Strips on each track, for the master's track chips.
+    pub voice_strips: usize,
+    pub instrument_strips: usize,
+    /// What the faders' top is and why.
+    pub fader_note: String,
+}
+
+/// The mixer window.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MixerVm {
+    pub revision: u64,
+    pub strips: Vec<StripVm>,
+    pub master: MasterVm,
+    /// The slot picker's plug-ins, by name.
+    pub plugins: Vec<Plugin>,
+    /// Add input is off at the engine's strip limit.
+    pub can_add: bool,
+}
+
+impl Revised for MixerVm {
+    fn revision_mut(&mut self) -> &mut u64 {
+        &mut self.revision
+    }
+}
+
+impl Default for MasterVm {
+    fn default() -> Self {
+        Self {
+            protect: true,
+            protect_text: String::new(),
+            voice_strips: 0,
+            instrument_strips: 0,
+            fader_note: String::new(),
+        }
+    }
+}
+
+/// A volume as the fader pill says it: `−∞`, `0.0 dB`, `+3.5 dB`, `−6.0 dB` (fader.ts `dbText`).
+#[must_use]
+pub fn db_text(db: f32) -> String {
+    if db <= FLOOR_DB {
+        return "−∞".into();
+    }
+    let db = (db * 10.0).round() / 10.0; // −0.04 reads 0.0, not −0.0
+    let sign = if db > 0.0 {
+        "+"
+    } else if db < 0.0 {
+        "−"
+    } else {
+        ""
+    };
+    format!("{sign}{:.1} dB", db.abs())
+}
+
+fn pan_text(pan: f32) -> String {
+    let n = (pan * 100.0).round() as i32;
+    match n {
+        0 => "C".into(),
+        n if n < 0 => format!("L {}", -n),
+        n => format!("R {n}"),
+    }
+}
+
+impl Mixer {
+    /// The view model for the mixer window.
+    pub fn vm(&self) -> MixerVm {
+        let max = self.fader_max();
+        let count = self.strips.len();
+        let strips: Vec<StripVm> = self
+            .strips
+            .iter()
+            .enumerate()
+            .map(|(i, s)| self.strip_vm(i, s, max, count))
+            .collect();
+        let instrument_strips = strips.iter().filter(|s| s.low_latency).count();
+        MixerVm {
+            revision: 0,
+            master: MasterVm {
+                protect: self.protect,
+                protect_text: if self.protect {
+                    "Peaks past full scale are turned down before friends hear them".into()
+                } else {
+                    "Off: a hot mix only soft-clips".into()
+                },
+                voice_strips: count - instrument_strips,
+                instrument_strips,
+                fader_note: if instrument_strips > 0 {
+                    "Faders reach +18 dB while a Low latency strip is in the mix".into()
+                } else {
+                    "Faders reach +6 dB".into()
+                },
+            },
+            strips,
+            plugins: {
+                let mut p = self.plugins.clone();
+                p.sort_by_key(|p| p.name.to_lowercase());
+                p
+            },
+            can_add: count < super::MAX_STRIPS,
+        }
+    }
+
+    fn strip_vm(&self, i: usize, s: &Strip, max: f32, count: usize) -> StripVm {
+        let number = i + 1;
+        let low = s.low_latency();
+        let name = s.input.name.clone().unwrap_or_else(|| match &s.input.app {
+            Some(app) => app.clone(),
+            None if low => "Instrument".into(),
+            None => "Voice".into(),
+        });
+        let color = s
+            .input
+            .color
+            .as_deref()
+            .and_then(|c| COLORS.iter().find(|(n, _)| *n == c))
+            .unwrap_or(&COLORS[i % COLORS.len()])
+            .1
+            .to_owned();
+        // unrounded, so a fine (Alt) step moves from where it is; the text rounds
+        let fader_db = to_db(s.input.gain).clamp(FLOOR_DB, max);
+        let trim = s.input.trim.unwrap_or(0.0);
+        let slots: Vec<SlotVm> = (0..SLOTS)
+            .map(|k| {
+                let x = s.slots[k].as_ref();
+                let plugin = x.and_then(|x| self.plugins.iter().find(|p| p.uid == x.saved.uid));
+                let name = x.map(|x| self.plugin_name(&x.saved.uid));
+                let bypass = x.is_some_and(|x| x.saved.bypass);
+                let missing = !self.plugins.is_empty() && plugin.is_none();
+                let problem = x.and_then(|x| x.failed.clone().or_else(|| missing.then(|| "Not installed".to_owned())));
+                let label = match &name {
+                    None => format!("Input {number} slot {}: empty", k + 1),
+                    Some(n) => format!(
+                        "Input {number} slot {}: {n}{}{}",
+                        k + 1,
+                        if bypass { ", bypassed" } else { "" },
+                        if problem.is_some() { ", couldn't load" } else { "" }
+                    ),
+                };
+                let t3000 = |t: &str| t.to_ascii_uppercase().contains("TONE3000");
+                SlotVm {
+                    index: k,
+                    uid: x.map(|x| x.saved.uid.clone()),
+                    credit: (name.as_deref().is_some_and(t3000) || plugin.is_some_and(|p| t3000(&p.vendor)))
+                        .then(|| "Powered by TONE3000".into()),
+                    name,
+                    bypass,
+                    problem,
+                    label,
+                }
+            })
+            .collect();
+        let slots_shown = s
+            .slots
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(1, |k| (k + 2).min(SLOTS));
+        StripVm {
+            id: s.id,
+            number,
+            name,
+            color,
+            color_name: s.input.color.clone(),
+            source: s
+                .input
+                .app
+                .clone()
+                .or_else(|| s.input.label.clone())
+                .unwrap_or_else(|| "Default mic".into()),
+            low_latency: low,
+            can_low_latency: s.input.app.is_none(),
+            track: if low { Track::Instrument } else { Track::Voice },
+            track_text: if low { "Instrument track" } else { "Voice track" }.into(),
+            fader_db,
+            fader_max_db: max,
+            fader_text: db_text(fader_db),
+            pan: s.input.pan.unwrap_or(0.0),
+            pan_text: pan_text(s.input.pan.unwrap_or(0.0)),
+            trim_db: trim,
+            trim_text: db_text(trim),
+            send: s.input.send,
+            mute: s.input.muted,
+            listen: s.listen,
+            solo: s.solo,
+            gate: s.has_gate().then(|| {
+                let db = s.input.threshold.unwrap_or(GATE_DB);
+                let threshold_text = format!("{}{} dB", if db < 0.0 { "−" } else { "" }, db.abs().round());
+                GateVm {
+                    on: s.input.gate,
+                    threshold_db: db,
+                    text: if s.input.gate {
+                        threshold_text.clone()
+                    } else {
+                        "Off".into()
+                    },
+                    threshold_text,
+                }
+            }),
+            slots,
+            slots_shown,
+            note: s.note.clone(),
+            removable: count > 1,
+        }
+    }
+}

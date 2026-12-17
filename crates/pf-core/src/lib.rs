@@ -12,10 +12,13 @@ pub mod chat;
 mod command;
 mod error;
 pub mod helpers;
+pub mod jam;
+mod mixer;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod notify;
 mod platform;
+mod share;
 mod store;
 pub mod testing;
 mod vm;
@@ -27,6 +30,10 @@ pub use account::{
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
 pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
+pub use mixer::{
+    COLORS, EngineChange, EngineInput, EngineMix, EngineSlot, EngineStrip, FLOOR_DB, GATE_DB, GateVm, MasterVm, Mixer,
+    MixerCommand, MixerCore, MixerVm, Plugin, SLOTS, SlotAt, SlotVm, StripId, StripVm, Track, spawn_mixer,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};
 pub use notify::{
@@ -36,6 +43,11 @@ pub use notify::{
 };
 pub use platform::{
     Clock, Conn, Http, HttpAnswer, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
+};
+pub use share::{
+    CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm, PickerVm,
+    ShareCommand, ShareCore, ShareFps, ShareOptions, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Started, Thumb,
+    spawn_share,
 };
 pub use store::{Core, spawn, spawn_with, spawn_with_reads};
 pub use vm::{

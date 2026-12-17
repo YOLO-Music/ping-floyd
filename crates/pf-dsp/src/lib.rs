@@ -80,6 +80,20 @@ impl<K: Kernel> Fx<K> {
         }
     }
 
+    /// Wraps `kernel`, already bypassed: nothing fades in or out at its start.
+    pub fn bypassed(kernel: K) -> Self {
+        Self {
+            bypass: true,
+            fade: 0,
+            ..Self::new(kernel)
+        }
+    }
+
+    /// Whether it's bypassed (or going there).
+    pub fn is_bypassed(&self) -> bool {
+        self.bypass
+    }
+
     /// The wrapped kernel.
     pub fn kernel(&self) -> &K {
         &self.kernel
