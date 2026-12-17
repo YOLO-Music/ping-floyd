@@ -33,7 +33,8 @@ The lead's session runs for days and gets compacted, so nothing it needs may exi
 5. **When a builder reports** (the format is in the skill), the lead sets auto-merge on the PR (`gh pr merge N --auto --merge`) and starts one `rewrite-reviewer` on it (Opus, background), in parallel. `rewrite` merges on green, without waiting for the review (owner, 2026-12-16: speed).
 6. **When the review is back:**
    - Findings to fix go to **the same builder** through SendMessage, so it keeps its context. That's one fix round, as a follow-up PR if the first has already merged.
-   - The lead files the builder's follow-ups as `rewrite` issues, removes `rewrite:wip`, closes the issue by hand (`Closes #N` only works on the default branch), and deletes the worktree and branch.
+   - The lead files the builder's follow-ups as `rewrite` issues, removes `rewrite:wip` and closes the issue by hand (`Closes #N` only works on the default branch).
+   - **Keep the builder's worktree until its review is back and fixed:** a builder whose worktree is deleted can't be resumed, so its fix round needs a fresh builder that lacks its context. Delete the worktree and branch only after that.
    - **No review loops:** a second round only for a real bug. Nits become issues.
 6a. **Monitor every open PR into `rewrite` and fix it** (owner, 2026-12-16). The lead owns getting every PR merged, the Mac session's too, not just launching them. Keep a background watcher running while any PR is open: `gh pr list --base rewrite` with each PR's mergeable state and red or pending required checks. Act on each red one at once, without waiting to be asked:
    - **Conflict, or a check red from something `rewrite` changed** (e.g. `cannot update the lock file ... --locked` after two PRs both touched `Cargo.lock`): `gh pr update-branch N`. If that conflicts, the PR's builder merges `origin/rewrite`, or the lead does if the builder has finished.
