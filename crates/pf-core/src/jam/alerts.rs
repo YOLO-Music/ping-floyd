@@ -25,6 +25,8 @@ pub struct JamAlert {
     pub song: String,
     /// "Ann started jamming on Riff 3".
     pub title: String,
+    /// A note that mentions you or answers yours (any other note is only news: it shows when the song's bell is All).
+    pub ping: bool,
 }
 
 /// The song list as it was (the room's `jams` comes after its `jamSong`), to tell what a song's change added.
@@ -76,6 +78,7 @@ impl JamWatch {
             kind,
             song: id.to_owned(),
             title,
+            ping: true,
         };
         if v.get("created") == Some(&Value::Bool(true)) {
             let by = s(song, "by").unwrap_or(who);
@@ -111,17 +114,25 @@ impl JamWatch {
         let mine = song.get("mine").and_then(Value::as_array);
         for note in song.get("comments").and_then(Value::as_array).into_iter().flatten() {
             let reply = note.get("replies").and_then(Value::as_array).and_then(|r| r.last());
-            let title = if n(note, "ts") == Some(changed) {
-                pings(s(note, "text").unwrap_or(""))
-                    .then(|| format!("{} mentioned you in a note on {name}", s(note, "by").unwrap_or(who)))
+            // every new note or reply is news; one that pings you says so, and the song's bell decides the rest
+            let found = if n(note, "ts") == Some(changed) {
+                let ping = pings(s(note, "text").unwrap_or(""));
+                let by = s(note, "by").unwrap_or(who);
+                let what = if ping { "mentioned you in a note on" } else { "added a note to" };
+                Some((ping, format!("{by} {what} {name}")))
             } else {
-                reply.filter(|r| n(r, "ts") == Some(changed)).and_then(|r| {
+                reply.filter(|r| n(r, "ts") == Some(changed)).map(|r| {
                     let mine_note = note.get("id").is_some_and(|id| mine.is_some_and(|m| m.contains(id)));
-                    (mine_note || pings(s(r, "text").unwrap_or("")))
-                        .then(|| format!("{} replied to a note on {name}", s(r, "by").unwrap_or(who)))
+                    let ping = mine_note || pings(s(r, "text").unwrap_or(""));
+                    let by = s(r, "by").unwrap_or(who);
+                    let what = if ping { "replied to a note on" } else { "replied in a note on" };
+                    (ping, format!("{by} {what} {name}"))
                 })
             };
-            out.extend(title.map(|t| alert(JamAlertKind::Note, t)));
+            out.extend(found.map(|(ping, t)| JamAlert {
+                ping,
+                ..alert(JamAlertKind::Note, t)
+            }));
         }
         out
     }
@@ -142,6 +153,7 @@ impl JamWatch {
                     kind: JamAlertKind::Voice,
                     song: id.to_owned(),
                     title: format!("{} started jamming on {name}", m.name),
+                    ping: true,
                 })
             })
             .collect()
@@ -219,7 +231,9 @@ mod tests {
             "ann mentioned you in a note on Riff"
         );
         let quiet = json!({"comments": [{"id": 1, "by": "ann", "ts": 200, "text": "hey all"}]});
-        assert_eq!(titles(&frame(&song(quiet), 2, false)).len(), 0);
+        let quiet = w.song(&frame(&song(quiet), 2, false), me, &roster);
+        assert_eq!(quiet.len(), 1, "news, though no ping");
+        assert!(!quiet[0].ping);
         let reply = json!({"mine": [1], "comments": [{"id": 1, "by": "bob", "ts": 50, "text": "x", "replies": [{"by": "ann", "ts": 200, "text": "ok"}]}]});
         assert_eq!(
             titles(&frame(&song(reply), 2, false))[0].1,

@@ -364,9 +364,10 @@ impl JamView {
                         .h(u(34.))
                         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Song chat"))
                         .child(
+                            div().flex().child(Self::bell_button(cx)).child(
                             ibtn("jam-chat-x", "x", "Close the song chat", false, LIT)
                                 .on_click(cx.listener(|s, _, window, cx| s.toggle_chat(window, cx))),
-                        ),
+                        )),
                 )
                 .child(
                     div()
@@ -508,5 +509,30 @@ mod spot_tests {
         assert_eq!(t, "📍 Bar 3 in “Riff”");
         assert_eq!(s, vec![("abc-1".to_owned(), 3)]);
         assert_eq!(split_spots("jam:x@y").0, "jam:x@y");
+    }
+}
+
+/// The bell of the song chat and the notes was pressed: the shell opens the song's notification settings (#1194).
+pub struct SongBell;
+
+impl gpui::EventEmitter<SongBell> for JamView {}
+
+impl JamView {
+    /// The song chat's channel while its panel is open (what the notifier counts as looked at).
+    pub fn song_chat_open(&self) -> Option<String> {
+        self.chan_name().filter(|_| self.side == Side::Chat && self.song.is_some())
+    }
+
+    /// The open song's id and name.
+    pub fn song_label(&self) -> Option<(String, String)> {
+        let s = self.song.as_ref()?;
+        Some((s.id.clone(), s.name.clone()))
+    }
+
+    /// The bell for a panel's head.
+    pub(super) fn bell_button(cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        ibtn("jam-bell", "bell", "Notifications for this song", false, LIT).on_click(cx.listener(|_, _, _, cx| {
+            cx.emit(SongBell);
+        }))
     }
 }

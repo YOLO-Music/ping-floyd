@@ -380,8 +380,10 @@ impl JamView {
                     .h(u(34.))
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Notes"))
                     .child(
-                        ibtn("jam-notes-x", "x", "Close the notes", false, LIT)
-                            .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx))),
+                        div().flex().child(Self::bell_button(cx)).child(
+                            ibtn("jam-notes-x", "x", "Close the notes", false, LIT)
+                                .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx))),
+                        ),
                     ),
             )
             .child(bar)

@@ -488,6 +488,7 @@ impl Shell {
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
         let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()), Some(w.mixer.vm.clone()));
         let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, jam_chat, cx));
+        cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx)).detach();
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
         let mut room = w.room;
@@ -786,7 +787,7 @@ impl Shell {
             }
             Event::Ring { from, channel } => self.rang(from, channel, cx),
             Event::Reminder(r) => self.reminded(&r.text, cx),
-            Event::JamAlert(a) => self.jam_alert(&a),
+            Event::JamAlert(a) => self.jam_alert(&a, cx),
             // the jam room's file transfers and engine commands: its view runs them
             Event::Jam(e) => {
                 // the dock's Click is lit while the shared metronome runs
