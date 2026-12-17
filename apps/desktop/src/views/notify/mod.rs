@@ -419,6 +419,29 @@ impl Shell {
         self.open_menu("Conversation", at, vec![item], w, cx);
     }
 
+    /// A room's own Notifications ▸ (its level for channels with none of their own) and Mute room ▸, for the rail's menu.
+    pub(super) fn room_notify_items(&self, url: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let level = self.notify_ui.core.room_level(url);
+        let levels = Level::ALL
+            .iter()
+            .map(|&l| {
+                let (t, url) = (cx.weak_entity(), url.to_owned());
+                MenuItem::new(l.name(), move |_, cx| {
+                    t.update(cx, |s, cx| {
+                        s.notify_ui.core.set_room_level(&url, l);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .checked(l == level)
+            })
+            .collect();
+        vec![
+            MenuItem::sub("Notifications", levels).hint(level.name()),
+            self.mute_item(url, None, cx),
+        ]
+    }
+
     /// Mute channel ▸ (or room) with today's durations, or Unmute with when it ends.
     fn mute_item(&self, url: &str, channel: Option<&str>, cx: &mut Context<Self>) -> MenuItem {
         let what = if channel.is_some() { "channel" } else { "room" };

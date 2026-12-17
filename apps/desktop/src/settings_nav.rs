@@ -25,21 +25,27 @@ impl Group {
 /// A section; one shows at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
+    Account,
     Appearance,
     Notifications,
     App,
     Channels,
+    Emoji,
+    Magic,
     People,
     Access,
     Danger,
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
+        Self::Account,
         Self::Appearance,
         Self::Notifications,
         Self::App,
         Self::Channels,
+        Self::Emoji,
+        Self::Magic,
         Self::People,
         Self::Access,
         Self::Danger,
@@ -48,10 +54,13 @@ impl Section {
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
+            Self::Account => "Account",
             Self::Appearance => "Appearance",
             Self::Notifications => "Notifications",
             Self::App => "App",
             Self::Channels => "Channels",
+            Self::Emoji => "Room emoji",
+            Self::Magic => "Magic words",
             Self::People => "Admins and bans",
             Self::Access => "Password and access",
             Self::Danger => "Danger zone",
@@ -61,7 +70,7 @@ impl Section {
     #[must_use]
     pub fn group(self) -> Group {
         match self {
-            Self::Appearance | Self::Notifications => Group::User,
+            Self::Account | Self::Appearance | Self::Notifications => Group::User,
             Self::App => Group::App,
             _ => Group::Room,
         }
@@ -90,7 +99,13 @@ const fn e(section: Section, control: &'static str, words: &'static str) -> Entr
 }
 
 /// Every control, in section order.
-pub const ENTRIES: [Entry; 21] = [
+pub const ENTRIES: [Entry; 25] = [
+    e(
+        Section::Account,
+        "Sign in with Discord",
+        "account sign out signed in guest",
+    ),
+    e(Section::Account, "Sign out", "account log out"),
     e(
         Section::Appearance,
         "Theme",
@@ -128,6 +143,12 @@ pub const ENTRIES: [Entry; 21] = [
     e(Section::Access, "Who can invite", "members admins"),
     e(Section::Danger, "Delete room", "remove forever"),
     e(Section::Channels, "Babytalk", "baby talk"),
+    e(Section::Emoji, "Add room emoji", "picture png gif custom name"),
+    e(
+        Section::Magic,
+        "Magic words",
+        "animation sound word phrase custom built in",
+    ),
 ];
 
 /// The sections to list, in groups; the room's only for an admin, and Mac's switches only there.
