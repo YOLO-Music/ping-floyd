@@ -5,13 +5,14 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines, missing_docs)]
 
-use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command as Proc, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pf_core::jam::files::take_file;
+use pf_core::jam::files::{peak_file, take_file};
+use pf_core::jam::net::answer;
+use pf_core::jam::pass::FileRef;
 use pf_core::jam::pass::Pass;
 use pf_core::jam::state::{JamCmd, JamEvent};
 use pf_core::jam::take::Sidecar;
@@ -93,46 +94,18 @@ fn wav(p: &Path, frames: u32) {
     std::fs::write(p, b).unwrap();
 }
 
-/// What the app does for an upload: POST the bytes to the ticket, as today's app does.
-fn post(port: u16, room: &str, ticket: &str, path: &Path) -> Result<String, String> {
-    let body = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut s = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(Duration::from_secs(20)))
-        .map_err(|e| e.to_string())?;
-    let head = format!(
-        "POST /room/{room}/jam/{ticket} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    s.write_all(head.as_bytes())
-        .and_then(|()| s.write_all(&body))
-        .map_err(|e| e.to_string())?;
-    let mut out = String::new();
-    s.read_to_string(&mut out).map_err(|e| e.to_string())?;
-    let json = &out[out.find('{').ok_or(out.clone())?..=out.rfind('}').ok_or(out.clone())?];
-    let v: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    v["blob"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| v["error"].as_str().unwrap_or("no blob").to_owned())
-}
-
-/// Runs the app's side (uploads; downloads answered as failed: the files are all ours) until the jam VM passes `f`.
-async fn until(core: &mut Core, port: u16, room: &str, f: impl Fn(&JamVm) -> bool) -> JamVm {
+/// Runs the app's side (its transfers, `jam::net`) until the jam VM passes `f`.
+async fn until(core: &mut Core, dir: &Path, f: impl Fn(&JamVm) -> bool) -> JamVm {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         if f(&core.jam.borrow()) {
             return core.jam.borrow().clone();
         }
         tokio::select! {
-            e = core.events.recv() => match e {
-                Some(Event::Jam(JamEvent::Upload { out, ticket, path, .. })) => {
-                    let result = post(port, room, &ticket, &path);
-                    core.commands.send(Command::Jam(JamCmd::Uploaded { out, result })).unwrap();
-                }
-                Some(Event::Jam(JamEvent::Fetch { file, .. })) => {
-                    core.commands.send(Command::Jam(JamCmd::Fetched { blob: file.blob, ok: false })).unwrap();
-                }
-                _ => {}
+            e = core.events.recv() => if let Some(Event::Jam(e @ (JamEvent::Upload { .. } | JamEvent::Fetch { .. }))) = e
+                && let Some(c) = answer(e, dir)
+            {
+                core.commands.send(Command::Jam(c)).unwrap();
             },
             _ = core.jam.changed() => {}
             () = tokio::time::sleep_until(deadline) => panic!("jam VM never got there: {:?}", core.jam.borrow()),
@@ -232,7 +205,7 @@ async fn next_and_todays_app_edit_one_song() {
             beats: None,
         },
     );
-    let vm = until(&mut a, w.1, &room, settled).await;
+    let vm = until(&mut a, &dir, settled).await;
     let song = vm.open.as_ref().unwrap().id.clone();
     assert_eq!(shown(&vm)["name"], "Tune");
 
@@ -251,7 +224,7 @@ async fn next_and_todays_app_edit_one_song() {
             track: None,
         },
     );
-    let vm = until(&mut a, w.1, &room, |v| settled(v) && clips(v).len() == 1).await;
+    let vm = until(&mut a, &dir, |v| settled(v) && clips(v).len() == 1).await;
     let s = shown(&vm);
     let (track, clip) = (s["tracks"][0]["id"].clone(), s["tracks"][0]["clips"][0]["id"].clone());
 
@@ -263,15 +236,15 @@ async fn next_and_todays_app_edit_one_song() {
             JamCmd::Op(json!({ "do": "clip", "track": track, "clip": clip, "start": start })),
         );
     }
-    let vm = until(&mut a, w.1, &room, |v| settled(v) && clips(v)[0]["start"] == 4_800).await;
+    let vm = until(&mut a, &dir, |v| settled(v) && clips(v)[0]["start"] == 4_800).await;
     assert_eq!(clips(&vm).len(), 1);
     jam(
         &a,
         JamCmd::Op(json!({ "do": "split", "track": track, "clip": clip, "at": 28_800 })),
     );
-    until(&mut a, w.1, &room, |v| settled(v) && clips(v).len() == 2).await;
+    until(&mut a, &dir, |v| settled(v) && clips(v).len() == 2).await;
     jam(&a, JamCmd::Undo);
-    let vm = until(&mut a, w.1, &room, |v| settled(v) && clips(v).len() == 1).await;
+    let vm = until(&mut a, &dir, |v| settled(v) && clips(v).len() == 1).await;
     assert_eq!(
         (clips(&vm)[0]["start"].clone(), clips(&vm)[0]["length"].clone()),
         (json!(4_800), json!(48_000))
@@ -317,7 +290,7 @@ async fn next_and_todays_app_edit_one_song() {
             passes,
         },
     );
-    let vm = until(&mut a, w.1, &room, |v| {
+    let vm = until(&mut a, &dir, |v| {
         settled(v) && clips(v).len() == 2 && v.transfers.is_empty()
     })
     .await;
@@ -335,12 +308,12 @@ async fn next_and_todays_app_edit_one_song() {
         &a,
         JamCmd::Op(json!({ "do": "clip", "track": track, "clip": folder["id"], "comp": comp })),
     );
-    until(&mut a, w.1, &room, |v| {
+    until(&mut a, &dir, |v| {
         settled(v) && clips(v).iter().any(|c| c["comp"] == comp)
     })
     .await;
     jam(&a, JamCmd::Undo);
-    let vm = until(&mut a, w.1, &room, |v| {
+    let vm = until(&mut a, &dir, |v| {
         settled(v) && clips(v).iter().all(|c| c.get("comp").is_none())
     })
     .await;
@@ -349,7 +322,42 @@ async fn next_and_todays_app_edit_one_song() {
     eprintln!("jam wrangler: today's app sees the same song");
     let mut b = Raw(WsSocket.connect(url).await.unwrap());
     b.send(&json!({ "t": "join", "name": "bob", "password": "pw" }));
-    b.next("welcome", |_| true).await;
+    let welcome = b.next("welcome", |_| true).await;
+    // the import went up through `jam::net` (its peaks written from the file), and comes down with a member's key
+    eprintln!("jam wrangler: a download with bob's key");
+    let blob = s["tracks"][0]["clips"][0]["blob"].as_str().unwrap().to_owned();
+    assert!(peak_file(&dir, &blob).unwrap().exists(), "the upload's peaks");
+    let theirs = dir.join("bob");
+    let (part, to) = (theirs.join("cache/x.wav.part"), theirs.join("cache/x.wav"));
+    let file = FileRef {
+        blob: blob.clone(),
+        ext: Some("wav".into()),
+        by: None,
+        start: 0.0,
+        drive: false,
+    };
+    let key = welcome["jamKey"].as_str().unwrap();
+    let get = |url: String| JamEvent::Fetch {
+        file: file.clone(),
+        part: part.clone(),
+        to: to.clone(),
+        url,
+    };
+    let blob_url = format!("http://127.0.0.1:{}/room/{room}/jam/blob/{blob}", w.1);
+    assert_eq!(
+        answer(get(format!("{blob_url}?key={key}")), &theirs),
+        Some(JamCmd::Fetched {
+            blob: blob.clone(),
+            ok: true
+        })
+    );
+    assert_eq!(
+        std::fs::read(&to).unwrap(),
+        std::fs::read(dir.join("import.wav")).unwrap()
+    );
+    assert!(peak_file(&theirs, &blob).unwrap().exists(), "the download's peaks");
+    let refused = answer(get(format!("{blob_url}?key=nope")), &theirs);
+    assert_eq!(refused, Some(JamCmd::Fetched { blob, ok: false }));
     b.send(&json!({ "t": "jam", "do": "open", "song": song }));
     let theirs = b.next("jamSong", |m| m["song"]["id"] == song.as_str()).await;
     assert_eq!(without_mine(theirs["song"].clone()), without_mine(shown(&vm)));
@@ -357,7 +365,7 @@ async fn next_and_todays_app_edit_one_song() {
     // and the other way: today's edit reaches Next
     eprintln!("jam wrangler: and the other way: today's edit reaches Next");
     b.send(&json!({ "t": "jam", "do": "track", "song": song, "track": track, "gain": 0.5 }));
-    let vm = until(&mut a, w.1, &room, |v| {
+    let vm = until(&mut a, &dir, |v| {
         v.open
             .as_ref()
             .is_some_and(|o| shown(v)["tracks"][0]["gain"] == 0.5 && o.pending == 0)

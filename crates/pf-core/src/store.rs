@@ -1587,6 +1587,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.ice_servers = f.ice_servers.clone().unwrap_or_default();
         let name = self.req.as_ref().map_or_else(String::new, |r| r.name.clone());
         let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
+        self.jam.set_key(f.jam_key.clone());
         let fx = self
             .jam
             .welcome(id.clone(), &name, &room, f.jams.clone(), self.clock.now_ms());
