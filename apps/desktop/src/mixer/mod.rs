@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use self::engine::Engine;
 use self::meter::{Meter, Readout};
 pub use self::saved::FileStorage;
-use crate::widgets::TextInput;
+use crate::widgets::{TextInput, fader};
 
 const BG: u32 = 0x001e_1e2e;
 const PANEL: u32 = 0x0031_3244;
@@ -138,6 +138,12 @@ impl MixerWindow {
                     break;
                 }
             }
+        })
+        .detach();
+        // closing the window stops what it alone shows: Hear and Solo
+        let closed = w.commands.clone();
+        cx.on_release(move |_, _| {
+            let _ = closed.send(MixerCommand::Closed);
         })
         .detach();
         let n = first.strips.len();
@@ -370,7 +376,7 @@ impl MixerWindow {
         let m = &self.vm.master;
         let now = Instant::now();
         let (peak, tone) = self.master.readout();
-        let frac = crate::widgets::fader::fraction(self.master.now_db, 6.0) as f32;
+        let frac = fader::fraction(self.master.now_db, 6.0) as f32;
         div()
             .id("master")
             .role(Role::Group)
@@ -394,6 +400,9 @@ impl MixerWindow {
                             .id("master-meter")
                             .role(Role::Meter)
                             .aria_label("To call level")
+                            .aria_numeric_value(self.master.now_db.max(fader::FLOOR_DB))
+                            .aria_min_numeric_value(fader::FLOOR_DB)
+                            .aria_max_numeric_value(6.0)
                             .w(px(12.))
                             .h_full()
                             .relative()

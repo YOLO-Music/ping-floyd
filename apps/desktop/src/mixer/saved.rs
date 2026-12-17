@@ -1,14 +1,21 @@
 //! The mixer's saved values (`inputs`, `protect`, `rack:<key>`) in one JSON file in the settings folder.
-// shortcut: a small JSON file written whole on each change; move it into the settings database (ADR-020) when that lands.
+// shortcut: one JSON file written whole; move it into the settings database (ADR-020) when that lands.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Changes within this long go to disk as one write (a fader drag is ~60 a second).
+const SETTLE: Duration = Duration::from_millis(400);
 
 /// A `pf_core::Storage` over `<settings>/mixer.json`; its clones share one map.
 #[derive(Clone)]
 pub struct FileStorage {
     path: PathBuf,
     map: Arc<Mutex<BTreeMap<String, String>>>,
+    /// A write is on its way.
+    pending: Arc<AtomicBool>,
 }
 
 impl FileStorage {
@@ -22,7 +29,25 @@ impl FileStorage {
         Self {
             path,
             map: Arc::new(Mutex::new(map)),
+            pending: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Writes the map once things settle, on a thread of its own (never on the core's workers).
+    // shortcut: a quit within SETTLE of the last change loses it; flush on quit when the app gets a quit hook.
+    fn save_soon(&self) {
+        if self.pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let this = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(SETTLE);
+            this.pending.store(false, Ordering::Release);
+            let snapshot = this.map.lock().map(|m| m.clone());
+            if let Ok(m) = snapshot {
+                this.write(&m);
+            }
+        });
     }
 
     fn write(&self, map: &BTreeMap<String, String>) {
@@ -46,7 +71,7 @@ impl pf_core::Storage for FileStorage {
     fn set(&self, key: &str, value: &str) {
         if let Ok(mut m) = self.map.lock() {
             m.insert(key.to_owned(), value.to_owned());
-            self.write(&m);
+            self.save_soon();
         }
     }
 
@@ -54,7 +79,7 @@ impl pf_core::Storage for FileStorage {
         if let Ok(mut m) = self.map.lock()
             && m.remove(key).is_some()
         {
-            self.write(&m);
+            self.save_soon();
         }
     }
 
@@ -81,6 +106,7 @@ mod tests {
         st.set("protect", "off");
         st.set("rack:a", "{}");
         st.remove("rack:a");
+        std::thread::sleep(super::SETTLE * 3);
         let back = FileStorage::open(path);
         assert_eq!(back.get("protect").as_deref(), Some("off"));
         assert_eq!(back.keys(), ["protect"]);
