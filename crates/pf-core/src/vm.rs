@@ -268,6 +268,8 @@ pub struct PersonVm {
     pub ears: Ears,
     /// One account is one person: its devices' labels ("Mac app", "Windows browser"), for the hover. Empty for a guest.
     pub devices: Vec<String>,
+    /// They keep a clip buffer of the call ("● clip buffer on"): only while in voice, as the roster says.
+    pub clip: bool,
 }
 
 /// A signed-in account that isn't here (worker only).
@@ -305,4 +307,6 @@ pub enum Event {
     SessionReset,
     /// The jam room's: an engine command, the layout to keep, a song we made opened.
     Jam(crate::jam::state::JamEvent),
+    /// A friend rings us into their voice channel.
+    Ring { from: MemberId, channel: String },
 }

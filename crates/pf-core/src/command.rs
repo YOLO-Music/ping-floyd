@@ -194,4 +194,8 @@ pub enum Command {
     Admin(AdminReq),
     /// The jam room (jam-next.md).
     Jam(crate::jam::state::JamCmd),
+    /// Ring a friend into our voice channel (the room checks we're in voice and limits how often).
+    Ring {
+        to: MemberId,
+    },
 }

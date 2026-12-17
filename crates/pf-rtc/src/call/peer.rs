@@ -44,6 +44,8 @@ pub(crate) struct Peer {
     pub(crate) receiving: Vec<JoinHandle<()>>,
     /// The kinds of track received so far: one of each is taken.
     pub(crate) kinds: Vec<TrackKind>,
+    /// What its next stats poll compares with.
+    pub(crate) window: super::stats::Window,
 }
 
 impl Peer {
@@ -80,6 +82,7 @@ impl Peer {
             instrument: None,
             receiving: Vec::new(),
             kinds: Vec::new(),
+            window: super::stats::Window::default(),
         })
     }
 

@@ -468,6 +468,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     fn call_command(&mut self, c: Command) {
         match c {
             Command::Signal { to, data } => self.send(&ClientMsg::Signal { to, data }),
+            Command::Ring { to } => self.send(&ClientMsg::Ring { to }),
             Command::SetEars { name, ears } => {
                 self.ears.insert(name.to_lowercase(), ears);
                 self.paint_people();
@@ -599,6 +600,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.send(&ClientMsg::Mic { muted, deafened });
             }
             c @ (Command::Signal { .. }
+            | Command::Ring { .. }
             | Command::SetEars { .. }
             | Command::SetInstrumentsOff(_)
             | Command::SetAudioQuality(_)
@@ -1323,6 +1325,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         match msg {
             ServerMsg::Welcome(w) => self.welcome(w),
             ServerMsg::Signal { from, data } => self.call(CallEvent::Signal { from, data }),
+            ServerMsg::Ring { from, channel } => self.event(Event::Ring { from, channel }),
             ServerMsg::Members { members, gone } => self.members(members, gone.as_ref()),
             ServerMsg::Error { msg, code } => self.refused(Problem { message: msg, code }),
             ServerMsg::Notice { text, nonce } => {
@@ -1900,6 +1903,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             guest: self.accounts && !m.who.as_deref().is_some_and(|w| w.starts_with("a:")),
             ears: self.ears.get(&m.name.to_lowercase()).copied().unwrap_or_default(),
             devices: Vec::new(),
+            clip: m.clip == Some(true),
         };
         let rows = self
             .raw

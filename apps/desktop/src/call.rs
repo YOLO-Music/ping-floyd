@@ -14,7 +14,7 @@ use pf_engine::{
     InputSpec, MixSpec, Notice, Request, StripSpec,
 };
 use pf_proto::{ClientMsg, MemberId};
-use pf_rtc::{Buffer, Calls, Config, Input, Mode, Output, Quality, SAMPLES, Sink, Source, TrackKind};
+use pf_rtc::{Buffer, Calls, Config, Input, Link, Mode, Output, Quality, SAMPLES, Sink, Source, TrackKind};
 use tokio::sync::{mpsc, watch};
 
 // the engine reads friends' rings as pf-rtc's `Incoming` does, which the call's steering assumes
@@ -192,6 +192,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct CallView {
     /// Who is talking now (us too).
     pub speaking: watch::Receiver<BTreeSet<MemberId>>,
+    /// Each friend's link, from the calls' stats; a friend without one has no call yet.
+    pub links: watch::Receiver<BTreeMap<MemberId, Link>>,
 }
 
 /// Runs the calls on `runtime` until `events` ends: pf-core's events in, signalling back as commands.
@@ -203,6 +205,7 @@ pub fn spawn(
     mode: Mode,
 ) -> CallView {
     let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
+    let (links_tx, links) = watch::channel(BTreeMap::new());
     let bus = engine.call_reader().map(|r| Bus(Arc::new(Mutex::new(r))));
     let reference = engine.played_reader().map(|r| Bus(Arc::new(Mutex::new(r))));
     let bridge = Bridge {
@@ -220,12 +223,13 @@ pub fn spawn(
         buffer: Buffer::Lowest,
         loud: BTreeMap::new(),
         speaking: speaking_tx,
+        links: links_tx,
         commands,
     };
     let guard = runtime.enter();
     tokio::spawn(bridge.run(events));
     drop(guard);
-    CallView { speaking }
+    CallView { speaking, links }
 }
 
 struct Bridge {
@@ -249,6 +253,7 @@ struct Bridge {
     /// When each one's peak was last loud.
     loud: BTreeMap<MemberId, Instant>,
     speaking: watch::Sender<BTreeSet<MemberId>>,
+    links: watch::Sender<BTreeMap<MemberId, Link>>,
     commands: mpsc::UnboundedSender<Command>,
 }
 
@@ -287,6 +292,7 @@ impl Bridge {
                     .is_some_and(|(_, _, m, ice)| *m != me || *ice != ice_servers);
                 if stale || members.is_empty() {
                     self.calls = None; // hangs up everyone and stops the call thread
+                    self.links.send_replace(BTreeMap::new());
                 }
                 if !members.is_empty() && self.calls.is_none() {
                     self.start(me, ice_servers);
@@ -378,7 +384,15 @@ impl Bridge {
             Output::Send(ClientMsg::Signal { to, data }) => {
                 let _ = self.commands.send(Command::Signal { to, data });
             }
-            Output::Send(_) | Output::Connected(_) | Output::Closed(_) => {}
+            Output::Send(_) | Output::Connected(_) => {}
+            Output::Closed(id) => {
+                self.links.send_if_modified(|l| l.remove(&id).is_some());
+            }
+            Output::Stats { from, link } => {
+                self.links.send_modify(|l| {
+                    l.insert(from, link);
+                });
+            }
             Output::Track { .. } => self.apply_gains(),
         }
     }

@@ -341,11 +341,24 @@ impl Shell {
             }
         })
         .detach();
-        if let Some(mut speaking) = w.call.map(|c| c.speaking) {
+        if let Some(crate::call::CallView {
+            mut speaking,
+            mut links,
+        }) = w.call
+        {
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
                     if this.update(cx, |s, cx| s.set_speaking(v, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            cx.spawn(async move |this, cx| {
+                while links.changed().await.is_ok() {
+                    let v = links.borrow_and_update().clone();
+                    if this.update(cx, |s, cx| s.set_links(v, cx)).is_err() {
                         break;
                     }
                 }
@@ -527,6 +540,7 @@ impl Shell {
             }
             // shortcut: engine commands, uploads and downloads wait for the jam engine and the app's file transfers
             // (#1021, #1023); the core keeps its outbox and retries.
+            Event::Ring { from, channel } => self.rang(from, channel, cx),
             Event::Moved | Event::Jam(_) => {}
         }
         cx.notify();
