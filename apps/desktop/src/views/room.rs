@@ -7,43 +7,17 @@ use pf_core::{Command, Phase};
 
 use super::{ERROR, PANEL, Shell, button};
 use crate::update::update_box;
-use crate::widgets::list;
 
 impl Shell {
     #[allow(clippy::too_many_lines)] // one flat element tree; splitting it only moves the lines
     pub(super) fn render_room(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let reconnecting = matches!(self.room.phase, Phase::Reconnecting { .. });
-        let channels: Vec<SharedString> = self
-            .chat
-            .channels
-            .iter()
-            .map(|c| match (c.mentions, c.unread) {
-                (0, 0) => format!("# {}", c.name),
-                (0, _) => format!("# {} •", c.name),
-                (n, _) => format!("# {} ({n})", c.name),
-            })
-            .map(Into::into)
-            .collect();
         let open = self.chat.channels.get(self.channel);
         let title = open.map_or(String::new(), |c| format!("# {}", c.name));
         let topic = open.map_or(String::new(), |c| c.topic.clone());
 
-        let t = this.clone();
-        let channel_list = list(
-            "channels",
-            "Channels",
-            &channels,
-            Some(self.channel),
-            move |i, _, cx| {
-                t.update(cx, |s, cx| {
-                    s.people_ui.dm = None;
-                    s.voice_ui.show_chat = true;
-                    s.open_channel(i, cx);
-                })
-                .ok();
-            },
-        );
+        let channel_list = self.render_channels(cx);
 
         let voice = self.render_voice_bar(cx);
         let t = this.clone();
@@ -78,7 +52,8 @@ impl Shell {
                     .px_2()
                     .child("📌")
                     .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
-            );
+            )
+            .child(self.render_header_tools(cx));
         let messages = self.render_messages(cx);
         let mut main = div()
             .flex_1()
@@ -165,12 +140,14 @@ impl Shell {
         } else {
             main
         };
+        let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);
         div()
             .size_full()
             .relative()
             .flex()
+            .on_key_down(keys)
             .child(side)
             .child(main)
             .children(dialogs)

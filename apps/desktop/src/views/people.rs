@@ -141,7 +141,8 @@ fn dot_color(s: Shown) -> u32 {
 
 /// A round picture (or the name's coloured letter) with an optional status dot. Chat bylines use it too.
 pub(crate) fn avatar(name: &str, pic: Option<&str>, shown: Option<Shown>, size: f32) -> gpui::Div {
-    let face: AnyElement = match pic.and_then(pic_image) {
+    // baby talk: everyone a baby while it's on
+    let face: AnyElement = match super::effects::baby_pic(name).or_else(|| pic.and_then(pic_image)) {
         Some(i) => img(i).size_full().rounded_full().into_any_element(),
         None => div()
             .size_full()

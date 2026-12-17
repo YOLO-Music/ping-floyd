@@ -14,6 +14,8 @@ mod shortcuts;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod dms;
+mod effects;
+mod notify;
 mod people;
 mod profile;
 mod time;
@@ -260,6 +262,8 @@ pub struct Shell {
     mixer_opening: bool,
     /// The member list, your status, the person card, your profile and conversations (#998).
     people_ui: people::PeopleUi,
+    /// Notifications, the unread look and the room effects (#998).
+    notify_ui: notify::NotifyUi,
 }
 
 impl Shell {
@@ -421,6 +425,7 @@ impl Shell {
             mixer_window: None,
             mixer_opening: false,
             people_ui: people::PeopleUi::new(&w.settings, cx),
+            notify_ui: notify::NotifyUi::new(&w.settings, cx),
         };
         shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
@@ -476,6 +481,7 @@ impl Shell {
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
         let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         self.chat = Rc::new(v.clone());
+        self.notify_chat(cx);
         self.dms_changed();
         let now = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if now.is_none() || now != was {
@@ -538,6 +544,8 @@ impl Shell {
             // (#1021, #1023); the core keeps its outbox and retries.
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Jam(_) | Event::Sound { .. } => {}
+            Event::Effects(e) => self.notify_ui.fx.play(&e),
+            Event::Babytalk(on) => self.notify_ui.fx.baby(on),
         }
         cx.notify();
     }
@@ -688,6 +696,7 @@ impl Render for Shell {
             };
             window.focus(&field.focus_handle(cx), cx);
         }
+        self.notify_frame(window, cx);
         self.settle_dialog_focus(window, cx);
         let dialog = self.render_dialog(cx);
         let body = match screen(&self.room.phase, self.entered) {
@@ -711,6 +720,7 @@ impl Render for Shell {
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
+            .children(self.render_effects(window, cx))
     }
 }
 

@@ -145,7 +145,7 @@ impl Shell {
         self.open_menu("Your status", at, items, w, cx);
     }
 
-    fn set_presence(&mut self, p: Option<Presence>, until: Option<u64>) {
+    pub(super) fn set_presence(&mut self, p: Option<Presence>, until: Option<u64>) {
         self.my_status().set_presence(p, until);
         self.save_me();
         self.send_status(false);
