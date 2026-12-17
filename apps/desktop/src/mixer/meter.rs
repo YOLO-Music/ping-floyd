@@ -120,7 +120,7 @@ mod tests {
             "attack is instant"
         );
         m.feed(0.0, t0 + ms(500), false);
-        assert!((m.now_db + 6.02 - 12.0).abs() < 0.01, "24 dB/s release");
+        assert!((m.now_db + 6.02 + 12.0).abs() < 0.01, "24 dB/s release");
         assert!((m.held_db + 6.02).abs() < 0.01, "held");
         m.feed(0.0, t0 + ms(2000), false);
         assert!(m.held_db < -6.02 && m.held_db > -SILENT_DB.abs(), "falls after 1.5 s");

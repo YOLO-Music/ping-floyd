@@ -125,9 +125,14 @@ pub fn knob(
                 move |b, (), window, _| {
                     let (d, mv) = (move_drag.clone(), mv.clone());
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
-                        if phase == DispatchPhase::Capture
-                            && let Some((y0, v0)) = d.get()
-                        {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        if e.pressed_button != Some(MouseButton::Left) {
+                            d.set(None); // a lost mouse-up must not leave the drag stuck
+                            return;
+                        }
+                        if let Some((y0, v0)) = d.get() {
                             let v = v0 + f64::from((y0 - f32::from(e.position.y)) / THROW) * 2.0;
                             mv(if v.abs() < SNAP { 0.0 } else { range.clamp(v) }, w, cx);
                         }

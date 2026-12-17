@@ -114,6 +114,8 @@ pub struct JamVm {
     pub status: Option<String>,
     /// Moving takes to Google Drive: "Moving `at` of `total`…", and whether Cancel was pressed.
     pub moving: Option<MovingVm>,
+    /// The room clock, the click and the play for everyone.
+    pub together: super::together::TogetherVm,
 }
 
 /// A move to Google Drive under way.

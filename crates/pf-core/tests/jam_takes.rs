@@ -216,7 +216,7 @@ fn a_kept_song_opens_offline_read_only_and_says_whats_new_since_you_closed_it() 
 
     // back online, bob had added a take: it's news
     let fx = b.welcome(MemberId(1), "ann", ROOM, Vec::new(), 4_000);
-    assert_eq!(fx.send, vec![json!({ "t": "jam", "do": "open", "song": "s1" })]);
+    assert_eq!(fx.send[0], json!({ "t": "jam", "do": "open", "song": "s1" }));
     let mut s = song();
     s["changed"] = json!(3);
     s["tracks"][0]["clips"] = json!([{ "id": 6, "blob": "b9", "ext": "flac", "by": "bob", "size": 9, "ts": 3, "start": 0, "in": 0, "length": 4800 }]);

@@ -70,7 +70,7 @@ fn text_of(res: &mut Response<ureq::Body>, key: &str) -> Option<String> {
 }
 
 /// GET `url` into `part`, then renamed to `to`; a failure leaves neither.
-fn fetch(url: &str, part: &Path, to: &Path) -> Result<(), String> {
+pub fn fetch(url: &str, part: &Path, to: &Path) -> Result<(), String> {
     let mut res = agent(10).get(url).call().map_err(|e| e.to_string())?;
     if !res.status().is_success() {
         return Err(text_of(&mut res, "error").unwrap_or_else(|| format!("download failed ({})", res.status())));
