@@ -161,6 +161,8 @@ pub enum MixerCommand {
     Plugins(Vec<Plugin>),
     /// Send the whole state again: the engine just started.
     Resync,
+    /// The mixer's window closed: Hear and Solo go off, as nothing shows them (today's close stops its mix).
+    Closed,
     /// A plug-in's state changed in the engine (a knob in its editor): kept with its slot, if `uid` still sits there.
     SlotState {
         strip: usize,
@@ -358,7 +360,7 @@ struct Strip {
 
 impl Strip {
     fn low_latency(&self) -> bool {
-        self.input.kind.is_some()
+        self.input.kind.as_deref() == Some(LOW_LATENCY_TYPE)
     }
 
     /// Mic strips have the gate; Low latency strips (their sound is the rack's) and apps don't.
@@ -366,8 +368,9 @@ impl Strip {
         !self.low_latency() && self.input.app.is_none()
     }
 
-    fn rack_key(&self) -> String {
-        self.input.key.clone().unwrap_or_else(|| format!("strip{}", self.id.0))
+    /// Its rack's storage key, once it has one (its first slot gives it one).
+    fn rack_key(&self) -> Option<String> {
+        self.input.key.as_ref().map(|k| format!("rack:{k}"))
     }
 }
 
@@ -377,6 +380,16 @@ pub struct Mixer {
     next: u32,
     protect: bool,
     plugins: Vec<Plugin>,
+}
+
+/// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
+const LOW_LATENCY_TYPE: &str = "guitar";
+
+/// 16 random bytes as hex, a strip's rack key.
+fn new_key() -> String {
+    let mut b = [0u8; 16];
+    let _ = getrandom::fill(&mut b); // shortcut: no randomness only makes keys repeat (all zero), never panics
+    format!("{:032x}", u128::from_le_bytes(b))
 }
 
 fn to_db(gain: f64) -> f32 {
@@ -432,8 +445,9 @@ impl Mixer {
             note: None,
         };
         self.next += 1;
-        let rack: RackFile = st
-            .get(&format!("rack:{}", strip.rack_key()))
+        let rack: RackFile = strip
+            .rack_key()
+            .and_then(|k| st.get(&k))
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         let mut cut = Vec::new();
@@ -500,10 +514,12 @@ impl Mixer {
     fn engine_strip(&self, s: &Strip) -> EngineStrip {
         EngineStrip {
             // shortcut: In 1/In 2 of the engine's one device; picking a strip's device lands with device settings.
-            input: s
-                .input
-                .channel
-                .map_or(EngineInput::Stereo(0), |c| EngineInput::Mono(c as u16)),
+            // today's `music` strip holds a pair from its channel (mixer.js), kept in `rest`
+            input: match (s.input.channel, s.input.rest.get("music").and_then(Value::as_bool)) {
+                (None, _) => EngineInput::Stereo(0),
+                (Some(c), Some(true)) => EngineInput::Stereo(c as u16),
+                (Some(c), _) => EngineInput::Mono(c as u16),
+            },
             mix: self.engine_mix(s),
             instrument: s.low_latency(),
             gate: s
@@ -547,9 +563,12 @@ impl Mixer {
                 return vec![EngineChange::Protect { on }];
             }
             C::Resync => return self.start(),
+            C::Closed => return self.closed(),
             C::Plugins(list) => {
+                // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
+                let changed = self.plugins != list;
                 self.plugins = list;
-                return vec![];
+                return if changed { vec![self.layout()] } else { vec![] };
             }
             C::SlotState {
                 strip,
@@ -565,6 +584,8 @@ impl Mixer {
                 }
                 return vec![];
             }
+            // shortcut: found by place only (the engine's Failed carries no uid), so a notice landing after a move can mark
+            // the slot that moved in; check the uid once the wire carries it.
             C::InsertFailed { strip, slot, reason } => {
                 if let Some(Some(s)) = self.strips.get_mut(strip).and_then(|s| s.slots.get_mut(slot)) {
                     s.failed = Some(reason);
@@ -581,7 +602,9 @@ impl Mixer {
             C::Remove(id) => match self.at(id) {
                 Some(i) if self.strips.len() > 1 => {
                     let gone = self.strips.remove(i);
-                    st.remove(&format!("rack:{}", gone.rack_key()));
+                    if let Some(k) = gone.rack_key() {
+                        st.remove(&k);
+                    }
                     vec![self.layout(), EngineChange::Monitor { on: self.monitor() }]
                 }
                 _ => return vec![],
@@ -600,7 +623,7 @@ impl Mixer {
                 if s.low_latency() == on || s.input.app.is_some() {
                     return vec![];
                 }
-                s.input.kind = on.then(|| "guitar".to_owned());
+                s.input.kind = on.then(|| LOW_LATENCY_TYPE.to_owned());
                 if on {
                     s.input.muted = false;
                 }
@@ -782,12 +805,27 @@ impl Mixer {
         out
     }
 
+    /// Hear and Solo off on every strip (the window that shows them closed).
+    fn closed(&mut self) -> Vec<EngineChange> {
+        let mut out = Vec::new();
+        for i in 0..self.strips.len() {
+            let s = &mut self.strips[i];
+            if s.listen || s.solo {
+                (s.listen, s.solo) = (false, false);
+                out.push(EngineChange::Mix {
+                    strip: i,
+                    mix: self.engine_mix(&self.strips[i]),
+                });
+            }
+        }
+        out.push(EngineChange::Monitor { on: false });
+        out
+    }
+
     fn save_rack(&mut self, i: usize, st: &impl Storage) {
         let s = &mut self.strips[i];
-        if s.input.key.is_none() {
-            s.input.key = Some(s.rack_key());
-        }
-        let key = format!("rack:{}", s.rack_key());
+        // a random key, as today's app (`crypto.randomUUID()`): a strip's place or id would land on another's rack
+        let key = format!("rack:{}", s.input.key.get_or_insert_with(new_key));
         if s.slots.iter().all(Option::is_none) {
             st.remove(&key);
             return;
@@ -817,7 +855,7 @@ fn new_input(id: String, label: String, low_latency: bool) -> Input {
         app: None,
         name: None,
         color: None,
-        kind: low_latency.then(|| "guitar".to_owned()),
+        kind: low_latency.then(|| LOW_LATENCY_TYPE.to_owned()),
         key: None,
         gain: 1.0,
         channel: None,

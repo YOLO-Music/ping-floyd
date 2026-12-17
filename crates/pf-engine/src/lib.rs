@@ -17,8 +17,8 @@ pub use client::{CallReader, Client, Config, FriendsWriter, Notice};
 pub use error::Error;
 pub use host::serve;
 pub use wire::{
-    BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputSpec, InsertSpec, MixSpec, Request, SlotSpec,
-    StripSpec,
+    BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, MixSpec, Request,
+    SlotSpec, StripSpec,
 };
 
 #[cfg(test)]

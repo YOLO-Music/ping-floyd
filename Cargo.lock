@@ -532,6 +532,7 @@ name = "bench"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "pf-engine",
  "sysinfo",
 ]
 
@@ -4428,9 +4429,11 @@ dependencies = [
  "pf-core",
  "pf-engine",
  "pf-files",
+ "pf-mac",
  "pf-plugins",
  "pf-proto",
  "rubato",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -4478,6 +4481,17 @@ dependencies = [
  "serde_json",
  "symphonia",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pf-mac"
+version = "0.0.0"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-av-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

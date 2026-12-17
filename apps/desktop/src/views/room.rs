@@ -1,7 +1,7 @@
 //! The room view: channels, the open channel (its header, messages and the message box), and who is here.
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, rgb,
+    Context, Focusable, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px, rgb,
 };
 use pf_core::{Command, Phase};
 
@@ -125,6 +125,29 @@ impl Shell {
             .child(button("mixer", "Mixer").on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx))))
             .child(self.render_share_buttons(cx))
             .child(self.render_voice_list(cx))
+            .child(
+                button(
+                    "jam-room",
+                    if self.pane == super::Pane::Jam {
+                        "Back to chat"
+                    } else {
+                        "Jam room"
+                    },
+                )
+                .on_click(cx.listener(|s, _, window, cx| {
+                    s.pane = if s.pane == super::Pane::Jam {
+                        super::Pane::Chat
+                    } else {
+                        super::Pane::Jam
+                    };
+                    if s.pane == super::Pane::Jam {
+                        window.focus(&s.jam.focus_handle(cx), cx);
+                    } else {
+                        s.focus = Some(super::Focus::Message);
+                    }
+                    cx.notify();
+                })),
+            )
             .child(leave);
         let t = this.clone();
         side = side.child(update_box(&self.update, move |_, cx| {
@@ -133,6 +156,11 @@ impl Shell {
         if reconnecting {
             side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
         }
+        let main = if self.pane == super::Pane::Jam {
+            div().flex_1().min_w(px(0.)).child(self.jam.clone())
+        } else {
+            main
+        };
         let dialogs = self.render_share_dialogs(cx);
         div()
             .size_full()

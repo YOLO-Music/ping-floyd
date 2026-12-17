@@ -25,6 +25,24 @@ pub enum Request {
         /// The device and how to run it.
         device: DeviceSpec,
     },
+    /// Opens the device for a Low latency strip's input the way today's app picks it (`pf_audio_io::policy`): its
+    /// ASIO driver, else that very input through Windows audio (exclusive if it runs clean, else shared); Core Audio
+    /// on a Mac. Answered by `Picked` then `Opened`, or by `Failed { what: "open" }` in the user's words.
+    OpenInput {
+        /// The input and how to run it.
+        input: InputPick,
+    },
+    /// Measures the round trip (#934): an impulse out on `output`, found again on `input` (a loopback cable from
+    /// that output to that input), in frames on the device's clock. Answered by [`EngineEvent::RoundTrip`].
+    /// The impulse is loud (−6 dBFS): only on a cable, never into speakers.
+    Measure {
+        /// The output channel.
+        output: usize,
+        /// The input channel.
+        input: usize,
+    },
+    /// Closes the device. Sent while an open blocks (Windows audio's ~2 s exclusive check), it cancels that open.
+    Close,
     /// Every strip, replacing the running ones: built off the audio thread and swapped in at a block boundary.
     Strips {
         /// The strips, in order.
@@ -37,8 +55,8 @@ pub enum Request {
         /// Its mix.
         mix: MixSpec,
     },
-    /// A strip's gate on or off and its threshold, live (no rebuild). On a strip built without one it does
-    /// nothing until the next `Strips`; the app keeps it in its state either way.
+    /// A strip's gate on or off and its threshold, live (no rebuild). A strip built without one gets it
+    /// through a graph swap that carries every plug-in.
     Gate {
         /// The strip's index.
         strip: usize,
@@ -117,6 +135,20 @@ pub enum EngineEvent {
         /// What its driver reports as input plus output latency, if anything.
         reported_latency_frames: Option<u32>,
     },
+    /// Which device an open picked and how it runs, for "Running on …"; `Opened` follows.
+    Picked {
+        /// The device's name.
+        device: String,
+        /// Its device API's name.
+        path: String,
+        /// Why a better way was passed over (exclusive mode clicked), in plain words.
+        refused: Option<String>,
+    },
+    /// A round trip measured: input plus output latency, in frames; `None` when no click came back in a second.
+    RoundTrip {
+        /// The frames from the impulse going out to it coming back.
+        frames: Option<u32>,
+    },
     /// A strip's insert chain now delays it by `frames`.
     Latency {
         /// The strip.
@@ -124,10 +156,11 @@ pub enum EngineEvent {
         /// Its chain's latency.
         frames: usize,
     },
-    /// The device stopped by itself (unplugged, or its driver reset) and was closed. The `Client` opens it again
-    /// from its state, as after a crash but with no strike; `Opened` says it's back.
+    /// The device stopped by itself (unplugged, or another app moved its rate) and was closed; it stays closed
+    /// until the user picks it again (a restart doesn't reopen it). A driver reset never comes here: the engine
+    /// reopens that at once.
     Ended {
-        /// Why, from the driver.
+        /// What the strip says, in plain words ([`pf_audio_io::policy::Stopped::says`]).
         reason: String,
     },
     /// A plug-in's state changed (a knob in its editor): the app keeps it, so a restart and the saved rack bring
@@ -148,7 +181,7 @@ pub enum EngineEvent {
     },
     /// Something asked couldn't be done; `reason` is the underlying error.
     Failed {
-        /// What was asked: "open", "devices", "insert", "editor", "strips", "request" or "state".
+        /// What was asked: "open", "devices", "insert", "editor", "strips", "request", "measure" or "state".
         what: String,
         /// The strip and slot it was about, if any.
         at: Option<(usize, usize)>,
@@ -181,6 +214,40 @@ pub struct DeviceSpec {
     pub backend: BackendKind,
     /// The backend's id for it.
     pub id: String,
+    /// Its rate in hertz.
+    pub sample_rate: u32,
+    /// Frames per callback: 64, 128 or 256.
+    pub buffer: u32,
+    /// Input channels.
+    pub inputs: u16,
+    /// Output channels.
+    pub outputs: u16,
+}
+
+/// A Low latency strip's input, for [`Request::OpenInput`]: the engine picks the device and how to open it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputPick {
+    /// The strip's input as the app lists it ("Analogue 1 + 2 (Focusrite USB Audio)").
+    pub label: String,
+    /// The other inputs' labels: with no driver matching `label`, one matching these beats the first.
+    #[serde(default)]
+    pub others: Vec<String>,
+    /// Where its endpoints are listed: `Wasapi` (Windows: ASIO drivers are tried first), `CoreAudio` (Mac);
+    /// `Null` in tests.
+    pub backend: BackendKind,
+    /// The output it plays on, when not its own (Hear on device).
+    #[serde(default)]
+    pub output: Option<String>,
+    /// The user chose Use shared mode.
+    #[serde(default)]
+    pub shared: bool,
+    /// The browser strips' mic labels: one on the same mic keeps it shared.
+    #[serde(default)]
+    pub browser_mics: Vec<String>,
+    /// Where friends play: the same device keeps it shared.
+    #[serde(default)]
+    pub friends_output: String,
     /// Its rate in hertz.
     pub sample_rate: u32,
     /// Frames per callback: 64, 128 or 256.
@@ -492,6 +559,23 @@ mod tests {
                 },
             },
             Request::Protect { on: false },
+            Request::OpenInput {
+                input: super::InputPick {
+                    label: "Default - Microphone (Yeti)".into(),
+                    others: vec!["Line (Focusrite USB Audio)".into()],
+                    backend: BackendKind::Wasapi,
+                    output: None,
+                    shared: true,
+                    browser_mics: Vec::new(),
+                    friends_output: "Speakers".into(),
+                    sample_rate: 48_000,
+                    buffer: 128,
+                    inputs: 2,
+                    outputs: 2,
+                },
+            },
+            Request::Close,
+            Request::Measure { output: 1, input: 0 },
             Request::Devices {
                 backend: BackendKind::Null,
             },

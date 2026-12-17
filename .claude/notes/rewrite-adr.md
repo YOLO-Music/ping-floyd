@@ -178,7 +178,7 @@ iced is the fallback if spike M0c fails.
 - **ASIO SDK licence.** Steinberg's ASIO SDK (proprietary or GPLv3) isn't used: `pf-audio-io` binds the driver's COM interface itself, clean-room, from its ABI facts and public descriptions (#933; sources in `windows/asio/ffi.rs`).
 - **The bar to clear.** pf-host's protocol tests and today's latency numbers become the bar the engine must meet.
 
-**Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004).
+**Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004). Next measures it itself (#934): `Request::Measure` sends a −6 dBFS click on an output and finds it on an input, counted in frames on the device's own clock (driver hints play no part; VB-Cable reports 0), and `bench --round-trip --engine <exe> --device <backend>:<id>` prints the table. Only on a loopback cable, never speakers.
 
 ### ADR-014: Calls use LiveKit's `libwebrtc` crate, pinned, with two small patches
 **Decision.**
@@ -256,12 +256,12 @@ server/         TypeScript Worker, unchanged; imports the generated types
 **Dependency rule.** Arrows point the only way allowed:
 - `pf-desktop` → anything below it;
 - `pf-wasm` → `pf-core`, `pf-proto`;
-- `pf-core` → `pf-proto`, and the traits it defines;
+- `pf-core` → `pf-proto`, `pf-files`, and the traits it defines (Decided, #1007: the jam export mixes and encodes through `pf-files`, which is pure and builds for wasm);
 - `pf-rtc` → `pf-audio`, `pf-proto`;
 - `pf-audio` → `pf-dsp`, and `pf-plugins` (through a trait);
 - `pf-audio-io` → `pf-audio`, `pf-plugins` → nothing of ours;
 - `pf-engine` → `pf-audio`, `pf-audio-io`, `pf-plugins` (it's where they meet, in their own process);
-- `pf-proto`, `pf-dsp` → nothing of ours.
+- `pf-proto`, `pf-dsp`, `pf-files` → nothing of ours.
 
 No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It talks to them through traits that `pf-desktop` wires up, so the core compiles to wasm.
 
@@ -309,7 +309,7 @@ No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It 
   - **On the audio thread:** a caught panic outputs silence, marks the engine faulted, and the supervisor restarts it with the last state, as `native-host.ts` restarts pf-host today (3 crashes a minute: give up and say so).
 - **The supervisor restarts a process** (#947): the engine is its own process, `pf-engine` (ADR-030 "How it runs"), so a plug-in or driver that aborts or segfaults takes down only it. The supervisor lives in the app (`pf_engine::Client`): it spawns the engine, polls it every 20 ms, and when it exits by itself restarts it after 200 ms and sends the full state again (device, strips with their racks and bypass, mixes, monitor), which the app holds. More than 3 crashes in a minute: it gives up and says so (`Notice::GaveUp`), as pf-host's supervisor does, until the app opens a device again. The call stays up throughout: its ring in shared memory outlives the engine, and the call bus resumes in it. The state it resends includes each plug-in's own: the engine reads every plug-in's state on its main thread every 2 s and sends the ones that changed (`EngineEvent::State`, base64), so a restart keeps a knob turned in an editor (#979).
 - **A hang is a crash** (#967 review): the engine's main thread bumps a heartbeat in shared memory every tick (and from a timer inside an editor's modal loop), and the device callback counts its blocks. No heartbeat for 2 s (20 s while it loads a plug-in, opens a device or starts), or an audio thread stuck 2 s inside a plug-in's insert: the supervisor kills it and treats it as a crash, blame included. On Windows each engine is in a job that kills it when the app's handle closes, so an app that dies never leaves an engine holding the interface; elsewhere the engine quits when its stdin ends, and exits 3 s later if its main thread hasn't.
-- **A device that goes** (unplugged, a driver reset: `Stream::ended`) is closed and reported (`EngineEvent::Ended`); the supervisor opens it again from its state after 500 ms, then every 2 s, 15 tries in all, with no restart and no strike.
+- **A device that goes** (`pf_audio_io::policy::Stopped`, polled beside `stats()`) is closed. A driver reset reopens at once in the engine; unplugged, a rate moved off 48 kHz or a driver failure send `EngineEvent::Ended` with what the strip says, and it stays closed (a restart too) until the app opens it again (#1027, as today's app). `Request::OpenInput` picks the device as today's app does (`policy::device_for`, `must_share`, `open_windows_audio`, `open_failed`); a `Close` or another open sent while one blocks cancels it.
 - **Crash marker:** each plug-in instance gets an id; the engine sets an atomic in shared memory to it around each call into its insert (`running`, the audio thread) and while the main thread loads it (`loading`), and keeps `last-plugins.json` (every instance it holds: where it sits in the app's layout, or on its way out) in its state folder, rewritten whole through a rename before each change. After a crash the supervisor reads both, `loading` first (the main thread loads while the audio thread runs the others), and zeroes the markers: a plug-in named at two crashes within a minute at the same slot gets that slot bypassed for the restart (a bypassed slot isn't loaded at all), if it still holds that plug-in, and the UI names it and offers to turn it back on. A crash with nothing marked (a driver) blames nothing. Every value read from shared memory is untrusted: positions are saturated to the ring and wrap, an unknown id names nothing.
 - **Errors the user sees** reach the UI as data, not text built in a UI: a view model field `problem: Option<Problem>` (what's wrong and what to do, the same wording rules as today's messages).
 
@@ -452,7 +452,7 @@ The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated
 - **The toolchain.** `rust-toolchain.toml` pins one stable Rust version, edition 2024. It's bumped by its own PR.
 - **Formatting:** `rustfmt` with defaults (`max_width = 120` is the only setting).
 - **Lints,** set once in the workspace `Cargo.toml` `[workspace.lints]`, which every crate inherits:
-  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture` override it to `allow`; `pf-engine` only in its `os` module: shared memory and the editor windows' messages), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
+  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture`, `pf-mac` (AppKit and ServiceManagement: the Dock, permissions, the login item) override it to `allow`; `pf-engine` only in its `os` module: shared memory and the editor windows' messages), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
   - `clippy`: `all = "deny"`, `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks`, `todo`, `dbg_macro`, `print_stdout` = deny, plus `pedantic = "warn"` with the noisy ones allowed in one list.
 - **`unsafe`.** Every `unsafe` block has a `// SAFETY:` comment saying why it holds. Each C/C++ library gets exactly one wrapper crate, which exposes a safe API; nothing else touches its raw pointers.
 

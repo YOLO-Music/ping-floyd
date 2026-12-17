@@ -5,7 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pf_core::{Command, PeopleVm, PersonVm};
-use pf_proto::{MemberId, Voice};
+use pf_proto::{AdminReq, MemberId, Voice};
+
+use super::ears::{Ears, Track};
+
+mod ring;
+pub use ring::{RingVm, Ringing, can_ring, ring_vm};
 
 /// How a call reaches a friend: both ends on one network, through a NAT, or through the TURN relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,10 +97,19 @@ pub struct CallFeed {
     pub speaking: BTreeSet<MemberId>,
     /// Each friend's connection; a friend in our channel without one is still connecting.
     pub links: BTreeMap<MemberId, Link>,
-    /// Friends we muted for ourselves (My ears' Mute for me).
-    pub muted_for_me: BTreeSet<MemberId>,
-    /// Our own Mute and Deafen as pressed, before the roster echoes them; `None`: the roster's.
-    pub mic: Option<Mic>,
+    /// Our own `(muted, deafened)` as pressed, before the roster echoes them; `None`: the roster's.
+    pub mic: Option<(bool, bool)>,
+    /// What we hear of each friend (My ears), by name, as today keeps it.
+    pub ears: BTreeMap<String, Ears>,
+    /// Friends sending an instrument track (their popover gets an Instrument fader).
+    pub instruments: BTreeSet<MemberId>,
+    /// Mute friends' instruments.
+    pub instruments_off: bool,
+    /// Each friend's delay samples, `(when in ms, delay in ms)`, oldest first: the stats poll's, every 2 s.
+    pub delays: BTreeMap<MemberId, Vec<(u64, u32)>>,
+    /// The live level of what each friend sends, per track, in dB (the meters under My ears' faders).
+    /// shortcut: carried in the feed; ADR-026's 30 Hz meter feed replaces it when #978 wires the meters.
+    pub levels: BTreeMap<(MemberId, Track), f32>,
 }
 
 /// Someone's own Mute or Deafen, as the crossed-out mic or headphones show it.
@@ -153,7 +167,7 @@ pub struct TileVm {
 /// The voice status line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    /// Until the roster has us there, then until every friend's call is up (amber).
+    /// Until every friend's call is up (amber).
     Connecting,
     Connected,
 }
@@ -198,8 +212,30 @@ pub enum CallAction {
     },
     JoinVoice(String),
     LeaveVoice,
-    /// A friend's quick popover (their Voice and Instrument faders); slice 2.
+    /// A friend's quick popover (their Voice and Instrument faders).
     OpenEars(MemberId),
+    CloseEars,
+    /// What we hear of a friend, kept by their name.
+    SetEars {
+        name: String,
+        ears: Ears,
+    },
+    /// Their person card (#998's), from the popover's Profile.
+    OpenProfile(MemberId),
+    /// A voice channel's right-click (or Shift+F10) menu.
+    ChannelMenu(String),
+    /// Puts `pf:voice:<name>` on the clipboard.
+    CopyLink(String),
+    /// Admins: add or delete a voice channel (deleting takes its people out of voice).
+    AddVoice(String),
+    DeleteVoice(String),
+    /// The Add voice channel dialog (admins).
+    AskVoiceName,
+    /// Ring a friend into our voice channel.
+    Ring(MemberId),
+    /// Answer a ring: join the caller's channel, or not.
+    RingJoin(String),
+    RingDecline,
 }
 
 impl CallAction {
@@ -211,9 +247,23 @@ impl CallAction {
                 muted: *muted,
                 deafened: *deafened,
             }),
-            CallAction::JoinVoice(c) => Some(Command::SetVoice(Some(c.clone()))),
+            CallAction::JoinVoice(c) | CallAction::RingJoin(c) => Some(Command::SetVoice(Some(c.clone()))),
             CallAction::LeaveVoice => Some(Command::SetVoice(None)),
-            CallAction::OpenEars(_) => None,
+            CallAction::AddVoice(name) => Some(Command::Admin(AdminReq::NewVoice {
+                name: name.trim().to_string(),
+            })),
+            CallAction::DeleteVoice(name) => Some(Command::Admin(AdminReq::DeleteVoice { name: name.clone() })),
+            // shortcut: SetEars stays in the UI's feed until #994 adds `Command::SetEars`; send it then
+            // shortcut: Ring sends nothing until the Store has `Command::Ring` (asked on #978)
+            CallAction::OpenEars(_)
+            | CallAction::CloseEars
+            | CallAction::SetEars { .. }
+            | CallAction::OpenProfile(_)
+            | CallAction::ChannelMenu(_)
+            | CallAction::CopyLink(_)
+            | CallAction::AskVoiceName
+            | CallAction::Ring(_)
+            | CallAction::RingDecline => None,
         }
     }
 }
@@ -230,13 +280,13 @@ pub struct DockButton {
 }
 
 /// The dock's buttons for our Mute and Deafen. Camera, Share (#1002) and Mixer (#957) join it from their issues.
-fn dock(mic: Mic) -> Vec<DockButton> {
-    let (muted, deafened) = (mic == Mic::Muted, mic == Mic::Deafened);
+/// Each toggles only its own flag (Mute and then Deafen, undeafened, is still muted); Mute shows pressed while deafened.
+fn dock((muted, deafened): (bool, bool)) -> Vec<DockButton> {
     vec![
         DockButton {
             id: "mute",
             label: "Mute",
-            pressed: Some(muted),
+            pressed: Some(muted || deafened),
             apart: false,
             action: CallAction::SetMic {
                 muted: !muted,
@@ -287,34 +337,43 @@ fn me(people: &PeopleVm) -> Option<&PersonVm> {
 }
 
 /// Our voice channel, by the roster.
-fn my_channel(people: &PeopleVm) -> Option<&str> {
+pub(super) fn my_channel(people: &PeopleVm) -> Option<&str> {
     match &me(people)?.voice {
         Voice::In(c) => Some(c),
         Voice::Out => None,
     }
 }
 
+/// Someone's own `(muted, deafened)`: ours as pressed when the feed has it, else the roster's.
+fn mic_of(p: &PersonVm, feed: &CallFeed) -> (bool, bool) {
+    match (p.is_me, feed.mic) {
+        (true, Some(m)) => m,
+        _ => (p.muted, p.deafened),
+    }
+}
+
+/// A name's avatar letter: its first, upper-cased, or "?" for a blank name (as today).
+pub(super) fn initial_of(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
+}
+
 fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
     // a friend's delay only means something when we share a call
     let link = (with_me && !p.is_me).then(|| feed.links.get(&p.id)).flatten();
-    let mic = match (p.is_me, feed.mic) {
-        (true, Some(m)) => m,
-        _ => Mic::of(p.muted, p.deafened),
-    };
+    let (muted, deafened) = mic_of(p, feed);
     TileVm {
         id: p.id.clone(),
         name: p.name.clone(),
         you: p.is_me,
-        initial: p
-            .name
-            .chars()
-            .next()
-            .map_or_else(String::new, |c| c.to_uppercase().collect()),
+        initial: initial_of(&p.name),
         color: color_of(&p.name),
         speaking: feed.speaking.contains(&p.id),
         connecting: with_me && !p.is_me && !link.is_some_and(|l| l.connected),
-        mic,
-        muted_for_me: !p.is_me && feed.muted_for_me.contains(&p.id),
+        mic: Mic::of(muted, deafened),
+        muted_for_me: !p.is_me && feed.ears.get(&p.name).is_some_and(|e| e.muted),
         delay: link.map(|l| format!("{} ms", l.delay_ms())),
         bars: link.map(Link::bars),
         tip: link.map(Link::tip),
@@ -331,7 +390,7 @@ pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
         .filter(|p| p.voice == Voice::In(channel.to_string()))
         .map(|p| tile(p, feed, true))
         .collect();
-    let mic = me(people).map_or(Mic::On, |p| tile(p, feed, true).mic);
+    let mic = me(people).map_or((false, false), |p| mic_of(p, feed));
     Some(CallScreen {
         channel: channel.to_string(),
         status: if tiles.iter().any(|t| t.connecting) {
@@ -367,6 +426,51 @@ pub fn voice_list(channels: &[String], people: &PeopleVm, feed: &CallFeed) -> Ve
         .collect()
 }
 
+/// A room's most voice channels (today's `MAX_VOICE`).
+pub const MAX_VOICE: usize = 10;
+
+/// A voice channel's link, as a chat message or Copy link carries it.
+#[must_use]
+pub fn voice_link(name: &str) -> String {
+    format!("pf:voice:{name}")
+}
+
+/// One row of a voice channel's menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuRow {
+    pub label: &'static str,
+    pub danger: bool,
+    pub action: CallAction,
+}
+
+/// A voice channel's menu: Join voice (Leave voice on ours), Copy link, and for an admin Delete (never the last one).
+#[must_use]
+pub fn channel_menu(c: &VoiceChannelVm, admin: bool, count: usize) -> Vec<MenuRow> {
+    let row = |label, danger, action| MenuRow { label, danger, action };
+    let mut rows = vec![
+        if c.here {
+            row("Leave voice", false, CallAction::LeaveVoice)
+        } else {
+            row("Join voice", false, CallAction::JoinVoice(c.name.clone()))
+        },
+        row("Copy link", false, CallAction::CopyLink(c.name.clone())),
+    ];
+    if admin && count > 1 {
+        rows.push(row(
+            "Delete voice channel",
+            true,
+            CallAction::DeleteVoice(c.name.clone()),
+        ));
+    }
+    rows
+}
+
+/// Whether the voice list offers an admin "+": admins only, and only below the room's limit.
+#[must_use]
+pub fn can_add_voice(admin: bool, count: usize) -> bool {
+    admin && count < MAX_VOICE
+}
+
 /// The tiles' columns and width: the column count that gives the biggest tiles with all of them in view, never under
 /// 120 px wide (today's `fitGrid`). `aspect` is width over height (16:9 on computers).
 #[must_use]
@@ -385,7 +489,7 @@ pub fn fit_grid(n: usize, width: f32, height: f32, aspect: f32, gap: f32) -> (us
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn person(id: u32, name: &str, voice: Option<&str>) -> PersonVm {
@@ -410,7 +514,7 @@ mod tests {
     }
 
     /// ann (us) and bob in Lounge, cat in Studio, dan out of voice.
-    fn roster() -> PeopleVm {
+    pub(crate) fn roster() -> PeopleVm {
         PeopleVm {
             members: vec![
                 person(1, "ann", Some("Lounge")),
@@ -422,7 +526,7 @@ mod tests {
         }
     }
 
-    const GOOD: Link = Link {
+    pub(crate) const GOOD: Link = Link {
         rtt_ms: 40,
         buffer_ms: 12,
         loss: 0.0,
@@ -509,8 +613,19 @@ mod tests {
         let feed = CallFeed {
             speaking: [MemberId(1)].into(),
             links: [(MemberId(2), GOOD)].into(),
-            muted_for_me: [MemberId(1), MemberId(2)].into(),
-            mic: Some(Mic::Muted),
+            mic: Some((true, false)),
+            ears: [("ann", true), ("bob", true)]
+                .map(|(n, muted)| {
+                    (
+                        n.to_string(),
+                        Ears {
+                            muted,
+                            ..Ears::default()
+                        },
+                    )
+                })
+                .into(),
+            ..CallFeed::default()
         };
         let s = call_screen(&r, &feed).unwrap();
         let (ann, bob) = (&s.tiles[0], &s.tiles[1]);
@@ -554,10 +669,41 @@ mod tests {
         assert_eq!(CallAction::OpenEars(MemberId(2)).command(), None);
         // what we pressed wins over the roster's echo
         let feed = CallFeed {
-            mic: Some(Mic::On),
+            mic: Some((false, false)),
             ..CallFeed::default()
         };
         assert_eq!(call_screen(&r, &feed).unwrap().dock[0].pressed, Some(false));
+    }
+
+    #[test]
+    fn undeafening_keeps_you_muted() {
+        let mut r = roster();
+        (r.members[0].muted, r.members[0].deafened) = (true, true);
+        let s = call_screen(&r, &CallFeed::default()).unwrap();
+        assert_eq!(s.tiles[0].mic, Mic::Deafened);
+        assert_eq!(s.dock[0].pressed, Some(true));
+        assert_eq!(
+            s.dock[1].action.command(),
+            Some(Command::SetMic {
+                muted: true,
+                deafened: false
+            })
+        );
+        // deafened alone: Mute shows pressed, and a press mutes without undeafening
+        r.members[0].muted = false;
+        let s = call_screen(&r, &CallFeed::default()).unwrap();
+        assert_eq!(s.dock[0].pressed, Some(true));
+        assert_eq!(
+            s.dock[0].action.command(),
+            Some(Command::SetMic {
+                muted: true,
+                deafened: true
+            })
+        );
+        assert_eq!(
+            (initial_of("  bo"), initial_of(" ")),
+            ("B".to_string(), "?".to_string())
+        );
     }
 
     #[test]
@@ -596,6 +742,39 @@ mod tests {
             CallAction::JoinVoice("Studio".into()).command(),
             Some(Command::SetVoice(Some("Studio".into())))
         );
+    }
+
+    #[test]
+    fn the_channel_menu_joins_copies_and_lets_admins_delete() {
+        let list = voice_list(
+            &["Lounge".to_string(), "Studio".to_string()],
+            &roster(),
+            &CallFeed::default(),
+        );
+        let labels = |rows: Vec<MenuRow>| rows.iter().map(|r| (r.label, r.danger)).collect::<Vec<_>>();
+        assert_eq!(
+            labels(channel_menu(&list[0], false, 2)),
+            [("Leave voice", false), ("Copy link", false)]
+        );
+        assert_eq!(
+            labels(channel_menu(&list[1], true, 2)),
+            [
+                ("Join voice", false),
+                ("Copy link", false),
+                ("Delete voice channel", true)
+            ]
+        );
+        assert_eq!(channel_menu(&list[1], true, 1).len(), 2, "never the last voice channel");
+        assert_eq!(voice_link("Studio"), "pf:voice:Studio");
+        assert_eq!(
+            CallAction::DeleteVoice("Studio".into()).command(),
+            Some(Command::Admin(AdminReq::DeleteVoice { name: "Studio".into() }))
+        );
+        assert_eq!(
+            CallAction::AddVoice(" Late ".into()).command(),
+            Some(Command::Admin(AdminReq::NewVoice { name: "Late".into() }))
+        );
+        assert!(can_add_voice(true, 9) && !can_add_voice(true, MAX_VOICE) && !can_add_voice(false, 1));
     }
 
     #[test]

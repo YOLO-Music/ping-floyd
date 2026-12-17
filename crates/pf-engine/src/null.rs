@@ -20,6 +20,13 @@ pub(crate) struct Null;
 pub(crate) const ENDS_ONCE: &str = "null-ends-once";
 /// One whose sample rate is "changed" (its driver's control panel) 300 ms after its first open.
 pub(crate) const RATE_ONCE: &str = "null-rate-once";
+/// One whose driver asks to be reset 300 ms after its first open (ASIO's reset request).
+pub(crate) const RESETS_ONCE: &str = "null-resets-once";
+/// One that takes 500 ms to open, as Windows audio's exclusive check blocks (~2.2 s).
+pub(crate) const SLOW_OPEN: &str = "null-slow-open";
+/// One whose inputs are its outputs one block later and carry no tone: a loopback cable, for the round trip
+/// (#934): it measures exactly one block.
+pub(crate) const LOOPBACK: &str = "null-loopback";
 /// One that makes listing devices fail as busy while it's open, as an ASIO driver does.
 pub(crate) const LISTS_BUSY: &str = "null-lists-busy";
 
@@ -31,6 +38,8 @@ struct NullStream {
     thread: Option<JoinHandle<()>>,
     /// When it "goes": the device-gone test.
     ends: Option<Instant>,
+    /// When its driver "resets": the reset test.
+    resets: Option<Instant>,
     /// When its rate "changes": the rate-change test.
     rate_changes: Option<Instant>,
     busy: bool,
@@ -63,11 +72,20 @@ impl Backend for Null {
     ) -> Result<Box<dyn Stream>, Error> {
         static ENDED: AtomicBool = AtomicBool::new(false);
         static RATED: AtomicBool = AtomicBool::new(false);
+        static RESET: AtomicBool = AtomicBool::new(false);
         let once = |id: &str, done: &AtomicBool| {
             (device.0 == id && !done.swap(true, Relaxed)).then(|| Instant::now() + Duration::from_millis(300))
         };
-        let (ends, rate_changes) = (once(ENDS_ONCE, &ENDED), once(RATE_ONCE, &RATED));
+        let (ends, resets, rate_changes) = (
+            once(ENDS_ONCE, &ENDED),
+            once(RESETS_ONCE, &RESET),
+            once(RATE_ONCE, &RATED),
+        );
+        if device.0 == SLOW_OPEN {
+            std::thread::sleep(Duration::from_millis(500));
+        }
         let busy = device.0 == LISTS_BUSY;
+        let loopback = device.0 == LOOPBACK;
         let frames = config.buffer.frames();
         let rate = config.sample_rate.0.max(1);
         let halt = Arc::new(AtomicBool::new(false));
@@ -82,9 +100,14 @@ impl Backend for Null {
                 let step = 440.0 * std::f32::consts::TAU / rate as f32;
                 let (mut phase, mut next) = (0.0_f32, Instant::now());
                 while !quit.load(Relaxed) {
-                    for x in input.iter_mut().take(frames) {
-                        *x = TONE * phase.sin();
-                        phase = (phase + step) % std::f32::consts::TAU;
+                    if loopback {
+                        let n = input.len().min(output.len());
+                        input[..n].copy_from_slice(&output[..n]);
+                    } else {
+                        for x in input.iter_mut().take(frames) {
+                            *x = TONE * phase.sin();
+                            phase = (phase + step) % std::f32::consts::TAU;
+                        }
                     }
                     if let (Some(i), Some(mut o)) = (
                         Planar::try_new(&mut input, frames),
@@ -106,6 +129,7 @@ impl Backend for Null {
             stop: halt,
             thread: Some(thread),
             ends,
+            resets,
             rate_changes,
             busy,
         }))
@@ -121,7 +145,11 @@ impl Stream for NullStream {
     }
 
     fn ended(&self) -> Option<Error> {
-        self.ends.filter(|t| Instant::now() >= *t).map(|_| Error::DeviceGone)
+        let past = |t: &Instant| Instant::now() >= *t;
+        if self.resets.is_some_and(|t| past(&t)) {
+            return Some(Error::Reset);
+        }
+        self.ends.filter(past).map(|_| Error::DeviceGone)
     }
 }
 

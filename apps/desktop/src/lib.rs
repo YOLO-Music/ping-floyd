@@ -5,6 +5,7 @@ pub mod jam_export;
 pub mod keys;
 pub mod mixer;
 pub mod palette;
+pub mod platform;
 pub mod prefs;
 pub mod rooms;
 pub mod theme;

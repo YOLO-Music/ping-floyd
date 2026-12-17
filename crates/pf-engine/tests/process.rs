@@ -5,8 +5,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use pf_engine::{
-    BackendKind, CallReader, Client, Config, DeviceSpec, EngineEvent, InputSpec, InsertSpec, MixSpec, Notice, Request,
-    SlotSpec, StripSpec,
+    BackendKind, CallReader, Client, Config, DeviceSpec, EngineEvent, InputPick, InputSpec, InsertSpec, MixSpec,
+    Notice, Request, SlotSpec, StripSpec,
 };
 
 /// The null device's tone on input 1 is 0.25 (−12 dBFS); through a strip at 0 dB it reaches the call bus as is.
@@ -497,27 +497,6 @@ fn a_moved_slot_takes_its_running_plugin_and_latency_to_the_other_strip() {
     assert!(seen.iter().any(|n| latency_of(n, 0, 0)), "{seen:?}");
 }
 
-/// #968's ask: a device that goes (unplugged) is closed and opened again from the client's state, with no
-/// restart of the engine and no strike.
-#[test]
-fn a_device_that_goes_is_opened_again_without_restarting_the_engine() {
-    let (client, notices, mut reader) = start("ended", &[]);
-    client.send(&Request::Strips {
-        strips: vec![strip(vec![])],
-    });
-    open(&client, "null-ends-once");
-    wait_for(&notices, Duration::from_secs(10), opened);
-    let pid = client.engine_pid();
-    let seen = wait_for(&notices, Duration::from_secs(5), |n| {
-        matches!(n, Notice::Engine(EngineEvent::Ended { .. }))
-    });
-    assert!(!seen.contains(&Notice::Restarting), "{seen:?}");
-    let seen = wait_for(&notices, Duration::from_secs(5), opened);
-    assert!(!seen.contains(&Notice::Restarting), "{seen:?}");
-    assert_eq!(client.engine_pid(), pid, "the same engine");
-    assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
-}
-
 /// Review finding 8: a plug-in deadlocked in its processing is found (the audio thread stops while the marker
 /// names it), killed and blamed like a crash: twice in a minute and it's bypassed.
 #[test]
@@ -766,6 +745,19 @@ fn a_strips_gate_follows_its_threshold_live() {
     assert!(settled_peak(&mut reader) < 0.01, "closed after a restart");
 }
 
+/// Polls `holds` every 50 ms until it's true `times` reads in a row, or 5 s pass (a loaded machine is slow).
+fn until(times: u32, mut holds: impl FnMut() -> bool) -> bool {
+    let (end, mut run) = (Instant::now() + Duration::from_secs(5), 0);
+    while Instant::now() < end {
+        run = if holds() { run + 1 } else { 0 };
+        if run >= times {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
 /// Protect: a strip trimmed 24 dB over full scale shows its gain reduction in the meters; turned off, none.
 #[test]
 fn protect_reports_its_gain_reduction_and_turns_off() {
@@ -775,27 +767,23 @@ fn protect_reports_its_gain_reduction_and_turns_off() {
     client.send(&Request::Strips { strips: vec![hot] });
     open_null(&client);
     wait_for(&notices, Duration::from_secs(10), opened);
-    std::thread::sleep(Duration::from_millis(300));
-    let reduction = client.protect_reduction_db();
-    assert!(reduction < -6.0, "reduction {reduction} dB");
+    assert!(until(1, || client.protect_reduction_db() < -6.0), "reduction");
     client.send(&Request::Protect { on: false });
-    std::thread::sleep(Duration::from_millis(200));
-    let _ = client.protect_reduction_db();
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(client.protect_reduction_db(), 0.0, "off: nothing turned down");
+    // 300 ms of nothing: each read is the most since the last
+    assert!(
+        until(6, || client.protect_reduction_db() == 0.0),
+        "off: nothing turned down"
+    );
     client.send(&Request::Protect { on: true });
-    std::thread::sleep(Duration::from_millis(200));
-    let _ = client.protect_reduction_db();
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(client.protect_reduction_db() < -6.0, "on again");
+    assert!(until(1, || client.protect_reduction_db() < -6.0), "on again");
 }
 
-// ---- ASIO's follow-ups (#1008) ----
+// ---- ASIO's follow-ups (#1008) and the device policy (#1027) ----
 
-/// A device whose driver changes its sample rate (ASIO's control panel) is reopened at the app's, with no
-/// restart of the engine.
+/// A device another app moved off 48 kHz (ASIO's control panel) is closed and says so, plainly, until the app
+/// opens it again: no reopening by itself, no restart of the engine.
 #[test]
-fn a_sample_rate_change_reopens_the_device_without_restarting_the_engine() {
+fn a_sample_rate_change_closes_the_device_until_it_is_picked_again() {
     let (client, notices, mut reader) = start("rate", &[]);
     client.send(&Request::Strips {
         strips: vec![strip(vec![])],
@@ -806,14 +794,115 @@ fn a_sample_rate_change_reopens_the_device_without_restarting_the_engine() {
     let seen = wait_for(
         &notices,
         Duration::from_secs(5),
-        |n| matches!(n, Notice::Engine(EngineEvent::Ended { reason }) if reason.contains("sample rate")),
+        |n| matches!(n, Notice::Engine(EngineEvent::Ended { reason }) if reason.contains("off 48 kHz")),
     );
     assert!(!seen.contains(&Notice::Restarting), "{seen:?}");
-    wait_for(&notices, Duration::from_secs(5), opened);
+    stays_closed(&notices);
     assert_eq!(client.engine_pid(), pid, "the same engine");
+    open(&client, "null-rate-once"); // picked again
+    wait_for(&notices, Duration::from_secs(5), opened);
     assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
 }
 
+/// No `Opened` for 2.5 s (the old client reopened after 500 ms).
+fn stays_closed(notices: &Receiver<Notice>) {
+    let end = Instant::now() + Duration::from_millis(2500);
+    while let Ok(n) = notices.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        assert!(!opened(&n), "reopened by itself");
+    }
+}
+
+/// An unplugged device is closed and says so until the app opens it again.
+#[test]
+fn an_unplugged_device_is_closed_until_it_is_picked_again() {
+    let (client, notices, _reader) = start("ended", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-ends-once");
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let pid = client.engine_pid();
+    let seen = wait_for(
+        &notices,
+        Duration::from_secs(5),
+        |n| matches!(n, Notice::Engine(EngineEvent::Ended { reason }) if reason.contains("unplugged")),
+    );
+    assert!(!seen.contains(&Notice::Restarting), "{seen:?}");
+    stays_closed(&notices);
+    // a restart doesn't reopen it either: the client forgot it
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    stays_closed(&notices);
+    assert_ne!(client.engine_pid(), pid);
+}
+
+/// A driver that asks to be reset (ASIO) is reopened by the engine at once, with no `Ended`.
+#[test]
+fn a_driver_reset_reopens_by_itself() {
+    let (client, notices, mut reader) = start("reset", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-resets-once");
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let seen = wait_for(&notices, Duration::from_secs(5), opened);
+    assert!(
+        !seen
+            .iter()
+            .any(|n| matches!(n, Notice::Engine(EngineEvent::Ended { .. })) || *n == Notice::Restarting),
+        "{seen:?}"
+    );
+    assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
+}
+
+/// A Low latency strip's input opened by the policy: the null list stands in for Windows audio's endpoints, and
+/// the label names the input as the app lists it.
+#[test]
+fn an_input_opened_by_the_policy_says_what_it_picked_and_runs() {
+    let (client, notices, mut reader) = start("pick", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    client.send(&Request::OpenInput {
+        input: InputPick {
+            label: "Default - Null (test)".into(),
+            others: Vec::new(),
+            backend: BackendKind::Null,
+            output: None,
+            shared: false,
+            browser_mics: Vec::new(),
+            friends_output: String::new(),
+            sample_rate: 48_000,
+            buffer: 128,
+            inputs: 2,
+            outputs: 2,
+        },
+    });
+    let seen = wait_for(&notices, Duration::from_secs(10), opened);
+    let picked = Notice::Engine(EngineEvent::Picked {
+        device: "Null (test)".into(),
+        path: "Null (test)".into(),
+        refused: None,
+    });
+    assert!(seen.contains(&picked), "{seen:?}");
+    assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
+}
+
+/// A close sent while an open blocks (Windows audio's exclusive check) cancels that open: it never runs.
+#[test]
+fn a_close_during_a_blocking_open_cancels_it() {
+    let (client, notices, _reader) = start("cancel", &[]);
+    open(&client, "null-slow-open");
+    std::thread::sleep(Duration::from_millis(100));
+    client.send(&Request::Close);
+    stays_closed(&notices);
+    client.send(&Request::Devices {
+        backend: BackendKind::Null,
+    });
+    wait_for(&notices, Duration::from_secs(5), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Devices { .. }))
+    });
+}
 /// A driver that can't be listed while it's open (ASIO loads every driver to list) still answers `Devices`:
 /// the engine listed before it opened.
 #[test]
@@ -837,4 +926,56 @@ fn devices_listed_while_a_busy_driver_is_open_come_from_the_list_made_before_it_
         panic!("{seen:?}");
     };
     assert_eq!(devices.first().map(|d| d.id.as_str()), Some("null"));
+}
+
+// ---- the measured round trip (#934) ----
+
+fn round_trip(notices: &Receiver<Notice>) -> Option<u32> {
+    let seen = wait_for(notices, Duration::from_secs(5), |n| {
+        matches!(
+            n,
+            Notice::Engine(EngineEvent::RoundTrip { .. } | EngineEvent::Failed { .. })
+        )
+    });
+    match seen.last() {
+        Some(Notice::Engine(EngineEvent::RoundTrip { frames })) => *frames,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// On a loopback (the null device's inputs are its outputs a block later) the round trip is one block, at each
+/// buffer size; an input nothing's looped to answers none; with no device it's refused.
+#[test]
+fn the_round_trip_is_measured_on_a_loopback_at_each_buffer_size() {
+    let (client, notices, _reader) = start("round-trip", &[]);
+    // a measure isn't state the client resends: it waits for the engine
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        *n == Notice::Engine(EngineEvent::Ready)
+    });
+    let measure = Request::Measure { output: 0, input: 0 };
+    client.send(&measure); // no device yet: refused
+    wait_for(
+        &notices,
+        Duration::from_secs(5),
+        |n| matches!(n, Notice::Engine(EngineEvent::Failed { what, .. }) if what == "measure"),
+    );
+    for buffer in [64, 128, 256] {
+        client.send(&Request::Open {
+            device: DeviceSpec {
+                backend: BackendKind::Null,
+                id: "null-loopback".into(),
+                sample_rate: 48_000,
+                buffer,
+                inputs: 2,
+                outputs: 2,
+            },
+        });
+        wait_for(&notices, Duration::from_secs(10), opened);
+        client.send(&measure);
+        assert_eq!(round_trip(&notices), Some(buffer), "at {buffer} frames");
+    }
+    open_null(&client); // its input 1 is silent: nothing comes back
+    wait_for(&notices, Duration::from_secs(10), opened);
+    client.send(&Request::Measure { output: 0, input: 1 });
+    assert_eq!(round_trip(&notices), None);
 }
