@@ -2,6 +2,10 @@
 //! a click opens the chat or the song). `WinRT`'s toast API; an unpackaged app needs its `AppUserModelID` named under
 //! HKCU once (`autostart::toast_name`), which the uninstaller removes. This is the `windows` crate's safe projection,
 //! so the file needs no `unsafe`.
+//!
+//! Not done (#1153): a click after the app quit starts nothing. That needs a registered COM activator (a CLSID under the
+//! AUMID plus a `LocalServer32` entry and `ToastActivatorCLSID` on a Start-menu shortcut), the installer's job; the
+//! toast just goes to the Action Center and does nothing until the app is opened.
 use std::sync::{Mutex, Once};
 
 use tokio::sync::mpsc::UnboundedSender;

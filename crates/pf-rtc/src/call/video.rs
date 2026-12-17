@@ -124,8 +124,13 @@ fn pusher(source: NativeVideoSource) -> Box<dyn FnMut(&Frame<'_>) + Send> {
 }
 
 /// A friend's frame as a picture at most `max_width` wide (every `step`th pixel past it). Software decoders give
-/// I420; anything else is converted first.
-fn picture(buffer: &dyn VideoBuffer, max_width: u32) -> Option<Picture> {
+/// I420; anything else is converted first. `full` is the worker's scratch for the full-size conversion that a
+/// subsampled picture needs, kept between frames so a steady stream allocates only the picture it hands out.
+///
+/// Colour: libyuv's `i420_to_argb` is BT.601 limited range. That is what the stream says: we send VP8 only (see
+/// `vp8_first`), whose colour-space bit means BT.601, and `pusher` converts with the same matrix; the wrapper doesn't
+/// expose a frame's own colour space, so there is nothing else to read.
+fn picture(buffer: &dyn VideoBuffer, max_width: u32, full: &mut Vec<u8>) -> Option<Picture> {
     let owned;
     let i420 = match (buffer.as_i420(), buffer.as_native()) {
         (Some(b), _) => b,
@@ -139,9 +144,12 @@ fn picture(buffer: &dyn VideoBuffer, max_width: u32) -> Option<Picture> {
     if w == 0 || h == 0 {
         return None;
     }
+    let step = w.div_ceil(max_width).max(1);
     let (stride_y, stride_u, stride_v) = i420.strides();
     let (luma, cb, cr) = i420.data();
-    let mut full = vec![0u8; (w * h * 4) as usize];
+    let mut fresh = Vec::new();
+    let dst = if step == 1 { &mut fresh } else { &mut *full };
+    dst.resize((w * h * 4) as usize, 0);
     yuv_helper::i420_to_argb(
         luma,
         stride_y,
@@ -149,17 +157,16 @@ fn picture(buffer: &dyn VideoBuffer, max_width: u32) -> Option<Picture> {
         stride_u,
         cr,
         stride_v,
-        &mut full,
+        dst,
         w * 4,
         w.cast_signed(),
         h.cast_signed(),
     );
-    let step = w.div_ceil(max_width).max(1);
     if step == 1 {
         return Some(Picture {
             width: w,
             height: h,
-            bgra: full,
+            bgra: fresh,
         });
     }
     let (ow, oh) = (w / step, h / step);
@@ -433,8 +440,25 @@ impl Task {
             VideoKind::Camera => 640, // a tile
         };
         let (tx, frames) = tokio::sync::mpsc::channel(1);
-        // shortcut: converting runs on the core's runtime (~1 ms a 1080p frame with libyuv); move it to a thread of
-        // its own if a busy call shows it.
+        // the conversion runs on a thread of its own (a 1080p frame is ~1 ms of libyuv, up to 30 times a second a
+        // stream), fed one frame at a time; it ends when this task's sender drops
+        let (work, jobs) = std::sync::mpsc::sync_channel::<libwebrtc::video_frame::BoxVideoBuffer>(1);
+        let pics = tx.clone();
+        let spawned = std::thread::Builder::new().name("pf-video-in".into()).spawn(move || {
+            let mut full = Vec::new();
+            for buffer in jobs {
+                if let Some(p) = picture(buffer.as_ref(), max_width, &mut full)
+                    && pics.try_send(p).is_err()
+                    && pics.is_closed()
+                {
+                    break;
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("video thread: {e}");
+            return;
+        }
         let task = tokio::spawn(async move {
             let mut drawn: Option<Instant> = None;
             let mut stream = NativeVideoStream::new(track);
@@ -445,9 +469,7 @@ impl Task {
                 if tx.capacity() == 0 || drawn.is_some_and(|t| t.elapsed() < DRAW_GAP) {
                     continue;
                 }
-                if let Some(p) = picture(frame.buffer.as_ref(), max_width)
-                    && tx.try_send(p).is_ok()
-                {
+                if work.try_send(frame.buffer).is_ok() {
                     drawn = Some(Instant::now());
                 }
             }
@@ -479,5 +501,47 @@ impl Task {
             }
             on
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use libwebrtc::prelude::I420Buffer;
+
+    /// A 4x4 frame of one (Y, U, V).
+    fn flat(y: u8, u: u8, v: u8) -> I420Buffer {
+        let mut b = I420Buffer::new(4, 4);
+        let (py, pu, pv) = b.data_mut();
+        py.fill(y);
+        pu.fill(u);
+        pv.fill(v);
+        b
+    }
+
+    /// The first pixel as [r, g, b].
+    fn rgb(b: &I420Buffer) -> [u8; 3] {
+        let p = picture(b, 1920, &mut Vec::new()).unwrap();
+        [p.bgra[2], p.bgra[1], p.bgra[0]]
+    }
+
+    #[test]
+    fn colours_are_bt601_limited_range() {
+        let near = |got: [u8; 3], want: [u8; 3]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 3);
+        assert!(near(rgb(&flat(16, 128, 128)), [0, 0, 0]));
+        assert!(near(rgb(&flat(235, 128, 128)), [255, 255, 255]));
+        // BT.709 would give this red a green of ~24
+        assert!(near(rgb(&flat(81, 90, 240)), [255, 0, 0]));
+        assert!(near(rgb(&flat(145, 54, 34)), [0, 255, 0]));
+        assert!(near(rgb(&flat(41, 240, 110)), [0, 0, 255]));
+    }
+
+    #[test]
+    fn a_wide_frame_is_subsampled_with_the_scratch_kept() {
+        let mut full = Vec::new();
+        let p = picture(&flat(235, 128, 128), 2, &mut full).unwrap();
+        assert_eq!((p.width, p.height, p.bgra.len()), (2, 2, 16));
+        assert_eq!(full.len(), 64);
     }
 }

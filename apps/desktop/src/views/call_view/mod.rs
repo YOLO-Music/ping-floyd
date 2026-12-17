@@ -287,6 +287,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         "deafen" if lit => "headphone-off",
         "deafen" => "headphones",
         "leave-voice" => "phone-off",
+        "dock-soundboard" => "audio-lines",
         "dock-share" if lit => "screen-share-off",
         "dock-share" => "screen-share",
         "dock-camera" if lit => "video-off",
@@ -640,6 +641,7 @@ impl Shell {
             } else {
                 pf_core::ShareCommand::StopShare
             }),
+            CallAction::Soundboard => self.open_board(window, cx),
             CallAction::Camera(on) => self.share_cmd(if *on {
                 pf_core::ShareCommand::OpenCamera
             } else {
@@ -855,13 +857,13 @@ impl Shell {
     }
 
     /// The call view, while we are in voice and haven't picked a text channel.
-    pub(super) fn render_call(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_call(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if self.voice_ui.show_chat {
             return None;
         }
         let s = call_screen(&self.people, &self.voice_ui.feed)?;
         let me = s.tiles.iter().find(|t| t.you).map(|t| t.id.clone());
-        let extras = self.call_extras(me, cx);
+        let extras = self.call_extras(me, window, cx);
         Some(call_area(&s, extras, &self.voice_ui.measured, &Self::on_action(cx)))
     }
 }

@@ -1,12 +1,13 @@
-//! BGRA capture textures to NV12 at the asked size, on the GPU's video processor, then read back.
+//! BGRA capture textures to NV12 at the asked size, on the GPU's video processor, then read back; or, with
+//! no video processor (WARP, basic display driver, some VMs), on the CPU (#1050).
 
 use std::mem::ManuallyDrop;
 
 use ::windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use ::windows::Win32::Foundation::{E_FAIL, HMODULE, RECT};
-use ::windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE};
+use ::windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use ::windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_BIND_RENDER_TARGET, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEX2D_VPIV,
     D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
@@ -22,17 +23,26 @@ use ::windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use ::windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use ::windows::core::{Interface, Result};
 
+use super::nv12::{Matrix, Scratch, bgra_to_nv12};
 use crate::{CaptureError, Fps, Res};
 
 /// One D3D11 device for a capture, and the video processor sized for its current frames.
 pub(super) struct Converter {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    video: ID3D11VideoDevice,
-    video_context: ID3D11VideoContext,
+    /// `None`: no video processor, convert on the CPU.
+    video: Option<(ID3D11VideoDevice, ID3D11VideoContext)>,
     res: Res,
     fps: Fps,
     out: Option<Output>,
+    cpu: Cpu,
+}
+
+/// The CPU path's staging texture (for one input size) and scratch.
+#[derive(Default)]
+struct Cpu {
+    staging: Option<((u32, u32), ID3D11Texture2D)>,
+    scratch: Scratch,
 }
 
 // SAFETY: D3D11 devices are free-threaded and the device is multithread-protected (see `new`); the
@@ -51,21 +61,29 @@ struct Output {
 
 impl Converter {
     pub(super) fn new(res: Res, fps: Fps) -> std::result::Result<Self, CaptureError> {
-        // no WARP fallback: it has no video processor (GPU-less machines and CI runners can't share)
-        const NO_GPU: CaptureError =
-            CaptureError::Unsupported("screen share needs a GPU driver with a video processor");
-        let (device, context) = create(D3D_DRIVER_TYPE_HARDWARE).map_err(|_| NO_GPU)?;
+        // the real GPU if it has a video processor, else WARP and the CPU converter
+        let gpu = create(D3D_DRIVER_TYPE_HARDWARE).ok().and_then(|(device, context)| {
+            let video = (device.cast().ok()?, context.cast().ok()?);
+            Some((device, context, Some(video)))
+        });
+        let (device, context, video) = if let Some(gpu) = gpu {
+            gpu
+        } else {
+            let (device, context) = create(D3D_DRIVER_TYPE_WARP)
+                .map_err(|_| CaptureError::Unsupported("screen share needs a Direct3D 11 device"))?;
+            (device, context, None)
+        };
         // the capture's thread-pool threads and ours share the device
         // SAFETY: a plain flag on a live device.
         let _ = unsafe { device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true) };
         Ok(Self {
-            video: device.cast().map_err(|_| NO_GPU)?,
-            video_context: context.cast().map_err(|_| NO_GPU)?,
             device,
             context,
+            video,
             res,
             fps,
             out: None,
+            cpu: Cpu::default(),
         })
     }
 
@@ -89,10 +107,13 @@ impl Converter {
             return Ok(());
         }
         let (out_w, out_h) = self.res.fit(w, h);
+        let Some((video, video_context)) = &self.video else {
+            return self.convert_cpu(texture, (w, h), (out_w, out_h), emit);
+        };
         let key = (w, h, out_w, out_h);
         let out = match &mut self.out {
             Some(out) if out.key == key => out,
-            slot => slot.insert(Output::new(&self.device, &self.video, key, self.fps)?),
+            slot => slot.insert(Output::new(&self.device, video, key, self.fps)?),
         };
         let mut input: Option<ID3D11VideoProcessorInputView> = None;
         let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
@@ -119,37 +140,24 @@ impl Converter {
         };
         // SAFETY: every interface is live; the rects and desc outlive the calls; the stream's view is released after Blt.
         unsafe {
-            self.video.CreateVideoProcessorInputView(
-                texture,
-                &out.enumerator,
-                &raw const desc,
-                Some(&raw mut input),
-            )?;
-            self.video_context
-                .VideoProcessorSetStreamSourceRect(&out.processor, 0, true, Some(&raw const source));
-            self.video_context
-                .VideoProcessorSetStreamDestRect(&out.processor, 0, true, Some(&raw const scaled));
-            self.video_context
-                .VideoProcessorSetOutputTargetRect(&out.processor, true, Some(&raw const scaled));
+            video.CreateVideoProcessorInputView(texture, &out.enumerator, &raw const desc, Some(&raw mut input))?;
+            video_context.VideoProcessorSetStreamSourceRect(&out.processor, 0, true, Some(&raw const source));
+            video_context.VideoProcessorSetStreamDestRect(&out.processor, 0, true, Some(&raw const scaled));
+            video_context.VideoProcessorSetOutputTargetRect(&out.processor, true, Some(&raw const scaled));
             // RGB full range in (bitfield 0), BT.601 limited range out (Nominal_Range 16-235 in bits 4-5):
             // what receivers assume for an untagged frame
             let rgb_full = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
             let bt601_limited = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 4 };
-            self.video_context
-                .VideoProcessorSetStreamColorSpace(&out.processor, 0, &raw const rgb_full);
-            self.video_context
-                .VideoProcessorSetOutputColorSpace(&out.processor, &raw const bt601_limited);
+            video_context.VideoProcessorSetStreamColorSpace(&out.processor, 0, &raw const rgb_full);
+            video_context.VideoProcessorSetOutputColorSpace(&out.processor, &raw const bt601_limited);
             // no driver "enhancements" (contrast, denoise, edge, super resolution): they smear text in a share
-            self.video_context
-                .VideoProcessorSetStreamAutoProcessingMode(&out.processor, 0, false);
+            video_context.VideoProcessorSetStreamAutoProcessingMode(&out.processor, 0, false);
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 pInputSurface: ManuallyDrop::new(input),
                 ..Default::default()
             };
-            let blt = self
-                .video_context
-                .VideoProcessorBlt(&out.processor, &out.view, 0, std::slice::from_ref(&stream));
+            let blt = video_context.VideoProcessorBlt(&out.processor, &out.view, 0, std::slice::from_ref(&stream));
             ManuallyDrop::drop(&mut stream.pInputSurface);
             blt?;
             self.context.CopyResource(&out.staging, &out.target);
@@ -171,6 +179,71 @@ impl Converter {
         });
         // SAFETY: mapped above; mapped_bytes isn't used past here.
         unsafe { self.context.Unmap(&out.staging, 0) };
+        Ok(())
+    }
+
+    /// The no-video-processor path: copy the top-left `w`×`h` to a staging texture, map it, convert on the CPU.
+    fn convert_cpu(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        (w, h): (u32, u32),
+        (out_w, out_h): (u32, u32),
+        emit: impl FnOnce(u32, u32, &mut dyn FnMut(&mut [u8])),
+    ) -> Result<()> {
+        let cpu = &mut self.cpu;
+        let staging = match &cpu.staging {
+            Some((key, t)) if *key == (w, h) => t.clone(),
+            _ => {
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                // SAFETY: texture is live; desc is a valid out-pointer.
+                unsafe { texture.GetDesc(&raw mut desc) };
+                desc.Width = w;
+                desc.Height = h;
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.BindFlags = 0;
+                desc.MiscFlags = 0;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                let mut t = None;
+                // SAFETY: desc outlives the call; the out-pointer is valid.
+                unsafe { self.device.CreateTexture2D(&raw const desc, None, Some(&raw mut t))? };
+                let t = t.ok_or(E_FAIL)?;
+                cpu.staging = Some(((w, h), t.clone()));
+                t
+            }
+        };
+        let region = D3D11_BOX {
+            left: 0,
+            top: 0,
+            front: 0,
+            right: w,
+            bottom: h,
+            back: 1,
+        };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: both textures are live and the box is inside the source; staging is unmapped below.
+        unsafe {
+            self.context
+                .CopySubresourceRegion(&staging, 0, 0, 0, 0, texture, 0, Some(&raw const region));
+            self.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))?;
+        }
+        let pitch = mapped.RowPitch as usize;
+        // SAFETY: a mapped BGRA texture is h rows of `pitch` bytes, the first w*4 of each pixels.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * (h as usize - 1) + w as usize * 4) };
+        emit(out_w, out_h, &mut |buf: &mut [u8]| {
+            bgra_to_nv12(
+                &mut cpu.scratch,
+                bytes,
+                pitch,
+                (w, h),
+                (out_w, out_h),
+                Matrix::Bt601,
+                buf,
+            );
+        });
+        // SAFETY: mapped above; bytes isn't used past here.
+        unsafe { self.context.Unmap(&staging, 0) };
         Ok(())
     }
 }

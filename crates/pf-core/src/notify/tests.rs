@@ -27,6 +27,7 @@ fn msg(ts: u64, name: &str, text: &str, mentions_me: bool) -> MessageVm {
         fwd: None,
         mentions_me,
         file: None,
+        riff: None,
     }
 }
 

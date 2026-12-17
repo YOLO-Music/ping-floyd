@@ -15,6 +15,7 @@ macro_rules! icons {
 
 icons!(
     "arrow-left",
+    "audio-lines",
     "at-sign",
     "bell",
     "bell-off",
@@ -55,6 +56,7 @@ icons!(
     "smile",
     "smile-plus",
     "square",
+    "trash-2",
     "video",
     "video-off",
     "volume-2",

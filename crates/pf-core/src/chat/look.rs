@@ -111,6 +111,7 @@ mod tests {
             fwd: None,
             mentions_me: false,
             file: None,
+            riff: None,
         }
     }
 

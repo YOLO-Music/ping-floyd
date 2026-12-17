@@ -93,6 +93,15 @@ impl CallMedia {
         });
     }
 
+    /// The share's real size is known: its rate follows (a share that stopped meanwhile stays stopped).
+    pub(crate) fn share_resized(&self, bitrate: u64) {
+        self.sending.send_modify(|s| {
+            if let Some(screen) = &mut s.screen {
+                screen.0 = bitrate;
+            }
+        });
+    }
+
     pub(crate) fn share_stopped(&self) {
         *lock(&self.sound) = None;
         self.sending.send_modify(|s| {
@@ -252,7 +261,7 @@ pub fn share_caps(res: pf_core::ShareRes, fps: pf_core::ShareFps) -> (u64, u32) 
     let (w, h) = match res {
         pf_core::ShareRes::P720 => (1280, 720),
         pf_core::ShareRes::P1080 => (1920, 1080),
-        // shortcut: Source counts as 1440p; the real size is only known from the first frame
+        // Source starts as 1440p; `share_resized` corrects it from the first frame
         pf_core::ShareRes::P1440 | pf_core::ShareRes::Source => (2560, 1440),
     };
     let fps = match fps {
@@ -300,7 +309,10 @@ mod tests {
         assert_eq!(shapes(&m), ["Screen:None", "sound:false", "Camera:None"]);
         m.share_started((2_000_000, 30), Some(Box::new(rtrb_free())));
         assert_eq!(shapes(&m), ["Screen:Some((2000000, 30))", "sound:true", "Camera:None"]);
+        m.share_resized(9_000_000);
+        assert_eq!(shapes(&m), ["Screen:Some((9000000, 30))", "sound:true", "Camera:None"]);
         m.share_stopped();
+        m.share_resized(1);
         assert_eq!(shapes(&m), ["Screen:None", "sound:false", "Camera:None"]);
     }
 

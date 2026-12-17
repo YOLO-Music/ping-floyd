@@ -3,6 +3,7 @@
 mod daw;
 pub mod engine;
 mod friends;
+mod fx_install;
 pub(crate) mod look;
 mod meter;
 pub mod racks;
@@ -102,6 +103,9 @@ pub struct MixerWindow {
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
     /// Rescan is running.
     scanning: bool,
+    /// Get free effects: what it's doing or how it ended, on the picker's button.
+    fx_status: Option<String>,
+    fx_busy: bool,
     /// The DAW found running (its name, where its output is set), for a DAW strip's steps.
     pub(crate) daw_app: Option<(&'static str, &'static str)>,
     /// The Friends view is shown (else Inputs).
@@ -256,6 +260,8 @@ impl MixerWindow {
             adding: false,
             name: None,
             scanning: false,
+            fx_status: None,
+            fx_busy: false,
             daw_app: None,
             friends_view: pf_core::Storage::get(&w.saved, friends::VIEW).as_deref() == Some("friends"),
             friends: friends::Friends::default(),
@@ -304,6 +310,57 @@ impl MixerWindow {
             this.update(cx, |m, cx| {
                 m.send(MixerCommand::Plugins(list));
                 m.scanning = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Get free effects: downloads the pinned plug-ins off the UI thread, then rescans.
+    fn get_free_effects(&mut self, cx: &mut Context<Self>) {
+        if self.fx_busy {
+            return;
+        }
+        let Some(folders) = fx_install::Folders::user().filter(|_| !self.mute_audio) else {
+            // a test copy downloads nothing, as it scans nothing
+            self.fx_status = Some("Can't install here".into());
+            cx.notify();
+            return;
+        };
+        self.fx_busy = true;
+        self.fx_status = Some("Starting…".into());
+        cx.notify();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Result<String, fx_install::Outcome>>();
+        std::thread::spawn(move || {
+            let outcome = fx_install::install(&fx_install::pinned(), &folders, &fx_install::agent(), &mut |t| {
+                let _ = tx.send(Ok(t));
+            });
+            let _ = tx.send(Err(outcome));
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(m) = rx.recv().await {
+                let done = m.is_err();
+                this.update(cx, |w, cx| {
+                    match m {
+                        Ok(text) => w.fx_status = Some(text),
+                        Err(o) => {
+                            w.fx_busy = false;
+                            w.fx_status = Some(fx_install::summary(&o));
+                            w.rescan(cx);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+                if done {
+                    return;
+                }
+            }
+            // the thread ended without a result (it panicked): don't leave the button dead
+            this.update(cx, |w, cx| {
+                w.fx_busy = false;
+                w.fx_status = Some("Couldn't install".into());
                 cx.notify();
             })
             .ok();
