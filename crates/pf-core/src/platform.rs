@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::Error;
+use crate::{Error, RoomUrl};
 
 /// `Send` on desktop, where the `Store` runs on tokio's threads; nothing on wasm32, where the browser's socket and timers
 /// are `!Send` and everything runs on one thread (ADR-021).
@@ -45,6 +45,22 @@ pub trait Socket: Clone + MaybeSend + 'static {
     fn connect(&self, url: String) -> impl Future<Output = Result<Conn, Error>> + MaybeSend + use<Self>;
 }
 
+/// Where a signed identity comes from (ADR-021). A token lasts about an hour and the room checks it on every join, a
+/// resume included, so the core asks for a fresh one on every connect and never keeps one.
+pub trait Identity: Clone + MaybeSend + 'static {
+    /// A fresh identity for this room server, or `None` for a guest.
+    fn fresh(&self, url: RoomUrl) -> impl Future<Output = Option<String>> + MaybeSend + use<Self>;
+}
+
+/// No account: always a guest (`JoinRequest.identity` is used for the first connect only).
+#[derive(Clone, Copy, Default)]
+pub struct NoIdentity;
+
+impl Identity for NoIdentity {
+    fn fresh(&self, _url: RoomUrl) -> impl Future<Output = Option<String>> + MaybeSend + use<> {
+        std::future::ready(None)
+    }
+}
 // The split's check, built by `cargo build -p pf-wasm --target wasm32-unknown-unknown`: a `!Send` socket and clock (as
 // the browser's are) drive the `Store`.
 #[cfg(target_arch = "wasm32")]
