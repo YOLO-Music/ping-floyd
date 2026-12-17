@@ -1,8 +1,8 @@
 //! Shared accessibility helpers (#999): a toggle that keeps one name, an announcer other areas call, the OS's reduced
 //! motion setting, and the focus rule for dialogs and popovers (focus the first control, give it back on close).
 use gpui::{
-    App, FocusHandle, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    Toggled, Window, div, px, rgb,
+    App, BoxShadow, FocusHandle, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    Styled, Toggled, Window, div, point, px, rgb,
 };
 
 use crate::palette::pal;
@@ -36,9 +36,18 @@ pub fn is_menu_key(e: &gpui::KeyDownEvent) -> bool {
     k.key == "menu" || (k.key == "f10" && k.modifiers.shift)
 }
 
-/// Draws the focus ring (keyboard focus only) on a focusable element. Every focusable control uses it.
+/// Draws the focus ring (keyboard focus only) on a focusable element. Every focusable control uses it. An inset
+/// shadow, not a border: tabbing never moves the layout by 2 px.
 pub fn focus_ring<E: StatefulInteractiveElement + Styled>(e: E) -> E {
-    e.focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
+    e.focus_visible(|s| {
+        s.shadow(vec![BoxShadow {
+            color: rgb(pal().focus).into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: true,
+        }])
+    })
 }
 
 /// What screen readers say once, as a status region. Keep one in the window's root and call [`Announcer::say`] from
