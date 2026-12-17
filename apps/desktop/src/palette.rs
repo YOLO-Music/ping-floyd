@@ -98,6 +98,8 @@ pub struct Palette {
     pub error: u32,
     /// The rail and your row: a step darker than the panel.
     pub deep: u32,
+    /// Text fields and the message box: halfway from the background to a row (today's `--input`).
+    pub input: u32,
     /// Quieter text (topics, hints), 4.5:1 on the background.
     pub muted: u32,
 }
@@ -127,6 +129,7 @@ impl Palette {
             link: accent,
             error,
             deep: mix(panel, 0x00_0000, 0.3),
+            input: mix(bg, row, 0.5),
             muted: reach_contrast(mix(text, bg, 0.35), bg, 4.5, text),
         }
     }
@@ -200,6 +203,12 @@ pub fn parse_hex(s: &str) -> Option<u32> {
         .then(|| u32::from_str_radix(h, 16).ok())
         .flatten()
 }
+
+/// Status colours, the same in every theme (today's `--red`, `--green`): badges, Voice connected, Leave.
+pub const RED: u32 = 0xda373c;
+pub const GREEN: u32 = 0x23a559;
+/// The amber lamp (today's `--led-amber`): the Jams flask, Connecting….
+pub const AMBER: u32 = 0xf2b33d;
 
 /// The accent swatches (renderer/theme.ts `ACCENTS`).
 pub const ACCENTS: [(&str, u32); 8] = [

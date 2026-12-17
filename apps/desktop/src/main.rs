@@ -115,7 +115,8 @@ fn main() -> anyhow::Result<()> {
     runtime.spawn(share_task);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
-    application().run(move |cx| {
+    let app = application().with_assets(pf_desktop::widgets::icons::Assets);
+    app.run(move |cx| {
         bind_text_field_keys(cx);
         bind_editor_keys(cx);
         pf_desktop::views::bind_keys(cx);
@@ -130,13 +131,10 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
+        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx); // today's first size
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(APP_NAME.into()),
-                ..Default::default()
-            }),
+            titlebar: Some(pf_desktop::widgets::title_bar::options(APP_NAME)),
             ..Default::default()
         };
         let updater: Box<dyn Updater> = if let Some(state) = args.fake_update.as_deref().and_then(FakeUpdater::parse) {

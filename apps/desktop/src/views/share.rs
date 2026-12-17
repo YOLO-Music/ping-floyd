@@ -213,12 +213,10 @@ impl Shell {
         let tx = self.share.tx.clone();
         let picture = self.share.screen.clone();
         let bounds = gpui::Bounds::centered(None, size(px(960.), px(540.)), cx);
+        let title: SharedString = format!("Your share: {}", title.unwrap_or_default()).into();
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(format!("Your share: {}", title.unwrap_or_default()).into()),
-                ..Default::default()
-            }),
+            titlebar: Some(crate::widgets::title_bar::options(title.clone())),
             ..Default::default()
         };
         let opening = cx.open_window(opts, move |window, cx| {
@@ -228,7 +226,7 @@ impl Shell {
                 let _ = back.send(ShareCommand::PopOut(false));
                 true
             });
-            cx.new(|_| PopOut { picture, tx })
+            cx.new(|_| PopOut { picture, tx, title })
         });
         self.share.opening = true;
         cx.spawn(async move |this, cx| {
@@ -257,25 +255,34 @@ impl Shell {
     /// Share screen and Camera: toggles that say Stop while live.
     pub(super) fn render_share_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (screen, camera) = (self.share.vm.screen.is_some(), self.share.vm.camera.is_some());
-        let toggle = |id: &'static str, on: bool, label: &'static str| {
-            div()
-                .id(id)
+        // today's voice panel row: wide icon buttons, the label their name (and tooltip)
+        let toggle = |id: &'static str, on: bool, label: &'static str, glyph: &'static str| {
+            crate::widgets::a11y::focus_ring(div().id(id))
                 .role(Role::Button)
                 .aria_label(label)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .tooltip(super::call_view::tip(label))
                 .focusable()
                 .tab_stop(true)
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .bg(rgb(if on { LIVE } else { OFF }))
-                .text_color(rgb(if on { 0x001e_1f22 } else { super::TEXT }))
-                .child(label)
+                .cursor_pointer()
+                .flex_1()
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .bg(rgb(if on { LIVE } else { super::pal().row }))
+                .child(crate::widgets::icon(
+                    glyph,
+                    20.,
+                    rgb(if on { 0x001e_1f22 } else { super::pal().text }),
+                ))
         };
         let share = toggle(
             "share-screen",
             screen,
             if screen { "Stop sharing" } else { "Share screen" },
+            if screen { "screen-share-off" } else { "screen-share" },
         )
         .on_click(sends(
             cx,
@@ -285,7 +292,13 @@ impl Shell {
                 ShareCommand::OpenPicker
             },
         ));
-        let cam = toggle("camera", camera, if camera { "Stop camera" } else { "Camera" }).on_click(sends(
+        let cam = toggle(
+            "camera",
+            camera,
+            if camera { "Stop camera" } else { "Camera" },
+            if camera { "video-off" } else { "video" },
+        )
+        .on_click(sends(
             cx,
             if camera {
                 ShareCommand::StopCamera
@@ -293,7 +306,7 @@ impl Shell {
                 ShareCommand::OpenCamera
             },
         ));
-        div().flex().flex_wrap().gap_1().child(share).child(cam)
+        div().flex().gap_2().child(cam).child(share)
     }
 
     /// Your share and your camera, above the messages while either is live.
@@ -608,10 +621,11 @@ impl Shell {
 pub(super) struct PopOut {
     picture: Preview,
     tx: mpsc::UnboundedSender<ShareCommand>,
+    title: SharedString,
 }
 
 impl Render for PopOut {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let tx = self.tx.clone();
         div()
             .size_full()
@@ -619,6 +633,7 @@ impl Render for PopOut {
             .flex_col()
             .bg(rgb(0x0011_111b))
             .text_color(rgb(super::TEXT))
+            .child(crate::widgets::title_bar::title_bar(self.title.clone(), window))
             .child(
                 div()
                     .flex_1()

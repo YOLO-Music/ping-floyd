@@ -865,6 +865,13 @@ impl Render for Shell {
         } else {
             self.render_join(cx).into_any_element()
         };
+        let bar = crate::widgets::title_bar::title_bar(
+            self.current
+                .clone()
+                .filter(|_| self.entered)
+                .unwrap_or_else(|| APP_NAME.into()),
+            window,
+        );
         let body = if in_room {
             div()
                 .size_full()
@@ -880,7 +887,7 @@ impl Render for Shell {
                 .id("switching")
                 .role(Role::Status)
                 .absolute()
-                .top(px(8.))
+                .top(px(40.))
                 .left(px(72.))
                 .px_3()
                 .py_1()
@@ -898,7 +905,7 @@ impl Render for Shell {
             .relative()
             .bg(rgb(pal().bg))
             .text_color(rgb(pal().text))
-            .text_size(gpui::rems(14. / 16.))
+            .text_size(gpui::rems(15. / 16.)) // today's --fs-base
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(Some(true), cx)))
             .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(Some(false), cx)))
             .on_action(cx.listener(|s, _: &ZoomReset, _, cx| s.zoom(None, cx)))
@@ -907,7 +914,10 @@ impl Render for Shell {
             // any input ends auto idle
             .capture_key_down(cx.listener(|s, _, _, _| s.people_input()))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
-            .child(body);
+            .flex()
+            .flex_col()
+            .child(bar)
+            .child(div().flex_1().min_h(px(0.)).child(body));
         Self::on_shortcut_actions(root, cx)
             .children(pill)
             .children(settings)
