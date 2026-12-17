@@ -1,0 +1,16 @@
+[package]
+name = "pf-files"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+claxon = "0.4"
+serde_json = "1"
+
+[lints]
+workspace = true

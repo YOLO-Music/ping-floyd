@@ -687,6 +687,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "claxon"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bfbf56724aa9eca8afa4fcfadeb479e722935bb2a0900c2d37e0cc477af0688"
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3670,6 +3676,15 @@ dependencies = [
 [[package]]
 name = "pf-dsp"
 version = "0.0.0"
+
+[[package]]
+name = "pf-files"
+version = "0.0.0"
+dependencies = [
+ "claxon",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "pf-plugins"
