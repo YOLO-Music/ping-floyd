@@ -2,6 +2,7 @@
 //! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
 pub mod engine;
 mod meter;
+mod saved;
 mod strip;
 
 use std::path::PathBuf;
@@ -18,6 +19,7 @@ use tokio::sync::{mpsc, watch};
 
 use self::engine::Engine;
 use self::meter::{Meter, Readout};
+pub use self::saved::FileStorage;
 use crate::widgets::TextInput;
 
 const BG: u32 = 0x001e_1e2e;
@@ -34,8 +36,11 @@ const FRAME: Duration = Duration::from_millis(33);
 /// What opening the mixer needs: the mixer task's ends and the app's engine.
 #[derive(Clone)]
 pub struct MixerWiring {
+    /// To the mixer's task.
     pub commands: mpsc::UnboundedSender<MixerCommand>,
+    /// Its view model.
     pub vm: watch::Receiver<MixerVm>,
+    /// The app's one engine.
     pub engine: Arc<Engine>,
     /// Where the engine keeps its state.
     pub state_dir: PathBuf,
@@ -55,10 +60,10 @@ pub(crate) enum Open {
 }
 
 /// A strip being dragged by its grip.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct DragStrip(pub StripId, pub SharedString);
 /// A slot being dragged (Alt/Option at the drop copies it).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct DragSlot(pub SlotAt, pub SharedString);
 
 /// What follows the pointer while dragging.
@@ -66,7 +71,12 @@ pub(crate) struct Ghost(SharedString);
 
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px_2().py_1().bg(rgb(BLUE)).text_color(rgb(BG)).child(self.0.clone())
+        div()
+            .px_2()
+            .py_1()
+            .bg(rgb(BLUE))
+            .text_color(rgb(BG))
+            .child(self.0.clone())
     }
 }
 
@@ -85,9 +95,9 @@ pub struct MixerWindow {
 
 /// Opens the mixer's window: its own, drag it anywhere, resize it (parity "The mixer opens in its own window").
 // shortcut: it opens centred at 940 × 670 each time; remembering its size and place is the window-state follow-up.
-pub fn open(w: MixerWiring, cx: &mut App) -> anyhow::Result<WindowHandle<MixerWindow>> {
+pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<MixerWindow>>> {
     if !w.mute_audio {
-        w.engine.start(&w.state_dir);
+        w.engine.start(&w.state_dir, w.commands.clone());
         let _ = w.commands.send(MixerCommand::Resync);
         let (engine, commands) = (w.engine.clone(), w.commands.clone());
         std::thread::spawn(move || {
@@ -122,7 +132,7 @@ impl MixerWindow {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(FRAME).await;
-                if this.update(cx, |m, cx| m.tick(cx)).is_err() {
+                if this.update(cx, MixerWindow::tick).is_err() {
                     break;
                 }
             }
@@ -156,8 +166,9 @@ impl MixerWindow {
             })
             .collect();
         self.inputs.resize(vm.strips.len(), meter::SILENT_DB);
-        if let Some(Open::Settings(id) | Open::Actions(SlotAt { strip: id, .. }) | Open::Picker(SlotAt { strip: id, .. })) =
-            self.open
+        if let Some(
+            Open::Settings(id) | Open::Actions(SlotAt { strip: id, .. }) | Open::Picker(SlotAt { strip: id, .. }),
+        ) = self.open
             && !vm.strips.iter().any(|s| s.id == id)
         {
             self.open = None;
@@ -200,12 +211,22 @@ pub(crate) fn sends(
 }
 
 /// A lamp: a switch a screen reader reads as on or off, lit in `color` when on.
-pub(crate) fn lamp(id: impl Into<gpui::ElementId>, label: String, text: &'static str, on: bool, color: u32) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn lamp(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    text: &'static str,
+    on: bool,
+    color: u32,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .role(Role::Switch)
         .aria_label(label)
-        .aria_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False })
+        .aria_toggled(if on {
+            accesskit::Toggled::True
+        } else {
+            accesskit::Toggled::False
+        })
         .focusable()
         .tab_stop(true)
         .flex_1()
@@ -267,10 +288,7 @@ impl Render for MixerWindow {
                 .p_2()
                 .bg(rgb(PANEL))
                 .child("What is it for?")
-                .child(
-                    chip("add-voice", "Add a voice input".into(), "Voice".into())
-                        .on_click(add_input(&this, false)),
-                )
+                .child(chip("add-voice", "Add a voice input".into(), "Voice".into()).on_click(add_input(&this, false)))
                 .child(
                     chip(
                         "add-instrument",
@@ -323,7 +341,10 @@ impl Render for MixerWindow {
     }
 }
 
-fn add_input(this: &WeakEntity<MixerWindow>, low_latency: bool) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+fn add_input(
+    this: &WeakEntity<MixerWindow>,
+    low_latency: bool,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let this = this.clone();
     move |_, _, cx| {
         this.update(cx, |m, cx| {
@@ -382,9 +403,15 @@ impl MixerWindow {
                                     .h(gpui::relative(frac))
                                     .bg(rgb(LIT)),
                             )
-                            .child(div().absolute().top_0().left_0().right_0().h(px(4.)).bg(rgb(
-                                if self.master.clipping(now) { RED } else { BG },
-                            ))),
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(4.))
+                                    .bg(rgb(if self.master.clipping(now) { RED } else { BG })),
+                            ),
                     )
                     // Protect's gain reduction: shortcut: 0 until #979 puts it in shared memory
                     .child(
@@ -402,7 +429,12 @@ impl MixerWindow {
                 lamp("protect", "Protect from clipping".into(), "Protect", m.protect, AMBER)
                     .on_click(sends(this, MixerCommand::Protect(!m.protect))),
             )
-            .child(div().text_color(rgb(DIM)).text_size(px(11.)).child(m.protect_text.clone()))
+            .child(
+                div()
+                    .text_color(rgb(DIM))
+                    .text_size(px(11.))
+                    .child(m.protect_text.clone()),
+            )
             .child(
                 div()
                     .flex()
@@ -411,7 +443,12 @@ impl MixerWindow {
                     .child(track_chip("Voice track", m.voice_strips))
                     .child(track_chip("Instrument track", m.instrument_strips)),
             )
-            .child(div().text_color(rgb(DIM)).text_size(px(11.)).child(m.fader_note.clone()))
+            .child(
+                div()
+                    .text_color(rgb(DIM))
+                    .text_size(px(11.))
+                    .child(m.fader_note.clone()),
+            )
     }
 }
 

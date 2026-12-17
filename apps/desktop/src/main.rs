@@ -9,6 +9,8 @@ use anyhow::{Context as _, anyhow};
 use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use pf_core::{TokioClock, WsSocket};
+use pf_desktop::mixer::engine::Engine;
+use pf_desktop::mixer::{FileStorage, MixerWiring};
 use pf_desktop::rooms::DEFAULT_SERVER;
 use pf_desktop::update::FakeUpdater;
 use pf_desktop::views::{Shell, Wiring};
@@ -33,12 +35,16 @@ fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse.
     velopack::VelopackApp::build().run();
+    // the plug-in scan's child: load one bundle, list what it offers, exit (pf_plugins::scan_bundle runs it)
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|a| a == pf_desktop::mixer::engine::SCAN_ARG) {
+        let bundle = raw.next().context("no bundle to scan")?;
+        return pf_plugins::scan_child(Path::new(&bundle), &mut std::io::stdout().lock()).map_err(|e| anyhow!(e));
+    }
     let args = Args::parse(std::env::args().skip(1)).map_err(|e| anyhow!(e))?;
     let base = settings_base().context("no settings folder")?;
     let settings = prepare_settings(&base).context("creating the settings folder")?;
     init_logging(&settings).context("starting the log")?;
-    // shortcut: no audio exists yet, so --mute-audio only parses; the engine must honour it when it lands.
-    let _ = args.mute_audio;
     // ADR-025: the core owns a tokio runtime of 2 workers; the UI thread only sends commands and reads view models
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -47,6 +53,24 @@ fn main() -> anyhow::Result<()> {
         .context("starting the core runtime")?;
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
+    // the mixer: its own task (pf-core), the app's one engine fed from it on a plain thread (a pipe write may block)
+    let (mixer, mixer_task) = pf_core::spawn_mixer(FileStorage::open(settings.join("mixer.json")));
+    runtime.spawn(mixer_task);
+    let engine = Arc::new(Engine::default());
+    let (feed, mut changes) = (engine.clone(), mixer.engine);
+    std::thread::spawn(move || {
+        while let Some(c) = changes.blocking_recv() {
+            feed.apply(&c);
+        }
+    });
+    let mixer = MixerWiring {
+        commands: mixer.commands,
+        vm: mixer.vm,
+        engine,
+        state_dir: settings.join("engine"),
+        // --mute-audio: never start the engine, so no device opens and nothing plays
+        mute_audio: args.mute_audio,
+    };
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
     application().run(move |cx| {
@@ -81,6 +105,7 @@ fn main() -> anyhow::Result<()> {
             room: core.room,
             chat: core.chat,
             people: core.people,
+            mixer,
             events: core.events,
             server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
             settings,

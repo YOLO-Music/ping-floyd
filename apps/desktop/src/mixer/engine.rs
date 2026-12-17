@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use pf_core::{EngineChange, EngineInput, EngineMix, EngineSlot, EngineStrip, Plugin};
-use pf_engine::{Client, Config, InputSpec, InsertSpec, MixSpec, Request, SlotSpec, StripSpec};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use pf_core::{EngineChange, EngineInput, EngineMix, EngineSlot, EngineStrip, MixerCommand, Plugin};
+use pf_engine::{Client, Config, EngineEvent, InputSpec, InsertSpec, MixSpec, Notice, Request, SlotSpec, StripSpec};
+use tokio::sync::mpsc::UnboundedSender;
 
 /// How long one bundle may take to scan before it's skipped (a hung plug-in).
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -16,9 +19,11 @@ pub const SCAN_ARG: &str = "--scan-plugin";
 /// A scanned VST3 plug-in: what makes it, by the uid slots save.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
+    /// Its `.vst3` bundle.
     pub bundle: PathBuf,
     /// 32 hex digits.
     pub class: String,
+    /// What the picker shows.
     pub plugin: Plugin,
 }
 
@@ -40,17 +45,30 @@ fn mix(m: EngineMix) -> MixSpec {
     }
 }
 
+/// A VST3 state as a slot keeps it: the component's bytes and the controller's, each base64, joined by a `.` (never
+/// in base64). One without the `.` is today's JUCE wrapper, which the rack migration reads, not this.
+#[must_use]
+pub fn state_text(component: &[u8], controller: &[u8]) -> String {
+    format!("{}.{}", STANDARD.encode(component), STANDARD.encode(controller))
+}
+
+fn state_bytes(text: Option<&str>) -> (Vec<u8>, Vec<u8>) {
+    text.and_then(|t| t.split_once('.'))
+        .and_then(|(a, b)| Some((STANDARD.decode(a).ok()?, STANDARD.decode(b).ok()?)))
+        .unwrap_or_default()
+}
+
 fn slot(s: &EngineSlot, found: &BTreeMap<String, Found>) -> Option<SlotSpec> {
     let f = found.get(&s.uid)?;
+    let (component, controller) = state_bytes(s.state.as_deref());
     Some(SlotSpec {
         uid: s.uid.clone(),
         name: s.name.clone(),
-        // shortcut: no saved state goes in yet: the engine's State event (#979) defines Next's state format.
         insert: InsertSpec::Vst3 {
             bundle: f.bundle.clone(),
             class: f.class.clone(),
-            component: Vec::new(),
-            controller: Vec::new(),
+            component,
+            controller,
         },
         bypass: s.bypass,
     })
@@ -63,12 +81,17 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
             EngineInput::Stereo(c) => InputSpec::Stereo(usize::from(c)),
         },
         mix: mix(s.mix),
-        slots: s.slots.iter().map(|x| x.as_ref().and_then(|x| slot(x, found))).collect(),
+        instrument: s.instrument,
+        slots: s
+            .slots
+            .iter()
+            .map(|x| x.as_ref().and_then(|x| slot(x, found)))
+            .collect(),
     }
 }
 
-/// The request for `change`, or `None` where today's wire has no word for it yet: Protect, the gate and the
-/// instrument track wait for #979 (pf-audio already runs them).
+/// The request for `change`, or `None` where today's wire has no word for it yet: Protect and the gate wait for the
+/// engine's next requests (pf-audio already runs both).
 #[must_use]
 pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>) -> Option<Request> {
     Some(match change {
@@ -98,8 +121,45 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>) -> Opt
             strip: *strip,
             slot: *slot,
         },
+        EngineChange::Reorder { strip, order } => Request::Reorder {
+            strip: *strip,
+            order: order.clone(),
+        },
+        EngineChange::Move { from, to } => Request::Move { from: *from, to: *to },
         EngineChange::Protect { .. } | EngineChange::Gate { .. } => return None,
     })
+}
+
+/// What the mixer keeps of an engine notice; the rest is logged.
+fn to_command(n: Notice) -> Option<MixerCommand> {
+    match n {
+        Notice::Engine(EngineEvent::State {
+            strip,
+            slot,
+            uid,
+            component,
+            controller,
+        }) => Some(MixerCommand::SlotState {
+            strip,
+            slot,
+            uid,
+            state: state_text(&component, &controller),
+        }),
+        Notice::Engine(EngineEvent::Failed {
+            what,
+            at: Some((strip, slot)),
+            reason,
+        }) if what == "insert" => Some(MixerCommand::InsertFailed { strip, slot, reason }),
+        Notice::Bypassed { strip, slot, name } => Some(MixerCommand::InsertFailed {
+            strip,
+            slot,
+            reason: format!("{name} crashed the engine twice, so it's bypassed"),
+        }),
+        other => {
+            tracing::info!("engine: {other:?}");
+            None
+        }
+    }
 }
 
 /// Levels for one meter frame, linear (1.0 is full scale).
@@ -123,7 +183,8 @@ pub struct Engine {
 impl Engine {
     /// Starts `pf-engine` (beside the app's binary) if it isn't running. A failure is logged: the mixer still works,
     /// silent.
-    pub fn start(&self, state_dir: &Path) {
+    /// Plug-in states and load failures go back to the mixer on `mixer`.
+    pub fn start(&self, state_dir: &Path, mixer: UnboundedSender<MixerCommand>) {
         let Ok(mut c) = self.client.lock() else { return };
         if c.is_some() {
             return;
@@ -136,10 +197,11 @@ impl Engine {
         };
         match Client::start(config) {
             Ok((client, notices)) => {
-                // shortcut: notices are logged; slot failures and crash names reach the strips with #979's events.
                 std::thread::spawn(move || {
                     for n in notices {
-                        tracing::info!("engine: {n:?}");
+                        if let Some(c) = to_command(n) {
+                            let _ = mixer.send(c);
+                        }
                     }
                 });
                 *c = Some(client);
@@ -160,7 +222,9 @@ impl Engine {
 
     /// The meters' levels for `strips` strips; silence with no engine.
     pub fn levels(&self, strips: usize) -> Levels {
-        let Ok(c) = self.client.lock() else { return Levels::default() };
+        let Ok(c) = self.client.lock() else {
+            return Levels::default();
+        };
         let Some(c) = c.as_ref() else {
             return Levels {
                 strips: vec![0.0; strips],
@@ -179,7 +243,9 @@ impl Engine {
     /// Scans the installed VST3 plug-ins, each bundle in a child (this app with [`SCAN_ARG`]), and keeps them for
     /// the slots. Slow: run it off the UI thread.
     pub fn scan(&self) -> Vec<Plugin> {
-        let Ok(exe) = std::env::current_exe() else { return Vec::new() };
+        let Ok(exe) = std::env::current_exe() else {
+            return Vec::new();
+        };
         let mut found = BTreeMap::new();
         for bundle in pf_plugins::find_bundles(&pf_plugins::vst3_dirs()) {
             let mut scanner = std::process::Command::new(&exe);
@@ -260,9 +326,15 @@ mod tests {
             mix,
             instrument: true,
             gate: None,
-            slots: vec![Some(engine_slot(&uid)), None, Some(engine_slot("VST3-Old Juce-1a2b-3c4d"))],
+            slots: vec![
+                Some(engine_slot(&uid)),
+                None,
+                Some(engine_slot("VST3-Old Juce-1a2b-3c4d")),
+            ],
         };
-        let Some(Request::Strips { strips }) = to_request(&EngineChange::Strips(vec![s]), &f) else { panic!() };
+        let Some(Request::Strips { strips }) = to_request(&EngineChange::Strips(vec![s]), &f) else {
+            panic!()
+        };
         assert_eq!(strips[0].input, InputSpec::Mono(1));
         assert_eq!((strips[0].mix.fader_db, strips[0].mix.solo), (-100.0, true));
         let Some(SlotSpec {
@@ -274,19 +346,28 @@ mod tests {
             panic!("{:?}", strips[0].slots[0])
         };
         assert_eq!((bundle.to_str().unwrap(), class.len()), ("/x/Fuzz.vst3", 32));
-        assert!(strips[0].slots[2].is_none(), "a plug-in that isn't installed isn't loaded");
+        assert!(
+            strips[0].slots[2].is_none(),
+            "a plug-in that isn't installed isn't loaded"
+        );
         assert!(to_request(&EngineChange::Protect { on: true }, &f).is_none());
-        assert!(matches!(
-            to_request(
-                &EngineChange::Gate {
-                    strip: 0,
-                    on: true,
-                    threshold_db: -50.0
-                },
-                &f
-            ),
-            None
-        ));
+        let gate = EngineChange::Gate {
+            strip: 0,
+            on: true,
+            threshold_db: -50.0,
+        };
+        assert!(to_request(&gate, &f).is_none());
+        let state = state_text(&[1, 2], &[]);
+        assert_eq!(
+            state_bytes(Some(&state)),
+            (vec![1, 2], vec![]),
+            "a slot's state goes back as it came"
+        );
+        assert_eq!(
+            state_bytes(Some("JUCE-wrapper-blob")),
+            (vec![], vec![]),
+            "today's format isn't sent"
+        );
         assert_eq!(
             to_request(&EngineChange::Monitor { on: true }, &f),
             Some(Request::Monitor {

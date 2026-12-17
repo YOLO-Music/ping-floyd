@@ -161,6 +161,13 @@ pub enum MixerCommand {
     Plugins(Vec<Plugin>),
     /// Send the whole state again: the engine just started.
     Resync,
+    /// A plug-in's state changed in the engine (a knob in its editor): kept with its slot, if `uid` still sits there.
+    SlotState {
+        strip: usize,
+        slot: usize,
+        uid: String,
+        state: String,
+    },
     /// The engine couldn't load the insert at strip `strip` (its place), slot `slot`.
     InsertFailed {
         strip: usize,
@@ -239,6 +246,16 @@ pub enum EngineChange {
     OpenEditor {
         strip: usize,
         slot: usize,
+    },
+    /// A drag within a strip: slot `i` takes what was in `order[i]` (the running plug-ins move, nothing reloads).
+    Reorder {
+        strip: usize,
+        order: Vec<usize>,
+    },
+    /// Two slots swap, on two strips, plug-ins and all.
+    Move {
+        from: (usize, usize),
+        to: (usize, usize),
     },
     Protect {
         on: bool,
@@ -534,6 +551,20 @@ impl Mixer {
                 self.plugins = list;
                 return vec![];
             }
+            C::SlotState {
+                strip,
+                slot,
+                uid,
+                state,
+            } => {
+                if let Some(Some(s)) = self.strips.get_mut(strip).and_then(|s| s.slots.get_mut(slot))
+                    && s.saved.uid == uid
+                {
+                    s.saved.state = Some(state);
+                    self.save_rack(strip, st);
+                }
+                return vec![];
+            }
             C::InsertFailed { strip, slot, reason } => {
                 if let Some(Some(s)) = self.strips.get_mut(strip).and_then(|s| s.slots.get_mut(slot)) {
                     s.failed = Some(reason);
@@ -720,23 +751,30 @@ impl Mixer {
                         insert,
                     }];
                 }
-                if a == b {
+                let change = if a == b {
+                    // a drag: the dragged one lands at `to`, the ones between shift over
                     let slots = &mut self.strips[a].slots;
+                    let mut order: Vec<usize> = (0..SLOTS).collect();
                     if from.slot < to.slot {
                         slots[from.slot..=to.slot].rotate_left(1);
+                        order[from.slot..=to.slot].rotate_left(1);
                     } else {
                         slots[to.slot..=from.slot].rotate_right(1);
+                        order[to.slot..=from.slot].rotate_right(1);
                     }
+                    EngineChange::Reorder { strip: a, order }
                 } else {
                     let taken = self.strips[a].slots[from.slot].take();
                     self.strips[a].slots[from.slot] = self.strips[b].slots[to.slot].take();
                     self.strips[b].slots[to.slot] = taken;
                     self.save_rack(b, st);
-                }
+                    EngineChange::Move {
+                        from: (a, from.slot),
+                        to: (b, to.slot),
+                    }
+                };
                 self.save_rack(a, st);
-                // shortcut: today's wire has no reorder or move, so the chain is rebuilt (plug-ins reload, their
-                // live state since the last save is lost); send #979's Reorder/Move once they're on rewrite.
-                vec![self.layout()]
+                vec![change]
             }
             _ => vec![],
         };

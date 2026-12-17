@@ -7,6 +7,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22.1"
 pf-core = { path = "../../crates/pf-core" }
 pf-engine = { path = "../../crates/pf-engine" }
 pf-plugins = { path = "../../crates/pf-plugins" }

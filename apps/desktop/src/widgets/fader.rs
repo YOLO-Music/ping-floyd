@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, DispatchPhase, ElementId, InteractiveElement, MouseButton,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas,
-    div, px, rgb,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
+    px, rgb,
 };
 
 /// The fader's bottom: −∞ (fader.ts `FLOOR`).
@@ -49,6 +49,7 @@ pub fn nudged(value: f64, steps: f64, fine: bool, max: f64) -> f64 {
 /// A fader named `label`, at `value` dB (up to `max`), saying `text`; `on_change` gets each new dB value.
 /// `inside` draws over the track (a meter).
 #[allow(clippy::too_many_arguments)] // one widget call: a struct would only rename these
+#[allow(clippy::too_many_lines)] // one control: track, thumb, keys, drag
 pub fn fader(
     id: impl Into<ElementId>,
     label: &str,
@@ -63,7 +64,9 @@ pub fn fader(
     let id: ElementId = id.into();
     let keyed = |name: &'static str| ElementId::NamedChild(std::sync::Arc::new(id.clone()), name.into());
     let track = window
-        .use_keyed_state(keyed("track"), cx, |_, _| Rc::new(Cell::new(Bounds::<Pixels>::default())))
+        .use_keyed_state(keyed("track"), cx, |_, _| {
+            Rc::new(Cell::new(Bounds::<Pixels>::default()))
+        })
         .read(cx)
         .clone();
     let dragging = window
@@ -150,7 +153,15 @@ pub fn fader(
         )
         .children(inside)
         // the 0 dB line, and the cap at the value
-        .child(div().absolute().left_0().right_0().top(gpui::relative(zero)).h(px(1.)).bg(rgb(0x00a6_adc8)))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(gpui::relative(zero))
+                .h(px(1.))
+                .bg(rgb(0x00a6_adc8)),
+        )
         .child(
             div()
                 .absolute()

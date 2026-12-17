@@ -4153,6 +4153,7 @@ version = "0.0.0"
 dependencies = [
  "accesskit",
  "anyhow",
+ "base64 0.22.1",
  "gpui",
  "gpui_platform",
  "pf-core",

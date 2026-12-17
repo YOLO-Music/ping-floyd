@@ -39,7 +39,11 @@ fn a_first_launch_has_one_voice_strip_with_its_gate_off_and_protect_on() {
     assert_eq!(s.input, EngineInput::Stereo(0));
     assert!(start.contains(&EngineChange::Monitor { on: false }));
     assert!(start.contains(&EngineChange::Protect { on: true }));
-    assert_eq!(Mixer::load(&st).apply(C::Resync, &st), start, "a started engine gets it all again");
+    assert_eq!(
+        Mixer::load(&st).apply(C::Resync, &st),
+        start,
+        "a started engine gets it all again"
+    );
     let vm = m.vm();
     let v = &vm.strips[0];
     assert_eq!(
@@ -265,15 +269,13 @@ fn slots_take_any_plug_in_bypass_reorder_move_copy_and_are_saved() {
         },
         &st,
     );
-    let names: Vec<_> = strips(&out)[0].slots[..3]
-        .iter()
-        .map(|s| s.as_ref().map(|s| s.name.clone()))
-        .collect();
+    let EngineChange::Reorder { strip: 0, order } = &out[0] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(order[..4], [1, 2, 0, 3], "the running plug-ins move; nothing reloads");
+    let names: Vec<_> = m.vm().strips[0].slots[..3].iter().map(|s| s.name.clone()).collect();
     assert_eq!(names, [Some("Amp".into()), None, Some("Fuzz".into())]);
-    assert!(
-        strips(&out)[0].slots[2].as_ref().unwrap().bypass,
-        "bypass moves with it"
-    );
+    assert!(m.vm().strips[0].slots[2].bypass, "bypass moves with it");
 
     // Alt-drag onto another strip: a copy, state and all
     m.apply(
@@ -299,14 +301,55 @@ fn slots_take_any_plug_in_bypass_reorder_move_copy_and_are_saved() {
         "the original stays"
     );
 
+    // a plain drag onto another strip swaps the two slots, plug-ins and all
+    let out = m.apply(
+        C::MoveInsert {
+            from: at(0, 2),
+            to: at(1, 0),
+            copy: false,
+        },
+        &st,
+    );
+    assert_eq!(
+        out,
+        [EngineChange::Move {
+            from: (0, 2),
+            to: (1, 0)
+        }]
+    );
+    assert!(m.vm().strips[1].slots[0].bypass, "the bypassed Fuzz went over");
+    // a knob turned in its editor is kept with its slot, never onto a plug-in placed there since
+    for (slot, state) in [(0, "AAEC"), (4, "lost")] {
+        let uid = "VST3-fuzz".into();
+        m.apply(
+            C::SlotState {
+                strip: 1,
+                slot,
+                uid,
+                state: state.into(),
+            },
+            &st,
+        );
+    }
+    let out = m.apply(
+        C::MoveInsert {
+            from: at(1, 0),
+            to: at(0, 9),
+            copy: true,
+        },
+        &st,
+    );
+    assert!(matches!(&out[0], EngineChange::Place { insert: Some(i), .. } if i.state.as_deref() == Some("AAEC")));
+    assert_eq!(m.vm().strips[1].slots[4].uid.as_deref(), Some("VST3-t3k"));
+
     // saved under each strip's rack key, and read back
     let back = Mixer::load(&st).vm();
     assert_eq!(
-        back.strips[0].slots[2].name.as_deref(),
+        back.strips[1].slots[0].name.as_deref(),
         Some("VST3-fuzz"),
         "named by uid until a scan"
     );
-    assert!(back.strips[0].slots[2].bypass);
+    assert!(back.strips[1].slots[0].bypass);
     assert_eq!(back.strips[1].slots[4].uid.as_deref(), Some("VST3-t3k"));
 
     // removing the last insert drops the rack
@@ -317,7 +360,7 @@ fn slots_take_any_plug_in_bypass_reorder_move_copy_and_are_saved() {
         },
         &st,
     );
-    assert_eq!(st.keys().iter().filter(|k| k.starts_with("rack:")).count(), 1);
+    assert_eq!(st.keys().iter().filter(|k| k.starts_with("rack:")).count(), 2);
     assert!(
         m.apply(C::OpenEditor(at(1, 4)), &st).is_empty(),
         "an empty slot has no editor"
