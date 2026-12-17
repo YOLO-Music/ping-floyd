@@ -301,14 +301,21 @@ impl App {
             .ok_or_else(|| JsError::new(&format!("{name} is over 1 GB, too big to send here.")))
     }
 
-    /// Downloads a friend's file straight from them, checked against the card's `name`: a `Blob`, or a rejection with
-    /// the status line's words. `progress(percent)` as it comes.
+    /// Downloads a friend's file straight from them, checked against the card's `name` and `size`: a `Blob`, or a
+    /// rejection with the status line's words. `progress(percent)` as it comes.
     #[wasm_bindgen(js_name = downloadFile)]
-    pub fn download_file(&self, from: u32, id: String, name: String, progress: js_sys::Function) -> js_sys::Promise {
+    pub fn download_file(
+        &self,
+        from: u32,
+        id: String,
+        name: String,
+        size: String,
+        progress: js_sys::Function,
+    ) -> js_sys::Promise {
         let files = self.files.clone();
         wasm_bindgen_futures::future_to_promise(async move {
             files
-                .download(pf_proto::MemberId(from), id, name, progress)
+                .download(pf_proto::MemberId(from), id, (name, size), progress)
                 .await
                 .map(JsValue::from)
                 .map_err(|why| JsValue::from_str(why.text()))
@@ -327,6 +334,14 @@ impl App {
         let c: AccountCommand = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.account.send(c).map_err(|_| JsError::new("the account stopped"))
     }
+}
+
+/// A file's 📎 line as every app writes it (`📎 name (size)`): a DM's small GIF goes with it.
+#[wasm_bindgen(js_name = fileLine)]
+#[must_use]
+pub fn file_line(name: &str, size: f64) -> String {
+    let m = pf_core::chat::files::message(name, size as u64, "");
+    m.lines().next().unwrap_or_default().to_owned()
 }
 
 /// The Room box's WebSocket address on this page's server, or why it can't be joined (thrown, in today's words).

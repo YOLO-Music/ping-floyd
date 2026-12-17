@@ -10,7 +10,8 @@ use std::time::Duration;
 use pf_core::{Clock, Command, FileEvent, RoomVm};
 use pf_proto::{FileError, FileSignal, IceServer, MemberId, SessionDescription, Signal};
 use pf_rtc::transfer::{
-    BUFFERED_MAX, CHUNK, FILE_MAX, Failure, Meta, PING_EVERY_MS, Pace, RATE_WITHOUT_PINGS, SERVE_MAX, meta_ok, piece_ms,
+    BUFFERED_MAX, CHUNK, FILE_MAX, Failure, Meta, PING_EVERY_MS, Pace, RATE_WITHOUT_PINGS, SERVE_MAX, fits_shown,
+    meta_ok, piece_ms,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
@@ -33,6 +34,8 @@ const ASK_WAIT: Duration = Duration::from_secs(20);
 const SERVE_WAIT: Duration = Duration::from_secs(30);
 /// The sender reads the file this much at a time.
 const READ: f64 = 1_048_576.0;
+/// What arrives is folded into one Blob every this many bytes: a browser keeps a big Blob off its JS heap.
+const FOLD: u64 = 64 << 20;
 
 /// The page's end of the files: share one of ours, fetch a friend's.
 #[derive(Clone)]
@@ -95,12 +98,12 @@ impl Files {
         Some(text)
     }
 
-    /// Fetches file `id` from `from`, checked against the chat's `name`; `progress(percent)` as it comes.
+    /// Fetches file `id` from `from`, checked against the chat's `name` and `size`; `progress(percent)` as it comes.
     pub(crate) async fn download(
         &self,
         from: MemberId,
         id: String,
-        name: String,
+        shown: (String, String),
         progress: js_sys::Function,
     ) -> Result<Blob, Failure> {
         let xfer = pf_core::chat::files::new_id();
@@ -112,36 +115,48 @@ impl Files {
             (st.ice.clone(), st.voice)
         };
         let mut c = Conn::new(&ice).map_err(|_| Failure::Connect)?;
-        let r = self
-            .ask(&mut c, &from, &id, &xfer, &name, voice, answers, &progress)
-            .await;
+        let mut offered = c.offer().await;
+        if offered.is_none() {
+            // Chrome now and then refuses a new connection's description (files.ts): once more, on a fresh one
+            c.pc.close();
+            c = Conn::new(&ice).map_err(|_| Failure::Connect)?;
+            offered = c.offer().await;
+        }
+        let r = match offered {
+            Some((dc, sdp)) => {
+                let ask = Ask {
+                    from: &from,
+                    id: &id,
+                    xfer: &xfer,
+                    shown: &shown,
+                    voice,
+                };
+                self.ask(&mut c, &dc, sdp, &ask, answers, &progress).await
+            }
+            None => Err(Failure::Connect),
+        };
         c.pc.close();
         self.0.borrow_mut().downloads.remove(&xfer);
         r
     }
 
-    #[allow(clippy::too_many_arguments)] // one transfer's parts
     async fn ask(
         &self,
         c: &mut Conn,
-        from: &MemberId,
-        id: &str,
-        xfer: &str,
-        name: &str,
-        voice: bool,
+        dc: &RtcDataChannel,
+        sdp: String,
+        ask: &Ask<'_>,
         mut answers: UnboundedReceiver<FileSignal>,
         progress: &js_sys::Function,
     ) -> Result<Blob, Failure> {
-        let dc = c.pc.create_data_channel("file");
-        c.channel(&dc);
-        let offer = JsFuture::from(c.pc.create_offer())
-            .await
-            .map_err(|_| Failure::Connect)?;
-        let offer: RtcSessionDescriptionInit = offer.unchecked_into();
-        JsFuture::from(c.pc.set_local_description(&offer))
-            .await
-            .map_err(|_| Failure::Connect)?;
-        let sdp = c.gathered().await.ok_or(Failure::Connect)?;
+        let Ask {
+            from,
+            id,
+            xfer,
+            shown,
+            voice,
+        } = *ask;
+        let (name, size) = (shown.0.as_str(), shown.1.as_str());
         self.send(
             from,
             FileSignal {
@@ -158,19 +173,24 @@ impl Files {
             },
         );
         let events = &mut c.events;
-        let deadline = js_sys::Date::now() + ASK_WAIT.as_secs_f64() * 1000.0;
+        // before the file starts: the ask's deadline; after: a sender gone quiet this long has stalled. One timer at a
+        // time (a dropped sleep's setTimeout still runs): it's re-armed when it fires early.
+        let mut until = js_sys::Date::now() + ASK_WAIT.as_secs_f64() * 1000.0;
+        let mut timer = Box::pin(WebClock.sleep(ASK_WAIT));
         let (mut meta, mut got, mut shown): (Option<Meta>, u64, u64) = (None, 0, u64::MAX);
-        let parts = js_sys::Array::new();
+        let (parts, mut held) = (js_sys::Array::new(), 0);
         loop {
-            // before the file starts: the ask's deadline; after: a sender gone quiet this long has stalled
-            let started = meta.is_some();
-            let wait = if started {
-                SERVE_WAIT
-            } else {
-                Duration::from_millis((deadline - js_sys::Date::now()).max(0.0) as u64)
-            };
+            if meta.is_some() {
+                until = js_sys::Date::now() + SERVE_WAIT.as_secs_f64() * 1000.0;
+            }
             tokio::select! {
-                () = WebClock.sleep(wait) => return Err(if started { Failure::Lost } else { Failure::Connect }),
+                () = &mut timer => {
+                    let left = until - js_sys::Date::now();
+                    if left <= 0.0 {
+                        return Err(if meta.is_some() { Failure::Lost } else { Failure::Connect });
+                    }
+                    timer = Box::pin(WebClock.sleep(Duration::from_millis(left as u64 + 1)));
+                }
                 Some(a) = answers.recv() => {
                     if let Some(e) = a.error {
                         return Err(match e {
@@ -189,9 +209,11 @@ impl Files {
                     Ev::Open => drop(dc.send_with_str("ready")),
                     Ev::Ping(s, _) => drop(dc.send_with_str(&s)),
                     Ev::Text(s) => {
-                        let m = meta_ok(&s, name).filter(|_| meta.is_none()).ok_or(Failure::Wrong)?;
+                        let m = meta_ok(&s, name)
+                            .filter(|m| meta.is_none() && fits_shown(m.size, size))
+                            .ok_or(Failure::Wrong)?;
                         if m.size == 0 {
-                            return blob(&parts, &m.kind);
+                            return blob(&parts);
                         }
                         meta = Some(m);
                     }
@@ -202,13 +224,20 @@ impl Files {
                             return Err(Failure::Wrong);
                         }
                         parts.push(&b);
+                        held += u64::from(b.byte_length());
+                        if held >= FOLD {
+                            let whole = blob(&parts)?;
+                            parts.set_length(0);
+                            parts.push(&whole);
+                            held = 0;
+                        }
                         let pct = got * 100 / m.size;
                         if pct != shown {
                             shown = pct;
                             let _ = progress.call1(&JsValue::NULL, &JsValue::from(pct as u32));
                         }
                         if got == m.size {
-                            return blob(&parts, &m.kind);
+                            return blob(&parts);
                         }
                     }
                     Ev::Closed => return Err(Failure::Lost),
@@ -236,37 +265,30 @@ impl Files {
             }
             return;
         };
-        let reply = |error| {
-            let f = FileSignal {
-                want: None,
-                xfer: file.xfer.clone(),
-                description: None,
-                voice: None,
-                pings: None,
-                ready: None,
-                error: Some(error),
-            };
-            self.send(&from, f);
-        };
         let shared = self.0.borrow().shared.get(&want).cloned();
         let Some(shared) = shared else {
-            return reply(FileError::Gone);
+            return self.refuse(&from, &file.xfer, FileError::Gone);
         };
         if self.0.borrow().serving >= SERVE_MAX {
-            return reply(FileError::Busy);
+            return self.refuse(&from, &file.xfer, FileError::Busy);
         }
         let Some(offer) = file.description.clone() else { return };
         self.0.borrow_mut().serving += 1;
         let me = self.clone();
         spawn_local(async move {
             let ice = me.0.borrow().ice.clone();
-            if let Ok(mut c) = Conn::new(&ice) {
-                if me.serve(&mut c, &from, &file, &offer.sdp, &shared).await == Err(Served::Never) {
-                    reply_failed(&me, &from, &file.xfer); // today's files.ts: the asker needn't wait out its 20 s
-                }
+            // Chrome now and then refuses a new connection's answer (files.ts): once more, on a fresh one
+            let mut served = Err(Served::Never);
+            for _ in 0..2 {
+                let Ok(mut c) = Conn::new(&ice) else { break };
+                served = me.serve(&mut c, &from, &file, &offer.sdp, &shared).await;
                 c.pc.close();
-            } else {
-                reply_failed(&me, &from, &file.xfer);
+                if served != Err(Served::Never) {
+                    break;
+                }
+            }
+            if served == Err(Served::Never) {
+                me.refuse(&from, &file.xfer, FileError::Failed); // the asker needn't wait out its 20 s
             }
             me.0.borrow_mut().serving -= 1;
         });
@@ -422,24 +444,36 @@ enum Served {
     Stopped,
 }
 
-fn reply_failed(files: &Files, to: &MemberId, xfer: &str) {
-    files.send(
-        to,
-        FileSignal {
-            want: None,
-            xfer: xfer.to_owned(),
-            description: None,
-            voice: None,
-            pings: None,
-            ready: None,
-            error: Some(FileError::Failed),
-        },
-    );
+/// Who a download asks, for what, and what the chat's card shows of it (name, size).
+struct Ask<'a> {
+    from: &'a MemberId,
+    id: &'a str,
+    xfer: &'a str,
+    shown: &'a (String, String),
+    voice: bool,
 }
 
-fn blob(parts: &js_sys::Array, kind: &str) -> Result<Blob, Failure> {
+impl Files {
+    fn refuse(&self, to: &MemberId, xfer: &str, error: FileError) {
+        self.send(
+            to,
+            FileSignal {
+                want: None,
+                xfer: xfer.to_owned(),
+                description: None,
+                voice: None,
+                pings: None,
+                ready: None,
+                error: Some(error),
+            },
+        );
+    }
+}
+
+/// What arrived, as bytes only: the sender's `type` isn't needed to save it, nor trusted.
+fn blob(parts: &js_sys::Array) -> Result<Blob, Failure> {
     let opts = BlobPropertyBag::new();
-    opts.set_type(kind);
+    opts.set_type("application/octet-stream");
     Blob::new_with_buffer_source_sequence_and_options(parts, &opts).map_err(|_| Failure::Wrong)
 }
 
@@ -464,6 +498,8 @@ struct Conn {
     tx: UnboundedSender<Ev>,
     events: UnboundedReceiver<Ev>,
     handlers: Rc<RefCell<Vec<Handler>>>,
+    /// Its channels, whose callbacks go with the handlers: a late one would call a dropped closure.
+    channels: Rc<RefCell<Vec<RtcDataChannel>>>,
 }
 
 impl Drop for Conn {
@@ -471,6 +507,12 @@ impl Drop for Conn {
         self.pc.set_onicegatheringstatechange(None);
         self.pc.set_onconnectionstatechange(None);
         self.pc.set_ondatachannel(None);
+        self.handlers.borrow_mut().clear(); // the channel handler holds `handlers`: a cycle until this
+        for dc in self.channels.borrow().iter() {
+            dc.set_onopen(None);
+            dc.set_onclose(None);
+            dc.set_onmessage(None);
+        }
     }
 }
 
@@ -495,11 +537,13 @@ impl Conn {
                 let _ = t.send(Ev::Failed);
             }
         });
-        let (t, hs) = (tx.clone(), Rc::clone(&handlers));
+        let channels: Rc<RefCell<Vec<RtcDataChannel>>> = Rc::default();
+        let (t, hs, chs) = (tx.clone(), Rc::clone(&handlers), Rc::clone(&channels));
         let channel = Handler::new(move |e: JsValue| {
             let dc = e.unchecked_into::<RtcDataChannelEvent>().channel();
             // its handlers before anything can arrive on it
             hs.borrow_mut().extend(wire(&dc, &t));
+            chs.borrow_mut().push(dc.clone());
             let _ = t.send(Ev::Channel(dc));
         });
         pc.set_onicegatheringstatechange(Some(gathering.as_ref().unchecked_ref()));
@@ -511,12 +555,18 @@ impl Conn {
             tx,
             events: rx,
             handlers,
+            channels,
         })
     }
 
-    /// Our own channel's events into the same stream.
-    fn channel(&self, dc: &RtcDataChannel) {
-        self.handlers.borrow_mut().extend(wire(dc, &self.tx));
+    /// Our channel and our offer with its candidates; `None` when the browser refused it.
+    async fn offer(&mut self) -> Option<(RtcDataChannel, String)> {
+        let dc = self.pc.create_data_channel("file");
+        self.handlers.borrow_mut().extend(wire(&dc, &self.tx));
+        self.channels.borrow_mut().push(dc.clone());
+        let offer: RtcSessionDescriptionInit = JsFuture::from(self.pc.create_offer()).await.ok()?.unchecked_into();
+        JsFuture::from(self.pc.set_local_description(&offer)).await.ok()?;
+        Some((dc, self.gathered().await?))
     }
 
     /// Our description with its candidates, once gathered (at most [`GATHER`]): no trickling.

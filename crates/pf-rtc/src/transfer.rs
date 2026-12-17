@@ -37,6 +37,22 @@ pub fn meta_ok(text: &str, shown: &str) -> Option<Meta> {
     (!shown.is_empty() && meta.size <= FILE_MAX && un_bidi(&meta.name) == shown).then_some(meta)
 }
 
+/// Whether `size` bytes fit the size the chat's card shows (`fileSize`: `300 KB`, `3.2 MB`, `1.50 GB`), give or take
+/// its rounding: a sender can't post a 3 KB file and send 1 GB. A size the card can't show isn't trusted.
+#[must_use]
+pub fn fits_shown(size: u64, shown: &str) -> bool {
+    let Some((n, unit)) = shown.split_once(' ') else {
+        return false;
+    };
+    let (Ok(n), Some(unit)) = (
+        n.parse::<f64>(),
+        [("KB", 1e3), ("MB", 1e6), ("GB", 1e9)].iter().find(|u| u.0 == unit),
+    ) else {
+        return false;
+    };
+    size as f64 <= (n + 0.1) * unit.1
+}
+
 /// The in-call pace (files.ts `PACE`, `nextRate`): bytes per second, from 64 KB/s between 16 KB/s and 4 MB/s.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pace {
@@ -142,6 +158,15 @@ impl Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_never_bigger_than_its_card_says() {
+        assert!(
+            fits_shown(300_000, "300 KB") && fits_shown(3_260_000, "3.2 MB") && fits_shown(1_500_000_000, "1.50 GB")
+        );
+        assert!(!fits_shown(1_000_000_000, "3 KB") && !fits_shown(5_000_000, "3.2 MB"));
+        assert!(!fits_shown(10, "") && !fits_shown(10, "3 TB") && !fits_shown(10, "x KB"));
+    }
 
     #[test]
     fn the_name_must_be_the_one_the_chat_shows() {
