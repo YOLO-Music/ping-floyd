@@ -1,17 +1,21 @@
 //! The message box (#998): a multi-line editor on `text_field.rs`'s IME-correct `EntityInputHandler`, wrapped at the
 //! box's width, with the message's markdown drawn live (pf-core `chat::compose`) while the text stays markdown.
 //! Untrusted text is only ever shaped as plain glyphs here; the look comes from our own scan, never a toolkit parser.
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle, Task,
     TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, hsla, point, prelude::*, px, relative,
     rgb, size,
 };
 
 use crate::palette::pal;
+use crate::speller::{self, Speller};
 use pf_core::chat::compose::{self, Edit, Mark, Marks};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -137,6 +141,11 @@ pub struct Editor {
     on_submit: Option<OnText>,
     on_menu: Option<OnMenu>,
     on_paste_files: Option<OnPasteFiles>,
+    /// The spell checker, and what it said of each word seen (true = misspelt); the words ignored this session.
+    speller: Option<Arc<dyn Speller>>,
+    spelled: HashMap<String, bool>,
+    ignored: HashSet<String>,
+    spell_task: Option<Task<()>>,
 }
 
 /// A paste with no text: the clipboard's pictures or files (a screenshot, copied files).
@@ -167,7 +176,95 @@ impl Editor {
             on_submit: None,
             on_menu: None,
             on_paste_files: None,
+            speller: speller::system(),
+            spelled: HashMap::new(),
+            ignored: HashSet::new(),
+            spell_task: None,
         }
+    }
+
+    /// Uses `s` to check spelling instead of the system's.
+    #[must_use]
+    pub fn speller(mut self, s: Arc<dyn Speller>) -> Self {
+        self.speller = Some(s);
+        self
+    }
+
+    /// The fixes for a word when it's misspelt (and not ignored), else `None`: the right-click menu's rows.
+    pub fn spelling_fixes(&self, word: &str) -> Option<Vec<String>> {
+        let s = self.speller.as_ref()?;
+        (!self.ignored.contains(word) && s.misspelt(word)).then(|| s.suggest(word))
+    }
+
+    /// The menu's Learn: adds `word` to the user's dictionary.
+    pub fn learn(&mut self, word: &str, cx: &mut Context<Self>) {
+        if let Some(s) = &self.speller {
+            s.learn(word);
+        }
+        self.spelled.insert(word.to_string(), false);
+        cx.notify();
+    }
+
+    /// The menu's Ignore: no squiggle under `word` until the app restarts.
+    pub fn ignore(&mut self, word: &str, cx: &mut Context<Self>) {
+        self.ignored.insert(word.to_string());
+        cx.notify();
+    }
+
+    /// The words (at most 64, a small batch) the checker hasn't seen yet.
+    fn unknown_words(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for r in speller::candidates(&self.content) {
+            let w = &self.content[r];
+            if !self.spelled.contains_key(w) && !out.iter().any(|o| o == w) {
+                out.push(w.to_string());
+                if out.len() == 64 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Checks new words off the UI thread, a moment after typing stops; the squiggles appear on the next paint.
+    fn schedule_spelling(&mut self, cx: &mut Context<Self>) {
+        let Some(sp) = self.speller.clone() else { return };
+        if self.spell_task.is_some() || self.unknown_words().is_empty() {
+            return;
+        }
+        self.spell_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let Ok(words) = this.update(cx, |e, _| e.unknown_words()) else {
+                return;
+            };
+            let got = cx
+                .background_executor()
+                .spawn(async move { words.into_iter().map(|w| (sp.misspelt(&w), w)).collect::<Vec<_>>() })
+                .await;
+            this.update(cx, |e, cx| {
+                e.spell_task = None;
+                if e.spelled.len() > 5000 {
+                    e.spelled.clear();
+                }
+                e.spelled.extend(got.into_iter().map(|(bad, w)| (w, bad)));
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Where the squiggles go: misspelt words, but not the one being typed (the caret in or at its end).
+    fn misspelt_ranges(&self) -> Vec<Range<usize>> {
+        let caret = self.selected_range.is_empty().then_some(self.selected_range.start);
+        speller::candidates(&self.content)
+            .into_iter()
+            .filter(|r| {
+                let w = &self.content[r.clone()];
+                self.spelled.get(w) == Some(&true)
+                    && !self.ignored.contains(w)
+                    && caret.is_none_or(|c| !(r.start <= c && c <= r.end))
+            })
+            .collect()
     }
 
     /// Calls `f` with the clipboard when a paste has no text (a picture or files); text pastes as usual. Excel and Word
@@ -566,6 +663,22 @@ impl Editor {
                 pos += r.len;
             }
         }
+        for m in self.misspelt_ranges() {
+            for at in [m.start, m.end] {
+                split_at(&mut runs, at);
+            }
+            let mut pos = 0;
+            for r in &mut runs {
+                if pos >= m.start && pos + r.len <= m.end {
+                    r.underline = Some(UnderlineStyle {
+                        color: Some(rgb(pal().error).into()),
+                        thickness: px(1.),
+                        wavy: true,
+                    });
+                }
+                pos += r.len;
+            }
+        }
         runs
     }
 }
@@ -935,6 +1048,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.schedule_spelling(cx);
         div()
             .id(ElementId::NamedChild(
                 std::sync::Arc::new("editor".into()),
