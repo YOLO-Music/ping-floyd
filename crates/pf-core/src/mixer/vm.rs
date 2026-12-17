@@ -66,6 +66,8 @@ pub struct StripVm {
     pub can_low_latency: bool,
     /// A DAW (music) strip: its hookup help shows under it.
     pub daw: bool,
+    /// A DAW strip on a virtual cable (an aux slot), not on the device.
+    pub cable: bool,
     pub track: Track,
     /// `Voice track` or `Instrument track`.
     pub track_text: String,
@@ -148,6 +150,7 @@ pub struct MasterVm {
 
 /// The mixer window.
 #[derive(Clone, Debug, PartialEq, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent things the window shows
 pub struct MixerVm {
     pub revision: u64,
     pub strips: Vec<StripVm>,
@@ -162,6 +165,8 @@ pub struct MixerVm {
     pub devices: Vec<DeviceChoiceVm>,
     /// Instead of the chips: still looking, or none listed.
     pub devices_text: Option<String>,
+    /// No virtual cable listed and no Loopback on the device: a DAW strip's help links VB-CABLE and `BlackHole`.
+    pub cable_links: bool,
     /// Where friends and Hear play: the device's output pairs, the one in use lit.
     pub outputs: Vec<InputChoiceVm>,
     /// Where friends and Hear play, by device: the strips' own (id empty) and the others, the one in use lit.
@@ -280,6 +285,9 @@ impl Mixer {
                 p
             },
             can_add: count < super::MAX_STRIPS,
+            cable_links: self.devices.is_some()
+                && !self.listed().iter().any(|d| super::device::is_cable(&d.name))
+                && self.current_device().is_none_or(|d| d.loopback.is_none()),
             devices,
             devices_text,
             outputs: self.outputs_vm(),
@@ -367,6 +375,7 @@ impl Mixer {
             low_latency: low,
             can_low_latency: s.input.app.is_none() && !s.daw(),
             daw: s.daw(),
+            cable: matches!(s.aux(), Some(super::AuxSource::Device(_))),
             track: if low { Track::Instrument } else { Track::Voice },
             track_text: if low { "Instrument track" } else { "Voice track" }.into(),
             fader_db,

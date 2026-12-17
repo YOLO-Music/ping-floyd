@@ -517,6 +517,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.room.call.quality = q;
                 self.call(CallEvent::Quality(q));
             }
+            Command::SetMaxEverything(on) if on != self.room.call.max_all => {
+                self.room.call.max_all = on;
+                self.call(CallEvent::MaxAll(on));
+            }
             Command::SetVoiceBuffer(b) if b != self.room.call.buffer => {
                 self.room.call.buffer = b;
                 self.call(CallEvent::Buffer(b));
@@ -644,6 +648,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             | Command::SetEars { .. }
             | Command::SetInstrumentsOff(_)
             | Command::SetAudioQuality(_)
+            | Command::SetMaxEverything(_)
             | Command::SetVoiceBuffer(_)
             | Command::CallState { .. }) => self.call_command(c),
             Command::SetStatus {
@@ -1305,7 +1310,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.schedule.clear();
         self.schedule_timer = None;
         self.jam_watch.clear();
-        self.room = RoomVm::default();
+        self.room = RoomVm {
+            call: self.room.call.settings(), // per device, not per room
+            ..RoomVm::default()
+        };
         self.chat = ChatVm::default();
         self.people = PeopleVm::default();
         self.jam.reset();
@@ -1686,6 +1694,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.room = RoomVm {
                 lite,
                 key,
+                call: self.room.call.settings(),
                 ..RoomVm::default()
             };
             self.event(Event::SessionReset);

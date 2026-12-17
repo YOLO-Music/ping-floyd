@@ -177,9 +177,16 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
             input: pick(o, backend),
         },
         EngineChange::Close => Request::Close,
-        EngineChange::Aux { slot, app } => Request::Aux {
+        EngineChange::Aux { slot, source } => Request::Aux {
             slot: *slot,
-            source: app.clone().map(|name| AuxSource::App { name }),
+            source: source.clone().map(|s| match s {
+                pf_core::AuxSource::App(name) => AuxSource::App { name },
+                pf_core::AuxSource::Device(id) => AuxSource::Device {
+                    backend,
+                    id,
+                    first_input: 0,
+                },
+            }),
         },
         EngineChange::Output(id) => Request::Output {
             // shortcut: Out 1 + 2 of the other device; a pair picker there comes when someone needs it
@@ -270,12 +277,7 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
             Some(MixerCommand::Measured(Err(reason)))
         }
-        Notice::Bypassed { strip, slot, name } => Some(MixerCommand::InsertFailed {
-            strip,
-            slot,
-            uid: None,
-            reason: format!("{name} crashed the engine twice, so it's bypassed"),
-        }),
+        Notice::Bypassed { strip, slot, name } => Some(MixerCommand::Crashed { strip, slot, name }),
         other => {
             tracing::info!("engine: {other:?}");
             None
@@ -572,6 +574,17 @@ mod tests {
             to_request(&EngineChange::Protect { on: false }, &f, BackendKind::Null),
             Some(Request::Protect { on: false })
         );
+        let cable = EngineChange::Aux {
+            slot: 1,
+            source: Some(pf_core::AuxSource::Device("bh".into())),
+        };
+        assert!(matches!(
+            to_request(&cable, &f, BackendKind::Null),
+            Some(Request::Aux {
+                slot: 1,
+                source: Some(AuxSource::Device { first_input: 0, ref id, .. }),
+            }) if id == "bh"
+        ));
         let gate = EngineChange::Gate {
             strip: 0,
             on: true,
