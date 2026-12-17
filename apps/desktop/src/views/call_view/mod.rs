@@ -855,13 +855,13 @@ impl Shell {
     }
 
     /// The call view, while we are in voice and haven't picked a text channel.
-    pub(super) fn render_call(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_call(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if self.voice_ui.show_chat {
             return None;
         }
         let s = call_screen(&self.people, &self.voice_ui.feed)?;
         let me = s.tiles.iter().find(|t| t.you).map(|t| t.id.clone());
-        let extras = self.call_extras(me, cx);
+        let extras = self.call_extras(me, window, cx);
         Some(call_area(&s, extras, &self.voice_ui.measured, &Self::on_action(cx)))
     }
 }
