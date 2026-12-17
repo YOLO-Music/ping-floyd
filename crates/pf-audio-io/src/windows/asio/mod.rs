@@ -113,8 +113,12 @@ fn start(
         )));
     }
     let rate = f64::from(config.sample_rate.0);
-    if (driver.sample_rate()? - rate).abs() >= 1.0 {
-        driver.set_sample_rate(rate)?;
+    let now = driver.sample_rate()?;
+    if (now - rate).abs() >= 1.0 {
+        // a clock locked elsewhere (S/PDIF, another app) refuses: the user sets it in the driver's panel
+        driver
+            .set_sample_rate(rate)
+            .map_err(|_| Error::Rate(Some(now.round() as u32)))?;
     }
     let (ins, outs) = (i32::from(config.inputs), i32::from(config.outputs));
     // a direction with no channels never converts, so any format does
