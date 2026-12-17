@@ -16,7 +16,10 @@ macro_rules! icons {
 icons!(
     "arrow-left",
     "audio-lines",
+    "at-sign",
+    "bell",
     "bell-off",
+    "bookmark",
     "chevron-down",
     "chevron-right",
     "copy",

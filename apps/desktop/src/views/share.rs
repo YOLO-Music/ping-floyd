@@ -797,7 +797,7 @@ impl Shell {
                     .focusable()
                     .tab_stop(true)
                     .px_2()
-                    .child("×")
+                    .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
                     .on_click(sends(cx, close)),
             )
     }

@@ -453,10 +453,10 @@ impl Shell {
         let muted = self.notify_ui.core.muted(&url, Some(&channel), now_ms());
         let dnd = self.people_ui.me.me.status.dnd();
         let (icon, says) = match (muted, level) {
-            (Some(_), _) => ("🔕", "Muted".to_owned()),
-            (None, Level::Nothing) => ("🔕", Level::Nothing.name().to_owned()),
-            (None, Level::Mentions) => ("@🔔", Level::Mentions.name().to_owned()),
-            (None, Level::All) => ("🔔", "All messages".to_owned()),
+            (Some(_), _) => ("bell-off", "Muted".to_owned()),
+            (None, Level::Nothing) => ("bell-off", Level::Nothing.name().to_owned()),
+            (None, Level::Mentions) => ("bell", Level::Mentions.name().to_owned()),
+            (None, Level::All) => ("bell", "All messages".to_owned()),
         };
         let tool = |id: &'static str, label: String| {
             focus_ring(
@@ -488,7 +488,7 @@ impl Shell {
             })
             .child(
                 tool("inbox-btn", "Mentions".into())
-                    .child("@")
+                    .child(crate::widgets::icon("at-sign", 18., rgb(pal().muted)))
                     .on_click(cx.listener(|s, _, w, cx| s.inbox_dialog(w, cx))),
             )
             .child(
@@ -496,7 +496,7 @@ impl Shell {
                     "notify-btn",
                     format!("Notifications: {says}{}", if dnd { ", Do Not Disturb" } else { "" }),
                 )
-                .child(icon)
+                .child(crate::widgets::icon(icon, 18., rgb(pal().muted)))
                 .when(dnd, |d| {
                     d.child(
                         div()
@@ -512,7 +512,7 @@ impl Shell {
             )
             .child(
                 tool("saved-btn", "Saved".into())
-                    .child("🔖")
+                    .child(crate::widgets::icon("bookmark", 18., rgb(pal().muted)))
                     .on_click(cx.listener(|s, _, w, cx| s.saved_dialog(w, cx))),
             )
     }
