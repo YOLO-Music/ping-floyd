@@ -363,7 +363,7 @@ impl Task {
                 self.labels.insert((from, label.stream), label.kind);
             }
             Signal::Description { description } => self.description(from, description).await,
-            Signal::Candidate { candidate: Some(c) } => {
+            Signal::Candidate { candidate: c } => {
                 let Some(peer) = self.peers.get(&from) else { return };
                 let parsed = IceCandidate::parse(
                     c.sdp_mid.as_deref().unwrap_or_default(),
@@ -381,11 +381,8 @@ impl Task {
                     Err(e) => tracing::warn!("candidate from {}: {e:?}", from.0),
                 }
             }
-            // end of candidates, a share's watch, a file transfer: not calls
-            Signal::Candidate { candidate: None }
-            | Signal::Reset { .. }
-            | Signal::Watch { .. }
-            | Signal::File { .. } => {}
+            // a share's watch, a file transfer: not calls
+            Signal::Reset { .. } | Signal::Watch { .. } | Signal::File { .. } => {}
         }
     }
 
@@ -437,12 +434,7 @@ impl Task {
                     sdp_m_line_index: u32::try_from(c.sdp_mline_index()).ok(),
                     username_fragment: None,
                 };
-                self.send(
-                    &id,
-                    Signal::Candidate {
-                        candidate: Some(candidate),
-                    },
-                );
+                self.send(&id, Signal::Candidate { candidate });
             }
             Event::State(id, generation, state) => {
                 let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
