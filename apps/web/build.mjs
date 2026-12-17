@@ -17,6 +17,8 @@ run(process.env.WASM_BINDGEN ?? 'wasm-bindgen', [
 // wasm-opt (binaryen) shrinks it further where the machine has it
 try {
   const w = path.join(here, 'src/pkg/pf_wasm_bg.wasm');
-  execFileSync('wasm-opt', ['-Oz', '--enable-bulk-memory', '--enable-sign-ext', '--enable-nontrapping-float-to-int', '--enable-reference-types', '--enable-mutable-globals', w, '-o', w], { stdio: 'inherit' });
-} catch {}
+  execFileSync('wasm-opt', ['-Oz', '-all', w, '-o', w], { stdio: 'inherit' });
+} catch (e) {
+  if (e.code !== 'ENOENT') throw e; // no wasm-opt here: the file stays as the compiler made it
+}
 await build({ configFile: path.join(here, 'vite.config.mjs') });
