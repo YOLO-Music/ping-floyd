@@ -15,7 +15,10 @@
   let watchers = $state([]);
   $effect(() => {
     if (!share.on) return void (watchers = []);
-    const poll = () => (watchers = shareWatchers());
+    const poll = () => {
+      const next = shareWatchers();
+      if (next.join() !== watchers.join()) watchers = next;
+    };
     poll();
     const t = setInterval(poll, 1000);
     return () => clearInterval(t);

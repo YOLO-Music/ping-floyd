@@ -58,7 +58,7 @@ function onEvent({ t, c }) {
   if (t === 'sound') playSound(c.from, c.url);
   else if (t === 'notice') notice(c);
   else if (t === 'key' && session.url)
-    localStorage[`adminKey:${session.url}`] = c; // the room's admin key: join with it next time
+    put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
   else if (t === 'moved') notice('Your voice moved to your other device.');
 }
 
@@ -281,17 +281,19 @@ export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);
 
 // who made what (jam songs and takes), per install, as today's connect.ts ownerKey
-const ownerKey = () =>
-  (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_'));
+const ownerKey = () => {
+  if (localStorage.ownerKey) return localStorage.ownerKey;
+  const k = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_');
+  put('ownerKey', k);
+  return k;
+};
 
 /** Joins `address` (a room name); throws the Room box's reason when it can't be joined from a browser. */
 export function join(address, name, password, retry = false) {
   const url = roomUrl(location.origin, address);
   Object.assign(session, { address: address.trim().toLowerCase(), url, password });
-  localStorage.name = name;
-  localStorage.address = session.address;
+  put('name', name);
+  put('address', session.address);
   send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, ownerKey: ownerKey(), retry });
 }
 
@@ -307,7 +309,7 @@ const stored = () => {
 export const saved = $state({ rooms: stored() });
 const keep = (rooms) => {
   saved.rooms = rooms;
-  localStorage.rooms = JSON.stringify(rooms);
+  put('rooms', JSON.stringify(rooms));
 };
 export const saveRoom = (address, password) => keep([{ address, password, t: Date.now() }, ...saved.rooms.filter((r) => r.address !== address)].slice(0, 10));
 export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
