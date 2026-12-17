@@ -114,6 +114,17 @@ fn forward(from: &mut Consumer<f32>, to: &Ring) {
 impl AudioCallback for Callback {
     fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
         self.shared.blocks.fetch_add(1, Relaxed);
+        // a take's taps start and end on this block's edge, with the transport's messages
+        let mut tapping = false;
+        if let Some(jam) = &mut self.jam {
+            let (taps, on) = jam.begin();
+            if let Some(mut taps) = taps {
+                self.engine.swap_taps(&mut taps);
+                jam.give_back(taps);
+            }
+            tapping = on;
+        }
+        self.engine.set_tapping(tapping);
         self.engine.process(input, output);
         self.round_trip(input, output);
         forward(&mut self.call, &self.shared.call);
@@ -140,7 +151,7 @@ impl AudioCallback for Callback {
 
         // The jam song joins them on the same pair.
         if let Some(jam) = &mut self.jam {
-            let (pos, playing) = jam.process(l.as_deref_mut(), r.as_deref_mut(), block);
+            let (pos, playing) = jam.render(l.as_deref_mut(), r.as_deref_mut(), block);
             self.shared.jam_pos.store(pos, Relaxed);
             self.shared.jam_playing.store(u32::from(playing), Relaxed);
         }

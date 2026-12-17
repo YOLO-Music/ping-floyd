@@ -5,6 +5,7 @@
 
 mod callback;
 mod client;
+mod convert;
 mod error;
 mod host;
 mod insert;
@@ -19,8 +20,8 @@ pub use error::Error;
 pub use host::serve;
 pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES};
 pub use wire::{
-    BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, JamPiece, JamTrack,
-    MixSpec, Request, SlotSpec, StripSpec,
+    BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, JamArmTake,
+    JamPiece, JamTakeDone, JamTrack, MixSpec, Request, SlotSpec, StripSpec,
 };
 
 #[cfg(test)]

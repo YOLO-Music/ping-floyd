@@ -11,6 +11,8 @@ pf-audio-io = { path = "../pf-audio-io" }
 pf-plugins = { path = "../pf-plugins" }
 # the jam song's files
 pf-files = { path = "../pf-files" }
+# a device that won't run at 48 kHz is converted at its edge (#1078)
+rubato = { version = "5.1.1", default-features = false }
 base64 = "0.22.1"
 rtrb = "0.3.2"
 serde = { version = "1.0.230", features = ["derive"] }

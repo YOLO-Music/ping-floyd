@@ -121,10 +121,14 @@ pub enum Request {
         /// Its tracks.
         tracks: Vec<JamTrack>,
     },
-    /// Plays the song from sample `from` (48 kHz).
+    /// Plays the song from sample `from` (48 kHz), after `lead` samples of count-in (the click alone, the
+    /// playhead held at `from`).
     JamPlay {
         /// Where, in samples.
         from: f64,
+        /// The count-in before it, in samples.
+        #[serde(default)]
+        lead: f64,
     },
     /// Stops it where it is.
     JamStop,
@@ -138,6 +142,63 @@ pub enum Request {
         /// From and to, in samples.
         span: Option<(f64, f64)>,
     },
+    /// The metronome on the monitor pair (never in a take or the call): on while `on`, and always through a
+    /// count-in. Beats from sample 0, the first of each bar higher.
+    JamClick {
+        /// Plays while the song plays.
+        on: bool,
+        /// Tempo.
+        bpm: f64,
+        /// Beats a bar.
+        beats: u32,
+        /// 0 to 1.
+        level: f64,
+    },
+    /// The strips a take records (after their inserts, before the fader), each into its own 24-bit FLAC; empty:
+    /// disarmed. Each take's file is written as it records, and `<file>.done` (a [`JamTakeDone`]) once it's closed.
+    JamArm {
+        /// The takes.
+        takes: Vec<JamArmTake>,
+        /// Samples added to the latency each take lands by (the user's recording offset).
+        #[serde(default)]
+        adjust: f64,
+    },
+    /// Records the armed strips while the song plays (a count-in included, as its first `head` samples), or ends
+    /// the take. A stop ends it too.
+    JamRecord {
+        /// Recording.
+        on: bool,
+    },
+}
+
+/// One armed strip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JamArmTake {
+    /// The strip's index.
+    pub strip: usize,
+    /// Its FLAC (a new file under the jam folder).
+    pub path: PathBuf,
+}
+
+/// What `<file>.done` says of a closed take: where its frames sat on the playhead, so the app places it
+/// (pf-core's `passes_of`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JamTakeDone {
+    /// The playhead at the take's first frame after its count-in.
+    pub at: u64,
+    /// Its count-in frames, first in the file.
+    pub head: u64,
+    /// Every frame in the file.
+    pub frames: u64,
+    /// How late a played note is in it, in samples: the device's input and output latency, the converters' and
+    /// the strip's inserts', and the adjust.
+    pub latency: f64,
+    /// The cycle while it recorded.
+    pub cycle: Option<(f64, f64)>,
+    /// Frames lost (the writer fell behind): its timing can't be trusted past them.
+    pub dropped: u64,
+    /// Why it couldn't be written, if it couldn't.
+    pub error: Option<String>,
 }
 
 /// One jam track's mix and pieces (pf-core's `TrackPlan`).
@@ -653,7 +714,10 @@ mod tests {
                     }],
                 }],
             },
-            Request::JamPlay { from: 96_000.0 },
+            Request::JamPlay {
+                from: 96_000.0,
+                lead: 0.0,
+            },
             Request::JamStop,
             Request::JamSeek { to: 12.5 },
             Request::JamLoop {
