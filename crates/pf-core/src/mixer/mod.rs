@@ -8,6 +8,7 @@
 
 mod device;
 mod scenes;
+pub(crate) use scenes::uuid;
 mod vm;
 
 use serde::{Deserialize, Serialize};

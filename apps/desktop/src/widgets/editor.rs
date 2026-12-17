@@ -452,11 +452,16 @@ impl Editor {
             }
             "paste" => {
                 let Some(item) = cx.read_from_clipboard() else { return };
-                let text = item
-                    .entries()
-                    .iter()
-                    .any(|e| matches!(e, gpui::ClipboardEntry::String(_)));
-                if let (false, Some(f)) = (text, &self.on_paste_files) {
+                // a Finder copy carries its names as text too: files win; a picture of copied text (Word) doesn't
+                let files = item.entries().iter().any(|e| match e {
+                    gpui::ClipboardEntry::ExternalPaths(_) => true,
+                    gpui::ClipboardEntry::String(_) => false,
+                    gpui::ClipboardEntry::Image(_) => !item
+                        .entries()
+                        .iter()
+                        .any(|e| matches!(e, gpui::ClipboardEntry::String(_))),
+                });
+                if let (true, Some(f)) = (files, &self.on_paste_files) {
                     f(item, window, cx);
                 } else if let Some(t) = item.text() {
                     self.insert(&t.replace("\r\n", "\n"), window, cx); // plain text only

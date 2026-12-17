@@ -135,7 +135,7 @@ async fn download(b: &mut Client, from: &MemberId, id: &str, name: &str, to: Des
         .unwrap();
     // this one's end, not the last one's (each ends differently here)
     until(&mut b.files.status, 60, |s| {
-        s.get(id) != was.as_ref() && matches!(s.get(id), Some(Status::Saved | Status::Fetched(_) | Status::Failed(_)))
+        s.get(id) != was.as_ref() && matches!(s.get(id), Some(Status::Saved | Status::Fetched | Status::Failed(_)))
     })
     .await
     .remove(id)
@@ -206,7 +206,9 @@ async fn a_file_shared_in_chat_downloads_straight_from_its_sender() {
     a.commands.send(Command::SetVoice(Some(voice))).unwrap();
     until(&mut a.room, 10, |r| r.call.voice.is_some()).await;
     let got = download(&mut b, &a_id, &id, &card.name, Dest::Memory(1 << 20)).await;
-    assert_eq!(got, Status::Fetched(Arc::clone(&data)));
+    assert_eq!(got, Status::Fetched);
+    let held = b.files.fetched.lock().unwrap().remove(&id).unwrap();
+    assert_eq!(held, &*data);
 
     // a name the chat doesn't show is refused
     let other = rules::new_id();

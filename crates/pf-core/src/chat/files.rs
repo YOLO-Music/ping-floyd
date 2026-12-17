@@ -35,17 +35,7 @@ pub fn message(name: &str, size: u64, id: &str) -> String {
 /// A new file id, a v4 UUID as `crypto.randomUUID` makes.
 #[must_use]
 pub fn new_id() -> String {
-    let mut b = [0u8; 16];
-    // shortcut: an OS without randomness gets a zero id; the room still takes it, and a second file then clashes
-    let _ = getrandom::fill(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h = b.iter().fold(String::new(), |mut h, x| {
-        use std::fmt::Write as _;
-        let _ = write!(h, "{x:02x}");
-        h
-    });
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    crate::mixer::uuid()
 }
 
 /// An audio file in chat gets the player (riff.ts `AUDIO_FILE`).
