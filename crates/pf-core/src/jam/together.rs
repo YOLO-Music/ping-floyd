@@ -122,6 +122,8 @@ pub(crate) struct Together {
     click: Option<ClickRun>,
     play: Option<PlayRun>,
     joined: bool,
+    /// The call is deafened: the click is silent.
+    deafened: bool,
     note: Option<String>,
 }
 
@@ -188,11 +190,16 @@ impl Together {
     // ---- the click ----
 
     pub fn grid(&self) -> Option<Grid> {
-        self.click.map(|k| Grid {
+        self.click.filter(|_| !self.deafened).map(|k| Grid {
             at: self.local(k.at),
             bpm: k.bpm,
             beats: k.beats,
         })
+    }
+
+    /// Deafened (or not): whether that changed.
+    pub fn set_deafened(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.deafened, on) != on
     }
 
     pub fn click(&self) -> Option<ClickRun> {
