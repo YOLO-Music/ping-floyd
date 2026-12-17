@@ -2,6 +2,7 @@
 pub mod autostart;
 pub mod call;
 pub mod capture;
+pub mod files;
 mod images;
 pub mod invite;
 pub mod jam_export;

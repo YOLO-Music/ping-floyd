@@ -1,74 +1,458 @@
-//! The join screen (web.md, "Your rooms"): name, room, password, Join, and the rooms joined before.
+//! The join screen (web.md, "Your rooms"; accounts.md): your picture and name, Sign in with Discord (the browser's code
+//! typed back), Your rooms, room and password, Join, the launch join's quiet "Joining <room>…", and the update button.
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, rgb,
+    AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, rgb,
 };
-use pf_core::Phase;
+use pf_core::{AccountCommand, AccountCore, AccountEvent, AccountVm, Phase};
+use tokio::sync::mpsc;
 
-use super::{Shell, button, pal, problem_text, quiet, retry_text};
+use super::rail::rail_icons;
+use super::{Focus, Shell, button, pal, problem_text, quiet, retry_text};
+use crate::rooms::{SavedRoom, room_id};
 use crate::settings_nav::Section;
 use crate::update::update_box;
-use crate::widgets::list_picking;
+use crate::widgets::TextInput;
+
+/// The only page Sign in with Discord may open in the browser (today's `open-discord` check in main.js).
+const DISCORD_AUTHORIZE: &str = "https://discord.com/oauth2/authorize?";
+
+/// The account as the join screen uses it.
+pub(super) struct JoinAccount {
+    tx: mpsc::UnboundedSender<AccountCommand>,
+    vm: AccountVm,
+    /// The code field while Discord waits in the browser.
+    code: Entity<TextInput>,
+    /// The account's own error line.
+    error: Option<String>,
+    /// A private server refused this Discord name: "Ask an admin to add <name>".
+    not_listed: Option<String>,
+    /// A Discord sign-in started here with a room typed: join it once signed in (#692).
+    rejoin: bool,
+    /// Launch's room, joined once the account's launch sync is done (it may bring a new identity).
+    launch: Option<SavedRoom>,
+}
+
+impl JoinAccount {
+    /// Watches the account's view model and events, and makes the code field.
+    pub(super) fn start(account: AccountCore, launch: Option<SavedRoom>, cx: &mut Context<Shell>) -> Self {
+        let AccountCore {
+            commands,
+            mut vm,
+            mut events,
+        } = account;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let v = vm.borrow_and_update().clone();
+                if this.update(cx, |s, cx| s.set_account(v, cx)).is_err() || vm.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            while let Some(e) = events.recv().await {
+                if this.update(cx, |s, cx| s.account_event(e, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let t = cx.weak_entity();
+        let code = cx.new(|cx| {
+            TextInput::new("Code from your browser", "6 digits", cx).on_submit(move |_, _, cx| {
+                let t = t.clone();
+                cx.defer(move |cx| {
+                    t.update(cx, Shell::send_code).ok();
+                });
+            })
+        });
+        Self {
+            tx: commands,
+            vm: AccountVm::default(),
+            code,
+            error: None,
+            not_listed: None,
+            rejoin: false,
+            launch,
+        }
+    }
+
+    /// The launch join is still waiting for the account.
+    pub(super) fn launching(&self) -> bool {
+        self.launch.is_some()
+    }
+
+    /// Cancel: no launch join after all.
+    pub(super) fn cancel_launch(&mut self) {
+        self.launch = None;
+    }
+
+    pub(super) fn code_focus(&self, cx: &gpui::App) -> FocusHandle {
+        self.code.focus_handle(cx)
+    }
+
+    fn send(&self, c: AccountCommand) {
+        // the account task ends only with the app
+        let _ = self.tx.send(c);
+    }
+}
+
+/// Opens Discord's page in the browser: only Discord's authorize page (anything else is refused), and never from a
+/// test copy, which logs it instead (accounts.md: test copies never open the browser).
+fn open_discord(url: &str, test_copy: bool, cx: &mut gpui::App) {
+    if test_copy {
+        tracing::info!("test copy: Discord sign-in page not opened: {url}");
+    } else if url.starts_with(DISCORD_AUTHORIZE) {
+        cx.open_url(url);
+    } else {
+        tracing::warn!("refused to open a sign-in page that isn't Discord's");
+    }
+}
 
 impl Shell {
+    fn set_account(&mut self, v: AccountVm, cx: &mut Context<Self>) {
+        let waiting_now = v.discord_waiting && !self.acct.vm.discord_waiting;
+        self.acct.vm = v;
+        if waiting_now {
+            self.acct.code.update(cx, |t, cx| t.set_text("", cx));
+            self.focus = Some(Focus::Code);
+        }
+        // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
+        // its error over the room and password, and retries like a reconnect (boot.js)
+        if self.acct.vm.ready
+            && let Some(r) = self.acct.launch.take()
+        {
+            let name = self.saved.name.clone();
+            self.join(&name, &r.address, &r.password, true, cx);
+        }
+        cx.notify();
+    }
+
+    fn account_event(&mut self, e: AccountEvent, cx: &mut Context<Self>) {
+        match e {
+            AccountEvent::Error(m) => self.acct.error = Some(m),
+            AccountEvent::DiscordWrongCode => {
+                self.acct.error = Some("That code doesn't match. Check the one in your browser.".into());
+            }
+            AccountEvent::NotListed(name) => {
+                self.acct.rejoin = false;
+                self.acct.not_listed = Some(name);
+            }
+            AccountEvent::OpenDiscord { url, .. } => open_discord(&url, self.mixer.mute_audio, cx),
+            // this device keeps no rooms or keys in the account's storage yet: nothing to add or remove
+            AccountEvent::AskAddRooms => self.acct.send(AccountCommand::AddRooms(false)),
+            AccountEvent::AskRemoveSecrets { .. } => self.acct.send(AccountCommand::RemoveSecrets(false)),
+            AccountEvent::SignedOut => self.info = Some("Signed out.".into()),
+            AccountEvent::Toast(t) => {
+                self.announcer.say(&t);
+                self.info = Some(t);
+                // a newcomer with no name yet goes by the account's (#692)
+                if self.name.read(cx).text().trim().is_empty()
+                    && let Some(s) = &self.acct.vm.signed_in
+                {
+                    let user = s.user.clone();
+                    self.name.update(cx, |t, cx| t.set_text(&user, cx));
+                }
+                // signed in (or linked again) from the join card with a room typed: that room (accounts.md, #692)
+                if std::mem::take(&mut self.acct.rejoin) {
+                    self.join_typed(cx);
+                }
+            }
+            // shortcut: desktop has no password sign-in or synced settings yet, so no recovery code or reload comes here
+            AccountEvent::Recovery { .. } | AccountEvent::SettingsChanged => {}
+        }
+        cx.notify();
+    }
+
+    /// Sign in with Discord (`link`: again, to confirm a private server's access).
+    fn discord_start(&mut self, link: bool, cx: &mut Context<Self>) {
+        self.acct.error = None;
+        self.acct.not_listed = None;
+        self.acct.rejoin = !self.address.read(cx).text().trim().is_empty();
+        self.acct.send(AccountCommand::DiscordStart { link, web: false });
+        cx.notify();
+    }
+
+    fn send_code(&mut self, cx: &mut Context<Self>) {
+        if let Some(code) = code_of(self.acct.code.read(cx).text()) {
+            self.acct.error = None;
+            self.acct.send(AccountCommand::DiscordCode(code));
+        } else {
+            self.acct.error = Some("Type the 6-digit code your browser shows.".into());
+        }
+        cx.notify();
+    }
+
+    fn discord_cancel(&mut self, cx: &mut Context<Self>) {
+        self.acct.rejoin = false;
+        self.acct.error = None;
+        self.acct.send(AccountCommand::DiscordCancel);
+        cx.notify();
+    }
+
+    /// A saved room typed in the Room box fills its password, unless one is typed.
+    pub(super) fn fill_saved_password(&mut self, typed: &str, cx: &mut Context<Self>) {
+        if self.password.read(cx).text().is_empty()
+            && let Some(r) = self.saved.find(typed)
+        {
+            let pw = r.password.clone();
+            self.password.update(cx, |t, cx| t.set_text(&pw, cx));
+        }
+    }
+
+    /// The room a join is on its way to, or launch's.
+    fn joining_room(&self) -> Option<String> {
+        self.joining
+            .as_ref()
+            .map(|j| j.address.clone())
+            .or_else(|| self.acct.launch.as_ref().map(|r| r.address.clone()))
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(super) fn render_join(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
+        let p = pal();
         let typed = self.address.read(cx).text().trim().to_string();
-        let waiting = matches!(self.room.phase, Phase::Connecting | Phase::Reconnecting { .. });
-        // a failure shows over the fields, which a launch join has filled
-        let (status, error) = match &self.room.phase {
-            Phase::Connecting => (Some("Connecting…".to_string()), None),
-            Phase::Reconnecting { attempt } => (Some(retry_text(*attempt)), None),
-            Phase::Failed(p) | Phase::Removed(p) => (None, Some(problem_text(&typed, p))),
-            _ => (None, self.form_error.clone()),
-        };
+        let waiting =
+            self.acct.launching() || matches!(self.room.phase, Phase::Connecting | Phase::Reconnecting { .. });
         let mut card = div()
+            .id("join-card")
             .w(gpui::rems(420. / 16.))
             .flex()
             .flex_col()
-            .gap_2()
-            .p_4()
-            .child(div().text_size(gpui::rems(24. / 16.)).child("Ping Floyd Next"))
-            .child("Is there anybody out there?")
-            .child(field("Your name", &self.name))
+            .gap_3()
+            .p_6()
+            .rounded(gpui::rems(0.5))
+            .bg(rgb(p.panel))
+            .child(
+                div()
+                    .text_center()
+                    .text_size(gpui::rems(28. / 16.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Ping Floyd Next"),
+            )
+            .child(
+                div()
+                    .text_center()
+                    .italic()
+                    .text_color(rgb(p.muted))
+                    .child("Is there anybody out there?"),
+            );
+        let update = {
+            let t = this.clone();
+            update_box(&self.update, move |_, cx| {
+                t.update(cx, |s, _| s.press_update()).ok();
+            })
+        };
+        // centred, and scrolled when it's taller than the window (a small window, zoom, a long Your rooms)
+        let page = |card: gpui::Stateful<gpui::Div>| {
+            div().id("join-page").size_full().overflow_y_scroll().child(
+                div()
+                    .w_full()
+                    .min_h_full()
+                    .py_6()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .child(card),
+            )
+        };
+
+        // a join on its way (launch, a retry, a switch): only its status and Cancel, never the form (no flash of it)
+        if waiting {
+            let joining = self
+                .joining_room()
+                .map_or_else(|| "Connecting…".into(), |r| format!("Joining {r}…"));
+            // a server that's down is retried like a reconnect, said under it
+            let status = match &self.room.phase {
+                Phase::Reconnecting { attempt } => format!("{joining}\n{}", retry_text(*attempt)),
+                _ => joining,
+            };
+            let t = this.clone();
+            card = card
+                .child(
+                    div()
+                        .id("join-status")
+                        .role(Role::Status)
+                        .text_center()
+                        .text_color(rgb(p.muted))
+                        .child(status),
+                )
+                .child(
+                    quiet("cancel", "Cancel")
+                        .flex()
+                        .justify_center()
+                        .on_click(move |_, _, cx| {
+                            t.update(cx, Shell::cancel_join).ok();
+                        }),
+                )
+                .child(update);
+            return page(card);
+        }
+
+        // Discord waits in the browser: its code comes back here (accounts.md, the desktop flow)
+        if self.acct.vm.discord_waiting {
+            let (t1, t2) = (this.clone(), this.clone());
+            card = card
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Finish signing in in your browser…"),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child("We opened Discord there. Once you approve it, type the code your browser shows here."),
+                )
+                .child(field("Code from your browser", &self.acct.code))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("code-go", "Sign in").on_click(move |_, _, cx| {
+                            t1.update(cx, Shell::send_code).ok();
+                        }))
+                        .child(quiet("code-cancel", "Cancel").on_click(move |_, _, cx| {
+                            t2.update(cx, Shell::discord_cancel).ok();
+                        })),
+                )
+                .children(self.acct.error.clone().map(error_line))
+                .child(update);
+            return page(card);
+        }
+
+        let vm = &self.acct.vm;
+        let guest = vm.signed_in.is_none();
+        // a private server leads with Sign in with Discord (#694)
+        if guest && vm.discord_on && vm.private {
+            let t = this.clone();
+            card = card
+                .child(
+                    button("discord-lead", "Sign in with Discord")
+                        .flex()
+                        .justify_center()
+                        .py_2()
+                        .font_weight(FontWeight::BOLD)
+                        .on_click(move |_, _, cx| {
+                            t.update(cx, |s, cx| s.discord_start(false, cx)).ok();
+                        }),
+                )
+                .child(
+                    div()
+                        .text_center()
+                        .text_color(rgb(p.muted))
+                        .child("This server is for invited members."),
+                );
+        }
+        if let Some(name) = &self.acct.not_listed {
+            card = card.child(
+                div()
+                    .id("not-listed")
+                    .role(Role::Alert)
+                    .p_3()
+                    .rounded(gpui::rems(0.25))
+                    .bg(rgb(p.row))
+                    .flex()
+                    .flex_wrap()
+                    .child("You're not on this server's list. Ask an admin to add\u{a0}")
+                    .child(div().font_weight(FontWeight::BOLD).child(name.clone()))
+                    .child("."),
+            );
+        }
+        if vm.signed_in.as_ref().is_some_and(|s| s.relink) {
+            let t = this.clone();
+            card = card.child(
+                div()
+                    .id("relink")
+                    .role(Role::Alert)
+                    .p_3()
+                    .rounded(gpui::rems(0.25))
+                    .bg(rgb(p.row))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child("Sign in with Discord again to confirm your access")
+                    .child(button("relink-go", "Sign in with Discord").on_click(move |_, _, cx| {
+                        t.update(cx, |s, cx| s.discord_start(true, cx)).ok();
+                    })),
+            );
+        }
+
+        // your picture beside your name
+        let name_now = self.name.read(cx).text().to_string();
+        let pic = self.people_ui.me.me.pic.clone();
+        card = card.child(
+            div()
+                .flex()
+                .items_end()
+                .gap_3()
+                .child(super::people::avatar(&name_now, pic.as_deref(), None, 40.).mb_1())
+                .child(div().flex_1().child(field("Your name", &self.name))),
+        );
+        // the account line: signed in (name, Sign out), or the quiet way in
+        match &vm.signed_in {
+            Some(s) => {
+                let t = this.clone();
+                card = card.child(
+                    div()
+                        .id("signed-in")
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .gap_1()
+                        .text_color(rgb(p.link))
+                        .child("Signed in as")
+                        .child(div().font_weight(FontWeight::BOLD).child(s.user.clone()))
+                        .when(s.discord, |d| {
+                            d.child(div().text_color(rgb(p.muted)).child("(Discord)"))
+                        })
+                        .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
+                            t.update(cx, |s, cx| {
+                                s.acct.send(AccountCommand::SignOut { everywhere: false });
+                                cx.notify();
+                            })
+                            .ok();
+                        })),
+                );
+            }
+            None if vm.discord_on && !vm.private => {
+                let t = this.clone();
+                card = card.child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .gap_1()
+                        .child(link("discord", "Sign in with Discord").on_click(move |_, _, cx| {
+                            t.update(cx, |s, cx| s.discord_start(false, cx)).ok();
+                        }))
+                        .child(div().text_color(rgb(p.muted)).child("· optional")),
+                );
+            }
+            None => {}
+        }
+        if let Some(e) = self.acct.error.clone() {
+            card = card.child(error_line(e));
+        }
+
+        if !self.saved.rooms.is_empty() {
+            card = card.child(label("Your rooms")).child(self.your_rooms(cx));
+        }
+        card = card
             .child(field("Room", &self.address))
             .child(field("Room password", &self.password));
-        if !self.saved.rooms.is_empty() {
-            let names: Vec<SharedString> = self.saved.rooms.iter().map(|r| r.address.clone().into()).collect();
-            let rooms = self.saved.rooms.clone();
-            let (t_sel, t_pick) = (this.clone(), this.clone());
-            card = card.child("Your rooms").child(list_picking(
-                "recent",
-                "Your rooms",
-                &names,
-                self.saved_row,
-                // the arrow keys only move the highlight: Enter or a click joins
-                move |i, _, cx| {
-                    t_sel
-                        .update(cx, |s, cx| {
-                            s.saved_row = Some(i);
-                            cx.notify();
-                        })
-                        .ok();
-                },
-                Some(move |i: usize, _: &mut gpui::Window, cx: &mut gpui::App| {
-                    let r = rooms[i].clone();
-                    t_pick
-                        .update(cx, |s, cx| {
-                            s.address.update(cx, |t, cx| t.set_text(&r.address, cx));
-                            s.password.update(cx, |t, cx| t.set_text(&r.password, cx));
-                            s.join_another(cx);
-                        })
-                        .ok();
-                }),
-            ));
-        }
         let t = this.clone();
-        let join = button("join", if waiting { "Joining…" } else { "Join" }).on_click(move |_, _, cx| {
-            t.update(cx, Shell::join_another).ok();
-        });
-        let mut row = div().flex().gap_2().child(join);
-        if self.adding && !waiting {
+        card = card.child(
+            button("join", "Join")
+                .flex()
+                .justify_center()
+                .py_2()
+                .on_click(move |_, _, cx| {
+                    t.update(cx, Shell::join_another).ok();
+                }),
+        );
+        let mut row = div().flex().justify_center().gap_2();
+        if self.adding {
             let t = this.clone();
             row = row.child(quiet("back", "Back to the room").on_click(move |_, _, cx| {
                 t.update(cx, |s, cx| {
@@ -78,50 +462,151 @@ impl Shell {
                 .ok();
             }));
         }
+        // shortcut: no "Or host a server on this computer" yet: Next has no hosting (pf-relay isn't in the app)
         let t = this.clone();
         row = row.child(quiet("settings", "Settings").on_click(move |_, _, cx| {
             t.update(cx, |s, cx| s.open_settings(Section::Appearance, cx)).ok();
         }));
         card = card.child(row);
-        if waiting {
-            let t = this.clone();
-            card = card.child(button("cancel", "Cancel").on_click(move |_, _, cx| {
-                t.update(cx, Shell::cancel_join).ok();
-            }));
-        }
-        if self.saved.find(&typed).is_some() {
-            let t = this.clone();
-            card = card.child(button("forget", "Forget this room").on_click(move |_, _, cx| {
-                t.update(cx, |s, cx| {
-                    let a = s.address.read(cx).text().trim().to_string();
-                    s.forget_room(&a, cx);
-                })
-                .ok();
-            }));
-        }
         if let Some(i) = &self.info {
-            card = card.child(div().id("join-info").role(gpui::Role::Status).child(i.clone()));
+            card = card.child(div().id("join-info").role(Role::Status).child(i.clone()));
         }
-        if let Some(s) = status {
-            card = card.child(div().id("join-status").role(gpui::Role::Status).child(s));
-        }
+        // a failure shows over the fields, which a launch join has filled
+        let error = match &self.room.phase {
+            Phase::Failed(e) | Phase::Removed(e) => Some(problem_text(&typed, e)),
+            _ => self.form_error.clone(),
+        };
         if let Some(e) = error {
-            card = card.child(
-                div()
-                    .id("join-error")
-                    .role(gpui::Role::Alert)
-                    .text_color(rgb(pal().error))
-                    .child(e),
-            );
+            card = card.child(error_line(e).id("join-error"));
         }
-        let t = this.clone();
-        card = card.child(update_box(&self.update, move |_, cx| {
-            t.update(cx, |s, _| s.press_update()).ok();
-        }));
-        div().size_full().flex().justify_center().items_center().child(card)
+        page(card.child(update))
+    }
+
+    /// Your rooms: a row each with the rail's letter icon; a click (or Enter) joins with the name as typed, × forgets.
+    fn your_rooms(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let p = pal();
+        let addrs: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
+        let mut list = div()
+            .id("recent")
+            .role(Role::List)
+            .aria_label("Your rooms")
+            .flex()
+            .flex_col()
+            .gap_1();
+        for (i, (r, icon)) in self.saved.rooms.iter().zip(rail_icons(&addrs)).enumerate() {
+            let color = pf_core::people::color_of(&room_id(&r.address));
+            let (t1, t2, room, addr) = (this.clone(), this.clone(), r.clone(), r.address.clone());
+            let join = crate::widgets::a11y::focus_ring(
+                div()
+                    .id(("room-row", i))
+                    .role(Role::Button)
+                    .aria_label(format!("Join {}", r.address))
+                    .focusable()
+                    .tab_stop(true)
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p_1()
+                    .rounded(gpui::rems(0.25))
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(gpui::rems(36. / 16.))
+                            .rounded_full()
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .bg(rgb(color))
+                            .text_color(rgb(pf_core::people::ink_on(color)))
+                            .text_size(gpui::rems(12. / 16.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(icon),
+                    )
+                    .child(r.address.clone())
+                    .on_click(move |_, _, cx| {
+                        t1.update(cx, |s, cx| {
+                            s.address.update(cx, |t, cx| t.set_text(&room.address, cx));
+                            s.password.update(cx, |t, cx| t.set_text(&room.password, cx));
+                            s.join_another(cx);
+                        })
+                        .ok();
+                    }),
+            );
+            let forget = crate::widgets::a11y::focus_ring(
+                div()
+                    .id(("room-forget", i))
+                    .role(Role::Button)
+                    .aria_label(format!("Forget {addr}"))
+                    .focusable()
+                    .tab_stop(true)
+                    .p_1()
+                    .rounded(gpui::rems(0.25))
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .child(crate::widgets::icon("x", 16., rgb(p.muted)))
+                    .on_click(move |_, _, cx| {
+                        t2.update(cx, |s, cx| s.forget_room(&addr, cx)).ok();
+                    }),
+            );
+            list = list.child(div().flex().items_center().gap_1().child(join).child(forget));
+        }
+        list
     }
 }
 
-fn field(label: &'static str, input: &gpui::Entity<crate::widgets::TextInput>) -> impl IntoElement {
-    div().flex().flex_col().child(label).child(input.clone())
+fn label(text: &'static str) -> impl IntoElement {
+    div()
+        .text_size(gpui::rems(12. / 16.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(pal().muted))
+        .child(text)
+}
+
+fn field(name: &'static str, input: &Entity<TextInput>) -> impl IntoElement {
+    div().flex().flex_col().gap_1().child(label(name)).child(input.clone())
+}
+
+fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("account-error")
+        .role(Role::Alert)
+        .text_color(rgb(pal().error))
+        .child(SharedString::from(e))
+}
+
+/// A quiet text link that is a button for the keyboard and screen readers.
+fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
+    crate::widgets::a11y::focus_ring(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(text)
+            .focusable()
+            .tab_stop(true)
+            .text_color(rgb(pal().link))
+            .font_weight(FontWeight::BOLD)
+            .child(text),
+    )
+}
+
+/// The browser's 6-digit code from what was typed (spaces or dashes pasted with it are fine).
+fn code_of(typed: &str) -> Option<String> {
+    let code: String = typed.chars().filter(char::is_ascii_digit).collect();
+    (code.len() == 6).then_some(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::code_of;
+
+    #[test]
+    fn code_is_six_digits() {
+        assert_eq!(code_of(" 123 456 ").as_deref(), Some("123456"));
+        assert_eq!(code_of("123-456").as_deref(), Some("123456"));
+        assert_eq!(code_of("12345"), None);
+        assert_eq!(code_of("1234567"), None);
+        assert_eq!(code_of(""), None);
+    }
 }

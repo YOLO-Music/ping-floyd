@@ -81,3 +81,13 @@ pub enum Signal {
     File { file: FileSignal },
     Candidate { candidate: IceCandidate },
 }
+
+/// A shared file's name without direction overrides or isolates (files.ts `unBidi`): `photo\u{202e}gpj.exe` shows as
+/// `photogpj.exe`, not `photoexe.jpg`. The chat's 📎 line, the card, the check against what arrives and the saved
+/// file all use it.
+#[must_use]
+pub fn un_bidi(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect()
+}
