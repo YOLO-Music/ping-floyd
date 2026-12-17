@@ -2,9 +2,14 @@
 //! permission statuses (queried only, never asked or changed), the login item through `SMAppService`, and the
 //! spell checker's fixes for the message box and the menu bar item (`MenuBarItem`).
 //! Global hotkeys (Carbon's `RegisterEventHotKey`, no permission prompt) and the in-game overlay's panel.
+//! Video clips in chat, decoded by `AVFoundation` (`clip`, #1304).
 //! Each one does nothing, or answers "allowed", off Mac.
 #![allow(unsafe_code)] // FFI crate (ADR-051)
 
+#[cfg(target_os = "macos")]
+mod clip;
+#[cfg(target_os = "macos")]
+pub use clip::{ClipFrame, ClipReader, clip_sound};
 #[cfg(target_os = "macos")]
 mod hotkey;
 #[cfg(target_os = "macos")]
