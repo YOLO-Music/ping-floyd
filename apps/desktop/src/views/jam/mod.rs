@@ -8,6 +8,7 @@
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
 mod bounce;
 mod lcd;
+mod members;
 mod midi;
 mod mix;
 mod model;
@@ -2115,6 +2116,7 @@ impl JamView {
             sub = sub.child(click_well);
         }
         row = row.child(lcd).child(div().flex_1().min_w(u(0.)));
+        let stack = self.avatar_stack(s, cx);
         let history = bar_well()
             .child(
                 ibtn("jam-undo", "undo-2", "Undo (Ctrl/⌘ + Z)", false, LIT)
@@ -2153,6 +2155,7 @@ impl JamView {
         if compact {
             row = row.child(Self::more_button(cx));
         } else {
+            row = row.children(stack);
             if roomy {
                 row = row.child(history).child(lamps).child(files);
             } else {
@@ -2784,7 +2787,12 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(l, top + 1., rr - l, bh), rgb(region_base(hue, t.mute)));
             q(a.r(l, top + 1., rr - l, NAME_H), rgb(tab));
             st.set((0., 0.));
-            region_fill(&mut q, a.r(l, top + 1. + NAME_H / 2., rr - l, bh - NAME_H / 2. - rad), hue, t.mute);
+            region_fill(
+                &mut q,
+                a.r(l, top + 1. + NAME_H / 2., rr - l, bh - NAME_H / 2. - rad),
+                hue,
+                t.mute,
+            );
             q(a.r(l, top + 1. + NAME_H / 2., rr - l, NAME_H / 2.), rgb(tab));
             st.set((rad, 1.));
             q(a.r(l, top + 1., rr - l, bh), alpha(hue, 0.85));
@@ -2847,7 +2855,11 @@ const REGION_R: f32 = 5.;
 /// The gradient's bottom colour: what a region's rounded base is filled with.
 fn region_base(hue: u32, muted: bool) -> u32 {
     let hue = if muted { mix(hue, 0x0080_8080, 0.6) } else { hue };
-    if light() { mix(hue, 0x00ff_ffff, 0.7) } else { mix(hue, 0x0000_0000, 0.58) }
+    if light() {
+        mix(hue, 0x00ff_ffff, 0.7)
+    } else {
+        mix(hue, 0x0000_0000, 0.58)
+    }
 }
 
 /// A region's body: a vertical gradient of its track colour (toward black in the dark themes, white in the light

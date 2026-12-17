@@ -2,13 +2,13 @@
 //! A scrub sends one `edit` op when the button goes up; the display follows the pointer meanwhile.
 
 use gpui::{
-    AppContext as _, Context, CursorStyle, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AppContext as _, Context, CursorStyle, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 use pf_core::jam::state::JamCmd;
 
 use super::model::Song;
-use super::{JamView, LCD_TEXT, un, u};
+use super::{JamView, LCD_TEXT, u, un};
 use crate::mixer::look::tint;
 use crate::widgets::TextInput;
 

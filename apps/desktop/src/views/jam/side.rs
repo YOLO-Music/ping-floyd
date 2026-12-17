@@ -365,9 +365,10 @@ impl JamView {
                         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Song chat"))
                         .child(
                             div().flex().child(Self::bell_button(cx)).child(
-                            ibtn("jam-chat-x", "x", "Close the song chat", false, LIT)
-                                .on_click(cx.listener(|s, _, window, cx| s.toggle_chat(window, cx))),
-                        )),
+                                ibtn("jam-chat-x", "x", "Close the song chat", false, LIT)
+                                    .on_click(cx.listener(|s, _, window, cx| s.toggle_chat(window, cx))),
+                            ),
+                        ),
                 )
                 .child(
                     div()
@@ -520,7 +521,8 @@ impl gpui::EventEmitter<SongBell> for JamView {}
 impl JamView {
     /// The song chat's channel while its panel is open (what the notifier counts as looked at).
     pub fn song_chat_open(&self) -> Option<String> {
-        self.chan_name().filter(|_| self.side == Side::Chat && self.song.is_some())
+        self.chan_name()
+            .filter(|_| self.side == Side::Chat && self.song.is_some())
     }
 
     /// The open song's id and name.

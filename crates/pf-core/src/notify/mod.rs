@@ -433,7 +433,9 @@ impl<S: Storage> Notifier<S> {
         }
         // a song's chat, as it comes: the history it was opened with is only counted
         for c in &chat.songs {
-            let Some(id) = c.name.strip_prefix("jam:") else { continue };
+            let Some(id) = c.name.strip_prefix("jam:") else {
+                continue;
+            };
             let first = !self.newest.contains_key(&c.name);
             let last = self.newest.entry(c.name.clone()).or_default();
             let mut seen: Vec<&MessageVm> = news(&c.messages, last).collect();
@@ -460,7 +462,11 @@ impl<S: Storage> Notifier<S> {
         let (dm, channel, here) = match target {
             Target::Channel(c) => (false, c.as_str(), self.view.channel.as_deref() == Some(c)),
             Target::Dm(with) => (true, "", self.view.dm.as_ref() == Some(with)),
-            Target::Song(_) => (false, song.as_str(), self.view.channel.as_deref() == Some(song.as_str())),
+            Target::Song(_) => (
+                false,
+                song.as_str(),
+                self.view.channel.as_deref() == Some(song.as_str()),
+            ),
             Target::Schedule | Target::Room(_) => return, // not chat messages
         };
         let a = alert_of(AlertIn {

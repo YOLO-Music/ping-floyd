@@ -315,7 +315,10 @@ fn a_songs_chat_alerts_by_its_own_bell_and_its_history_never_does() {
     n.feed(URL, &with(vec![]), T0); // the welcome
     n.view.away = true;
     let old = vec![msg(T0 - 5, "ann", "earlier", false)];
-    assert_eq!(n.feed(URL, &with(vec![channel("jam:s1", old.clone(), 1, 0)]), T0), Alerts::default());
+    assert_eq!(
+        n.feed(URL, &with(vec![channel("jam:s1", old.clone(), 1, 0)]), T0),
+        Alerts::default()
+    );
     let mut now = old;
     now.push(msg(T0 + 10, "ann", "nice take", false));
     let a = n.feed(URL, &with(vec![channel("jam:s1", now.clone(), 2, 0)]), T0 + 10);
@@ -329,7 +332,12 @@ fn a_songs_chat_alerts_by_its_own_bell_and_its_history_never_does() {
         Alerts::default()
     );
     now.push(msg(T0 + 20_000, "ann", "@me look", true));
-    assert_eq!(n.feed(URL, &with(vec![channel("jam:s1", now, 4, 1)]), T0 + 20_000).toasts.len(), 1);
+    assert_eq!(
+        n.feed(URL, &with(vec![channel("jam:s1", now, 4, 1)]), T0 + 20_000)
+            .toasts
+            .len(),
+        1
+    );
     // the song default (User settings' Song chats)
     n.st.set("songLevel", "none");
     assert_eq!(n.level_of(URL, "jam:s2"), Level::Nothing);

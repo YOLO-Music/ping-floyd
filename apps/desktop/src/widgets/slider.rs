@@ -56,7 +56,16 @@ pub fn slider(
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
-    slider_tinted(id, label, value, range, on_change, window, cx, crate::palette::pal().accent)
+    slider_tinted(
+        id,
+        label,
+        value,
+        range,
+        on_change,
+        window,
+        cx,
+        crate::palette::pal().accent,
+    )
 }
 
 /// `slider` with its fill in `fill` (a jam track's colour).
@@ -161,12 +170,7 @@ pub fn slider_tinted(
                 .rounded_full()
                 .overflow_hidden()
                 .bg(rgb(crate::mixer::look::well_color()))
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(frac as f32))
-                        .bg(rgb(fill)),
-                ),
+                .child(div().h_full().w(gpui::relative(frac as f32)).bg(rgb(fill))),
         )
         .child(
             canvas(

@@ -118,14 +118,22 @@ impl JamWatch {
             let found = if n(note, "ts") == Some(changed) {
                 let ping = pings(s(note, "text").unwrap_or(""));
                 let by = s(note, "by").unwrap_or(who);
-                let what = if ping { "mentioned you in a note on" } else { "added a note to" };
+                let what = if ping {
+                    "mentioned you in a note on"
+                } else {
+                    "added a note to"
+                };
                 Some((ping, format!("{by} {what} {name}")))
             } else {
                 reply.filter(|r| n(r, "ts") == Some(changed)).map(|r| {
                     let mine_note = note.get("id").is_some_and(|id| mine.is_some_and(|m| m.contains(id)));
                     let ping = mine_note || pings(s(r, "text").unwrap_or(""));
                     let by = s(r, "by").unwrap_or(who);
-                    let what = if ping { "replied to a note on" } else { "replied in a note on" };
+                    let what = if ping {
+                        "replied to a note on"
+                    } else {
+                        "replied in a note on"
+                    };
                     (ping, format!("{by} {what} {name}"))
                 })
             };

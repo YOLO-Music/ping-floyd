@@ -145,7 +145,9 @@ impl Shell {
     pub(super) fn notify_view(&mut self, cx: &gpui::App) {
         let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         // the song chat beside the tracks counts as read while it is open
-        let song = (self.pane == super::Pane::Jam).then(|| self.jam.read(cx).song_chat_open()).flatten();
+        let song = (self.pane == super::Pane::Jam)
+            .then(|| self.jam.read(cx).song_chat_open())
+            .flatten();
         let view = View {
             away: self.notify_ui.core.view.away,
             channel: song.or_else(|| channel.filter(|_| self.channel_shown())),
@@ -618,7 +620,9 @@ impl Shell {
     }
 
     fn song_bell_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, name)) = self.jam.read(cx).song_label() else { return };
+        let Some((id, name)) = self.jam.read(cx).song_label() else {
+            return;
+        };
         let channel = format!("jam:{id}");
         self.open_modal(
             format!("Notifications for ♫ {name}"),
@@ -630,7 +634,11 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_color(rgb(pal().muted)).child("The song's chat and its notes."))
+                    .child(
+                        div()
+                            .text_color(rgb(pal().muted))
+                            .child("The song's chat and its notes."),
+                    )
                     .child(Self::levels_row(
                         "song",
                         &url,
