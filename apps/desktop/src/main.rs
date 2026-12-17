@@ -123,9 +123,11 @@ fn main() -> anyhow::Result<()> {
     if args.profile.is_some() && !args.mute_audio {
         return Err(anyhow!("--profile is for test copies: add --mute-audio"));
     }
-    if (args.open_settings.is_some() || args.open_jam.is_some() || args.jam_mode.is_some()) && !args.mute_audio {
+    if (args.smoke.is_some() || args.open_settings.is_some() || args.open_jam.is_some() || args.jam_mode.is_some())
+        && !args.mute_audio
+    {
         return Err(anyhow!(
-            "--open-settings, --open-jam and --jam-mode are for test copies: add --mute-audio"
+            "--open-settings, --open-jam, --jam-mode and --smoke are for test copies: add --mute-audio"
         ));
     }
     let base = settings_base().context("no settings folder")?;
@@ -282,6 +284,7 @@ fn main() -> anyhow::Result<()> {
                 settings: args.open_settings,
                 jam: args.open_jam,
                 mode: args.jam_mode,
+                smoke: args.smoke,
             },
             exit_after_first_frame: args.exit_after_first_frame,
         };
