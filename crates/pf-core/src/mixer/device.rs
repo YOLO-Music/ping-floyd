@@ -46,10 +46,18 @@ impl Mixer {
             // input devices only: the strips read inputs
             MixerCommand::Devices(list) => {
                 self.devices = Some(list.into_iter().filter(|d| d.inputs > 0).collect());
-                self.reopen().into_iter().collect() // the device's input count is known now
+                // the device's channel counts are known now: open them, and the saved output pair
+                let mut out: Vec<EngineChange> = self.reopen().into_iter().collect();
+                out.push(self.monitor_change());
+                out
             }
             MixerCommand::Device(id) => self.pick_device(&id, st),
             MixerCommand::Channel { strip, channel } => self.pick_channel(strip, channel, st),
+            MixerCommand::Output(first) if first % 2 == 0 && first + 1 < self.open_outputs() => {
+                self.first_output = first;
+                st.set("monitorOutput", &first.to_string());
+                vec![self.monitor_change()]
+            }
             _ => vec![],
         }
     }
@@ -72,6 +80,11 @@ impl Mixer {
         }
         self.save_inputs(st);
         let mut out = vec![self.layout()];
+        if self.first_output + 1 >= d.outputs.min(CHANNELS) {
+            self.first_output = 0;
+            st.set("monitorOutput", "0");
+            out.push(self.monitor_change());
+        }
         out.extend(self.reopen());
         out
     }
@@ -107,6 +120,25 @@ impl Mixer {
     /// The input channels to open: the device's own count, up to In 8; two until it is listed.
     pub(super) fn open_inputs(&self) -> u16 {
         self.current_device().map_or(2, |d| d.inputs.min(CHANNELS))
+    }
+
+    /// The output channels to open: the device's own count, up to Out 8; two until it is listed.
+    pub(super) fn open_outputs(&self) -> u16 {
+        self.current_device().map_or(2, |d| d.outputs.clamp(2, CHANNELS))
+    }
+
+    /// The output pairs friends and Hear can play on, as chips: Out 1 + 2, Out 3 + 4…
+    pub(super) fn outputs_vm(&self) -> Vec<InputChoiceVm> {
+        if self.current_device().is_none() {
+            return vec![];
+        }
+        (0..self.open_outputs() / 2)
+            .map(|k| InputChoiceVm {
+                channel: Some(k * 2),
+                text: format!("Out {} + {}", k * 2 + 1, k * 2 + 2),
+                picked: self.first_output == k * 2,
+            })
+            .collect()
     }
 
     pub(super) fn devices_vm(&self) -> (Vec<DeviceChoiceVm>, Option<String>) {

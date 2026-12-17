@@ -85,6 +85,7 @@ fn start_audio(
         engine,
         mute_audio,
         saved,
+        friends: None,
     };
     (wiring, call)
 }
@@ -142,6 +143,15 @@ fn main() -> anyhow::Result<()> {
         core.commands.clone(),
         media.clone(),
     );
+    let friends = pf_desktop::mixer::FriendsLink {
+        commands: core.commands.clone(),
+        people: core.people.clone(),
+        room: core.room.clone(),
+    };
+    let mixer = pf_desktop::mixer::MixerWiring {
+        friends: Some(friends),
+        ..mixer
+    };
     let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture, media);
     let (share, share_task) = pf_core::spawn_share(capture);
     runtime.spawn(share_task);

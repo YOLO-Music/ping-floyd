@@ -37,7 +37,10 @@ fn a_first_launch_has_one_voice_strip_with_its_gate_off_and_protect_on() {
     assert!(!s.instrument);
     assert_eq!(s.gate, Some((false, -50.0)));
     assert_eq!(s.input, EngineInput::Stereo(0));
-    assert!(start.contains(&EngineChange::Monitor { on: false }));
+    assert!(start.contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
     assert!(start.contains(&EngineChange::Protect { on: true }));
     assert_eq!(
         Mixer::load(&st).apply(C::Resync, &st),
@@ -149,10 +152,16 @@ fn listen_and_solo_drive_the_monitor_and_are_never_saved() {
     let mut m = Mixer::load(&st);
     let s = StripId(0);
     let out = m.apply(C::Listen { strip: s, on: true }, &st);
-    assert!(out.contains(&EngineChange::Monitor { on: true }));
+    assert!(out.contains(&EngineChange::Monitor {
+        on: true,
+        first_output: 0
+    }));
     assert!(st.get("inputs").is_none(), "Listen alone saves nothing");
     let out = m.apply(C::Listen { strip: s, on: false }, &st);
-    assert!(out.contains(&EngineChange::Monitor { on: false }));
+    assert!(out.contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
     m.apply(C::Solo { strip: s, on: true }, &st);
     assert!(Mixer::load(&st).vm().strips.iter().all(|s| !s.listen && !s.solo));
     let out = m.apply(C::Mute { strip: s, on: true }, &st);
@@ -170,7 +179,13 @@ fn listen_and_solo_drive_the_monitor_and_are_never_saved() {
         &st,
     );
     let out = m.apply(C::Closed, &st);
-    assert_eq!(out.last(), Some(&EngineChange::Monitor { on: false }));
+    assert_eq!(
+        out.last(),
+        Some(&EngineChange::Monitor {
+            on: false,
+            first_output: 0
+        })
+    );
     assert!(!m.vm().strips[0].listen);
 }
 
@@ -468,7 +483,10 @@ async fn the_task_starts_the_engine_then_follows_commands() {
     assert!(matches!(core.engine.recv().await, Some(EngineChange::Strips(_))));
     assert!(matches!(
         core.engine.recv().await,
-        Some(EngineChange::Monitor { on: false })
+        Some(EngineChange::Monitor {
+            on: false,
+            first_output: 0
+        })
     ));
     assert!(matches!(
         core.engine.recv().await,
@@ -555,6 +573,7 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
             others: others.iter().map(|o| (*o).into()).collect(),
             shared,
             inputs: 2,
+            outputs: 2,
         })
     };
     let add = |label: &str, low_latency| C::AddInput {
@@ -687,6 +706,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
             others: vec![],
             shared: true,
             inputs: 2,
+            outputs: 2,
         }))
     );
     assert!(m.vm().devices[1].picked);
@@ -983,4 +1003,47 @@ fn a_strip_preset_fits_its_own_kind_and_keeps_the_strips_place() {
     assert_eq!(v.fader_text, "0.0 dB", "without looks, the fader stays");
     assert_ne!(v.name, "Lead");
     assert_eq!(vm.strips.len(), 3);
+}
+
+#[test]
+fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_gone() {
+    use pf_core::AudioDevice;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let dev = |id: &str, outputs| AudioDevice {
+        id: id.into(),
+        name: id.into(),
+        inputs: 2,
+        outputs,
+    };
+    m.apply(C::Devices(vec![dev("18i20", 10), dev("2i2", 2)]), &st);
+    let out = m.apply(C::Device("18i20".into()), &st);
+    assert!(
+        out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.outputs == 8)),
+        "the device's outputs, up to 8"
+    );
+    let texts: Vec<_> = m.vm().outputs.iter().map(|o| o.text.clone()).collect();
+    assert_eq!(texts, ["Out 1 + 2", "Out 3 + 4", "Out 5 + 6", "Out 7 + 8"]);
+    assert_eq!(
+        m.apply(C::Output(2), &st),
+        [EngineChange::Monitor {
+            on: false,
+            first_output: 2
+        }]
+    );
+    assert!(m.vm().outputs[1].picked);
+    assert!(m.apply(C::Output(3), &st).is_empty(), "pairs start on odd outputs");
+    assert!(m.apply(C::Output(8), &st).is_empty(), "past the device's");
+    // saved, and on a device without it: Out 1 + 2
+    assert!(Mixer::load(&st).start().contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
+    let out = m.apply(C::Device("2i2".into()), &st);
+    assert!(out.contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
+    assert!(m.vm().outputs[0].picked);
 }
