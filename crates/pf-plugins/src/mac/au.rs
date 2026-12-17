@@ -1,20 +1,22 @@
 //! Finding Audio Units and one instance of one: made, set up and restored on the UI thread (ADR-030).
 
+use std::ffi::c_void;
 use std::fmt;
 use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering, fence};
 
 use objc2::rc::autoreleasepool;
 use objc2_audio_toolbox::{
     AUParameterListenerNotify, AUParameterSet, AURenderCallbackStruct, AudioComponent, AudioComponentCopyName,
     AudioComponentDescription, AudioComponentFindNext, AudioComponentFlags, AudioComponentGetDescription,
-    AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitGetParameter, AudioUnitInitialize,
-    AudioUnitParameter, AudioUnitParameterInfo, AudioUnitParameterOptions, AudioUnitParameterUnit,
-    AudioUnitUninitialize, kAUParameterListener_AnyParameter, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_Latency,
-    kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo, kAudioUnitProperty_SetRenderCallback,
-    kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output,
-    kAudioUnitType_Effect, kAudioUnitType_MusicEffect,
+    AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitAddPropertyListener,
+    AudioUnitGetParameter, AudioUnitInitialize, AudioUnitParameter, AudioUnitParameterInfo, AudioUnitParameterOptions,
+    AudioUnitParameterUnit, AudioUnitUninitialize, kAUParameterListener_AnyParameter, kAudioUnitProperty_ClassInfo,
+    kAudioUnitProperty_Latency, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo,
+    kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global,
+    kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitType_Effect, kAudioUnitType_MusicEffect,
 };
 use objc2_core_audio_types::{
     AudioStreamBasicDescription, kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagsNativeFloatPacked,
@@ -31,6 +33,7 @@ use super::{property, set_property};
 use crate::error::Error;
 use crate::error::check;
 use crate::plugin::{ParamId, PluginState};
+use vst3::Steinberg::Vst::RestartFlags_;
 
 /// An Audio Unit's identity: its type, subtype and maker codes, as `auval` shows them (`aumf T3K0 TFTF`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,6 +135,26 @@ pub struct AuPlugin {
     sample_rate_hz: f64,
     /// Cloned into each `AuProcessor`: more than one count means one is still out.
     out: Arc<()>,
+    /// What the property listeners saw change since the engine last asked: VST3's `RestartFlags` bits.
+    restart: Arc<AtomicI32>,
+}
+
+/// The properties whose change needs the engine to set the plug-in up again, and the VST3 restart flag each
+/// raises.
+const RESTART_ON: [(u32, i32); 2] = [
+    (kAudioUnitProperty_Latency, RestartFlags_::kLatencyChanged as i32),
+    (kAudioUnitProperty_StreamFormat, RestartFlags_::kIoChanged as i32),
+];
+
+/// The property listener: may run on any thread, the audio one included, so it only sets a bit.
+pub(super) unsafe extern "C-unwind" fn changed(refcon: NonNull<c_void>, _: AudioUnit, id: u32, _: u32, _: u32) {
+    // SAFETY: the refcon is the plug-in's `restart`, kept alive while the listener is registered (or leaked).
+    let restart = unsafe { refcon.cast::<AtomicI32>().as_ref() };
+    for (prop, flag) in RESTART_ON {
+        if id == prop {
+            restart.fetch_or(flag, Ordering::Relaxed);
+        }
+    }
 }
 
 impl AuPlugin {
@@ -160,7 +183,15 @@ impl AuPlugin {
             au,
             sample_rate_hz: 48_000.0,
             out: Arc::new(()),
+            restart: Arc::new(AtomicI32::new(0)),
         };
+        for (prop, _) in RESTART_ON {
+            // SAFETY: a live instance; the refcon is `restart`, alive until after the instance is disposed.
+            let r = unsafe {
+                AudioUnitAddPropertyListener(au, prop, Some(changed), Arc::as_ptr(&p.restart).cast_mut().cast())
+            };
+            check(r, "AudioUnitAddPropertyListener")?;
+        }
         p.configure(48_000.0, DEFAULT_FRAMES, None)?;
         Ok(p)
     }
@@ -403,10 +434,20 @@ impl AuPlugin {
         if Arc::strong_count(&self.out) > 1 {
             return Err(Error::ProcessorInUse);
         }
+        // `strong_count` is a relaxed load: see the last processor's drop before uninitialising under it.
+        fence(Ordering::Acquire);
         let mut p = AuProcessor::new(self.au, max_frames, self.out.clone());
         let (ins, outs) = self.configure(sample_rate_hz, max_frames, Some(p.input()))?;
         p.set_channels(ins, outs);
+        // The engine sets everything up from here, including what `configure` itself changed.
+        self.restart.store(0, Ordering::Relaxed);
         Ok(p)
+    }
+
+    /// What changed since the last call (or `activate`), as VST3's `RestartFlags` bits: `kLatencyChanged`
+    /// (re-read `latency_frames`), `kIoChanged` (its channels changed: `activate` again). 0 when nothing did.
+    pub fn take_restart_flags(&self) -> i32 {
+        self.restart.swap(0, Ordering::Relaxed)
     }
 
     /// Opens the plug-in's editor in its own window, or brings it to the front. Its × hides it. Main thread only.
@@ -430,9 +471,12 @@ impl Drop for AuPlugin {
         self.close_editor();
         if Arc::strong_count(&self.out) > 1 {
             // A processor is still out (the engine must drop it first): leak the instance rather than dispose of
-            // it under the audio thread.
+            // it under the audio thread, and the flag its listeners write.
+            std::mem::forget(self.restart.clone());
             return;
         }
+        // `strong_count` is a relaxed load: see the last processor's drop before disposing under it.
+        fence(Ordering::Acquire);
         // SAFETY: a live instance on the UI thread; no processor is out and the editor is gone.
         unsafe {
             AudioUnitUninitialize(self.au);

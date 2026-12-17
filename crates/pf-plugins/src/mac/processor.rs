@@ -86,7 +86,8 @@ impl AuProcessor {
 
     /// Runs one block: `input`'s channels into the AU's input (the last one repeated, or silence when none), its
     /// output into `output`'s channels (its last channel repeated). Every channel of `output` is the block's
-    /// length; `input` channels shorter than that are padded with silence. On an error `output` is silence.
+    /// length; `input` channels shorter than that are padded with silence. On an error, or a sample that
+    /// isn't finite, `output` is silence.
     pub fn process(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), Error> {
         let frames = output.first().map_or(0, |c| c.len());
         if frames > self.max_frames {
@@ -141,6 +142,12 @@ impl AuProcessor {
             let src = unsafe { std::slice::from_raw_parts(b.mData.cast::<f32>(), n) };
             out[..n].copy_from_slice(src);
             out[n..].fill(0.0);
+        }
+        // A NaN or infinity from the plug-in would poison everything after it: drop the block.
+        if !output.iter().all(|c| c.iter().all(|s| s.is_finite())) {
+            for c in output.iter_mut() {
+                c.fill(0.0);
+            }
         }
         Ok(())
     }

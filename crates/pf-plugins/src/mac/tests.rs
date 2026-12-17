@@ -146,3 +146,44 @@ fn tone3000_loads_renders_and_restores() {
     drop(p);
     state_round_trip(tone3000(), param, 1e-3);
 }
+
+#[test]
+fn a_block_that_comes_out_non_finite_is_silenced() {
+    let mut p = AuPlugin::new(au_delay()).unwrap();
+    let mut proc = p.activate(RATE, N).unwrap();
+    let (mut l, mut r) = ([1f32; N], [1f32; N]);
+    // AUDelay passes its dry input through, NaN included.
+    proc.process(&[&[f32::NAN; N]], &mut [&mut l, &mut r]).unwrap();
+    assert!(l.iter().chain(&r).all(|&s| s == 0.0));
+}
+
+#[test]
+fn listeners_flag_a_latency_or_format_change_until_taken() {
+    use objc2_audio_toolbox::{kAudioUnitProperty_Latency, kAudioUnitScope_Global};
+    use std::sync::atomic::AtomicI32;
+    use vst3::Steinberg::Vst::RestartFlags_::{kIoChanged, kLatencyChanged};
+
+    // `new` sets its formats with the listeners already on: proof they're registered.
+    let mut p = AuPlugin::new(au_delay()).unwrap();
+    assert_eq!(p.take_restart_flags() & kIoChanged as i32, kIoChanged as i32);
+    let _proc = p.activate(RATE, N).unwrap();
+    assert_eq!(
+        p.take_restart_flags(),
+        0,
+        "activate's own changes are already taken into account"
+    );
+
+    let flag = AtomicI32::new(0);
+    let refcon = std::ptr::NonNull::from(&flag).cast();
+    // SAFETY: the listener only reads its refcon, a live AtomicI32.
+    unsafe {
+        au::changed(
+            refcon,
+            std::ptr::null_mut(),
+            kAudioUnitProperty_Latency,
+            kAudioUnitScope_Global,
+            0,
+        );
+    };
+    assert_eq!(flag.load(std::sync::atomic::Ordering::Relaxed), kLatencyChanged as i32);
+}
