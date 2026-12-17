@@ -495,7 +495,7 @@ impl Shell {
     }
 
     /// The message box with its Aa and emoji buttons and, while open, the formatting bar over it.
-    pub(super) fn render_composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_composer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div().flex().flex_col();
         if self.compose.bar {
             let active = self.message.read(cx).active();
@@ -505,6 +505,10 @@ impl Shell {
         let clip = box_btn("file-btn", "Send a file", false)
             .child(crate::widgets::icon("paperclip", 20., rgb(p.muted)))
             .on_click(cx.listener(|_, _, _, cx| Shell::pick_files(cx)));
+        let gif = box_btn("gif-btn", "GIF", false)
+            .font_weight(gpui::FontWeight::BOLD)
+            .child("GIF")
+            .on_click(cx.listener(|s, _, w, cx| s.gif_dialog(w, cx)));
         let aa = box_btn("aa", "Formatting", self.compose.bar)
             .font_weight(gpui::FontWeight::BOLD)
             .child("Aa")
@@ -539,11 +543,18 @@ impl Shell {
                 .gap(gpui::rems(2. / 16.))
                 .pr(gpui::rems(6. / 16.))
                 .rounded(gpui::rems(8. / 16.))
+                .border_2()
+                .border_color(if self.message.focus_handle(cx).contains_focused(window, cx) {
+                    rgb(p.focus).into()
+                } else {
+                    gpui::transparent_black()
+                })
                 .bg(rgb(p.input))
-                .child(clip)
                 .child(boxed)
                 .child(aa)
                 .child(smiley)
+                .child(gif)
+                .child(clip)
                 .children(picker),
         )
     }
