@@ -319,6 +319,13 @@ fn join_signed_in(core: &Core) {
     core.commands.send(Command::Join(Box::new(req))).unwrap();
 }
 
+fn answer(url: &str, identity: Option<&str>) -> Command {
+    Command::Identity {
+        url: RoomUrl(url.into()),
+        identity: identity.map(Into::into),
+    }
+}
+
 async fn refused_private(net: &mut FakeNet) -> Value {
     let mut s = net.accept().await.unwrap();
     let join = next_json(&mut s).await;
@@ -338,7 +345,11 @@ async fn a_private_server_refusal_asks_once_for_a_fresh_identity_and_joins_with_
         Some(Event::IdentityNeeded(RoomUrl("ws://x/room/jam".into())))
     );
     assert_eq!(core.room.borrow().phase, Phase::Connecting, "not failed while it waits");
-    core.commands.send(Command::Identity(Some("fresh".into()))).unwrap();
+    // an answer for another room (a join since, now refused too) is not ours
+    core.commands.send(answer("ws://y/room/other", Some("theirs"))).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(net.accept_now().is_none(), "another room's identity is not used");
+    core.commands.send(answer("ws://x/room/jam", Some("fresh"))).unwrap();
     let mut s = net.accept().await.unwrap();
     assert_eq!(next_json(&mut s).await["identity"], "fresh");
     s.to_client.send(welcome(5, "s1", false)).unwrap();
@@ -353,7 +364,7 @@ async fn a_private_server_refusal_asks_once_for_a_fresh_identity_and_joins_with_
     join_signed_in(&core);
     refused_private(&mut net).await;
     assert!(matches!(core.events.recv().await, Some(Event::IdentityNeeded(_))));
-    core.commands.send(Command::Identity(Some("fresh".into()))).unwrap();
+    core.commands.send(answer("ws://x/room/jam", Some("fresh"))).unwrap();
     refused_private(&mut net).await;
     let r = core
         .room
@@ -377,7 +388,7 @@ async fn a_private_server_refusal_fails_when_no_identity_comes() {
     assert_eq!(core.room.borrow().phase, Phase::Connecting);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(matches!(core.room.borrow().phase, Phase::Failed(_)));
-    core.commands.send(Command::Identity(Some("late".into()))).unwrap();
+    core.commands.send(answer("ws://x/room/jam", Some("late"))).unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(net.accept_now().is_none(), "a late answer is ignored");
 
@@ -385,7 +396,7 @@ async fn a_private_server_refusal_fails_when_no_identity_comes() {
     join_signed_in(&core);
     refused_private(&mut net).await;
     assert!(matches!(core.events.recv().await, Some(Event::IdentityNeeded(_))));
-    core.commands.send(Command::Identity(None)).unwrap();
+    core.commands.send(answer("ws://x/room/jam", None)).unwrap();
     core.room
         .wait_for(|r| matches!(r.phase, Phase::Failed(_)))
         .await

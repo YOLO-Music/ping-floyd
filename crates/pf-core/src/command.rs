@@ -54,6 +54,6 @@ pub enum Command {
     },
     /// Change our name.
     Rename(String),
-    /// The answer to [`crate::Event::IdentityNeeded`]: a fresh signed identity, or `None` when there is none.
-    Identity(Option<String>),
+    /// The answer to [`crate::Event::IdentityNeeded`] for `url`: a fresh signed identity, or `None` when there is none.
+    Identity { url: RoomUrl, identity: Option<String> },
 }

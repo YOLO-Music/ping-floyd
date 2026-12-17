@@ -245,7 +245,11 @@ impl<S: Socket, C: Clock> Store<S, C> {
                 });
             }
             Command::Rename(name) => self.send(&ClientMsg::Rename { name }),
-            Command::Identity(identity) => self.identity(identity),
+            Command::Identity { url, identity } => {
+                if self.req.as_ref().is_some_and(|r| r.url == url) {
+                    self.identity(identity);
+                }
+            }
         }
     }
 
@@ -493,12 +497,10 @@ impl<S: Socket, C: Clock> Store<S, C> {
 
     /// The answer to `Event::IdentityNeeded` (`None` too when it came late): join again with it, or fail as refused.
     fn identity(&mut self, identity: Option<String>) {
-        if !matches!(self.link, Link::Identity { .. }) {
+        let Link::Identity { refused, .. } = &self.link else {
             return; // not asked, or a Join or Leave since
-        }
-        let Link::Identity { refused, .. } = std::mem::replace(&mut self.link, Link::Down) else {
-            return;
         };
+        let refused = refused.clone();
         match (identity, self.req.take()) {
             (Some(id), Some(mut req)) => {
                 req.identity = Some(id);
