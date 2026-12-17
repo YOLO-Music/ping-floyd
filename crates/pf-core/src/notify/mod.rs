@@ -175,6 +175,8 @@ pub struct View {
 pub enum Target {
     Channel(String),
     Dm(MemberId),
+    /// The scheduled jams' dialog (a reminder).
+    Schedule,
 }
 
 /// A desktop notification to show. `silent` when our own sound plays with it.
@@ -417,6 +419,7 @@ impl<S: Storage> Notifier<S> {
         let (dm, channel, here) = match target {
             Target::Channel(c) => (false, c.as_str(), self.view.channel.as_deref() == Some(c)),
             Target::Dm(with) => (true, "", self.view.dm.as_ref() == Some(with)),
+            Target::Schedule => return, // a reminder, never a chat message
         };
         let a = alert_of(AlertIn {
             level: if dm {
@@ -443,6 +446,7 @@ impl<S: Storage> Notifier<S> {
         let (title, tag) = match target {
             Target::Dm(with) => (format!("{} (direct message)", m.name), format!("dm-{}", with.0)),
             Target::Channel(c) => (format!("{} in #{c}", m.name), format!("chat-{c}")),
+            Target::Schedule => return,
         };
         if !a.notify || now.saturating_sub(self.toast_at.get(&tag).copied().unwrap_or(0)) < TOAST_GAP_MS {
             return;

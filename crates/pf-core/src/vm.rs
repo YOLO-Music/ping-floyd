@@ -77,6 +77,8 @@ pub struct RoomVm {
     pub sounds: Option<SoundsVm>,
     /// Baby talk's seed while it's on: everyone's baby picture comes from it and the name.
     pub baby_seed: Option<u32>,
+    /// The room's scheduled jams.
+    pub schedule: crate::schedule::ScheduleVm,
 }
 revised!(RoomVm);
 
@@ -346,4 +348,6 @@ pub enum Event {
     Effects(Vec<crate::helpers::beth::Effect>),
     /// An admin turned baby talk on or off just now (never the welcome): its fanfare.
     Babytalk(bool),
+    /// A scheduled jam you're going to (or may) starts in 10 minutes: a chat notice and a notification.
+    Reminder(crate::schedule::Reminder),
 }
