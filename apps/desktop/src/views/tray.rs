@@ -2,7 +2,6 @@
 //! Unmute, the update), the window's close button hiding the app to it, and the Dock icon. Windows' tray icon plugs
 //! into `platform::Tray`; until then `platform::HAS_TRAY` is false there and the close button quits.
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Subscription, Window};
-use pf_core::Command;
 use tokio::sync::mpsc;
 
 use super::Shell;
@@ -111,6 +110,26 @@ fn placement(menu_bar: bool, dock_icon: bool) -> (bool, bool) {
     (menu_bar, dock_icon || !menu_bar)
 }
 
+/// What the close button does.
+#[derive(Debug, PartialEq, Eq)]
+enum Close {
+    Quit,
+    Restart,
+    Hide,
+}
+
+/// Close button quits, or no tray to hide in: quit. Else hide, but an update installs only on a real quit, which a
+/// tray app rarely gets: out of voice, restart into it (main.ts's close handler).
+fn on_close(close_quits: bool, update_ready: bool, in_voice: bool) -> Close {
+    if close_quits || !platform::HAS_TRAY {
+        Close::Quit
+    } else if update_ready && !in_voice {
+        Close::Restart
+    } else {
+        Close::Hide
+    }
+}
+
 /// The shell's tray, set up once its window exists (`Shell::attach_window`).
 pub(super) struct TrayUi {
     window: AnyWindowHandle,
@@ -161,15 +180,12 @@ impl Shell {
 
     /// The window's close button (and ⌘W): `true` lets it close (and the app quit).
     fn close_main(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.prefs.close_quits || !platform::HAS_TRAY {
-            return true;
+        let ready = matches!(self.update, UpdateState::Ready { .. });
+        match on_close(self.prefs.close_quits, ready, self.room.call.voice.is_some()) {
+            Close::Quit => return true,
+            Close::Restart => self.updater.restart_to_update(),
+            Close::Hide => platform::hide_app(cx),
         }
-        // an update installs only on a real quit, which a tray app rarely gets: out of voice, X restarts into it
-        if matches!(self.update, UpdateState::Ready { .. }) && self.room.call.voice.is_none() {
-            self.updater.restart_to_update();
-            return false;
-        }
-        platform::hide_app(cx);
         false
     }
 
@@ -230,18 +246,10 @@ impl Shell {
     }
 
     fn tray_pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
-        let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
         match pick {
             Pick::Open => self.show_main(cx),
-            // as the buttons by your name: unmuting also undeafens
-            Pick::Mute => self.send_command(Command::SetMic {
-                muted: !muted,
-                deafened: deafened && !muted,
-            }),
-            Pick::Deafen => self.send_command(Command::SetMic {
-                muted,
-                deafened: !deafened,
-            }),
+            Pick::Mute => self.toggle_mute(),
+            Pick::Deafen => self.toggle_deafen(),
             Pick::Update => self.press_update(),
             Pick::MenuBar => self.toggle_menu_bar(cx),
             Pick::DockIcon => self.toggle_dock_icon(cx),
@@ -296,15 +304,9 @@ impl Shell {
     /// Start with the computer on or off: the Mac's login item (macOS may want the user's OK), Windows' Run key.
     pub(super) fn toggle_start_with_computer(&mut self, cx: &mut Context<Self>) {
         let on = !self.prefs.start_with_computer;
-        let done = if cfg!(target_os = "macos") {
-            platform::set_start_with_computer(on)
-                .map(|s| (s == LoginItem::NeedsApproval).then(|| platform::how_to_allow(Permission::LoginItem)))
-        } else {
-            crate::autostart::set(on).map(|()| None)
-        };
-        match done {
-            Ok(note) => {
-                self.notice = note;
+        match platform::set_start_with_computer(on) {
+            Ok(now) => {
+                self.notice = (now == LoginItem::NeedsApproval).then(|| platform::how_to_allow(Permission::LoginItem));
                 self.set_prefs(|p| p.start_with_computer = on, cx);
             }
             Err(e) => {
@@ -403,6 +405,27 @@ mod tests {
         for p in PICKS {
             assert_eq!(PICKS[p as usize], p, "PICKS is in the enum's order");
         }
+    }
+
+    #[test]
+    fn the_close_button_hides_restarts_into_an_update_or_quits() {
+        if !platform::HAS_TRAY {
+            assert_eq!(on_close(false, false, false), Close::Quit, "no tray to hide in");
+            return;
+        }
+        assert_eq!(on_close(false, false, false), Close::Hide);
+        assert_eq!(on_close(false, false, true), Close::Hide);
+        assert_eq!(
+            on_close(false, true, false),
+            Close::Restart,
+            "out of voice: into the update"
+        );
+        assert_eq!(
+            on_close(false, true, true),
+            Close::Hide,
+            "never in the middle of a call"
+        );
+        assert_eq!(on_close(true, true, true), Close::Quit, "Close button quits");
     }
 
     #[test]

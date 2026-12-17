@@ -59,6 +59,18 @@ impl Shell {
         self.send_command(Command::SetMic { muted, deafened });
     }
 
+    /// Mute or Unmute (here and in the tray); unmuting also undeafens, as today.
+    pub(super) fn toggle_mute(&mut self) {
+        let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
+        self.set_mic(!muted, deafened && !muted);
+    }
+
+    /// Deafen or Undeafen (here and in the tray).
+    pub(super) fn toggle_deafen(&mut self) {
+        let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
+        self.set_mic(muted, !deafened);
+    }
+
     /// The sidebar: room name and its buttons, channels, voice channels, then the voice panel and your row.
     #[allow(clippy::too_many_lines)]
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -225,9 +237,8 @@ impl Shell {
         if self.room.call.voice.is_some() {
             row = row
                 .child(
-                    icon_btn("mute", "🎙", if muted { "Unmute" } else { "Mute" }, Some(muted)).on_click(cx.listener(
-                        move |s, _, _, _| s.set_mic(!muted, deafened && !muted), // unmuting also undeafens, as today
-                    )),
+                    icon_btn("mute", "🎙", if muted { "Unmute" } else { "Mute" }, Some(muted))
+                        .on_click(cx.listener(|s, _, _, _| s.toggle_mute())),
                 )
                 .child(
                     icon_btn(
@@ -236,7 +247,7 @@ impl Shell {
                         if deafened { "Undeafen" } else { "Deafen" },
                         Some(deafened),
                     )
-                    .on_click(cx.listener(move |s, _, _, _| s.set_mic(muted, !deafened))),
+                    .on_click(cx.listener(|s, _, _, _| s.toggle_deafen())),
                 );
         }
         row = row.child(

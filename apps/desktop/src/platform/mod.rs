@@ -159,10 +159,10 @@ pub fn start_with_computer() -> LoginItem {
     LoginItem::Off
 }
 
-/// Turns Start with the computer on or off; it launches hidden (see `launched_at_login`). Not built off Mac yet.
+/// Turns Start with the computer on or off: Windows' Run key (`autostart`).
 #[cfg(not(target_os = "macos"))]
-pub fn set_start_with_computer(_on: bool) -> Result<LoginItem, String> {
-    Err("Start with the computer isn't built on this system yet.".into())
+pub fn set_start_with_computer(on: bool) -> Result<LoginItem, String> {
+    crate::autostart::set(on).map(|()| if on { LoginItem::On } else { LoginItem::Off })
 }
 
 /// Whether the OS started the app with the computer, so it opens hidden. Call while starting up.

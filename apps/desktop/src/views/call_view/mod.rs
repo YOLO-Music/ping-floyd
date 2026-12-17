@@ -542,6 +542,10 @@ impl Shell {
         }
         if matches!(a, CallAction::JoinVoice(_) | CallAction::RingJoin(_)) {
             self.voice_ui.show_chat = false;
+            // macOS turned the mic off for us: friends would hear silence, so say where to allow it (#1031)
+            if crate::platform::permission(crate::platform::Permission::Mic) == crate::platform::Access::Denied {
+                self.notice = Some(crate::platform::how_to_allow(crate::platform::Permission::Mic));
+            }
         }
         cx.notify();
     }

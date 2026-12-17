@@ -187,7 +187,10 @@ impl MenuBarItem {
         icon.setSize(NSSize::new(16., 16.));
         icon.setTemplate(true); // macOS tints it to the menu bar
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
-        let button = item.button(mtm)?;
+        let Some(button) = item.button(mtm) else {
+            NSStatusBar::systemStatusBar().removeStatusItem(&item);
+            return None;
+        };
         button.setImage(Some(&icon));
         button.setImagePosition(NSCellImagePosition::ImageLeft); // the title (the unread count) after it
         button.setToolTip(Some(&NSString::from_str(tooltip)));
