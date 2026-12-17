@@ -3,7 +3,8 @@
 # End-to-end test of install.sh (#964) on a Mac, against fake local releases: never GitHub, never /Applications.
 # Two throwaway certificates in a temp keychain (the search list is put back), a tiny "Ping Floyd Next.app" signed with
 # each and ad-hoc, served by a local HTTP server, installed into a temp folder. Run it alone: bash install-test.sh
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "install-test: line $LINENO failed: $BASH_COMMAND" >&2' ERR # CI saw a bare exit 1
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 kc=$tmp/test.keychain-db kcpw=$(openssl rand -hex 16) server='' fails=0

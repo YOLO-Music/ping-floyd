@@ -4434,7 +4434,6 @@ dependencies = [
  "pf-plugins",
  "pf-proto",
  "pf-rtc",
- "rubato",
  "semver",
  "serde",
  "serde_json",
@@ -4468,6 +4467,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pf-audio",
  "pf-audio-io",
+ "pf-files",
  "pf-plugins",
  "rtrb",
  "serde",
@@ -4481,6 +4481,7 @@ name = "pf-files"
 version = "0.0.0"
 dependencies = [
  "claxon",
+ "rubato",
  "serde_json",
  "symphonia",
  "thiserror 2.0.21",

@@ -1,5 +1,5 @@
 //! The mixer's engine side: `pf-core`'s [`EngineChange`]s onto `pf-engine`'s wire as it is on `rewrite`, the scanned
-//! plug-ins, and the levels for the 30 Hz meters. One engine per app: the call wiring takes its call bus from here.
+//! plug-ins, and the levels for the 30 Hz meters. One engine per app: calls take its call bus from here (`Engine::start`).
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use pf_core::{EngineChange, EngineInput, EngineMix, EngineSlot, EngineStrip, MixerCommand, Plugin};
+use pf_core::{EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, MixerCommand, Plugin};
 use pf_engine::{
-    Client, Config, EngineEvent, GateSpec, InputSpec, InsertSpec, MixSpec, Notice, Request, SlotSpec, StripSpec,
+    BackendKind, Client, Config, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, MixSpec, Notice, Request,
+    SlotSpec, StripSpec,
 };
 use tokio::sync::mpsc::UnboundedSender;
+
+use crate::call::Taps;
 
 /// How long one bundle may take to scan before it's skipped (a hung plug-in).
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -93,9 +96,28 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
     }
 }
 
-/// The request for `change`, or `None` where the wire has no word for it.
+/// The device the strips run on, on `backend`'s endpoints (`Null` for a test copy).
+fn pick(o: &EngineOpen, backend: BackendKind) -> InputPick {
+    InputPick {
+        label: o.label.clone(),
+        others: o.others.clone(),
+        backend,
+        output: None,
+        shared: o.shared,
+        // shortcut: no browser strips or friends' output picker in Next yet; both land with device settings
+        browser_mics: Vec::new(),
+        friends_output: String::new(),
+        sample_rate: 48_000,
+        // shortcut: 128 frames; the buffer picker lands with device settings
+        buffer: 128,
+        inputs: 2,
+        outputs: 2,
+    }
+}
+
+/// The request for `change`, or `None` where the wire has no word for it. Devices open on `backend`.
 #[must_use]
-pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>) -> Option<Request> {
+pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backend: BackendKind) -> Option<Request> {
     Some(match change {
         EngineChange::Strips(s) => Request::Strips {
             strips: s.iter().map(|s| strip(s, found)).collect(),
@@ -140,6 +162,14 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>) -> Opt
                 threshold_db: *threshold_db,
             },
         },
+        EngineChange::Open(o) => Request::OpenInput {
+            input: pick(o, backend),
+        },
+        EngineChange::Close => Request::Close,
+        EngineChange::Measure { output, input } => Request::Measure {
+            output: *output,
+            input: *input,
+        },
     })
 }
 
@@ -163,6 +193,20 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
             at: Some((strip, slot)),
             reason,
         }) if what == "insert" => Some(MixerCommand::InsertFailed { strip, slot, reason }),
+        Notice::Engine(EngineEvent::Picked { device, path, refused }) => {
+            Some(MixerCommand::Picked { device, path, refused })
+        }
+        Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "open" => {
+            Some(MixerCommand::DeviceProblem(reason))
+        }
+        Notice::Engine(EngineEvent::Ended { reason }) => Some(MixerCommand::DeviceProblem(reason)),
+        Notice::GaveUp => Some(MixerCommand::DeviceProblem(
+            "The audio engine kept crashing, so it stopped. Close and open the mixer to try again".into(),
+        )),
+        Notice::Engine(EngineEvent::RoundTrip { frames }) => Some(MixerCommand::Measured(Ok(frames))),
+        Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
+            Some(MixerCommand::Measured(Err(reason)))
+        }
         Notice::Bypassed { strip, slot, name } => Some(MixerCommand::InsertFailed {
             strip,
             slot,
@@ -188,31 +232,26 @@ pub struct Levels {
     pub protect_db: f32,
 }
 
-/// The app's one engine: started on first use (never with `--mute-audio`), fed the mixer's changes.
+/// The app's one engine, fed the mixer's changes; calls run on it too. `--mute-audio`: devices open on the null
+/// backend (no hardware, nothing out loud).
 #[derive(Default)]
 pub struct Engine {
-    /// Cloned out for each use, so a send blocked on the pipe never holds up the meters (the UI thread).
-    client: Mutex<Option<Arc<Client>>>,
+    client: Option<Arc<Client>>,
     found: Mutex<BTreeMap<String, Found>>,
+    mute_audio: bool,
 }
 
 impl Engine {
-    /// Starts `pf-engine` (beside the app's binary) if it isn't running. A failure is logged: the mixer still works,
-    /// silent.
-    /// Plug-in states and load failures go back to the mixer on `mixer`.
-    pub fn start(&self, state_dir: &Path, mixer: UnboundedSender<MixerCommand>) {
-        let Ok(mut c) = self.client.lock() else { return };
-        if c.is_some() {
-            return;
-        }
-        let Ok(exe) = std::env::current_exe() else { return };
+    /// Starts `pf-engine` (beside the app's binary), with what calls read of it. A failure is logged: the mixer still
+    /// works, silent, and there are no calls. Device news, plug-in states and load failures go to the mixer on `mixer`.
+    pub fn start(state_dir: &Path, mute_audio: bool, mixer: UnboundedSender<MixerCommand>) -> (Self, Option<Taps>) {
         let config = Config {
-            exe: exe.with_file_name(if cfg!(windows) { "pf-engine.exe" } else { "pf-engine" }),
+            exe: crate::call::engine_exe(),
             state_dir: state_dir.to_path_buf(),
             args: Vec::new(),
         };
-        match Client::start(config) {
-            Ok((client, notices)) => {
+        let (client, taps) = match Client::start(config) {
+            Ok((mut client, notices)) => {
                 std::thread::spawn(move || {
                     for n in notices {
                         if let Some(c) = to_command(n) {
@@ -220,19 +259,38 @@ impl Engine {
                         }
                     }
                 });
-                *c = Some(Arc::new(client));
+                let taps = Taps::take(&mut client);
+                (Some(Arc::new(client)), Some(taps))
             }
-            Err(e) => tracing::warn!("the audio engine didn't start: {e}"),
-        }
+            Err(e) => {
+                tracing::error!("the audio engine didn't start: {e}");
+                (None, None)
+            }
+        };
+        let engine = Self {
+            client,
+            found: Mutex::default(),
+            mute_audio,
+        };
+        (engine, taps)
     }
 
-    fn client(&self) -> Option<Arc<Client>> {
-        self.client.lock().ok()?.clone()
+    /// The running engine, for calls.
+    #[must_use]
+    pub fn client(&self) -> Option<Arc<Client>> {
+        self.client.clone()
     }
 
     /// Sends one change, if an engine runs and the wire has a word for it.
     pub fn apply(&self, change: &EngineChange) {
-        let request = self.found.lock().ok().and_then(|f| to_request(change, &f));
+        let backend = if self.mute_audio {
+            BackendKind::Null
+        } else if cfg!(target_os = "macos") {
+            BackendKind::CoreAudio
+        } else {
+            BackendKind::Wasapi // ASIO drivers are tried first
+        };
+        let request = self.found.lock().ok().and_then(|f| to_request(change, &f, backend));
         if let (Some(request), Some(c)) = (request, self.client()) {
             c.send(&request);
         }
@@ -355,7 +413,7 @@ mod tests {
                 Some(engine_slot("VST3-Old Juce-1a2b-3c4d")),
             ],
         };
-        let Some(Request::Strips { strips }) = to_request(&EngineChange::Strips(vec![s]), &f) else {
+        let Some(Request::Strips { strips }) = to_request(&EngineChange::Strips(vec![s]), &f, BackendKind::Null) else {
             panic!()
         };
         assert_eq!(strips[0].input, InputSpec::Mono(1));
@@ -374,7 +432,7 @@ mod tests {
             "a plug-in that isn't installed isn't loaded"
         );
         assert_eq!(
-            to_request(&EngineChange::Protect { on: false }, &f),
+            to_request(&EngineChange::Protect { on: false }, &f, BackendKind::Null),
             Some(Request::Protect { on: false })
         );
         let gate = EngineChange::Gate {
@@ -383,7 +441,7 @@ mod tests {
             threshold_db: -50.0,
         };
         assert!(matches!(
-            to_request(&gate, &f),
+            to_request(&gate, &f, BackendKind::Null),
             Some(Request::Gate {
                 strip: 0,
                 gate: GateSpec { on: true, .. }
@@ -401,12 +459,42 @@ mod tests {
             "today's format isn't sent"
         );
         assert_eq!(
-            to_request(&EngineChange::Monitor { on: true }, &f),
+            to_request(&EngineChange::Monitor { on: true }, &f, BackendKind::Null),
             Some(Request::Monitor {
                 on: true,
                 first_output: 0
             })
         );
+    }
+
+    #[test]
+    fn the_device_opens_through_the_engines_pick_on_the_backend_asked() {
+        let open = EngineChange::Open(EngineOpen {
+            label: "Line (Focusrite USB Audio)".into(),
+            others: vec!["Yeti".into()],
+            shared: false,
+        });
+        let Some(Request::OpenInput { input }) = to_request(&open, &found(), BackendKind::Null) else {
+            panic!()
+        };
+        assert_eq!(
+            (input.label.as_str(), input.backend, input.shared, input.sample_rate),
+            ("Line (Focusrite USB Audio)", BackendKind::Null, false, 48_000)
+        );
+        assert_eq!(input.others, ["Yeti"]);
+        assert_eq!(
+            to_request(&EngineChange::Close, &found(), BackendKind::Null),
+            Some(Request::Close)
+        );
+        let ended = Notice::Engine(EngineEvent::Ended {
+            reason: "It was unplugged".into(),
+        });
+        assert_eq!(
+            to_command(ended),
+            Some(MixerCommand::DeviceProblem("It was unplugged".into()))
+        );
+        let trip = Notice::Engine(EngineEvent::RoundTrip { frames: Some(300) });
+        assert_eq!(to_command(trip), Some(MixerCommand::Measured(Ok(Some(300)))));
     }
 
     #[test]

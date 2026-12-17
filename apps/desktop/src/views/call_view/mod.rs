@@ -636,7 +636,6 @@ impl Shell {
         window.focus(&field.focus_handle(cx), cx);
     }
 
-    /// The sidebar's voice channels and who is in each, and the quick popover when one is open.
     /// A new roster's knock or door, before it replaces ours (`set_people`), so none waits for a frame.
     pub(super) fn voice_roster(&mut self, next: &PeopleVm) {
         let deafened = my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
@@ -644,14 +643,15 @@ impl Shell {
     }
 
     /// The Store's call state into the feed: our Mute and Deafen as pressed, and Mute friends' instruments.
-    fn sync_feed(&mut self) {
+    pub(super) fn sync_feed(&mut self) {
         let call = &self.room.call;
         self.voice_ui.feed.mic = Some((call.muted, call.deafened));
         self.voice_ui.feed.instruments_off = call.instruments_off;
     }
 
+    /// The sidebar's voice channels and who is in each, the quick popover when one is open, and in the chat view our
+    /// dock (Mute, Deafen, Leave), as today keeps them by your name there.
     pub(super) fn render_voice_list(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        self.sync_feed();
         let on = Self::on_action(cx);
         let list = super::call_model::voice_list(&self.room.voice_channels, &self.people, &self.voice_ui.feed);
         let feed = &self.voice_ui.feed;
@@ -676,14 +676,23 @@ impl Shell {
         if ring.is_none() {
             self.voice_ui.ringing = None;
         }
+        let dock = (self.voice_ui.show_chat)
+            .then(|| call_screen(&self.people, &self.voice_ui.feed))
+            .flatten()
+            .map(|s| {
+                div()
+                    .flex()
+                    .gap_2()
+                    .children(s.dock.iter().map(|b| dock_button(b, &on)))
+            });
         voice_list(&list, can_add, &on)
+            .children(dock)
             .child(pop)
             .child(self.ring_pop(ring, on, cx))
     }
 
     /// The call view, while we are in voice and haven't picked a text channel.
-    pub(super) fn render_call(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        self.sync_feed();
+    pub(super) fn render_call(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if self.voice_ui.show_chat {
             return None;
         }

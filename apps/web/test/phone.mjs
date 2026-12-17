@@ -266,6 +266,9 @@ try {
   await a.until(`return $('.gif-pick')?.title === 'cats 0'`);
   await a.tap('.gif-pick');
   check('a picked GIF is sent and shows as the GIF', (await a.until(`return !$('.sheet')`)) && (await b.until(`return $$('img.gif').some((g) => g.alt === 'GIF: cats' && g.getAttribute('width') === '200')`)));
+  const evil = 'https://static.klipy.com.evil.example/ii/x.gif';
+  await b.evaluate(`const i = $('.composer input'); i.value = ${JSON.stringify(evil)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check("a look-alike of KLIPY's host stays text", await b.until(`return $$('.msg .text').some((p) => p.textContent === ${JSON.stringify(evil)}) && !$$('img.gif').some((g) => g.src.includes('evil'))`));
 
   // a room's menu in the rail and a voice channel's in the drawer: a long press, a bottom sheet
   await a.tap('.menu-btn');
@@ -287,6 +290,7 @@ try {
   check('phone: a long press on a voice channel opens its menu', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice'`));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
+  check("Escape closes a drawer menu's sheet, not the drawer", await a.evaluate(`return !!$('.drawer.open')`));
   await a.key('Escape');
   await a.until(`return !$('.drawer.open')`);
 

@@ -115,6 +115,63 @@ pub enum Request {
         /// The other.
         to: (usize, usize),
     },
+    /// The jam room's song, replacing the one playing: its files are decoded off the audio thread and swapped in
+    /// at a block boundary; the transport's position and play state are kept. It plays on the monitor pair.
+    JamSong {
+        /// Its tracks.
+        tracks: Vec<JamTrack>,
+    },
+    /// Plays the song from sample `from` (48 kHz).
+    JamPlay {
+        /// Where, in samples.
+        from: f64,
+    },
+    /// Stops it where it is.
+    JamStop,
+    /// Moves the playhead, playing or not.
+    JamSeek {
+        /// Where, in samples.
+        to: f64,
+    },
+    /// The cycle the playhead loops: once it reaches `.1` from before it, it goes back to `.0`. `None`: off.
+    JamLoop {
+        /// From and to, in samples.
+        span: Option<(f64, f64)>,
+    },
+}
+
+/// One jam track's mix and pieces (pf-core's `TrackPlan`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JamTrack {
+    /// Linear gain.
+    pub gain: f64,
+    /// -1 (left) to 1 (right), as a balance.
+    pub pan: f64,
+    /// Down-mixes its stereo pieces to (L + R) / 2.
+    pub mono: bool,
+    /// Plays nothing.
+    pub mute: bool,
+    /// What it plays.
+    pub pieces: Vec<JamPiece>,
+}
+
+/// A cached file's window on the timeline (pf-core's `Piece`); positions in samples at 48 kHz.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JamPiece {
+    /// The file (any format `pf_files::decode` reads).
+    pub path: PathBuf,
+    /// Where it starts on the timeline.
+    pub start: f64,
+    /// Where in the file it starts.
+    pub at: f64,
+    /// How long it plays (cut at the file's end).
+    pub len: f64,
+    /// Linear gain.
+    pub gain: f64,
+    /// Linear fade-in from its start, in samples.
+    pub fade_in: f64,
+    /// Linear fade-out to its end, in samples.
+    pub fade_out: f64,
 }
 
 /// What the engine tells the app.
@@ -579,6 +636,30 @@ mod tests {
             Request::Devices {
                 backend: BackendKind::Null,
             },
+            Request::JamSong {
+                tracks: vec![super::JamTrack {
+                    gain: 0.5,
+                    pan: -0.25,
+                    mono: true,
+                    mute: false,
+                    pieces: vec![super::JamPiece {
+                        path: "jam/cache/b1.wav".into(),
+                        start: 960.0,
+                        at: 10.0,
+                        len: 480.0,
+                        gain: 1.0,
+                        fade_in: 48.0,
+                        fade_out: 0.0,
+                    }],
+                }],
+            },
+            Request::JamPlay { from: 96_000.0 },
+            Request::JamStop,
+            Request::JamSeek { to: 12.5 },
+            Request::JamLoop {
+                span: Some((0.0, 192_000.0)),
+            },
+            Request::JamLoop { span: None },
         ];
         let mut pipe = Vec::new();
         for m in &sent {

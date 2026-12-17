@@ -3,7 +3,7 @@
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
   import { core, session, send, me, myVoice, join, saved, forgetRoom } from './core.svelte.js';
-  import { ui } from './page.svelte.js';
+  import { ui, joinVoice } from './page.svelte.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
   import People from './People.svelte';
@@ -60,7 +60,7 @@
   $effect(() => {
     addEventListener('touchstart', ontouchstart, { passive: true });
     addEventListener('touchmove', ontouchmove, { passive: false });
-    const esc = (e) => e.key === 'Escape' && ui.drawer && closeDrawer();
+    const esc = (e) => e.key === 'Escape' && ui.drawer && !document.querySelector('dialog:modal') && closeDrawer(); // a sheet's Escape is its own
     addEventListener('keydown', esc);
     return () => {
       removeEventListener('touchstart', ontouchstart);
@@ -248,18 +248,18 @@
 
 {#if roomMenu}
   {@const r = roomMenu.room}
-  {@const here = r.address === session.address}
+  {@const current = r.address === session.address}
   <Sheet label={r.address} onclose={() => (roomMenu = null)}>
     <h2 class="sheet-title">{r.address}</h2>
     {#if roomMenu.forgetting}
-      <p class="confirm">Forget {r.address}? This device drops it and its saved password{here ? ', and you leave it.' : '.'}</p>
+      <p class="confirm">Forget {r.address}? This device drops it and its saved password{current ? ', and you leave it.' : '.'}</p>
       <div class="rows">
         <button class="danger" onclick={() => forget(r)}>Forget</button>
         <button onclick={() => (roomMenu = null)}>Cancel</button>
       </div>
     {:else}
       <div class="rows">
-        {#if here}
+        {#if current}
           <button onclick={() => ((roomMenu = null), markRoomRead())}>Mark as read</button>
           <button class="danger" onclick={() => ((roomMenu = null), leaveRoom())}>Leave room</button>
         {:else}
@@ -277,7 +277,7 @@
       {#if here === voiceMenu}
         <button onclick={() => (send('setVoice', null), (voiceMenu = null))}>Leave voice</button>
       {:else}
-        <button onclick={() => (send('setVoice', voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>Join {voiceMenu}</button>
+        <button onclick={() => (joinVoice(voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>Join {voiceMenu}</button>
       {/if}
     </div>
   </Sheet>
