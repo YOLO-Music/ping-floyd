@@ -83,12 +83,19 @@ fn the_welcome_is_counted_but_only_later_messages_alert() {
     // the same chat again (an edit, a reaction) is nothing new; our own message never alerts
     now.push(msg(T0 + 2, "me", "@me", true));
     assert_eq!(
-        n.feed(URL, "jam", &chat(vec![channel("general", now, 2, 2)]), T0 + 20),
+        n.feed(URL, "jam", &chat(vec![channel("general", now.clone(), 2, 2)]), T0 + 20),
         Alerts::default()
     );
     let vm = n.vm(T0);
     assert_eq!(vm.badge, Badge { count: 2, dot: false });
     assert_eq!(vm.title_count, 2);
+    // left and joined again: the new welcome's backlog is history too
+    n.feed(URL, "jam", &chat(Vec::new()), T0 + 30);
+    now.push(msg(T0 + 25, "ann", "@me while you were gone", true));
+    assert_eq!(
+        n.feed(URL, "jam", &chat(vec![channel("general", now, 3, 3)]), T0 + 40),
+        Alerts::default()
+    );
 }
 
 #[test]

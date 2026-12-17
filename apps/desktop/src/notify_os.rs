@@ -19,6 +19,7 @@ impl Toaster {
 
     /// Shows `t`; its click comes back on `clicks`.
     pub fn show(&self, t: &Toast) {
+        tracing::info!("notification: {} ({})", t.title, t.tag);
         let (clicks, back) = (self.clicks.clone(), t.clone());
         // the UI may be gone at quit: nothing to open then
         let on_click = move || drop(clicks.send(back.clone()));
@@ -43,7 +44,7 @@ pub struct NoSound;
 
 impl SoundOut for NoSound {
     fn play(&self, kind: SoundKind) {
-        tracing::debug!("message sound ({}): no audio output yet", kind.key());
+        tracing::info!("message sound ({}): no audio output yet", kind.key());
     }
 }
 

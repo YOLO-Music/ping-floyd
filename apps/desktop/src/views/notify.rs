@@ -192,9 +192,13 @@ impl Shell {
     fn notify_chat(&mut self, url: Option<&str>, chat: &ChatVm, cx: &mut Context<Self>) -> ToWindow {
         let (url, label) = match url {
             Some(u) => (u.to_owned(), self.live_label(u)),
-            None if self.entered => (
+            // the welcome's chat may come before Joined: it must prime, never announce
+            None if self.current_url.is_some() => (
                 self.current_url.clone().unwrap_or_default(),
-                self.current.clone().unwrap_or_default(),
+                self.current
+                    .clone()
+                    .or_else(|| self.joining.as_ref().map(|j| j.address.clone()))
+                    .unwrap_or_default(),
             ),
             None => return self.paint_title(),
         };

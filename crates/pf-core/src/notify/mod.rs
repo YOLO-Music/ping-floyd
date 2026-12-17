@@ -264,6 +264,12 @@ impl<S: Storage> Notifier<S> {
             .map(|c| (c.name.clone(), c.unread, c.mentions))
             .collect();
         t.dm_unread = chat.dms.iter().map(|d| d.unread).sum();
+        if chat.channels.is_empty() {
+            // left, or a new join on its way: its welcome primes again
+            t.primed = false;
+            t.newest.clear();
+            t.dm_newest.clear();
+        }
         let prime = !t.primed;
         t.primed |= !chat.channels.is_empty();
         let mut fresh: Vec<(Target, &MessageVm)> = Vec::new();
