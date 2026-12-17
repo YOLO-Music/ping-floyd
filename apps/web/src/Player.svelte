@@ -1,5 +1,22 @@
 <script module>
   const now = { stop: null }; // the page's one playing player
+
+  // 0.1 s of silence as a blob: URL (the page's CSP allows media from blob: only)
+  let quiet = '';
+  const silence = () => {
+    if (!quiet) {
+      const w = new Uint8Array(44 + 800).fill(128);
+      const v = new DataView(w.buffer);
+      [...'RIFF'].forEach((c, i) => (w[i] = c.charCodeAt(0)));
+      v.setUint32(4, 36 + 800, true);
+      [...'WAVEfmt '].forEach((c, i) => (w[8 + i] = c.charCodeAt(0)));
+      [[16, 16, 4], [20, 1, 2], [22, 1, 2], [24, 8000, 4], [28, 8000, 4], [32, 1, 2], [34, 8, 2]].forEach(([at, n, size]) => (size === 4 ? v.setUint32(at, n, true) : v.setUint16(at, n, true)));
+      [...'data'].forEach((c, i) => (w[36 + i] = c.charCodeAt(0)));
+      v.setUint32(40, 800, true);
+      quiet = URL.createObjectURL(new Blob([w], { type: 'audio/wav' }));
+    }
+    return quiet;
+  };
 </script>
 
 <script>
@@ -24,23 +41,6 @@
   const bars = $derived(peaks.length ? peaks.map((p) => Math.max(0.08, Math.min(1, Number(p) || 0))) : []);
   const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
-  // 0.1 s of silence as a blob: URL (the page's CSP allows media from blob: only)
-  let quiet = '';
-  const silence = () => {
-    if (!quiet) {
-      const w = new Uint8Array(44 + 800).fill(128);
-      const v = new DataView(w.buffer);
-      [...'RIFF'].forEach((c, i) => (w[i] = c.charCodeAt(0)));
-      v.setUint32(4, 36 + 800, true);
-      [...'WAVEfmt '].forEach((c, i) => (w[8 + i] = c.charCodeAt(0)));
-      [[16, 16, 4], [20, 1, 2], [22, 1, 2], [24, 8000, 4], [28, 8000, 4], [32, 1, 2], [34, 8, 2]].forEach(([at, n, size]) => (size === 4 ? v.setUint32(at, n, true) : v.setUint16(at, n, true)));
-      [...'data'].forEach((c, i) => (w[36 + i] = c.charCodeAt(0)));
-      v.setUint32(40, 800, true);
-      quiet = URL.createObjectURL(new Blob([w], { type: 'audio/wav' }));
-    }
-    return quiet;
-  };
-
   const stop = () => audio?.pause();
   $effect(() => {
     if (deaf) stop(); // Deafen pauses it
@@ -53,7 +53,7 @@
     why = '';
     if (now.stop && now.stop !== stop) now.stop();
     now.stop = stop;
-    const go = () => audio.play().catch(() => (why = "This browser couldn't play it"));
+    const go = () => audio.play().catch(() => ((playing = false), (why = "This browser couldn't play it")));
     if (url) return go();
     audio.play().catch(() => {}); // inside the tap: the silent loop (src below) unlocks this element
     wait = true;
@@ -113,7 +113,7 @@
     bind:this={audio}
     src={url || silence()}
     loop={!url}
-    preload={url ? 'metadata' : 'none'}
+    preload="none"
     onplay={() => (playing = true)}
     onpause={() => (playing = false)}
     onended={() => ((playing = false), (at = 0))}

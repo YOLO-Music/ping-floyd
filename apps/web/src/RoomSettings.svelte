@@ -34,6 +34,13 @@
     if (k === 'effects') admin({ do: 'magic', op: 'get' });
   };
 
+  // Link waits for the room's answer; a room with no Google set up only sends a notice, so the wait ends after 20 s
+  let asked = $state(false);
+  function askLink() {
+    asked = true;
+    send('drive', { do: 'link' });
+    setTimeout(() => (asked = false), 20000);
+  }
   let topic = $state(null); // { name, text }: a channel's topic being edited (the room keeps 200 characters, '' clears)
   const saveTopic = (e) => (e.preventDefault(), admin({ do: 'topic', name: topic.name, text: topic.text.trim() }), (topic = null));
   let textName = $state('');
@@ -121,11 +128,11 @@
       <button class="danger" onclick={() => confirm('Unlink the Drive? Files already kept stay in it, but friends can no longer download them from the room.', 'Unlink', () => send('drive', { do: 'unlink' }))}>Unlink</button>
     {:else}
       {#if d.error}<p class="drive-state err" role="alert"><Icon name="triangle-alert" /> {d.error}</p>{/if}
-      {#if driveSignIn.url}
+      {#if driveSignIn.url && !d.error}
         <a class="primary btn" href={driveSignIn.url} target="_blank" rel="noopener noreferrer">Continue to Google</a>
         <p class="hint">Sign in there, then come back: this page updates when the room is linked.</p>
       {:else}
-        <button class="primary" disabled={d.linking} onclick={() => send('drive', { do: 'link' })}>{d.linking ? 'Waiting for Google…' : d.error ? 'Link it again' : 'Link Google Drive'}</button>
+        <button class="primary" disabled={asked} onclick={askLink}>{asked ? 'Waiting for Google…' : d.error ? 'Link it again' : 'Link Google Drive'}</button>
       {/if}
     {/if}
   {:else if page === 'channels'}
