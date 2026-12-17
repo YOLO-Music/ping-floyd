@@ -270,7 +270,7 @@ impl Mixer {
                     slots: (0..SLOTS).map(|n| self.slot_vm(s, count + k + 1, n)).collect(),
                     slots_shown: shown(s),
                     key: s.input.key.clone().unwrap_or_default(),
-                    dry: (s.input.rest.get("dry").and_then(serde_json::Value::as_array))
+                    dry: (s.input.rest.get(super::JAM_DRY).and_then(serde_json::Value::as_array))
                         .map_or_else(Vec::new, Clone::clone),
                 })
                 .collect(),

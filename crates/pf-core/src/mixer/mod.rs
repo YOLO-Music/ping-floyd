@@ -531,6 +531,9 @@ struct RackFile {
     rest: Map<String, Value>,
 }
 
+/// A jam rack's Dry flips in its file and its input (today's racks already have a `dry` key of their own).
+const JAM_DRY: &str = "jamDry";
+
 #[derive(Clone, Debug)]
 struct Slot {
     saved: Saved,
@@ -718,9 +721,9 @@ impl Mixer {
             .and_then(|k| st.get(&k))
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        // a jam rack's Dry flips ride in its file (only jam racks have them)
-        if let Some(d) = rack.rest.get("dry") {
-            strip.input.rest.insert("dry".into(), d.clone());
+        // a jam rack's Dry flips ride in its file
+        if let Some(d) = rack.rest.get(JAM_DRY) {
+            strip.input.rest.insert(JAM_DRY.into(), d.clone());
         }
         for (slot, saved) in strip.slots.iter_mut().zip(rack.slots.into_iter().take(SLOTS)) {
             *slot = saved.map(|saved| Slot { saved, failed: None });
@@ -1009,7 +1012,7 @@ impl Mixer {
             C::JamDry { track, clips } => {
                 let n = self.strips.len();
                 if let Some(k) = self.jam.iter().position(|s| s.input.id == track) {
-                    self.jam[k].input.rest.insert("dry".into(), Value::Array(clips));
+                    self.jam[k].input.rest.insert(JAM_DRY.into(), Value::Array(clips));
                     self.save_rack(n + k, st);
                 }
                 return Vec::new();
@@ -1477,7 +1480,7 @@ impl Mixer {
         let dry = s
             .input
             .rest
-            .get("dry")
+            .get(JAM_DRY)
             .filter(|d| d.as_array().is_some_and(|a| !a.is_empty()));
         if s.slots.iter().all(Option::is_none) && dry.is_none() {
             st.remove(&key);
@@ -1489,8 +1492,8 @@ impl Mixer {
             .unwrap_or_default();
         file.slots = s.slots.iter().map(|x| x.as_ref().map(|x| x.saved.clone())).collect();
         match dry {
-            Some(d) => file.rest.insert("dry".into(), d.clone()),
-            None => file.rest.remove("dry"),
+            Some(d) => file.rest.insert(JAM_DRY.into(), d.clone()),
+            None => file.rest.remove(JAM_DRY),
         };
         if let Ok(text) = serde_json::to_string(&file) {
             st.set(&key, &text);

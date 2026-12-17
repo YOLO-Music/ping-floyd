@@ -52,6 +52,12 @@ const RENDER_MAX: Duration = Duration::from_secs(600);
 /// The Console's top: the room's volume reaches +6 dB (a gain of 2).
 const TOP_DB: f64 = 6.0;
 
+/// The dry take a piece plays: its file is `dry/<take>.flac` (the core's plan for a Dry region).
+fn dry_take(path: &str) -> Option<String> {
+    let path = std::path::Path::new(path);
+    (path.parent()?.file_name()? == "dry").then(|| path.file_stem().map(|k| k.to_string_lossy().into_owned()))?
+}
+
 /// A track's gain (linear) in dB, the floor for silence.
 fn db(gain: f64) -> f32 {
     if gain <= 0.0 {
@@ -137,13 +143,15 @@ impl JamView {
         let Some(t) = (self.song.as_ref()).and_then(|s| s.tracks.iter().find(|t| t.id == *track)) else {
             return;
         };
+        // the mixer keeps flips with a rack: a track without one can't flip (Mix gives it one with its first region)
+        let key = track.to_string(); // the rack's form of the id (a number stays unquoted)
+        if !self.mix.racks.iter().any(|r| r.track == key) {
+            return;
+        }
         let ids: Vec<Value> = t.clips.iter().map(|c| c.id.clone()).collect();
         self.mix.dry.retain(|d| !ids.contains(d));
         self.mix.dry.extend(dry.iter().cloned());
-        self.player.mixer(MixerCommand::JamDry {
-            track: track.to_string(),
-            clips: dry,
-        });
+        self.player.mixer(MixerCommand::JamDry { track: key, clips: dry });
         self.dry_sync();
         cx.notify();
     }
@@ -539,13 +547,13 @@ impl JamView {
             self.status = Some("A rebounce plays one take as is: pick a region with a single take, not a comp.".into());
             return cx.notify();
         };
-        // only a Dry region rebounces (today's): the piece plays `dry/<take>.flac`, and the new take names that take
-        let path = std::path::Path::new(&p.path);
-        let dry = (self.mix.dry.contains(clip) && path.parent().and_then(|d| d.file_name()) == Some("dry".as_ref()))
-            .then(|| path.file_stem().map(|k| k.to_string_lossy().into_owned()))
-            .flatten();
-        let Some(dry) = dry else {
+        // only a Dry region rebounces (today's), and the new take names the dry take it played
+        if !self.mix.dry.contains(clip) {
             self.status = Some(NOT_DRY.into());
+            return cx.notify();
+        }
+        let Some(dry) = dry_take(&p.path) else {
+            self.status = Some("Its dry copy isn't playing yet: try again in a moment.".into());
             return cx.notify();
         };
         let folder = dir.join("bounces");
@@ -714,7 +722,14 @@ impl JamView {
 mod tests {
     use serde_json::json;
 
-    use super::{db, racks};
+    use super::{db, dry_take, racks};
+
+    #[test]
+    fn only_a_dry_copy_names_a_dry_take() {
+        assert_eq!(dry_take("/j/dry/t-1.flac").as_deref(), Some("t-1"));
+        assert_eq!(dry_take("/j/cache/t-1.flac"), None);
+        assert_eq!(dry_take("t-1.flac"), None);
+    }
 
     #[test]
     fn every_track_with_regions_gets_a_rack_at_its_gain_and_pan() {
