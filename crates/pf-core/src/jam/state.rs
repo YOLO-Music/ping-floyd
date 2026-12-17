@@ -722,6 +722,10 @@ impl JamState {
                 self.open = None;
                 self.status = Some("This song was deleted.".into());
             }
+            // the room takes everyone out of a deleted song's jam voice (#1194)
+            if self.voice.as_deref().and_then(|v| v.strip_prefix("jam:")) == Some(id.as_str()) {
+                self.status = Some("This song was deleted, so you left its jam voice.".into());
+            }
             self.refresh(now, fx);
             return;
         }
