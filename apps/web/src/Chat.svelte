@@ -12,6 +12,7 @@
   import Player from './Player.svelte';
   import Icon from './Icon.svelte';
   import { uploads, store, mine, urls } from './upload.svelte.js';
+  import { streamDirect } from './direct.js';
 
   const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
   const MORE = '😀 😁 🤣 😊 😍 🤩 😘 😎 🤔 🙄 😴 🥳 😭 😡 🤯 🥺 🙏 👏 🙌 💪 👀 🔥 ✨ 💯 ✅ ❌ 🎸 🥁 🎹 🎤 🎧 🎶 🍕 🍺 ☕ 💜'.split(' ');
@@ -319,7 +320,7 @@
   // a stored file comes from the room; a kept one too once its sender has gone
   const here = (m) => core.people.members.some((p) => p.id === m.from && !p.ghost);
   const fromRoom = (m) => !!m.file.url && (m.file.stored || !here(m));
-  async function fetchFile(m) {
+  async function fetchFile(m, play = false) {
     const f = m.file;
     if (fromRoom(m)) {
       status[f.id] = 'Downloading from the room…';
@@ -334,8 +335,12 @@
     }
     if (!here(m)) throw new Error('They left: ask them to send it again');
     status[f.id] = 'Connecting…';
+    const progress = (pct) => (status[f.id] = `Downloading ${pct}%`);
     try {
-      return await downloadFile(m.from, f.id, f.name, f.size, (pct) => (status[f.id] = `Downloading ${pct}%`));
+      if (!play) return await downloadFile(m.from, f.id, f.name, f.size, progress);
+      const got = await streamDirect(m.from, f, progress, (pct) => (status[f.id] = pct < 100 ? `Streaming, ${pct}% loaded` : 'Loaded'), PLAY_MB);
+      if (got.url) status[f.id] = 'Streaming';
+      return got;
     } catch (why) {
       status[f.id] = `${why}. Try again`;
       throw why;
@@ -368,16 +373,18 @@
     }
     if (fromRoom(m)) return (urls[f.id] = f.url); // the element streams it with range requests
     if (busy(f.id)) throw new Error('Still downloading');
-    const blob = await fetchFile(m);
+    const got = await fetchFile(m, true);
+    if (got.url) return (urls[f.id] = got.url); // the element pulls it as it plays, through the service worker
+    const blob = got.blob;
     if (blob.size > PLAY_MB * 2 ** 20) throw new Error(`Over ${PLAY_MB} MB: download it instead`); // the card's size is the sender's word
     status[f.id] = 'Downloaded';
     return (urls[f.id] = URL.createObjectURL(blob));
   }
-  // a card's size ("3.2 MB") in MB; a direct (peer to peer) file over 200 MB is only downloaded, as it plays from a Blob after
-  // the whole download (MediaSource would need each container fragmented: not simple); a room file streams at any size
+  // a card's size ("3.2 MB") in MB; a room file streams at any size, and so does a direct (peer to peer) file when its
+  // sender can serve ranges (direct.js); from an older app it plays from a Blob after the whole download, up to 200 MB
   const PLAY_MB = 200;
   const playSize = (size) => (/GB/.test(size) ? Infinity : /MB/.test(size) ? parseFloat(size) : 0);
-  const canPlay = (m) => (!m.mine && fromRoom(m)) || playSize(m.file.size) <= PLAY_MB;
+  const canPlay = (m) => (!m.mine && fromRoom(m)) || !!navigator.serviceWorker?.controller || playSize(m.file.size) <= PLAY_MB;
   let videoOn = $state({}); // file id -> asked to play
   async function watch(m) {
     videoOn[m.file.id] = true;

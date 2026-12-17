@@ -16,6 +16,7 @@ use pf_core::jam::pass::FileRef;
 use pf_core::jam::pass::Pass;
 use pf_core::jam::state::{JamCmd, JamEvent};
 use pf_core::jam::take::Sidecar;
+use pf_core::jam::together::TogetherEvent;
 use pf_core::jam::vm::{JamVm, Layout};
 use pf_core::{Command, Conn, Core, Event, JoinRequest, Phase, RoomUrl, Socket, TokioClock, WsSocket, spawn};
 use serde_json::{Value, json};
@@ -376,5 +377,161 @@ async fn next_and_todays_app_edit_one_song() {
     assert_eq!(without_mine(theirs["song"].clone()), without_mine(shown(&vm)));
 
     drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Joins `url` as `name` with the jam room's files in `dir`.
+async fn joined(url: &str, name: &str, dir: &Path) -> Core {
+    let (mut c, task) = spawn(WsSocket, TokioClock);
+    tokio::spawn(task);
+    jam(
+        &c,
+        JamCmd::Init {
+            dir: Some(dir.to_owned()),
+            layout: Layout::default(),
+        },
+    );
+    let req = JoinRequest {
+        url: RoomUrl(url.into()),
+        name: name.into(),
+        password: "pw".into(),
+        ..JoinRequest::default()
+    };
+    c.commands.send(Command::Join(Box::new(req))).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), c.room.wait_for(|r| r.phase == Phase::Joined))
+        .await
+        .unwrap()
+        .unwrap();
+    c
+}
+
+/// The next playing-together event that passes `f`.
+async fn heard(core: &mut Core, what: &str, f: impl Fn(&TogetherEvent) -> bool) -> TogetherEvent {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let next = tokio::time::timeout_at(deadline, core.events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{what}: never came"));
+        match next {
+            Some(Event::Jam(JamEvent::Together(t))) if f(&t) => return t,
+            Some(_) => {}
+            None => panic!("{what}: the core ended"),
+        }
+    }
+}
+
+/// The web e2e's playing-together checks (`togetherChecks`, #1171), two Next cores on one computer: their room clocks
+/// agree, a click either starts reaches both on the same beat (within 5 ms here: one clock), anyone stops it, Deafen
+/// silences it alone, and a song played for everyone starts both at the same moment and stops both.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs wrangler dev (cd server && npm ci)"]
+async fn two_apps_click_and_play_together() {
+    let w = Wrangler::start();
+    let room = format!(
+        "pftogether{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+    );
+    let dir = std::env::temp_dir().join(format!("pf-together-{room}"));
+    let url = format!("ws://127.0.0.1:{}/room/{room}", w.1);
+    let mut a = joined(&url, "alice", &dir.join("a")).await;
+    let mut b = joined(&url, "bob", &dir.join("b")).await;
+    for c in [&a, &b] {
+        c.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    }
+    for c in [&mut a, &mut b] {
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            c.jam.wait_for(|j| j.together.in_voice && j.together.sync_ms.is_some()),
+        )
+        .await
+        .expect("the room clock syncs in voice")
+        .unwrap();
+    }
+
+    // the click: alice starts it, both get the same grid, ahead of time
+    jam(
+        &a,
+        JamCmd::Click {
+            bpm: Some(150.0),
+            beats: Some(3),
+        },
+    );
+    let grid = |t: TogetherEvent| match t {
+        TogetherEvent::Click(Some(g)) => g,
+        t => panic!("{t:?}"),
+    };
+    let on = |t: &TogetherEvent| matches!(t, TogetherEvent::Click(Some(_)));
+    let ga = grid(heard(&mut a, "alice's click", on).await);
+    let gb = grid(heard(&mut b, "bob's click", on).await);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as f64;
+    assert!(
+        (ga.at - gb.at).abs() < 5.0 && (ga.bpm, ga.beats) == (150.0, 3) && (gb.bpm, gb.beats) == (150.0, 3),
+        "beat 0 at the same moment: {ga:?} {gb:?}"
+    );
+    assert!(gb.at > now - 100.0, "scheduled ahead, not long gone: {gb:?} at {now}");
+
+    // Deafen silences bob's alone; undeafened it's back on the same grid
+    jam(&b, JamCmd::Deafened(true));
+    assert_eq!(
+        heard(&mut b, "deafened", |t| matches!(t, TogetherEvent::Click(_))).await,
+        TogetherEvent::Click(None)
+    );
+    jam(&b, JamCmd::Deafened(false));
+    assert_eq!(grid(heard(&mut b, "undeafened", on).await), gb);
+
+    // anyone stops it for all
+    jam(&b, JamCmd::StopClick);
+    let off = |t: &TogetherEvent| matches!(t, TogetherEvent::Click(None));
+    heard(&mut a, "alice's click stops", off).await;
+    heard(&mut b, "bob's click stops", off).await;
+
+    // a song for everyone: alice makes and opens it, plays it for everyone; both join and start at one moment
+    jam(
+        &a,
+        JamCmd::New {
+            name: Some("Together".into()),
+            bpm: None,
+            beats: None,
+        },
+    );
+    let vm = until(&mut a, &dir.join("a"), settled).await;
+    let song = vm.open.as_ref().unwrap().id.clone();
+    jam(&b, JamCmd::Open(song.clone()));
+    until(&mut b, &dir.join("b"), settled).await;
+    jam(&a, JamCmd::PlayEveryone { from: 0.0, loop_: None });
+    let played = |t: &TogetherEvent| matches!(t, TogetherEvent::Played { .. });
+    let pa = heard(&mut a, "alice hears her play", played).await;
+    let pb = heard(&mut b, "bob hears alice's play", played).await;
+    assert!(
+        matches!(&pa, TogetherEvent::Played { song: s, mine: true, .. } if *s == song),
+        "{pa:?}"
+    );
+    assert!(
+        matches!(&pb, TogetherEvent::Played { song: s, by, mine: false } if *s == song && by == "alice"),
+        "{pb:?}"
+    );
+    let start = |t: TogetherEvent| match t {
+        TogetherEvent::Start { at, from, .. } => (at, from),
+        t => panic!("{t:?}"),
+    };
+    let starts = |t: &TogetherEvent| matches!(t, TogetherEvent::Start { .. });
+    jam(&a, JamCmd::JoinPlay);
+    jam(&b, JamCmd::JoinPlay);
+    let (sa, sb) = (
+        start(heard(&mut a, "alice starts", starts).await),
+        start(heard(&mut b, "bob starts", starts).await),
+    );
+    assert!(
+        (sa.0 - sb.0).abs() < 5.0 && (sa.1 - sb.1).abs() < 1.0,
+        "one moment: {sa:?} {sb:?}"
+    );
+
+    // the starter stops it (Stop, or the song's end): it stops for both
+    jam(&a, JamCmd::StopPlay);
+    let stopped = |t: &TogetherEvent| *t == TogetherEvent::Stopped;
+    heard(&mut a, "alice stops", stopped).await;
+    heard(&mut b, "bob stops", stopped).await;
+
+    drop((a, b));
     let _ = std::fs::remove_dir_all(&dir);
 }
