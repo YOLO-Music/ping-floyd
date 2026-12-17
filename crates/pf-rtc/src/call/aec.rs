@@ -2,8 +2,8 @@
 //! (ADR-014: `NativeAudioSource` skips WebRTC's voice processing, so the source's own option does nothing).
 
 use libwebrtc::native::apm::AudioProcessingModule;
-use rtrb::Consumer;
 
+use crate::Source;
 use crate::frame::{SAMPLES, pop_frame};
 
 const RATE: i32 = 48_000;
@@ -11,13 +11,13 @@ const STEREO: i32 = 2;
 
 pub(crate) struct Aec {
     apm: AudioProcessingModule,
-    reference: Option<Consumer<f32>>,
+    reference: Option<Box<dyn Source>>,
     far: [i16; SAMPLES],
 }
 
 impl Aec {
     /// `reference`: what the engine plays, 48 kHz interleaved stereo; without it nothing is cancelled.
-    pub(crate) fn new(reference: Option<Consumer<f32>>) -> Self {
+    pub(crate) fn new(reference: Option<Box<dyn Source>>) -> Self {
         Self {
             apm: AudioProcessingModule::new(true, false, true, false),
             reference,
@@ -28,7 +28,10 @@ impl Aec {
     /// Cancels our output's echo from one 10 ms frame of what we send. Off (music mode) it only keeps the
     /// reference ring drained, so turning it on starts from what plays now.
     pub(crate) fn process(&mut self, near: &mut [i16; SAMPLES], on: bool) {
-        let far = self.reference.as_mut().is_some_and(|r| pop_frame(r, &mut self.far));
+        let far = self
+            .reference
+            .as_mut()
+            .is_some_and(|r| pop_frame(&mut **r, &mut self.far));
         if !on {
             return;
         }
@@ -52,7 +55,7 @@ mod tests {
     #[test]
     fn cancels_a_delayed_echo_of_our_output() {
         let (mut push, reference) = rtrb::RingBuffer::new(SAMPLES * 8);
-        let mut aec = Aec::new(Some(reference));
+        let mut aec = Aec::new(Some(Box::new(reference)));
         let delay = 1440;
         let mut played = vec![0f32; delay + SAMPLES / 2];
         let (mut seed, mut lp) = (1u32, 0f32);
@@ -87,7 +90,7 @@ mod tests {
     #[test]
     fn off_leaves_the_frame_and_drains_the_reference() {
         let (mut push, reference) = rtrb::RingBuffer::new(SAMPLES * 2);
-        let mut aec = Aec::new(Some(reference));
+        let mut aec = Aec::new(Some(Box::new(reference)));
         for _ in 0..SAMPLES {
             push.push(0.5).unwrap();
         }

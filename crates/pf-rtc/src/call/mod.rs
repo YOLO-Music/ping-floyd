@@ -3,7 +3,7 @@
 //! descriptions, and the guitar track labelled before it's added.
 //!
 //! Signalling is plain pf-proto in and out: feed it the room's `signal` messages, send what it gives back on the
-//! room socket. Audio is rings: the engine's call buses in, a [`Incoming`] per received track out.
+//! room socket. Audio crosses at [`Source`] (the engine's call buses in) and [`Sink`] (a received track out).
 
 mod aec;
 mod peer;
@@ -24,13 +24,12 @@ use libwebrtc::prelude::{
     AudioSourceOptions, IceCandidate, IceServer, PeerConnectionFactory, PeerConnectionState, RtcConfiguration, SdpType,
 };
 use pf_proto::{ClientMsg, IceUrls, MemberId, ServerMsg, SessionDescription, Signal, StreamKind, StreamLabel};
-use rtrb::Consumer;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_stream::StreamExt;
 
 use self::peer::{Event, Peer, Sent};
 use crate::frame::CHANNELS;
-use crate::{Error, Incoming, inbound};
+use crate::{Error, Inbound, Sink, Source};
 
 /// A call that isn't connected this long after the starter made it is rebuilt from scratch.
 const WATCHDOG: Duration = Duration::from_secs(10);
@@ -66,16 +65,21 @@ pub enum TrackKind {
     Guitar,
 }
 
+/// Makes a received track's [`Sink`], given whose it is and what it carries.
+pub type Received = Box<dyn FnMut(&MemberId, TrackKind) -> Box<dyn Sink> + Send>;
+
 /// What starting calls needs.
 pub struct Config {
     /// Our member id in the room.
     pub me: MemberId,
     /// The room's TURN/STUN servers (`welcome.iceServers`).
     pub ice_servers: Vec<pf_proto::IceServer>,
-    /// The engine's call bus: 48 kHz interleaved stereo.
-    pub voice: Consumer<f32>,
+    /// The engine's call bus.
+    pub voice: Box<dyn Source>,
     /// What the engine plays, for voice mode's echo cancelling; `None` cancels nothing.
-    pub reference: Option<Consumer<f32>>,
+    pub reference: Option<Box<dyn Source>>,
+    /// Makes the ring a friend's received track goes into (the engine reads its other end).
+    pub received: Received,
     /// The starting mode.
     pub mode: Mode,
 }
@@ -88,8 +92,8 @@ pub enum Input {
     Server(ServerMsg),
     /// Voice or music mode.
     Mode(Mode),
-    /// The guitar bus (48 kHz interleaved stereo): its own track to every friend, kept from then on.
-    Guitar(Consumer<f32>),
+    /// The guitar bus: its own track to every friend, kept from then on.
+    Guitar(Box<dyn Source>),
 }
 
 /// What the calls task gives back.
@@ -97,14 +101,12 @@ pub enum Input {
 pub enum Output {
     /// Send this on the room socket.
     Send(ClientMsg),
-    /// A friend's track, ready for the engine to pull.
+    /// A friend's track arrived; its audio goes into the [`Sink`] `received` made for it.
     Track {
         /// Whose.
         from: MemberId,
         /// Voice or guitar.
         kind: TrackKind,
-        /// Its audio on the engine's clock.
-        incoming: Incoming,
     },
     /// The call with this friend connected.
     Connected(MemberId),
@@ -150,6 +152,7 @@ impl Calls {
             voice,
             guitar: None,
             guitar_tx,
+            received: config.received,
             aec,
             mode: config.mode,
             members: Vec::new(),
@@ -206,7 +209,8 @@ struct Task {
     rtc: RtcConfiguration,
     voice: Sent,
     guitar: Option<(Sent, NativeAudioSource)>,
-    guitar_tx: std::sync::mpsc::Sender<(Consumer<f32>, NativeAudioSource)>,
+    guitar_tx: std::sync::mpsc::Sender<(Box<dyn Source>, NativeAudioSource)>,
+    received: Received,
     aec: Arc<AtomicBool>,
     mode: Mode,
     members: Vec<MemberId>,
@@ -269,7 +273,7 @@ impl Task {
         }
     }
 
-    async fn guitar(&mut self, ring: Consumer<f32>) {
+    async fn guitar(&mut self, ring: Box<dyn Source>) {
         if let Some((_, source)) = &self.guitar {
             let _ = self.guitar_tx.send((ring, source.clone())); // a new bus, same track: no renegotiation
             return;
@@ -481,8 +485,8 @@ impl Task {
         let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
             return;
         };
-        let (mut inbound, incoming) = match inbound::channel() {
-            Ok(pair) => pair,
+        let mut inbound = match Inbound::new((self.received)(&id, kind)) {
+            Ok(inbound) => inbound,
             Err(e) => return tracing::warn!("track from {}: {e}", id.0),
         };
         // NativeAudioStream allocates a Vec per frame: it stays on this task, never the audio thread
@@ -492,11 +496,7 @@ impl Task {
                 inbound.push(&frame.data);
             }
         }));
-        let _ = self.out.send(Output::Track {
-            from: id,
-            kind,
-            incoming,
-        });
+        let _ = self.out.send(Output::Track { from: id, kind });
     }
 
     /// Sets each sent track's rate; only takes once negotiated, so it's called on every change.

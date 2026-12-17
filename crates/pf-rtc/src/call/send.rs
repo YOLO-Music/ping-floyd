@@ -13,23 +13,23 @@ use std::time::{Duration, Instant};
 
 use libwebrtc::audio_source::native::NativeAudioSource;
 use libwebrtc::prelude::AudioFrame;
-use rtrb::Consumer;
 use tokio::runtime::Handle;
 
 use super::aec::Aec;
+use crate::Source;
 use crate::frame::{CHANNELS, FRAME, SAMPLES, pop_frame};
 
 const TICK: Duration = Duration::from_millis(10);
 
 /// What the call thread reads and where it sends it.
 pub(crate) struct Send {
-    pub(crate) voice: Consumer<f32>,
+    pub(crate) voice: Box<dyn Source>,
     pub(crate) voice_source: NativeAudioSource,
-    pub(crate) reference: Option<Consumer<f32>>,
+    pub(crate) reference: Option<Box<dyn Source>>,
     /// On in voice mode: echo cancelling on the voice track.
     pub(crate) aec: Arc<AtomicBool>,
     /// The guitar bus and its source, once there is one.
-    pub(crate) guitar: Receiver<(Consumer<f32>, NativeAudioSource)>,
+    pub(crate) guitar: Receiver<(Box<dyn Source>, NativeAudioSource)>,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) runtime: Handle,
 }
@@ -57,12 +57,12 @@ fn run(mut s: Send) {
             guitar = Some(g);
         }
         let on = s.aec.load(Ordering::Relaxed);
-        while pop_frame(&mut s.voice, &mut frame) {
+        while pop_frame(&mut *s.voice, &mut frame) {
             aec.process(&mut frame, on);
             capture(&s.runtime, &s.voice_source, &frame);
         }
         if let Some((ring, source)) = guitar.as_mut() {
-            while pop_frame(ring, &mut frame) {
+            while pop_frame(&mut **ring, &mut frame) {
                 capture(&s.runtime, source, &frame);
             }
         }

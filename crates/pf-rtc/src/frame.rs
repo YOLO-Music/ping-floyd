@@ -1,6 +1,6 @@
 //! WebRTC's unit of audio: exactly 10 ms of 48 kHz stereo (ADR-014), re-blocked from the engine's callbacks.
 
-use rtrb::Consumer;
+use crate::audio::Source;
 
 /// Frames in 10 ms at the engine's 48 kHz.
 pub const FRAME: usize = 480;
@@ -10,16 +10,15 @@ pub const CHANNELS: usize = 2;
 pub const SAMPLES: usize = FRAME * CHANNELS;
 
 /// Pops exactly one 10 ms frame of interleaved f32 into `out` as the `i16` `NativeAudioSource` takes.
-/// False, popping nothing, while the ring holds less.
-pub fn pop_frame(ring: &mut Consumer<f32>, out: &mut [i16; SAMPLES]) -> bool {
-    let Ok(chunk) = ring.read_chunk(SAMPLES) else {
+/// False, popping nothing, while the source holds less.
+pub fn pop_frame(source: &mut (impl Source + ?Sized), out: &mut [i16; SAMPLES]) -> bool {
+    let mut frame = [0f32; SAMPLES];
+    if !source.read_frame(&mut frame) {
         return false;
-    };
-    let (a, b) = chunk.as_slices();
-    for (o, s) in out.iter_mut().zip(a.iter().chain(b)) {
-        *o = to_i16(*s);
     }
-    chunk.commit_all();
+    for (o, s) in out.iter_mut().zip(frame) {
+        *o = to_i16(s);
+    }
     true
 }
 

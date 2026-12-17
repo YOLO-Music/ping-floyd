@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use pf_proto::{ClientMsg, MemberId, ServerMsg};
-use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Mode, Output, TrackKind};
+use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Mode, Output, TrackKind, ring};
 use rtrb::{Producer, RingBuffer};
 
 /// Pushes `hz` into the ring 10 ms at a time, in real time, like the engine's callback would.
@@ -74,14 +74,27 @@ fn median_level(x: &[f32], hz: f32) -> f32 {
     levels[levels.len() / 2]
 }
 
-fn side(me: u32, hz: f32, stop: &Arc<AtomicBool>) -> (Calls, tokio::sync::mpsc::UnboundedReceiver<Output>) {
-    let (ring, voice) = RingBuffer::new(FRAME * CHANNELS * 10);
-    tone(ring, hz, Arc::clone(stop));
+type Heard = mpsc::Sender<(u32, MemberId, TrackKind, Incoming)>;
+
+fn side(
+    me: u32,
+    hz: f32,
+    stop: &Arc<AtomicBool>,
+    tracks: Heard,
+) -> (Calls, tokio::sync::mpsc::UnboundedReceiver<Output>) {
+    let (bus, voice) = RingBuffer::new(FRAME * CHANNELS * 10);
+    tone(bus, hz, Arc::clone(stop));
     let config = Config {
         me: MemberId(me),
         ice_servers: Vec::new(),
-        voice,
+        voice: Box::new(voice),
         reference: None,
+        // in-process rings, as the engine's shared memory would be (#947)
+        received: Box::new(move |from, kind| {
+            let (sink, incoming) = ring();
+            let _ = tracks.send((me, from.clone(), kind, incoming));
+            Box::new(sink)
+        }),
         mode: Mode::Music,
     };
     Calls::start(config).unwrap()
@@ -92,24 +105,19 @@ fn next_calls_next_both_ways_with_a_guitar_track() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let stop = Arc::new(AtomicBool::new(false));
-    let (a, a_out) = side(1, 440.0, &stop);
-    let (b, b_out) = side(2, 880.0, &stop);
-    let (a, b) = (Arc::new(a), Arc::new(b));
     let (tracks_tx, tracks) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks_tx.clone());
+    let (b, b_out) = side(2, 880.0, &stop, tracks_tx);
+    let (a, b) = (Arc::new(a), Arc::new(b));
     // the room's relay: what one sends `to` the other arrives `from` the sender
     for (mut out, me, other) in [(a_out, 1, Arc::clone(&b)), (b_out, 2, Arc::clone(&a))] {
-        let tracks_tx = tracks_tx.clone();
         runtime.spawn(async move {
             while let Some(o) = out.recv().await {
-                match o {
-                    Output::Send(ClientMsg::Signal { data, .. }) => {
-                        let _ = other.send(Input::Server(ServerMsg::Signal {
-                            from: MemberId(me),
-                            data,
-                        }));
-                    }
-                    Output::Track { from, kind, incoming } => drop(tracks_tx.send((me, from, kind, incoming))),
-                    _ => {}
+                if let Output::Send(ClientMsg::Signal { data, .. }) = o {
+                    let _ = other.send(Input::Server(ServerMsg::Signal {
+                        from: MemberId(me),
+                        data,
+                    }));
                 }
             }
         });
@@ -118,7 +126,7 @@ fn next_calls_next_both_ways_with_a_guitar_track() {
     b.send(Input::Members(vec![MemberId(1)])).unwrap();
     let (guitar, guitar_bus) = RingBuffer::new(FRAME * CHANNELS * 10);
     tone(guitar, 660.0, Arc::clone(&stop));
-    a.send(Input::Guitar(guitar_bus)).unwrap();
+    a.send(Input::Guitar(Box::new(guitar_bus))).unwrap();
 
     let mut got = Vec::new();
     while got.len() < 3 {

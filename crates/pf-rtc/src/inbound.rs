@@ -2,9 +2,12 @@
 //!
 //! WebRTC hands over 10 ms frames on its own timer; the engine pulls per device callback on the sound card's
 //! clock. An SPSC ring sits between them, held near [`TARGET`] by steering a resampler's ratio from how full it
-//! is, like today's app-audio.js worklet (there: 20 ms, ±0.2%).
+//! is, like today's app-audio.js worklet (there: 20 ms, ±0.2%). The ring is a [`Sink`]: in-process [`ring`],
+//! or pf-engine's shared memory (#947), whose reader should prime and fall silent as [`Incoming::read`] does.
 
 use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::audio::Sink;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Adjustable, Async, FixedAsync, PolynomialDegree, Resampler};
 
@@ -29,7 +32,7 @@ pub struct Incoming {
 
 /// WebRTC's side: each received 10 ms frame goes in through the steered resampler.
 pub struct Inbound {
-    ring: Producer<f32>,
+    ring: Box<dyn Sink>,
     resampler: Async<f32>,
     input: Vec<f32>,
     output: Vec<f32>,
@@ -37,37 +40,44 @@ pub struct Inbound {
     dropped: u64,
 }
 
-/// A connected pair for one received track.
-pub fn channel() -> Result<(Inbound, Incoming), Error> {
-    let (ring, consumer) = RingBuffer::new(2 * MAX * CHANNELS);
-    let resampler = Async::new_poly(
-        1.0,
-        1.0 + 4.0 * STEER,
-        PolynomialDegree::Cubic,
-        FRAME,
-        CHANNELS,
-        FixedAsync::Input,
-    )
-    .map_err(|e| Error::Resampler(e.to_string()))?;
-    let output = vec![0.0; resampler.output_frames_max() * CHANNELS];
-    let inbound = Inbound {
+/// An in-process ring for one received track: its [`Sink`] end for [`Inbound::new`], its engine end.
+pub fn ring() -> (Producer<f32>, Incoming) {
+    let (ring, consumer) = RingBuffer::new(RING);
+    (
         ring,
-        resampler,
-        input: vec![0.0; SAMPLES],
-        output,
-        fill: TARGET as f64,
-        dropped: 0,
-    };
-    Ok((
-        inbound,
         Incoming {
             ring: consumer,
             primed: false,
         },
-    ))
+    )
 }
 
+/// Samples a received track's ring should hold: twice the stall limit.
+pub const RING: usize = 2 * MAX * CHANNELS;
+
 impl Inbound {
+    /// Steers one received track into `ring`.
+    pub fn new(ring: Box<dyn Sink>) -> Result<Self, Error> {
+        let resampler = Async::new_poly(
+            1.0,
+            1.0 + 4.0 * STEER,
+            PolynomialDegree::Cubic,
+            FRAME,
+            CHANNELS,
+            FixedAsync::Input,
+        )
+        .map_err(|e| Error::Resampler(e.to_string()))?;
+        let output = vec![0.0; resampler.output_frames_max() * CHANNELS];
+        Ok(Self {
+            ring,
+            resampler,
+            input: vec![0.0; SAMPLES],
+            output,
+            fill: TARGET as f64,
+            dropped: 0,
+        })
+    }
+
     /// One received frame: 10 ms of interleaved stereo at 48 kHz. Anything else is dropped (WebRTC is asked for
     /// exactly that). Runs on a WebRTC or runtime thread, never the audio thread.
     pub fn push(&mut self, frame: &[i16]) {
@@ -75,7 +85,7 @@ impl Inbound {
             self.dropped += 1;
             return;
         }
-        let filled = self.ring.buffer().capacity() - self.ring.slots();
+        let filled = self.ring.filled();
         if filled > MAX * CHANNELS {
             self.dropped += 1; // the engine stalled or stopped pulling: let it catch up
             return;
@@ -99,9 +109,7 @@ impl Inbound {
             return;
         };
         let samples = &self.output[..frames * CHANNELS];
-        if let Ok(chunk) = self.ring.write_chunk_uninit(samples.len()) {
-            chunk.fill_from_iter(samples.iter().copied());
-        } else {
+        if !self.ring.write(samples) {
             self.dropped += 1;
         }
     }
@@ -142,12 +150,13 @@ impl Incoming {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHANNELS, FRAME, MAX, SAMPLES, TARGET, channel};
+    use super::{CHANNELS, FRAME, Inbound, MAX, SAMPLES, TARGET, ring};
 
     /// Two simulated minutes with WebRTC's clock `drift` off the sound card's: after priming the engine never runs
     /// dry and the ring ends near its target (today's host.test.js checks its worklet at ±0.1% the same way).
     fn holds_against(drift: f64) {
-        let (mut inbound, mut incoming) = channel().unwrap();
+        let (sink, mut incoming) = ring();
+        let mut inbound = Inbound::new(Box::new(sink)).unwrap();
         let frame = [1000i16; SAMPLES];
         let mut out = [0f32; 128 * CHANNELS];
         let block = 128.0 / 48_000.0;
@@ -184,7 +193,8 @@ mod tests {
 
     #[test]
     fn a_stall_drops_the_backlog_and_bad_frames() {
-        let (mut inbound, mut incoming) = channel().unwrap();
+        let (sink, mut incoming) = ring();
+        let mut inbound = Inbound::new(Box::new(sink)).unwrap();
         for _ in 0..2 * MAX / FRAME {
             inbound.push(&[1i16; SAMPLES]);
         }
