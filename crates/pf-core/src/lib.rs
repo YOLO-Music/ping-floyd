@@ -13,6 +13,7 @@ mod error;
 pub mod helpers;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+mod notify;
 mod platform;
 mod store;
 pub mod testing;
@@ -27,6 +28,11 @@ pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};
+pub use notify::{
+    Alerts, ChannelNotifyVm, DND_FOR, InboxRow, MSG_FILE_MAX, MSG_SEC_MAX, MUTES, Notifier, NotifyCommand, NotifyVm,
+    RoomNotifyVm, SoundKind, Switch, Target, Toast, View, inbox_of, inbox_query, jam_alert_of, msg_sound_error,
+    read_all, sound_kind, title_of,
+};
 pub use platform::{
     Clock, Conn, Http, HttpAnswer, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
 };
