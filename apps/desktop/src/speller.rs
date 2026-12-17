@@ -48,18 +48,20 @@ fn os() -> Option<Arc<dyn Speller>> {
 }
 
 #[cfg(windows)]
-fn os() -> Option<Arc<dyn Speller>> {
-    impl Speller for pf_win::Speller {
-        fn misspelt(&self, word: &str) -> bool {
-            self.misspelt(word)
-        }
-        fn suggest(&self, word: &str) -> Vec<String> {
-            self.suggest(word)
-        }
-        fn learn(&self, word: &str) {
-            self.learn(word);
-        }
+impl Speller for pf_win::Speller {
+    fn misspelt(&self, word: &str) -> bool {
+        self.misspelt(word)
     }
+    fn suggest(&self, word: &str) -> Vec<String> {
+        self.suggest(word)
+    }
+    fn learn(&self, word: &str) {
+        self.learn(word);
+    }
+}
+
+#[cfg(windows)]
+fn os() -> Option<Arc<dyn Speller>> {
     pf_win::Speller::new().map(|s| Arc::new(s) as Arc<dyn Speller>)
 }
 
