@@ -496,9 +496,14 @@ impl Shell {
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             let sent = match data {
-                Data::Path(p) => std::fs::File::open(&p)
-                    .and_then(|f| f.metadata().map(|m| (m.len(), Box::new(f) as Box<dyn std::io::Read + Send>))),
-                Data::Bytes(b) => Ok((b.len() as u64, Box::new(Cursor::new(b)) as Box<dyn std::io::Read + Send>)),
+                Data::Path(p) => std::fs::File::open(&p).and_then(|f| {
+                    f.metadata()
+                        .map(|m| (m.len(), Box::new(f) as Box<dyn std::io::Read + Send>))
+                }),
+                Data::Bytes(b) => Ok((
+                    b.len() as u64,
+                    Box::new(Cursor::new(b)) as Box<dyn std::io::Read + Send>,
+                )),
             };
             let _ = tx.send(match sent {
                 Ok((len, body)) => pf_core::jam::net::keep_reader(&url, body, len),

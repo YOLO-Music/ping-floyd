@@ -178,16 +178,15 @@ impl MixerWindow {
             .child(head);
         // the secondary rows: hidden on a compact strip until its settings open
         let mut mid = div().flex().flex_col().gap_1().when(!full, |d| d.hidden()).child(
-
-                look::well()
-                    .px_2()
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .text_color(rgb(pal().muted))
-                    .text_size(gpui::rems(11. / 16.))
-                    .overflow_hidden()
-                    .child(s.source.clone())
+            look::well()
+                .px_2()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .text_color(rgb(pal().muted))
+                .text_size(gpui::rems(11. / 16.))
+                .overflow_hidden()
+                .child(s.source.clone()),
         );
         if !s.channels.is_empty() {
             mid = mid.child(channel_chips(&s, this));
@@ -561,13 +560,28 @@ impl MixerWindow {
                     d.child(tag(("t-ll", id.0), format!("Input {n} is Low latency"), "LL", BLUE))
                 })
                 .when(s.direct, |d| {
-                    d.child(tag(("t-direct", id.0), format!("Input {n} is sent direct"), "Direct", BLUE))
+                    d.child(tag(
+                        ("t-direct", id.0),
+                        format!("Input {n} is sent direct"),
+                        "Direct",
+                        BLUE,
+                    ))
                 })
                 .when(!s.send, |d| {
-                    d.child(tag(("t-off", id.0), format!("Input {n} is not sent to the call"), "Off air", AMBER))
+                    d.child(tag(
+                        ("t-off", id.0),
+                        format!("Input {n} is not sent to the call"),
+                        "Off air",
+                        AMBER,
+                    ))
                 })
                 .when(s.solo, |d| {
-                    d.child(tag(("t-solo", id.0), format!("Input {n} is solo"), "Solo", pal().accent))
+                    d.child(tag(
+                        ("t-solo", id.0),
+                        format!("Input {n} is solo"),
+                        "Solo",
+                        pal().accent,
+                    ))
                 })
                 .when(s.note.is_some() || s.status.is_some(), |d| {
                     let why = s.note.clone().or_else(|| s.status.clone()).unwrap_or_default();
