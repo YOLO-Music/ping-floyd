@@ -259,6 +259,12 @@ try {
   // the fake mic beeps, so the friend's ring lights (CallVm.speaking) and no tile still says Connecting…
   check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000));
   check('a connected friend no longer says Connecting…', await b.evaluate(`return !$$('.tile').some((t) => t.textContent.includes('Connecting'))`));
+  // the camera (a fake device only): A turns it on, B sees A's tile show a video with frames; off, it goes
+  await a.tap('.voice-bar .cam');
+  check('Camera on: A shows its own preview, B receives the camera', (await a.until(`return !!$('.tile video.mine')`)) && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000)));
+  check('the camera button is a Lucide icon, pressed while on', await a.evaluate(`const c = $('.voice-bar .cam'); return c.getAttribute('aria-pressed') === 'true' && !!c.querySelector('svg')`));
+  await a.tap('.voice-bar .cam');
+  check('Camera off: the friend goes back to the avatar, the light goes out', (await b.until(`return !$('.tile video')`, 10000)) && (await a.evaluate(`return !$('.tile video')`)));
   check('iPhone: a friend plays through Web Audio (no <audio>), the Speaker button shows', await a.evaluate(`return $$('audio').length === 0 && $('.voice-bar .speaker')?.getAttribute('aria-pressed') === 'true'`));
   check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
   await a.tap('.voice-bar .speaker');

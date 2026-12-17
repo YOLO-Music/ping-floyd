@@ -279,6 +279,30 @@ impl App {
         self.calls.close_mic();
     }
 
+    /// Opens the camera and sends it on every call (a refusal rejects, in the browser's words).
+    #[wasm_bindgen(js_name = openCamera)]
+    pub fn open_camera(&self) -> js_sys::Promise {
+        let calls = self.calls.clone();
+        wasm_bindgen_futures::future_to_promise(async move { calls.open_camera().await.map(|()| JsValue::UNDEFINED) })
+    }
+
+    /// Turns the camera off.
+    #[wasm_bindgen(js_name = closeCamera)]
+    pub fn close_camera(&self) {
+        self.calls.close_camera();
+    }
+
+    /// Our camera's stream while it's on, for our own tile.
+    #[wasm_bindgen(js_name = myCamera)]
+    pub fn my_camera(&self) -> Option<web_sys::MediaStream> {
+        self.calls.my_camera()
+    }
+
+    /// A friend's camera stream while it's on (their id).
+    pub fn camera(&self, id: u32) -> Option<web_sys::MediaStream> {
+        self.calls.camera(id)
+    }
+
     /// iPhone: friends from the loudspeaker (Web Audio, `true`) or the earpiece (an `<audio>` each).
     #[wasm_bindgen(js_name = setSpeaker)]
     pub fn set_speaker(&self, on: bool) {

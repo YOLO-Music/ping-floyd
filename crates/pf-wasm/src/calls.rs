@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use pf_core::{AudioQuality, CallEvent, Clock, Command, Gains, VoiceBuffer};
-use pf_proto::{IceCandidate, IceServer, MemberId, SessionDescription, Signal, StreamKind};
+use pf_proto::{IceCandidate, IceServer, MemberId, SessionDescription, Signal, StreamKind, StreamLabel};
 use pf_rtc::munge_opus;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use wasm_bindgen::JsCast;
@@ -19,8 +19,8 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     AudioContext, GainNode, HtmlAudioElement, MediaStream, MediaStreamAudioSourceNode, MediaStreamTrack,
     RtcConfiguration, RtcIceCandidateInit, RtcOfferOptions, RtcPeerConnection, RtcPeerConnectionIceEvent,
-    RtcPeerConnectionState, RtcRtpEncodingParameters, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver, RtcSdpType,
-    RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
+    RtcPeerConnectionState, RtcRtpEncodingParameters, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver,
+    RtcRtpTransceiverDirection, RtcSdpType, RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
 };
 
 use crate::browser::WebClock;
@@ -33,6 +33,8 @@ const SMOOTHEST_MS: f64 = 60.0;
 const TICK: Duration = Duration::from_millis(200);
 /// A friend's audio level (0 to 1, linear) over this (about -34 dBFS, desktop's threshold) lights their ring.
 const SPEAKING: f64 = 0.02;
+/// The ring stays this long after the last loud sample.
+const RING_HOLD_MS: f64 = 1000.0;
 
 /// What the page holds of the call's media: the mic it opened in a tap, and how friends play.
 #[derive(Default)]
@@ -42,6 +44,10 @@ pub(crate) struct Media {
     speaker: bool,
     /// Made with the speaker path, resumed in a tap (browsers keep sound started outside one silent).
     actx: Option<AudioContext>,
+    /// Our camera, while it's on.
+    cam: Option<MediaStream>,
+    /// Friends' cameras we receive, by member id (the page plays them).
+    cams: HashMap<u32, MediaStream>,
 }
 
 /// The page's end: the mic, the speaker path and the audio's resume (`App`'s methods).
@@ -82,8 +88,43 @@ impl Handle {
         Ok(())
     }
 
+    /// Opens the camera (a refusal rejects, in the browser's words) and sends it on every call.
+    pub(crate) async fn open_camera(self) -> Result<(), JsValue> {
+        let constraints = js_sys::JSON::parse(
+            r#"{"video":{"facingMode":"user","width":{"ideal":640},"height":{"ideal":480},"frameRate":{"ideal":30}}}"#,
+        )?;
+        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
+        let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
+            .await?
+            .unchecked_into();
+        if let Some(old) = self.media.borrow_mut().cam.replace(stream) {
+            stop(&old);
+        }
+        let _ = self.tx.send(In::Camera);
+        Ok(())
+    }
+
+    /// Turns the camera off: the browser's light goes out, friends see it stop.
+    pub(crate) fn close_camera(&self) {
+        if let Some(cam) = self.media.borrow_mut().cam.take() {
+            stop(&cam);
+        }
+        let _ = self.tx.send(In::Camera);
+    }
+
+    /// Our camera, for our own tile.
+    pub(crate) fn my_camera(&self) -> Option<MediaStream> {
+        self.media.borrow().cam.clone()
+    }
+
+    /// A friend's camera, while it's on.
+    pub(crate) fn camera(&self, id: u32) -> Option<MediaStream> {
+        self.media.borrow().cams.get(&id).cloned()
+    }
+
     /// Closes the mic (left voice): the browser's recording light goes out.
     pub(crate) fn close_mic(&self) {
+        self.close_camera(); // the camera is only for a call
         if let Some(mic) = self.media.borrow_mut().mic.take() {
             stop(&mic);
         }
@@ -156,7 +197,9 @@ pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: Unbounde
         gains: BTreeMap::new(),
         quality: AudioQuality::default(),
         buffer: VoiceBuffer::default(),
-        shown: (Vec::new(), Vec::new()),
+        shown: (Vec::new(), Vec::new(), Vec::new()),
+        cam_labels: HashMap::new(),
+        loud: HashMap::new(),
     };
     spawn_local(async move {
         while let Some(input) = rx.recv().await {
@@ -178,6 +221,8 @@ enum In {
     Speaker,
     /// Time to read who is connected and speaking.
     Tick,
+    /// Our camera came on or went off.
+    Camera,
 }
 
 /// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).
@@ -197,6 +242,9 @@ struct Peer {
     ignore_offer: bool,
     connected: bool,
     voice: Option<RtcRtpSender>,
+    /// Our camera's sender while it's on, and the friend's camera we receive.
+    cam_out: Option<RtcRtpSender>,
+    cam_in: Option<(MediaStream, RtcRtpTransceiver)>,
     /// The kinds of track received so far: one of each is taken.
     kinds: Vec<Kind>,
     _handlers: [Handler; 3],
@@ -259,7 +307,11 @@ struct Calls {
     quality: AudioQuality,
     buffer: VoiceBuffer,
     /// The (connected, speaking) friends the core was last told.
-    shown: (Vec<MemberId>, Vec<MemberId>),
+    shown: (Vec<MemberId>, Vec<MemberId>, Vec<MemberId>),
+    /// Each friend's camera stream id, from their `label`.
+    cam_labels: HashMap<MemberId, String>,
+    /// When each friend was last loud (ms): the ring holds a second, as speech has gaps.
+    loud: HashMap<MemberId, f64>,
 }
 
 impl Calls {
@@ -283,6 +335,7 @@ impl Calls {
                 }
             }
             In::Tick => self.report(),
+            In::Camera => self.send_camera().await,
             In::Speaker => {
                 // the same streams through the other path
                 let streams: Vec<(MemberId, Kind, MediaStream)> = self
@@ -417,32 +470,85 @@ impl Calls {
                 ignore_offer: false,
                 connected: false,
                 voice,
+                cam_out: None,
+                cam_in: None,
                 kinds: Vec::new(),
                 _handlers: [on_candidate, on_state, on_track],
             },
         );
+        let cam = self.media.borrow().cam.clone();
+        if cam.is_some() {
+            self.attach_camera(id, cam.as_ref());
+        }
     }
 
-    /// Tells the core who is connected and who is speaking (sorted), when either changed.
+    /// Tells the core who is connected, speaking and sending a camera (sorted), when any changed.
     fn report(&mut self) {
-        let mut now: (Vec<MemberId>, Vec<MemberId>) = (Vec::new(), Vec::new());
+        let mut now = (Vec::new(), Vec::new(), Vec::new());
+        let at = js_sys::Date::now();
+        let mut cams = HashMap::new();
         for (id, peer) in &self.peers {
             if peer.pc.connection_state() != RtcPeerConnectionState::Connected {
                 continue;
             }
             now.0.push(id.clone());
             if peer.pc.get_receivers().iter().any(|r| speaking(&r.unchecked_into())) {
+                self.loud.insert(id.clone(), at);
+            }
+            if self.loud.get(id).is_some_and(|t| at - t < RING_HOLD_MS) {
                 now.1.push(id.clone());
+            }
+            // a camera whose sender stopped is renegotiated to a direction we no longer receive
+            if let Some((stream, t)) = &peer.cam_in
+                && matches!(
+                    t.current_direction(),
+                    Some(RtcRtpTransceiverDirection::Recvonly | RtcRtpTransceiverDirection::Sendrecv)
+                )
+            {
+                now.2.push(id.clone());
+                cams.insert(id.0, stream.clone());
             }
         }
         now.0.sort();
         now.1.sort();
+        now.2.sort();
+        self.media.borrow_mut().cams = cams;
         if now != self.shown {
             self.shown = now.clone();
             let _ = self.commands.send(Command::CallState {
                 up: now.0,
                 speaking: now.1,
+                cameras: now.2,
             });
+        }
+    }
+
+    /// Our camera came on or went off: every call sends it (labelled first) or stops sending it.
+    async fn send_camera(&mut self) {
+        let cam = self.media.borrow().cam.clone();
+        let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
+        for id in ids {
+            self.attach_camera(&id, cam.as_ref());
+            self.offer(&id, false).await;
+        }
+    }
+
+    fn attach_camera(&mut self, id: &MemberId, cam: Option<&MediaStream>) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        match (cam, peer.cam_out.take()) {
+            (Some(stream), None) => {
+                let Ok(track) = stream.get_video_tracks().get(0).dyn_into::<MediaStreamTrack>() else {
+                    return;
+                };
+                peer.cam_out = Some(peer.pc.add_track_0(&track, stream));
+                let label = StreamLabel {
+                    stream: stream.id(),
+                    kind: StreamKind::Camera,
+                };
+                self.send(id, Signal::Label { label });
+            }
+            (None, Some(sender)) => peer.pc.remove_track(&sender),
+            (_, kept) => peer.cam_out = kept,
         }
     }
 
@@ -450,6 +556,8 @@ impl Calls {
         self.peers.remove(id);
         self.playing.retain(|p| p.from != *id);
         self.labels.remove(id); // a rebuilt call labels again before its offer
+        self.cam_labels.remove(id);
+        self.loud.remove(id);
     }
 
     fn current(&self, id: &MemberId, generation: u64) -> Option<&Peer> {
@@ -465,8 +573,11 @@ impl Calls {
             Signal::Reset { reset: true } => self.close(&from), // the starter rebuilds; we wait for its new offer
             // the wire's `guitar` is the instrument track (today's app's word); a camera's label waits for video
             Signal::Label { label } => {
-                if label.kind == StreamKind::Guitar && self.members.contains(&from) {
-                    self.labels.insert(from, label.stream);
+                if self.members.contains(&from) {
+                    match label.kind {
+                        StreamKind::Guitar => self.labels.insert(from, label.stream),
+                        StreamKind::Camera => self.cam_labels.insert(from, label.stream),
+                    };
                 }
             }
             Signal::Description { description } => self.description(from, description).await,
@@ -537,7 +648,17 @@ impl Calls {
             .get_transceivers()
             .iter()
             .all(|t| t.unchecked_into::<RtcRtpTransceiver>().mid().is_some());
-        if pc.signaling_state() != RtcSignalingState::Stable || (!restart && negotiated) {
+        if !restart && negotiated {
+            return;
+        }
+        self.offer(id, restart).await;
+    }
+
+    /// Offers now, whatever is negotiated (a removed track changes a direction, not the transceivers).
+    async fn offer(&mut self, id: &MemberId, restart: bool) {
+        let Some(peer) = self.peers.get(id) else { return };
+        let pc = peer.pc.clone();
+        if pc.signaling_state() != RtcSignalingState::Stable {
             return;
         }
         let options = RtcOfferOptions::new();
@@ -573,6 +694,15 @@ impl Calls {
         let Some(stream) = event.streams().get(0).dyn_into::<MediaStream>().ok() else {
             return;
         };
+        if event.track().kind() == "video" {
+            // only a labelled camera; an unlabelled video is a screen share, not shown on the web yet
+            if self.cam_labels.get(&id) == Some(&stream.id())
+                && let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation)
+            {
+                peer.cam_in = Some((stream, event.transceiver()));
+            }
+            return;
+        }
         let kind = match self.labels.get(&id) {
             Some(l) if *l == stream.id() => Kind::Instrument,
             _ => Kind::Voice,

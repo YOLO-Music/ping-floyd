@@ -2,7 +2,7 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker } from './core.svelte.js';
+  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
@@ -243,6 +243,7 @@
         <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}
           ><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button
         >
+        <button class="icon cam" aria-pressed={camera.on} aria-label={camera.on ? 'Turn camera off' : 'Turn camera on'} onclick={() => setCamera(!camera.on)}><Icon name={camera.on ? 'video' : 'video-off'} /></button>
         {#if iphone}
           <!-- iPhone: the loudspeaker (pressed, the default) or the earpiece -->
           <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
