@@ -11,6 +11,7 @@ mod mix;
 mod model;
 pub mod play;
 mod rec;
+mod side;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -272,6 +273,12 @@ pub struct JamView {
     join_wait: Option<String>,
     /// Busy in another song: who is playing which song, with a Join button.
     join_offer: Option<(String, String)>,
+    /// The song chat beside the tracks, and whether it is shown.
+    sc: side::SongChat,
+    side: side::Side,
+    /// A bar to go to once the song opened by a link has its document.
+    go_bar: Option<u32>,
+    link_song: Option<String>,
 }
 
 impl JamView {
@@ -282,8 +289,18 @@ impl JamView {
         mut vms: watch::Receiver<JamVm>,
         dir: Option<PathBuf>,
         player: play::Player,
+        mut chats: watch::Receiver<pf_core::ChatVm>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.spawn(async move |this, cx| {
+            while chats.changed().await.is_ok() {
+                let c = chats.borrow_and_update().clone();
+                if this.update(cx, |s, cx| s.set_chat(c, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             while vms.changed().await.is_ok() {
                 let v = vms.borrow_and_update().clone();
@@ -347,6 +364,10 @@ impl JamView {
             plays_was: None,
             join_wait: None,
             join_offer: None,
+            sc: side::SongChat::new(cx),
+            side: side::Side::None,
+            go_bar: None,
+            link_song: None,
         }
     }
 
@@ -450,6 +471,9 @@ impl JamView {
             self.mark = None;
             self.lane = None;
             self.news_at = 0;
+            self.sc.picked = None;
+            self.sc.compose = side::Compose::New;
+            self.sc.scrolled = None;
             self.solo.clear();
             self.player.solo(Vec::new());
             self.rec.range = None;
@@ -479,6 +503,13 @@ impl JamView {
             if let Some(s) = &self.song {
                 self.sel.retain(|k| s.find(k).is_some());
             }
+        }
+        if let (Some(n), Some(s)) = (self.go_bar, self.song.clone())
+            && self.vm_open_is(&v)
+        {
+            self.go_bar = None;
+            self.seek(f64::from(n.saturating_sub(1)) * s.bar());
+            self.geo.x0 = (self.geo.x0).min(0.0);
         }
         self.vm = v;
         cx.notify();
@@ -1463,7 +1494,15 @@ impl JamView {
                 };
                 let new = if r.news { " · ● new" } else { "" };
                 let kept = if r.kept { " · on this device" } else { "" };
-                format!("{} — {} · {tracks}{new}{kept}", r.name, r.by).into()
+                let voice = match self.vm.voices.get(&r.id).map_or(0, Vec::len) {
+                    0 => String::new(),
+                    n => format!(" · {n} in jam voice"),
+                };
+                let chat = match self.sc.chat.songs.iter().find(|c| c.name == format!("jam:{}", r.id)) {
+                    Some(c) if c.unread > 0 => format!(" · {} new in chat", c.unread),
+                    _ => String::new(),
+                };
+                format!("{} — {} · {tracks}{new}{kept}{voice}{chat}", r.name, r.by).into()
             })
             .collect();
         let row = self.row.filter(|r| *r < labels.len());
@@ -1647,6 +1686,7 @@ impl JamView {
             }))
             .into_any_element(),
         ];
+        out.extend(self.voice_button(cx));
         let line = [Some(sync), tempo, t.note.clone()]
             .into_iter()
             .flatten()
@@ -1945,7 +1985,10 @@ impl JamView {
         } else {
             sub = sub.child(zoom_well);
         }
-        row = row.child(files).child(self.render_mix_switch(cx));
+        row = row
+            .child(files)
+            .child(self.chat_button(cx))
+            .child(self.render_mix_switch(cx));
         if news > 0 {
             row = row.child(
                 btn(
@@ -2908,7 +2951,15 @@ impl Render for JamView {
             .map(|m| deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone())).with_priority(2));
         root.child(bar)
             .children(self.render_ask(cx))
-            .child(div().flex_1().min_h(px(0.)).flex().child(heads).child(lanes))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .child(heads)
+                    .child(lanes)
+                    .children(self.render_side(cx)),
+            )
             .children(self.render_console(cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
             .children(self.render_region_bar(&shown, cx))
