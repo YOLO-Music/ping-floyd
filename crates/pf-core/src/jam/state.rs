@@ -1344,6 +1344,7 @@ impl JamState {
             status: self.status.clone(),
             moving: self.moving_vm(),
             voices: self.voices.clone(),
+            me: self.name.clone(),
             voice: self
                 .voice
                 .as_deref()

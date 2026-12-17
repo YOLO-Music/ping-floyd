@@ -120,6 +120,8 @@ pub struct JamVm {
     pub voices: std::collections::BTreeMap<String, Vec<String>>,
     /// The song whose jam voice we are in.
     pub voice: Option<String>,
+    /// Our name in the room (an @mention of it is a note for us).
+    pub me: String,
 }
 
 /// A move to Google Drive under way.
