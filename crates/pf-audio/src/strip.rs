@@ -6,8 +6,9 @@ use crate::{Insert, Planar};
 
 /// Insert slots per strip, Logic's count.
 pub const SLOTS: usize = 15;
-/// The largest block the engine renders at once (`BufferSize::F256`); bigger device blocks are split.
-pub(crate) const MAX_BLOCK: usize = 256;
+/// The most frames the engine renders, and an insert gets, at once: the largest device period expected
+/// (shared WASAPI's 480 is common). A bigger device period is split, which adds no latency.
+pub const MAX_BLOCK: usize = 2_048;
 /// Frames of call-path delay a strip can add to match the slowest chain (ADR-030).
 // shortcut: a fixed 200 ms at 48 kHz; a chain slower than that is matched only up to it. Size it per graph if one shows up.
 pub(crate) const MAX_COMPENSATION: usize = 9_600;
@@ -160,7 +161,8 @@ struct Running {
     delay: DelayLine,
     window: Window,
     latency: usize,
-    audio: [f32; 2 * MAX_BLOCK],
+    /// On the heap, so a graph swap that carries this strip moves a pointer, not 16 KB.
+    audio: Vec<f32>,
 }
 
 /// One channel strip. Built off the audio thread, then handed over inside a [`crate::Graph`].
@@ -189,7 +191,7 @@ impl Strip {
             },
             window: Window::default(),
             latency: 0,
-            audio: [0.0; 2 * MAX_BLOCK],
+            audio: vec![0.0; 2 * MAX_BLOCK],
         };
         Self {
             input,
