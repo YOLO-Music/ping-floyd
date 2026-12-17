@@ -2549,11 +2549,13 @@ impl JamView {
                         .line_height(u(11.))
                         .text_color(rgb(pal().text))
                         .child(label?.to_string())
-                        .child(div().text_size(u(9.)).text_color(rgb(pal().muted)).child(format!(
-                            "{}:{:02}",
-                            secs / 60,
-                            secs % 60
-                        )))
+                        .child(
+                            div()
+                                .text_size(u(9.))
+                                .line_height(u(10.))
+                                .text_color(rgb(pal().muted))
+                                .child(format!("{}:{:02}", secs / 60, secs % 60)),
+                        )
                         .into_any_element(),
                 )
             })
@@ -2870,6 +2872,11 @@ fn wave(
         let top = (f32::from(hi) / 127. * gain).clamp(-1., 1.);
         let bot = (f32::from(lo) / 127. * gain).clamp(-1., 1.);
         let (y0, y1) = (mid - top * hh / 2., mid - bot * hh / 2.);
+        if y1 - y0 < 1. {
+            // silence (or peaks not in yet): a faint centre line, not a hard dark band (light themes)
+            q(a.r(x as f32, mid - 0.5, 1., 1.), alpha(INK, 0.2));
+            continue;
+        }
         // two passes: a light highlight half a pixel up, then the dark stroke
         q(a.r(x as f32, y0 - 0.5, 1., (y1 - y0).max(1.)), alpha(0x00ff_ffff, 0.4));
         q(a.r(x as f32, y0, 1., (y1 - y0).max(1.)), alpha(INK, 0.75));
