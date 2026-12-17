@@ -71,6 +71,8 @@ pub struct Demo {
     pub jam: Option<PathBuf>,
     /// The jam room's mode: `mix`, `chat` or `notes`.
     pub mode: Option<String>,
+    /// A JSON file of timed steps (`demo.rs`).
+    pub smoke: Option<PathBuf>,
 }
 
 /// What start-up hands the shell.
