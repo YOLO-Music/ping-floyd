@@ -2,6 +2,8 @@
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
 mod join;
 mod room;
+mod shortcuts;
+pub use shortcuts::bind_keys as bind_shortcut_keys;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -126,6 +128,7 @@ struct ChannelView {
     labels: Rc<Vec<SharedString>>,
     keys: Vec<String>,
     failed: Vec<bool>,
+    unread: u32,
 }
 
 fn label_of(m: &pf_core::MessageVm) -> SharedString {
@@ -205,6 +208,11 @@ pub struct Shell {
     focus: Option<Focus>,
     started: Instant,
     bench_log: Option<PathBuf>,
+    keys: crate::keys::Keys,
+    settings: PathBuf,
+    switcher: Option<shortcuts::Switcher>,
+    shortcuts: Option<shortcuts::Shortcuts>,
+    dialog: shortcuts::DialogFocus,
     exit_after_first_frame: bool,
 }
 
@@ -318,6 +326,11 @@ impl Shell {
             focus: Some(Focus::Join),
             started: w.started,
             bench_log: w.bench_log,
+            keys: crate::keys::Keys::load(&w.settings),
+            settings: w.settings.clone(),
+            switcher: None,
+            shortcuts: None,
+            dialog: shortcuts::DialogFocus::new(cx),
             exit_after_first_frame: w.exit_after_first_frame,
         };
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
@@ -377,6 +390,7 @@ impl Shell {
                 labels: Rc::new(c.messages.iter().map(label_of).collect()),
                 keys: c.messages.iter().map(|m| m.key.clone()).collect(),
                 failed: c.messages.iter().map(|m| m.delivery == Delivery::Failed).collect(),
+                unread: c.unread,
             })
             .collect();
         if self.channel >= self.chat.len() {
@@ -522,18 +536,22 @@ impl Render for Shell {
             };
             window.focus(&field.focus_handle(cx), cx);
         }
+        self.settle_dialog_focus(window, cx);
+        let dialog = self.render_dialog(cx);
         let body = match screen(&self.room.phase, self.entered) {
             Screen::Room => self.render_room(cx).into_any_element(),
             Screen::Join => self.render_join(cx).into_any_element(),
         };
-        div()
+        let root = div()
             .size_full()
+            .relative()
             .bg(rgb(0x001e_1e2e))
             .text_color(rgb(TEXT))
             .text_size(px(14.))
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
-            .child(body)
+            .child(body);
+        Self::on_shortcut_actions(root, cx).children(dialog)
     }
 }
 
