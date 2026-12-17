@@ -135,6 +135,34 @@ pub struct Song {
     pub bpm: f64,
     pub beats: f64,
     pub tracks: Vec<Track>,
+    pub notes: Vec<Note>,
+    pub marks: Vec<Marker>,
+}
+
+/// A note on the timeline (#1168): a flag at `at`, a shaded range when `len` is more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub id: Value,
+    pub by: String,
+    /// Song samples (a note on a region counts from its start in the JSON; this is already added up).
+    pub at: f64,
+    pub len: f64,
+    pub text: String,
+    pub color: Option<usize>,
+    pub edited: bool,
+    /// Who marked it done.
+    pub done: Option<String>,
+    pub replies: Vec<(String, String)>,
+    /// Written by us (the song's `mine`).
+    pub mine: bool,
+}
+
+/// A marker: a named flag on a whole beat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Marker {
+    pub id: Value,
+    pub at: u32,
+    pub name: String,
 }
 
 /// `v[k]` as an array, or none.
@@ -201,9 +229,18 @@ fn clip_of(c: &Value) -> Clip {
     }
 }
 
+/// Where the clip with this id starts, for a note that counts from it.
+fn tracks_clip_start(tracks: &[Track], id: &Value) -> f64 {
+    tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| &c.id == id)
+        .map_or(0.0, |c| c.start)
+}
+
 impl Song {
     pub fn from_json(v: &Value) -> Self {
-        let tracks = arr(v, "tracks")
+        let tracks: Vec<Track> = arr(v, "tracks")
             .iter()
             .map(|t| Track {
                 id: t.get("id").cloned().unwrap_or(Value::Null),
@@ -217,6 +254,37 @@ impl Song {
                 gain: t.get("gain").and_then(Value::as_f64).unwrap_or(1.0),
                 instrument: t.get("sound").is_some_and(|s| !s.is_null()),
                 clips: arr(t, "clips").iter().map(clip_of).collect(),
+            })
+            .collect();
+        let mine: Vec<&Value> = arr(v, "mine").iter().collect();
+        let marks = arr(v, "markers")
+            .iter()
+            .map(|m| Marker {
+                id: m.get("id").cloned().unwrap_or(Value::Null),
+                at: f(m, "at") as u32,
+                name: s(m, "name"),
+            })
+            .collect();
+        let start_of = |clip: Option<&Value>| -> f64 {
+            let Some(c) = clip else { return 0.0 };
+            tracks_clip_start(&tracks, c)
+        };
+        let notes = arr(v, "comments")
+            .iter()
+            .map(|c| Note {
+                id: c.get("id").cloned().unwrap_or(Value::Null),
+                by: s(c, "by"),
+                at: f(c, "at") + start_of(c.get("clip")),
+                len: f(c, "len"),
+                text: s(c, "text"),
+                color: c
+                    .get("color")
+                    .and_then(Value::as_u64)
+                    .and_then(|c| usize::try_from(c).ok()),
+                edited: c.get("edited").and_then(Value::as_bool).unwrap_or(false),
+                done: c.get("done").map(|d| s(d, "by")),
+                replies: arr(c, "replies").iter().map(|r| (s(r, "by"), s(r, "text"))).collect(),
+                mine: c.get("id").is_some_and(|i| mine.contains(&i)),
             })
             .collect();
         Self {
@@ -235,6 +303,8 @@ impl Song {
                 .filter(|b| *b > 0.0)
                 .unwrap_or(4.0),
             tracks,
+            notes,
+            marks,
         }
     }
 
@@ -916,6 +986,34 @@ mod tests {
 
     fn sel(keys: &[&str]) -> BTreeSet<String> {
         keys.iter().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn notes_and_markers_are_read_with_a_region_notes_place_added_up() {
+        let s = Song::from_json(&json!({
+            "id": "s1", "name": "Riff", "bpm": 120, "beats": 4, "mine": [7],
+            "tracks": [{ "id": 1, "name": "Gtr", "by": "Ann", "clips": [
+                { "id": 10, "start": 96000, "in": 0, "length": 96000, "blob": "a", "by": "Ann" }
+            ]}],
+            "markers": [{ "id": 3, "at": 8, "name": "Chorus" }],
+            "comments": [
+                { "id": 7, "by": "Ann", "ts": 1, "at": 1000, "clip": 10, "text": "hi @bob", "len": 500,
+                  "replies": [{ "by": "Bob", "ts": 2, "text": "ok" }] },
+                { "id": 8, "by": "Bob", "ts": 2, "at": 0, "text": "x", "done": { "by": "Ann", "ts": 3 } }
+            ]
+        }));
+        assert_eq!(
+            s.marks,
+            vec![Marker {
+                id: json!(3),
+                at: 8,
+                name: "Chorus".into()
+            }]
+        );
+        assert_eq!(s.notes[0].at, 97000.0); // from its region's start
+        assert!(s.notes[0].mine && !s.notes[1].mine);
+        assert_eq!(s.notes[0].replies, vec![("Bob".to_owned(), "ok".to_owned())]);
+        assert_eq!(s.notes[1].done.as_deref(), Some("Ann"));
     }
 
     #[test]
