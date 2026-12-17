@@ -67,7 +67,7 @@ impl Images {
                 .background_spawn(async move {
                     let bytes = fetch(&s)?;
                     let limits = ImageDecodeLimits {
-                        max_image_bytes: 256 << 20,
+                        max_image_bytes: 64 << 20,
                         max_frame_bytes: 64 << 20,
                     };
                     decoder.decode(&bytes, None, limits)?.context("not a picture")
@@ -106,6 +106,11 @@ pub(crate) fn size_of(img: &RenderImage) -> Size<f32> {
 /// A source for the log: a data URL's head, never its bytes.
 fn short(src: &str) -> &str {
     src.get(..60).unwrap_or(src)
+}
+
+/// A GIF site's clip that loads as its `.gif` twin (Imgur, Giphy); other clips can't be shown yet.
+pub(crate) fn has_gif_twin(src: &str) -> bool {
+    loadable(src) != src
 }
 
 /// What to fetch for `src`. shortcut: GPUI plays no video, so a GIF site's clip loads as its `.gif` twin where the
@@ -152,5 +157,6 @@ mod tests {
         );
         assert_eq!(loadable("https://x.io/a.mp4"), "https://x.io/a.mp4");
         assert_eq!(loadable("https://x.io/a.png"), "https://x.io/a.png");
+        assert!(has_gif_twin("https://i.imgur.com/abc.mp4") && !has_gif_twin("https://media.tenor.com/a.mp4"));
     }
 }

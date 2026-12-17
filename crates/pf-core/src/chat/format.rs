@@ -134,8 +134,12 @@ pub struct Names<'a> {
 /// `text` as blocks of spans (chat-format.ts `formatText`).
 pub fn format(text: &str, names: Names<'_>) -> Vec<Block> {
     let names = mention_names(names);
-    blocks(text, &names)
+    blocks(text, &names, 0)
 }
+
+/// Quotes nest this deep at most; past it a quote's body is plain text (a message of 2000 `> ` would otherwise
+/// nest 2000 elements, and drawing recurses).
+const QUOTE_DEPTH: usize = 3;
 
 struct Who<'a> {
     me: &'a str,
@@ -235,7 +239,7 @@ fn lines(text: &str) -> Vec<Line<'_>> {
         .collect()
 }
 
-fn blocks(text: &str, who: &Who<'_>) -> Vec<Block> {
+fn blocks(text: &str, who: &Who<'_>, depth: usize) -> Vec<Block> {
     let ls = lines(text);
     if !ls.iter().any(|l| l.marked) {
         return paras(inline(text, who));
@@ -252,7 +256,8 @@ fn blocks(text: &str, who: &Who<'_>) -> Vec<Block> {
         let bodies: Vec<&str> = ls[i..j].iter().map(|l| l.body).collect();
         match group(kind) {
             Kind::Text | Kind::Code => out.extend(paras(inline(&bodies.join("\n"), who))),
-            Kind::Quote => out.push(Block::Quote(blocks(&bodies.join("\n"), who))),
+            Kind::Quote if depth >= QUOTE_DEPTH => out.extend(paras(inline(&bodies.join("\n"), who))),
+            Kind::Quote => out.push(Block::Quote(blocks(&bodies.join("\n"), who, depth + 1))),
             Kind::Ul | Kind::Ol => out.push(Block::List {
                 start: if kind == Kind::Ol { n } else { None },
                 items: bodies.iter().map(|b| inline(b, who)).collect(),
