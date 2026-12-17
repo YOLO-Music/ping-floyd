@@ -84,6 +84,10 @@ pub(super) struct FilesUi {
     sound: Option<(String, Sound)>,
     /// The video file playing in its card.
     clip: Option<clip::Clip>,
+    /// Counts clip starts: a load a later one overtook is dropped.
+    clip_gen: u64,
+    /// The video file loading for its card (a second Play waits for it).
+    clip_loading: Option<String>,
     /// Files going to the room's storage, in the order asked.
     uploads: Vec<Upload>,
 }
@@ -549,8 +553,11 @@ impl Shell {
         if self.files_ui.cards.clip.as_ref().is_some_and(|c| c.id == f.id) {
             return self.clip_toggle(cx);
         }
+        if self.files_ui.clip_loading.as_deref() == Some(f.id.as_str()) {
+            return;
+        }
         // our own video plays straight from its file
-        if rules::is_video(&f.name)
+        if clip::plays_here(&f.name)
             && let Some(Data::Path(p)) = self.files_ui.data.get(&f.id)
         {
             return self.start_clip(f.id.clone(), p.clone(), None, cx);
@@ -628,24 +635,20 @@ impl Shell {
     }
 
     fn decode_for_player(&mut self, id: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let ext = self
+        let name = self
             .chat
             .channels
             .iter()
             .flat_map(|c| &c.messages)
             .find_map(|m| m.file.as_ref().filter(|f| f.id == id))
-            .and_then(|f| f.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()));
-        let video = self
-            .chat
-            .channels
-            .iter()
-            .flat_map(|c| &c.messages)
-            .find_map(|m| m.file.as_ref().filter(|f| f.id == id))
-            .is_some_and(|f| rules::is_video(&f.name));
+            .map_or_else(String::new, |f| f.name.clone());
+        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+        let video = clip::plays_here(&name);
         if video {
             // the OS decoder reads a file: the fetched bytes go to one of ours, deleted when the clip stops
             let safe: String = id.chars().filter(char::is_ascii_alphanumeric).collect();
-            let temp = std::env::temp_dir().join(format!("pf-clip-{safe}.{}", ext.as_deref().unwrap_or("mp4")));
+            let n = self.files_ui.clip_gen + 1; // each start its own copy: a stopped one deletes only its own
+            let temp = std::env::temp_dir().join(format!("pf-clip-{safe}-{n}.{}", ext.as_deref().unwrap_or("mp4")));
             let (t, written) = (
                 temp.clone(),
                 cx.background_spawn(async move { std::fs::write(&temp, bytes) }),
@@ -872,6 +875,7 @@ pub(super) fn file_card(
     let pic = m.image.is_some();
     let audio = rules::is_audio(&f.name);
     let video = rules::is_video(&f.name);
+    let plays = clip::plays_here(&f.name);
     let shown = cards.clip.as_ref().filter(|c| c.id == f.id);
     let playing = cards.playing.as_ref().filter(|(id, ..)| *id == f.id);
     let status = playing
@@ -987,7 +991,7 @@ pub(super) fn file_card(
                 ))
         })
         .child(meta);
-    if audio || video {
+    if audio || plays {
         let on = playing.is_some_and(|(.., paused)| !paused) || shown.is_some_and(|c| !c.paused);
         card = card.child(play_button(m, f, on, this));
     }

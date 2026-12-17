@@ -27,6 +27,8 @@ const TICK: Duration = Duration::from_millis(33);
 const UNSEEN_MS: u64 = 700;
 /// The sound is pulled back in step past this.
 const DRIFT_MS: u64 = 150;
+/// The decoding thread says where it is at least this often.
+const STEP: Duration = Duration::from_millis(100);
 /// The card's picture at most this wide.
 const WIDE: f32 = 440.;
 
@@ -43,6 +45,18 @@ struct Out {
     length_ms: u64,
     ended: bool,
     error: Option<String>,
+}
+
+/// Where the clock is: `base` plus the time playing since `since`.
+fn clock(base: u64, since: Option<Instant>) -> u64 {
+    base + since.map_or(0, |s| s.elapsed().as_millis() as u64)
+}
+
+/// Whether a video file plays in its card here: the formats the OS decoder reads (`AVFoundation` on the Mac; Media
+/// Foundation on Windows is #1304's other half).
+pub(super) fn plays_here(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    cfg!(target_os = "macos") && matches!(ext.as_deref(), Some("mp4" | "m4v" | "mov"))
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -70,10 +84,14 @@ pub(super) struct ClipCard {
 
 /// The playing clip: its decoding thread (it ends when `ctl` drops), its sound, the copy of a fetched file.
 pub(super) struct Clip {
+    /// Which start this is: its tick loop ends when another takes over.
+    start: u64,
     id: String,
     ctl: mpsc::Sender<Ctl>,
     out: Arc<Mutex<Out>>,
     sound: Option<Sound>,
+    /// Kept for unmute and starting over. shortcut: a 20-minute clip holds ~460 MB here besides the voices' copy;
+    /// stream the sound to the voices if long clips get common.
     samples: Option<Arc<[Vec<f32>; 2]>>,
     temp: Option<PathBuf>,
 }
@@ -87,8 +105,8 @@ impl Drop for Clip {
 }
 
 /// The decoding thread: shows each picture at its time on the wall clock (a late one is skipped for the next),
-/// paused or playing as told; a seek opens the file again there.
-/// `open(ms)` opens the clip there.
+/// paused or playing as told; a seek opens the file again there (`open(ms)`). The place it reports is the clock's, so
+/// the sound and the seek bar move on between sparse pictures.
 fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::Receiver<Ctl>, out: &Mutex<Out>) {
     let mut dec = match open(0) {
         Ok(d) => d,
@@ -98,20 +116,24 @@ fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::R
     lock(out).length_ms = length_ms;
     let (mut base, mut since) = (0u64, Some(Instant::now()));
     let mut next = dec.next_frame();
+    let mut shown = Instant::now();
     loop {
-        let now = base + since.map_or(0, |s| s.elapsed().as_millis() as u64);
+        let now = clock(base, since).min(length_ms);
+        if since.is_some() {
+            lock(out).at_ms = now;
+        }
         let wait = match (&next, since) {
             (_, None) => None,
-            (Some(f), Some(_)) if f.at_ms > now => Some(Duration::from_millis(f.at_ms - now)),
+            // woken at least every 100 ms, so the place moves on through a long still
+            (Some(f), Some(_)) if f.at_ms > now => Some(Duration::from_millis(f.at_ms - now).min(STEP)),
             (Some(_), Some(_)) => {
                 let f = next.take();
                 next = dec.next_frame();
-                if next.as_ref().is_some_and(|n| n.at_ms <= now) {
-                    continue; // late: the next is due already
+                if next.as_ref().is_some_and(|n| n.at_ms <= now) && shown.elapsed() < STEP {
+                    continue; // late: the next is due already (a slow decode still shows one every 100 ms)
                 }
-                let mut o = lock(out);
-                o.at_ms = f.as_ref().map_or(now, |f| f.at_ms);
-                o.frame = f;
+                shown = Instant::now();
+                lock(out).frame = f;
                 continue;
             }
             (None, Some(_)) => {
@@ -122,7 +144,7 @@ fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::R
                 continue;
             }
         };
-        let msg = match wait {
+        let mut msg = match wait {
             None => ctl.recv().ok(),
             Some(d) => match ctl.recv_timeout(d) {
                 Ok(m) => Some(m),
@@ -130,10 +152,25 @@ fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::R
                 Err(mpsc::RecvTimeoutError::Disconnected) => None,
             },
         };
+        // a drag on the seek bar sends many: only the last seek counts (a Play or Pause among them still does)
+        let mut play = None;
+        while matches!(msg, Some(Ctl::Seek(_)))
+            && let Ok(m) = ctl.try_recv()
+        {
+            match m {
+                Ctl::Play(on) => play = Some(on),
+                seek @ Ctl::Seek(_) => msg = Some(seek),
+            }
+        }
+        match play {
+            Some(true) => since = since.or_else(|| Some(Instant::now())),
+            Some(false) => (base, since) = (clock(base, since).min(length_ms), None),
+            None => {}
+        }
         match msg {
             None => return, // the card let it go
             Some(Ctl::Play(true)) => since = since.or_else(|| Some(Instant::now())),
-            Some(Ctl::Play(false)) => (base, since) = (now, None),
+            Some(Ctl::Play(false)) => (base, since) = (clock(base, since).min(length_ms), None),
             Some(Ctl::Seek(ms)) => {
                 match open(ms) {
                     Ok(d) => dec = d,
@@ -159,13 +196,23 @@ impl Shell {
         self.stop_file_sound();
         self.stop_clip(cx);
         self.note(&id, "Loading…", cx);
+        self.files_ui.clip_gen += 1;
+        self.files_ui.clip_loading = Some(id.clone());
+        let start = self.files_ui.clip_gen;
         let p = path.clone();
         let sound = cx.background_spawn(async move { clip_sound(&p, PLAY_SECS) });
         cx.spawn(async move |this, cx| {
             let sound = sound.await;
             this.update(cx, |s, cx| match sound {
+                // a later Play (this file's or another's) took over: this one is dropped
+                _ if s.files_ui.clip_gen != start => {
+                    if let Some(t) = temp {
+                        let _ = std::fs::remove_file(t);
+                    }
+                }
                 Ok(samples) => s.clip_ready(id, path, temp, samples.map(Arc::new), cx),
                 Err(e) => {
+                    s.files_ui.clip_loading = None;
                     if let Some(t) = temp {
                         let _ = std::fs::remove_file(t);
                     }
@@ -185,8 +232,10 @@ impl Shell {
         samples: Option<Arc<[Vec<f32>; 2]>>,
         cx: &mut Context<Self>,
     ) {
+        self.files_ui.clip_loading = None;
         self.stop_file_sound();
         self.stop_clip(cx);
+        let start = self.files_ui.clip_gen;
         let (tx, rx) = mpsc::channel();
         let out = Arc::new(Mutex::new(Out::default()));
         let o = out.clone();
@@ -194,12 +243,16 @@ impl Shell {
             .name("pf-clip".into())
             .spawn(move || run(|ms| open_clip(&path, ms as f64 / 1000.0, SIDE), &rx, &o));
         if started.is_err() {
+            if let Some(t) = temp {
+                let _ = std::fs::remove_file(t);
+            }
             return self.note(&id, "This file doesn't play here", cx);
         }
         let sound = samples
             .as_ref()
             .and_then(|s| self.voice_ui.cue_out.as_ref()?.play(Kind::File, &s[..]));
         self.files_ui.clip = Some(Clip {
+            start,
             id: id.clone(),
             ctl: tx,
             out,
@@ -221,7 +274,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if !matches!(this.update(cx, Shell::clip_tick), Ok(true)) {
+                let going = this.update(cx, |s, cx| {
+                    s.files_ui.clip.as_ref().is_some_and(|c| c.start == start) && s.clip_tick(cx)
+                });
+                if !matches!(going, Ok(true)) {
                     break;
                 }
             }
@@ -309,18 +365,24 @@ impl Shell {
         let (Some(clip), Some(card)) = (&self.files_ui.clip, &self.files_ui.cards.clip) else {
             return;
         };
-        let restart = !paused && lock(&clip.out).ended;
+        let restart = {
+            let mut o = lock(&clip.out);
+            let restart = !paused && o.ended;
+            if restart {
+                (o.ended, o.at_ms) = (false, 0); // or the next tick sees the end again before the thread starts over
+            }
+            restart
+        };
         if restart {
             let _ = clip.ctl.send(Ctl::Seek(0));
         }
         let _ = clip.ctl.send(Ctl::Play(!paused));
-        if let (Some(sound), Some(out)) = (clip.sound, &self.voice_ui.cue_out) {
-            if restart {
-                out.seek(sound, 0);
-            }
-            out.pause(sound, paused);
-        } else if restart && !card.muted {
-            self.clip_sound_on(0);
+        let at = if restart { 0 } else { card.at_ms };
+        match (clip.sound, &self.voice_ui.cue_out) {
+            (Some(sound), Some(out)) if !restart => out.pause(sound, paused),
+            // played out, stopped by Leave, or starting over: again from the picture's place
+            _ if !paused && !card.muted => self.clip_sound_on(at),
+            _ => {}
         }
         let cards = std::rc::Rc::make_mut(&mut self.files_ui.cards);
         if let Some(c) = &mut cards.clip {
@@ -353,8 +415,19 @@ impl Shell {
     fn clip_seek(&mut self, ms: u64, cx: &mut Context<Self>) {
         let Some(clip) = &self.files_ui.clip else { return };
         let _ = clip.ctl.send(Ctl::Seek(ms));
+        lock(&clip.out).ended = false;
         if let (Some(sound), Some(out)) = (clip.sound, &self.voice_ui.cue_out) {
             out.seek(sound, ms as usize * 48);
+        } else if let Some(card) = self.files_ui.cards.clip.clone()
+            && !card.muted
+        {
+            self.clip_sound_on(ms);
+            if card.paused
+                && let (Some(clip), Some(out)) = (&self.files_ui.clip, &self.voice_ui.cue_out)
+                && let Some(s) = clip.sound
+            {
+                out.pause(s, true);
+            }
         }
         if let Some(c) = &mut std::rc::Rc::make_mut(&mut self.files_ui.cards).clip {
             c.at_ms = ms;
