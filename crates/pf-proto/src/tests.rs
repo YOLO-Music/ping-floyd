@@ -8,7 +8,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
-    Busy, CLIENT_T as CLIENT, ClientMsg, IdentityPayload, JAM_DO as JAM, Peek, SERVER_T as SERVER, ServerMsg,
+    AccountError, Busy, CLIENT_T as CLIENT, ClientMsg, IdentityAnswer, IdentityPayload, IdentityReq, JAM_DO as JAM,
+    LoginAnswer, LoginReq, Peek, SERVER_T as SERVER, ServerMsg, SettingsAnswer, SettingsReq, SignupAnswer, SignupReq,
     UploadAnswer, parse_client, parse_server,
 };
 
@@ -145,6 +146,24 @@ fn http_bodies_round_trip() {
     round_trip::<UploadAnswer>("upload-error", &samples("http", "upload-error")[0]);
     round_trip::<Busy>("busy", &samples("http", "busy")[0]);
     round_trip::<IdentityPayload>("identity", &samples("http", "identity")[0]);
+}
+
+#[test]
+fn account_bodies_round_trip() {
+    fn all<T: Serialize + DeserializeOwned>(name: &str) {
+        for s in samples("http", name) {
+            round_trip::<T>(name, &s);
+        }
+    }
+    all::<SignupReq>("signup-req");
+    all::<SignupAnswer>("signup");
+    all::<LoginReq>("login-req");
+    all::<LoginAnswer>("login");
+    all::<SettingsReq>("settings-req");
+    all::<SettingsAnswer>("settings");
+    all::<IdentityReq>("identity-req");
+    all::<IdentityAnswer>("identity-answer");
+    all::<AccountError>("account-error");
 }
 
 #[test]

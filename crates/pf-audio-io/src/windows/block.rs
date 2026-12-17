@@ -1,13 +1,13 @@
 //! One device period's planar buffers and the callback, shared by ASIO and WASAPI.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use pf_audio::{AudioCallback, Planar};
 
-use crate::StreamStats;
+use crate::{Error, StreamStats};
 
 /// What a stream counts, shared between its audio thread and the [`crate::Stream`].
 #[derive(Debug, Default)]
@@ -15,6 +15,10 @@ pub(crate) struct Counters {
     pub(crate) dropouts: AtomicU64,
     pub(crate) faults: AtomicU64,
     pub(crate) rate_changes: AtomicU64,
+    /// Why the stream's own thread stopped (WASAPI), set once it has.
+    pub(crate) ended: OnceLock<Error>,
+    /// The ASIO driver asked for a reset: a flag on the driver's thread, the error built when asked.
+    pub(crate) reset: AtomicBool,
 }
 
 impl Counters {
@@ -24,6 +28,15 @@ impl Counters {
             faults: self.faults.load(Relaxed),
             rate_changes: self.rate_changes.load(Relaxed),
         }
+    }
+
+    /// [`crate::Stream::ended`].
+    pub(crate) fn ended(&self) -> Option<Error> {
+        self.ended.get().cloned().or_else(|| {
+            self.reset
+                .load(Relaxed)
+                .then(|| Error::Driver("the driver asked to be reset".into()))
+        })
     }
 }
 
@@ -142,24 +155,39 @@ mod tests {
     }
 
     #[test]
-    fn a_period_decodes_calls_back_and_encodes_without_allocating() {
-        let counters = Arc::new(Counters::default());
-        let mut block = Block::new(Box::new(Double), 4, Some(48_000), (1, 2), counters.clone());
-        let fmt = SampleFormat::I16;
-        let mut device_in = vec![0u8; 4 * 2 * fmt.bytes()]; // a stereo capture endpoint
-        fmt.encode(&[0.25; 4], &mut device_in, 2, 0);
-        let mut device_out = vec![0u8; 4 * 2 * fmt.bytes()];
-        assert_no_alloc::assert_no_alloc(|| {
-            fmt.decode(&device_in, 2, 0, block.input_mut(0));
-            block.run();
-            for c in 0..2 {
-                fmt.encode(block.output(c), &mut device_out, 2, c);
-            }
-        });
-        let mut back = [0.0; 4];
-        fmt.decode(&device_out, 2, 1, &mut back);
-        assert_eq!(back, [0.5; 4]);
-        assert_eq!(counters.stats(), StreamStats::default());
+    fn a_period_of_any_size_decodes_calls_back_and_encodes_without_allocating() {
+        for n in [64, 480, pf_audio::MAX_BLOCK] {
+            let counters = Arc::new(Counters::default());
+            let mut block = Block::new(Box::new(Double), n, Some(48_000), (1, 2), counters.clone());
+            let fmt = SampleFormat::I16;
+            let mut device_in = vec![0u8; n * 2 * fmt.bytes()]; // a stereo capture endpoint
+            fmt.encode(&vec![0.25; n], &mut device_in, 2, 0);
+            let mut device_out = vec![0u8; n * 2 * fmt.bytes()];
+            assert_no_alloc::assert_no_alloc(|| {
+                fmt.decode(&device_in, 2, 0, block.input_mut(0));
+                block.run();
+                for c in 0..2 {
+                    fmt.encode(block.output(c), &mut device_out, 2, c);
+                }
+            });
+            let mut back = vec![0.0; n];
+            fmt.decode(&device_out, 2, 1, &mut back);
+            assert!(back.iter().all(|&x| x == 0.5), "{n} frames");
+            assert_eq!(counters.stats(), StreamStats::default());
+        }
+    }
+
+    #[test]
+    fn a_stream_ends_with_why_its_thread_stopped_or_a_reset() {
+        let counters = Counters::default();
+        assert!(counters.ended().is_none());
+        counters.reset.store(true, Relaxed);
+        assert!(matches!(counters.ended(), Some(Error::Driver(_))));
+        let _ = counters.ended.set(Error::DeviceGone);
+        assert!(
+            matches!(counters.ended(), Some(Error::DeviceGone)),
+            "the thread's own reason first"
+        );
     }
 
     #[test]

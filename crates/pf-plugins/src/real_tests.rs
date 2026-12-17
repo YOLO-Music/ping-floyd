@@ -82,6 +82,12 @@ fn every_installed_effect_processes_shows_its_editor_and_restores_its_state() {
             "  editor {editor:?}; plug-in heap allocations in process: {}",
             proc_a.plugin_allocations()
         );
+        assert_eq!(
+            proc_a.silenced_blocks(),
+            0,
+            "{}: blocks failed or weren't finite",
+            info.name
+        );
         assert!(
             matches!(editor, Ok(Some((w, h))) if w > 0 && h > 0),
             "{}: editor {editor:?}",

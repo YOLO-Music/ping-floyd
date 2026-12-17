@@ -1,5 +1,7 @@
 //! What a device stream runs at, and what it calls on its real-time thread.
 
+use std::num::NonZeroU32;
+
 use crate::Planar;
 
 /// A sample rate in hertz. The engine itself always runs at [`SampleRate::ENGINE`] (ADR-013).
@@ -11,7 +13,7 @@ impl SampleRate {
     pub const ENGINE: Self = Self(48_000);
 }
 
-/// Frames per device callback, chosen by the user (ADR-013).
+/// Frames per device callback: one the user picks (ADR-013), or the device's own period.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BufferSize {
     /// 64 frames, 1.3 ms at 48 kHz.
@@ -20,6 +22,9 @@ pub enum BufferSize {
     F128,
     /// 256 frames, 5.3 ms at 48 kHz.
     F256,
+    /// The device's own fixed period, e.g. 480 frames for shared WASAPI on most interfaces. Only a
+    /// backend's device list reports it; the engine renders it as it comes, adding no latency.
+    Device(NonZeroU32),
 }
 
 impl BufferSize {
@@ -30,6 +35,7 @@ impl BufferSize {
             Self::F64 => 64,
             Self::F128 => 128,
             Self::F256 => 256,
+            Self::Device(n) => n.get() as usize,
         }
     }
 }
@@ -52,6 +58,6 @@ pub struct StreamConfig {
 /// Every call follows ADR-032: no allocating, freeing, locks, I/O or logging.
 pub trait AudioCallback: Send {
     /// Called once per device period. `input` and `output` hold the stream's channel counts and
-    /// the same number of frames. The backend runs this inside `catch_unwind` (ADR-024).
+    /// the same number of frames: the stream's [`BufferSize`], whatever its size. The backend runs this inside `catch_unwind` (ADR-024).
     fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>);
 }

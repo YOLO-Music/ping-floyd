@@ -1,11 +1,14 @@
 //! Offline renders through the engine with no device (ADR-052). Every callback runs under `assert_no_alloc`.
 #![allow(clippy::float_cmp)] // exact values are the point of these tests
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
 use assert_no_alloc::assert_no_alloc;
 
 use super::{Command, Controller, Edit, Engine, Event, Graph};
 use crate::strip::HALF_FADE;
-use crate::{AudioCallback, Db, InputRoute, Insert, Mix, Planar, SlotOrder, SlotRef, Strip, StripIndex};
+use crate::{AudioCallback, Db, InputRoute, Insert, MAX_BLOCK, Mix, Planar, SlotOrder, SlotRef, Strip, StripIndex};
 
 const N: usize = 64;
 
@@ -188,7 +191,7 @@ fn only_the_monitor_is_clamped_to_full_scale() {
     let (mut engine, mut c) = engine_with(vec![Strip::new(InputRoute::Mono(0), hot)]);
     let mut monitor = Vec::new();
     for _ in 0..3 {
-        monitor = block(&mut engine, &mut [0.9; 4 * N], 1); // past 256 frames: split into two renders
+        monitor = block(&mut engine, &mut [0.9; 4 * N], 1);
     }
     assert!(monitor.iter().all(|&x| x == 1.0));
     let call = call_left(&mut c);
@@ -372,4 +375,43 @@ fn place_bypass_and_move_edits_land_after_the_crossfade() {
         1.0
     );
     c.collect_garbage();
+}
+
+/// Records the largest block it was handed.
+struct Largest(Arc<AtomicUsize>);
+impl Insert for Largest {
+    fn process(&mut self, audio: &mut Planar<'_>) {
+        self.0.fetch_max(audio.frames(), Relaxed);
+    }
+}
+
+#[test]
+fn any_device_period_renders_whole_up_to_the_maximum_without_allocating() {
+    // 64: F64; 480: shared WASAPI's own period; then the maximum, and past it (split in two renders)
+    for frames in [64, 480, MAX_BLOCK, MAX_BLOCK + 480] {
+        let largest = Arc::new(AtomicUsize::new(0));
+        let strip = Strip::new(InputRoute::Mono(0), listening())
+            .with_insert(0, Box::new(Gain(0.5)))
+            .with_insert(1, Box::new(Largest(largest.clone())));
+        let (mut engine, mut c) = engine_with(vec![strip]);
+        let mut monitor = Vec::new();
+        let mut call = Vec::new();
+        for _ in 0..3 {
+            monitor = block(&mut engine, &mut vec![0.8; frames], 1); // asserts no allocation
+            call = call_left(&mut c);
+        }
+        assert_eq!(monitor.len(), frames);
+        assert!(
+            monitor.iter().all(|&x| (x - 0.4).abs() < 1e-6),
+            "{frames}: steady at 0.4"
+        );
+        assert_eq!(call.len(), frames, "{frames}: the whole period on the call bus");
+        assert!((call[frames - 1] - 0.4).abs() < 1e-6);
+        assert_eq!(
+            largest.load(Relaxed),
+            frames.min(MAX_BLOCK),
+            "{frames}: one render up to the maximum"
+        );
+        assert_eq!(c.meters().call_dropped_frames(), 0);
+    }
 }

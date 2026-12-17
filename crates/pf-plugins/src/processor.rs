@@ -10,6 +10,7 @@ use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessor, IAudioProcessorTrait, IParameterChanges, ProcessContext,
     ProcessData, ProcessModes_, SymbolicSampleSizes_,
 };
+use vst3::Steinberg::kResultOk;
 
 use crate::alloc_check;
 use crate::error::{Error, check};
@@ -32,6 +33,7 @@ pub struct Processor {
     context: ProcessContext,
     max_frames: usize,
     plugin_allocations: u64,
+    silenced_blocks: u64,
     _out: Arc<()>,
 }
 
@@ -50,10 +52,9 @@ impl Processor {
         edits: rtrb::Consumer<Edit>,
         out: Arc<()>,
     ) -> Self {
-        let mut inputs = vec![vec![0f32; max_frames]; ins];
-        let mut outputs = vec![vec![0f32; max_frames]; outs];
-        let in_ptrs = inputs.iter_mut().map(Vec::as_mut_ptr).collect();
-        let out_ptrs = outputs.iter_mut().map(Vec::as_mut_ptr).collect();
+        let inputs = vec![vec![0f32; max_frames]; ins];
+        let outputs = vec![vec![0f32; max_frames]; outs];
+        let (in_ptrs, out_ptrs) = (vec![ptr::null_mut(); ins], vec![ptr::null_mut(); outs]); // set each block
         // SAFETY: ProcessContext is plain data; all-zero is a valid "nothing valid" context.
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
         context.sampleRate = sample_rate_hz;
@@ -69,6 +70,7 @@ impl Processor {
             context,
             max_frames,
             plugin_allocations: 0,
+            silenced_blocks: 0,
             _out: out,
         }
     }
@@ -79,6 +81,9 @@ impl Processor {
     pub fn process(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), Error> {
         let frames = output.first().map_or(0, |c| c.len());
         if frames > self.max_frames {
+            for c in output.iter_mut() {
+                c.fill(0.0);
+            }
             return Err(Error::BlockTooLong {
                 frames,
                 max: self.max_frames,
@@ -93,6 +98,13 @@ impl Processor {
             buf[src.len()..frames].fill(0.0);
         }
         self.take_edits();
+        // Taken again each block: our writes above made new borrows of the buffers. No allocation.
+        for (p, b) in self.in_ptrs.iter_mut().zip(&mut self.inputs) {
+            *p = b.as_mut_ptr();
+        }
+        for (p, b) in self.out_ptrs.iter_mut().zip(&mut self.outputs) {
+            *p = b.as_mut_ptr();
+        }
         let mut in_bus = bus(&mut self.in_ptrs);
         let mut out_bus = bus(&mut self.out_ptrs);
         let mut data = ProcessData {
@@ -123,7 +135,16 @@ impl Processor {
         self.out_changes.clear();
         self.context.projectTimeSamples += frames as i64;
         self.context.continousTimeSamples += frames as i64;
+        // Silence when it failed or put out a NaN or Inf, so the next insert never gets one (it would latch).
+        let good = code == kResultOk && self.outputs.iter().all(|c| c[..frames].iter().all(|s| s.is_finite()));
+        if !good {
+            self.silenced_blocks += 1;
+        }
         for (j, out) in output.iter_mut().enumerate() {
+            if !good {
+                out.fill(0.0);
+                continue;
+            }
             let src = self
                 .outputs
                 .get(j)
@@ -151,6 +172,11 @@ impl Processor {
     pub fn plugin_allocations(&self) -> u64 {
         self.plugin_allocations
     }
+
+    /// Blocks put out as silence because `process` failed or gave a non-finite sample.
+    pub fn silenced_blocks(&self) -> u64 {
+        self.silenced_blocks
+    }
 }
 
 fn bus(ptrs: &mut [*mut f32]) -> AudioBusBuffers {
@@ -171,7 +197,7 @@ pub(crate) mod tests {
     use std::cell::Cell;
     use vst3::Class;
     use vst3::Steinberg::Vst::{IParamValueQueueTrait, IParameterChangesTrait, ProcessSetup, SpeakerArrangement};
-    use vst3::Steinberg::{TBool, int32, kInternalError, kResultOk, tresult, uint32};
+    use vst3::Steinberg::{TBool, int32, kInternalError, kResultFalse, kResultOk, tresult, uint32};
 
     // Counts Rust allocations on threads that asked to be watched, as assert_no_alloc would (its BSD-1-Clause
     // licence isn't on deny.toml's list, and this is ten lines).
@@ -215,6 +241,8 @@ pub(crate) mod tests {
     struct FakeProcessor {
         out_changes_null: Cell<bool>,
         changes: Cell<Option<(u32, f64)>>,
+        poison: Cell<bool>,
+        refuse: Cell<bool>,
     }
 
     impl Class for FakeProcessor {
@@ -268,8 +296,11 @@ pub(crate) mod tests {
                             *dst.add(k) = *src.add(k) * 0.5;
                         }
                     }
+                    if self.poison.get() {
+                        **o.__field0.channelBuffers32 = f32::NAN;
+                    }
                 }
-                kResultOk
+                if self.refuse.get() { kResultFalse } else { kResultOk }
             })
         }
         unsafe fn getTailSamples(&self) -> uint32 {
@@ -281,9 +312,9 @@ pub(crate) mod tests {
     fn process_forwards_edits_passes_output_changes_and_never_allocates() {
         let fake = ComWrapper::new(FakeProcessor::default());
         let ptr: ComPtr<IAudioProcessor> = fake.to_com_ptr().unwrap();
-        let handler = ComWrapper::new(crate::host::Handler::default());
+        let handler = ComWrapper::new(crate::host::Handler::new());
         let (to_ring, from_ring) = rtrb::RingBuffer::new(8);
-        handler.set_ring(to_ring);
+        assert_eq!(handler.set_ring(to_ring), Vec::<u32>::new());
         let mut p = Processor::new(ptr, 2, 2, 48_000.0, 128, from_ring, Arc::new(()));
 
         // An edit made in the plug-in's own editor (Surge sends 10 on open) reaches the next block.
@@ -313,5 +344,31 @@ pub(crate) mod tests {
             p.process(&[], &mut [&mut [0f32; 129][..]]),
             Err(Error::BlockTooLong { frames: 129, max: 128 })
         ));
+    }
+
+    #[test]
+    fn a_failed_or_non_finite_block_goes_out_as_silence() {
+        let fake = ComWrapper::new(FakeProcessor::default());
+        let (_, from_ring) = rtrb::RingBuffer::new(8);
+        let mut p = Processor::new(fake.to_com_ptr().unwrap(), 2, 2, 48_000.0, 128, from_ring, Arc::new(()));
+        let input = [0.5f32; 128];
+        let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
+        p.process(&[&input], &mut [&mut l, &mut r]).unwrap();
+        assert!(l.iter().all(|&s| s > 0.0));
+
+        fake.poison.set(true); // one NaN in the block
+        p.process(&[&input], &mut [&mut l, &mut r]).unwrap();
+        assert!(l.iter().chain(&r).all(|&s| s == 0.0), "a NaN went out");
+        fake.poison.set(false);
+
+        fake.refuse.set(true); // an error after writing: not the plug-in's buffer, not the last block
+        assert!(p.process(&[&input], &mut [&mut l, &mut r]).is_err());
+        assert!(l.iter().chain(&r).all(|&s| s == 0.0), "a failed block went out");
+        fake.refuse.set(false);
+
+        assert!(p.process(&[], &mut [&mut [1f32; 129][..]]).is_err());
+        p.process(&[&input], &mut [&mut l, &mut r]).unwrap();
+        assert!(l.iter().all(|&s| s > 0.0), "back to normal");
+        assert_eq!(p.silenced_blocks(), 2);
     }
 }
