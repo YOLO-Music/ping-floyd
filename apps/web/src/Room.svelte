@@ -8,6 +8,7 @@
   import Voice from './Voice.svelte';
   import People from './People.svelte';
   import Sheet from './Sheet.svelte';
+  import Icon from './Icon.svelte';
   import { longpress } from './longpress.js';
 
   const self = $derived(me());
@@ -238,15 +239,15 @@
 
     {#if here}
       <div class="voice-bar" role="group" aria-label="Voice">
-        <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}>{self.muted ? '🎙̸' : '🎙'}</button>
+        <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>
         <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}
-          >{self.deafened ? '🔇' : '🎧'}</button
+          ><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button
         >
         {#if iphone}
           <!-- iPhone: the loudspeaker (pressed, the default) or the earpiece -->
-          <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}>{speaker.on ? '🔊' : '👂'}</button>
+          <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
         {/if}
-        <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}>📞</button>
+        <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}><Icon name="phone-down" /></button>
       </div>
     {/if}
 

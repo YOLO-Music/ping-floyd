@@ -266,6 +266,8 @@ pub enum CallAction {
     Share(bool),
     /// The camera dialog, or Stop camera.
     Camera(bool),
+    /// The mixer's own window (opens it, or closes it when open).
+    Mixer,
     /// The soundboard dialog.
     Soundboard,
 }
@@ -299,6 +301,7 @@ impl CallAction {
             | CallAction::RingDecline
             | CallAction::Share(_)
             | CallAction::Camera(_)
+            | CallAction::Mixer
             | CallAction::Soundboard => None,
         }
     }
@@ -352,6 +355,13 @@ fn dock((muted, deafened): (bool, bool), (sharing, camera): (bool, bool)) -> Vec
             pressed: Some(camera),
             apart: false,
             action: CallAction::Camera(!camera),
+        },
+        DockButton {
+            id: "dock-mixer",
+            label: "Mixer",
+            pressed: None,
+            apart: false,
+            action: CallAction::Mixer,
         },
         DockButton {
             id: "dock-soundboard",
@@ -717,6 +727,7 @@ pub(super) mod tests {
                 ("deafen", Some(false), false),
                 ("dock-share", Some(false), false),
                 ("dock-camera", Some(false), false),
+                ("dock-mixer", None, false),
                 ("dock-soundboard", None, false),
                 ("leave-voice", None, true)
             ]
@@ -747,7 +758,7 @@ pub(super) mod tests {
                 deafened: true
             })
         );
-        assert_eq!(s.dock[5].action.command(), Some(Command::SetVoice(None)));
+        assert_eq!(s.dock[6].action.command(), Some(Command::SetVoice(None)));
         assert_eq!(CallAction::OpenEars(MemberId(2)).command(), None);
         assert_eq!(
             CallAction::Ring(MemberId(3)).command(),

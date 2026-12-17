@@ -124,6 +124,14 @@ pub fn launched_at_login() -> bool {
     }
 }
 
+/// Whether the spell checker flags `word` in the user's languages (off the main thread is fine).
+pub fn is_misspelt(word: &str) -> bool {
+    NSSpellChecker::sharedSpellChecker()
+        .checkSpellingOfString_startingAt(&NSString::from_str(word), 0)
+        .length
+        != 0
+}
+
 /// The spell checker's guesses for `word` (at most 5), or `None` when it is spelt right in the user's languages.
 pub fn spelling_fixes(word: &str) -> Option<Vec<String>> {
     let checker = NSSpellChecker::sharedSpellChecker();
@@ -274,5 +282,6 @@ mod tests {
     #[test]
     fn a_word_spelt_right_has_no_fixes() {
         assert_eq!(spelling_fixes("the"), None);
+        assert!(!is_misspelt("the") && is_misspelt("zzqxwvk"));
     }
 }

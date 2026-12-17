@@ -21,6 +21,7 @@ mod dms;
 mod effects;
 mod events;
 mod files;
+mod find;
 mod notify;
 mod people;
 mod player;
@@ -83,6 +84,8 @@ pub struct Wiring {
     pub updater: Box<dyn Updater>,
     /// The account (optional): Sign in with Discord on the join screen.
     pub account: pf_core::AccountCore,
+    /// What the account stores: it syncs this device's rooms and name through it, so a forgotten room is noted there.
+    pub account_store: crate::account_store::SyncStorage,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
     pub server: String,
     /// The settings folder.
@@ -218,6 +221,7 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
             .tab_stop(true)
             .px_3()
             .py_1()
+            .rounded(gpui::rems(6. / 16.))
             .bg(rgb(pal().accent))
             .text_color(rgb(pal().on_accent)),
     )
@@ -241,6 +245,7 @@ fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -
             .tab_stop(true)
             .px_3()
             .py_1()
+            .rounded(gpui::rems(6. / 16.))
             .bg(rgb(pal().row))
             .text_color(rgb(pal().text)),
     )
@@ -257,6 +262,8 @@ struct Confirm {
     focus: FocusHandle,
     focused: bool,
     back: Option<FocusHandle>,
+    /// Runs when it is closed with Cancel or Escape (a question something waits on).
+    declined: Option<Then>,
 }
 
 /// The text boxes of Room settings.
@@ -541,7 +548,7 @@ impl Shell {
             form_error: None,
             channel: 0,
             selected_key: None,
-            acct: join::JoinAccount::start(w.account, launch.clone(), cx),
+            acct: join::JoinAccount::start(w.account, w.account_store, launch.clone(), cx),
             rows: Rc::default(),
             list: chat::new_list(),
             new_since: None,

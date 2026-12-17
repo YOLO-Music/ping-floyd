@@ -292,6 +292,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         "dock-share" => "screen-share",
         "dock-camera" if lit => "video-off",
         "dock-camera" => "video",
+        "dock-mixer" => "sliders-vertical",
         _ => "x",
     };
     let red = b.apart || lit;
@@ -641,6 +642,7 @@ impl Shell {
             } else {
                 pf_core::ShareCommand::StopShare
             }),
+            CallAction::Mixer => self.toggle_mixer(cx),
             CallAction::Soundboard => self.open_board(window, cx),
             CallAction::Camera(on) => self.share_cmd(if *on {
                 pf_core::ShareCommand::OpenCamera

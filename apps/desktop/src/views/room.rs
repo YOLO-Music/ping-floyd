@@ -61,7 +61,12 @@ impl Shell {
                     .child(n.clone()),
             );
         }
-        chat = chat.child(div().px_4().pb(gpui::rems(20. / 16.)).child(self.render_composer(cx)));
+        chat = chat.child(
+            div()
+                .px_4()
+                .pb(gpui::rems(20. / 16.))
+                .child(self.render_composer(window, cx)),
+        );
         let dm = self
             .people_ui
             .dm

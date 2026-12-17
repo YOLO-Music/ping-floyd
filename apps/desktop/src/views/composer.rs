@@ -149,18 +149,6 @@ pub(super) fn boxes(this: &WeakEntity<Shell>, cx: &mut Context<Shell>) -> (Entit
     (message, edit)
 }
 
-/// The OS spell checker's fixes for a misspelt word (macOS's `NSSpellChecker`), `None` when it's spelt right.
-#[cfg(target_os = "macos")]
-fn spelling(word: &str) -> Option<Vec<String>> {
-    pf_mac::spelling_fixes(word)
-}
-
-/// shortcut: no spell checker off Mac yet; Windows' (`ISpellChecker`) comes with the Windows build.
-#[cfg(not(target_os = "macos"))]
-fn spelling(_word: &str) -> Option<Vec<String>> {
-    None
-}
-
 impl Shell {
     fn editor(&self, which: Which) -> Entity<Editor> {
         match which {
@@ -330,7 +318,7 @@ impl Shell {
         let ed = self.editor(which);
         let mut items = Vec::new();
         if let Some((range, word)) = word
-            && let Some(fixes) = spelling(&word)
+            && let Some(fixes) = ed.read(cx).spelling_fixes(&word)
         {
             for fix in fixes {
                 let (ed, range) = (ed.clone(), range.clone());
@@ -338,9 +326,12 @@ impl Shell {
                     ed.update(cx, |e, cx| e.replace(range.clone(), &fix, w, cx));
                 }));
             }
-            #[cfg(target_os = "macos")]
-            items.push(MenuItem::new("Learn spelling", move |_, _| {
-                pf_mac::learn_spelling(&word);
+            let (learn, skip, w1, w2) = (ed.clone(), ed.clone(), word.clone(), word);
+            items.push(MenuItem::new("Learn spelling", move |_, cx| {
+                learn.update(cx, |e, cx| e.learn(&w1, cx));
+            }));
+            items.push(MenuItem::new("Ignore", move |_, cx| {
+                skip.update(cx, |e, cx| e.ignore(&w2, cx));
             }));
         }
         let has_sel = !ed.read(cx).selection().is_empty();
@@ -495,7 +486,7 @@ impl Shell {
     }
 
     /// The message box with its Aa and emoji buttons and, while open, the formatting bar over it.
-    pub(super) fn render_composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_composer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div().flex().flex_col();
         if self.compose.bar {
             let active = self.message.read(cx).active();
@@ -505,6 +496,10 @@ impl Shell {
         let clip = box_btn("file-btn", "Send a file", false)
             .child(crate::widgets::icon("paperclip", 20., rgb(p.muted)))
             .on_click(cx.listener(|_, _, _, cx| Shell::pick_files(cx)));
+        let gif = box_btn("gif-btn", "GIF", false)
+            .font_weight(gpui::FontWeight::BOLD)
+            .child("GIF")
+            .on_click(cx.listener(|s, _, w, cx| s.gif_dialog(w, cx)));
         let aa = box_btn("aa", "Formatting", self.compose.bar)
             .font_weight(gpui::FontWeight::BOLD)
             .child("Aa")
@@ -539,11 +534,18 @@ impl Shell {
                 .gap(gpui::rems(2. / 16.))
                 .pr(gpui::rems(6. / 16.))
                 .rounded(gpui::rems(8. / 16.))
+                .border_2()
+                .border_color(if self.message.focus_handle(cx).contains_focused(window, cx) {
+                    rgb(p.focus).into()
+                } else {
+                    gpui::transparent_black()
+                })
                 .bg(rgb(p.input))
-                .child(clip)
                 .child(boxed)
                 .child(aa)
                 .child(smiley)
+                .child(gif)
+                .child(clip)
                 .children(picker),
         )
     }

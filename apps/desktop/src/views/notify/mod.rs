@@ -516,6 +516,11 @@ impl Shell {
                     .child(crate::widgets::icon("bookmark", 18., rgb(pal().muted)))
                     .on_click(cx.listener(|s, _, w, cx| s.saved_dialog(w, cx))),
             )
+            .child(
+                tool("search-btn", "Search".into())
+                    .child(crate::widgets::icon("search", 18., rgb(pal().muted)))
+                    .on_click(cx.listener(|s, _, w, cx| s.search_dialog(w, cx))),
+            )
     }
 
     /// The bell: the channel's level as segments, its mute as chips (or Unmute), the same for the room, and the

@@ -229,12 +229,28 @@ impl MixerWindow {
             }
         }
         // the lower half sits on the strip's foot, so every fader lines up whatever each rack holds
-        col = col.child(rack).child(div().flex_1());
+        col = col.child(rack);
+        if let Some(note) = &s.note {
+            col = col.child(
+                div()
+                    .id(("note", id.0))
+                    .role(Role::Status)
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(AMBER))
+                    .child(note.clone()),
+            );
+        }
+        if let Some(d) = &s.device {
+            col = col.child(device_line(d, n, this));
+        }
+        col = col.child(div().flex_1());
 
         // pan, then the fader with its meter on the same scale
         let t = this.clone();
         col = col.child(
             div()
+                .h(px(look::PAN_H))
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap_2()
@@ -274,7 +290,7 @@ impl MixerWindow {
             meter.held_db,
             meter.clipping(now),
             f64::from(s.fader_max_db),
-            12.,
+            look::METER_W,
             crate::widgets::fader::FADER_H,
         );
         col = col
@@ -283,6 +299,8 @@ impl MixerWindow {
                     .id(("peak", id.0))
                     .role(Role::Button)
                     .aria_label(format!("Input {n} peak {peak} dB, click to reset"))
+                    .h(px(look::READOUT_H))
+                    .flex_none()
                     .text_color(rgb(readout_color(tone)))
                     .child(peak)
                     .on_click(cx.listener(move |m, _, _, cx| {
@@ -295,10 +313,9 @@ impl MixerWindow {
             .child(
                 div()
                     .flex()
-                    .gap_1()
+                    .flex_none()
+                    .gap(px(look::FADER_GAP))
                     .justify_center()
-                    .child(scale(f64::from(s.fader_max_db)))
-                    .child(bar)
                     .child(fader(
                         ("fader", id.0),
                         &format!("Input {n} level"),
@@ -318,102 +335,101 @@ impl MixerWindow {
                         },
                         window,
                         cx,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .text_size(gpui::rems(11. / 16.))
-                    .child(s.fader_text.clone()),
+                    ))
+                    // the scale sits between them, so it reads for both
+                    .child(scale(f64::from(s.fader_max_db)))
+                    .child(bar),
             );
-
-        // the lamps: Send and Mute (friends), Hear and Solo (you)
-        col = col
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(
-                        lamp(
-                            ("send", id.0),
-                            format!("Input {n} send to call"),
-                            "Send",
-                            s.send,
-                            look::LED_GREEN,
-                        )
-                        .on_click(sends(this, C::Send { strip: id, on: !s.send })),
-                    )
-                    .child(
-                        lamp(
-                            ("mute", id.0),
-                            format!("Input {n} mute"),
-                            "Mute",
-                            s.mute,
-                            look::LED_AMBER,
-                        )
-                        .on_click(sends(this, C::Mute { strip: id, on: !s.mute })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(
-                        lamp(
-                            ("hear", id.0),
-                            format!("Input {n} hear"),
-                            "Hear",
-                            s.listen,
-                            look::LED_LISTEN,
-                        )
-                        .on_click(sends(
-                            this,
-                            C::Listen {
-                                strip: id,
-                                on: !s.listen,
-                            },
-                        )),
-                    )
-                    .child(
-                        lamp(("solo", id.0), format!("Input {n} solo"), "Solo", s.solo, pal().accent)
-                            .on_click(sends(this, C::Solo { strip: id, on: !s.solo })),
-                    ),
-            );
-        if let Some(note) = &s.note {
-            col = col.child(
-                div()
-                    .id(("note", id.0))
-                    .role(Role::Status)
-                    .text_size(gpui::rems(11. / 16.))
-                    .text_color(rgb(AMBER))
-                    .child(note.clone()),
-            );
-        }
-        if let Some(d) = &s.device {
-            col = col.child(device_line(d, n, this));
-        }
-        // the name plate on the foot: the strip's colour over the surface
         let c = hex(&s.color);
+        // the foot: the same rows at the same heights on every strip (and the bus), whatever sits above
         col = col.child(
             div()
-                .h(px(26.))
+                .h(px(look::FOOT_H))
                 .flex_none()
+                .pt_1()
                 .flex()
-                .items_center()
-                .justify_center()
-                .px_2()
-                .rounded(px(6.))
-                .bg(rgb(look::mix(pal().panel, c, 0.22)))
-                .border_1()
-                .border_color(look::tint(c, 0.4))
-                .text_size(gpui::rems(11. / 16.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(pal().text))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(s.name.clone()),
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .h(px(look::READOUT_H))
+                        .flex()
+                        .justify_center()
+                        .text_size(gpui::rems(11. / 16.))
+                        .child(s.fader_text.clone()),
+                )
+                // the lamps: Send and Mute (friends), Hear and Solo (you)
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(
+                            lamp(
+                                ("send", id.0),
+                                format!("Input {n} send to call"),
+                                "Send",
+                                s.send,
+                                look::LED_GREEN,
+                            )
+                            .on_click(sends(this, C::Send { strip: id, on: !s.send })),
+                        )
+                        .child(
+                            lamp(
+                                ("mute", id.0),
+                                format!("Input {n} mute"),
+                                "Mute",
+                                s.mute,
+                                look::LED_AMBER,
+                            )
+                            .on_click(sends(this, C::Mute { strip: id, on: !s.mute })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(
+                            lamp(
+                                ("hear", id.0),
+                                format!("Input {n} hear"),
+                                "Hear",
+                                s.listen,
+                                look::LED_LISTEN,
+                            )
+                            .on_click(sends(
+                                this,
+                                C::Listen {
+                                    strip: id,
+                                    on: !s.listen,
+                                },
+                            )),
+                        )
+                        .child(
+                            lamp(("solo", id.0), format!("Input {n} solo"), "Solo", s.solo, pal().accent)
+                                .on_click(sends(this, C::Solo { strip: id, on: !s.solo })),
+                        ),
+                )
+                // the name plate at the very bottom: the strip's colour over the surface
+                .child(
+                    div()
+                        .h(px(26.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px_2()
+                        .rounded(px(6.))
+                        .bg(rgb(look::mix(pal().panel, c, 0.22)))
+                        .border_1()
+                        .border_color(look::tint(c, 0.4))
+                        .text_size(gpui::rems(11. / 16.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().text))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(s.name.clone()),
+                ),
         );
         col.into_any_element()
     }
