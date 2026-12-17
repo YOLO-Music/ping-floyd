@@ -120,6 +120,7 @@ impl Shell {
         if let Some(c) = self.chat.channels.get(self.channel)
             && c.unread > 0
             && !self.notify_ui.away()
+            && self.channel_shown()
             && self.list.is_following_tail()
         {
             self.send_command(Command::MarkRead {

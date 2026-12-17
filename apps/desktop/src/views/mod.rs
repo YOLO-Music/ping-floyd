@@ -693,7 +693,11 @@ impl Shell {
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
             Event::Effects(e) => self.notify_ui.fx.play(&e),
-            Event::Babytalk(on) => self.notify_ui.fx.baby(on),
+            Event::Babytalk(on) => {
+                self.notify_ui.fx.baby(on);
+                self.announcer
+                    .say(if on { "Baby talk is on." } else { "Baby talk is over." });
+            }
         }
         cx.notify();
     }
@@ -838,6 +842,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.baby_frame();
         if let Some(file) = self.bench_log.take() {
             // the first render is the first interactive frame
             if let Err(e) = write_bench_line(&file, self.started) {
@@ -929,7 +934,7 @@ impl Render for Shell {
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
-            .children(self.render_effects(window, cx))
+            .children(self.render_effects(window))
             .children(confirm)
             .children(viewer)
     }
