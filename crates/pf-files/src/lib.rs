@@ -1,5 +1,5 @@
 //! Audio files: the decoder, the MP3 encoder, the WAV and FLAC writers, and the offline mixdown of a song, for the jam room's
-//! Export and takes, Clip that and riffs. Pure Rust, no I/O: it builds for wasm32 too.
+//! Export and takes, and riffs. Pure Rust, no I/O: it builds for wasm32 too.
 #![allow(
     clippy::many_single_char_names,
     reason = "the codecs keep the standard's and the TypeScript's names"
