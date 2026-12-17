@@ -1,4 +1,5 @@
 @echo off
+rem Modified by Ping Floyd (2026, #983): no H.264 or FFmpeg (LGPL), and a failed step stops the build.
 
 setlocal enabledelayedexpansion
 
@@ -47,6 +48,7 @@ set vs2019_install=C:\Program Files\Microsoft Visual Studio\2022\Enterprise
 
 if not exist src (
   call gclient.bat sync -D --with_branch_heads --with_tags
+  if errorlevel 1 exit /b 1
 )
 
 cd src
@@ -80,10 +82,12 @@ if "!profile!" == "debug" (
 
 rem generate ninja for release
 call gn.bat gen %OUTPUT_DIR% --root="src" ^
-  --args="is_debug=!debug! is_clang=true target_cpu=\"!arch!\" use_custom_libcxx=false rtc_libvpx_build_vp9=true enable_libaom=true rtc_include_tests=false rtc_build_examples=false rtc_build_tools=false is_component_build=false rtc_enable_protobuf=false rtc_use_h264=true ffmpeg_branding=\"Chrome\" symbol_level=0 enable_iterator_debugging=false"
+  --args="is_debug=!debug! is_clang=true target_cpu=\"!arch!\" use_custom_libcxx=false rtc_libvpx_build_vp9=true enable_libaom=true rtc_include_tests=false rtc_build_examples=false rtc_build_tools=false is_component_build=false rtc_enable_protobuf=false rtc_use_h264=false proprietary_codecs=false ffmpeg_branding=\"Chromium\" symbol_level=0 enable_iterator_debugging=false"
+if errorlevel 1 exit /b 1
 
 rem build
 ninja.exe -C %OUTPUT_DIR% :default
+if errorlevel 1 exit /b 1
 
 rem copy static library for release build
 copy "%OUTPUT_DIR%\obj\webrtc.lib" "%ARTIFACTS_DIR%\lib"
@@ -91,6 +95,7 @@ copy "%OUTPUT_DIR%\obj\webrtc.lib" "%ARTIFACTS_DIR%\lib"
 rem generate license
 call python3 "%cd%\src\tools_webrtc\libs\generate_licenses.py" ^
   --target :default %OUTPUT_DIR% %OUTPUT_DIR%
+if errorlevel 1 exit /b 1
 
 copy "%OUTPUT_DIR%\obj\webrtc.ninja" "%ARTIFACTS_DIR%"
 copy "%OUTPUT_DIR%\obj\modules\desktop_capture\desktop_capture.ninja" "%ARTIFACTS_DIR%"
