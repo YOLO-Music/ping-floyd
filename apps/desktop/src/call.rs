@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -167,6 +168,102 @@ pub struct CallView {
     pub speaking: watch::Receiver<BTreeSet<MemberId>>,
     /// Each friend's link, from the calls' stats; a friend without one has no call yet.
     pub links: watch::Receiver<BTreeMap<MemberId, Link>>,
+    /// One-shot sounds (the voice UI's cues).
+    pub cues: Cues,
+}
+
+/// Frames a cue is fed in: the engine's prime, so the first block starts it and the queue stays far under a stall.
+const CUE_BLOCK: usize = pf_engine::PRIME_FRAMES;
+
+/// How long the device stays held after a cue: a ring's next trill (every 3 s) or a quick second blip finds it open.
+const CUE_LINGER: Duration = Duration::from_secs(5);
+
+/// Holds the engine's device open (the mixer's `InCall`) while a call runs or a cue plays.
+#[derive(Clone)]
+struct Hold(Arc<Mutex<Held>>);
+
+struct Held {
+    call: bool,
+    cues: usize,
+    tell: Box<dyn Fn(bool) + Send>,
+}
+
+impl Hold {
+    fn change(&self, f: impl FnOnce(&mut Held)) {
+        let mut h = lock(&self.0);
+        let was = h.call || h.cues > 0;
+        f(&mut h);
+        let now = h.call || h.cues > 0;
+        if now != was {
+            (h.tell)(now);
+        }
+    }
+}
+
+/// One-shot sounds through a free friend slot, so they play on the monitor pair beside friends; one at a time, and
+/// never in the last slot, which stays for a friend's track arriving meanwhile.
+#[derive(Clone)]
+pub struct Cues {
+    friends: Friends,
+    busy: Arc<AtomicBool>,
+    hold: Hold,
+}
+
+impl Cues {
+    /// Plays mono samples at 48 kHz once, from a thread of its own, opening the device for it out of a call.
+    pub fn play(&self, mono: &[f32]) {
+        if self.busy.swap(true, Ordering::Relaxed) {
+            return tracing::debug!("a cue is playing: this one is skipped");
+        }
+        let Some(mut writer) = self.friends.claim().filter(|w| w.slot() < FRIENDS - 1) else {
+            self.busy.store(false, Ordering::Relaxed);
+            return tracing::debug!("no engine slot free for a cue");
+        };
+        self.friends.set_gain(writer.slot(), 1.0);
+        self.hold.change(|h| h.cues += 1);
+        let samples = cue_samples(mono);
+        // a device that doesn't start (Windows audio's exclusive check takes ~2 s) never drains the queue
+        // shortcut: giving up leaves up to ~45 ms in the slot's ring, which the next track there plays first; give
+        // FriendWriter a reset if that's ever heard
+        let give_up = Instant::now() + Duration::from_millis(3_000 + (samples.len() / 96) as u64);
+        let (busy, hold) = (Arc::clone(&self.busy), self.hold.clone());
+        let spawned = std::thread::Builder::new().name("pf-cue".into()).spawn(move || {
+            feed(&mut writer, &samples, give_up);
+            drop(writer); // silences and frees the slot
+            busy.store(false, Ordering::Relaxed);
+            std::thread::sleep(CUE_LINGER);
+            hold.change(|h| h.cues -= 1);
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("cue: {e}");
+            self.busy.store(false, Ordering::Relaxed);
+            self.hold.change(|h| h.cues -= 1);
+        }
+    }
+}
+
+/// Feeds a cue a block at a time and waits until it has played out (or `give_up`).
+fn feed(writer: &mut FriendWriter, samples: &[f32], give_up: Instant) {
+    for block in samples.chunks(2 * CUE_BLOCK) {
+        while writer.queued() >= 2 * 2 * CUE_BLOCK || !writer.write(block) {
+            if Instant::now() > give_up {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    while writer.queued() > 0 && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A mono cue as a friend slot's interleaved stereo, with a block of silence after it so the slot's drop never cuts
+/// its tail.
+fn cue_samples(mono: &[f32]) -> Vec<f32> {
+    mono.iter()
+        .flat_map(|&v| [v, v])
+        .chain(std::iter::repeat_n(0.0, 2 * CUE_BLOCK))
+        .collect()
 }
 
 /// Runs the calls on `runtime` until `events` ends: pf-core's events in, signalling back as commands. `in_call`
@@ -181,12 +278,22 @@ pub fn spawn(
 ) -> CallView {
     let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
     let (links_tx, links) = watch::channel(BTreeMap::new());
+    let hold = Hold(Arc::new(Mutex::new(Held {
+        call: false,
+        cues: 0,
+        tell: Box::new(in_call),
+    })));
+    let cues = Cues {
+        friends: taps.friends.clone(),
+        busy: Arc::new(AtomicBool::new(false)),
+        hold: hold.clone(),
+    };
     let bridge = Bridge {
         friends: taps.friends,
         engine,
         bus: taps.bus.map(|r| Bus(Arc::new(Mutex::new(r)))),
         reference: taps.reference.map(|r| Bus(Arc::new(Mutex::new(r)))),
-        in_call: Box::new(in_call),
+        hold,
         owners: Arc::new(Mutex::new(Default::default())),
         mode,
         calls: None,
@@ -203,12 +310,12 @@ pub fn spawn(
     let guard = runtime.enter();
     tokio::spawn(bridge.run(events));
     drop(guard);
-    CallView { speaking, links }
+    CallView { speaking, links, cues }
 }
 
 struct Bridge {
     engine: Arc<Client>,
-    in_call: Box<dyn Fn(bool) + Send>,
+    hold: Hold,
     friends: Friends,
     bus: Option<Bus>,
     reference: Option<Bus>,
@@ -274,7 +381,8 @@ impl Bridge {
                     self.start(me, ice_servers);
                 }
                 if self.calls.is_some() != was {
-                    (self.in_call)(self.calls.is_some());
+                    let on = self.calls.is_some();
+                    self.hold.change(|h| h.call = on);
                 }
                 self.input(Input::Members(members));
             }
@@ -425,5 +533,18 @@ impl Bridge {
             *s = set;
             changed
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cue_plays_as_stereo_with_a_block_of_silence_after() {
+        let s = cue_samples(&[0.5, -0.25]);
+        assert_eq!(s.len(), 2 * (2 + CUE_BLOCK), "the first block alone primes the slot");
+        assert_eq!(&s[..4], [0.5, 0.5, -0.25, -0.25]);
+        assert!(s[4..].iter().all(|&v| v == 0.0));
     }
 }

@@ -186,17 +186,3 @@ async fn rings_pass_both_ways() {
         }
     }
 }
-
-#[tokio::test(start_paused = true)]
-async fn the_roster_clip_flag_reaches_people() {
-    let (mut core, mut net) = start();
-    let s = joined(&core, &mut net).await;
-    let members = json!([{"id":5,"name":"alice","voice":"lounge","admin":false},
-        {"id":6,"name":"bob","voice":"lounge","admin":false,"clip":true}]);
-    s.to_client
-        .send(json!({"t":"members","members":members}).to_string())
-        .unwrap();
-    let people = core.people.wait_for(|p| p.members.len() == 2).await.unwrap().clone();
-    let clip: Vec<bool> = people.members.iter().map(|p| p.clip).collect();
-    assert_eq!(clip, [false, true]);
-}

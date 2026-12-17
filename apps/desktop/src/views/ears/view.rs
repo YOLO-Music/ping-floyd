@@ -14,9 +14,10 @@ use pf_proto::MemberId;
 use super::{CardVoiceVm, Ears, EarsVm, FLOOR_DB, FaderVm, GraphVm, JAM_TIP, with_db, with_mute_toggled};
 use crate::theme::{ACCENT, ERROR, MUTED, PANEL, SURFACE, TEXT};
 use crate::views::call_model::CallAction;
-use crate::views::call_view::{GREEN, OnAction, TILE, ink_on};
+use crate::views::call_view::{GREEN, OnAction, TILE};
 use crate::widgets::a11y::{FocusRule, focus_ring};
 use crate::widgets::{Slider, slider};
+use pf_core::people::ink_on;
 
 /// A volume fader's range: −∞ to 0 dB in 0.5 dB steps (no boost, as today).
 const VOLUME: Slider = Slider {

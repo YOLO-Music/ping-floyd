@@ -18,6 +18,8 @@ mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod dms;
+mod effects;
+mod notify;
 mod people;
 mod profile;
 mod rich;
@@ -352,6 +354,8 @@ pub struct Shell {
     compose: composer::Compose,
     /// The member list, your status, the person card, your profile and conversations (#998).
     people_ui: people::PeopleUi,
+    /// Notifications, the unread look and the room effects (#998).
+    notify_ui: notify::NotifyUi,
 }
 
 impl Shell {
@@ -458,11 +462,14 @@ impl Shell {
             }
         })
         .detach();
+        let mut cue_out: Option<Box<dyn FnMut(call_model::cues::Cue)>> = None;
         if let Some(crate::call::CallView {
             mut speaking,
             mut links,
+            cues,
         }) = w.call
         {
+            cue_out = Some(Box::new(move |c| cues.play(&call_model::cues::sound(c, 48_000))));
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
@@ -557,7 +564,9 @@ impl Shell {
             os_dark: false,
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
+            notify_ui: notify::NotifyUi::new(&w.settings, cx),
         };
+        shell.voice_ui.cue_out = cue_out;
         shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
@@ -616,6 +625,7 @@ impl Shell {
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
         let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         self.chat = Rc::new(v.clone());
+        self.notify_chat(cx);
         self.dms_changed();
         let now = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if now.is_none() || now != was {
@@ -681,6 +691,12 @@ impl Shell {
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
+            Event::Effects(e) => self.notify_ui.fx.play(&e),
+            Event::Babytalk(on) => {
+                self.notify_ui.fx.baby(on);
+                self.announcer
+                    .say(if on { "Baby talk is on." } else { "Baby talk is over." });
+            }
         }
         cx.notify();
     }
@@ -825,6 +841,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.baby_frame();
         if let Some(file) = self.bench_log.take() {
             // the first render is the first interactive frame
             if let Err(e) = write_bench_line(&file, self.started) {
@@ -843,6 +860,7 @@ impl Render for Shell {
             };
             window.focus(&field, cx);
         }
+        self.notify_frame(window, cx);
         self.settle_dialog_focus(window, cx);
         let dark = !matches!(window.appearance(), gpui::WindowAppearance::Light);
         if dark != self.os_dark || self.prefs.theme() == crate::palette::Theme::System {
@@ -915,6 +933,7 @@ impl Render for Shell {
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
+            .children(self.render_effects(window))
             .children(confirm)
             .children(viewer)
     }

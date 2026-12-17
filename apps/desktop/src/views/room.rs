@@ -43,7 +43,8 @@ impl Shell {
                     .px_2()
                     .child("📌")
                     .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
-            );
+            )
+            .child(self.render_header_tools(cx));
         let messages = self.render_messages(cx);
         let mut chat = div()
             .size_full()
@@ -82,12 +83,14 @@ impl Shell {
         };
         let sidebar = self.render_sidebar(cx);
         let members = self.render_member_column(cx);
+        let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);
         div()
             .size_full()
             .relative()
             .flex()
+            .on_key_down(keys)
             .bg(rgb(p.bg))
             .child(sidebar)
             .child(div().flex_1().min_w(px(0.)).h_full().child(main))

@@ -84,6 +84,7 @@ impl Shell {
             } else {
                 d.name.clone()
             };
+            let w3 = d.with.clone();
             div()
                 .id(SharedString::from(format!("dm-{}", d.with.0)))
                 .flex()
@@ -91,6 +92,11 @@ impl Shell {
                 .gap_2()
                 .px_1()
                 .when(open, |r| r.bg(rgb(SURFACE)))
+                .when(d.unread > 0, |r| r.font_weight(gpui::FontWeight::BOLD))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| s.dm_menu(&w3, e.position, w, cx)),
+                )
                 .child(
                     focus_ring(
                         div()

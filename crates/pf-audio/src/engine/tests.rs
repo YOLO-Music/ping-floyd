@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use assert_no_alloc::assert_no_alloc;
 use pf_dsp::soft_clip;
 
-use super::{Command, Controller, Edit, Engine, Event, Graph};
+use super::{Command, Controller, Edit, Engine, Event, Graph, Tap};
 use crate::strip::HALF_FADE;
 use crate::{AudioCallback, Db, InputRoute, Insert, MAX_BLOCK, Mix, Planar, SlotOrder, SlotRef, Strip, StripIndex};
 
@@ -781,4 +781,45 @@ fn a_carried_strips_gate_stays_open_through_a_new_layout() {
     send(&mut c, Command::Graph(Box::new(Graph::try_new(vec![carried]).unwrap())));
     block(&mut engine, &mut input, 1);
     assert!(call_left(&mut c).iter().all(|&x| x == 0.1), "no dip at the swap");
+}
+
+#[test]
+fn a_tap_copies_its_strip_after_the_inserts_and_before_the_fader_only_while_tapping() {
+    let quiet = Mix {
+        fader: Db(-60.0),
+        ..listening()
+    };
+    let strips = vec![
+        Strip::new(InputRoute::Mono(0), listening()),
+        Strip::new(InputRoute::Mono(0), quiet).with_insert(0, gain(0.5)),
+    ];
+    let (mut engine, _c) = engine_with(strips);
+    let (ring, mut out) = rtrb::RingBuffer::new(4 * N);
+    let mut taps = vec![Tap {
+        strip: 1,
+        ring,
+        dropped: 0,
+    }];
+    engine.swap_taps(&mut taps);
+    assert!(taps.is_empty(), "the engine's empty set came back");
+    for _ in 0..2 {
+        block(&mut engine, &mut [0.8; N], 1); // the trim's ramp from silence settles
+    }
+    assert!(out.is_empty(), "not tapping: nothing copied");
+    engine.set_tapping(true);
+    block(&mut engine, &mut [0.8; N], 1);
+    let got: Vec<f32> = std::iter::from_fn(|| out.pop().ok()).collect();
+    assert_eq!(got.len(), 2 * N, "interleaved stereo");
+    assert!(
+        got.iter().all(|&x| x == 0.4),
+        "after the insert's half, not the fader's −60 dB"
+    );
+    for _ in 0..3 {
+        block(&mut engine, &mut [0.8; N], 1);
+    }
+    engine.set_tapping(false);
+    block(&mut engine, &mut [0.8; N], 1);
+    assert_eq!(out.slots(), 4 * N, "two blocks fit; the third was dropped");
+    engine.swap_taps(&mut taps);
+    assert_eq!(taps[0].dropped, N as u64);
 }

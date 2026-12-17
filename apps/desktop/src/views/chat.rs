@@ -115,10 +115,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// Marks the open channel read while its newest messages are in view.
+    /// Marks the open channel read while its newest messages are in view in a focused window.
     pub(super) fn mark_read(&self) {
         if let Some(c) = self.chat.channels.get(self.channel)
             && c.unread > 0
+            && !self.notify_ui.away()
+            && self.channel_shown()
             && self.list.is_following_tail()
         {
             self.send_command(Command::MarkRead {
