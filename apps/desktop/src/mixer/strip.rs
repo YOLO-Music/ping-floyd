@@ -719,23 +719,25 @@ impl MixerWindow {
             );
         }
         // empty, or not: the free ones are one click away (Windows: BYOD and ChowTapeModel come from their sites)
-        p = p.child(
-            chip(
-                ("get-free-effects", at.strip.0 * 100 + at.slot as u32),
-                "Get free effects".into(),
-                if self.fx_busy {
-                    self.fx_status.clone().unwrap_or_default()
-                } else {
-                    self.fx_status.clone().unwrap_or_else(|| "Get free effects".into())
-                },
+        p = p.when(!super::fx_install::pinned().is_empty(), |p| {
+            p.child(
+                chip(
+                    ("get-free-effects", at.strip.0 * 100 + at.slot as u32),
+                    "Get free effects".into(),
+                    if self.fx_busy {
+                        self.fx_status.clone().unwrap_or_default()
+                    } else {
+                        self.fx_status.clone().unwrap_or_else(|| "Get free effects".into())
+                    },
+                )
+                .on_click({
+                    let t = this.clone();
+                    move |_, _, cx| {
+                        t.update(cx, super::MixerWindow::get_free_effects).ok();
+                    }
+                }),
             )
-            .on_click({
-                let t = this.clone();
-                move |_, _, cx| {
-                    t.update(cx, super::MixerWindow::get_free_effects).ok();
-                }
-            }),
-        );
+        });
         for (k, plugin) in self.vm.plugins.iter().enumerate() {
             let t = this.clone();
             let uid = plugin.uid.clone();

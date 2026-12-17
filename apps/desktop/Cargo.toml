@@ -56,5 +56,4 @@ sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 workspace = true
 
 [dev-dependencies]
-
 tokio = { version = "1", features = ["macros", "rt"] }

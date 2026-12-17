@@ -220,7 +220,10 @@ pub(crate) fn install(
 fn work_dir(target: &Path) -> Res<PathBuf> {
     io(std::fs::create_dir_all(target), "can't make the VST3 folder")?;
     let real = io(std::fs::canonicalize(target), "can't find the VST3 folder")?;
-    Ok(real.parent().unwrap_or(&real).join(".pf-fx-tmp"))
+    Ok(real
+        .parent()
+        .unwrap_or(&real)
+        .join(format!(".pf-fx-tmp-{}", std::process::id())))
 }
 
 fn one(
@@ -254,12 +257,17 @@ fn one(
             &["-dr".as_ref(), "com.apple.quarantine".as_ref(), out.as_os_str()],
         );
     }
+    let mut moved: Vec<PathBuf> = Vec::new();
     for b in missing {
         let name = format!("{b}.vst3");
-        io(
-            std::fs::rename(out.join(&name), folders.target.join(&name)),
-            "can't move it into place",
-        )?;
+        let to = folders.target.join(&name);
+        if let Err(e) = io(std::fs::rename(out.join(&name), &to), "can't move it into place") {
+            for m in moved {
+                let _ = std::fs::remove_dir_all(m); // a half-installed set is worse than none
+            }
+            return Err(e);
+        }
+        moved.push(to);
     }
     Ok(())
 }
