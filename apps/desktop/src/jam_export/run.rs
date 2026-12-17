@@ -1,0 +1,182 @@
+//! An Export's work, off the UI thread: each job's files decoded once (from the jam cache), mixed, encoded and
+//! written, telling the popover how far it got.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use pf_core::jam::export::{Format, Job, encode, file_name, parts, render, write_new};
+use pf_core::jam::files::cache_file;
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use super::decode::load;
+
+/// What an Export was asked to do.
+pub struct Ask {
+    pub song: Arc<Value>,
+    pub jobs: Vec<Job>,
+    pub from: u64,
+    pub to: u64,
+    pub solo: Vec<Value>,
+    pub format: Format,
+    pub normalize: bool,
+    /// The jam folder: the cache is under it.
+    pub dir: PathBuf,
+}
+
+/// Where the files go: the save dialog's file (one), or a folder (stems: each a new file there).
+pub enum Dest {
+    File(PathBuf),
+    Folder(PathBuf),
+}
+
+/// What the work says as it goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Note {
+    Doing(String),
+    Done { saved: Vec<PathBuf>, clipped: bool },
+    Failed(String),
+}
+
+/// Runs the export on its own thread; `tx` hears each step and then `Done` or `Failed`.
+pub fn start(ask: Ask, dest: Dest, tx: mpsc::UnboundedSender<Note>) {
+    std::thread::spawn(move || {
+        let end = match work(&ask, &dest, &tx) {
+            Ok((saved, clipped)) => Note::Done { saved, clipped },
+            Err(e) => Note::Failed(format!("Export failed: {e}")),
+        };
+        let _ = tx.send(end); // the popover closed: nobody to tell
+    });
+}
+
+fn work(ask: &Ask, dest: &Dest, tx: &mpsc::UnboundedSender<Note>) -> anyhow::Result<(Vec<PathBuf>, bool)> {
+    let mut audio: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
+    let (mut saved, mut clipped) = (Vec::new(), false);
+    let n = ask.jobs.len();
+    for (k, job) in ask.jobs.iter().enumerate() {
+        let of = if n > 1 {
+            format!("stem {} of {n}: ", k + 1)
+        } else {
+            String::new()
+        };
+        let _ = tx.send(Note::Doing(format!("Exporting {of}mixing…")));
+        let p = parts(&ask.song, job.only.as_ref(), &ask.solo, ask.from, ask.to);
+        for piece in p.iter().flat_map(|(_, v)| v) {
+            if !audio.contains_key(&piece.blob) {
+                let ext = piece.ext.as_deref().unwrap_or("flac");
+                let file =
+                    cache_file(&ask.dir, &piece.blob, ext).ok_or_else(|| anyhow::anyhow!("a take has a bad name"))?;
+                let a = load(&file).map_err(|e| anyhow::anyhow!("a take couldn't load ({e})"))?;
+                audio.insert(piece.blob.clone(), a);
+            }
+        }
+        let channels = render(&ask.song, &p, ask.from, ask.to, |x| {
+            audio.get(&x.blob).map(Vec::as_slice)
+        })?;
+        let _ = tx.send(Note::Doing(format!("Exporting {of}saving…")));
+        let mut pc = None;
+        let (bytes, c) = encode(channels, ask.format, ask.normalize, &mut |f| {
+            let now = (f * 10.0).floor() as u32 * 10; // every 10%
+            if pc != Some(now) {
+                pc = Some(now);
+                let _ = tx.send(Note::Doing(format!("Exporting {of}encoding MP3… {now}%")));
+            }
+        })?;
+        clipped |= c;
+        saved.push(write(dest, &job.name, ask.format.ext(), &bytes)?);
+    }
+    Ok((saved, clipped))
+}
+
+/// The save dialog's file is written as is (it asked before replacing one); a stem never replaces a file.
+fn write(dest: &Dest, name: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    match dest {
+        Dest::File(f) => std::fs::write(f, bytes).map(|()| f.clone()),
+        Dest::Folder(d) => write_new(d, &file_name(name), ext, bytes),
+    }
+}
+
+/// The status line once it's done (today's words).
+pub fn done_text(saved: &[PathBuf], clipped: bool) -> String {
+    let what = match saved {
+        [one] => format!(
+            "“{}”",
+            one.file_name().map_or_default(|n| n.to_string_lossy().into_owned())
+        ),
+        many => format!("{} stems", many.len()),
+    };
+    format!(
+        "{}Saved {what}.",
+        if clipped {
+            "Export clipped: turn tracks down. "
+        } else {
+            ""
+        }
+    )
+}
+
+/// The default folder for the save dialog: Downloads.
+pub fn downloads() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
+    Path::new(&home).join("Downloads")
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use pf_core::jam::export::jobs;
+    use pf_files::{Depth, wav_bytes};
+    use serde_json::json;
+
+    #[test]
+    fn exports_stems_from_the_cache_into_a_folder() {
+        let dir = std::env::temp_dir().join(format!("pf-export-run-{}", std::process::id()));
+        let out = dir.join("out");
+        std::fs::create_dir_all(dir.join("cache")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let x: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.01).sin()).collect();
+        std::fs::write(
+            dir.join("cache/b1.wav"),
+            wav_bytes(&[x], Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+        )
+        .unwrap();
+        let song = Arc::new(json!({ "name": "Tune", "tracks": [
+            { "id": 1, "name": "A", "gain": 2, "pan": 0, "stereo": true, "clips": [{ "id": 1, "blob": "b1", "ext": "wav", "start": 0, "length": 4800 }] },
+            { "id": 2, "name": "B/C", "gain": 1, "pan": 0, "stereo": false, "clips": [{ "id": 2, "blob": "b1", "ext": "wav", "start": 2400, "length": 4800 }] }
+        ]}));
+        let ask = Ask {
+            jobs: jobs(&song, true, 0, 7200).unwrap(),
+            song,
+            from: 0,
+            to: 7200,
+            solo: vec![],
+            format: Format::Wav16,
+            normalize: false,
+            dir: dir.clone(),
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (saved, clipped) = work(&ask, &Dest::Folder(out.clone()), &tx).unwrap();
+        assert!(clipped, "a gain of 2 on a full-scale sine clips");
+        let names: Vec<_> = saved
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Tune - A.wav", "Tune - B_C.wav"]);
+        assert_eq!(std::fs::read(&saved[1]).unwrap().len(), 44 + 7200 * 2 * 2);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Note::Doing("Exporting stem 1 of 2: mixing…".into())
+        );
+        assert_eq!(
+            done_text(&saved, clipped),
+            "Export clipped: turn tracks down. Saved 2 stems."
+        );
+        assert_eq!(done_text(&saved[..1], false), "Saved “Tune - A.wav”.");
+
+        // a take not in the cache says so
+        std::fs::remove_file(dir.join("cache/b1.wav")).unwrap();
+        assert!(work(&ask, &Dest::Folder(out), &tx).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
