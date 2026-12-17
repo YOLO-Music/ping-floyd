@@ -45,6 +45,7 @@ fn link(rtt_ms: u32, loss: f32, path: Path) -> Link {
         jitter_ms: 3.0,
         path: Some(path),
         connected: true,
+        losing: false,
     }
 }
 

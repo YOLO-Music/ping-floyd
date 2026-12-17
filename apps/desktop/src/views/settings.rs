@@ -506,12 +506,62 @@ impl Shell {
                 ("quality", i),
                 label,
                 call.quality == q,
-                click(this, move |s, _| s.send_command(Command::SetAudioQuality(q))),
+                click(this, move |s, cx| {
+                    s.send_command(Command::SetAudioQuality(q));
+                    s.set_prefs(|p| p.audio_quality = q, cx);
+                }),
+            ));
+        }
+        let max_all = call.max_all;
+        let mut buffer = div().flex().flex_wrap().gap_1();
+        for (i, (label, b)) in [
+            ("Lowest latency", pf_core::VoiceBuffer::Lowest),
+            ("Smoothest", pf_core::VoiceBuffer::Smoothest),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            buffer = buffer.child(choice(
+                ("voice-buffer", i),
+                label,
+                call.buffer == b,
+                click(this, move |s, cx| {
+                    s.send_command(Command::SetVoiceBuffer(b));
+                    s.set_prefs(|p| p.voice_buffer = b, cx);
+                }),
             ));
         }
         let mut voice = card("Voice and audio")
             .child("Audio quality")
-            .child(quality)
+            .child("What you send friends. Max by default; High or Data saver for a weak or mobile upload.")
+            .child(quality);
+        // today's packet-loss hint: a friend keeps losing over 5% of our audio; it never switches by itself
+        let next = match call.quality {
+            pf_core::AudioQuality::Max => Some("High"),
+            pf_core::AudioQuality::High => Some("Data saver"),
+            pf_core::AudioQuality::DataSaver => None,
+        };
+        if let Some(next) = next.filter(|_| self.voice_ui.feed.links.values().any(|l| l.losing)) {
+            voice = voice.child(format!("Audio to friends is losing packets: try {next}."));
+        }
+        voice = voice
+            .child(switch(
+                "max-all",
+                "Max everything",
+                "Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original.",
+                max_all,
+                click(this, move |s, cx| {
+                    s.send_command(Command::SetMaxEverything(!max_all));
+                    s.set_prefs(|p| p.max_all = !max_all, cx);
+                }),
+            ))
+            .child("Voice buffer")
+            .child(
+                "How long friends' audio waits to smooth out a bumpy line. Lowest latency holds nothing extra: best \
+                 with an interface and wired headphones. Smoothest holds at least 60 ms, so a busy line crackles less \
+                 but you hear friends later.",
+            )
+            .child(buffer)
             .child(switch(
                 "instruments-off",
                 "Mute friends' instruments",
