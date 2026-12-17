@@ -189,6 +189,12 @@ impl Capture for DesktopCapture {
             self.media.screen.clone(),
             stop.clone(),
             false,
+            // Source: the rate follows the real captured size once the first frame shows it
+            (opts.res == ShareRes::Source).then(|| {
+                let (media, fps) = (self.media.clone(), caps.1);
+                Box::new(move |w, h| media.share_resized(pf_rtc::share_bitrate(w, h, fps)))
+                    as Box<dyn FnOnce(u32, u32) + Send>
+            }),
         )?;
         let (sound, ring) = sound.map(|a| (a.running, a.ring)).unzip();
         self.media
@@ -246,6 +252,7 @@ impl Capture for DesktopCapture {
             self.media.camera.clone(),
             stop.clone(),
             true,
+            None,
         )?;
         let (media, n) = (self.media.clone(), self.media.camera_started(caps));
         Ok(Started {
@@ -271,6 +278,7 @@ fn pump(
     feed: VideoFeed,
     stop: Arc<AtomicBool>,
     mirror: bool,
+    first: Option<Box<dyn FnOnce(u32, u32) + Send>>,
 ) -> Result<oneshot::Receiver<()>, CaptureError> {
     let (ended_tx, ended) = oneshot::channel::<()>();
     std::thread::Builder::new()
@@ -278,12 +286,16 @@ fn pump(
         .spawn(move || {
             let _ended = ended_tx; // dropped when the thread ends
             let mut shown: Option<Instant> = None;
+            let mut first = first;
             while !stop.load(Ordering::Acquire) {
                 let f = match frames.recv_timeout(Duration::from_millis(200)) {
                     Ok(f) => f,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
+                if let Some(first) = first.take() {
+                    first(f.width, f.height);
+                }
                 let nv12 = f.format == PixelFormat::Nv12;
                 let (stride, data) = (f.stride, &f.pixels[..]);
                 feed.push(&Frame {
@@ -523,13 +535,29 @@ mod tests {
     #[tokio::test]
     async fn a_preview_thread_ends_with_its_capture_or_when_stopped() {
         let (tx, rx) = std::sync::mpsc::sync_channel::<VideoFrame>(1);
-        let ended = pump(rx, watch::channel(None).0, VideoFeed::default(), Arc::default(), false).unwrap();
+        let ended = pump(
+            rx,
+            watch::channel(None).0,
+            VideoFeed::default(),
+            Arc::default(),
+            false,
+            None,
+        )
+        .unwrap();
         drop(tx); // the window closed: the capture ends by itself
         assert!(ended.await.is_err());
 
         let (_tx, rx) = std::sync::mpsc::sync_channel::<VideoFrame>(1);
         let stop = Arc::new(AtomicBool::new(false));
-        let ended = pump(rx, watch::channel(None).0, VideoFeed::default(), stop.clone(), false).unwrap();
+        let ended = pump(
+            rx,
+            watch::channel(None).0,
+            VideoFeed::default(),
+            stop.clone(),
+            false,
+            None,
+        )
+        .unwrap();
         stop.store(true, Ordering::Release);
         assert!(
             tokio::time::timeout(Duration::from_secs(2), ended).await.is_ok(),

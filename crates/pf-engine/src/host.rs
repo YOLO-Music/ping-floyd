@@ -259,6 +259,8 @@ impl Host {
                     | Request::Protect { .. }
                     | Request::JamSong { .. }
                     | Request::JamPlay { .. }
+                    | Request::JamPlayAt { .. }
+                    | Request::JamGroupClick { .. }
                     | Request::JamStop
                     | Request::JamSeek { .. }
                     | Request::JamLoop { .. }
@@ -340,6 +342,8 @@ impl Host {
             Request::Move { from, to } => self.move_slots(from, to),
             Request::JamSong { .. }
             | Request::JamPlay { .. }
+            | Request::JamPlayAt { .. }
+            | Request::JamGroupClick { .. }
             | Request::JamStop
             | Request::JamSeek { .. }
             | Request::JamLoop { .. }

@@ -21,14 +21,15 @@ type Held = Option<std::fs::File>;
 type Held = ();
 
 /// Takes the lock, or (when another copy holds it) shows that copy's window and returns `None`. `settings`: the Mac
-/// keeps its lock file there.
+/// keeps its lock file there, Windows the port its first copy listens on. `link`: a `pingfloyd://` link this launch was
+/// started with, handed to the first copy, which sends it to `links` (the Mac gets links from the system instead, as
+/// events: `Application::on_open_urls`).
 #[must_use]
-pub fn acquire(settings: &Path) -> Option<Guard> {
+pub fn acquire(settings: &Path, link: Option<&str>, links: mpsc::UnboundedSender<String>) -> Option<Guard> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
         use windows_sys::Win32::System::Threading::CreateMutexW;
-        let _ = settings;
         let name: Vec<u16> = "Local\\PingFloydNext-SingleInstance\0".encode_utf16().collect();
         // an update restarts us while the old copy is still closing: give it a moment before giving up
         for _ in 0..20 {
@@ -37,6 +38,9 @@ pub fn acquire(settings: &Path) -> Option<Guard> {
             // SAFETY: reads the thread's last error right after the call above.
             let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
             if !h.is_null() && !exists {
+                if let Err(e) = win::listen(settings, links) {
+                    eprintln!("single-instance: a second launch can't hand this copy a link: {e}");
+                }
                 return Some(Guard {
                     held: h as usize,
                     shows: None,
@@ -44,11 +48,15 @@ pub fn acquire(settings: &Path) -> Option<Guard> {
             }
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
+        if let Some(url) = link {
+            win::hand_off(settings, url);
+        }
         show_first();
         None
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = (link, links);
         let (tx, rx) = mpsc::unbounded_channel();
         match mac::acquire(settings, tx) {
             Ok(Some(file)) => Some(Guard {
@@ -68,8 +76,74 @@ pub fn acquire(settings: &Path) -> Option<Guard> {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = settings;
+        let _ = (settings, link, links);
         Some(Guard { held: (), shows: None })
+    }
+}
+
+/// Windows: the first copy listens on a loopback port (127.0.0.1 only), written to `instance.port`; a later launch that
+/// started with a link sends it there as one `open <url>` line. Anything on the machine can write to it: the receiver
+/// takes a link as untrusted (`app_link::proof_of`).
+#[cfg(windows)]
+mod win {
+    use std::io::{self, Read as _, Write as _};
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+    use std::path::Path;
+    use std::time::Duration;
+
+    use tokio::sync::mpsc::UnboundedSender;
+
+    const PORT_FILE: &str = "instance.port";
+
+    pub fn listen(settings: &Path, links: UnboundedSender<String>) -> io::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        std::fs::write(settings.join(PORT_FILE), listener.local_addr()?.port().to_string())?;
+        std::thread::Builder::new()
+            .name("single-instance".into())
+            .spawn(move || {
+                for conn in listener.incoming() {
+                    let Ok(conn) = conn else { continue };
+                    let _ = conn.set_read_timeout(Some(Duration::from_secs(1)));
+                    let mut line = String::new();
+                    if (&conn).take(300).read_to_string(&mut line).is_ok()
+                        && let Some(url) = line.trim().strip_prefix("open ")
+                        && links.send(url.to_owned()).is_err()
+                    {
+                        break; // the app is gone
+                    }
+                }
+            })?;
+        Ok(())
+    }
+
+    pub fn hand_off(settings: &Path, url: &str) -> bool {
+        let Some(port) = std::fs::read_to_string(settings.join(PORT_FILE))
+            .ok()
+            .and_then(|p| p.trim().parse::<u16>().ok())
+        else {
+            return false;
+        };
+        let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        TcpStream::connect_timeout(&to, Duration::from_millis(500))
+            .and_then(|mut s| s.write_all(format!("open {url}\n").as_bytes()))
+            .is_ok()
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_link_reaches_the_first_copy() {
+            let dir = std::env::temp_dir().join(format!("pf-link-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            listen(&dir, tx).unwrap();
+            assert!(hand_off(&dir, "pingfloyd://discord?proof=123456"));
+            assert_eq!(rx.blocking_recv().as_deref(), Some("pingfloyd://discord?proof=123456"));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
 
@@ -176,7 +250,12 @@ mod mac {
                 Some(()),
                 "and the first is asked to show itself"
             );
+            // a copy that ended no longer answers: its listener thread lives on in this test process, so take its
+            // socket away. Without that, a test elsewhere forking while `first` was open can hold the lock a moment
+            // longer, and the third launch would hand off to the still-answering listener (the old flake).
+            let socket = std::fs::read(dir.join("instance.lock")).unwrap();
             drop(first);
+            std::fs::remove_file(OsStr::from_bytes(&socket)).unwrap();
             let (tx, _) = unbounded_channel();
             assert!(acquire(&dir, tx).unwrap().is_some(), "free again once the first ends");
             let _ = std::fs::remove_file(OsStr::from_bytes(&std::fs::read(dir.join("instance.lock")).unwrap()));

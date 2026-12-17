@@ -3,6 +3,9 @@
 mod daw;
 pub mod engine;
 mod friends;
+mod fx_install;
+mod knob;
+pub(crate) mod look;
 mod meter;
 pub mod racks;
 mod saved;
@@ -12,6 +15,7 @@ mod strip;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
@@ -100,6 +104,9 @@ pub struct MixerWindow {
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
     /// Rescan is running.
     scanning: bool,
+    /// Get free effects: what it's doing or how it ended, on the picker's button.
+    fx_status: Option<String>,
+    fx_busy: bool,
     /// The DAW found running (its name, where its output is set), for a DAW strip's steps.
     pub(crate) daw_app: Option<(&'static str, &'static str)>,
     /// The Friends view is shown (else Inputs).
@@ -254,6 +261,8 @@ impl MixerWindow {
             adding: false,
             name: None,
             scanning: false,
+            fx_status: None,
+            fx_busy: false,
             daw_app: None,
             friends_view: pf_core::Storage::get(&w.saved, friends::VIEW).as_deref() == Some("friends"),
             friends: friends::Friends::default(),
@@ -309,6 +318,57 @@ impl MixerWindow {
         .detach();
     }
 
+    /// Get free effects: downloads the pinned plug-ins off the UI thread, then rescans.
+    fn get_free_effects(&mut self, cx: &mut Context<Self>) {
+        if self.fx_busy {
+            return;
+        }
+        let Some(folders) = fx_install::Folders::user().filter(|_| !self.mute_audio) else {
+            // a test copy downloads nothing, as it scans nothing
+            self.fx_status = Some("Can't install here".into());
+            cx.notify();
+            return;
+        };
+        self.fx_busy = true;
+        self.fx_status = Some("Starting…".into());
+        cx.notify();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Result<String, fx_install::Outcome>>();
+        std::thread::spawn(move || {
+            let outcome = fx_install::install(&fx_install::pinned(), &folders, &fx_install::agent(), &mut |t| {
+                let _ = tx.send(Ok(t));
+            });
+            let _ = tx.send(Err(outcome));
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(m) = rx.recv().await {
+                let done = m.is_err();
+                this.update(cx, |w, cx| {
+                    match m {
+                        Ok(text) => w.fx_status = Some(text),
+                        Err(o) => {
+                            w.fx_busy = false;
+                            w.fx_status = Some(fx_install::summary(&o));
+                            w.rescan(cx);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+                if done {
+                    return;
+                }
+            }
+            // the thread ended without a result (it panicked): don't leave the button dead
+            this.update(cx, |w, cx| {
+                w.fx_busy = false;
+                w.fx_status = Some("Couldn't install".into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn set_vm(&mut self, vm: MixerVm, cx: &mut Context<Self>) {
         // a meter follows its strip, so a move or a removal keeps each readout with its own strip
         let old: Vec<StripId> = self.vm.strips.iter().map(|s| s.id).collect();
@@ -337,11 +397,13 @@ impl MixerWindow {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let levels = self.engine.levels(self.meters.len());
+        let calm = cx.reduce_motion();
+        look::set_calm(calm);
         for (m, p) in self.meters.iter_mut().zip(&levels.strips) {
-            m.feed(*p, now);
+            m.feed(*p, now, calm);
         }
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
-        self.master.feed(levels.call, now);
+        self.master.feed(levels.call, now, calm);
         self.reduction = levels.protect_db;
         cx.notify();
     }
@@ -388,13 +450,44 @@ pub(crate) fn lamp(
         .focusable()
         .tab_stop(true)
         .flex_1()
-        .h(gpui::rems(22. / 16.))
+        .h(px(26.))
+        .rounded(px(6.))
         .flex()
         .items_center()
         .justify_center()
         .text_size(gpui::rems(11. / 16.))
-        .bg(rgb(if on { color } else { pal().bg }))
-        .text_color(rgb(if on { pal().bg } else { pal().muted }))
+        .font_weight(gpui::FontWeight::BOLD)
+        .border_1()
+        .map(|d| {
+            if on {
+                // lit: the colour over the strip, a ring and a glow
+                d.bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(look::tint(color, 0.34), 0.),
+                    gpui::linear_color_stop(look::tint(color, 0.20), 1.),
+                ))
+                .border_color(look::tint(color, 0.6))
+                .shadow(vec![look::glow(color, 12., 0.4)])
+                .text_color(rgb(look::lamp_text(color)))
+            } else {
+                let (top, bottom) = if look::light() {
+                    (0xfb_fbfc, 0xe9_eaed)
+                } else {
+                    (0x3a_3c42, 0x2f_3136)
+                };
+                d.bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(rgb(top), 0.),
+                    gpui::linear_color_stop(rgb(bottom), 1.),
+                ))
+                .border_color(rgb(look::line()))
+                .text_color(rgb(pal().muted))
+            }
+        })
+        // hover and press (instant: GPUI has no timed transitions), and the focus ring on a layer outside the lamp
+        .hover(move |s| s.border_color(look::tint(color, 0.8)))
+        .active(|s| s.opacity(0.85))
+        .focus_visible(|s| s.shadow(vec![look::ring()]))
         .child(text)
 }
 
@@ -622,11 +715,11 @@ fn add_input(
 }
 
 impl MixerWindow {
+    #[allow(clippy::too_many_lines)] // the bus strip's element tree
     fn render_master(&self, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
         let m = &self.vm.master;
         let now = Instant::now();
         let (peak, tone) = self.master.readout();
-        let frac = fader::fraction(self.master.now_db, 6.0) as f32;
         div()
             .id("master")
             .role(Role::Group)
@@ -637,45 +730,58 @@ impl MixerWindow {
             .flex_col()
             .gap_1()
             .p_2()
-            .bg(rgb(pal().panel))
-            .child(div().text_size(gpui::rems(13. / 16.)).child("To call"))
+            .rounded(px(10.))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(rgb(pal().panel), 0.),
+                gpui::linear_color_stop(rgb(look::mix(pal().panel, 0x00_0000, 0.08)), 1.),
+            ))
+            .border_1()
+            .border_color(rgb(look::line()))
+            .shadow(vec![look::shadow(
+                4.,
+                12.,
+                if look::light() { 0.2 } else { 0.35 },
+                false,
+            )])
+            .child(
+                // the bus: accent to Hear, as the design's master bar
+                div()
+                    .h(px(4.))
+                    .mt(px(-8.))
+                    .mx(px(-8.))
+                    .mb(px(4.))
+                    .rounded_t(px(10.))
+                    .bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(rgb(pal().accent), 0.),
+                        gpui::linear_color_stop(rgb(look::LED_LISTEN), 1.),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(gpui::rems(13. / 16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("To call"),
+            )
             .child(div().text_color(rgb(readout_color(tone))).child(peak))
             .child(
                 div()
                     .flex()
                     .gap_1()
                     .h(gpui::rems(240. / 16.))
-                    .child(
-                        div()
-                            .id("master-meter")
-                            .role(Role::Meter)
-                            .aria_label("To call level")
-                            .aria_numeric_value(self.master.now_db.max(fader::FLOOR_DB))
-                            .aria_min_numeric_value(fader::FLOOR_DB)
-                            .aria_max_numeric_value(6.0)
-                            .w(gpui::rems(12. / 16.))
-                            .h_full()
-                            .relative()
-                            .bg(rgb(pal().bg))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .bottom_0()
-                                    .left_0()
-                                    .right_0()
-                                    .h(gpui::relative(frac))
-                                    .bg(rgb(LIT)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .right_0()
-                                    .h(gpui::rems(4. / 16.))
-                                    .bg(rgb(if self.master.clipping(now) { RED } else { pal().bg })),
-                            ),
-                    )
+                    .mb(px(8.))
+                    .child(fader::scale(6.0))
+                    .child(look::meter(
+                        "master-meter",
+                        "To call level".into(),
+                        self.master.now_db,
+                        self.master.held_db,
+                        self.master.clipping(now),
+                        6.0,
+                        12.,
+                        fader::FADER_H,
+                    ))
                     // Protect's gain reduction, hanging from the top: its full height is 24 dB
                     .child(
                         div()
@@ -683,9 +789,11 @@ impl MixerWindow {
                             .role(Role::Meter)
                             .aria_label("Protect gain reduction")
                             .aria_numeric_value(f64::from(self.reduction))
-                            .w(gpui::rems(4. / 16.))
+                            .w(px(6.))
                             .h_full()
-                            .bg(rgb(pal().bg))
+                            .rounded(px(3.))
+                            .overflow_hidden()
+                            .bg(rgb(look::well_color()))
                             .child(
                                 div()
                                     .w_full()
@@ -695,9 +803,15 @@ impl MixerWindow {
                     ),
             )
             .child(
-                lamp("protect", "Protect from clipping".into(), "Protect", m.protect, AMBER)
-                    .flex_none()
-                    .on_click(sends(this, MixerCommand::Protect(!m.protect))),
+                lamp(
+                    "protect",
+                    "Protect from clipping".into(),
+                    "Protect",
+                    m.protect,
+                    look::LED_GREEN,
+                )
+                .flex_none()
+                .on_click(sends(this, MixerCommand::Protect(!m.protect))),
             )
             .child(
                 div()

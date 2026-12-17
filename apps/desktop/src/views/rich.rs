@@ -117,6 +117,22 @@ impl Rich {
                 .into_any_element(),
         )
     }
+
+    /// A picture from a link (a GIF result's preview) in a `w` x `h` px box, loading it first; `None` while it loads.
+    pub(crate) fn thumb(&mut self, src: &str, w: f32, h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.want(src, cx);
+        let Some(Load::Ready(image)) = self.images.get(src) else {
+            return None;
+        };
+        Some(
+            img(gpui::ImageSource::Render(image.clone()))
+                .w(px(w))
+                .h(px(h))
+                .object_fit(ObjectFit::Cover)
+                .rounded_md()
+                .into_any_element(),
+        )
+    }
 }
 
 /// A room emoji's picture beside the shell's other views (a reaction chip), or `None`.
@@ -173,7 +189,7 @@ impl Rich {
         let only = media::only_links(&m.text);
         let back = pics.iter().any(|(_, s)| s.text_back());
         // a file's card says its 📎 line and a poll's card its question (their own rows draw them)
-        let has_card = m.file.is_some() || m.poll.is_some();
+        let has_card = m.file.is_some() || m.poll.is_some() || (m.riff.is_some() && !m.edited);
         let mut col = div().flex().flex_col().gap_1().min_w(px(0.));
         if !has_card && (!only || back) {
             let blocks = pf_core::chat::format(&m.text, ctx.names);

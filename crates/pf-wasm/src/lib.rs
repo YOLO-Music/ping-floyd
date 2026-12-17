@@ -6,6 +6,8 @@ mod address;
 mod browser;
 #[cfg(target_arch = "wasm32")]
 mod calls;
+#[cfg(target_arch = "wasm32")]
+mod files;
 
 pub use address::room_url;
 #[cfg(target_arch = "wasm32")]
@@ -113,6 +115,7 @@ mod tests {
             fwd: None,
             mentions_me: true,
             file: None,
+            riff: None,
         };
         let v = to_value(&m).unwrap();
         assert_eq!((v["id"].as_u64(), v["delivery"].as_str()), (Some(4), Some("failed")));

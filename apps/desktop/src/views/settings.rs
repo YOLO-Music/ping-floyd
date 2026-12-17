@@ -8,7 +8,7 @@ use gpui::{
 use pf_core::Command;
 use pf_proto::{AdminReq, Invites};
 
-use super::{Shell, button, pal, quiet};
+use super::{Shell, pal, quiet};
 use crate::palette::{self, ACCENTS, Palette, Theme};
 use crate::prefs::{Prefs, ZOOMS};
 use crate::settings_nav::{self, Section};
@@ -89,7 +89,14 @@ fn card(title: &str) -> gpui::Div {
         .gap_2()
         .p_3()
         .bg(rgb(pal().panel))
-        .child(div().text_size(gpui::rems(1.)).child(title.to_string()))
+        .rounded(gpui::rems(8. / 16.))
+        .child(
+            div()
+                .text_size(gpui::rems(11. / 16.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(pal().muted))
+                .child(title.to_uppercase()),
+        )
 }
 
 fn choice(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, h: Handler) -> impl IntoElement {
@@ -227,20 +234,19 @@ impl Shell {
             Section::Access => self.access_section(&this),
             Section::Danger => self.danger_section(&this),
         };
-        let mut main = div()
-            .flex_1()
-            .min_w(px(0.))
+        let mut col = div()
+            .w_full()
+            .max_w(gpui::rems(640. / 16.))
             .flex()
             .flex_col()
             .gap_3()
-            .p_4()
             .child(div().text_size(gpui::rems(20. / 16.)).child(section.label()))
             .child(body);
         if let Some(n) = &self.info {
-            main = main.child(div().id("settings-info").role(Role::Status).child(n.clone()));
+            col = col.child(div().id("settings-info").role(Role::Status).child(n.clone()));
         }
         if let Some(n) = &self.notice {
-            main = main.child(
+            col = col.child(
                 div()
                     .id("settings-status")
                     .role(Role::Status)
@@ -248,7 +254,32 @@ impl Shell {
                     .child(n.clone()),
             );
         }
-        main = main.child(button("close-settings", "Close settings").on_click(click(&this, Self::close_settings)));
+        let main = div()
+            .id("settings-main")
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .justify_center()
+            .p_4()
+            .child(col);
+        let close = crate::widgets::a11y::focus_ring(div().id("close-settings"))
+            .role(Role::Button)
+            .aria_label("Close settings")
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .absolute()
+            .top_3()
+            .right_4()
+            .size(gpui::rems(32. / 16.))
+            .rounded(gpui::rems(6. / 16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(move |s| s.bg(rgb(p.row)))
+            .child(crate::widgets::icon("x", 20., rgb(p.muted)))
+            .on_click(click(&this, Self::close_settings));
         div()
             .id("settings")
             .absolute()
@@ -281,6 +312,7 @@ impl Shell {
             })
             .child(nav)
             .child(main)
+            .child(close)
             .into_any_element()
     }
 

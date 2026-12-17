@@ -99,7 +99,13 @@ fn main() -> anyhow::Result<()> {
     let app = velopack::VelopackApp::build().set_auto_apply_on_startup(false);
     // Velopack has the uninstall hook on Windows only (the Mac's login item goes with the app)
     #[cfg(windows)]
-    let app = app.on_before_uninstall_fast_callback(|_| pf_desktop::autostart::remove());
+    let app = app
+        .on_after_install_fast_callback(|_| pf_desktop::app_link::register()) // pingfloyd:// opens this exe
+        .on_after_update_fast_callback(|_| pf_desktop::app_link::register())
+        .on_before_uninstall_fast_callback(|_| {
+            pf_desktop::autostart::remove();
+            pf_desktop::app_link::unregister();
+        });
     let mut app = app;
     app.run();
     // the plug-in scan's child: load one bundle, list what it offers, exit (pf_plugins::scan_bundle runs it)
@@ -115,19 +121,31 @@ fn main() -> anyhow::Result<()> {
     }
     let base = settings_base().context("no settings folder")?;
     let settings = prepare_settings(&base).context("creating the settings folder")?;
+    // a pingfloyd:// link (the Discord sign-in's way back) reaches the join screen from the launch itself, a later launch
+    // (the first copy hears it over single_instance) or, on the Mac, the system
+    let (links, link_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let mut single = if args.mute_audio {
         None
     } else {
-        match pf_desktop::single_instance::acquire(&settings) {
+        match pf_desktop::single_instance::acquire(&settings, args.link.as_deref(), links.clone()) {
             Some(g) => Some(g),
             None => return Ok(()), // the first copy's window is shown
         }
     };
     pf_desktop::platform::mark_test_copy(args.mute_audio);
+    if !args.mute_audio {
+        std::thread::spawn(pf_desktop::autostart::refresh); // a Run value from an older install path
+        std::thread::spawn(pf_desktop::app_link::register); // and the pingfloyd:// scheme's
+    }
+    if let Some(l) = &args.link {
+        let _ = links.send(l.clone());
+    }
     let shows = single.as_mut().and_then(|g| g.shows.take());
     let settings =
         pf_desktop::profile_dir(&settings, args.profile.as_deref()).context("creating the profile folder")?;
     init_logging(&settings).context("starting the log")?;
+    // the first launch brings today's settings over (read-only), before anything reads Next's own
+    pf_desktop::import::run(&base, &settings);
     // ADR-025: the core owns a tokio runtime of 2 workers; the UI thread only sends commands and reads view models
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -142,13 +160,9 @@ fn main() -> anyhow::Result<()> {
         "Windows app"
     };
     let entered = runtime.enter(); // its first timer is made here
-    let (account, identity, account_task) = pf_core::spawn_account(
-        &server,
-        device,
-        UreqHttp::default(),
-        FileStorage::open(settings.join("account.json")),
-        TokioClock,
-    );
+    let account_store = pf_desktop::account_store::SyncStorage::open(settings.clone());
+    let (account, identity, account_task) =
+        pf_core::spawn_account(&server, device, UreqHttp::default(), account_store.clone(), TokioClock);
     drop(entered);
     runtime.spawn(account_task);
     let (core, store) = pf_core::spawn_with(WsSocket, TokioClock, identity);
@@ -181,6 +195,12 @@ fn main() -> anyhow::Result<()> {
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
     let app = application().with_assets(pf_desktop::widgets::icons::Assets);
+    let from_system = links.clone();
+    app.on_open_urls(move |urls| {
+        for u in urls {
+            let _ = from_system.send(u);
+        }
+    });
     app.run(move |cx| {
         bind_text_field_keys(cx);
         bind_editor_keys(cx);
@@ -234,6 +254,7 @@ fn main() -> anyhow::Result<()> {
             share,
             previews,
             account,
+            account_store,
             server,
             settings,
             started,
@@ -258,7 +279,30 @@ fn main() -> anyhow::Result<()> {
             };
             if hidden {
                 cx.update(pf_desktop::platform::hide_app);
+                // a login start can beat Explorer: with no tray icon after a few seconds, nothing could bring the window back
+                let mut waited = 0;
+                while !pf_desktop::platform::tray_icon_added() && waited < 20 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                    waited += 1;
+                }
+                if !pf_desktop::platform::tray_icon_added() {
+                    let _ = window.update(cx, |_, w, cx| pf_desktop::platform::show_window(w, cx));
+                }
             }
+            // a pingfloyd:// link: the join screen finishes a waiting Discord sign-in with it
+            let mut link_rx = link_rx;
+            let linked = window;
+            cx.spawn(async move |cx| {
+                while let Some(url) = link_rx.recv().await {
+                    let _ = linked.update(cx, |s, w, cx| {
+                        pf_desktop::platform::show_window(w, cx);
+                        s.open_link(&url, cx);
+                    });
+                }
+            })
+            .detach();
             // the Mac: a second launch asks this copy to show itself
             let Some(mut shows) = shows else { return };
             while shows.recv().await.is_some() {

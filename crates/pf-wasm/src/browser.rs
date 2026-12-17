@@ -212,6 +212,7 @@ pub struct App {
     commands: mpsc::UnboundedSender<Command>,
     account: mpsc::UnboundedSender<AccountCommand>,
     calls: crate::calls::Handle,
+    files: crate::files::Files,
 }
 
 #[wasm_bindgen]
@@ -237,6 +238,7 @@ impl App {
                 });
             }};
         }
+        let room = core.room.clone(); // the files' too: in voice, transfers pace themselves
         watch!(core.room, "room");
         watch!(core.chat, "chat");
         watch!(core.people, "people");
@@ -254,10 +256,12 @@ impl App {
             }
         });
         let calls = crate::calls::spawn(core.calls, core.commands.clone());
+        let files = crate::files::spawn(core.files, core.commands.clone(), room);
         App {
             commands: core.commands,
             account: account.commands,
             calls,
+            files,
         }
     }
 
@@ -287,6 +291,37 @@ impl App {
         self.calls.resume_audio();
     }
 
+    /// Shares a file in chat: friends download it from this page while it's in the room. Gives back the chat
+    /// message to send for it (`📎 name (size)` and its `[file:<id>]` tag); throws over 1 GB.
+    #[wasm_bindgen(js_name = shareFile)]
+    pub fn share_file(&self, file: web_sys::File) -> Result<String, JsError> {
+        let name = file.name();
+        self.files
+            .share(file)
+            .ok_or_else(|| JsError::new(&format!("{name} is over 1 GB, too big to send here.")))
+    }
+
+    /// Downloads a friend's file straight from them, checked against the card's `name` and `size`: a `Blob`, or a
+    /// rejection with the status line's words. `progress(percent)` as it comes.
+    #[wasm_bindgen(js_name = downloadFile)]
+    pub fn download_file(
+        &self,
+        from: u32,
+        id: String,
+        name: String,
+        size: String,
+        progress: js_sys::Function,
+    ) -> js_sys::Promise {
+        let files = self.files.clone();
+        wasm_bindgen_futures::future_to_promise(async move {
+            files
+                .download(pf_proto::MemberId(from), id, (name, size), progress)
+                .await
+                .map(JsValue::from)
+                .map_err(|why| JsValue::from_str(why.text()))
+        })
+    }
+
     /// Sends one command, in its serde form (`{t: 'sendChat', c: {channel, text}}`); a malformed one throws.
     pub fn send(&self, json: &str) -> Result<(), JsError> {
         let c: Command = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
@@ -299,6 +334,14 @@ impl App {
         let c: AccountCommand = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.account.send(c).map_err(|_| JsError::new("the account stopped"))
     }
+}
+
+/// A file's 📎 line as every app writes it (`📎 name (size)`): a DM's small GIF goes with it.
+#[wasm_bindgen(js_name = fileLine)]
+#[must_use]
+pub fn file_line(name: &str, size: f64) -> String {
+    let m = pf_core::chat::files::message(name, size as u64, "");
+    m.lines().next().unwrap_or_default().to_owned()
 }
 
 /// The Room box's WebSocket address on this page's server, or why it can't be joined (thrown, in today's words).
