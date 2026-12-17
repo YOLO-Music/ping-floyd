@@ -212,9 +212,13 @@ impl MixerWindow {
                 14.,
                 rgb(pal().text),
             ))
+            // nothing to play until it's decoded (a Play then would be undone by the next loop or level change)
+            .when(b.loading || b.len == 0, |d| d.opacity(0.45))
             .on_click(cx.listener(move |m, _, _, cx| {
-                m.song_set(!playing);
-                cx.notify();
+                if m.song.now.len > 0 {
+                    m.song_set(!playing);
+                    cx.notify();
+                }
             }));
         let lp = lamp("backing-loop", "Loop the backing track".into(), "Loop", looped, LIT).on_click(cx.listener(
             move |m, _, _, cx| {
@@ -252,6 +256,7 @@ impl MixerWindow {
                     window,
                     cx,
                 )
+                .w_full()
                 .h(px(12.)),
             )
             .child(muted(format!("{} / {}", clock(b.pos), clock(b.len))));

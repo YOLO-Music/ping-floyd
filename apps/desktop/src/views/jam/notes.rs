@@ -478,7 +478,7 @@ impl JamView {
                     .aria_label(SharedString::from(format!("Marker {}, bar {}", m.name, bar_of(s, at))))
                     .absolute()
                     .left(u(x))
-                    .top(u(RULER_H - MARK_H))
+                    .top(u(RULER_H - MARK_H + 5.)) // its row's middle, clear of the time above
                     .h(u(14.))
                     .px_1()
                     .text_size(u(10.))
