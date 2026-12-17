@@ -724,7 +724,10 @@ test(
       // 2.5 MB for every room together: one room's 1.5 MB riff leaves another room 1 MB, open tickets counted
       const [a] = await member('q1', 'alice', '198.51.100.62');
       const { ticket: ta } = await riff(a, 1.5 * MB, 1);
-      assert.equal((await post('q1', ta, 1.5 * MB)).status, 200);
+      const landed = await post('q1', ta, 1.5 * MB);
+      assert.equal(landed.status, 200);
+      const { blob } = await landed.json();
+      assert.deepEqual(await (await post('q1', ta, 10)).json(), { blob }, 'a retry whose answer was lost: the same blob (#1078)');
       const { msg } = await a.next('chat');
       const [b] = await member('q2', 'bob', '198.51.100.63');
       assert.equal((await riff(b, 1.5 * MB, 2)).error, 'The server is full of recordings (all rooms together): delete a song, some takes or riffs first.');
@@ -2059,7 +2062,7 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   assert.equal(up.status, 200);
   assert.equal(up.headers.get('access-control-allow-origin'), '*');
   const { blob } = await up.json();
-  assert.equal((await http(`/jam/${t1}`, { method: 'POST', body: new Uint8Array(10) })).status, 403); // one use
+  assert.deepEqual(await (await http(`/jam/${t1}`, { method: 'POST', body: new Uint8Array(10) })).json(), { blob }); // one use: a retry gets its blob (#1078)
   const song = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length)).song;
   const clip = song.tracks[0].clips[0];
   assert.deepEqual([clip.blob, clip.by, clip.ext, clip.size, clip.lane, clip.in, clip.lanes.length], [blob, 'bob', 'flac', big.length, 1, 128 + 96000, 2]);
@@ -2252,6 +2255,19 @@ test(
     assert.deepEqual([msg.text, msg.name, msg.riff], ['🎸 Riff (0:42)', 'alice', { blob, ext: 'mp3', size: bytes.length, length: 42, peaks: [0.5, 1, 0] }]);
     const get = (key = wa.jamKey) => http(`/jam/blob/${blob}?key=${key}`);
     assert.deepEqual(new Uint8Array(await (await get()).arrayBuffer()), bytes);
+
+    // Range: a media element streams and seeks with 206s, across the 1 MB row boundary too
+    const ranged = (r) => http(`/jam/blob/${blob}?key=${wa.jamKey}`, { headers: { Range: r } });
+    const whole = await get();
+    assert.deepEqual([whole.status, whole.headers.get('Accept-Ranges')], [200, 'bytes']);
+    const edge = 2 ** 20;
+    for (const [r, from, to] of [['bytes=0-9', 0, 9], [`bytes=${edge - 5}-${edge + 4}`, edge - 5, edge + 4], [`bytes=${edge + 7}-`, edge + 7, bytes.length - 1], ['bytes=-100', bytes.length - 100, bytes.length - 1]]) {
+      const res = await ranged(r);
+      assert.equal(res.status, 206, r);
+      assert.equal(res.headers.get('Content-Range'), `bytes ${from}-${to}/${bytes.length}`, r);
+      assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes.subarray(from, to + 1), r);
+    }
+    assert.equal((await ranged(`bytes=${bytes.length + 5}-`)).status, 416);
 
     // a join deletes audio rows no song lists: a riff's are listed by its message, so they stay
     const b = client('riffs', { ip: '198.51.100.41' });

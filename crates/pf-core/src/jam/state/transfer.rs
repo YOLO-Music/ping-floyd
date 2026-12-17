@@ -417,6 +417,17 @@ impl JamState {
             return;
         };
         self.req = self.req.wrapping_add(1).max(1);
+        if let Some((ticket, drive)) = self.resume.get(&r.id).cloned() {
+            self.up = Some(Up {
+                out: r.id,
+                req: self.req,
+                ticket: None,
+                drive: false,
+                confirming: false,
+                renamed: None,
+            });
+            return self.send_bytes(&ticket, drive, fx);
+        }
         let mut f = json!({ "t": "jam", "do": "upload", "song": r.payload["song"], "req": self.req });
         if let (Some(f), Some(m)) = (f.as_object_mut(), r.payload["msg"].as_object()) {
             f.extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -447,34 +458,44 @@ impl JamState {
             let blob = str_of(v, "blob").unwrap_or("").to_owned();
             self.landed(&blob);
         } else if let Some(t) = str_of(v, "ticket") {
-            up.ticket = Some(t.to_owned());
-            let drive = str_of(v, "drive").map(str::to_owned);
-            up.drive = drive.is_some();
-            let out = up.out;
-            let row = self.db.0.as_ref().map(JamDb::outbox);
-            let row = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == out);
-            let Some(path) = row.as_ref().and_then(|r| str_of(&r.payload, "path")).map(PathBuf::from) else {
-                self.up = None;
+            let (t, drive) = (t.to_owned(), str_of(v, "drive").map(str::to_owned));
+            self.resume.insert(up.out, (t.clone(), drive.clone()));
+            self.send_bytes(&t, drive, fx);
+            if self.up.is_none() {
                 return;
-            };
-            let size = row
-                .as_ref()
-                .and_then(|r| get(&r.payload["msg"], "size"))
-                .and_then(Value::as_u64)
-                .or_else(|| disk::size(&path)) // a move's: the cached file's
-                .unwrap_or(0);
-            let url = self.http(&format!("jam/{}", esc(t)));
-            fx.events.push(JamEvent::Upload {
-                out,
-                ticket: t.to_owned(),
-                drive,
-                path,
-                size,
-                url,
-            });
+            }
         }
         self.pump_out(now, fx);
         self.paint();
+    }
+
+    /// The bytes of the entry under way go with `ticket` (to its Drive session, if any).
+    fn send_bytes(&mut self, ticket: &str, drive: Option<String>, fx: &mut Effects) {
+        let Some(up) = self.up.as_mut() else { return };
+        up.ticket = Some(ticket.to_owned());
+        up.drive = drive.is_some();
+        let out = up.out;
+        let row = self.db.0.as_ref().map(JamDb::outbox);
+        let row = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == out);
+        let Some(path) = row.as_ref().and_then(|r| str_of(&r.payload, "path")).map(PathBuf::from) else {
+            self.up = None;
+            return;
+        };
+        let size = row
+            .as_ref()
+            .and_then(|r| get(&r.payload["msg"], "size"))
+            .and_then(Value::as_u64)
+            .or_else(|| disk::size(&path)) // a move's: the cached file's
+            .unwrap_or(0);
+        let url = self.http(&format!("jam/{}", esc(ticket)));
+        fx.events.push(JamEvent::Upload {
+            out,
+            ticket: ticket.to_owned(),
+            drive,
+            path,
+            size,
+            url,
+        });
     }
 
     pub(super) fn uploaded(&mut self, out: i64, result: Result<String, String>, now: u64, fx: &mut Effects) {
@@ -529,6 +550,7 @@ impl JamState {
     /// In the room: the file moves into the cache under its blob, the sidecar and the row go.
     fn landed(&mut self, blob: &str) {
         let Some(up) = self.up.take() else { return };
+        self.resume.remove(&up.out);
         let row = self.db.0.as_ref().map(JamDb::outbox);
         let row = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == up.out);
         if row.as_ref().is_some_and(|r| r.kind == "move") {
@@ -638,6 +660,9 @@ impl JamState {
     /// kept here with the room's words.
     fn failed(&mut self, text: &str, now: u64) {
         let Some(up) = self.up.take() else { return };
+        if text.starts_with("That upload ticket") || text.starts_with("The Google Drive upload expired") {
+            self.resume.remove(&up.out); // used up, expired or unknown: the next try asks a new one
+        }
         let row = self.db.0.as_ref().map(JamDb::outbox);
         let Some(mut r) = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == up.out) else {
             return;
@@ -858,6 +883,7 @@ impl JamState {
         if self.up.as_ref().is_some_and(|u| u.out == out) {
             return; // under way: the room's answer decides
         }
+        self.resume.remove(&out);
         let Some(r) = self.row(out).filter(|r| r.room == self.room && r.kind != "move") else {
             return;
         };

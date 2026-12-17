@@ -421,7 +421,9 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
       clip = track?.clips[0];
     } while (!clip);
     assert.deepEqual([clip.blob, clip.drive, clip.size, clip.by], ['take-file-0001', true, 3000, 'alice']);
-    a.send({ t: 'jam', do: 'uploaded', ticket: t.ticket, file: 'take-file-0001', req: 3 }); // a ticket is spent
+    a.send({ t: 'jam', do: 'uploaded', ticket: t.ticket, file: 'take-file-0001', req: 3 }); // a retry whose answer was lost (#1078)
+    assert.deepEqual(await a.next('jamTicket'), { t: 'jamTicket', req: 3, blob: 'take-file-0001' }, 'answered again, not added twice');
+    a.send({ t: 'jam', do: 'uploaded', ticket: t.ticket, file: 'other-file', req: 3 }); // a ticket is spent
     assert.match((await a.next('jamTicket')).error, /used, or is unknown/);
     a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 4 });
     const t2 = await a.next('jamTicket');

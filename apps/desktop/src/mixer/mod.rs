@@ -218,12 +218,6 @@ pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHan
     if !w.engine.list_devices() {
         let _ = w.commands.send(MixerCommand::Devices(Vec::new())); // no engine: nothing to run on
     }
-    if !w.mute_audio {
-        let (engine, commands) = (w.engine.clone(), w.commands.clone());
-        std::thread::spawn(move || {
-            let _ = commands.send(MixerCommand::Plugins(engine.scan(false)));
-        });
-    }
     let (bounds, display_id) = place(&w.saved, cx);
     let opts = WindowOptions {
         window_bounds: Some(bounds),
@@ -329,6 +323,7 @@ impl MixerWindow {
             song: song::Song::default(),
         };
         m.song_open();
+        m.scan(false, cx); // the first scan: the TONE3000 link waits for it
         m
     }
 
@@ -389,6 +384,11 @@ impl MixerWindow {
         if !self.engine.list_devices() {
             self.send(MixerCommand::Devices(Vec::new()));
         }
+        self.scan(true, cx);
+    }
+
+    /// The plug-in scan off the UI thread; `scanning` holds until its list is in.
+    fn scan(&mut self, again: bool, cx: &mut Context<Self>) {
         if self.mute_audio {
             return; // a test copy scans nothing
         }
@@ -398,7 +398,7 @@ impl MixerWindow {
         // a plain thread, as the first scan: it waits on child processes for up to 20 s a bundle
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(engine.scan(true));
+            let _ = tx.send(engine.scan(again));
         });
         cx.spawn(async move |this, cx| {
             let list = rx.await.unwrap_or_default();

@@ -13,6 +13,9 @@ impl Shell {
     /// Waits for the room, then opens what `demo` asks: User settings at a section, and/or a new song with the
     /// folder's files on tracks (and Mix mode). A poll, not a watcher: it only runs in test copies.
     pub(super) fn start_demo(demo: Demo, cx: &mut Context<Self>) {
+        if let Some(file) = &demo.smoke {
+            Self::start_script(file, cx);
+        }
         if demo.settings.is_none() && demo.jam.is_none() {
             return;
         }
@@ -89,6 +92,86 @@ impl Shell {
                     edited
                 });
                 if step.unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// `--smoke file.json`: `[{"at": ms, "do": "chat"|"file"|"react"|"voice"|"mixer"|"settings"|"join", ...}]`, each step
+    /// `at` ms after the room accepted us (the steps in order). Test copies only.
+    fn start_script(file: &std::path::Path, cx: &mut Context<Self>) {
+        let steps: Vec<serde_json::Value> = std::fs::read_to_string(file)
+            .map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+            .unwrap_or_else(|e| {
+                tracing::error!("smoke: {}: {e}", file.display());
+                Vec::new()
+            });
+        cx.spawn(async move |this, cx| {
+            let mut joined_at = None;
+            let mut next = 0;
+            while next < steps.len() {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let done = this.update(cx, |s, cx| {
+                    if s.room.phase != Phase::Joined {
+                        return;
+                    }
+                    let t0 = *joined_at.get_or_insert_with(std::time::Instant::now);
+                    let st = &steps[next];
+                    if t0.elapsed().as_millis() < u128::from(st["at"].as_u64().unwrap_or(0)) {
+                        return;
+                    }
+                    next += 1;
+                    let text = st["text"].as_str().unwrap_or_default().to_string();
+                    let channel = s.chat.channels.first().map_or_default(|c| c.name.clone());
+                    match st["do"].as_str().unwrap_or_default() {
+                        "chat" => s.send_command(Command::SendChat {
+                            channel,
+                            text,
+                            reply: None,
+                        }),
+                        "file" => s.share_paths(&[st["path"].as_str().unwrap_or_default().into()], cx),
+                        "react" => {
+                            let id = s
+                                .chat
+                                .channels
+                                .first()
+                                .and_then(|c| c.messages.iter().rev().find_map(|m| m.id.clone()));
+                            if let Some(id) = id {
+                                s.send_command(Command::React {
+                                    channel,
+                                    id,
+                                    emoji: st["emoji"].as_str().unwrap_or("👍").into(),
+                                });
+                            }
+                        }
+                        "voice" => {
+                            let v = s
+                                .room
+                                .voice_channels
+                                .first()
+                                .cloned()
+                                .filter(|_| st["on"].as_bool() != Some(false));
+                            s.send_command(Command::SetVoice(v));
+                        }
+                        "mixer" => s.toggle_mixer(cx),
+                        "settings" => {
+                            let name = st["section"].as_str().unwrap_or("account");
+                            let found = Section::ALL.into_iter().find(|x| x.label().to_lowercase() == name);
+                            s.open_settings(found.unwrap_or(Section::Account), cx);
+                        }
+                        "join" => {
+                            s.address
+                                .update(cx, |t, cx| t.set_text(st["room"].as_str().unwrap_or_default(), cx));
+                            s.join_typed(cx);
+                        }
+                        other => tracing::warn!("smoke: unknown step {other}"),
+                    }
+                    cx.notify();
+                });
+                if done.is_err() {
                     break;
                 }
             }
