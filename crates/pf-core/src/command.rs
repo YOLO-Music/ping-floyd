@@ -204,4 +204,8 @@ pub enum Command {
     },
     /// Add a sound to the board or remove one (anyone may).
     Board(BoardReq),
+    /// Ring a friend into our voice channel (the room checks we're in voice and limits how often).
+    Ring {
+        to: MemberId,
+    },
 }

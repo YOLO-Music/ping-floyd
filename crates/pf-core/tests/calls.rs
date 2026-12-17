@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)] // test helpers
 
 use pf_core::testing::{FakeNet, FakeSocket, ServerEnd, TestClock};
-use pf_core::{AudioQuality, CallEvent, Command, Core, Ears, Gains, JoinRequest, RoomUrl, spawn};
+use pf_core::{AudioQuality, CallEvent, Command, Core, Ears, Event, Gains, JoinRequest, RoomUrl, spawn};
 use pf_proto::{MemberId, Signal};
 use serde_json::{Value, json};
 
@@ -170,4 +170,35 @@ async fn mute_deafen_ears_and_quality_reach_the_calls() {
         .send(Command::SetAudioQuality(AudioQuality::High))
         .unwrap();
     while next_call(&mut core).await != CallEvent::Quality(AudioQuality::High) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn rings_pass_both_ways() {
+    let (mut core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    core.commands.send(Command::Ring { to: MemberId(6) }).unwrap();
+    assert_eq!(next_json(&mut s).await, json!({"t":"ring","to":6}));
+    s.to_client
+        .send(json!({"t":"ring","from":6,"channel":"stage"}).to_string())
+        .unwrap();
+    loop {
+        if let Event::Ring { from, channel } = core.events.recv().await.unwrap() {
+            assert_eq!((from, channel.as_str()), (MemberId(6), "stage"));
+            break;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_roster_clip_flag_reaches_people() {
+    let (mut core, mut net) = start();
+    let s = joined(&core, &mut net).await;
+    let members = json!([{"id":5,"name":"alice","voice":"lounge","admin":false},
+        {"id":6,"name":"bob","voice":"lounge","admin":false,"clip":true}]);
+    s.to_client
+        .send(json!({"t":"members","members":members}).to_string())
+        .unwrap();
+    let people = core.people.wait_for(|p| p.members.len() == 2).await.unwrap().clone();
+    let clip: Vec<bool> = people.members.iter().map(|p| p.clip).collect();
+    assert_eq!(clip, [false, true]);
 }

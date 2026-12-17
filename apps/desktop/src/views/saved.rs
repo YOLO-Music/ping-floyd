@@ -13,9 +13,8 @@ use pf_core::notify::Target;
 use pf_proto::{Ms, MsgId};
 use serde::{Deserialize, Serialize};
 
-use super::Shell;
 use super::people::now_ms;
-use crate::theme::{MUTED, SURFACE};
+use super::{Shell, pal};
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::focus_ring;
 
@@ -210,7 +209,7 @@ impl Shell {
             |s, _, cx| {
                 if s.saved_msgs.is_empty() {
                     return div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(pal().muted))
                         .child("Nothing saved yet. Save a message with its bookmark button.")
                         .into_any_element();
                 }
@@ -243,12 +242,12 @@ impl Shell {
             .flex_1()
             .py_1()
             .rounded(px(4.))
-            .hover(|s| s.bg(rgb(SURFACE)))
+            .hover(|s| s.bg(rgb(pal().row)))
             .child(label);
         jump = if here {
             jump.on_click(cx.listener(move |s, _, w, cx| s.open_saved(i, w, cx)))
         } else {
-            jump.text_color(rgb(MUTED)).aria_label("Saved in another room")
+            jump.text_color(rgb(pal().muted)).aria_label("Saved in another room")
         };
         let when = if m.done.is_some() {
             "Reminder sent".to_owned()
@@ -287,7 +286,7 @@ impl Shell {
             .items_center()
             .gap_1()
             .child(jump)
-            .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(when))
+            .child(div().text_size(px(12.)).text_color(rgb(pal().muted)).child(when))
             .child(remind)
             .child(remove)
     }

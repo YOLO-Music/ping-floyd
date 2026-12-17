@@ -13,19 +13,14 @@ use pf_core::{Command, Level};
 use pf_proto::{MemberId, Ms, Search};
 use tokio::sync::mpsc;
 
-use super::Shell;
 use super::effects::RoomFx;
 use super::people::now_ms;
+use super::{Shell, pal};
 use crate::mixer::FileStorage;
 use crate::platform;
-use crate::theme::{ACCENT, ERROR, MUTED, ON_ACCENT, SURFACE, TEXT};
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::{focus_ring, toggle};
 
-/// The brightest text: an unread channel's name (`--hi-line`).
-const BRIGHT: u32 = 0x00ff_ffff;
-/// A muted bell (today's amber `.bell-muted`).
-const AMBER: u32 = 0x00f9_e2af;
 /// How often due Saved reminders are looked for (as today).
 const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -91,7 +86,7 @@ fn segment(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> gpu
     toggle(id, label, on)
         .py_1()
         .rounded(px(6.))
-        .when(on, |d| d.bg(rgb(ACCENT)).text_color(rgb(ON_ACCENT)))
+        .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
 }
 
 /// "until 3:40 PM", or "until you turn it back on".
@@ -237,6 +232,7 @@ impl Shell {
             };
             let label = format!("# {}{state}{}", c.name, if muted { ", muted" } else { "" });
             let name = c.name.clone();
+            let pencil = if self.has_draft(&c.name) { " ✎" } else { "" };
             div()
                 .id(("channel", i))
                 .role(Role::ListBoxOption)
@@ -250,14 +246,9 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_1()
-                .when(i == selected, |d| d.bg(rgb(SURFACE)))
-                .text_color(rgb(if muted {
-                    MUTED
-                } else if unread {
-                    BRIGHT
-                } else {
-                    TEXT
-                }))
+                .when(i == selected, |d| d.bg(rgb(pal().row)))
+                .text_color(rgb(if unread { pal().text } else { pal().muted }))
+                .when(muted, |d| d.opacity(0.6))
                 .when(unread, |d| {
                     d.font_weight(gpui::FontWeight::BOLD).child(
                         div()
@@ -267,24 +258,25 @@ impl Shell {
                             .w(px(4.))
                             .h(px(8.))
                             .rounded_r(px(4.))
-                            .bg(rgb(BRIGHT)),
+                            .bg(rgb(pal().text)),
                     )
                 })
-                .child(div().flex_1().truncate().child(format!("# {}", c.name)))
-                .when(muted, |d| d.child(div().text_color(rgb(AMBER)).child("🔕")))
+                .child(div().flex_1().truncate().child(format!("# {}{pencil}", c.name)))
+                .when(muted, |d| d.child("🔕"))
                 .when(mentions > 0, |d| {
                     d.child(
                         div()
                             .px_1()
                             .rounded(px(8.))
-                            .bg(rgb(ERROR))
-                            .text_color(rgb(ON_ACCENT))
+                            .bg(rgb(pal().error))
+                            .text_color(rgb(pal().on_accent))
                             .child(mentions.to_string()),
                     )
                 })
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.people_ui.dm = None;
                     s.voice_ui.show_chat = true;
+                    s.pane = super::Pane::Chat;
                     s.open_channel(i, cx);
                 }))
                 .on_mouse_down(
@@ -446,7 +438,7 @@ impl Shell {
                         .id("babytalk-chip")
                         .px_2()
                         .rounded(px(10.))
-                        .bg(rgb(SURFACE))
+                        .bg(rgb(pal().row))
                         .aria_label("Baby talk is on")
                         .child("🍼 Baby talk"),
                 )
@@ -461,7 +453,6 @@ impl Shell {
                     "notify-btn",
                     format!("Notifications: {says}{}", if dnd { ", Do Not Disturb" } else { "" }),
                 )
-                .when(muted.is_some(), |d| d.text_color(rgb(AMBER)))
                 .child(icon)
                 .when(dnd, |d| {
                     d.child(
@@ -514,8 +505,12 @@ impl Shell {
                     .child(Self::levels_row("room", &url, None, n.room_level(&url), cx))
                     .child(Self::mutes_row("room-mute", &url, None, n.muted(&url, None, now), cx))
                     .child(
-                        super::button("notify-settings", "Notification settings")
-                            .on_click(cx.listener(|s, _, w, cx| s.notify_settings(w, cx))),
+                        super::button("notify-settings", "Notification settings").on_click(cx.listener(
+                            |s, _, w, cx| {
+                                s.close_modal(w, cx);
+                                s.open_settings(crate::settings_nav::Section::Notifications, cx);
+                            },
+                        )),
                     );
                 col.into_any_element()
             },
@@ -579,7 +574,11 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_color(rgb(AMBER)).child(format!("🔕 Muted {}", until(end))))
+                .child(
+                    div()
+                        .text_color(rgb(pal().muted))
+                        .child(format!("🔕 Muted {}", until(end))),
+                )
                 .child(
                     super::button(
                         id,
@@ -604,7 +603,7 @@ impl Shell {
             )
             .px_2()
             .rounded(px(10.))
-            .bg(rgb(SURFACE))
+            .bg(rgb(pal().row))
             .child(label)
             .on_click(cx.listener(set(Some(ms))))
         });
@@ -613,72 +612,62 @@ impl Shell {
             .flex_wrap()
             .items_center()
             .gap_1()
-            .child(div().text_color(rgb(MUTED)).child(format!("Mute {what}:")))
+            .child(div().text_color(rgb(pal().muted)).child(format!("Mute {what}:")))
             .children(chips)
             .into_any_element()
     }
 
-    /// User settings > Notifications, until #997's User settings mounts it: Do Not Disturb and every switch, each a
-    /// toggle, and Send a test notification.
-    fn notify_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_modal(window, cx);
-        self.open_modal(
-            "Notifications",
-            |s, _, cx| {
-                let n = &s.notify_ui.core;
-                let row = |id: usize, sw: Switch, cx: &mut Context<Self>| {
-                    toggle(("notify-switch", id), sw.label(), n.switch(sw)).on_click(cx.listener(move |s, _, _, cx| {
-                        let on = s.notify_ui.core.switch(sw);
-                        s.notify_ui.core.set_switch(sw, !on);
-                        s.paint_unread(false, cx);
-                        cx.notify();
-                    }))
-                };
-                let dnd = s.people_ui.me.me.status.dnd();
-                let mut col = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        toggle("dnd-btn", "Do Not Disturb", dnd).on_click(cx.listener(move |s, _, _, cx| {
-                            s.set_presence((!dnd).then_some(pf_proto::Presence::Dnd), None);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(MUTED))
-                            .child("No notifications, sounds or flashes; the badge stays."),
-                    );
-                for (i, sw) in Switch::ALL.iter().enumerate() {
-                    let head = match sw {
-                        Switch::MessageSound => Some("Sounds"),
-                        Switch::JamVoice => Some("Jam activity"),
-                        _ => None,
-                    };
-                    if let Some(h) = head {
-                        col = col.child(div().pt_2().font_weight(gpui::FontWeight::BOLD).child(h));
-                    }
-                    col = col.child(row(i, *sw, cx));
-                    if *sw == Switch::Toast {
-                        col = col.child(super::button("notify-test", "Send a test notification").on_click(
-                            cx.listener(|s, _, _, _| {
-                                let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
-                                os::show(
-                                    crate::APP_NAME,
-                                    "Notifications are on.",
-                                    &s.notify_ui.clicks,
-                                    Target::Channel(general),
-                                );
-                            }),
-                        ));
-                    }
-                }
-                col.into_any_element()
-            },
-            window,
-            cx,
-        );
+    /// User settings > Notifications: Do Not Disturb and every switch, each a toggle, and Send a test notification.
+    pub(super) fn notify_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let n = &self.notify_ui.core;
+        let dnd = self.people_ui.me.me.status.dnd();
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                toggle("dnd-btn", "Do Not Disturb", dnd).on_click(cx.listener(move |s, _, _, cx| {
+                    s.set_presence((!dnd).then_some(pf_proto::Presence::Dnd), None);
+                    cx.notify();
+                })),
+            )
+            .child(
+                div()
+                    .text_color(rgb(pal().muted))
+                    .child("No notifications, sounds or flashes; the badge stays."),
+            );
+        for (i, &sw) in Switch::ALL.iter().enumerate() {
+            let head = match sw {
+                Switch::MessageSound => Some("Sounds"),
+                Switch::JamVoice => Some("Jam activity"),
+                _ => None,
+            };
+            if let Some(h) = head {
+                col = col.child(div().pt_2().font_weight(gpui::FontWeight::BOLD).child(h));
+            }
+            col = col.child(
+                toggle(("notify-switch", i), sw.label(), n.switch(sw)).on_click(cx.listener(move |s, _, _, cx| {
+                    let on = s.notify_ui.core.switch(sw);
+                    s.notify_ui.core.set_switch(sw, !on);
+                    s.paint_unread(false, cx);
+                    cx.notify();
+                })),
+            );
+            if sw == Switch::Toast {
+                col = col.child(
+                    super::button("notify-test", "Send a test notification").on_click(cx.listener(|s, _, _, _| {
+                        let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
+                        os::show(
+                            crate::APP_NAME,
+                            "Notifications are on.",
+                            &s.notify_ui.clicks,
+                            Target::Channel(general),
+                        );
+                    })),
+                );
+            }
+        }
+        col.into_any_element()
     }
 
     /// The mentions inbox: a search for @you, every message that mentioned you, the new ones lit; a click opens its
@@ -712,7 +701,7 @@ impl Shell {
                 }
                 if rows.is_empty() {
                     return div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(pal().muted))
                         .child("Nobody has mentioned you here yet.")
                         .into_any_element();
                 }
@@ -733,7 +722,7 @@ impl Shell {
                     )
                     .p_1()
                     .rounded(px(6.))
-                    .when(r.new, |d| d.bg(rgb(SURFACE)).font_weight(gpui::FontWeight::BOLD))
+                    .when(r.new, |d| d.bg(rgb(pal().row)).font_weight(gpui::FontWeight::BOLD))
                     .child(label)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.close_modal(w, cx);

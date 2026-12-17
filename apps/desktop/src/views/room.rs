@@ -1,44 +1,35 @@
-//! The room view: channels, the open channel (its header, messages and the message box), and who is here.
+//! The room view, as today's app lays it out: the rooms rail, the sidebar, the main column (the open channel, or the call
+//! while we're in voice and haven't picked a text channel), and the member list.
 use gpui::{
-    Context, Focusable, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px, rgb,
+    Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px, rgb,
 };
-use pf_core::{Command, Phase};
 
-use super::{ERROR, PANEL, Shell, button};
-use crate::update::update_box;
+use super::{Shell, pal};
 
 impl Shell {
-    #[allow(clippy::too_many_lines)] // one flat element tree; splitting it only moves the lines
     pub(super) fn render_room(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.weak_entity();
-        let reconnecting = matches!(self.room.phase, Phase::Reconnecting { .. });
+        let p = pal();
         let open = self.chat.channels.get(self.channel);
         let title = open.map_or(String::new(), |c| format!("# {}", c.name));
         let topic = open.map_or(String::new(), |c| c.topic.clone());
-
-        let channel_list = self.render_channels(cx);
-
-        let voice = self.render_voice_bar(cx);
-        let t = this.clone();
-        let leave = button("leave", "Leave this room").on_click(move |_, _, cx| {
-            t.update(cx, |s, cx| {
-                s.send_command(Command::Leave);
-                cx.notify();
-            })
-            .ok();
-        });
-
         let header = div()
             .flex()
             .items_center()
             .gap_2()
+            .px_4()
+            .h(px(48.))
+            .border_b_1()
+            .border_color(rgb(p.deep))
             .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
             .child(
                 div()
                     .id("topic")
                     .flex_1()
-                    .text_color(rgb(0x00a6_adc8))
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(rgb(p.muted))
                     .aria_label(SharedString::from(format!("Topic: {topic}")))
                     .child(topic),
             )
@@ -55,91 +46,42 @@ impl Shell {
             )
             .child(self.render_header_tools(cx));
         let messages = self.render_messages(cx);
-        let mut main = div()
-            .flex_1()
-            .min_w(px(0.))
+        let mut chat = div()
+            .size_full()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_2()
             .child(header)
             .children(self.render_stage(cx))
-            .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(messages));
+            .child(div().flex_1().min_h(px(0.)).flex().flex_col().px_2().child(messages));
         if let Some(n) = &self.notice {
-            main = main.child(
+            chat = chat.child(
                 div()
                     .id("notice")
-                    .role(gpui::Role::Status)
-                    .text_color(rgb(ERROR))
+                    .role(Role::Status)
+                    .px_4()
+                    .text_color(rgb(p.error))
                     .child(n.clone()),
             );
         }
-        main = main.child(self.message.clone());
+        chat = chat.child(div().p_4().child(self.render_composer(cx)));
         let dm = self
             .people_ui
             .dm
             .as_ref()
-            .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w));
-        let main = match dm {
-            Some(d) => self.render_dm(&d.clone(), cx).into_any_element(),
-            None => main.into_any_element(),
+            .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w))
+            .cloned();
+        let chat = match dm {
+            Some(d) => self.render_dm(&d, cx).into_any_element(),
+            None => chat.into_any_element(),
         };
-        let main = self
-            .render_call(cx)
-            .map_or(main, |c| c.flex_1().min_w(px(0.)).into_any_element());
-
-        let mut side = div()
-            .w(px(200.))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .bg(rgb(PANEL))
-            .child("Channels")
-            .child(channel_list)
-            .children(self.render_dm_rows(cx))
-            .child(div().flex_1().min_h(px(0.)).child(self.render_members(cx)))
-            .child(self.render_me_row(cx))
-            .child(voice)
-            .child(button("mixer", "Mixer").on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx))))
-            .child(self.render_share_buttons(cx))
-            .child(self.render_voice_list(cx))
-            .child(
-                button(
-                    "jam-room",
-                    if self.pane == super::Pane::Jam {
-                        "Back to chat"
-                    } else {
-                        "Jam room"
-                    },
-                )
-                .on_click(cx.listener(|s, _, window, cx| {
-                    s.pane = if s.pane == super::Pane::Jam {
-                        super::Pane::Chat
-                    } else {
-                        super::Pane::Jam
-                    };
-                    if s.pane == super::Pane::Jam {
-                        window.focus(&s.jam.focus_handle(cx), cx);
-                    } else {
-                        s.focus = Some(super::Focus::Message);
-                    }
-                    cx.notify();
-                })),
-            )
-            .child(leave);
-        let t = this.clone();
-        side = side.child(update_box(&self.update, move |_, cx| {
-            t.update(cx, |s, _| s.press_update()).ok();
-        }));
-        if reconnecting {
-            side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
-        }
+        // the call or the chat, as in Discord; the jam room takes the column when it is open
         let main = if self.pane == super::Pane::Jam {
-            div().flex_1().min_w(px(0.)).child(self.jam.clone()).into_any_element()
+            div().size_full().child(self.jam.clone()).into_any_element()
         } else {
-            main
+            self.render_call(cx).map_or(chat, IntoElement::into_any_element)
         };
+        let sidebar = self.render_sidebar(cx);
+        let members = self.render_member_column(cx);
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);
@@ -148,8 +90,10 @@ impl Shell {
             .relative()
             .flex()
             .on_key_down(keys)
-            .child(side)
-            .child(main)
+            .bg(rgb(p.bg))
+            .child(sidebar)
+            .child(div().flex_1().min_w(px(0.)).h_full().child(main))
+            .child(members)
             .children(dialogs)
             .children(card)
     }
