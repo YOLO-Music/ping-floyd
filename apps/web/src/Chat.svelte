@@ -2,7 +2,7 @@
   // A text channel or a DM: the messages, who's typing, and the message box. Names and text come from other people:
   // they're only ever set as text ({…} in Svelte), never as markup.
   import { tick } from 'svelte';
-  import { core, send, me } from './core.svelte.js';
+  import { core, send, me, notice, shareFile, downloadFile } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
@@ -109,10 +109,91 @@
     else if (channel) send('sendChat', { channel: channel.name, text: link, reply });
     reply = editing = null;
   }
+  // --- files in chat (chat.md "Files in chat"): the paperclip, a drop on the chat, a paste with no text ---
+  let picker = $state();
+  const mine = $state({}); // file id -> true: ours this page (friends fetch it from us)
+  const status = $state({}); // file id -> its status line
+  async function sendFile(file) {
+    const where = { dm, channel };
+    if (where.dm) {
+      // a DM is never stored and has no file to download: only a GIF small enough to go whole
+      const gif = file.type === 'image/gif' ? await previewOf(file) : {};
+      if (!gif.image?.startsWith('data:image/gif')) return notice('Only a GIF under 75 KB goes in a direct message: other files go in a text channel.');
+      return send('sendDm', { to: where.dm.with, text: `📎 ${file.name}`, ...gif });
+    }
+    if (!where.channel) return;
+    let text;
+    try {
+      text = shareFile(file);
+    } catch (e) {
+      return notice(e.message);
+    }
+    mine[text.match(/\[file:([\w-]+)\]$/)[1]] = true;
+    const p = await previewOf(file);
+    if (p.image) send('sendImage', { channel: where.channel.name, text, image: p.image, w: p.w, h: p.h });
+    else send('sendChat', { channel: where.channel.name, text, reply: null });
+  }
+  // A picture's preview (files.ts previewOf): a GIF under 75 KB as itself, else a JPEG ≤ 800 px under 100 KB
+  async function previewOf(file) {
+    if (!file.type.startsWith('image/')) return {};
+    let bmp;
+    try {
+      bmp = await createImageBitmap(file);
+      const fit = (max) => {
+        const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+        return [Math.max(1, Math.round(bmp.width * k)), Math.max(1, Math.round(bmp.height * k))];
+      };
+      if (file.type === 'image/gif' && file.size < 74980) {
+        const image = await new Promise((ok, no) => Object.assign(new FileReader(), { onload: (e) => ok(e.target.result), onerror: no }).readAsDataURL(file));
+        const [w, h] = fit(800);
+        return { image, w, h };
+      }
+      for (const [max, q] of [[800, 0.75], [800, 0.55], [600, 0.55], [400, 0.5]]) {
+        const [w, h] = fit(max);
+        const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+        const g = c.getContext('2d');
+        g.fillStyle = '#2b2d31'; // JPEG has no transparency
+        g.fillRect(0, 0, w, h);
+        g.drawImage(bmp, 0, 0, w, h);
+        const image = c.toDataURL('image/jpeg', q);
+        if (image.length <= 100000) return { image, w, h };
+      }
+    } catch {
+      // a picture this browser can't read (HEIC): just the file
+    } finally {
+      bmp?.close();
+    }
+    return {};
+  }
+  function onpaste(e) {
+    const file = e.clipboardData?.files[0];
+    if (!file || e.clipboardData.getData('text/plain')) return; // text pastes as text (Word copies a picture of it too)
+    e.preventDefault();
+    sendFile(file);
+  }
+  function ondrop(e) {
+    e.preventDefault();
+    const file = e.dataTransfer?.files[0];
+    if (file) sendFile(file);
+  }
+  async function download(m) {
+    const f = m.file;
+    if (!core.people.members.some((p) => p.id === m.from && !p.ghost)) return (status[f.id] = 'They left: ask them to send it again');
+    status[f.id] = 'Connecting…';
+    try {
+      const blob = await downloadFile(m.from, f.id, f.name, (pct) => (status[f.id] = `Downloading ${pct}%`));
+      const url = URL.createObjectURL(blob);
+      Object.assign(document.createElement('a'), { href: url, download: f.name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      status[f.id] = 'Downloaded';
+    } catch (why) {
+      status[f.id] = `${why}. Try again`;
+    }
+  }
   const timeOf = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 </script>
 
-<section class="chat" aria-label={dm ? `Messages with ${dm.name}` : `#${channel?.name ?? ''}`}>
+<section class="chat" ondragover={(e) => e.preventDefault()} {ondrop} aria-label={dm ? `Messages with ${dm.name}` : `#${channel?.name ?? ''}`}>
   {#if channel?.topic}<p class="topic">{channel.topic}</p>{/if}
   <ol class="messages" bind:this={list}>
     {#each messages as m (m.key)}
@@ -133,11 +214,26 @@
         {#if m.fwd}<p class="fwd">Forwarded from {m.fwd.name}</p>{/if}
         {#if g}
           <img class="pic gif" src={g.src} width={g.w} height={g.h} alt={g.q ? `GIF: ${g.q}` : 'GIF'} loading="lazy" referrerpolicy="no-referrer" />
-        {:else if m.text}<p class="text">{m.text}{#if m.edited}<span class="edited"> (edited)</span>{/if}</p>{/if}
+        {:else if m.text && !m.file}<p class="text">{m.text}{#if m.edited}<span class="edited"> (edited)</span>{/if}</p>{/if}
         {#if m.image && /^data:image\/(jpeg|gif);/.test(m.image.src)}
           <img class="pic" src={m.image.src} width={m.image.w} height={m.image.h} alt="" />
         {/if}
-        {#if m.file}<p class="file">📎 {m.file.name} ({m.file.size})</p>{/if}
+        {#if m.file}
+          <div class="file-card" class:pic-file={!!m.image} title={m.mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.`}>
+            <div class="file-meta">
+              <span class="file-name">{m.file.name}</span>
+              <span class="file-size">{m.file.size}</span>
+              <span class="file-status" role="status">{status[m.file.id] ?? (m.mine && mine[m.file.id] ? "Stays available while you're in the room" : '')}</span>
+            </div>
+            {#if !m.mine}
+              <button type="button" class="file-get icon" aria-label={`Download ${m.file.name}`} onclick={() => download(m)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                  ><path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /></svg
+                >
+              </button>
+            {/if}
+          </div>
+        {/if}
         {#if m.reactions.length}
           <div class="reactions">
             {#each m.reactions as r (r.emoji)}
@@ -170,7 +266,15 @@
           <button type="button" class="icon" aria-label="Cancel" onclick={() => ((text = editing ? '' : text), (reply = editing = null))}>×</button>
         </div>
       {/if}
+      <!-- Lucide's paperclip (ISC) -->
+      <button type="button" class="clip-btn icon" title="Send a file" aria-label="Send a file" onclick={() => picker.click()}>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+          ><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" /></svg
+        >
+      </button>
+      <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
       <input
+        {onpaste}
         bind:this={box}
         bind:value={text}
         {oninput}
@@ -230,5 +334,13 @@
   .gif-btn { background: none; color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: 0.5px; }
   .gif-btn:hover { color: var(--fg); }
   .send { display: grid; place-items: center; }
+  .clip-btn { background: none; color: var(--muted); display: grid; place-items: center; }
+  .clip-btn svg, .file-get svg { width: 20px; height: 20px; }
+  .file-card { display: flex; align-items: center; gap: 8px; max-width: 440px; padding: 8px; border: 1px solid var(--line, #3f4147); border-radius: 8px; }
+  .file-card.pic-file { border: none; padding: 2px 0; }
+  .file-meta { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  .file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-size, .file-status { color: var(--muted); font-size: 12px; }
+  .file-get { background: none; color: var(--muted); display: grid; place-items: center; }
   .send svg { width: 20px; height: 20px; }
 </style>
