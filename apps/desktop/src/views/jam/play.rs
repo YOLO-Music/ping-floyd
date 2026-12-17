@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
 use pf_core::jam::together::Grid;
-use pf_core::{MixerCommand, MixerVm};
+use pf_core::{MixerCommand, MixerVm, StripVm};
 use pf_engine::{JamArmTake, JamHandle, JamPiece, JamRender, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
@@ -162,6 +162,13 @@ impl Player {
         })
     }
 
+    /// Strip `key`'s place in the engine's order and its view.
+    pub fn strip_vm(&self, key: &str) -> Option<(usize, StripVm)> {
+        let vm = self.strips.as_ref()?.borrow();
+        let (i, s) = vm.strips.iter().enumerate().find(|(_, s)| s.id.0.to_string() == key)?;
+        Some((i, s.clone()))
+    }
+
     /// The device the strips run on (its name), if one is picked.
     pub fn device(&self) -> Option<String> {
         let vm = self.strips.as_ref()?.borrow();
@@ -230,6 +237,11 @@ impl Player {
         (self.engine.as_ref())
             .and_then(|e| e.strip_level(strip))
             .map_or(0.0, |l| l.peak)
+    }
+
+    /// Engine strip `strip`'s level (RMS after its fader), read without taking the meters' peaks.
+    pub fn rms(&self, strip: usize) -> f32 {
+        (self.engine.as_ref()).and_then(|e| e.strip_rms(strip)).unwrap_or(0.0)
     }
 
     /// Rebounce: a file through a strip's rack, offline (answered on the disk).

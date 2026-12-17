@@ -15,8 +15,9 @@ mod model;
 mod notes;
 pub mod play;
 pub mod popout;
-mod rec;
+pub mod rec;
 pub mod side;
+mod track;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -1503,7 +1504,7 @@ impl JamView {
     }
 
     /// Leaves the open song: stops it here (the others play on) and closes it.
-    pub(super) fn close_song(&mut self) {
+    pub fn close_song(&mut self) {
         if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
             self.send(JamCmd::LeavePlay);
         }
@@ -1842,6 +1843,8 @@ impl JamView {
         for l in o.map_or(&[][..], |o| o.locks.as_slice()) {
             if !l.mine {
                 lines.push(format!("{} is recording.", l.name));
+            } else if self.vm.rec_muted {
+                lines.push("You are recording: muted in voice while recording.".into());
             }
         }
         (!lines.is_empty()).then(|| {
@@ -2221,7 +2224,7 @@ impl JamView {
             .bg(rgb(pal().panel))
             .child(
                 ibtn("jam-close", "arrow-left", "Back to the songs", false, LIT)
-                    .on_click(cx.listener(|s, _, _, _| s.close_song())),
+                    .on_click(cx.listener(|s, _, _, cx| s.close_asked(cx))),
             )
             .when(!self.popped, |d| {
                 d.child(
@@ -2659,7 +2662,7 @@ impl JamView {
                         }),
                     )
                     .children(grip)
-                    .child(div().w(u(5.)).h_full().rounded_sm().bg(rgb(color_of(t, i))))
+                    .child(self.track_chip(t, i, cx))
                     .child(
                         div()
                             .flex()
@@ -2700,6 +2703,7 @@ impl JamView {
                                     .gap_1()
                                     .child(mute)
                                     .child(solo)
+                                    .child(self.track_stereo(t, i, cx))
                                     .children(self.track_arm(t, i, cx))
                                     .when(t.instrument, |d| {
                                         d.child(div().text_color(rgb(pal().muted)).child("instrument"))
@@ -3517,6 +3521,7 @@ mod tests {
             instrument: false,
             gain: 1.0,
             pan: 0.0,
+            stereo: true,
             clips: Vec::new(),
         };
         assert_eq!(color_of(&t(Some(2), "x"), 5), COLORS[2]);

@@ -239,3 +239,67 @@ async fn the_platforms_call_state_reaches_the_room_vm() {
         (1, 1, 1)
     );
 }
+
+/// alice's roster entry with a record lock on `rec` (or none).
+fn taking(s: &ServerEnd, voice: &str, rec: Option<&str>) {
+    let me = json!({"id":5,"name":"alice","voice":voice,"admin":false,"rec":rec});
+    let bob = json!({"id":6,"name":"bob","voice":voice,"admin":false});
+    s.to_client
+        .send(json!({"t":"members","members":[me, bob]}).to_string())
+        .unwrap();
+}
+
+/// The next `mic` to the room: (muted, deafened).
+async fn next_mic(s: &mut ServerEnd) -> (bool, bool) {
+    loop {
+        let m = next_json(s).await;
+        if m["t"] == "mic" {
+            return (m["muted"].as_bool().unwrap(), m["deafened"].as_bool().unwrap());
+        }
+    }
+}
+
+fn mic(core: &Core, muted: bool, deafened: bool) {
+    core.commands.send(Command::SetMic { muted, deafened }).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_take_mutes_you_in_voice_but_not_in_its_songs_jam_voice_and_your_own_unmute_stands() {
+    let (mut core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    taking(&s, "lounge", None);
+    // the room gives alice the lock: muted, and the song says so; the lock gone, unmuted
+    taking(&s, "lounge", Some("s1"));
+    assert_eq!(next_mic(&mut s).await, (true, false));
+    core.jam.wait_for(|v| v.rec_muted).await.unwrap();
+    taking(&s, "lounge", None);
+    assert_eq!(next_mic(&mut s).await, (false, false));
+    core.jam.wait_for(|v| !v.rec_muted).await.unwrap();
+
+    // Unmute mid-take is yours: the take's end sends nothing (Deafen marks the next one)
+    taking(&s, "lounge", Some("s1"));
+    assert_eq!(next_mic(&mut s).await, (true, false));
+    mic(&core, false, false);
+    assert_eq!(next_mic(&mut s).await, (false, false));
+    taking(&s, "lounge", None);
+    mic(&core, false, true);
+    assert_eq!(next_mic(&mut s).await, (false, true));
+
+    // already muted: the take leaves it, its end too
+    mic(&core, true, false);
+    assert_eq!(next_mic(&mut s).await, (true, false));
+    taking(&s, "lounge", Some("s1"));
+    taking(&s, "lounge", None);
+    mic(&core, true, true);
+    assert_eq!(next_mic(&mut s).await, (true, true));
+
+    // in the song's own jam voice the take is heard live: no mute
+    mic(&core, false, false);
+    assert_eq!(next_mic(&mut s).await, (false, false));
+    core.commands.send(Command::SetVoice(Some("jam:s1".into()))).unwrap();
+    taking(&s, "jam:s1", Some("s1"));
+    taking(&s, "jam:s1", None);
+    mic(&core, false, true);
+    assert_eq!(next_mic(&mut s).await, (false, true));
+}

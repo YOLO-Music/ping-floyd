@@ -345,6 +345,7 @@ impl std::fmt::Debug for Db {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // separate facts: admin, online, the echo, a take's mute
 #[derive(Debug, Default)]
 pub struct JamState {
     me: Option<MemberId>,
@@ -404,6 +405,8 @@ pub struct JamState {
     followed: Option<(f64, u32)>,
     /// Who is in each song's jam voice (`jam:<song id>`), by song id.
     voices: BTreeMap<String, Vec<String>>,
+    /// A take of ours muted us in voice (the store's `rec_mute`): the song says so.
+    rec_muted: bool,
 }
 
 #[derive(Deserialize)]
@@ -495,6 +498,21 @@ impl JamState {
             .resync_at()
             .filter(|_| self.online && self.voice.is_some());
         ration.into_iter().chain(slow).chain(retry).chain(sync).min()
+    }
+
+    /// The song our own record lock is on, while the room holds it: a take of ours is under way.
+    pub fn my_take(&self) -> Option<String> {
+        let me = self.me.as_ref().and_then(|m| serde_json::to_value(m).ok())?;
+        let l = self.locks.iter().find(|l| l.id == me)?;
+        Some(l.song.as_str().map_or_else(|| l.song.to_string(), str::to_owned))
+    }
+
+    /// Whether a take of ours muted us in voice (shown in the song).
+    pub fn set_rec_muted(&mut self, on: bool) {
+        if self.rec_muted != on {
+            self.rec_muted = on;
+            self.paint();
+        }
     }
 
     /// The cache's cap in bytes (`files::DEFAULT_CAP` unless set: tests set a small one).
@@ -1461,6 +1479,7 @@ impl JamState {
             moving: self.moving_vm(),
             voices: self.voices.clone(),
             me: self.name.clone(),
+            rec_muted: self.rec_muted,
             voice: self
                 .voice
                 .as_deref()
