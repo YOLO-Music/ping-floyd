@@ -823,3 +823,56 @@ fn a_tap_copies_its_strip_after_the_inserts_and_before_the_fader_only_while_tapp
     engine.swap_taps(&mut taps);
     assert_eq!(taps[0].dropped, N as u64);
 }
+
+/// Strong noise suppression on a mic strip: steady hiss goes down while it's on, passes as is once off, and the
+/// callback never allocates.
+#[test]
+fn strong_noise_suppression_takes_hiss_down_and_off_passes_it_as_is() {
+    // `nnnoiseless`'s FFT planner is per thread and allocates the first time it runs there: warm this one
+    pf_dsp::Fx::new(pf_dsp::Denoise::new()).process(&mut [0.1; 1_000], None);
+    let mic = Strip::new(InputRoute::Mono(0), listening()).with_denoise(true);
+    let (mut engine, mut c) = engine_with(vec![mic]);
+    let mut x = 11_u32; // xorshift32
+    // two frames of a tone first, as sound arriving: RNNoise settles on steady hiss within a second after that
+    let all: Vec<f32> = (0..3021 * N)
+        .map(|i| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let hiss = 0.1 * ((x >> 8) as f32 / 8_388_608.0 - 1.0);
+            if i < 1_000 {
+                0.2 * (i as f32 * 0.0287).sin()
+            } else {
+                hiss
+            }
+        })
+        .collect();
+    let hiss = |n: usize| all[n * N..(n + 1) * N].to_vec();
+    let energy = |v: &[f32]| v.iter().map(|s| s * s).sum::<f32>();
+    let (mut raw, mut heard) = (0.0, 0.0);
+    for n in 0..3000 {
+        let mut input = hiss(n);
+        let _mon = block(&mut engine, &mut input, 1);
+        let out = call_left(&mut c);
+        if n >= 2500 {
+            raw += energy(&hiss(n));
+            heard += energy(&out);
+        }
+    }
+    assert!(heard < raw * 0.2, "hiss down at least 7 dB: {heard} vs {raw}");
+    send(
+        &mut c,
+        Command::Noise {
+            strip: StripIndex(0),
+            on: false,
+        },
+    );
+    for n in 3000..3020 {
+        let mut input = hiss(n);
+        block(&mut engine, &mut input, 1);
+        call_left(&mut c);
+    }
+    let mut input = hiss(3020);
+    block(&mut engine, &mut input, 1);
+    assert_eq!(call_left(&mut c), hiss(3020), "off: the strip passes as is");
+}

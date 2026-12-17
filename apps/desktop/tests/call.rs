@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pf_core::{Command, JoinRequest, Phase, RoomUrl, TokioClock, WsSocket, spawn};
 use pf_desktop::call::{self, CallView};
+use pf_engine::{InputSpec, MixSpec, Request, StripSpec};
 use pf_proto::MemberId;
 use tokio::sync::watch;
 
@@ -87,11 +88,36 @@ struct Client {
 }
 
 fn client(name: &str) -> Client {
+    client_with(name, false)
+}
+
+/// `hearing_myself`: Hear yourself on (the strip and the monitor), and voice mode cancelling against what the
+/// engine plays, as on speakers.
+fn client_with(name: &str, hearing_myself: bool) -> Client {
     let (core, task) = spawn(WsSocket, TokioClock);
     tokio::spawn(task);
     let state = std::env::temp_dir().join(format!("pf-desktop-call-{}-{name}", std::process::id()));
     let mut engine = call::start_engine(engine_exe(), &state).unwrap();
-    let taps = call::Taps::take(&mut engine, false); // the null device: nothing plays
+    let mut taps = call::Taps::take(&mut engine, false); // the null device: nothing plays
+    if hearing_myself {
+        engine.send(&Request::Strips {
+            strips: vec![StripSpec {
+                input: InputSpec::Mono(0),
+                mix: MixSpec {
+                    listen: true,
+                    ..MixSpec::default()
+                },
+                slots: Vec::new(),
+                instrument: false,
+                gate: None,
+            }],
+        });
+        engine.send(&Request::Monitor {
+            on: true,
+            first_output: 0,
+        });
+        taps = taps.cancelling(&mut engine);
+    }
     let view = call::spawn(
         &tokio::runtime::Handle::current(),
         core.calls,
@@ -168,6 +194,37 @@ async fn two_next_clients_hear_each_other_through_their_engines() {
     // leaving voice hangs up: alice stops hearing bob
     b.commands.send(Command::SetVoice(None)).unwrap();
     hears(&mut a, &b_id, false, 10, "alice still hears bob after he left").await;
+}
+
+/// #1109: Hear yourself on in voice mode, the echo canceller's reference must not hold our own monitor, or it
+/// cancels our voice for friends. Bob stays muted, so alice's reference holds nothing of his.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs wrangler dev (cd server && npm ci) and the engine built"]
+async fn hearing_yourself_in_voice_mode_still_reaches_friends() {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_test_writer()
+        .try_init();
+    let w = Wrangler::start();
+    let room = format!(
+        "pfself{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+    );
+    let mut a = client_with("alice-self", true);
+    let mut b = client("bob-self");
+    // bob is in voice and muted before alice comes, so no call ever carries his tone
+    joined(&mut b, w.1, &room, "bob").await;
+    b.commands
+        .send(Command::SetMic {
+            muted: true,
+            deafened: false,
+        })
+        .unwrap();
+    let a_id = joined(&mut a, w.1, &room, "alice").await;
+    hears(&mut b, &a_id, true, 40, "bob never heard alice while she hears herself").await;
+    // and goes on hearing her once the canceller has had time to adapt
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    hears(&mut b, &a_id, true, 5, "alice's voice was cancelled for bob").await;
 }
 
 /// Waits until `c` hears `who` (or, `on` false, stops hearing them); held a whole second, so a blink doesn't count.

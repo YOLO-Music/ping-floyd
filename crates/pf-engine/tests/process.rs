@@ -716,7 +716,11 @@ fn settled_peak(reader: &mut CallReader) -> f32 {
 fn gate(strip: usize, on: bool, threshold_db: f32) -> Request {
     Request::Gate {
         strip,
-        gate: pf_engine::GateSpec { on, threshold_db },
+        gate: pf_engine::GateSpec {
+            on,
+            threshold_db,
+            strong: false,
+        },
     }
 }
 
@@ -745,6 +749,35 @@ fn a_strips_gate_follows_its_threshold_live() {
     wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
     wait_for(&notices, Duration::from_secs(10), opened);
     assert!(settled_peak(&mut reader) < 0.01, "closed after a restart");
+}
+
+/// Strong noise suppression rides on the gate's spec: given live (a graph swap) and taken off again, the strip
+/// keeps passing sound (`RNNoise` leaves a clean tone alone, so this guards the swap, not the suppression: that
+/// is pf-audio's test).
+#[test]
+fn a_strips_strong_noise_suppression_turns_on_and_off_live() {
+    let (client, notices, mut reader) = start("noise", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let strong = |strong| Request::Gate {
+        strip: 0,
+        gate: pf_engine::GateSpec {
+            on: false,
+            threshold_db: -100.0,
+            strong,
+        },
+    };
+    client.send(&strong(true));
+    let _ = settled_peak(&mut reader);
+    assert!(
+        (settled_peak(&mut reader) - TONE).abs() < 0.01,
+        "Strong: the tone gets through"
+    );
+    client.send(&strong(false));
+    assert!((settled_peak(&mut reader) - TONE).abs() < 0.01, "off passes it");
 }
 
 /// Polls `holds` every 50 ms until it's true `times` reads in a row, or 5 s pass (a loaded machine is slow).
