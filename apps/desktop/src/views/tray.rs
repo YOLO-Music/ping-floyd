@@ -221,7 +221,17 @@ impl Shell {
         let Some(w) = self.tray_ui.as_ref().map(|t| t.window) else {
             return;
         };
-        cx.defer(move |cx| drop(w.update(cx, |_, w, cx| platform::show_window(w, cx))));
+        cx.defer(move |cx| {
+            drop(w.update(cx, |_, w, cx| platform::show_window(w, cx)));
+            // the taskbar button is made anew by the show (it lands a moment later): the unread overlay goes back on
+            cx.spawn(async |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(400))
+                    .await;
+                platform::reapply_badge();
+            })
+            .detach();
+        });
     }
 
     /// Puts the tray and the Dock icon where the settings say, and the menu in step with the app. Runs on every

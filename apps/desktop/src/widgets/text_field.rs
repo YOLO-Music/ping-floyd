@@ -153,6 +153,11 @@ impl TextInput {
             f(&self.content, window, cx);
         }
     }
+    /// A screen reader's or UI Automation's `SetValue`: the whole text becomes `value`, as typed (`on_change` runs).
+    fn set_value(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let all = 0..self.content.encode_utf16().count();
+        self.replace_text_in_range(Some(all), value, window, cx);
+    }
 
     /// The current text.
     pub fn text(&self) -> &str {
@@ -761,6 +766,14 @@ impl Render for TextInput {
                 SharedString::default()
             } else {
                 self.content.clone()
+            })
+            .on_a11y_action(gpui::AccessibleAction::SetValue, {
+                let this = cx.entity().downgrade();
+                move |data, window, cx| {
+                    if let Some(accesskit::ActionData::Value(v)) = data {
+                        this.update(cx, |t, cx| t.set_value(v, window, cx)).ok();
+                    }
+                }
             })
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
