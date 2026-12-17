@@ -33,6 +33,8 @@ export function onFileEvent(t, c) {
   if (t === 'fileRefused') return fallback(c.id, c.text);
   const x = new XMLHttpRequest();
   x.open('POST', c.url);
+  x.timeout = 10 * 60e3;
+  x.ontimeout = x.onabort = () => fallback(c.id, 'The upload stopped');
   x.upload.onprogress = (e) => e.lengthComputable && uploads[c.id] && (uploads[c.id].pct = Math.round((e.loaded / e.total) * 100));
   x.onerror = () => fallback(c.id, 'The upload failed');
   x.onload = () => {

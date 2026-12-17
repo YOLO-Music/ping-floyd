@@ -61,6 +61,7 @@
     e.preventDefault();
     const t = text.trim();
     if (!t) return;
+    if (t.length > 4000) return notice('Messages are limited to 4000 characters.');
     if (editing) send('edit', { channel: channel.name, id: editing.id, text: t });
     else if (dm) send('sendDm', { to: dm.with, text: t });
     else if (channel) send('sendChat', { channel: channel.name, text: t, reply });
@@ -86,7 +87,7 @@
     if (!box) return;
     const [s, e] = [box.selectionStart, box.selectionEnd];
     on = JSON.parse(composeActive(text, s, e));
-    sugg = s === e && /[@#:]\S*$/.test(text.slice(0, s)) ? JSON.parse(suggestions(text.slice(0, s), json(core.people.members.filter((p) => !p.isMe && !p.ghost).map((p) => p.name)), json(core.chat.channels.map((c) => c.name)), json(core.chat.emoji.map((x) => [x.name, x.pic])))) : [];
+    sugg = s === e && /[@#:]\S*$/.test(text.slice(0, s)) ? JSON.parse(suggestions(text.slice(0, s), json(core.people.members.filter((p) => !p.isMe && !p.ghost).map((p) => p.name)), json(core.chat.channels.map((c) => c.name)), json(/:\w{2,}$/.test(text.slice(0, s)) ? core.chat.emoji.map((x) => [x.name, x.pic ?? '']) : []))) : [];
     pickAt = 0;
   }
   async function setBox({ value, start, end }) {
@@ -120,6 +121,7 @@
     setBox({ value: g.text + text.slice(s), start: g.text.length, end: g.text.length });
   }
   function keydown(e) {
+    if (e.isComposing) return; // an IME's Enter or Tab confirms its candidate
     if (sugg.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -265,7 +267,7 @@
     const html = !e.clipboardData?.files.length && !e.clipboardData?.getData('text/plain') && e.clipboardData?.getData('text/html');
     if (html) {
       e.preventDefault();
-      const doc = new DOMParser().parseFromString(html.replace(/<br\s*\/?>|<\/(p|div|li|h[1-6])>/gi, '\n$&'), 'text/html');
+      const doc = new DOMParser().parseFromString(html.slice(0, 200_000).replace(/<br\s*\/?>|<\/(p|div|li|h[1-6])>/gi, '\n$&'), 'text/html');
       doc.querySelectorAll('script,style,template,noscript,head').forEach((n) => n.remove());
       const t = (doc.body.textContent ?? '').replace(/\n{3,}/g, '\n\n').trim();
       return insert(t.replace(/\r\n?/g, '\n').slice(0, 4000));
@@ -351,6 +353,7 @@
     }
     if (busy(f.id)) throw new Error('Still downloading');
     const blob = await fetchFile(m);
+    if (blob.size > PLAY_MB * 2 ** 20) throw new Error(`Over ${PLAY_MB} MB: download it instead`); // the card's size is the sender's word
     status[f.id] = 'Downloaded';
     return (urls[f.id] = URL.createObjectURL(blob));
   }
@@ -411,7 +414,7 @@
               <span class="file-size">{m.file.size}</span>
               {#if core.room.fileMax != null && (m.file.stored || m.file.drive)}<span class="chip-note">{m.file.drive ? 'In the Drive' : 'In the room'}</span>{:else if core.room.fileMax != null && m.mine}<span class="chip-note">Direct</span>{/if}
               <span class="file-status" role="status">{status[m.file.id] ?? (m.mine && mine[m.file.id] ? "Stays available while you're in the room" : '')}</span>
-              {#if fileKind(m.file.name) === 'audio'}<Player load={() => playable(m)} label={m.file.name} />{/if}
+              {#if fileKind(m.file.name) === 'audio'}{#if playSize(m.file.size) <= PLAY_MB}<Player load={() => playable(m)} label={m.file.name} />{/if}{/if}
             </div>
             {#if fileKind(m.file.name) === 'video' && playSize(m.file.size) <= PLAY_MB && !urls[m.file.id]}
               <button type="button" class="file-play icon" aria-label={`Play ${m.file.name}`} disabled={videoOn[m.file.id] || busy(m.file.id)} onclick={() => watch(m)}><Icon name="play" /></button>

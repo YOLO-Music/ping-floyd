@@ -23,6 +23,9 @@
     const p = core.chat.emoji.find((e) => e.name === name)?.pic;
     return /^data:image\/(png|gif);base64,[A-Za-z0-9+/=]+$/.test(p ?? '') ? p : null;
   };
+  // a link whose label reads like an address elsewhere shows where it really goes (the title isn't seen on a phone)
+  const host = (u) => { try { return new URL(/^https?:/i.test(u) ? u : `https://${u}`).hostname; } catch { return ''; } };
+  const looksLikeUrl = (t) => /^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(t.trim());
   const web = (u) => (/^https?:\/\//i.test(u) ? u : null);
   const go = (channel) => core.chat.channels.some((c) => c.name === channel) && ((ui.view = { kind: 'channel', name: channel }), (ui.tab = 'chat'));
   const reveal = (e) => e.currentTarget.classList.toggle('open');
@@ -40,7 +43,7 @@
     {:else if s.t === 'code'}<code>{s.c}</code>
     {:else if s.t === 'codeBlock'}<pre class="code"><code>{s.c.code}</code></pre>
     {:else if s.t === 'link'}
-      {#if web(s.c.url)}<a href={web(s.c.url)} target="_blank" rel="noopener noreferrer" title={s.c.url}>{s.c.text}</a>{:else}{s.c.text}{/if}
+      {#if web(s.c.url)}<a href={web(s.c.url)} target="_blank" rel="noopener noreferrer" title={s.c.url}>{s.c.text}</a>{#if looksLikeUrl(s.c.text) && host(s.c.text) !== host(s.c.url)} <span class="chip-note">({host(s.c.url)})</span>{/if}{:else}{s.c.text}{/if}
     {:else if s.t === 'mention'}<span class="mention" class:me={s.c.me}>@{s.c.name}</span>
     {:else if s.t === 'emoji'}
       {#if pic(s.c)}<img class="emoji" src={pic(s.c)} alt={`:${s.c}:`} title={`:${s.c}:`} />{:else}:{s.c}:{/if}
@@ -82,5 +85,6 @@
   .mention { background: rgba(88, 101, 242, 0.25); border-radius: 4px; padding: 0 3px; }
   .mention.me { background: rgba(250, 166, 26, 0.3); }
   .emoji { height: 1.4em; width: 1.4em; vertical-align: -0.3em; }
+  .chip-note { color: var(--muted); font-size: 12px; }
   a { color: var(--link, #00a8fc); }
 </style>

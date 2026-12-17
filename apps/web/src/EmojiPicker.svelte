@@ -7,7 +7,7 @@
   let { onpick, onclose } = $props();
   let q = $state('');
   let group = $state(0);
-  const room = $derived(JSON.stringify(core.chat.emoji.map((x) => [x.name, x.pic])));
+  const room = $derived(JSON.stringify(core.chat.emoji.map((x) => [x.name, x.pic ?? ''])));
   const ok = (p) => /^data:image\/(png|gif);base64,[A-Za-z0-9+/=]+$/.test(p ?? '');
   const groups = JSON.parse(emojiGroups()); // [[group, [[emoji, name, code]]]]
   const mine = $derived(core.chat.emoji.filter((x) => ok(x.pic)));
