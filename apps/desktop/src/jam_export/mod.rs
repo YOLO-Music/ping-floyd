@@ -24,7 +24,8 @@ use pf_core::jam::export::{Format, cycle, file_name, jobs, song_end};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use run::{Ask, Dest, Note, done_text, downloads};
+pub(crate) use run::downloads;
+use run::{Ask, Dest, Note, done_text};
 
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;

@@ -4,13 +4,15 @@ use std::time::Duration;
 
 use pf_proto::{
     Chat, ChatMessage, ClientMsg, DirectMessage, Dm, ErrorCode, FileRef, FullWelcome, IceServer, Join, Lite, Member,
-    MemberId, Ms, MsgId, PollSpec, Profile, Reply, Resume, Search, ServerMsg, Src, StoredMessage, Voice, Welcome,
+    MemberId, Ms, MsgId, PollSpec, Profile, Reply, Resume, Search, ServerMsg, Signal, Src, StoredMessage, Voice,
+    Welcome,
 };
 use tokio::sync::{mpsc, watch};
 
 use crate::Error;
 use crate::alerts::mentions;
 use crate::call::{CallEvent, Ears, Gains};
+use crate::chat::files::FileEvent;
 use crate::command::{Command, JoinRequest, RoomUrl};
 use crate::jam::state::{Effects, JamState};
 use crate::jam::vm::JamVm;
@@ -51,6 +53,8 @@ pub struct Core {
     pub events: mpsc::UnboundedReceiver<Event>,
     /// What the platform's calls should do (desktop: pf-rtc and the engine; nothing reads it on the web yet).
     pub calls: mpsc::UnboundedReceiver<CallEvent>,
+    /// What the platform's file transfers need: the room's ICE servers and friends' file signals (in voice or not).
+    pub files: mpsc::UnboundedReceiver<FileEvent>,
     pub jam: watch::Receiver<JamVm>,
 }
 
@@ -83,6 +87,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
     let (people_tx, people) = watch::channel(PeopleVm::default());
     let (events_tx, events) = mpsc::unbounded_channel();
     let (calls_tx, calls) = mpsc::unbounded_channel();
+    let (files_tx, files) = mpsc::unbounded_channel();
     let (jam_tx, jam) = watch::channel(JamVm::default());
     let store = Store {
         socket,
@@ -95,6 +100,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
             people: people_tx,
             events: events_tx,
             calls: calls_tx,
+            files: files_tx,
             jam: jam_tx,
         },
         room: RoomVm::default(),
@@ -151,6 +157,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
             people,
             events,
             calls,
+            files,
             jam,
         },
         store.run(rx),
@@ -163,6 +170,7 @@ struct Out {
     people: watch::Sender<PeopleVm>,
     events: mpsc::UnboundedSender<Event>,
     calls: mpsc::UnboundedSender<CallEvent>,
+    files: mpsc::UnboundedSender<FileEvent>,
     jam: watch::Sender<JamVm>,
 }
 
@@ -347,9 +355,14 @@ fn file_of(text: &str, stored: Option<&FileRef>) -> Option<FileVm> {
     }
     let line = head.strip_suffix('\n')?.strip_prefix("📎 ")?.strip_suffix(')')?;
     let (name, size) = line.rsplit_once(" (")?;
+    // what shows is what the download is checked against (files.ts `unBidi`)
+    let name = pf_proto::un_bidi(name);
+    if name.is_empty() {
+        return None;
+    }
     Some(FileVm {
         id: id.to_owned(),
-        name: name.to_owned(),
+        name,
         size: size.to_owned(),
         stored: stored.cloned(),
     })
@@ -1330,6 +1343,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     fn handle(&mut self, msg: ServerMsg) {
         match msg {
             ServerMsg::Welcome(w) => self.welcome(w),
+            // a file transfer's signal: anyone in the room, in voice or not (not the calls')
+            ServerMsg::Signal {
+                from,
+                data: Signal::File { file },
+            } => drop(self.out.files.send(FileEvent::Signal { from, file })),
             ServerMsg::Signal { from, data } => self.call(CallEvent::Signal { from, data }),
             ServerMsg::Ring { from, channel } => self.event(Event::Ring { from, channel }),
             ServerMsg::Members { members, gone } => self.members(members, gone.as_ref()),
@@ -1487,8 +1505,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         match c {
             Command::PlaySound { url } => self.send(&ClientMsg::Sound { url }),
             Command::Sounds { q } => {
-                // the servers answer with the query trimmed and lower-cased; under 2 characters is the top list
-                let q = q.trim().to_lowercase();
+                // the servers answer with the query as they read it (rules.ts plain, 50, lowercased); under 2 characters is
+                // the top list
+                let q = crate::jam::js::plain(Some(&serde_json::Value::String(q)), 50).to_lowercase();
                 let q = if q.chars().count() >= 2 { q } else { String::new() };
                 self.room.sounds = Some(SoundsVm {
                     q: q.clone(),
@@ -1611,6 +1630,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
 
     fn full_welcome(&mut self, f: FullWelcome, id: MemberId) {
         self.ice_servers = f.ice_servers.clone().unwrap_or_default();
+        let _ = self.out.files.send(FileEvent::Ice(self.ice_servers.clone()));
         let name = self.req.as_ref().map_or_else(String::new, |r| r.name.clone());
         let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
         self.jam.set_key(f.jam_key.clone());

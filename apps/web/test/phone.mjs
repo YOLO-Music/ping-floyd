@@ -386,7 +386,7 @@ try {
   await a.evaluate(`$('.composer input').focus()`);
   check('phone: typing hides the tabs and the voice bar', await a.until(`return document.body.classList.contains('typing-open') && getComputedStyle($('.tabs')).display === 'none' && getComputedStyle($('.voice-bar')).display === 'none'`));
   check(
-    'phone: typing keeps the top bar on top and the message box at the bottom of what shows (iPhone scrolls the page for the keyboard: pinned back)',
+    'phone: typing keeps the top bar on top and the message box at the bottom of what shows (headless has no keyboard: on an iPhone it is a hands-on check)',
     await a.until(`const c = $('.composer').getBoundingClientRect(); return scrollY === 0 && $('.top').getBoundingClientRect().top === 0 && Math.abs(c.bottom - visualViewport.height) < 2`)
   );
   await a.evaluate(`document.activeElement.blur()`);

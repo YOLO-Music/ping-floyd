@@ -30,8 +30,8 @@ pub const FLOOR_DB: f32 = -60.0;
 pub const GATE_DB: f32 = -50.0;
 /// Most strips one engine runs (pf-audio's `MAX_STRIPS`).
 const MAX_STRIPS: usize = 16;
-/// Built-ins the owner cut (#869): a saved slot holding one is dropped with a note (#993).
-const CUT: &[(&str, &str)] = &[
+/// Built-ins the owner cut (#869): a saved slot holding one shows unavailable, bypassed, until removed (#993).
+pub(crate) const CUT: &[(&str, &str)] = &[
     ("builtin:reverb", "Reverb"),
     ("builtin:delay", "Delay"),
     ("builtin:eq", "EQ"),
@@ -210,6 +210,8 @@ pub enum MixerCommand {
         strip: StripId,
         channel: Option<u16>,
     },
+    /// Where friends and Hear play: the device's output pair from this channel (0: Out 1 + 2).
+    Output(u16),
     /// Scenes and strip presets.
     Scene(SceneCommand),
 }
@@ -267,9 +269,11 @@ pub enum EngineChange {
         strip: usize,
         mix: EngineMix,
     },
-    /// The monitor master: on while any strip listens or is soloed.
+    /// The monitor master: on while any strip listens or is soloed; friends and it play on the output pair from
+    /// `first_output`.
     Monitor {
         on: bool,
+        first_output: u16,
     },
     Place {
         strip: usize,
@@ -325,6 +329,8 @@ pub struct EngineOpen {
     pub shared: bool,
     /// Input channels to open: the device's own, up to 8.
     pub inputs: u16,
+    /// Output channels to open: the device's own, up to 8 (friends and Hear play on a pair of them).
+    pub outputs: u16,
 }
 
 /// What the engine said of the device, for its strip.
@@ -424,8 +430,6 @@ struct Strip {
     /// Never saved: Listen on speakers would feed back at launch.
     listen: bool,
     solo: bool,
-    /// A one-line note: what a saved rack held that Next no longer has.
-    note: Option<String>,
 }
 
 impl Strip {
@@ -449,6 +453,8 @@ pub struct Mixer {
     strips: Vec<Strip>,
     next: u32,
     protect: bool,
+    /// Where friends and Hear play: the output pair from this channel (0: Out 1 + 2).
+    first_output: u16,
     plugins: Vec<Plugin>,
     /// The engine's input devices; `None` until it lists them.
     devices: Option<Vec<AudioDevice>>,
@@ -506,6 +512,7 @@ impl Mixer {
             strips: Vec::new(),
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
+            first_output: st.get("monitorOutput").and_then(|t| t.parse().ok()).unwrap_or(0),
             plugins: Vec::new(),
             devices: None,
             device: Device::default(),
@@ -530,7 +537,7 @@ impl Mixer {
         self.strips.push(strip);
     }
 
-    /// A new strip for `input`, its saved rack loaded (the cut built-ins dropped with a note).
+    /// A new strip for `input`, its saved rack loaded (a cut built-in stays, shown unavailable).
     fn strip_of(&mut self, input: Input, st: &impl Storage) -> Strip {
         let mut strip = Strip {
             id: StripId(self.next),
@@ -538,7 +545,6 @@ impl Mixer {
             slots: [const { None }; SLOTS],
             listen: false,
             solo: false,
-            note: None,
         };
         self.next += 1;
         let rack: RackFile = strip
@@ -546,25 +552,9 @@ impl Mixer {
             .and_then(|k| st.get(&k))
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        let mut cut = Vec::new();
-        let kept = rack.slots.into_iter().take(SLOTS).map(|s| {
-            s.filter(|s| match CUT.iter().find(|(uid, _)| *uid == s.uid) {
-                Some((_, name)) => {
-                    cut.push(*name);
-                    false
-                }
-                None => true,
-            })
-        });
-        for (slot, saved) in strip.slots.iter_mut().zip(kept) {
+        for (slot, saved) in strip.slots.iter_mut().zip(rack.slots.into_iter().take(SLOTS)) {
             *slot = saved.map(|saved| Slot { saved, failed: None });
         }
-        // #993: dropped on import, one line on the strip
-        strip.note = match cut.as_slice() {
-            [] => None,
-            [one] => Some(format!("{one} was removed: add a plug-in for it")),
-            many => Some(format!("{} were removed: add plug-ins for them", many.join(", "))),
-        };
         strip
     }
 
@@ -572,7 +562,7 @@ impl Mixer {
     pub fn start(&self) -> Vec<EngineChange> {
         vec![
             self.layout(),
-            EngineChange::Monitor { on: self.monitor() },
+            self.monitor_change(),
             EngineChange::Protect { on: self.protect },
         ]
     }
@@ -583,6 +573,13 @@ impl Mixer {
 
     fn monitor(&self) -> bool {
         self.strips.iter().any(|s| s.listen || s.solo)
+    }
+
+    fn monitor_change(&self) -> EngineChange {
+        EngineChange::Monitor {
+            on: self.monitor(),
+            first_output: self.first_output(),
+        }
     }
 
     fn fader_max(&self) -> f32 {
@@ -667,7 +664,7 @@ impl Mixer {
             | C::Picked { .. }
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
-            C::Devices(_) | C::Device(_) | C::Channel { .. } => return self.picker_command(cmd, st),
+            C::Devices(_) | C::Device(_) | C::Channel { .. } | C::Output(_) => return self.picker_command(cmd, st),
             C::Scene(c) => return self.scene_command(c, st),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
@@ -710,7 +707,7 @@ impl Mixer {
                     if let Some(k) = gone.rack_key() {
                         st.remove(&k);
                     }
-                    vec![self.layout(), EngineChange::Monitor { on: self.monitor() }]
+                    vec![self.layout(), self.monitor_change()]
                 }
                 _ => return vec![],
             },
@@ -799,7 +796,7 @@ impl Mixer {
                 let (EngineInput::Mono(input) | EngineInput::Stereo(input)) =
                     self.engine_strip(&self.strips[lead]).input;
                 self.device.round_trip = Some("Measuring…".into());
-                // shortcut: Out 1, where the monitor plays; an output picker lands with device settings
+                // shortcut: the click goes out on Out 1 whatever pair the monitor plays on
                 vec![EngineChange::Measure {
                     output: 0,
                     input: usize::from(input),
@@ -846,6 +843,7 @@ impl Mixer {
             others,
             shared: !self.strips[lead].low_latency(),
             inputs: self.open_inputs(),
+            outputs: self.open_outputs(),
         };
         Some((lead, open))
     }
@@ -858,19 +856,20 @@ impl Mixer {
 
     /// Opens the device the strips want, if it isn't the one asked; closes it once nothing holds it (the window, a
     /// call, the jam room) or no strip wants one.
-    fn reopen(&mut self) -> Option<EngineChange> {
+    fn reopen(&mut self) -> Vec<EngineChange> {
         let want = self
             .wanted()
             .map(|(_, o)| o)
             .filter(|_| self.held.0 || self.held.1 || self.held.2);
         if want == self.device.asked {
-            return None;
+            return vec![];
         }
         let was = std::mem::take(&mut self.device).asked;
         self.device.asked.clone_from(&want);
         match want {
-            Some(o) => Some(EngineChange::Open(o)),
-            None => was.map(|_| EngineChange::Close),
+            // the pair again: the new device may not have the last one
+            Some(o) => vec![EngineChange::Open(o), self.monitor_change()],
+            None => was.map(|_| EngineChange::Close).into_iter().collect(),
         }
     }
 
@@ -907,7 +906,7 @@ impl Mixer {
             mix: self.engine_mix(&self.strips[i]),
         }];
         if monitor {
-            out.push(EngineChange::Monitor { on: self.monitor() });
+            out.push(self.monitor_change());
         } else {
             self.save_inputs(st); // Listen and Solo are never saved
         }
@@ -1045,7 +1044,7 @@ impl Mixer {
                 });
             }
         }
-        out.push(EngineChange::Monitor { on: false });
+        out.push(self.monitor_change()); // off: nothing listens now
         out
     }
 

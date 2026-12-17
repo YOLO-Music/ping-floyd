@@ -32,8 +32,8 @@ pub enum Kind {
     File,
 }
 
-/// One playing sound, from [`Voices::play`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// One playing sound, from [`Voices::play`]; the default names none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Sound(u64);
 
 /// Where a sound is, for a player's progress bar.
@@ -67,6 +67,8 @@ struct Slot {
     on: Option<Voice>,
     /// The last command written to the slot's `cmd`.
     cmd: u32,
+    /// When the last Off was written.
+    off: Option<Instant>,
 }
 
 struct Voice {
@@ -79,8 +81,8 @@ struct Voice {
     paused: bool,
     /// A restart at this sample, once the callback has emptied the ring.
     seek: Option<usize>,
-    /// The ring's fill when it last moved, and when, to end a sound no device plays.
-    queued: usize,
+    /// Samples played when that last moved, and when, to end a sound no device plays.
+    played: usize,
     moved: Instant,
 }
 
@@ -112,9 +114,16 @@ impl Voices {
         if kind != Kind::Cue && players >= PLAYERS {
             return None;
         }
-        let i = (0..VOICES).find(|&i| self.free(&st, i))?;
-        let sound = Sound(st.next);
+        let now = Instant::now();
+        let i = (0..VOICES).find(|&i| self.free(&st, i, now))?;
+        let voice = &self.shared.voices[i];
+        if voice.took.load(Acquire) != st.slots[i].cmd {
+            // shortcut: no callback took the last Off, so none reads the ring; one starting this instant could
+            // still empty what's pushed next (the sound then starts up to a ring late)
+            voice.ring.reset_writer();
+        }
         st.next += 1;
+        let sound = Sound(st.next);
         st.slots[i].on = Some(Voice {
             sound,
             kind,
@@ -122,10 +131,10 @@ impl Voices {
             fed: 0,
             paused: false,
             seek: None,
-            queued: 0,
-            moved: Instant::now(),
+            played: 0,
+            moved: now,
         });
-        self.step(&mut st, i, Instant::now());
+        self.step(&mut st, i, now);
         if !st.feeding && !cfg!(test) {
             st.feeding = true;
             let me = self.clone();
@@ -213,8 +222,11 @@ impl Voices {
 
     /// One round of topping up; `false` once nothing plays (the thread stops).
     pub(crate) fn tick(&self) -> bool {
+        self.tick_at(Instant::now())
+    }
+
+    fn tick_at(&self, now: Instant) -> bool {
         let mut st = lock(&self.state);
-        let now = Instant::now();
         for i in 0..VOICES {
             self.step(&mut st, i, now);
         }
@@ -231,9 +243,13 @@ impl Voices {
         }
     }
 
-    /// No sound, and the callback has emptied the ring since the last one.
-    fn free(&self, st: &State, i: usize) -> bool {
-        st.slots[i].on.is_none() && self.shared.voices[i].took.load(Acquire) == st.slots[i].cmd
+    /// No sound, and the callback has emptied the ring since the last one, or hasn't run for [`STALL`] (no device:
+    /// `play` empties it).
+    fn free(&self, st: &State, i: usize, now: Instant) -> bool {
+        let slot = &st.slots[i];
+        slot.on.is_none()
+            && (self.shared.voices[i].took.load(Acquire) == slot.cmd
+                || slot.off.is_some_and(|t| now.duration_since(t) > STALL))
     }
 
     /// One slot: a seek the callback is ready for, the ring topped up, its mode, and its end.
@@ -253,16 +269,17 @@ impl Voices {
             }
             (v.fed, v.seek) = (at, None);
         }
-        let room = FRIEND_RING - voice.ring.available();
-        let n = room.min(v.samples.len() - v.fed) & !1;
+        let queued = voice.ring.available();
+        // what the callback took, not the ring's fill: topped up, a full ring stays full while it plays
+        let played = v.fed.saturating_sub(queued);
+        if played != v.played || cmd & 3 != PLAY {
+            (v.played, v.moved) = (played, now);
+        }
+        let n = (FRIEND_RING - queued).min(v.samples.len() - v.fed) & !1;
         if n > 0 && voice.ring.push(&v.samples[v.fed..v.fed + n]) {
             v.fed += n;
         }
-        let queued = voice.ring.available();
-        if queued != v.queued || cmd & 3 != PLAY {
-            (v.queued, v.moved) = (queued, now);
-        }
-        let played_out = v.fed == v.samples.len() && queued == 0;
+        let played_out = v.fed == v.samples.len() && voice.ring.available() == 0;
         if played_out || now.duration_since(v.moved) > STALL {
             self.end(st, i);
         } else {
@@ -294,6 +311,9 @@ impl Voices {
 
     fn command(&self, st: &mut State, i: usize, mode: u32) {
         let slot = &mut st.slots[i];
+        if mode == OFF {
+            slot.off = Some(Instant::now());
+        }
         // each Off a new number, so the callback empties the ring once for it
         let number = (slot.cmd >> 2).wrapping_add(u32::from(mode == OFF));
         slot.cmd = (number << 2) | mode;
@@ -333,8 +353,15 @@ mod tests {
         (cb, Voices::new(shared))
     }
 
-    /// One block on the output pair, without allocating: (left, right).
+    /// One block on the output pair, without allocating, then a tick: (left, right).
     fn block(cb: &mut Callback, v: &Voices) -> (Vec<f32>, Vec<f32>) {
+        let out = run(cb);
+        v.tick();
+        out
+    }
+
+    /// One block alone.
+    fn run(cb: &mut Callback) -> (Vec<f32>, Vec<f32>) {
         let mut input = vec![0.0_f32; 2 * N];
         let mut output = vec![0.0_f32; 2 * N];
         assert_no_alloc(|| {
@@ -342,7 +369,6 @@ mod tests {
             let mut out = Planar::try_new(&mut output, N).unwrap();
             cb.process(&input, &mut out);
         });
-        v.tick();
         let r = output.split_off(N);
         (output, r)
     }
@@ -462,5 +488,36 @@ mod tests {
         assert_eq!(v.state(riff), None);
         assert_eq!(ended.try_recv(), Ok(riff));
         assert!(ended.try_recv().is_err(), "told once");
+    }
+
+    #[test]
+    fn a_sound_ends_only_after_stall_without_progress_and_its_voice_comes_back_with_no_device() {
+        let (mut cb, v) = rig();
+        let riff = v.play(Kind::Riff, &[ramp(1_000 * N)]).unwrap();
+        let t0 = std::time::Instant::now();
+        // the ring stays full while it plays: progress is what the callback took
+        for k in 1..=3 {
+            run(&mut cb);
+            v.tick_at(t0 + k * super::STALL);
+            assert!(v.state(riff).is_some(), "still playing at {k} stalls");
+        }
+        // no callback runs from here on (no device): it ends, and its voice is free once the Off waited too
+        v.tick_at(t0 + 5 * super::STALL);
+        assert_eq!(v.state(riff), None);
+        let full: Vec<_> = (0..VOICES).map_while(|_| v.play(Kind::Cue, &[[0.0625; N]])).collect();
+        assert_eq!(full.len(), VOICES - 1, "the stopped one waits for its Off");
+        let mut st = super::lock(&v.state);
+        for s in &mut st.slots {
+            s.off = s.off.and_then(|t| t.checked_sub(2 * super::STALL));
+        }
+        drop(st);
+        v.stop(full[0]);
+        v.play(Kind::Cue, &[[0.25; N]]).unwrap();
+        let (l, _) = block(&mut cb, &v);
+        assert!(
+            l.iter().all(|&s| s == 0.0625f32.mul_add((VOICES - 2) as f32, 0.25)),
+            "{:?}",
+            &l[..2]
+        );
     }
 }
