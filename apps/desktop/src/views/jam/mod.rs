@@ -6,6 +6,7 @@
 // timeline geometry: x, y, t(rack), c(lip), k (lane) read as the maths they are; positions are whole samples, so
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
+mod bounce;
 mod midi;
 mod mix;
 mod model;
@@ -256,6 +257,7 @@ pub struct JamView {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     player: play::Player,
     mix: mix::Mix,
+    bounces: bounce::Bounces,
     rec: rec::Rec,
     /// Your solo: track ids (as JSON text). Your own, never the song's.
     solo: BTreeSet<String>,
@@ -337,6 +339,7 @@ impl JamView {
             bounds: Rc::new(Cell::new(Bounds::default())),
             player,
             mix: mix::Mix::default(),
+            bounces: bounce::Bounces::default(),
             rec: rec::Rec::default(),
             solo: BTreeSet::new(),
             copied: Vec::new(),
@@ -488,6 +491,7 @@ impl JamView {
     /// its answer goes back to the core, and the waveforms are looked for again: it wrote the peak file of what landed.
     pub fn event(&mut self, e: JamEvent, cx: &mut Context<Self>) {
         match e {
+            JamEvent::Bounce(jobs) => self.bounce_later(jobs, cx),
             JamEvent::Fetch { .. } | JamEvent::Upload { .. } => {
                 let Some(dir) = self.dir.clone() else { return };
                 let (tx, rx) = oneshot::channel();

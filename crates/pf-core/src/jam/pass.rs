@@ -342,6 +342,54 @@ pub fn bounce_due(was: Option<&Value>, song: Option<&Value>) -> Vec<Value> {
         .collect()
 }
 
+/// A MIDI region to bounce with the built-in synth: its notes in samples from its start, its sound, and where the
+/// bounce goes (`JamCmd::Bounce`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BounceJob {
+    pub track: Value,
+    pub clip: Value,
+    /// The region's version the bounce is of.
+    pub v: f64,
+    pub name: String,
+    /// `keys`, `bass`, `pad` or `drums`.
+    pub kind: String,
+    pub notes: Vec<f64>,
+    /// The region's length in samples (the synth's tail rings past it).
+    pub length: f64,
+}
+
+/// The bounces `me` owes after a change from `was` (`None`: the song just opened, so every unbounced or stale region
+/// of `me`'s): its regions due (`bounce_due`) on tracks with a built-in sound. A plug-in instrument's aren't here.
+pub fn bounce_jobs(was: Option<&Value>, song: &Value, me: &str) -> Vec<BounceJob> {
+    let empty = json!({ "id": get(song, "id").cloned(), "tracks": [] });
+    let due = bounce_due(Some(was.unwrap_or(&empty)), Some(song));
+    let bpm = num(song, "bpm").unwrap_or(120.0);
+    let mut jobs = Vec::new();
+    for t in list(song, "tracks") {
+        let Some(kind) = get(t, "sound")
+            .and_then(|s| str_of(s, "kind"))
+            .filter(|k| *k != "plugin")
+        else {
+            continue;
+        };
+        for c in list(t, "clips") {
+            if str_of(c, "by") != Some(me) || !due.iter().any(|d| same(Some(d), get(c, "id"))) {
+                continue;
+            }
+            jobs.push(BounceJob {
+                track: get(t, "id").cloned().unwrap_or(Value::Null),
+                clip: get(c, "id").cloned().unwrap_or(Value::Null),
+                v: nan(c, "v"),
+                name: str_of(t, "name").unwrap_or("MIDI").to_owned(),
+                kind: kind.to_owned(),
+                notes: render_notes(c, bpm),
+                length: nan(c, "length"),
+            });
+        }
+    }
+    jobs
+}
+
 /// A swipe made more than COMP pieces: the room would refuse it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooManyPieces;
