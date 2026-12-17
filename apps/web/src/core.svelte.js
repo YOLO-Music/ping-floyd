@@ -6,6 +6,8 @@ export const core = $state({
   room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null },
   chat: { channels: [], dms: [], search: null },
   people: { members: [], offline: [] },
+  // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
+  account: { ready: false, signedIn: null, discordOn: false, private: false, discordWaiting: false, busy: false },
   notice: ''
 });
 
@@ -26,13 +28,56 @@ function onEvent({ t, c }) {
   else if (t === 'moved') notice('Your voice moved to your other device.');
 }
 
+// Sign in with Discord (accounts.md): the join card's error line and "not on this server's list" card, and a sign-in
+// on its way to Discord's page (the button stays busy while the page goes)
+export const signin = $state({ error: '', notListed: '', going: false });
+
+function onAccount({ t, c }) {
+  if (t === 'openDiscord') {
+    sessionStorage.discordFlow = c.flow; // only this tab picks the sign-in up when Discord sends it back
+    return location.assign(c.url);
+  }
+  if (t === 'error' || t === 'notListed') {
+    signin.going = false;
+    delete sessionStorage.discordRejoin;
+    signin[t === 'error' ? 'error' : 'notListed'] = c;
+  } else if (t === 'toast') notice(c);
+  else if (t === 'settingsChanged') {
+    // the account's settings came down: read them again (today's reload), into the room the sign-in started from
+    if (sessionStorage.discordRejoin) sessionStorage.retry = sessionStorage.discordRejoin;
+    delete sessionStorage.discordRejoin;
+    location.reload();
+  }
+  // shortcut: the web signs in with Discord only, so it has no sync key and the account never asks these (no key, nothing
+  // sealed to add or remove); No keeps everything here. Ask on the page once password sign-in comes to the web.
+  else if (t === 'askAddRooms') account('addRooms', false);
+  else if (t === 'askRemoveSecrets') account('removeSecrets', false);
+}
+
+const deviceLabel = () => {
+  const ua = navigator.userAgent;
+  return `${/iPad/.test(ua) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Win/.test(ua) ? 'Windows' : 'Linux'} browser`;
+};
+
 export async function start() {
   await init();
-  app = new App((kind, json) => {
-    const v = JSON.parse(json);
-    if (kind === 'event') onEvent(v);
-    else core[kind] = v;
-  });
+  app = new App(
+    (kind, json) => {
+      const v = JSON.parse(json);
+      if (kind === 'event') onEvent(v);
+      else if (kind === 'accountEvent') onAccount(v);
+      else core[kind] = v;
+    },
+    location.origin,
+    deviceLabel()
+  );
+  // back from Discord at /?discord=1 (the proof in a cookie only discord/finish gets): the tab that started it finishes it
+  const back = new URLSearchParams(location.search).has('discord'),
+    flow = sessionStorage.discordFlow;
+  delete sessionStorage.discordFlow;
+  if (back) history.replaceState(null, '', location.pathname + location.hash); // not left in the address bar or history
+  if (back && flow) account('discordResume', flow);
+  else delete sessionStorage.discordRejoin;
   app.setSpeaker(iphone && speaker.on);
   // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
   addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
@@ -41,6 +86,21 @@ export async function start() {
 
 /** One command in pf-core's serde form: send('sendChat', {channel, text}). */
 export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
+/** One account command in pf-core's serde form: account('signOut', {everywhere: false}). */
+export const account = (t, c = null) => app.account(JSON.stringify({ t, c }));
+
+/** Sign in with Discord (`link`: confirm an older account's access). From the join card with a room filled in, that room
+ * is joined once Discord confirms (a newcomer under the account's name). */
+export function discordSignIn(link, address, password) {
+  Object.assign(signin, { error: '', notListed: '', going: true });
+  let rejoin = null;
+  try {
+    if (address.trim()) rejoin = roomUrl(location.origin, address) && { address, password }; // only a room this page can join
+  } catch {}
+  if (rejoin) sessionStorage.discordRejoin = JSON.stringify(rejoin); // the round trip through Discord is a new page
+  else delete sessionStorage.discordRejoin;
+  account('discordStart', { link, web: true });
+}
 
 // --- The call's media (pf-wasm's calls): the mic, and on an iPhone the loudspeaker or the earpiece (web.md) ---
 export const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);

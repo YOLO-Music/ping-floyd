@@ -1,17 +1,42 @@
 <script>
-  // The join card: a room name, your name and the room's password, and the rooms joined on this device as rows.
-  import { core, join, saved, forgetRoom } from './core.svelte.js';
+  // The join card: a room name, your name and the room's password, and the rooms joined on this device as rows. On a
+  // private server, signed out, Sign in with Discord leads and the rest folds under "Join a room another way" (today's #who,
+  // #694); signed in, "Signed in as" with Sign out. Names are text, never markup.
+  import { core, signin, join, saved, forgetRoom, account, discordSignIn } from './core.svelte.js';
   import { setTypedPassword } from './page.svelte.js';
 
   let address = $state(localStorage.address ?? '');
   let name = $state(localStorage.name ?? '');
   let password = $state(saved.rooms.find((r) => r.address === localStorage.address)?.password ?? '');
   let error = $state('');
+  let guest = $state(!!localStorage.guest); // "Join a room another way", remembered per device
 
+  const acct = $derived(core.account);
+  const me = $derived(acct.signedIn);
   const phase = $derived(core.room.phase);
+  // a private server refusing this join: a signed-in account from before its list is asked to confirm with Discord
+  const refused = $derived((phase.kind === 'failed' || phase.kind === 'removed') && phase.code === 'privateServer');
+  const relink = $derived(refused && !!me?.relink);
+  const who = $derived(acct.discordOn && acct.private && !me);
+  const folded = $derived(who && !guest && !localStorage.name && !name);
   const status = $derived(
-    !core.ready ? 'Loading…' : phase.kind === 'connecting' ? 'Connecting…' : phase.kind === 'failed' || phase.kind === 'removed' ? phase.message : error
+    !core.ready
+      ? 'Loading…'
+      : acct.discordWaiting
+        ? 'Signing in with Discord…'
+        : phase.kind === 'connecting'
+          ? 'Connecting…'
+          : relink
+            ? 'Sign in with Discord again to confirm your access.'
+            : phase.kind === 'failed' || phase.kind === 'removed'
+                ? phase.message
+                : error || signin.error
   );
+
+  // a new account's name, to change as you like
+  $effect(() => {
+    if (me && !name) name = me.user;
+  });
 
   // a half-typed password holds back an update's reload (a saved one comes back by itself)
   $effect(() => {
@@ -21,7 +46,7 @@
 
   function go(e) {
     e?.preventDefault();
-    error = '';
+    error = signin.error = signin.notListed = '';
     if (!name.trim()) return (error = 'Enter your name.');
     try {
       join(address, name.trim(), password);
@@ -34,17 +59,57 @@
     password = r.password ?? '';
     if (name.trim()) go();
   }
+  function another() {
+    localStorage.guest = '1';
+    guest = true;
+  }
 </script>
+
+{#snippet mark()}
+  <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.865-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.058a.082.082 0 0 0 .031.056 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.291a.074.074 0 0 1 .078-.01c3.927 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .079.009c.12.1.246.198.373.292a.077.077 0 0 1-.007.128 12.3 12.3 0 0 1-1.873.891.077.077 0 0 0-.041.107c.36.698.772 1.363 1.225 1.993a.076.076 0 0 0 .084.029 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.095 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.095 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" /></svg>
+{/snippet}
+
+{#snippet discordButton(link)}
+  <button type="button" class="discord-btn" disabled={signin.going || acct.busy} aria-busy={signin.going} onclick={() => discordSignIn(link, address, password)}>
+    {@render mark()}
+    <span>Sign in with Discord</span>
+  </button>
+{/snippet}
 
 <main class="join">
   <form class="join-card" onsubmit={go}>
     <h1>Ping Floyd</h1>
-    <label>Room <input bind:value={address} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="room name" /></label>
-    <label>Your name <input bind:value={name} autocomplete="nickname" maxlength="32" /></label>
-    <label>Password <input type="password" bind:value={password} autocomplete="current-password" placeholder="if the room has one" /></label>
-    <button class="primary" type="submit" disabled={!core.ready || phase.kind === 'connecting'}>{core.ready ? 'Join' : 'Loading…'}</button>
+    {#if who}
+      <div class="who">
+        {@render discordButton(false)}
+        <p class="note">This server is for invited members. Anyone can run their own: Host in the desktop app.</p>
+        {#if folded}<button type="button" class="text-link" onclick={another}>Join a room another way</button>{/if}
+      </div>
+    {/if}
+    {#if signin.notListed}
+      <section class="not-listed" role="alert">
+        <p>You're not on this server's list. Ask an admin to add <strong>{signin.notListed}</strong>, or host your own room.</p>
+      </section>
+    {/if}
+    {#if me}
+      <p class="acct-line">
+        {#if me.discord}{@render mark()}{/if}
+        <span>Signed in as <strong>{me.user}</strong></span>
+        <button type="button" class="text-link" disabled={acct.busy} onclick={() => account('signOut', { everywhere: false })}>Sign out</button>
+      </p>
+    {/if}
+    {#if acct.discordWaiting}
+      <button type="button" onclick={() => account('discordCancel')}>Cancel</button>
+    {/if}
+    {#if !folded}
+      <label>Room <input bind:value={address} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="room name" /></label>
+      <label>Your name <input bind:value={name} autocomplete="nickname" maxlength="32" /></label>
+      <label>Password <input type="password" bind:value={password} autocomplete="current-password" placeholder="if the room has one" /></label>
+      <button class="primary" type="submit" disabled={!core.ready || !acct.ready || phase.kind === 'connecting' || acct.discordWaiting}>{core.ready && acct.ready ? 'Join' : 'Loading…'}</button>
+    {/if}
     <p class="join-status" role="status">{status}</p>
-    {#if saved.rooms.length}
+    {#if relink}{@render discordButton(true)}{/if}
+    {#if saved.rooms.length && !folded}
       <h2>Your rooms</h2>
       <ul class="rooms">
         {#each saved.rooms as r (r.address)}
@@ -57,3 +122,19 @@
     {/if}
   </form>
 </main>
+
+<style>
+  /* Discord's blurple, the largest thing on the card (today's .discord-btn) */
+  .discord-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 52px; background: #5865f2; color: #fff; font-weight: 600; font-size: 16px; }
+  .discord-btn .mark { width: 24px; height: 24px; color: #fff; }
+  .discord-btn:disabled { opacity: 0.7; }
+  .who { display: grid; gap: 8px; }
+  .note { margin: 0; color: var(--muted); font-size: 13px; }
+  .text-link { background: none; color: #00a8fc; min-height: var(--tap); padding: 0 4px; justify-self: start; }
+  .not-listed { background: var(--bg-2); border-left: 4px solid #f0b232; border-radius: 6px; padding: 10px 12px; }
+  .not-listed p { margin: 0; }
+  .acct-line { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 13px; }
+  .acct-line strong { color: var(--fg); }
+  .acct-line .text-link { margin-left: auto; }
+  .mark { width: 14px; height: 14px; color: #5865f2; }
+</style>
