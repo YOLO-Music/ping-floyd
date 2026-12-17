@@ -15,9 +15,15 @@ const TONE: f32 = 0.25;
 /// The null backend.
 pub(crate) struct Null;
 
+/// The device id of a null device that's "unplugged" 300 ms after its first open in this process (the device-gone
+/// test); every later open runs on.
+pub(crate) const ENDS_ONCE: &str = "null-ends-once";
+
 struct NullStream {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// When it "goes": the device-gone test.
+    ends: Option<Instant>,
 }
 
 impl Backend for Null {
@@ -38,10 +44,13 @@ impl Backend for Null {
 
     fn open(
         &self,
-        _device: &DeviceId,
+        device: &DeviceId,
         config: StreamConfig,
         mut callback: Box<dyn AudioCallback>,
     ) -> Result<Box<dyn Stream>, Error> {
+        static ENDED: AtomicBool = AtomicBool::new(false);
+        let ends =
+            (device.0 == ENDS_ONCE && !ENDED.swap(true, Relaxed)).then(|| Instant::now() + Duration::from_millis(300));
         let frames = config.buffer.frames();
         let rate = config.sample_rate.0.max(1);
         let halt = Arc::new(AtomicBool::new(false));
@@ -76,6 +85,7 @@ impl Backend for Null {
         Ok(Box::new(NullStream {
             stop: halt,
             thread: Some(thread),
+            ends,
         }))
     }
 }
@@ -83,6 +93,10 @@ impl Backend for Null {
 impl Stream for NullStream {
     fn stats(&self) -> StreamStats {
         StreamStats::default()
+    }
+
+    fn ended(&self) -> Option<Error> {
+        self.ends.filter(|t| Instant::now() >= *t).map(|_| Error::DeviceGone)
     }
 }
 

@@ -1,9 +1,12 @@
-//! The app's side: starts `pf-engine`, keeps the state it was sent (the app is the source of truth), and
-//! supervises it (ADR-024): on a crash it restarts it and sends that state again, gives up after more than 3
-//! crashes in a minute (as `native-host.ts` does with pf-host), and bypasses a plug-in that was running at two
-//! crashes in a minute. Audio and meters come through shared memory.
+//! The app's side: starts `pf-engine`, keeps the state it was sent (the app is the source of truth, plus the
+//! plug-in states the engine reports), and supervises it (ADR-024): on a crash or a hang it restarts it and
+//! sends that state again, gives up after more than 3 in a minute (as `native-host.ts` does with pf-host), and
+//! bypasses a plug-in that was running or loading at two crashes in a minute. A device that goes (unplugged, a
+//! driver reset) is opened again with no strike. Audio and meters come through shared memory; the engine's
+//! events come on a pipe of their own, and its stdout and stderr (plug-ins print) go to a capped log.
 
-use std::io::{BufReader, BufWriter};
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::Ordering::Acquire;
@@ -12,12 +15,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use pf_audio::Level;
+use pf_audio::{Level, MAX_STRIPS};
+use pf_plugins::PluginState;
 
 use crate::Error;
-use crate::os::{self, Mapping};
-use crate::shm::untag;
-use crate::wire::{self, DeviceSpec, EngineEvent, LIVE_PLUGINS, LivePlugins, Request, StripSpec};
+use crate::host::set_state;
+use crate::os::{self, Job, Mapping};
+use crate::wire::{self, DeviceSpec, EngineEvent, LIVE_PLUGINS, LivePlugins, MAX_MESSAGE, Request, StripSpec};
 
 /// Crashes this close together count toward giving up and toward blaming a plug-in.
 const WINDOW: Duration = Duration::from_secs(60);
@@ -29,13 +33,26 @@ const RESTART_DELAY: Duration = Duration::from_millis(200);
 const QUIT_GRACE: Duration = Duration::from_secs(1);
 /// How often the supervisor looks at the process.
 const POLL: Duration = Duration::from_millis(20);
+/// A main thread that stops beating this long is hung (a plug-in deadlocked), and so is an audio thread stuck
+/// this long inside a plug-in.
+const HANG: Duration = Duration::from_secs(2);
+/// The same while it loads a plug-in (an amp sim takes seconds), opens a device or starts up.
+const SLOW_HANG: Duration = Duration::from_secs(20);
+/// After a device goes: the first try to open it again, then one every [`REOPEN_EVERY`], [`REOPEN_TRIES`] in all.
+const REOPEN_DELAY: Duration = Duration::from_millis(500);
+const REOPEN_EVERY: Duration = Duration::from_secs(2);
+const REOPEN_TRIES: u32 = 15;
+/// The engine's stdout and stderr kept in `engine.log`, per app run.
+const LOG_MAX: u64 = 1 << 20;
+/// The file naming the shared block in use, so the next start can remove one a crashed app left (Mac).
+const SHM_NAME: &str = "engine-shm";
 
 /// How to start the engine.
 #[derive(Clone, Debug)]
 pub struct Config {
     /// The `pf-engine` binary: beside the app's on Windows, in the bundle's `Contents/MacOS` on Mac.
     pub exe: PathBuf,
-    /// Where the engine keeps `last-plugins.json`.
+    /// Where the engine keeps `last-plugins.json`, and the client `engine.log`.
     pub state_dir: PathBuf,
     /// More arguments (tests pass `--test-inserts`).
     pub args: Vec<String>,
@@ -44,14 +61,15 @@ pub struct Config {
 /// What the client tells the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
-    /// From the engine.
+    /// From the engine; also a request the client refused (`Failed` with `what: "request"`: too big to send, or
+    /// past 16 strips).
     Engine(EngineEvent),
-    /// The engine stopped by itself; it's being restarted.
+    /// The engine stopped by itself or hung; it's being restarted.
     Restarting,
     /// It's back, with the full state sent again.
     Restarted,
-    /// A plug-in was running at two crashes in a minute, so its slot was bypassed (and isn't loaded). The UI
-    /// names it and offers to turn it back on with [`Request::Bypass`] `on: false`.
+    /// A plug-in was running or loading at two crashes in a minute, so its slot was bypassed (and isn't loaded).
+    /// The UI names it and offers to turn it back on with [`Request::Bypass`] `on: false`.
     Bypassed {
         /// The strip.
         strip: usize,
@@ -81,22 +99,31 @@ struct Inner {
     /// The running engine's process id.
     pid: Option<u32>,
     quitting: bool,
-    /// Set by an `Open` after the supervisor gave up: start again.
+    /// Set by an `Open` while the supervisor gave up: start again.
     revive: bool,
+    /// The events pipe fell out of step: the engine is restarted.
+    broken: bool,
+    /// The device went: when to try opening it again, and how many tries so far (0: not reopening).
+    reopen_at: Option<Instant>,
+    reopen_tries: u32,
 }
 
 /// The running engine, from the app's side.
 pub struct Client {
     inner: Arc<Mutex<Inner>>,
     shared: Arc<Mapping>,
+    notices: Sender<Notice>,
     supervisor: Option<JoinHandle<()>>,
     call: Option<CallReader>,
+    instrument: Option<CallReader>,
     friends: Option<FriendsWriter>,
 }
 
-/// Reads the engine's call bus: interleaved stereo at 48 kHz, for the call's 10 ms frames (pf-rtc). One reader.
+/// Reads one of the engine's tracks to friends (the call bus, or the instrument track): interleaved stereo at
+/// 48 kHz, for the call's 10 ms frames (pf-rtc). One reader each.
 pub struct CallReader {
     shared: Arc<Mapping>,
+    instrument: bool,
 }
 
 /// Writes friends' received audio for the engine to play on the monitor pair: interleaved stereo at 48 kHz.
@@ -112,47 +139,96 @@ impl Client {
     /// Makes the shared memory and starts the engine. Notices arrive on the receiver.
     pub fn start(config: Config) -> Result<(Self, Receiver<Notice>), Error> {
         std::fs::create_dir_all(&config.state_dir)?;
-        let name = os::unique_name();
-        let shared = Arc::new(Mapping::create(&name)?);
+        let named = config.state_dir.join(SHM_NAME);
+        if let Ok(old) = std::fs::read_to_string(&named) {
+            os::unlink_stale(old.trim());
+        }
+        let (name, shared) = os::create_fresh()?;
+        let _ = std::fs::write(&named, &name); // best effort: only Mac's cleanup reads it
+        let shared = Arc::new(shared);
+        let log = Arc::new(Mutex::new(Log {
+            file: File::create(config.state_dir.join("engine.log"))?,
+            written: 0,
+        }));
+        let job = Job::new()?;
         let inner = Arc::new(Mutex::new(Inner {
             state: State::default(),
             stdin: None,
             pid: None,
             quitting: false,
             revive: false,
+            broken: false,
+            reopen_at: None,
+            reopen_tries: 0,
         }));
         let (tx, rx) = mpsc::channel();
         let supervisor = {
-            let (inner, shared) = (Arc::clone(&inner), Arc::clone(&shared));
+            let run = Supervisor {
+                config,
+                shm: name,
+                inner: Arc::clone(&inner),
+                shared: Arc::clone(&shared),
+                notices: tx.clone(),
+                job,
+                log,
+            };
             std::thread::Builder::new()
                 .name("pf-engine-supervisor".into())
-                .spawn(move || supervise(&config, &name, &inner, &shared, &tx))?
+                .spawn(move || run.supervise())?
+        };
+        let reader = |instrument| CallReader {
+            shared: Arc::clone(&shared),
+            instrument,
         };
         let client = Self {
-            call: Some(CallReader {
-                shared: Arc::clone(&shared),
-            }),
+            call: Some(reader(false)),
+            instrument: Some(reader(true)),
             friends: Some(FriendsWriter {
                 shared: Arc::clone(&shared),
             }),
             inner,
             shared,
+            notices: tx,
             supervisor: Some(supervisor),
         };
         Ok((client, rx))
     }
 
     /// Sends a request, after keeping what it changes for a restart. Sent to no engine (between restarts),
-    /// it still lands with the restart's full state.
+    /// it still lands with the restart's full state. One the engine couldn't take (too big to send, or one that
+    /// would make the restart's state too big, or past 16 strips) is refused with a `Failed` notice and kept out
+    /// of the state, so it can't turn into a crash loop.
     pub fn send(&self, request: &Request) {
+        let body = match wire::encode(request) {
+            Ok(body) => body,
+            Err(e) => return self.refuse(request, e.to_string()),
+        };
         let mut g = lock(&self.inner);
+        if let Err(reason) = g.state.admits(request) {
+            drop(g);
+            return self.refuse(request, reason);
+        }
         g.state.apply(request);
         if matches!(request, Request::Open { .. }) {
             g.revive = true;
+            g.reopen_tries = 0;
+            g.reopen_at = None;
         }
         if let Some(stdin) = &mut g.stdin {
-            let _ = wire::write(stdin, request); // a dead pipe: the restart sends the state
+            let _ = wire::write_body(stdin, &body); // a dead pipe: the restart sends the state
         }
+    }
+
+    fn refuse(&self, request: &Request, reason: String) {
+        let at = match request {
+            Request::Place { strip, slot, .. } => Some((*strip, *slot)),
+            _ => None,
+        };
+        let _ = self.notices.send(Notice::Engine(EngineEvent::Failed {
+            what: "request".into(),
+            at,
+            reason,
+        }));
     }
 
     /// The engine process's id while one runs (the bench measures it; tests kill it).
@@ -160,9 +236,14 @@ impl Client {
         lock(&self.inner).pid
     }
 
-    /// The call bus's reader; `None` once taken.
+    /// The call bus's reader (the voice track); `None` once taken.
     pub fn call_reader(&mut self) -> Option<CallReader> {
         self.call.take()
+    }
+
+    /// The instrument track's reader (every Low latency strip, [`StripSpec::instrument`]); `None` once taken.
+    pub fn instrument_reader(&mut self) -> Option<CallReader> {
+        self.instrument.take()
     }
 
     /// Friends' audio's writer; `None` once taken.
@@ -175,7 +256,7 @@ impl Client {
         self.shared.meters.strip(strip)
     }
 
-    /// The call bus's peak since the last read.
+    /// The louder of the two tracks to friends' peak since the last read.
     pub fn call_peak(&self) -> f32 {
         self.shared.meters.call_peak()
     }
@@ -205,14 +286,22 @@ impl Drop for Client {
 }
 
 impl CallReader {
-    /// Reads up to `out.len()` samples; returns how many.
-    pub fn read(&mut self, out: &mut [f32]) -> usize {
-        self.shared.call.pop(out)
+    fn ring(&self) -> &crate::shm::Ring {
+        if self.instrument {
+            &self.shared.instrument
+        } else {
+            &self.shared.call
+        }
     }
 
-    /// Samples waiting.
+    /// Reads up to `out.len()` samples; returns how many.
+    pub fn read(&mut self, out: &mut [f32]) -> usize {
+        self.ring().pop(out)
+    }
+
+    /// Samples waiting: never more than the ring holds, whatever the engine wrote.
     pub fn available(&self) -> usize {
-        self.shared.call.available()
+        self.ring().available()
     }
 }
 
@@ -228,7 +317,33 @@ impl FriendsWriter {
     }
 }
 
+/// Whether strips this big still go to a restarted engine in one message.
+fn fits(strips: &[StripSpec]) -> Result<(), String> {
+    let len = serde_json::to_vec(strips).map_err(|e| e.to_string())?.len();
+    if len + 64 > MAX_MESSAGE {
+        return Err(format!(
+            "the strips' plug-in states come to {} MB, over the {} MB a restart can send",
+            len >> 20,
+            MAX_MESSAGE >> 20
+        ));
+    }
+    Ok(())
+}
+
 impl State {
+    /// Refuses what the engine couldn't take again after a restart.
+    fn admits(&self, request: &Request) -> Result<(), String> {
+        match request {
+            Request::Strips { strips } if strips.len() > MAX_STRIPS => Err(format!("more than {MAX_STRIPS} strips")),
+            Request::Place { insert: Some(_), .. } => {
+                let mut next = self.clone();
+                next.apply(request);
+                fits(&next.strips)
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn apply(&mut self, request: &Request) {
         match request {
             Request::Open { device } => self.device = Some(device.clone()),
@@ -252,6 +367,32 @@ impl State {
                     s.bypass = *on;
                 }
             }
+            Request::Reorder { strip, order } => {
+                let valid = order.len() == pf_audio::SLOTS && {
+                    let mut seen = [false; pf_audio::SLOTS];
+                    order
+                        .iter()
+                        .all(|&i| i < pf_audio::SLOTS && !std::mem::replace(&mut seen[i], true))
+                };
+                if let Some(s) = self.strips.get_mut(*strip).filter(|_| valid) {
+                    s.slots.resize(pf_audio::SLOTS.max(s.slots.len()), None);
+                    let mut old: Vec<_> = s.slots.drain(..pf_audio::SLOTS).collect();
+                    let rest = std::mem::take(&mut s.slots);
+                    s.slots = order.iter().map(|&i| old[i].take()).chain(rest).collect();
+                }
+            }
+            Request::Move { from, to } => {
+                let ok = |(s, k): (usize, usize)| s < self.strips.len() && k < pf_audio::SLOTS;
+                if ok(*from) && ok(*to) {
+                    for (s, _) in [from, to] {
+                        let slots = &mut self.strips[*s].slots;
+                        slots.resize(pf_audio::SLOTS.max(slots.len()), None);
+                    }
+                    let a = self.strips[from.0].slots[from.1].take();
+                    let b = std::mem::replace(&mut self.strips[to.0].slots[to.1], a);
+                    self.strips[from.0].slots[from.1] = b;
+                }
+            }
             Request::Devices { .. } | Request::OpenEditor { .. } => {}
         }
     }
@@ -273,167 +414,557 @@ impl State {
         }
         all
     }
-}
 
-fn spawn(config: &Config, shm: &str) -> std::io::Result<Child> {
-    let mut command = Command::new(&config.exe);
-    command
-        .arg("--shm")
-        .arg(shm)
-        .arg("--state")
-        .arg(&config.state_dir)
-        .args(&config.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up from a GUI app
+    /// Keeps a plug-in state the engine reported, unless the slot holds another plug-in by now, or it would make
+    /// the restart's state too big to send.
+    fn keep_state(&mut self, strip: usize, slot: usize, uid: &str, state: &PluginState) -> Result<(), String> {
+        let Some(s) = self.slot(strip, slot).filter(|s| s.uid == uid) else {
+            return Ok(());
+        };
+        let was = s.insert.clone();
+        set_state(&mut s.insert, state);
+        let fit = fits(&self.strips);
+        if fit.is_err()
+            && let Some(s) = self.slot(strip, slot)
+        {
+            s.insert = was;
+        }
+        fit
     }
-    command.spawn()
 }
 
-/// The supervisor thread: one engine process after another until the client quits or it gives up.
-fn supervise(config: &Config, shm: &str, inner: &Mutex<Inner>, shared: &Mapping, notices: &Sender<Notice>) {
-    let mut crashes: Vec<Instant> = Vec::new();
-    let mut strikes: Vec<(Instant, (usize, usize), String)> = Vec::new();
-    let mut restarted = false;
-    loop {
-        let mut child = match spawn(config, shm) {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = notices.send(Notice::SpawnFailed(e.to_string()));
+/// `engine.log`: what the engine's plug-ins print, up to [`LOG_MAX`] a run of the app; the rest is read and
+/// dropped, so a chatty plug-in never blocks the engine on a full pipe.
+struct Log {
+    file: File,
+    written: u64,
+}
+
+fn drain_to_log(mut from: impl Read + Send + 'static, log: Arc<Mutex<Log>>) {
+    let _ = std::thread::Builder::new().name("pf-engine-log".into()).spawn(move || {
+        let mut buf = [0; 8_192];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 {
                 return;
             }
-        };
-        if let Some(stdout) = child.stdout.take() {
-            let notices = notices.clone();
-            let _ = std::thread::Builder::new()
-                .name("pf-engine-events".into())
-                .spawn(move || {
-                    let mut stdout = BufReader::new(stdout);
-                    while let Ok(Some(event)) = wire::read::<EngineEvent>(&mut stdout) {
-                        if notices.send(Notice::Engine(event)).is_err() {
-                            return;
-                        }
-                    }
-                });
+            let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
+            let room = usize::try_from(LOG_MAX.saturating_sub(log.written)).unwrap_or(usize::MAX);
+            let take = n.min(room);
+            if take > 0 && log.file.write_all(&buf[..take]).is_ok() {
+                log.written += take as u64;
+            }
         }
+    });
+}
+
+/// How an engine process ended.
+enum End {
+    /// The client quit.
+    Quit,
+    /// By itself: a crash.
+    Exited,
+    /// Killed for hanging, or for a broken events pipe.
+    Hung,
+}
+
+struct Supervisor {
+    config: Config,
+    shm: String,
+    inner: Arc<Mutex<Inner>>,
+    shared: Arc<Mapping>,
+    notices: Sender<Notice>,
+    job: Job,
+    log: Arc<Mutex<Log>>,
+}
+
+impl Supervisor {
+    fn spawn(&self) -> std::io::Result<Child> {
+        let (events, writer, arg) = os::events_pipe()?;
+        let mut command = Command::new(&self.config.exe);
+        command
+            .arg("--shm")
+            .arg(&self.shm)
+            .arg("--events")
+            .arg(arg)
+            .arg("--state")
+            .arg(&self.config.state_dir)
+            .args(&self.config.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
         {
-            let mut g = lock(inner);
-            let mut stdin = child.stdin.take().map(BufWriter::new);
-            if let Some(pipe) = &mut stdin {
-                for request in g.state.requests() {
-                    let _ = wire::write(pipe, &request);
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up from a GUI app
+        }
+        let mut child = command.spawn()?;
+        drop(writer); // the child's copy only: the reader ends when the engine does
+        let _ = self.job.assign(&child);
+        if let Ok(mut log) = self.log.lock() {
+            let _ = writeln!(log.file, "--- pf-engine {} started", child.id());
+        }
+        if let Some(out) = child.stdout.take() {
+            drain_to_log(out, Arc::clone(&self.log));
+        }
+        if let Some(err) = child.stderr.take() {
+            drain_to_log(err, Arc::clone(&self.log));
+        }
+        let (inner, notices) = (Arc::clone(&self.inner), self.notices.clone());
+        let _ = std::thread::Builder::new()
+            .name("pf-engine-events".into())
+            .spawn(move || read_events(events, &inner, &notices));
+        Ok(child)
+    }
+
+    /// One engine process after another until the client quits or it gives up.
+    fn supervise(&self) {
+        let mut crashes: Vec<Instant> = Vec::new();
+        let mut strikes: Vec<Strike> = Vec::new();
+        let mut restarted = false;
+        loop {
+            if lock(&self.inner).quitting {
+                return;
+            }
+            let mut child = match self.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = self.notices.send(Notice::SpawnFailed(e.to_string()));
+                    return;
+                }
+            };
+            {
+                let mut g = lock(&self.inner);
+                let mut stdin = child.stdin.take().map(BufWriter::new);
+                if let Some(pipe) = &mut stdin {
+                    for request in g.state.requests() {
+                        let _ = wire::write(pipe, &request);
+                    }
+                }
+                g.stdin = stdin;
+                g.pid = Some(child.id());
+                g.broken = false;
+                g.reopen_at = None;
+                g.reopen_tries = 0;
+            }
+            if restarted {
+                let _ = self.notices.send(Notice::Restarted);
+            }
+
+            let end = self.watch(&mut child);
+            let pid = {
+                let mut g = lock(&self.inner);
+                g.stdin = None;
+                g.pid.take()
+            };
+            if matches!(end, End::Quit) {
+                return;
+            }
+
+            // A crash or a hang: count it, blame the plug-in it was in, restart (or give up).
+            let now = Instant::now();
+            crashes.retain(|t| now - *t < WINDOW);
+            crashes.push(now);
+            if let Some(culprit) = self.culprit(pid) {
+                self.blame(culprit, now, &mut strikes);
+            }
+            if crashes.len() > MAX_CRASHES {
+                let _ = self.notices.send(Notice::GaveUp);
+                crashes.clear();
+                lock(&self.inner).revive = false; // only an Open from now on starts it again
+                if !self.wait_for_revive() {
+                    return;
+                }
+            } else {
+                let _ = self.notices.send(Notice::Restarting);
+                let until = Instant::now() + RESTART_DELAY;
+                while Instant::now() < until {
+                    if lock(&self.inner).quitting {
+                        return;
+                    }
+                    std::thread::sleep(POLL);
                 }
             }
-            g.stdin = stdin;
-            g.pid = Some(child.id());
-            g.revive = false;
+            restarted = true;
         }
-        if restarted {
-            let _ = notices.send(Notice::Restarted);
-        }
+    }
 
-        if watch(&mut child, inner) {
-            return; // the client quit
+    /// Waits for the process to end, killing it if it hangs; sends the device's reopening when it's due.
+    fn watch(&self, child: &mut Child) -> End {
+        let shared = &self.shared;
+        let mut quit_at = None;
+        let start_beat = shared.beat.load(Acquire);
+        let (mut beat, mut beat_at, mut beating) = (start_beat, Instant::now(), false);
+        let (mut blocks, mut blocks_at) = (shared.blocks.load(Acquire), Instant::now());
+        loop {
+            if let Ok(Some(_)) | Err(_) = child.try_wait() {
+                return if quit_at.is_some() { End::Quit } else { End::Exited };
+            }
+            let broken = {
+                let mut g = lock(&self.inner);
+                if quit_at.is_none() && g.quitting {
+                    quit_at = Some(Instant::now());
+                }
+                if g.reopen_at.is_some_and(|t| Instant::now() >= t) {
+                    g.reopen_at = None;
+                    if let Some(device) = g.state.device.clone()
+                        && let Some(stdin) = &mut g.stdin
+                    {
+                        let _ = wire::write(stdin, &Request::Open { device });
+                    }
+                }
+                g.broken
+            };
+            if quit_at.is_some_and(|t| t.elapsed() > QUIT_GRACE) {
+                kill(child); // a plug-in hung its device's close
+                return End::Quit;
+            }
+            let now = Instant::now();
+            let b = shared.beat.load(Acquire);
+            if b != beat {
+                (beat, beat_at, beating) = (b, now, true);
+            }
+            let n = shared.blocks.load(Acquire);
+            if n != blocks {
+                (blocks, blocks_at) = (n, now);
+            }
+            let busy = !beating || shared.loading.load(Acquire) != 0 || shared.slow.load(Acquire) != 0;
+            let main_hung = now - beat_at > if busy { SLOW_HANG } else { HANG };
+            let audio_hung = shared.running.load(Acquire) != 0 && now - blocks_at > HANG;
+            if quit_at.is_none() && (broken || main_hung || audio_hung) {
+                kill(child);
+                return End::Hung;
+            }
+            std::thread::sleep(POLL);
         }
+    }
+
+    /// The plug-in instance the crash marker names, if the file the dead engine wrote knows it. A load names a
+    /// crash before a block does: the main thread loads while the audio thread runs the others. Both markers are
+    /// cleared, so one crash is one strike even if the next engine dies before it clears them.
+    fn culprit(&self, pid: Option<u32>) -> Option<wire::LivePlugin> {
+        let loading = self.shared.loading.swap(0, Acquire);
+        let running = self.shared.running.swap(0, Acquire);
+        let id = if loading != 0 { loading } else { running };
+        let live: LivePlugins = std::fs::read(self.config.state_dir.join(LIVE_PLUGINS))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())?;
+        (Some(live.pid) == pid).then(|| live.find(id).cloned()).flatten()
+    }
+
+    /// The plug-in gets a strike; its second in a minute at the same slot bypasses it there, if it's still the
+    /// one in that slot.
+    fn blame(&self, plugin: wire::LivePlugin, now: Instant, strikes: &mut Vec<Strike>) {
+        strikes.retain(|s| now - s.at < WINDOW);
+        let again = strikes.iter().any(|s| s.slot == plugin.at && s.uid == plugin.uid);
+        if !again {
+            strikes.push(Strike {
+                at: now,
+                slot: plugin.at,
+                uid: plugin.uid,
+            });
+            return;
+        }
+        let Some((strip, slot)) = plugin.at else { return };
+        strikes.retain(|s| s.slot != plugin.at);
         {
-            let mut g = lock(inner);
-            g.stdin = None;
-            g.pid = None;
+            let mut g = lock(&self.inner);
+            let Some(spec) = g.state.slot(strip, slot).filter(|s| s.uid == plugin.uid) else {
+                return;
+            };
+            spec.bypass = true;
         }
+        let _ = self.notices.send(Notice::Bypassed {
+            strip,
+            slot,
+            name: plugin.name,
+        });
+    }
 
-        // A crash: count it, blame what was running, restart (or give up).
-        let now = Instant::now();
-        crashes.retain(|t| now - *t < WINDOW);
-        crashes.push(now);
-        let marker = shared.running.load(Acquire);
-        let marker = if marker == 0 {
-            shared.loading.load(Acquire)
-        } else {
-            marker
-        };
-        if let Some(at) = untag(marker) {
-            blame(config, at, now, &mut strikes, inner, notices);
+    /// After giving up: waits until the app opens a device again (true) or quits (false).
+    fn wait_for_revive(&self) -> bool {
+        loop {
+            {
+                let g = lock(&self.inner);
+                if g.quitting {
+                    return false;
+                }
+                if g.revive {
+                    return true;
+                }
+            }
+            std::thread::sleep(POLL);
         }
-        if crashes.len() > MAX_CRASHES {
-            let _ = notices.send(Notice::GaveUp);
-            crashes.clear();
-            if !wait_for_revive(inner) {
+    }
+}
+
+/// A crash blamed on a plug-in.
+struct Strike {
+    at: Instant,
+    slot: Option<(usize, usize)>,
+    uid: String,
+}
+
+fn kill(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// The engine's events, until its pipe ends: kept where they change the state, then passed on to the app.
+fn read_events(events: std::io::PipeReader, inner: &Mutex<Inner>, notices: &Sender<Notice>) {
+    let mut events = BufReader::new(events);
+    loop {
+        let event = match wire::read::<EngineEvent>(&mut events) {
+            Ok(Some(event)) => event,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue, // in step still: skip it
+            Ok(None) => return,
+            Err(_) => {
+                // out of step: restart the engine, and keep reading so it never blocks meanwhile
+                lock(inner).broken = true;
+                let _ = std::io::copy(&mut events, &mut std::io::sink());
                 return;
             }
-        } else {
-            let _ = notices.send(Notice::Restarting);
-            std::thread::sleep(RESTART_DELAY);
-        }
-        restarted = true;
-    }
-}
-
-/// Waits for the process to end; true when it ended because the client quit.
-fn watch(child: &mut Child, inner: &Mutex<Inner>) -> bool {
-    let mut quit_at = None;
-    loop {
-        if let Ok(Some(_)) | Err(_) = child.try_wait() {
-            return quit_at.is_some();
-        }
-        if quit_at.is_none() && lock(inner).quitting {
-            quit_at = Some(Instant::now());
-        }
-        if quit_at.is_some_and(|t| t.elapsed() > QUIT_GRACE) {
-            let _ = child.kill(); // a plug-in hung its device's close
-            let _ = child.wait();
-            return true;
-        }
-        std::thread::sleep(POLL);
-    }
-}
-
-/// After giving up: waits until the app opens a device again (true) or quits (false).
-fn wait_for_revive(inner: &Mutex<Inner>) -> bool {
-    loop {
+        };
+        let mut refused = None;
         {
-            let g = lock(inner);
-            if g.quitting {
-                return false;
-            }
-            if g.revive {
-                return true;
+            let mut g = lock(inner);
+            match &event {
+                EngineEvent::State {
+                    strip,
+                    slot,
+                    uid,
+                    component,
+                    controller,
+                } => {
+                    let state = PluginState {
+                        component: component.clone(),
+                        controller: controller.clone(),
+                    };
+                    if let Err(reason) = g.state.keep_state(*strip, *slot, uid, &state) {
+                        refused = Some(EngineEvent::Failed {
+                            what: "state".into(),
+                            at: Some((*strip, *slot)),
+                            reason,
+                        });
+                    }
+                }
+                EngineEvent::Ended { .. } => {
+                    g.reopen_tries = 1;
+                    g.reopen_at = Some(Instant::now() + REOPEN_DELAY);
+                }
+                EngineEvent::Opened { .. } => {
+                    g.reopen_tries = 0;
+                    g.reopen_at = None;
+                }
+                EngineEvent::Failed { what, .. } if what == "open" && g.reopen_tries > 0 => {
+                    if g.reopen_tries < REOPEN_TRIES {
+                        g.reopen_tries += 1;
+                        g.reopen_at = Some(Instant::now() + REOPEN_EVERY);
+                    } else {
+                        g.reopen_tries = 0;
+                    }
+                }
+                _ => {}
             }
         }
-        std::thread::sleep(POLL);
+        if notices.send(Notice::Engine(event)).is_err() {
+            return;
+        }
+        if let Some(refused) = refused {
+            let _ = notices.send(Notice::Engine(refused));
+        }
     }
 }
 
-/// The plug-in in the slot the crash marker names gets a strike; its second in a minute bypasses it.
-fn blame(
-    config: &Config,
-    at: (usize, usize),
-    now: Instant,
-    strikes: &mut Vec<(Instant, (usize, usize), String)>,
-    inner: &Mutex<Inner>,
-    notices: &Sender<Notice>,
-) {
-    let live: LivePlugins = std::fs::read(config.state_dir.join(LIVE_PLUGINS))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    let Some(plugin) = live.at(at.0, at.1) else { return };
-    strikes.retain(|(t, _, _)| now - *t < WINDOW);
-    let again = strikes.iter().any(|(_, a, uid)| *a == at && *uid == plugin.uid);
-    if !again {
-        strikes.push((now, at, plugin.uid.clone()));
-        return;
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use super::State;
+    use crate::wire::{InputSpec, InsertSpec, MixSpec, Request, SlotSpec, StripSpec};
+
+    fn strip() -> StripSpec {
+        StripSpec {
+            input: InputSpec::Mono(0),
+            mix: MixSpec::default(),
+            slots: Vec::new(),
+            instrument: false,
+        }
     }
-    strikes.retain(|(_, a, _)| *a != at);
-    if let Some(slot) = lock(inner).state.slot(at.0, at.1) {
-        slot.bypass = true;
+
+    fn vst3(uid: &str, bytes: usize) -> SlotSpec {
+        SlotSpec {
+            uid: uid.into(),
+            name: uid.into(),
+            insert: InsertSpec::Vst3 {
+                bundle: "x.vst3".into(),
+                class: "0".repeat(32),
+                component: vec![7; bytes],
+                controller: Vec::new(),
+            },
+            bypass: false,
+        }
     }
-    let _ = notices.send(Notice::Bypassed {
-        strip: at.0,
-        slot: at.1,
-        name: plugin.name.clone(),
-    });
+
+    #[test]
+    fn a_place_that_would_make_the_restart_too_big_is_refused_and_17_strips_too() {
+        let mut state = State::default();
+        state.apply(&Request::Strips {
+            strips: vec![strip(), strip()],
+        });
+        let big = |slot| Request::Place {
+            strip: 0,
+            slot,
+            insert: Some(vst3("big", 30 << 20)),
+        };
+        assert!(state.admits(&big(0)).is_ok(), "one fits");
+        state.apply(&big(0));
+        assert!(
+            state.admits(&big(1)).is_err(),
+            "two don't: the restart's Strips would be refused"
+        );
+        let many = Request::Strips {
+            strips: vec![strip(); 17],
+        };
+        assert!(state.admits(&many).is_err());
+    }
+
+    #[test]
+    fn a_reported_state_lands_only_on_the_plugin_it_came_from() {
+        let mut state = State::default();
+        let mut s = strip();
+        s.slots = vec![Some(vst3("amp", 1))];
+        state.apply(&Request::Strips { strips: vec![s] });
+        let new = pf_plugins::PluginState {
+            component: vec![1, 2, 3],
+            controller: vec![4],
+        };
+        assert!(state.keep_state(0, 0, "other", &new).is_ok());
+        assert_eq!(state.strips[0].slots[0], Some(vst3("amp", 1)), "another uid: ignored");
+        assert!(state.keep_state(0, 0, "amp", &new).is_ok());
+        let Some(Some(SlotSpec {
+            insert: InsertSpec::Vst3 {
+                component, controller, ..
+            },
+            ..
+        })) = state.strips[0].slots.first()
+        else {
+            panic!("no slot");
+        };
+        assert_eq!(
+            (component.as_slice(), controller.as_slice()),
+            (&[1, 2, 3][..], &[4][..])
+        );
+    }
+
+    #[test]
+    fn reorder_and_move_keep_the_restart_state_in_step_with_the_engine() {
+        let mut state = State::default();
+        let mut a = strip();
+        a.slots = vec![Some(vst3("a0", 0)), Some(vst3("a1", 0))];
+        state.apply(&Request::Strips {
+            strips: vec![a, strip()],
+        });
+        let mut order: Vec<usize> = (0..pf_audio::SLOTS).collect();
+        order.swap(0, 1);
+        state.apply(&Request::Reorder { strip: 0, order });
+        let uid = |st: &State, s: usize, k: usize| st.strips[s].slots.get(k).cloned().flatten().map(|x| x.uid);
+        assert_eq!(uid(&state, 0, 0).as_deref(), Some("a1"));
+        state.apply(&Request::Move {
+            from: (0, 0),
+            to: (1, 3),
+        });
+        assert_eq!(uid(&state, 0, 0), None);
+        assert_eq!(uid(&state, 1, 3).as_deref(), Some("a1"));
+        state.apply(&Request::Reorder {
+            strip: 0,
+            order: vec![0, 0],
+        });
+        assert_eq!(uid(&state, 0, 1).as_deref(), Some("a0"), "a bad order changes nothing");
+    }
+
+    #[test]
+    fn a_garbage_marker_doesnt_panic_the_supervisor() {
+        let dir = std::env::temp_dir().join(format!("pf-engine-marker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (name, shared) = crate::os::create_fresh().unwrap();
+        let shared = Arc::new(shared);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let sup = super::Supervisor {
+            config: super::Config {
+                exe: "none".into(),
+                state_dir: dir.clone(),
+                args: Vec::new(),
+            },
+            shm: name,
+            inner: Arc::new(std::sync::Mutex::new(super::Inner {
+                state: State::default(),
+                stdin: None,
+                pid: None,
+                quitting: false,
+                revive: false,
+                broken: false,
+                reopen_at: None,
+                reopen_tries: 0,
+            })),
+            shared: Arc::clone(&shared),
+            notices: tx,
+            job: crate::os::Job::new().unwrap(),
+            log: Arc::new(std::sync::Mutex::new(super::Log {
+                file: std::fs::File::create(dir.join("engine.log")).unwrap(),
+                written: 0,
+            })),
+        };
+        std::fs::write(dir.join(super::LIVE_PLUGINS), b"{\"pid\":7,\"plugins\":[]}").unwrap();
+        for marker in [1, 255, 256, u32::MAX] {
+            shared.running.store(marker, Relaxed);
+            assert!(sup.culprit(Some(7)).is_none());
+            assert_eq!(shared.running.load(Relaxed), 0, "cleared once read");
+        }
+        std::fs::write(dir.join(super::LIVE_PLUGINS), b"not json").unwrap();
+        shared.loading.store(3, Relaxed);
+        assert!(sup.culprit(Some(7)).is_none());
+    }
+
+    #[test]
+    fn a_load_names_the_crash_before_a_running_block() {
+        let dir = std::env::temp_dir().join(format!("pf-engine-culprit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (name, shared) = crate::os::create_fresh().unwrap();
+        let shared = Arc::new(shared);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let sup = super::Supervisor {
+            config: super::Config {
+                exe: "none".into(),
+                state_dir: dir.clone(),
+                args: Vec::new(),
+            },
+            shm: name,
+            inner: Arc::new(std::sync::Mutex::new(super::Inner {
+                state: State::default(),
+                stdin: None,
+                pid: None,
+                quitting: false,
+                revive: false,
+                broken: false,
+                reopen_at: None,
+                reopen_tries: 0,
+            })),
+            shared: Arc::clone(&shared),
+            notices: tx,
+            job: crate::os::Job::new().unwrap(),
+            log: Arc::new(std::sync::Mutex::new(super::Log {
+                file: std::fs::File::create(dir.join("engine.log")).unwrap(),
+                written: 0,
+            })),
+        };
+        let live = r#"{"pid":7,"plugins":[{"id":1,"uid":"amp","name":"Amp","at":[0,0]},
+            {"id":2,"uid":"new","name":"New","at":[0,1]}]}"#;
+        std::fs::write(dir.join(super::LIVE_PLUGINS), live).unwrap();
+        shared.running.store(1, Relaxed);
+        shared.loading.store(2, Relaxed);
+        assert_eq!(sup.culprit(Some(7)).map(|p| p.uid).as_deref(), Some("new"));
+        shared.running.store(1, Relaxed);
+        assert_eq!(sup.culprit(Some(8)), None, "another engine's file names nothing");
+    }
 }
