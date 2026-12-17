@@ -17,7 +17,7 @@ use pf_proto::{Ms, MsgId, Reply, Src};
 use super::{ERROR, PANEL, Shell, time};
 use crate::widgets::{MenuItem, TextInput};
 
-const MUTED: u32 = 0x00a6_adc8;
+pub(super) const MUTED: u32 = 0x00a6_adc8;
 const ACCENT: u32 = 0x0089_b4fa;
 const HOVER: u32 = 0x0028_2839;
 
@@ -564,14 +564,14 @@ impl Shell {
     }
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// A row to pick in a dialog's list.
-fn pick_row(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+pub(super) fn pick_row(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .role(Role::Button)

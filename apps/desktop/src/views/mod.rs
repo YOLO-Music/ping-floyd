@@ -373,6 +373,7 @@ impl Shell {
             let name = shell.saved.name.clone();
             shell.join(&name, &r.address, &r.password, true, cx);
         }
+        Self::start_reminders(cx);
         shell
     }
 

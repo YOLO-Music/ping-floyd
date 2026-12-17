@@ -87,6 +87,17 @@ impl Shell {
                     .px_2()
                     .child("📌")
                     .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
+            )
+            .child(
+                div()
+                    .id("saved-btn")
+                    .role(Role::Button)
+                    .aria_label("Saved")
+                    .focusable()
+                    .tab_stop(true)
+                    .px_2()
+                    .child("🔖")
+                    .on_click(cx.listener(|s, _, w, cx| s.saved_dialog(w, cx))),
             );
         let messages = self.render_messages(cx);
         let mut main = div()
