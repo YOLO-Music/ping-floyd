@@ -62,6 +62,8 @@ pub struct RoomVm {
     pub open: bool,
     /// Babytalk is on.
     pub babytalk: bool,
+    /// The room's magic words, once an admin asked (`AdminReq::Magic` get): the room sends them to admins only.
+    pub magic: Option<pf_proto::MagicWords>,
     /// Who has remembered access (admins ask with `AdminReq::Access`).
     pub grants: Vec<Grant>,
     /// Who may invite, once the room has said.
@@ -231,6 +233,8 @@ pub struct DmVm {
 pub struct ChatVm {
     pub revision: u64,
     pub channels: Vec<ChannelVm>,
+    /// The open songs' chats (`jam:<id>`), apart from the room's channels.
+    pub songs: Vec<ChannelVm>,
     /// Open conversations, in the order they began.
     pub dms: Vec<DmVm>,
     /// The last search and its answer.
