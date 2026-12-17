@@ -54,6 +54,31 @@ fn start_mixer(runtime: &tokio::runtime::Runtime, settings: &Path, mute_audio: b
     }
 }
 
+/// The calls engine and its bridge; `None` when the engine didn't start. `--mute-audio` (test copies): the null device,
+/// so nothing ever plays out loud.
+// shortcut: calls start their own engine beside the mixer's (two engines); unify on one (see the follow-up issue)
+fn start_call(
+    runtime: &tokio::runtime::Runtime,
+    settings: &Path,
+    mute_audio: bool,
+    calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
+    commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
+) -> Option<call::CallView> {
+    match call::start_engine(call::engine_exe(), &settings.join("engine"), mute_audio) {
+        Ok(engine) => Some(call::spawn(
+            runtime.handle(),
+            calls,
+            commands,
+            engine,
+            pf_rtc::Mode::Voice,
+        )),
+        Err(e) => {
+            tracing::error!("the audio engine didn't start: {e}");
+            None
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse. No auto-apply:
@@ -77,21 +102,7 @@ fn main() -> anyhow::Result<()> {
         .context("starting the core runtime")?;
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
-    // --mute-audio (test copies): the engine runs on its null device, so nothing ever plays out loud
-    // shortcut: calls start their own engine beside the mixer's (two engines); unify on one (see the follow-up issue)
-    let call = match call::start_engine(call::engine_exe(), &settings.join("engine"), args.mute_audio) {
-        Ok(engine) => Some(call::spawn(
-            runtime.handle(),
-            core.calls,
-            core.commands.clone(),
-            engine,
-            pf_rtc::Mode::Voice,
-        )),
-        Err(e) => {
-            tracing::error!("the audio engine didn't start: {e}");
-            None
-        }
-    };
+    let call = start_call(&runtime, &settings, args.mute_audio, core.calls, core.commands.clone());
     let mixer = start_mixer(&runtime, &settings, args.mute_audio);
     let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
     let (share, share_task) = pf_core::spawn_share(capture);
