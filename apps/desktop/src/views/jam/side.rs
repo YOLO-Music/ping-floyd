@@ -19,6 +19,7 @@ pub(super) enum Side {
     #[default]
     None,
     Chat,
+    Notes,
 }
 
 /// What the message box is doing: sending, answering a message, or changing one of ours.
@@ -71,7 +72,7 @@ impl JamView {
         self.sc.chat.songs.iter().find(|c| c.name == name)
     }
 
-    fn chan_name(&self) -> Option<String> {
+    pub(super) fn chan_name(&self) -> Option<String> {
         self.song_id.as_ref().map(|id| format!("jam:{id}"))
     }
 
@@ -287,6 +288,9 @@ impl JamView {
 
     /// The chat panel under the tracks' right edge, when open.
     pub(super) fn render_side(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        if self.side == Side::Notes {
+            return Some(self.render_notes(cx));
+        }
         if self.side != Side::Chat {
             return None;
         }

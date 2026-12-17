@@ -27,7 +27,7 @@
           use:longpress={() => (menu = p)}
           onclick={() => (card = p)}
         >
-          <span class="avatar" aria-hidden="true">{p.name.slice(0, 1).toUpperCase()}</span>
+          <span class="avatar" aria-hidden="true">{#if p.pic}<img src={p.pic} alt="" />{:else}{p.name.slice(0, 1).toUpperCase()}{/if}</span>
           <span class="who">{p.name}{p.isMe ? ' (you)' : ''}</span>
           {#if p.voice !== false}<span class="state">🔊</span>{/if}
           {#if p.status}<span class="status">{p.emoji ?? ''} {p.status}</span>{/if}
@@ -48,7 +48,7 @@
 {#if card}
   <Sheet label={card.name} onclose={() => (card = null)}>
     <div class="person-card">
-      <span class="avatar big" aria-hidden="true">{card.name.slice(0, 1).toUpperCase()}</span>
+      <span class="avatar big" aria-hidden="true">{#if card.pic}<img src={card.pic} alt="" />{:else}{card.name.slice(0, 1).toUpperCase()}{/if}</span>
       <h3>{card.name}</h3>
       {#if card.status}<p>{card.emoji ?? ''} {card.status}</p>{/if}
       {#if card.profile?.about}<p class="about">{card.profile.about}</p>{/if}
