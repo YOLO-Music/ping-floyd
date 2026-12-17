@@ -1,6 +1,6 @@
 //! The tray (#1082): the Mac's menu bar icon with the unread count beside it and a menu that follows the app (Mute or
-//! Unmute, the update), the window's close button hiding the app to it, and the Dock icon. Windows' tray icon plugs
-//! (`platform/win.rs`) is `platform::Tray` too: left-click opens, the menu is the same rows, and the one-time balloon says it is still running.
+//! Unmute, the update), the window's close button hiding the app to it, and the Dock icon. On Windows (`platform/win.rs`) the
+//! same menu is the tray icon's: left-click opens, and a one-time balloon says the app is still running.
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Subscription, Window};
 use tokio::sync::mpsc;
 
