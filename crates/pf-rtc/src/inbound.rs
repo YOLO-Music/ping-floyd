@@ -17,10 +17,14 @@ use crate::frame::{CHANNELS, FRAME, SAMPLES};
 /// Frames the ring is held at: one 10 ms frame plus the WebRTC timer's jitter.
 /// shortcut: 15 ms picked, not measured; tune it with the ported `npm run latency` on real devices.
 pub const TARGET: usize = 720;
-/// Past this the ring is a stall's backlog (100 ms): new frames are dropped until it drains.
-const MAX: usize = 4_800;
+/// Past this many frames the ring is a stall's backlog (100 ms): the writer drops new frames, and the reader skips
+/// back to [`TARGET`] at once, as today's worklet does, rather than staying late while the steering drains it.
+pub const STALL: usize = 4_800;
+const MAX: usize = STALL;
 /// How far the steering may move the rate: ±0.2%, as today.
 const STEER: f64 = 0.002;
+/// Frames off the target at which the steering is at its full ±0.2% (today's worklet: 240).
+const SPAN: f64 = 240.0;
 /// How quickly the fill estimate follows the ring (per 10 ms frame); smooths the bursty fill.
 const SMOOTH: f64 = 0.05;
 
@@ -92,7 +96,7 @@ impl Inbound {
         }
         self.fill += SMOOTH * ((filled / CHANNELS) as f64 - self.fill);
         // emptier than the target: make a little more (ratio > 1), fuller: a little less
-        let error = ((TARGET as f64 - self.fill) / TARGET as f64).clamp(-1.0, 1.0);
+        let error = ((TARGET as f64 - self.fill) / SPAN).clamp(-1.0, 1.0);
         let _ = self.resampler.set_resample_ratio_relative(1.0 + STEER * error, true);
         for (i, s) in self.input.iter_mut().zip(frame) {
             *i = f32::from(*s) / 32768.0;
@@ -123,8 +127,16 @@ impl Inbound {
 impl Incoming {
     /// Fills `out` (interleaved stereo) with the friend's audio, or silence while there's none.
     /// After running dry it waits for [`TARGET`] again, so one late frame doesn't crackle on and off.
+    /// A backlog past [`STALL`] (the engine missed callbacks) is skipped down to [`TARGET`] first.
     pub fn read(&mut self, out: &mut [f32]) {
-        let available = self.ring.slots();
+        let mut available = self.ring.slots();
+        if available > MAX * CHANNELS {
+            let skip = available - TARGET * CHANNELS;
+            if let Ok(chunk) = self.ring.read_chunk(skip) {
+                chunk.commit_all();
+                available -= skip;
+            }
+        }
         if !self.primed && available >= TARGET * CHANNELS {
             self.primed = true;
         }
@@ -192,18 +204,53 @@ mod tests {
     }
 
     #[test]
-    fn a_stall_drops_the_backlog_and_bad_frames() {
+    fn a_stall_drops_new_frames_and_bad_frames_are_counted() {
         let (sink, mut incoming) = ring();
         let mut inbound = Inbound::new(Box::new(sink)).unwrap();
         for _ in 0..2 * MAX / FRAME {
             inbound.push(&[1i16; SAMPLES]);
         }
         assert!(incoming.frames() <= MAX + FRAME);
-        assert!(inbound.dropped() > 0);
+        let stalled = inbound.dropped();
+        assert!(stalled > 0);
         inbound.push(&[0i16; 10]);
+        assert_eq!(inbound.dropped(), stalled + 1, "the short frame is counted");
         let mut out = vec![0f32; 2 * MAX * CHANNELS];
-        incoming.read(&mut out); // drains it all, then silence
+        incoming.read(&mut out); // skips to the target, plays it, then silence
         assert_eq!(incoming.frames(), 0);
+        assert!(out[..TARGET * CHANNELS - 8].iter().all(|s| *s != 0.0));
         assert_eq!(out[out.len() - 1], 0.0);
+    }
+
+    /// The #951 review's case: the engine misses 300 ms of callbacks, then reads normally. The call must be back
+    /// near its target at once, not about 80 ms late for the 40 s the steering alone would take.
+    #[test]
+    fn a_stall_does_not_leave_the_call_late() {
+        let (sink, mut incoming) = ring();
+        let mut inbound = Inbound::new(Box::new(sink)).unwrap();
+        let frame = [1000i16; SAMPLES];
+        let mut out = [0f32; 128 * CHANNELS];
+        let block = 128.0 / 48_000.0;
+        let period = FRAME as f64 / 48_000.0;
+        let (mut now, mut next) = (0.0, 0.0);
+        let mut worst_after = 0;
+        while now < 7.0 {
+            while next <= now {
+                inbound.push(&frame);
+                next += period;
+            }
+            let stalled = (0.3..0.6).contains(&now);
+            if !stalled {
+                incoming.read(&mut out);
+            }
+            if now > 0.7 {
+                worst_after = worst_after.max(incoming.frames());
+            }
+            now += block;
+        }
+        assert!(
+            worst_after < TARGET + FRAME + 128,
+            "{worst_after} frames still queued after the stall"
+        );
     }
 }

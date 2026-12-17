@@ -7,6 +7,7 @@
 #![allow(missing_docs)]
 
 mod alerts;
+mod call;
 mod command;
 mod error;
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,6 +18,7 @@ pub mod testing;
 mod vm;
 
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
+pub use call::{AudioQuality, CallEvent, CallVm, Ears, Gains, VoiceBuffer};
 pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]

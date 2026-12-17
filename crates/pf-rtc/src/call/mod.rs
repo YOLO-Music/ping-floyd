@@ -1,6 +1,6 @@
 //! Calls over libwebrtc (ADR-014): one `PeerConnection` per friend in our voice channel, with today's rules
 //! (voice-call.md): only the lower member id starts a call, the starter's 10 s watchdog, the SDP munge on both
-//! descriptions, and the guitar track labelled before it's added.
+//! descriptions, and the instrument track labelled before it's added.
 //!
 //! Signalling is plain pf-proto in and out: feed it the room's `signal` messages, send what it gives back on the
 //! room socket. Audio crosses at [`Source`] (the engine's call buses in) and [`Sink`] (a received track out).
@@ -34,26 +34,70 @@ use crate::{Error, Inbound, Sink, Source};
 /// A call that isn't connected this long after the starter made it is rebuilt from scratch.
 const WATCHDOG: Duration = Duration::from_secs(10);
 
-/// Voice mode runs echo cancelling and sends speech's rate; music mode neither (today's Max quality).
+/// Voice mode runs echo cancelling and sends speech's rate; music mode sends the music rate and cancels nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Speech: AEC3 on, the voice track at 128 kbps.
+    /// Speech: AEC3 on, the voice track at the speech rate.
     Voice,
-    /// Music: AEC3 off, the voice track at 510 kbps.
+    /// Music: AEC3 off, the voice track at the music rate.
     Music,
 }
 
-impl Mode {
-    fn voice_bps(self) -> u64 {
+/// Today's Audio quality choices (sdp.ts `QUALITY`): each track's fixed rate (the munge asks `cbr=1`). Per device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quality {
+    /// Speech 128 kbps, music and instruments 510 (the default).
+    #[default]
+    Max,
+    /// Speech 96, music and instruments 320.
+    High,
+    /// Speech 64, music and instruments 128.
+    DataSaver,
+}
+
+impl Quality {
+    /// The voice track's rate in bits per second: speech's in voice mode, music's in music mode.
+    pub fn voice_bps(self, mode: Mode) -> u64 {
+        match (self, mode) {
+            (Self::Max, Mode::Voice) => 128_000,
+            (Self::High, Mode::Voice) => 96_000,
+            (Self::DataSaver, Mode::Voice) => 64_000,
+            (q, Mode::Music) => q.instrument_bps(),
+        }
+    }
+
+    /// The instrument track's rate, music's.
+    pub fn instrument_bps(self) -> u64 {
         match self {
-            Self::Voice => 128_000,
-            Self::Music => 510_000,
+            Self::Max => 510_000,
+            Self::High => 320_000,
+            Self::DataSaver => 128_000,
         }
     }
 }
 
-/// The instrument track's rate (today's Max).
-const GUITAR_BPS: u64 = 510_000;
+/// The voice buffer (today's User settings): how much the jitter buffer holds at least, on every received track.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Buffer {
+    /// WebRTC's own floor (the default): no minimum.
+    #[default]
+    Lowest,
+    /// At least 60 ms, smoothing a spiky connection at the cost of delay.
+    Smoothest,
+}
+
+impl Buffer {
+    fn minimum(self) -> Option<Duration> {
+        match self {
+            Self::Lowest => None,
+            Self::Smoothest => Some(Duration::from_millis(60)),
+        }
+    }
+}
+
+/// Field trials every call's factory starts with (the vendored `set_field_trials` patch), picked by the latency
+/// test (`tests/latency.rs`): see `Config::field_trials`.
+pub const FIELD_TRIALS: &str = "";
 const STEREO: i32 = 2;
 
 /// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).
@@ -61,8 +105,8 @@ const STEREO: i32 = 2;
 pub enum TrackKind {
     /// Their voice track (or an older app's only track).
     Voice,
-    /// Their guitar (instrument) track.
-    Guitar,
+    /// Their instrument (instrument) track.
+    Instrument,
 }
 
 /// Makes a received track's [`Sink`], given whose it is and what it carries.
@@ -82,6 +126,8 @@ pub struct Config {
     pub received: Received,
     /// The starting mode.
     pub mode: Mode,
+    /// WebRTC field trials, `"Name/Value/…"`; [`FIELD_TRIALS`] unless a test compares others.
+    pub field_trials: String,
 }
 
 /// What the calls task takes.
@@ -92,8 +138,21 @@ pub enum Input {
     Server(ServerMsg),
     /// Voice or music mode.
     Mode(Mode),
-    /// The guitar bus: its own track to every friend, kept from then on.
-    Guitar(Box<dyn Source>),
+    /// The instrument bus: its own track to every friend, kept from then on.
+    Instrument(Box<dyn Source>),
+    /// Which of our tracks carry something: a track that doesn't (muted, deafened, or no instrument strip sending)
+    /// sends nothing at all, not even CBR's padded silence; it resumes at once on the same connection (today's
+    /// `encodings[0].active`, voice-call.md "Muted sends nothing"). Both on at the start.
+    Sending {
+        /// The voice track: off while muted or deafened.
+        voice: bool,
+        /// The instrument track: off while muted or deafened, or while no instrument strip sends.
+        instrument: bool,
+    },
+    /// The Audio quality choice.
+    Quality(Quality),
+    /// The voice buffer.
+    Buffer(Buffer),
 }
 
 /// What the calls task gives back.
@@ -105,7 +164,7 @@ pub enum Output {
     Track {
         /// Whose.
         from: MemberId,
-        /// Voice or guitar.
+        /// Voice or instrument.
         kind: TrackKind,
     },
     /// The call with this friend connected.
@@ -114,14 +173,24 @@ pub enum Output {
     Closed(MemberId),
 }
 
-/// The handle to the running calls; dropping it hangs up everyone.
+/// The handle to the running calls; dropping it hangs up everyone and stops the call thread.
 pub struct Calls {
     inputs: UnboundedSender<Input>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Calls {
+    fn drop(&mut self) {
+        // also when the runtime goes first and cancels the task that would have set it
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Calls {
     /// Starts the calls task and the call thread. Call it inside the core's tokio runtime.
     pub fn start(config: Config) -> Result<(Self, UnboundedReceiver<Output>), Error> {
+        // read when a factory is made, so set first (it applies to every factory in this process)
+        webrtc_sys::peer_connection_factory::ffi::set_field_trials(&config.field_trials);
         let factory = PeerConnectionFactory::default();
         let voice_source = source();
         let voice = Sent {
@@ -130,14 +199,14 @@ impl Calls {
         };
         let aec = Arc::new(AtomicBool::new(config.mode == Mode::Voice));
         let stop = Arc::new(AtomicBool::new(false));
-        let (guitar_tx, guitar) = std::sync::mpsc::channel();
+        let (instrument_tx, instrument) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Handle::current();
         let thread = send::spawn(send::Send {
             voice: config.voice,
             voice_source,
             reference: config.reference,
             aec: Arc::clone(&aec),
-            guitar,
+            instrument,
             stop: Arc::clone(&stop),
             runtime,
         })
@@ -150,11 +219,14 @@ impl Calls {
             factory,
             rtc: rtc_config(&config.ice_servers),
             voice,
-            guitar: None,
-            guitar_tx,
+            instrument: None,
+            instrument_tx,
             received: config.received,
             aec,
             mode: config.mode,
+            quality: Quality::default(),
+            sending: (true, true),
+            buffer: Buffer::default(),
             members: Vec::new(),
             peers: HashMap::new(),
             labels: HashMap::new(),
@@ -162,12 +234,14 @@ impl Calls {
             out,
             events,
         };
+        let stopped = Arc::clone(&stop);
         tokio::spawn(async move {
             task.run(inputs_rx, events_rx).await;
-            stop.store(true, Ordering::Relaxed);
-            let _ = thread.join();
+            stopped.store(true, Ordering::Relaxed);
+            // the thread ends within a tick; joining it doesn't hold a runtime worker
+            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
         });
-        Ok((Self { inputs }, out_rx))
+        Ok((Self { inputs, stop }, out_rx))
     }
 
     /// Hands the calls task something to act on.
@@ -208,15 +282,20 @@ struct Task {
     factory: PeerConnectionFactory,
     rtc: RtcConfiguration,
     voice: Sent,
-    guitar: Option<(Sent, NativeAudioSource)>,
-    guitar_tx: std::sync::mpsc::Sender<(Box<dyn Source>, NativeAudioSource)>,
+    instrument: Option<(Sent, NativeAudioSource)>,
+    instrument_tx: std::sync::mpsc::Sender<(Box<dyn Source>, NativeAudioSource)>,
     received: Received,
     aec: Arc<AtomicBool>,
     mode: Mode,
+    quality: Quality,
+    /// (voice, instrument): whether each sends.
+    sending: (bool, bool),
+    buffer: Buffer,
     members: Vec<MemberId>,
     peers: HashMap<MemberId, Peer>,
-    /// (friend, stream id) → kind, from their `label`s; may arrive before their peer does.
-    labels: HashMap<(MemberId, String), StreamKind>,
+    /// Each member's instrument stream id, from their `label`; may arrive before their peer does. Only members of
+    /// our voice channel, one each, dropped when their call closes: bounded by the channel.
+    labels: HashMap<MemberId, String>,
     generation: u64,
     out: UnboundedSender<Output>,
     events: UnboundedSender<Event>,
@@ -243,6 +322,8 @@ impl Task {
         match input {
             Input::Members(members) => {
                 self.members = members;
+                let members = &self.members;
+                self.labels.retain(|id, _| members.contains(id));
                 for id in self.members.clone() {
                     // only the lower id starts a call: both starting at once left ends without candidates
                     if id > self.me && !self.peers.contains_key(&id) {
@@ -265,37 +346,49 @@ impl Task {
             Input::Mode(mode) => {
                 self.mode = mode;
                 self.aec.store(mode == Mode::Voice, Ordering::Relaxed);
-                for peer in self.peers.values() {
-                    self.tune(peer);
+                self.tune_all();
+            }
+            Input::Instrument(ring) => self.instrument(ring).await,
+            Input::Sending { voice, instrument } => {
+                self.sending = (voice, instrument);
+                self.tune_all();
+            }
+            Input::Quality(quality) => {
+                self.quality = quality;
+                self.tune_all();
+            }
+            Input::Buffer(buffer) => {
+                self.buffer = buffer;
+                for receiver in self.peers.values().flat_map(|p| p.pc.receivers()) {
+                    receiver.set_jitter_buffer_minimum_delay(buffer.minimum());
                 }
             }
-            Input::Guitar(ring) => self.guitar(ring).await,
         }
     }
 
-    async fn guitar(&mut self, ring: Box<dyn Source>) {
-        if let Some((_, source)) = &self.guitar {
-            let _ = self.guitar_tx.send((ring, source.clone())); // a new bus, same track: no renegotiation
+    async fn instrument(&mut self, ring: Box<dyn Source>) {
+        if let Some((_, source)) = &self.instrument {
+            let _ = self.instrument_tx.send((ring, source.clone())); // a new bus, same track: no renegotiation
             return;
         }
         let source = source();
         let sent = Sent {
-            track: self.factory.create_audio_track("guitar", source.clone()),
+            track: self.factory.create_audio_track("instrument", source.clone()),
             stream: create_random_uuid(),
         };
-        let _ = self.guitar_tx.send((ring, source.clone()));
+        let _ = self.instrument_tx.send((ring, source.clone()));
         let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
         for id in ids {
             self.label(&id, &sent);
             if let Some(peer) = self.peers.get_mut(&id) {
-                peer.guitar = peer
+                peer.instrument = peer
                     .add(&sent)
-                    .inspect_err(|e| tracing::warn!("guitar track: {e}"))
+                    .inspect_err(|e| tracing::warn!("instrument track: {e}"))
                     .ok();
             }
             self.negotiate(&id, false).await;
         }
-        self.guitar = Some((sent, source));
+        self.instrument = Some((sent, source));
     }
 
     /// Makes our end of a call: as its starter (the lower id), or for a friend's offer.
@@ -318,12 +411,12 @@ impl Task {
             .add(&self.voice)
             .inspect_err(|e| tracing::warn!("voice track: {e}"))
             .ok();
-        if let Some((sent, _)) = &self.guitar {
+        if let Some((sent, _)) = &self.instrument {
             let sent = sent.clone();
             self.label(id, &sent);
-            peer.guitar = peer
+            peer.instrument = peer
                 .add(&sent)
-                .inspect_err(|e| tracing::warn!("guitar track: {e}"))
+                .inspect_err(|e| tracing::warn!("instrument track: {e}"))
                 .ok();
         }
         if !polite {
@@ -336,7 +429,7 @@ impl Task {
         self.peers.insert(id.clone(), peer);
     }
 
-    /// Tells a friend the stream is the guitar before the offer that carries it (same socket, so it lands first).
+    /// Tells a friend the stream is the instrument before the offer that carries it (same socket, so it lands first).
     fn label(&self, to: &MemberId, sent: &Sent) {
         self.send(
             to,
@@ -354,6 +447,7 @@ impl Task {
             peer.close();
             let _ = self.out.send(Output::Closed(id.clone()));
         }
+        self.labels.remove(id); // a rebuilt call labels again before its offer
     }
 
     fn send(&self, to: &MemberId, data: Signal) {
@@ -363,8 +457,11 @@ impl Task {
     async fn signal(&mut self, from: MemberId, data: Signal) {
         match data {
             Signal::Reset { reset: true } => self.close(&from), // the starter rebuilds; we wait for its new offer
+            // the wire's `guitar` is the instrument track (today's app's word); a camera's label waits for video
             Signal::Label { label } => {
-                self.labels.insert((from, label.stream), label.kind);
+                if label.kind == StreamKind::Guitar && self.members.contains(&from) {
+                    self.labels.insert(from, label.stream);
+                }
             }
             Signal::Description { description } => self.description(from, description).await,
             Signal::Candidate { candidate: c } => {
@@ -478,13 +575,21 @@ impl Task {
         let MediaStreamTrack::Audio(track) = event.track else {
             return;
         };
-        let kind = match event.streams.first().map(|s| self.labels.get(&(id.clone(), s.id()))) {
-            Some(Some(StreamKind::Guitar)) => TrackKind::Guitar,
+        // the wire says `guitar` for the instrument track: today's app's word, which it still sends and reads
+        let label = self.labels.get(&id);
+        let kind = match event.streams.first() {
+            Some(s) if label.is_some_and(|l| *l == s.id()) => TrackKind::Instrument,
             _ => TrackKind::Voice,
         };
         let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
             return;
         };
+        // one voice and one instrument per friend: every track is an engine ring and a task
+        if peer.kinds.contains(&kind) {
+            return tracing::warn!("{} sent a second {kind:?} track: ignored", id.0);
+        }
+        peer.kinds.push(kind);
+        event.receiver.set_jitter_buffer_minimum_delay(self.buffer.minimum());
         let mut inbound = match Inbound::new((self.received)(&id, kind)) {
             Ok(inbound) => inbound,
             Err(e) => return tracing::warn!("track from {}: {e}", id.0),
@@ -499,15 +604,28 @@ impl Task {
         let _ = self.out.send(Output::Track { from: id, kind });
     }
 
-    /// Sets each sent track's rate; only takes once negotiated, so it's called on every change.
+    fn tune_all(&self) {
+        for peer in self.peers.values() {
+            self.tune(peer);
+        }
+    }
+
+    /// Sets each sent track's rate, and turns it off while muted; only takes once negotiated, so it's called on
+    /// every change.
     fn tune(&self, peer: &Peer) {
-        for (sender, bps) in [(&peer.voice, self.mode.voice_bps()), (&peer.guitar, GUITAR_BPS)] {
+        let voice = self.quality.voice_bps(self.mode);
+        let (voice_on, instrument_on) = self.sending;
+        for (sender, bps, on) in [
+            (&peer.voice, voice, voice_on),
+            (&peer.instrument, self.quality.instrument_bps(), instrument_on),
+        ] {
             let Some(sender) = sender else { continue };
             let mut params = sender.parameters();
             let Some(encoding) = params.encodings.first_mut() else {
                 continue;
             };
             encoding.max_bitrate = Some(bps);
+            encoding.active = on;
             if let Err(e) = sender.set_parameters(params) {
                 tracing::debug!("set_parameters: {e}");
             }

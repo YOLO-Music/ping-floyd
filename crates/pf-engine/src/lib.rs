@@ -13,9 +13,10 @@ mod os;
 mod shm;
 mod wire;
 
-pub use client::{CallReader, Client, Config, FriendsWriter, Notice};
+pub use client::{CallReader, Client, Config, FriendWriter, Friends, Notice};
 pub use error::Error;
 pub use host::serve;
+pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES};
 pub use wire::{
     BackendKind, DeviceEntry, DeviceSpec, EngineEvent, InputSpec, InsertSpec, MixSpec, Request, SlotSpec, StripSpec,
 };
