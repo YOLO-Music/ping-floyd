@@ -657,6 +657,7 @@ impl JamView {
     fn together(&mut self, e: TogetherEvent, cx: &mut Context<Self>) {
         match e {
             TogetherEvent::Click(g) => {
+                tracing::info!(?g, "together: the click's grid");
                 self.player.group_click(g);
                 self.click_held = g.is_some();
                 self.hold_device();
@@ -669,6 +670,7 @@ impl JamView {
                 late_ms,
                 loop_,
             } => {
+                tracing::info!(song, from, at, late_ms, "together: a play for everyone starts");
                 self.start_for_everyone(&song, from, at, late_ms, loop_);
             }
             TogetherEvent::Stopped => {
@@ -683,6 +685,28 @@ impl JamView {
             }
         }
         cx.notify();
+    }
+
+    /// Test copies (`--smoke`'s probe): the engine's heard playhead at a wall time, for a two-copy timing check by logs.
+    pub(crate) fn probe(&self) {
+        tracing::info!(wall_ms = wall_ms(), pos = ?self.player.playing_at(), together = ?self.vm.together, "smoke probe");
+    }
+
+    /// A play for everyone that reaches the song's end ends for each app: its starter sends the stop. Also from the
+    /// meters' timer, so it ends while the starter looks at another pane (the view isn't drawn then).
+    pub(super) fn end_for_everyone(&mut self) {
+        let end = self.song.as_ref().map_or(0.0, |s| s.end());
+        let ended = self.transport.playing()
+            && self.loop_span().is_none()
+            && end > 0.0
+            && self.now() >= end
+            && self.vm.together.play.as_ref().is_some_and(|p| p.joined && p.mine);
+        if ended && !self.end_sent {
+            self.end_sent = true;
+            self.send(JamCmd::StopPlay);
+        } else if !self.transport.playing() {
+            self.end_sent = false;
+        }
     }
 
     /// The device must be open for the click to sound: held while it runs, as an open song holds it.
@@ -3565,18 +3589,7 @@ impl Render for JamView {
         }
         self.engine_check();
         let pos = self.now();
-        // a play for everyone that reaches the song's end ends for each app: its starter sends the stop
-        let ended = self.transport.playing()
-            && self.loop_span().is_none()
-            && song.end() > 0.0
-            && pos >= song.end()
-            && self.vm.together.play.as_ref().is_some_and(|p| p.joined && p.mine);
-        if ended && !self.end_sent {
-            self.end_sent = true;
-            self.send(JamCmd::StopPlay);
-        } else if !self.transport.playing() {
-            self.end_sent = false;
-        }
+        self.end_for_everyone();
         if self.transport.playing() {
             if self.follow && self.drag.is_none() {
                 self.geo.follow(self.head_was, pos);

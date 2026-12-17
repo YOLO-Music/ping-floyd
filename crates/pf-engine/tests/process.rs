@@ -1537,6 +1537,71 @@ fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_devic
     );
 }
 
+/// #1323: a mix of app or cable strips alone asks for no inputs: the output alone opens and clocks them, so the strip
+/// plays and its take records, placed by its own path in.
+#[test]
+fn only_an_aux_strip_opens_the_output_alone_and_records() {
+    let (client, notices, mut reader) = start("auxonly", &[]);
+    let dir = state_dir("auxonly");
+    let jam = client.jam();
+    let mut on_aux = strip(vec![]);
+    on_aux.input = InputSpec::Aux(0);
+    client.send(&Request::Strips { strips: vec![on_aux] });
+    client.send(&Request::Aux {
+        slot: 0,
+        source: Some(AuxSource::Device {
+            backend: BackendKind::Null,
+            id: "null".into(),
+            first_input: 0,
+        }),
+    });
+    client.send(&Request::OpenInput {
+        input: InputPick {
+            label: String::new(),
+            others: Vec::new(),
+            backend: BackendKind::Null,
+            output: None,
+            shared: true,
+            browser_mics: Vec::new(),
+            friends_output: String::new(),
+            sample_rate: 48_000,
+            buffer: 128,
+            inputs: 0,
+            outputs: 2,
+        },
+    });
+    let seen = wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::AuxRunning { slot: 0, .. }))
+    });
+    assert!(
+        seen.iter()
+            .any(|n| matches!(n, Notice::Engine(EngineEvent::Picked { device, .. }) if device == "Null (test)")),
+        "{seen:?}"
+    );
+    let peak = call_peak(&mut reader, Duration::from_millis(500));
+    assert!((peak - TONE).abs() < 0.02, "the cable's tone: {peak}");
+    let take = dir.join("app.flac");
+    jam.send(&Request::JamArm {
+        takes: vec![JamArmTake {
+            strip: 0,
+            path: take.clone(),
+            dry: false,
+        }],
+        adjust: 0.0,
+    });
+    jam.send(&Request::JamRecord { on: true, until: None });
+    jam.send(&Request::JamPlay {
+        from: 4_800.0,
+        lead: 0.0,
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    jam.send(&Request::JamStop);
+    let d = done_of(&take);
+    assert_eq!(d.error, None, "{d:?}");
+    assert!(d.frames >= 12_000, "it recorded: {d:?}");
+    assert!(d.latency > 128.0, "its own path in (the ring's hold): {d:?}");
+}
+
 /// Mix mode: a track played into a stem reaches its `Jam` strip (its rack), is heard with the monitor off, never
 /// reaches the call and never plays on the pair as well.
 #[test]

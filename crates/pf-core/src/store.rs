@@ -708,6 +708,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Command::SetVoice(channel) => {
                 self.voice.clone_from(&channel);
                 self.send_voice();
+                let fx = self.jam.voice_asked(channel, self.clock.now_ms());
+                self.jam_effects(fx);
             }
             Command::SetMic { muted, deafened } => {
                 self.mic = Some((muted, deafened));
