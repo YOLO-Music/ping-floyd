@@ -22,7 +22,7 @@
   import AutoLevel from './AutoLevel.svelte';
   import LiteRooms from './LiteRooms.svelte';
   import WhatsNew from './WhatsNew.svelte';
-  import { lite } from './lite.svelte.js';
+  import { lite, dropLite } from './lite.svelte.js';
   import Ring from './Ring.svelte';
   import Delay from './Delay.svelte';
   import LiveTag from './LiveTag.svelte';
@@ -130,6 +130,7 @@
   function switchRoom(r) {
     closeDrawer();
     if (r.address === session.address) return;
+    dropLite(r.address); // its background session must be gone before we join it ourselves
     try {
       join(r.address, localStorage.name ?? '', r.password ?? '');
     } catch {

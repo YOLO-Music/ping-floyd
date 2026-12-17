@@ -36,6 +36,14 @@ export function syncLite(here, rooms, name) {
   }
 }
 
+/** Ends one room's session before we join that room ourselves (the same name is not let in twice). */
+export function dropLite(address) {
+  open.get(address)?.leave();
+  open.get(address)?.free();
+  open.delete(address);
+  delete lite.rooms[address];
+}
+
 /** Ends every session (leaving the room, or the page's end). */
 export function endLite() {
   syncLite(null, [], '');

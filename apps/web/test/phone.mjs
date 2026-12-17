@@ -364,6 +364,13 @@ try {
   check('Picture-in-picture: its button is there where the browser has it', await a.evaluate(`return !!$('.stage-share .pip') === (document.pictureInPictureEnabled === true) && !!$('.stage-share [aria-label="Full screen"]')`));
   await a.tap('.stage-share figcaption > .stage-tools button:last-child');
   check('Stop watching on the stage: the card is back', await a.until(`return !$('.stage-share') && !!$('.stage-card .primary')`));
+  await a.tap('.tab:nth-child(1)');
+  check('phone: on the Chat tab the share is one line over the chat until Watch', await a.until(`const c = $('.stage.compact .stage-card'); return !!c && !!$('.messages') && c.getBoundingClientRect().bottom <= $('.messages').getBoundingClientRect().top + 1`));
+  await a.tap('.stage.compact .stage-card .primary');
+  check('phone: after Watch the share plays above the chat, under 34% of the screen', await a.until(`const v = $('.stage.compact video'); return !!v && v.videoWidth > 0 && v.getBoundingClientRect().height <= innerHeight * 0.34 + 1 && v.getBoundingClientRect().bottom <= $('.messages').getBoundingClientRect().top + 1`, 15000));
+  await a.tap('.stage.compact figcaption > .stage-tools button:last-child');
+  await a.until(`return !$('.stage.compact video')`);
+  await a.tap('.tab:nth-child(2)');
   await a.tap('.voice-bar .share-btn');
   check("Screen share: A's sheet has a chip for B, not watched yet", await a.until(`const c = $('.share ul[aria-label=Sharing] .chip'); return !!c && c.getAttribute('aria-pressed') === 'false' && !$('.share video')`));
   await a.tap('.share ul[aria-label=Sharing] .chip');
@@ -674,10 +681,15 @@ try {
   const uploaded = await fetch(`${SITE}/room/${room}/jam/${ticket}`, { method: 'POST', body: wav });
   check('(fixture) a take uploaded to the room', uploaded.ok, String(uploaded.status));
   check('a song someone else made shows in the list with its track', await a.until(`return /Fixture/.test($('.songs').textContent) && /1 track ·/.test($('.songs').textContent)`, 10000), await a.evaluate(`return $('.songs')?.textContent`));
-  await clickText(a, '.song-row', 'Fixture');
+  check('phone: a song row has a more button and a finger-sized row (tablet touch targets)', await a.evaluate(`const r = $$('.song-li').find((l) => l.textContent.includes('Fixture')); const b = r.querySelector('.more'); return !!b && b.getBoundingClientRect().width >= 44 && r.querySelector('.song-row').getBoundingClientRect().height >= 56`));
+  await a.evaluate(`$$('.song-li').find((l) => l.textContent.includes('Fixture')).querySelector('.more').click()`);
+  check('phone: the more button opens the song in a bottom sheet (its facts and Open)', await a.until(`const d = $('dialog.sheet'); return !!d && /Fixture/.test(d.textContent) && /1 track/.test(d.textContent) && !!$$('.sheet .rows button').find((x) => x.textContent.trim() === 'Open') && d.getBoundingClientRect().bottom >= innerHeight - 1`), await a.evaluate(`return $('.sheet')?.textContent ?? ''`));
+  await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim() === 'Open').click()`);
   check('the song view lists the track; its takes open under it', await a.until(`return $('.song h2')?.textContent === 'Fixture' && /Bass/.test($('.tracks').textContent)`, 10000));
   await click(a, '.track-row');
-  check('a track lists its takes (who, when, how long)', await a.until(`return /kim/.test($('.takes').textContent) && /0:03/.test($('.takes').textContent)`));
+  check('a track lists its takes (who, when, how long), on a phone in a bottom sheet', await a.until(`return !!$('dialog.sheet .takes') && /kim/.test($('.takes').textContent) && /0:03/.test($('.takes').textContent) && $('dialog.sheet').getBoundingClientRect().bottom >= innerHeight - 1`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
   await a.tap('.transport button.primary');
   check('Play: the mix plays and the playhead moves', await a.until(`return $('.transport button.primary').getAttribute('aria-label') === 'Pause' && parseFloat($('.playhead').value) > 0.3`, 12000), await a.evaluate(`return [$('.transport button.primary').getAttribute('aria-label'), $('.playhead').value, $('.lcd').textContent, $('.song .warn')?.textContent].join(' | ')`));
   await a.tap('.transport button.primary');
@@ -1010,8 +1022,8 @@ try {
   check('other rooms: a message in the first room lights its unread pill on the rail (the room stays live)', await c.until(pill(`!!r.querySelector('.room-unread') && /unread/.test(r.getAttribute('aria-label'))`), 20000));
   await say('@cy hello');
   check('other rooms: an @mention shows its count', await c.until(pill(`r.querySelector('.room-mentions')?.textContent === '1'`), 20000), await c.evaluate(pill(`r.textContent`)));
-  await c.evaluate(`$$('.room-icon').find((x) => (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)})).click()`);
-  check('other rooms: opening it joins it (the pill is gone, the second room is now the live one)', await c.until(`return $('.room-icon.here')?.getAttribute('aria-label').startsWith(${JSON.stringify(room)}) && !$('.room-unread')`, 20000));
+  await c.evaluate(`$$('.room-icon').find((x) => !x.classList.contains('here') && (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)})).click()`);
+  check('other rooms: opening it joins it (the pill is gone, the second room is now the live one)', await c.until(`return $('.room-icon.here')?.getAttribute('aria-label') === ${JSON.stringify(room)} && !$('.room-unread')`, 20000), await c.evaluate(`return $$('.room-icon').map((x) => x.getAttribute('aria-label') + (x.classList.contains('here') ? '*' : '') + '|' + x.textContent).join(' ; ') + ' || ' + ($('.toast')?.textContent ?? '') + ' || ' + ($('.pill')?.textContent ?? '')`));
   await c.key('Escape');
 
   // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
@@ -1022,7 +1034,7 @@ try {
   check('web app: a new deploy out of a call reloads and rejoins', await b.until(`return $('meta[name=build]').content === 'two' && !!$('.top')`, 20000));
   check("What's new: the update shows a quiet pill by the room's name (a first visit showed none); it opens the release notes and goes once seen", (await b.until(`return !!$('.whats-new .chip')`, 15000)) && (await a.evaluate(`return !$('.whats-new')`)));
   await b.evaluate(`$('.whats-new .chip').click()`);
-  check("What's new: the notes are the newest release as a list", await b.until(`return $('dialog.sheet[aria-label="What\'s new"] .notes li') !== null && /^\d+\.\d+\.\d+/.test($('.whats-new-rel h3').textContent) && !$('.whats-new')`, 10000), await b.evaluate(`return $('.sheet')?.textContent.slice(0, 120) ?? ''`));
+  check("What's new: the notes are the newest release as a list", await b.until(`return $$('dialog.sheet .notes li').length > 0 && /^\\d+\\.\\d+\\.\\d+/.test($('.whats-new-rel h3').textContent) && !$('.whats-new')`, 10000), await b.evaluate(`return $('.sheet')?.textContent.slice(0, 120) ?? ''`));
   await b.key('Escape');
 
   // reconnect: the room server restarts mid-session; an open mixer stays open

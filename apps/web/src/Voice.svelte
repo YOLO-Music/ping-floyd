@@ -14,7 +14,6 @@
   import { longpress } from './longpress.js';
   import { copyLink } from './clip.js';
   import Sheet from './Sheet.svelte';
-  import Icon from './Icon.svelte';
 
   const here = $derived(myVoice());
   const inChannel = (c) => core.people.members.filter((m) => m.voice === c);

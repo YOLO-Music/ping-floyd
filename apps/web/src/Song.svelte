@@ -4,6 +4,8 @@
   import { untrack, onDestroy } from 'svelte';
   import { core, send } from './core.svelte.js';
   import { player, use, play, pause, seek } from './jam-play.svelte.js';
+  import { ui } from './page.svelte.js';
+  import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
   import SongNotes from './SongNotes.svelte';
 
@@ -20,7 +22,9 @@
   });
 
   onDestroy(pause); // leaving the tab or the song stops the mix (it would play over the call)
-  let shown = $state({}); // track id -> its takes are listed
+  let shown = $state({}); // track id -> its takes are listed (a computer)
+  let sheet = $state(null); // the track whose bottom sheet is open (a phone)
+  const sheeted = $derived(song?.tracks.find((t) => t.id === sheet));
   let text = $state('');
   const sendChat = (e) => {
     e.preventDefault();
@@ -63,12 +67,12 @@
     <ul class="tracks" aria-label="Tracks">
       {#each song.tracks as t (t.id)}
         <li class="track" class:muted={t.mute}>
-          <button class="track-row" aria-expanded={!!shown[t.id]} onclick={() => (shown[t.id] = !shown[t.id])}>
+          <button class="track-row" aria-expanded={ui.phone ? undefined : !!shown[t.id]} aria-haspopup={ui.phone ? 'dialog' : undefined} onclick={() => (ui.phone ? (sheet = t.id) : (shown[t.id] = !shown[t.id]))}>
             <span class="track-name">{t.name}</span>
             <span class="hint">{t.by}{t.mute ? ' · muted' : ''} · {t.clips?.length ?? 0} {t.clips?.length === 1 ? 'take' : 'takes'}</span>
-            <Icon name={shown[t.id] ? 'chevron-up' : 'chevron-down'} />
+            <Icon name={ui.phone ? 'chevron-right' : shown[t.id] ? 'chevron-up' : 'chevron-down'} />
           </button>
-          {#if shown[t.id]}
+          {#if shown[t.id] && !ui.phone}
             <ul class="takes">
               {#each takes(t) as k (k.id)}
                 <li><span>{k.midi ? 'Notes' : k.passes ? `${k.passes} passes` : 'Take'} · {k.by}</span> <span class="hint">{time(k.at)} for {time(k.len)}</span></li>
@@ -98,6 +102,21 @@
   {/if}
 </div>
 
+{#if ui.phone && sheeted}
+  <!-- a phone's track: its takes in a bottom sheet, rows a finger can hit -->
+  <Sheet label={sheeted.name} onclose={() => (sheet = null)}>
+    <h2 class="sheet-title">{sheeted.name}</h2>
+    <p class="hint">{sheeted.by}{sheeted.mute ? ' · muted' : ''} · {sheeted.clips?.length ?? 0} {sheeted.clips?.length === 1 ? 'take' : 'takes'}</p>
+    <ul class="takes sheet-takes">
+      {#each takes(sheeted) as k (k.id)}
+        <li><span>{k.midi ? 'Notes' : k.passes ? `${k.passes} passes` : 'Take'} · {k.by}</span> <span class="hint">{time(k.at)} for {time(k.len)}</span></li>
+      {:else}
+        <li class="empty">Nothing recorded.</li>
+      {/each}
+    </ul>
+  </Sheet>
+{/if}
+
 <style>
   .song-head { display: flex; align-items: center; gap: 8px; padding: 8px; }
   .song-head h2 { font-size: 17px; margin: 0; overflow-wrap: anywhere; }
@@ -118,4 +137,11 @@
   .warn { color: #f0b232; }
   .song-chat { padding-bottom: 8px; }
   .song-chat h3 { display: flex; align-items: center; gap: 6px; }
+  .sheet-takes li { min-height: var(--tap); align-items: center; }
+  /* tablets and touch screens: a finger-sized transport, playhead and track rows */
+  @media (pointer: coarse) {
+    .round { width: 56px; height: 56px; }
+    .playhead { height: 56px; }
+    .track-row { min-height: 56px; }
+  }
 </style>
