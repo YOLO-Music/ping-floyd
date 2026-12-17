@@ -40,12 +40,8 @@ pub(crate) fn start(
     let spawned = std::thread::Builder::new().name("pf-render".into()).spawn(move || {
         // a panic (a decoder's, a plug-in's) still says so, or the app waits for a file that never comes (#1267)
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            std::fs::read(&r.source)
+            pf_files::decode_48k_file(&r.source, u32::MAX)
                 .map_err(|e| e.to_string())
-                .and_then(|b| {
-                    let ext = r.source.extension().and_then(|e| e.to_str());
-                    pf_files::decode_48k(b, ext).map_err(|e| e.to_string())
-                })
                 .and_then(|src| render(&src, r.from, r.length, r.tail, chain))
                 .and_then(|out| write(&r.out, &out))
         }))
