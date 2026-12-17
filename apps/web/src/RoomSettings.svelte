@@ -2,7 +2,7 @@
   // Room settings for an admin (the computer app's Room settings, plus the room emoji and the room effects): a section
   // list, then one page with Back. Every change is an admin command to the room, which checks it and answers with the new
   // list; nothing here decides who may. Names come from other people: only ever shown as text.
-  import { core, send, me, session, notice } from './core.svelte.js';
+  import { core, send, session, notice } from './core.svelte.js';
   import { STYLES, SOUNDS, BUILTIN } from './room-effects.js';
   import { emojiPic } from './emoji-pic.js';
   import Sheet from './Sheet.svelte';
@@ -169,7 +169,7 @@
     <p class="hint rs-pad">Use one as <b>:name:</b> in a message. A picture up to 8 KB.</p>
     <ul class="rs-list emoji-list">
       {#each core.chat.emoji as e (e.name)}
-        <li><span><img src={e.pic} alt="" width="28" height="28" /> :{e.name}:</span><button class="icon" aria-label={`Remove :${e.name}:`} onclick={() => send('emoji', { do: 'remove', name: e.name })}><Icon name="trash-2" /></button></li>
+        <li><span>{#if /^data:image\/(png|gif);base64,/.test(e.pic)}<img src={e.pic} alt="" width="28" height="28" />{/if} :{e.name}:</span><button class="icon" aria-label={`Remove :${e.name}:`} onclick={() => send('emoji', { do: 'remove', name: e.name })}><Icon name="trash-2" /></button></li>
       {:else}<li class="empty">No room emoji yet.</li>{/each}
     </ul>
     <form class="rs-form" onsubmit={addEmoji}>

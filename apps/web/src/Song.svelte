@@ -1,7 +1,7 @@
 <script>
   // An open song, read-only (#1134): the mix with a playhead, its tracks and takes, who is recording, and the song's chat.
   // Everything is pf-core's `JamVm.open` (the song as the room will have it); the page only draws it and plays it.
-  import { untrack } from 'svelte';
+  import { untrack, onDestroy } from 'svelte';
   import { core, send } from './core.svelte.js';
   import { player, use, play, pause, seek } from './jam-play.svelte.js';
   import Icon from './Icon.svelte';
@@ -18,6 +18,7 @@
     if (s) untrack(() => use(s, core.jam.blobUrl));
   });
 
+  onDestroy(pause); // leaving the tab or the song stops the mix (it would play over the call)
   let shown = $state({}); // track id -> its takes are listed
   let text = $state('');
   const sendChat = (e) => {

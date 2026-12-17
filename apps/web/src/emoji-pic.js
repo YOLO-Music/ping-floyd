@@ -12,6 +12,7 @@ export async function emojiPic(file) {
   } catch {
     throw new Error("That isn't a picture this browser can read.");
   }
+  if (typeof OffscreenCanvas === 'undefined') throw new Error("This browser can't resize pictures: use a GIF under 6 KB.");
   for (const size of [64, 48, 32, 24]) {
     const c = new OffscreenCanvas(size, size);
     const k = Math.min(size / img.width, size / img.height);
