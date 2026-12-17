@@ -285,8 +285,6 @@ pub struct PersonVm {
     pub ears: Ears,
     /// One account is one person: its devices' labels ("Mac app", "Windows browser"), for the hover. Empty for a guest.
     pub devices: Vec<String>,
-    /// They keep a clip buffer of the call ("● clip buffer on"): only while in voice, as the roster says.
-    pub clip: bool,
 }
 
 /// A signed-in account that isn't here (worker only).
