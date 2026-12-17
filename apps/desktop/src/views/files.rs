@@ -30,6 +30,20 @@ const PLAY_SECS: u32 = 20 * 60;
 /// A picture over this isn't decoded for its preview (a big photo is hundreds of MB decoded); it goes as a file.
 const PREVIEW_READ_MAX: u64 = 50 << 20;
 
+/// The most the room's Drive keeps of one chat file (rules.ts `FILE_KEEP_MAX`: the request Cloudflare's free plan takes).
+const KEEP_MAX: u64 = 100_000_000;
+
+/// A file on its way to the room's storage (files.ts `storeFile`): its card says how far.
+struct Upload {
+    id: String,
+    name: String,
+    /// Percent sent, once the bytes are going.
+    pct: Option<u8>,
+    /// Kept for the case the room says no: the message goes peer to peer instead.
+    fallback: Command,
+    data: Data,
+}
+
 /// What the cards draw, shared with the chat's rows.
 #[derive(Clone, Default)]
 pub(super) struct Cards {
@@ -41,6 +55,12 @@ pub(super) struct Cards {
     notes: HashMap<String, String>,
     /// The audio file playing (or paused): its id, where it is and its length in frames, paused.
     playing: Option<(String, usize, usize, bool)>,
+    /// The room is a room server: its files are stored (a chip says "In the room" or "Direct").
+    room_files: bool,
+    /// The room's Google Drive is linked: our own files may be kept there.
+    drive_linked: bool,
+    /// Ours that may be kept in the Drive (up to [`KEEP_MAX`]).
+    keepable: HashSet<String>,
 }
 
 /// The files' state on the shell.
@@ -56,6 +76,8 @@ pub(super) struct FilesUi {
     last: Option<(String, Vec<u8>)>,
     /// The playing file's sound on the engine's voices.
     sound: Option<(String, Sound)>,
+    /// Files going to the room's storage, in the order asked.
+    uploads: Vec<Upload>,
 }
 
 impl Shell {
@@ -96,6 +118,107 @@ impl Shell {
             }
         }
         Rc::make_mut(&mut self.files_ui.cards).status = status;
+        cx.notify();
+    }
+
+    /// The room says whether it stores files and has a Drive.
+    pub(super) fn files_room(&mut self, v: &pf_core::RoomVm) {
+        let c = &self.files_ui.cards;
+        if c.room_files != v.file_max.is_some() || c.drive_linked != v.drive_linked {
+            let c = Rc::make_mut(&mut self.files_ui.cards);
+            (c.room_files, c.drive_linked) = (v.file_max.is_some(), v.drive_linked);
+        }
+    }
+
+    /// What is uploading, for the line above the message box: each file's name and how far.
+    pub(super) fn upload_lines(&self) -> Vec<String> {
+        self.files_ui
+            .uploads
+            .iter()
+            .map(|u| match u.pct {
+                Some(p) => format!("Uploading {} {p}%", u.name),
+                None => format!("Uploading {}", u.name),
+            })
+            .collect()
+    }
+
+    /// The room's answer to a file asked to be stored: its ticket (the bytes go over HTTP, the room then posts the
+    /// message) or its refusal (a notice says why, and the message goes peer to peer instead).
+    pub(super) fn file_ticket(&mut self, id: &str, answer: Result<String, String>, cx: &mut Context<Self>) {
+        let Some(i) = self.files_ui.uploads.iter().position(|u| u.id == id) else {
+            return;
+        };
+        match answer {
+            Err(why) => self.upload_failed(id, &why, cx),
+            Ok(url) => {
+                let data = self.files_ui.uploads[i].data.clone();
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<u8, String>>();
+                std::thread::spawn(move || {
+                    let (body, len): (Box<dyn std::io::Read>, u64) = match data {
+                        Data::Path(p) => match std::fs::File::open(&p).and_then(|f| f.metadata().map(|m| (f, m.len())))
+                        {
+                            Ok((f, n)) => (Box::new(f), n),
+                            Err(e) => return drop(tx.send(Err(format!("The file can't be read: {e}")))),
+                        },
+                        Data::Bytes(b) => (Box::new(Cursor::new(b.clone())), b.len() as u64),
+                    };
+                    let mut last = 0;
+                    let done = pf_core::jam::net::post_reader(&url, body, len, |sent| {
+                        let pct = (sent.saturating_mul(100) / len.max(1)).min(100) as u8;
+                        if pct != last {
+                            last = pct;
+                            let _ = tx.send(Ok(pct));
+                        }
+                    });
+                    // 101: done (its message comes from the room)
+                    let _ = tx.send(done.map(|_| 101));
+                });
+                let id = id.to_owned();
+                cx.spawn(async move |this, cx| {
+                    while let Some(step) = rx.recv().await {
+                        let go = this.update(cx, |s, cx| s.upload_step(&id, step, cx));
+                        if !matches!(go, Ok(true)) {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// One step of an upload; false once it ended.
+    fn upload_step(&mut self, id: &str, step: Result<u8, String>, cx: &mut Context<Self>) -> bool {
+        match step {
+            Ok(101) => {
+                self.files_ui.uploads.retain(|u| u.id != id);
+                cx.notify();
+                false
+            }
+            Ok(p) => {
+                if let Some(u) = self.files_ui.uploads.iter_mut().find(|u| u.id == id) {
+                    u.pct = Some(p);
+                }
+                cx.notify();
+                true
+            }
+            Err(why) => {
+                self.upload_failed(id, &why, cx);
+                false
+            }
+        }
+    }
+
+    fn upload_failed(&mut self, id: &str, why: &str, cx: &mut Context<Self>) {
+        let Some(i) = self.files_ui.uploads.iter().position(|u| u.id == id) else {
+            return;
+        };
+        let u = self.files_ui.uploads.remove(i);
+        self.notice = Some(format!(
+            "{} is shared straight from you instead, while you're in the room. {why}",
+            u.name
+        ));
+        self.send_command(u.fallback);
         cx.notify();
     }
 
@@ -179,6 +302,7 @@ impl Shell {
     }
 
     /// Shares a file in the open channel: its preview first, off the UI thread, then the message.
+    #[allow(clippy::too_many_lines)] // one story: preview, then stored or direct
     fn share(&mut self, name: &str, size: u64, data: Data, cx: &mut Context<Self>) {
         let name = pf_proto::un_bidi(name);
         let dm = self.people_ui.dm.clone();
@@ -234,23 +358,57 @@ impl Shell {
                         file: shared,
                     });
                 }
-                s.files_ui.data.insert(id.clone(), data);
+                s.files_ui.data.insert(id.clone(), data.clone());
                 Rc::make_mut(&mut s.files_ui.cards).mine.insert(id.clone());
                 let text = rules::message(&name, size, &id);
-                s.send_command(match preview {
+                if size <= KEEP_MAX {
+                    Rc::make_mut(&mut s.files_ui.cards).keepable.insert(id.clone());
+                }
+                let direct = match &preview {
                     Some((image, w, h)) => Command::SendImage {
-                        channel,
-                        text,
-                        image,
-                        w: Some(w),
-                        h: Some(h),
+                        channel: channel.clone(),
+                        text: text.clone(),
+                        image: image.clone(),
+                        w: Some(*w),
+                        h: Some(*h),
                     },
                     None => Command::SendChat {
-                        channel,
-                        text,
+                        channel: channel.clone(),
+                        text: text.clone(),
                         reply: None,
                     },
-                });
+                };
+                // a room server stores files up to its limit; a bigger one, or a host (no limit), goes peer to peer
+                match s.room.file_max {
+                    Some(max) if size <= u64::from(max) => {
+                        let (image, w, h) = preview.map_or((None, None, None), |(i, w, h)| (Some(i), Some(w), Some(h)));
+                        s.files_ui.uploads.push(Upload {
+                            id: id.clone(),
+                            name: name.clone(),
+                            pct: None,
+                            fallback: direct,
+                            data,
+                        });
+                        s.send_command(Command::StoreFile {
+                            id,
+                            channel,
+                            size,
+                            text,
+                            image,
+                            w,
+                            h,
+                        });
+                    }
+                    max => {
+                        if let Some(max) = max {
+                            s.notice = Some(format!(
+                                "{name} is over {}, so the room doesn't keep it: it's shared straight from you while you're in the room.",
+                                rules::file_size(u64::from(max))
+                            ));
+                        }
+                        s.send_command(direct);
+                    }
+                }
                 cx.notify();
             })
             .ok();
@@ -260,7 +418,12 @@ impl Shell {
 
     /// Download: into a file the user picks (Downloads by default), straight from its sender while they're here.
     fn download(&mut self, from: Option<pf_proto::MemberId>, f: &FileVm, cx: &mut Context<Self>) {
-        let Some(from) = from.filter(|id| self.people.members.iter().any(|p| p.id == *id && !p.ghost)) else {
+        let from = from.filter(|id| self.people.members.iter().any(|p| p.id == *id && !p.ghost));
+        // a stored file comes from the room; a kept one too once its sender has gone (files.ts `downloadFile`)
+        if let Some(url) = f.url.clone().filter(|_| f.stored.is_some() || from.is_none()) {
+            return self.download_room(url, f, cx);
+        }
+        let Some(from) = from else {
             return self.note(&f.id, "They left: ask them to send it again", cx);
         };
         Rc::make_mut(&mut self.files_ui.cards).notes.remove(&f.id);
@@ -276,6 +439,68 @@ impl Shell {
                 })
                 .ok();
             }
+        })
+        .detach();
+    }
+
+    /// Download from the room's storage (or its Drive) into a file the user picks.
+    #[allow(clippy::unused_self)] // a method like its siblings
+    fn download_room(&mut self, url: String, f: &FileVm, cx: &mut Context<Self>) {
+        let at = cx.prompt_for_new_path(&crate::jam_export::downloads(), Some(&safe_name(&f.name)));
+        let id = f.id.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = at.await else { return };
+            this.update(cx, |s, cx| s.note(&id, "Downloading from the room…", cx))
+                .ok();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let mut part = path.clone().into_os_string();
+                part.push(".part");
+                let _ = tx.send(pf_core::jam::net::fetch(&url, std::path::Path::new(&part), &path));
+            });
+            let done = rx.await.unwrap_or_else(|_| Err("The download stopped".into()));
+            this.update(cx, |s, cx| match done {
+                Ok(()) => s.note(&id, "Downloaded", cx),
+                Err(why) => s.note(&id, format!("{}. Try again", why.trim_end_matches('.')), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Keep: our file goes to the room, which passes it on to its Google Drive; the room's update then draws the card
+    /// kept, and friends download it from there once we've left (files.ts `keepButton`; no progress, as today).
+    fn keep(&mut self, f: &FileVm, cx: &mut Context<Self>) {
+        let (Some(url), Some(data)) = (f.keep_url.clone(), self.files_ui.data.get(&f.id).cloned()) else {
+            return self.note(&f.id, "No longer shared", cx);
+        };
+        self.note(&f.id, "Keeping it in the room's Drive…", cx);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let sent = match data {
+                Data::Path(p) => std::fs::File::open(&p)
+                    .and_then(|f| f.metadata().map(|m| (m.len(), Box::new(f) as Box<dyn std::io::Read>))),
+                Data::Bytes(b) => Ok((b.len() as u64, Box::new(Cursor::new(b)) as Box<dyn std::io::Read>)),
+            };
+            let _ = tx.send(match sent {
+                Ok((len, body)) => pf_core::jam::net::keep_reader(&url, body, len),
+                Err(e) => Err(format!("The file can't be read: {e}")),
+            });
+        });
+        let id = f.id.clone();
+        cx.spawn(async move |this, cx| {
+            let done = rx
+                .await
+                .unwrap_or_else(|_| Err("Couldn't reach the room. Try again".into()));
+            this.update(cx, |s, cx| match done {
+                // the room's update says it is kept
+                Ok(()) => {
+                    Rc::make_mut(&mut s.files_ui.cards).notes.remove(&id);
+                    cx.notify();
+                }
+                Err(why) => s.note(&id, why, cx),
+            })
+            .ok();
         })
         .detach();
     }
@@ -328,7 +553,25 @@ impl Shell {
             .detach();
             return self.note(&f.id, "Loading…", cx);
         }
-        let Some(from) = from.filter(|id| self.people.members.iter().any(|p| p.id == *id && !p.ghost)) else {
+        let from = from.filter(|id| self.people.members.iter().any(|p| p.id == *id && !p.ghost));
+        if let Some(url) = f.url.clone().filter(|_| f.stored.is_some() || from.is_none()) {
+            let got = cx.background_spawn(async move { pf_core::jam::net::fetch_bytes(&url, PLAY_MAX) });
+            let id = f.id.clone();
+            cx.spawn(async move |this, cx| {
+                let got = got.await;
+                this.update(cx, |s, cx| match got {
+                    Ok(b) => {
+                        s.files_ui.last = Some((id.clone(), b.clone()));
+                        s.decode_for_player(id, b, cx);
+                    }
+                    Err(why) => s.note(&id, format!("{}. Try again", why.trim_end_matches('.')), cx),
+                })
+                .ok();
+            })
+            .detach();
+            return self.note(&f.id, "Loading…", cx);
+        }
+        let Some(from) = from else {
             return self.note(&f.id, "They left: ask them to send it again", cx);
         };
         Rc::make_mut(&mut self.files_ui.cards).notes.remove(&f.id);
@@ -541,6 +784,7 @@ pub(super) fn preview_of(bytes: &[u8]) -> Option<(String, u32, u32)> {
 /// A file's card under its message (files.ts `fileCard`): its icon, name and size, a status line, and Download on
 /// others' (friends fetch it from you). A picture with a preview: the preview is the attachment and this its caption,
 /// without the icon. Names come from other people: text only.
+#[allow(clippy::too_many_lines)] // one card
 pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEntity<Shell>) -> AnyElement {
     let p = pal();
     let pic = m.image.is_some();
@@ -551,13 +795,40 @@ pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEnt
         .or_else(|| cards.notes.get(&f.id).cloned())
         .or_else(|| cards.status.get(&f.id).map(status_text))
         .unwrap_or_else(|| {
-            if m.mine && cards.mine.contains(&f.id) {
+            if f.drive.is_some() {
+                "Kept in the room's Drive".into()
+            } else if m.mine && f.stored.is_none() && cards.mine.contains(&f.id) {
                 "Stays available while you're in the room".into()
             } else {
                 String::new()
             }
         });
-    let tip = if m.mine {
+    // on a room server: stored, or (too big, the room was full) straight from its sender, and the card says which
+    let chip = if f.stored.is_some() {
+        Some((
+            "In the room",
+            "Stored in the room for 30 days (pinned: until unpinned): anyone here can download it.",
+        ))
+    } else if cards.room_files && f.drive.is_none() {
+        Some((
+            "Direct",
+            "Not stored in the room: it downloads straight from its sender while they're in the room.",
+        ))
+    } else {
+        None
+    };
+    let tip = if f.stored.is_some() {
+        format!(
+            "Stored in the room: it downloads from there, whether {} here or not.",
+            if m.mine {
+                "you are".to_string()
+            } else {
+                format!("{} is", m.name)
+            }
+        )
+    } else if f.drive.is_some() {
+        "Kept in the room's Google Drive: it downloads from there once its sender has left.".to_string()
+    } else if m.mine {
         "Friends download it from you while you stay in the room.".to_string()
     } else {
         format!("Downloads straight from {} while they're in the room.", m.name)
@@ -581,6 +852,20 @@ pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEnt
                 .text_color(rgb(p.muted))
                 .child(f.size.clone()),
         )
+        .when_some(chip, |d, (text, why)| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("file-chip-{}", f.id)))
+                    .px_1()
+                    .rounded(gpui::rems(4. / 16.))
+                    .border_1()
+                    .border_color(rgb(p.row))
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(p.muted))
+                    .tooltip(super::call_view::tip(why))
+                    .child(text),
+            )
+        })
         .when(!status.is_empty(), |d| {
             d.child(
                 div()
@@ -614,7 +899,7 @@ pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEnt
     if audio {
         card = card.child(play_button(m, f, playing.is_some_and(|(.., paused)| !paused), this));
     }
-    if !m.mine {
+    if !m.mine || f.stored.is_some() {
         let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
         let busy = matches!(cards.status.get(&f.id), Some(Status::Connecting | Status::Progress(_)));
         card = card.child(
@@ -628,6 +913,20 @@ pub(super) fn file_card(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEnt
                 if !busy {
                     t.update(cx, |s, cx| s.download(from.clone(), &file, cx)).ok();
                 }
+            }),
+        );
+    }
+    // Keep in the room's Drive (a room with a linked Google Drive): our own file, not yet stored or kept
+    if m.mine && f.stored.is_none() && f.drive.is_none() && cards.drive_linked && cards.keepable.contains(&f.id) {
+        let (t, file) = (this.clone(), f.clone());
+        card = card.child(
+            card_btn(
+                &format!("file-keep-{}", f.id),
+                "upload",
+                &format!("Keep {} in the room's Drive", f.name),
+            )
+            .on_click(move |_, _, cx| {
+                t.update(cx, |s, cx| s.keep(&file, cx)).ok();
             }),
         );
     }

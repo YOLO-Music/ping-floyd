@@ -558,6 +558,20 @@ impl JamState {
         ))
     }
 
+    /// Where a chat file's bytes (or a kept file's) are `POSTed`: `jam/<ticket>`.
+    pub fn ticket_url(&self, ticket: &str) -> String {
+        self.http(&format!("jam/{}", transfer::esc(ticket)))
+    }
+
+    /// Where our file is `POSTed` to keep it in the room's Drive: `jam/file/<message id>?key=<jam key>`.
+    pub fn keep_url(&self, message: &str) -> String {
+        self.http(&format!(
+            "jam/file/{}?key={}",
+            transfer::esc(message),
+            transfer::esc(&self.key)
+        ))
+    }
+
     /// The room's HTTP address for `path`: `wss://h/room/x` → `https://h/room/x/<path>` (today's `httpBase`).
     pub(super) fn http(&self, path: &str) -> String {
         let base = self
