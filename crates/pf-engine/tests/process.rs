@@ -745,6 +745,7 @@ fn gate(strip: usize, on: bool, threshold_db: f32) -> Request {
             on,
             threshold_db,
             strong: false,
+            auto_level: false,
         },
     }
 }
@@ -793,6 +794,7 @@ fn a_strips_strong_noise_suppression_turns_on_and_off_live() {
             on: false,
             threshold_db: -100.0,
             strong,
+            auto_level: false,
         },
     };
     client.send(&strong(true));

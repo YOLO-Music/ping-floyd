@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use super::db::{DbError, JamDb};
 use super::edit::{Dir, Edit, EditKind, PartRef, Whole, clip_edit, copy_ref, edit_step, remap_part, step_sent};
 use super::engine::{EngineCmd, TrackPlan, patch, plan};
-use super::files::{Prefetch, cache_file};
+use super::files::{Prefetch, cache_file, dry_file};
 use super::js::{deep_eq, get, has, list, n, nan, same, str_of};
 use super::news::{self, News};
 use super::pass::{FileRef, Pass};
@@ -208,6 +208,8 @@ pub enum JamCmd {
         start: f64,
         length: f64,
     },
+    /// Mix's Wet/Dry flips and Re-amp: the open song's regions that play their dry copy (empty: all Wet).
+    Dry(Vec<Value>),
     /// Move N takes to Google Drive (the room has one linked): the open song's files in the room's own storage, one at a
     /// time through the outbox, skipping takes on someone else's locked track.
     MoveToDrive,
@@ -315,6 +317,8 @@ struct Open {
     news: News,
     /// What the engine has.
     plan: Option<Vec<TrackPlan>>,
+    /// Mix: the regions you flipped to Dry (only you hear them so), each playing its dry copy where this computer has it.
+    dry: Vec<Value>,
     /// `confirmed` came from the room since we (re)joined; else it's this device's copy and edits wait.
     fresh: bool,
 }
@@ -877,6 +881,7 @@ impl JamState {
                 start,
                 length,
             } => self.rebounce(&song, &path, &track, &into, start, length),
+            JamCmd::Dry(clips) => self.set_dry(clips),
             JamCmd::MoveToDrive => self.move_to_drive(),
             JamCmd::CancelMove => self.cancel_move(),
             JamCmd::Discard(out) => self.discard(out),
@@ -962,6 +967,14 @@ impl JamState {
             (!self.online && row.is_none()).then(|| "Offline, and this song isn't on this device.".to_owned());
         if self.online {
             fx.send.push(json!({ "t": "jam", "do": "open", "song": id }));
+        }
+    }
+
+    /// Mix's Dry flips: the plan follows when they changed.
+    fn set_dry(&mut self, clips: Vec<Value>) {
+        if let Some(o) = self.open.as_mut().filter(|o| o.dry != clips) {
+            o.dry = clips;
+            o.dirty = true;
         }
     }
 
@@ -1277,8 +1290,16 @@ impl JamState {
         }
         o.made = made;
         // a file not cached yet isn't loaded: the plan patches it in once the download lands
-        let next = plan(&song, &[], |p| {
+        let next = plan(&song, &o.dry, |p| {
             let ext = p.ext.as_deref().unwrap_or("wav");
+            // flipped to Dry: its dry copy, where this computer recorded one (else the take as everyone hears it)
+            let dry = (p.dry_take.as_deref())
+                .zip(self.dir.as_deref())
+                .and_then(|(k, d)| dry_file(d, k, "flac"))
+                .filter(|f| crate::jam::disk::exists(f));
+            if let Some(f) = dry {
+                return Some(f.to_string_lossy().into_owned());
+            }
             match &self.dir {
                 Some(d) => self
                     .have
@@ -1621,5 +1642,23 @@ mod tests {
         assert_eq!(jam.reshows, after + 1, "a local op");
         jam.frame(&song.to_string(), 70);
         assert_eq!(jam.reshows, after + 2, "a jamSong");
+    }
+
+    /// Mix's Dry flips (#1134): a flip re-plans the song (its piece names its dry take); the same flips again don't.
+    #[test]
+    fn a_dry_flip_replans_once() {
+        let mut jam = JamState::default();
+        jam.welcome(MemberId(1), "ann", "ws://room", Vec::new(), 0);
+        jam.command(JamCmd::Open("s1".into()), 0);
+        let clip =
+            json!({ "id": 7, "by": "ann", "start": 0, "length": 480, "in": 0, "blob": "b", "dry": { "key": "k" } });
+        let song = json!({ "t": "jamSong", "song": { "id": "s1", "next": 9, "tracks": [{ "id": 1, "clips": [clip] }], "mine": [] } });
+        jam.frame(&song.to_string(), 10);
+        let after = jam.reshows;
+        jam.command(JamCmd::Dry(vec![json!(7)]), 20);
+        jam.command(JamCmd::Dry(vec![json!(7)]), 30);
+        assert_eq!(jam.reshows, after + 1);
+        let plan = jam.open.as_ref().and_then(|o| o.plan.clone()).unwrap();
+        assert!(plan[0].pieces[0].id.ends_with("~k"), "{:?}", plan[0].pieces);
     }
 }

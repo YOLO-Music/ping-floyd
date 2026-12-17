@@ -109,6 +109,8 @@ pub struct MixerWindow {
     engine: Arc<Engine>,
     pub(crate) meters: Vec<Meter>,
     pub(crate) inputs: Vec<f64>,
+    /// The gain each strip's Auto level applies now, dB.
+    pub(crate) auto_db: Vec<f32>,
     pub(crate) master: Meter,
     /// Protect's gain reduction this frame, dB (≤ 0).
     reduction: f32,
@@ -290,6 +292,7 @@ impl MixerWindow {
             engine: w.engine,
             meters: vec![Meter::default(); n],
             inputs: vec![meter::SILENT_DB; n],
+            auto_db: vec![0.0; n],
             master: Meter::default(),
             reduction: 0.0,
             open: None,
@@ -480,6 +483,7 @@ impl MixerWindow {
             m.feed(*p, now, calm);
         }
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
+        self.auto_db = levels.auto_db;
         self.master.feed(levels.call, now, calm);
         self.reduction = levels.protect_db;
         let raw = self.engine.dropouts();

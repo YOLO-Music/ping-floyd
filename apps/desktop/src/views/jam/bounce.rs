@@ -98,8 +98,10 @@ impl JamView {
                         if let Some(e) = err {
                             s.bounces.failed.push(clip);
                             s.status = Some(e);
-                        } else if s.bounces.running.is_empty() {
-                            s.status = None;
+                        } else if s.bounces.running.is_empty()
+                            && s.status.as_deref().is_some_and(|t| t.starts_with("Bouncing "))
+                        {
+                            s.status = None; // only our own line
                         }
                         cx.notify();
                     });
@@ -112,7 +114,9 @@ impl JamView {
             tx
         });
         for job in jobs {
-            self.bounces.running.push(job.clip.clone());
+            if !self.bounces.running.contains(&job.clip) {
+                self.bounces.running.push(job.clip.clone());
+            }
             let _ = worker.send(job);
         }
     }
@@ -121,7 +125,8 @@ impl JamView {
     /// bouncing, failed) and Bounce now, or Retry after a failure.
     pub(super) fn bounce_state(&self, c: &super::model::Clip, cx: &mut Context<Self>) -> Option<gpui::Div> {
         use gpui::{ParentElement, Styled, div, prelude::*, rgb};
-        if !c.midi {
+        // a plug-in instrument's region isn't ours to bounce: no button that does nothing
+        if !c.midi || self.src.as_ref().and_then(|s| bounce_job(s, &c.id)).is_none() {
             return None;
         }
         let me = self.vm.me.as_str();
