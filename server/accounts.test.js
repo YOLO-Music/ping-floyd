@@ -51,7 +51,7 @@ const fixture = (sub, name) => {
 const shape = ({ status, cors, setCookie, ...body }) => Object.keys(body).sort();
 const keys = (o) => Object.keys(o).sort();
 
-test('pf-proto fixtures: the account answers have the fixtures\' fields', async () => {
+test("pf-proto fixtures: the account answers have the fixtures' fields", async () => {
   const ip = '10.0.8.1';
   const [signup] = fixture('http', 'signup-req');
   const up = await call('signup', signup, ip);
