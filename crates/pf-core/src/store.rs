@@ -11,6 +11,8 @@ use tokio::sync::{mpsc, watch};
 use crate::Error;
 use crate::alerts::mentions;
 use crate::command::{Command, JoinRequest, RoomUrl};
+use crate::jam::state::{Effects, JamState};
+use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
 use crate::vm::{
     ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
@@ -46,6 +48,7 @@ pub struct Core {
     pub chat: watch::Receiver<ChatVm>,
     pub people: watch::Receiver<PeopleVm>,
     pub events: mpsc::UnboundedReceiver<Event>,
+    pub jam: watch::Receiver<JamVm>,
 }
 
 /// Makes the `Store` and its handle, for a guest (or an identity only given at `Join`). Spawn the returned future on
@@ -76,6 +79,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
     let (chat_tx, chat) = watch::channel(ChatVm::default());
     let (people_tx, people) = watch::channel(PeopleVm::default());
     let (events_tx, events) = mpsc::unbounded_channel();
+    let (jam_tx, jam) = watch::channel(JamVm::default());
     let store = Store {
         socket,
         clock,
@@ -86,6 +90,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
             chat: chat_tx,
             people: people_tx,
             events: events_tx,
+            jam: jam_tx,
         },
         room: RoomVm::default(),
         chat: ChatVm::default(),
@@ -126,6 +131,8 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         sent_profile: NO_PROFILE.into(),
         profile_at: 0,
         profile_timer: None,
+        jam: JamState::default(),
+        jam_timer: None,
     };
     (
         Core {
@@ -134,6 +141,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
             chat,
             people,
             events,
+            jam,
         },
         store.run(rx),
     )
@@ -144,6 +152,7 @@ struct Out {
     chat: watch::Sender<ChatVm>,
     people: watch::Sender<PeopleVm>,
     events: mpsc::UnboundedSender<Event>,
+    jam: watch::Sender<JamVm>,
 }
 
 enum Link {
@@ -255,6 +264,9 @@ struct Store<S, C, I, R> {
     sent_profile: String,
     profile_at: u64,
     profile_timer: Option<Sleep>,
+    /// The jam room (jam-next.md): one field of the one Store, and when it wants a tick.
+    jam: JamState,
+    jam_timer: Option<(u64, Sleep)>,
 }
 
 const NO_PROFILE: &str = "{}";
@@ -372,6 +384,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 () = async { match &mut self.profile_timer { Some(t) => t.await, None => std::future::pending().await } } => {
                     self.profile_due();
                 }
+                () = async { match &mut self.jam_timer { Some((_, t)) => t.await, None => std::future::pending().await } } => {
+                    self.jam_timer = None;
+                    let fx = self.jam.tick(self.clock.now_ms());
+                    self.jam_effects(fx);
+                }
                 nonce = next_deadline(&mut self.deadlines) => {
                     self.deadlines.retain(|(n, _)| *n != nonce);
                     self.mark(&nonce, Delivery::Failed);
@@ -397,6 +414,24 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         put(&self.out.room, &self.room);
         put(&self.out.chat, &self.chat);
         put(&self.out.people, &self.people);
+        put(&self.out.jam, self.jam.vm());
+    }
+
+    /// Sends the jam room's frames, hands its events to the app, and wakes it when it asked.
+    fn jam_effects(&mut self, fx: Effects) {
+        for f in &fx.send {
+            if let (Link::Up { conn, .. }, Ok(text)) = (&self.link, serde_json::to_string(f)) {
+                let _ = conn.tx.send(text);
+            }
+        }
+        for e in fx.events {
+            self.event(Event::Jam(e));
+        }
+        let at = self.jam.wake_at();
+        if at != self.jam_timer.as_ref().map(|(t, _)| *t) {
+            let wait = at.map(|t| Duration::from_millis(t.saturating_sub(self.clock.now_ms())));
+            self.jam_timer = at.zip(wait).map(|(t, w)| (t, Box::pin(self.clock.sleep(w)) as Sleep));
+        }
     }
 
     fn event(&self, e: Event) {
@@ -483,6 +518,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 if self.is_joined() {
                     self.send(&ClientMsg::Avatar { pic });
                 }
+            }
+            Command::Jam(c) => {
+                let fx = self.jam.command(c, self.clock.now_ms());
+                self.jam_effects(fx);
             }
             Command::SetProfile(p) => {
                 // ours shows at once, as today; friends get it from the room
@@ -1045,6 +1084,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.room = RoomVm::default();
         self.chat = ChatVm::default();
         self.people = PeopleVm::default();
+        self.jam.reset();
+        self.jam_timer = None;
     }
 
     // ---- the socket ----
@@ -1131,6 +1172,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     /// The socket closed or never opened.
     fn closed(&mut self) {
         self.link = Link::Down;
+        self.jam.offline();
         let Some(req) = &self.req else { return };
         if !self.joined
             && let Some(p) = self.private.clone()
@@ -1160,6 +1202,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         if text == "pong" {
             return;
         }
+        // the jam room reads its own frames as today's JSON (a song keeps fields the typed protocol doesn't know)
+        let fx = self.jam.frame(text, self.clock.now_ms());
+        self.jam_effects(fx);
         // a frame we can't read is dropped: a newer server may say more than we know (protocol.md)
         if let Ok(Some(msg)) = pf_proto::parse_server(text) {
             self.handle(msg);
@@ -1283,7 +1328,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 let v = a.preview.flatten().map_or(PreviewVm::Unavailable, PreviewVm::Card);
                 self.chat.previews.insert(a.url, v);
             }
-            // shortcut: jams, calls, search and the rest are later issues' messages; dropped here
+            ServerMsg::Jams { jams } => self.jam.list(jams),
+            // shortcut: calls and the rest are later issues' messages; dropped here (jamSong: the jam room's, above)
             _ => {}
         }
     }
@@ -1386,6 +1432,12 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     }
 
     fn full_welcome(&mut self, f: FullWelcome, id: MemberId) {
+        let name = self.req.as_ref().map_or_else(String::new, |r| r.name.clone());
+        let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
+        let fx = self
+            .jam
+            .welcome(id.clone(), &name, &room, f.jams.clone(), self.clock.now_ms());
+        self.jam_effects(fx);
         self.resume = f.resume.map(|secret| Resume { id, secret });
         self.room.lite = false;
         self.room.open = f.open == Some(true);
@@ -1707,6 +1759,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.offline.remove(w);
         }
         self.raw = members;
+        let fx = self.jam.roster(&self.raw, self.clock.now_ms());
+        self.jam_effects(fx);
         self.paint_people();
         self.paint_typing();
         self.paint_dms();

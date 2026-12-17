@@ -11,6 +11,7 @@ mod alerts;
 mod command;
 mod error;
 pub mod helpers;
+pub mod jam;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod platform;

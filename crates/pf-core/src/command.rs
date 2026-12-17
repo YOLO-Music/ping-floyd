@@ -172,4 +172,6 @@ pub enum Command {
     SetAvatar(Option<String>),
     /// Our name colour and font, and about me. Kept across joins and sent after every welcome.
     SetProfile(Profile),
+    /// The jam room (jam-next.md).
+    Jam(crate::jam::state::JamCmd),
 }

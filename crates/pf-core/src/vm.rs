@@ -290,4 +290,6 @@ pub enum Event {
     Moved,
     /// A reconnect didn't get our id back (a new one): everything was cleared and rebuilt from the new welcome.
     SessionReset,
+    /// The jam room's: an engine command, the layout to keep, a song we made opened.
+    Jam(crate::jam::state::JamEvent),
 }
