@@ -84,11 +84,13 @@ setInterval(checkBuild, 5 * 60 * 1000);
 
 // joining a voice channel (the Voice tab and the drawer's menu): the mic first, in the tap; the preview card is done with
 export async function joinVoice(c) {
+  const room = session.address;
   try {
     await openMic();
   } catch (e) {
     return notice(`Could not use your microphone: ${e?.message ?? e}`);
   }
+  if (session.address !== room) return; // switched rooms while the browser asked for the mic
   send('setVoice', c);
   ui.preview = '';
 }
