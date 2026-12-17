@@ -154,7 +154,7 @@ impl Shell {
                 let data = self.files_ui.uploads[i].data.clone();
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<u8, String>>();
                 std::thread::spawn(move || {
-                    let (body, len): (Box<dyn std::io::Read>, u64) = match data {
+                    let (body, len): (Box<dyn std::io::Read + Send>, u64) = match data {
                         Data::Path(p) => match std::fs::File::open(&p).and_then(|f| f.metadata().map(|m| (f, m.len())))
                         {
                             Ok((f, n)) => (Box::new(f), n),
@@ -163,11 +163,12 @@ impl Shell {
                         Data::Bytes(b) => (Box::new(Cursor::new(b.clone())), b.len() as u64),
                     };
                     let mut last = 0;
-                    let done = pf_core::jam::net::post_reader(&url, body, len, |sent| {
+                    let steps = tx.clone();
+                    let done = pf_core::jam::net::post_reader(&url, body, len, move |sent| {
                         let pct = (sent.saturating_mul(100) / len.max(1)).min(100) as u8;
                         if pct != last {
                             last = pct;
-                            let _ = tx.send(Ok(pct));
+                            let _ = steps.send(Ok(pct));
                         }
                     });
                     // 101: done (its message comes from the room)
@@ -496,8 +497,8 @@ impl Shell {
         std::thread::spawn(move || {
             let sent = match data {
                 Data::Path(p) => std::fs::File::open(&p)
-                    .and_then(|f| f.metadata().map(|m| (m.len(), Box::new(f) as Box<dyn std::io::Read>))),
-                Data::Bytes(b) => Ok((b.len() as u64, Box::new(Cursor::new(b)) as Box<dyn std::io::Read>)),
+                    .and_then(|f| f.metadata().map(|m| (m.len(), Box::new(f) as Box<dyn std::io::Read + Send>))),
+                Data::Bytes(b) => Ok((b.len() as u64, Box::new(Cursor::new(b)) as Box<dyn std::io::Read + Send>)),
             };
             let _ = tx.send(match sent {
                 Ok((len, body)) => pf_core::jam::net::keep_reader(&url, body, len),

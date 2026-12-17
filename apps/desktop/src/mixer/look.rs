@@ -22,6 +22,10 @@ pub const READOUT_H: f32 = 16.0;
 /// The foot below the fader: a 4 px lead, the gain readout, two lamp rows, the name plate (4 px gaps).
 pub const FOOT_H: f32 = READOUT_H + LAMP_H * 3. + 4. * 4.;
 /// The meter's width and the gap between fader, scale and meter.
+/// A compact strip's state lamp row.
+pub const TAG_H: f32 = 16.0;
+/// The compact foot: the readout, Mute and Hear, the lamps.
+pub const FOOT_C: f32 = READOUT_H + LAMP_H + TAG_H + 3. * 4.;
 pub const METER_W: f32 = 12.0;
 pub const FADER_GAP: f32 = 4.0;
 /// The fader row shrinks this many times faster than the rows around it, so a short window takes its height first.
