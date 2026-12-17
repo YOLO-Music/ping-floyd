@@ -523,6 +523,12 @@ mod tests {
         // profiles.ts: [...'ann'].reduce((h, c) => (h * 31 + c) >>> 0, 7) % 8
         let h = "ann".chars().fold(7u32, |h, c| h * 31 + c as u32);
         assert_eq!(color_of("ann"), COLORS[h as usize % 8]);
+        assert_eq!(
+            (color_of(""), color_of("a"), color_of("bob")),
+            (0x00f0_b232, 0x00e6_7e22, 0x001a_bc9c)
+        );
+        // long enough to wrap the u32, and a character outside the BMP (one code point, as `[...name]`)
+        assert_eq!(color_of("Robert Plant the long-named 🎸"), 0x00ed_4245);
         assert_eq!(ink_on(0x00f0_b232), 0x0011_1214, "gold takes dark text");
         assert_eq!(ink_on(0x0058_65f2), 0x00ff_ffff, "blurple takes white");
         let teal = Profile {
