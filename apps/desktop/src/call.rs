@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -99,7 +100,7 @@ impl Source for Bus {
         let mut reader = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let read = reader.available() >= SAMPLES && reader.read(out) == SAMPLES;
         if let (true, Some(taps)) = (read, &self.1) {
-            taps.put(&None, TrackKind::Voice, out);
+            taps.put(&None, TrackKind::Voice, out, 0);
         }
         read
     }
@@ -122,7 +123,7 @@ impl Sink for Slot {
 
     fn write(&mut self, samples: &[f32]) -> bool {
         if let Some((taps, who, kind)) = &self.tap {
-            taps.put(who, *kind, samples);
+            taps.put(who, *kind, samples, self.writer.queued() / 2);
         }
         self.writer.write(samples)
     }
@@ -132,6 +133,9 @@ impl Drop for Slot {
     fn drop(&mut self) {
         // before the writer frees the slot, so a new claim's owner is never cleared
         lock(&self.owners)[self.writer.slot()] = None;
+        if let Some((taps, who, kind)) = &self.tap {
+            taps.gone(who, *kind);
+        }
     }
 }
 
@@ -186,37 +190,85 @@ pub struct CallView {
 /// Frames a cue is fed in: the engine's prime, so the first block starts it and the queue stays far under a stall.
 const CUE_BLOCK: usize = pf_engine::PRIME_FRAMES;
 
-/// One-shot sounds through a free friend slot, so they play on the monitor pair beside friends.
+/// How long the device stays held after a cue: a ring's next trill (every 3 s) or a quick second blip finds it open.
+const CUE_LINGER: Duration = Duration::from_secs(5);
+
+/// Holds the engine's device open (the mixer's `InCall`) while a call runs or a cue plays.
 #[derive(Clone)]
-pub struct Cues(Friends);
+struct Hold(Arc<Mutex<Held>>);
+
+struct Held {
+    call: bool,
+    cues: usize,
+    tell: Box<dyn Fn(bool) + Send>,
+}
+
+impl Hold {
+    fn change(&self, f: impl FnOnce(&mut Held)) {
+        let mut h = lock(&self.0);
+        let was = h.call || h.cues > 0;
+        f(&mut h);
+        let now = h.call || h.cues > 0;
+        if now != was {
+            (h.tell)(now);
+        }
+    }
+}
+
+/// One-shot sounds through a free friend slot, so they play on the monitor pair beside friends; one at a time, and
+/// never in the last slot, which stays for a friend's track arriving meanwhile.
+#[derive(Clone)]
+pub struct Cues {
+    friends: Friends,
+    busy: Arc<AtomicBool>,
+    hold: Hold,
+}
 
 impl Cues {
-    /// Plays mono samples at 48 kHz once, from a thread of its own; nothing when every slot is in use.
+    /// Plays mono samples at 48 kHz once, from a thread of its own, opening the device for it out of a call.
     pub fn play(&self, mono: &[f32]) {
-        let Some(mut writer) = self.0.claim() else {
+        if self.busy.swap(true, Ordering::Relaxed) {
+            return tracing::debug!("a cue is playing: this one is skipped");
+        }
+        let Some(mut writer) = self.friends.claim().filter(|w| w.slot() < FRIENDS - 1) else {
+            self.busy.store(false, Ordering::Relaxed);
             return tracing::debug!("no engine slot free for a cue");
         };
-        self.0.set_gain(writer.slot(), 1.0);
+        self.friends.set_gain(writer.slot(), 1.0);
+        self.hold.change(|h| h.cues += 1);
         let samples = cue_samples(mono);
-        // a device that isn't playing never drains the queue: give up a second after the cue's own length
-        let give_up = Instant::now() + Duration::from_millis(1_000 + (samples.len() / 96) as u64);
+        // a device that doesn't start (Windows audio's exclusive check takes ~2 s) never drains the queue
+        // shortcut: giving up leaves up to ~45 ms in the slot's ring, which the next track there plays first; give
+        // FriendWriter a reset if that's ever heard
+        let give_up = Instant::now() + Duration::from_millis(3_000 + (samples.len() / 96) as u64);
+        let (busy, hold) = (Arc::clone(&self.busy), self.hold.clone());
         let spawned = std::thread::Builder::new().name("pf-cue".into()).spawn(move || {
-            for block in samples.chunks(2 * CUE_BLOCK) {
-                while writer.queued() >= 2 * 2 * CUE_BLOCK || !writer.write(block) {
-                    if Instant::now() > give_up {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-            // played out before the writer drops, which silences and frees the slot
-            while writer.queued() > 0 && Instant::now() < give_up {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            feed(&mut writer, &samples, give_up);
+            drop(writer); // silences and frees the slot
+            busy.store(false, Ordering::Relaxed);
+            std::thread::sleep(CUE_LINGER);
+            hold.change(|h| h.cues -= 1);
         });
         if let Err(e) = spawned {
             tracing::warn!("cue: {e}");
+            self.busy.store(false, Ordering::Relaxed);
+            self.hold.change(|h| h.cues -= 1);
         }
+    }
+}
+
+/// Feeds a cue a block at a time and waits until it has played out (or `give_up`).
+fn feed(writer: &mut FriendWriter, samples: &[f32], give_up: Instant) {
+    for block in samples.chunks(2 * CUE_BLOCK) {
+        while writer.queued() >= 2 * 2 * CUE_BLOCK || !writer.write(block) {
+            if Instant::now() > give_up {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    while writer.queued() > 0 && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -244,14 +296,23 @@ pub fn spawn(
     let clip = clip::Taps::spawn()
         .inspect_err(|e| tracing::warn!("clip taps: {e}"))
         .ok();
-    let cues = Cues(taps.friends.clone());
+    let hold = Hold(Arc::new(Mutex::new(Held {
+        call: false,
+        cues: 0,
+        tell: Box::new(in_call),
+    })));
+    let cues = Cues {
+        friends: taps.friends.clone(),
+        busy: Arc::new(AtomicBool::new(false)),
+        hold: hold.clone(),
+    };
     let bridge = Bridge {
         friends: taps.friends,
         engine,
         bus: taps.bus.map(|r| Bus(Arc::new(Mutex::new(r)), clip.clone())),
         reference: taps.reference.map(|r| Bus(Arc::new(Mutex::new(r)), None)),
         clip: clip.clone(),
-        in_call: Box::new(in_call),
+        hold,
         owners: Arc::new(Mutex::new(Default::default())),
         mode,
         calls: None,
@@ -278,7 +339,7 @@ pub fn spawn(
 
 struct Bridge {
     engine: Arc<Client>,
-    in_call: Box<dyn Fn(bool) + Send>,
+    hold: Hold,
     friends: Friends,
     bus: Option<Bus>,
     reference: Option<Bus>,
@@ -345,7 +406,8 @@ impl Bridge {
                     self.start(me, ice_servers);
                 }
                 if self.calls.is_some() != was {
-                    (self.in_call)(self.calls.is_some());
+                    let on = self.calls.is_some();
+                    self.hold.change(|h| h.call = on);
                 }
                 self.input(Input::Members(members));
             }
