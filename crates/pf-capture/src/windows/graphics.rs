@@ -27,7 +27,7 @@ use ::windows::core::{BOOL, Interface, PWSTR, factory};
 use super::com;
 use super::convert::Converter;
 use crate::video::{FrameInfo, FrameSink, frame_channel};
-use crate::{CaptureError, Fps, PixelFormat, Res, Running, Source, SourceId, SourceKind, VideoStream};
+use crate::{CaptureError, ColorSpace, Fps, PixelFormat, Res, Running, Source, SourceId, SourceKind, VideoStream};
 
 /// Buffers in the OS frame pool.
 const OS_BUFFERS: i32 = 2;
@@ -263,6 +263,7 @@ impl State {
                 width: out_w,
                 height: out_h,
                 stride: out_w,
+                color: ColorSpace::BT601_LIMITED,
                 at,
             };
             sink.send(info, (out_w * out_h * 3 / 2) as usize, |b| copy(b));

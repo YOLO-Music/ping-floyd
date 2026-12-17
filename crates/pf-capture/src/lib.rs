@@ -29,7 +29,7 @@ pub use error::CaptureError;
 pub use midi::{MidiEvent, MidiInput, MidiPort, MidiPortId, midi_inputs, open_midi};
 pub use running::Running;
 pub use source::{Source, SourceId, SourceKind, Thumbnail, list_sources};
-pub use video::{Fps, PixelFormat, Pixels, Res, VideoFrame, VideoStream, start_video};
+pub use video::{ColorSpace, Fps, PixelFormat, Pixels, Res, VideoFrame, VideoStream, YuvMatrix, YuvRange, start_video};
 
 // capture callbacks must not allocate past their pools: tests check with assert_no_alloc
 #[cfg(test)]

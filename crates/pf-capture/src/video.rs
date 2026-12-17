@@ -79,9 +79,44 @@ impl Fps {
 pub enum PixelFormat {
     /// One plane, 4 bytes a pixel, B G R A.
     Bgra,
-    /// A Y plane (`stride * height`), then an interleaved UV plane (`stride * height / 2`), same stride;
-    /// BT.601, limited range (16–235), what receivers assume for an untagged frame.
+    /// A Y plane (`stride * height`), then an interleaved UV plane (`stride * height / 2`), same stride; its colours
+    /// are as the frame's `color` says.
     Nv12,
+}
+
+/// An NV12 frame's YUV matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum YuvMatrix {
+    /// BT.601 (SD video, and what receivers assume for an untagged frame).
+    Bt601,
+    /// BT.709 (HD cameras).
+    Bt709,
+}
+
+/// An NV12 frame's value range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum YuvRange {
+    /// Y 16–235, UV 16–240.
+    Limited,
+    /// 0–255 (e.g. MJPEG cameras).
+    Full,
+}
+
+/// An NV12 frame's colour: hand it to the encoder with the frame, so the receiver shows the right colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ColorSpace {
+    /// The matrix.
+    pub matrix: YuvMatrix,
+    /// The range.
+    pub range: YuvRange,
+}
+
+impl ColorSpace {
+    /// BT.601 limited: screens and windows (the converter makes them so).
+    pub const BT601_LIMITED: Self = Self {
+        matrix: YuvMatrix::Bt601,
+        range: YuvRange::Limited,
+    };
 }
 
 /// A frame's pixels: a pooled buffer that goes back to its stream's pool when dropped.
@@ -121,6 +156,8 @@ pub struct VideoFrame {
     pub height: u32,
     /// Bytes per row (of each plane).
     pub stride: u32,
+    /// The colour of an NV12 frame (`Bgra` frames are sRGB, and this is `BT601_LIMITED`).
+    pub color: ColorSpace,
     /// When the OS captured it, on the same clock as `Instant::now()`.
     pub at: Instant,
     /// The pixels, laid out as `format` says.
@@ -151,6 +188,7 @@ pub(crate) struct FrameInfo {
     pub width: u32,
     pub height: u32,
     pub stride: u32,
+    pub color: ColorSpace,
     pub at: Instant,
 }
 
@@ -196,6 +234,7 @@ impl FrameSink {
             width: info.width,
             height: info.height,
             stride: info.stride,
+            color: info.color,
             at: info.at,
             pixels: Pixels {
                 buf,
@@ -216,6 +255,7 @@ mod tests {
             width: 2,
             height: 1,
             stride: 8,
+            color: ColorSpace::BT601_LIMITED,
             at: Instant::now(),
         }
     }

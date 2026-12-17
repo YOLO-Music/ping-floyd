@@ -10,17 +10,20 @@ use ::windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFActivate, IMFAttributes, IMFMediaType, IMFSourceReader, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_VERSION, MFCreateAttributes, MFCreateDeviceSource,
-    MFCreateMediaType, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFMediaType_Video, MFSTARTUP_LITE,
-    MFStartup, MFVideoFormat_NV12,
+    MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_VERSION,
+    MFCreateAttributes, MFCreateDeviceSource, MFCreateMediaType, MFCreateSourceReaderFromMediaSource,
+    MFEnumDeviceSources, MFMediaType_Video, MFNominalRange_0_255, MFSTARTUP_LITE, MFStartup, MFVideoFormat_NV12,
+    MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
 };
 use ::windows::Win32::System::Com::CoTaskMemFree;
 use ::windows::core::{HSTRING, Interface, PWSTR};
 
 use super::com;
 use crate::video::{FrameInfo, FrameSink, frame_channel};
-use crate::{Camera, CameraId, CaptureError, Fps, PixelFormat, Res, Running, VideoStream};
+use crate::{
+    Camera, CameraId, CaptureError, ColorSpace, Fps, PixelFormat, Res, Running, VideoStream, YuvMatrix, YuvRange,
+};
 
 const STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
@@ -117,7 +120,7 @@ fn run(
     ready: &SyncSender<Result<(), CaptureError>>,
 ) {
     com();
-    let (reader, w, h) = match open(link, res, fps) {
+    let (reader, w, h, color) = match open(link, res, fps) {
         Ok(opened) => opened,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -161,6 +164,7 @@ fn run(
                 width: w,
                 height: h,
                 stride: w,
+                color,
                 at,
             };
             sink.send(info, ow * (oh + oh / 2), |buf| {
@@ -174,7 +178,7 @@ fn run(
 }
 
 /// Opens the camera in its native mode closest to `res`/`fps`, reading NV12 at `res.fit` of that mode.
-fn open(link: &str, res: Res, fps: Fps) -> Result<(IMFSourceReader, u32, u32), CaptureError> {
+fn open(link: &str, res: Res, fps: Fps) -> Result<(IMFSourceReader, u32, u32, ColorSpace), CaptureError> {
     let attributes = video_capture_attributes(2)?;
     // SAFETY: the attribute key and value outlive the calls; every interface is live.
     unsafe {
@@ -206,8 +210,32 @@ fn open(link: &str, res: Res, fps: Fps) -> Result<(IMFSourceReader, u32, u32), C
         output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
         output.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(w) << 32) | u64::from(h))?;
         reader.SetCurrentMediaType(STREAM, None, &output)?;
-        Ok((reader, w, h))
+        let current = reader.GetCurrentMediaType(STREAM)?;
+        let color = color_of(
+            current.GetUINT32(&MF_MT_YUV_MATRIX).ok(),
+            current.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).ok(),
+            h,
+        );
+        Ok((reader, w, h, color))
     }
+}
+
+/// The colour a camera's NV12 says it has (`MF_MT_YUV_MATRIX`, `MF_MT_VIDEO_NOMINAL_RANGE`); when it says nothing,
+/// the usual: BT.709 from 720 lines up (HD), BT.601 below, limited range.
+fn color_of(matrix: Option<u32>, range: Option<u32>, height: u32) -> ColorSpace {
+    let as_i32 = |v: Option<u32>| v.and_then(|v| i32::try_from(v).ok());
+    let matrix = match as_i32(matrix) {
+        Some(m) if m == MFVideoTransferMatrix_BT709.0 => YuvMatrix::Bt709,
+        Some(m) if m == MFVideoTransferMatrix_BT601.0 => YuvMatrix::Bt601,
+        _ if height >= 720 => YuvMatrix::Bt709,
+        _ => YuvMatrix::Bt601,
+    };
+    let range = if as_i32(range) == Some(MFNominalRange_0_255.0) {
+        YuvRange::Full
+    } else {
+        YuvRange::Limited
+    };
+    ColorSpace { matrix, range }
 }
 
 /// A native type's (width, height, frames a second).
@@ -267,5 +295,25 @@ mod tests {
                 .reduce(|b, a| if better(a, b, Res::P720, Fps::F30) { a } else { b }),
             Some((2560, 1440, 30))
         );
+    }
+
+    #[test]
+    fn a_camera_colour_is_what_it_says_else_by_its_height() {
+        let (bt709, bt601) = (
+            MFVideoTransferMatrix_BT709.0 as u32,
+            MFVideoTransferMatrix_BT601.0 as u32,
+        );
+        let full = MFNominalRange_0_255.0 as u32;
+        let c = |m, r, h| color_of(m, r, h);
+        assert_eq!(c(Some(bt601), None, 1080), ColorSpace::BT601_LIMITED);
+        assert_eq!(
+            c(Some(bt709), Some(full), 480),
+            ColorSpace {
+                matrix: YuvMatrix::Bt709,
+                range: YuvRange::Full
+            }
+        );
+        assert_eq!(c(None, None, 720).matrix, YuvMatrix::Bt709);
+        assert_eq!(c(None, None, 480), ColorSpace::BT601_LIMITED);
     }
 }

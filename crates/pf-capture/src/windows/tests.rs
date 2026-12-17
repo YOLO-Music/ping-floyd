@@ -129,6 +129,7 @@ fn captures_our_own_window_as_nv12_at_the_asked_size() {
     assert!(got.len() >= 3, "got {} frames", got.len());
     let frame = &got[got.len() - 1];
     assert_eq!(frame.format, PixelFormat::Nv12);
+    assert_eq!(frame.color, crate::ColorSpace::BT601_LIMITED);
     assert!(
         frame.height <= 480 && frame.width <= 853 && frame.width % 2 == 0,
         "{frame:?}"

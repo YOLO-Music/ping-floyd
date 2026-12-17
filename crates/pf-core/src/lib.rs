@@ -8,6 +8,7 @@
 
 mod account;
 mod alerts;
+mod capture;
 mod command;
 mod error;
 pub mod helpers;
@@ -23,6 +24,10 @@ pub use account::{
     spawn_account,
 };
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
+pub use capture::{
+    Camera, CameraId, CameraSize, Capture, CaptureError, MidiMessage, MidiPort, MidiPortId, ShareFps, ShareSize,
+    ShareSource, SourceId, SourceKind, Thumbnail,
+};
 pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]

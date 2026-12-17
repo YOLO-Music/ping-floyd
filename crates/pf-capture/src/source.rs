@@ -20,6 +20,11 @@ impl SourceId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// An id read back from the picker (or saved); `start_video` says `NotFound` if it's gone.
+    pub fn from_saved(id: String) -> Self {
+        Self(id)
+    }
 }
 
 /// A small BGRA preview of a source, rows tightly packed (`width * 4` bytes each).

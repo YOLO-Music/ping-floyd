@@ -238,3 +238,134 @@ impl crate::ReadStore for MemReads {
         }
     }
 }
+
+/// Capture with made-up sources, cameras and MIDI inputs (ADR-021). A handle counts as running until it drops; one
+/// camera at a time, as the real one; [`FakeCapture::midi`] sends to every open MIDI input.
+#[derive(Clone, Default)]
+pub struct FakeCapture(Arc<Mutex<FakeCaptureState>>);
+
+#[derive(Default)]
+struct FakeCaptureState {
+    sources: Vec<crate::ShareSource>,
+    cameras: Vec<crate::Camera>,
+    ports: Vec<crate::MidiPort>,
+    running: Vec<String>,
+    midi: Vec<mpsc::UnboundedSender<crate::MidiMessage>>,
+}
+
+/// A fake capture's handle: what it is, removed from [`FakeCapture::running`] on drop.
+pub struct FakeRunning(FakeCapture, String);
+
+impl Drop for FakeRunning {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.0.0.lock()
+            && let Some(i) = s.running.iter().position(|r| *r == self.1)
+        {
+            s.running.remove(i);
+        }
+    }
+}
+
+impl FakeCapture {
+    /// A capture offering these.
+    pub fn new(sources: Vec<crate::ShareSource>, cameras: Vec<crate::Camera>, ports: Vec<crate::MidiPort>) -> Self {
+        Self(Arc::new(Mutex::new(FakeCaptureState {
+            sources,
+            cameras,
+            ports,
+            ..FakeCaptureState::default()
+        })))
+    }
+
+    /// What runs now: `share:<id>:<size>:<fps>:<sound>`, `camera:<id>:<size>`, `midi:<id>`.
+    pub fn running(&self) -> Vec<String> {
+        self.0.lock().map_or_default(|s| s.running.clone())
+    }
+
+    /// Sends a message to every open MIDI input.
+    pub fn midi(&self, message: crate::MidiMessage) {
+        if let Ok(mut s) = self.0.lock() {
+            s.midi.retain(|tx| tx.send(message).is_ok());
+        }
+    }
+
+    fn start(&self, what: String, busy: bool) -> Result<FakeRunning, crate::CaptureError> {
+        let mut s = self.0.lock().map_err(|_| crate::CaptureError::Os("poisoned".into()))?;
+        if busy && s.running.iter().any(|r| r.starts_with("camera:")) {
+            return Err(crate::CaptureError::CameraBusy);
+        }
+        s.running.push(what.clone());
+        Ok(FakeRunning(self.clone(), what))
+    }
+
+    fn has(&self, found: impl Fn(&FakeCaptureState) -> bool) -> Result<(), crate::CaptureError> {
+        self.0
+            .lock()
+            .is_ok_and(|s| found(&s))
+            .then_some(())
+            .ok_or(crate::CaptureError::NotFound)
+    }
+}
+
+impl crate::Capture for FakeCapture {
+    type Share = FakeRunning;
+    type Camera = FakeRunning;
+    type Midi = FakeRunning;
+
+    fn sources(
+        &self,
+    ) -> impl Future<Output = Result<Vec<crate::ShareSource>, crate::CaptureError>> + MaybeSend + use<> {
+        std::future::ready(Ok(self.0.lock().map_or_default(|s| s.sources.clone())))
+    }
+
+    fn share(
+        &self,
+        source: crate::ShareSource,
+        size: crate::ShareSize,
+        fps: crate::ShareFps,
+        sound: bool,
+    ) -> impl Future<Output = Result<FakeRunning, crate::CaptureError>> + MaybeSend + use<> {
+        let started = self
+            .has(|s| s.sources.iter().any(|x| x.id == source.id))
+            .and_then(|()| self.start(format!("share:{}:{size:?}:{fps:?}:{sound}", source.id.0), false));
+        std::future::ready(started)
+    }
+
+    fn cameras(&self) -> impl Future<Output = Result<Vec<crate::Camera>, crate::CaptureError>> + MaybeSend + use<> {
+        std::future::ready(Ok(self.0.lock().map_or_default(|s| s.cameras.clone())))
+    }
+
+    fn camera(
+        &self,
+        id: crate::CameraId,
+        size: crate::CameraSize,
+    ) -> impl Future<Output = Result<FakeRunning, crate::CaptureError>> + MaybeSend + use<> {
+        let started = self
+            .has(|s| s.cameras.iter().any(|c| c.id == id))
+            .and_then(|()| self.start(format!("camera:{}:{size:?}", id.0), true));
+        std::future::ready(started)
+    }
+
+    fn midi_inputs(
+        &self,
+    ) -> impl Future<Output = Result<Vec<crate::MidiPort>, crate::CaptureError>> + MaybeSend + use<> {
+        std::future::ready(Ok(self.0.lock().map_or_default(|s| s.ports.clone())))
+    }
+
+    fn open_midi(
+        &self,
+        id: crate::MidiPortId,
+    ) -> impl Future<Output = Result<(FakeRunning, mpsc::UnboundedReceiver<crate::MidiMessage>), crate::CaptureError>>
+    + MaybeSend
+    + use<> {
+        let opened = self.has(|s| s.ports.iter().any(|p| p.id == id)).and_then(|()| {
+            let running = self.start(format!("midi:{}", id.0), false)?;
+            let (tx, rx) = mpsc::unbounded_channel();
+            if let Ok(mut s) = self.0.lock() {
+                s.midi.push(tx);
+            }
+            Ok((running, rx))
+        });
+        std::future::ready(opened)
+    }
+}

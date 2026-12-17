@@ -140,5 +140,48 @@ const _: () = {
         }
     }
 
+    // Capture's handles and futures may be `!Send` on wasm too (the browser's MediaStreams are)
+    impl crate::Capture for Local {
+        type Share = Local;
+        type Camera = Local;
+        type Midi = Local;
+        fn sources(&self) -> impl Future<Output = Result<Vec<crate::ShareSource>, crate::CaptureError>> + use<> {
+            let rc = self.0.clone();
+            async move {
+                drop(rc);
+                Ok(Vec::new())
+            }
+        }
+        fn share(
+            &self,
+            _: crate::ShareSource,
+            _: crate::ShareSize,
+            _: crate::ShareFps,
+            _: bool,
+        ) -> impl Future<Output = Result<Local, crate::CaptureError>> + use<> {
+            std::future::ready(Ok(self.clone()))
+        }
+        fn cameras(&self) -> impl Future<Output = Result<Vec<crate::Camera>, crate::CaptureError>> + use<> {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn camera(
+            &self,
+            _: crate::CameraId,
+            _: crate::CameraSize,
+        ) -> impl Future<Output = Result<Local, crate::CaptureError>> + use<> {
+            std::future::ready(Ok(self.clone()))
+        }
+        fn midi_inputs(&self) -> impl Future<Output = Result<Vec<crate::MidiPort>, crate::CaptureError>> + use<> {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn open_midi(
+            &self,
+            _: crate::MidiPortId,
+        ) -> impl Future<Output = Result<(Local, mpsc::UnboundedReceiver<crate::MidiMessage>), crate::CaptureError>> + use<>
+        {
+            std::future::ready(Err(crate::CaptureError::NotFound))
+        }
+    }
+
     let _: fn() = || drop(crate::spawn(Local::default(), Local::default()));
 };
