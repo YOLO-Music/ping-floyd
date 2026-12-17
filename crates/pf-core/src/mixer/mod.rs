@@ -1495,9 +1495,21 @@ impl Mixer {
         }
     }
 
-    /// The strip whose input the device is, and how to open it.
+    /// The strip whose input the device is, and how to open it. With only app and cable strips, the system's output
+    /// alone (no inputs: the first of them shows it), which clocks them so they play and record (#1323).
     fn wanted(&self) -> Option<(usize, EngineOpen)> {
-        let lead = self.lead()?;
+        let Some(lead) = self.lead() else {
+            let first = self.strips.iter().position(|s| s.aux().is_some())?;
+            let open = EngineOpen {
+                label: String::new(),
+                others: Vec::new(),
+                shared: true,
+                inputs: 0,
+                outputs: 2,
+                buffer: self.buffer,
+            };
+            return Some((first, open));
+        };
         let label = |s: &Strip| s.input.label.clone().unwrap_or_default();
         let others = (self.strips.iter().enumerate())
             .filter(|&(i, s)| i != lead && s.aux().is_none())

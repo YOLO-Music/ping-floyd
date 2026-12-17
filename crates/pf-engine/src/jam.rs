@@ -314,6 +314,9 @@ pub(crate) struct Control {
     held: Option<Vec<Tap>>,
     writer: Option<Writer>,
     latency: Latency,
+    /// How late the monitor plays on another device (Hear friends on…), which then sets the output's part of
+    /// [`Self::latency`]; `None`: on the device's own outputs.
+    elsewhere: Option<f64>,
     /// Each strip's inserts' latency (pf-audio's `Event::Latency`).
     chains: Vec<usize>,
     adjust: f64,
@@ -358,6 +361,7 @@ impl Control {
             held: None,
             writer: None,
             latency: Latency::default(),
+            elsewhere: None,
             chains: Vec::new(),
             adjust: 0.0,
             stem_strips: [None; STEMS],
@@ -477,8 +481,23 @@ impl Control {
     /// song through the device's output but comes in through `aux` frames of its own path, not the device's input.
     fn latency_of(&self, s: usize, aux: Option<f64>) -> f64 {
         let chain = self.chains.get(s).copied().unwrap_or(0) as f64;
-        let path = aux.map_or(self.latency.take, |a| self.latency.output as f64 + a);
+        let out = self.output();
+        let path = aux.map_or(self.latency.take - self.latency.output as f64 + out, |a| out + a);
         path + self.latency.measured + chain + self.adjust
+    }
+
+    /// How late what the callback renders is heard: the monitor device's when it plays elsewhere, else the device's.
+    fn output(&self) -> f64 {
+        self.elsewhere.unwrap_or(self.latency.output as f64)
+    }
+
+    /// The monitor now plays on another device `late` frames after the callback, or on the device's own (`None`):
+    /// takes are placed by it, and the playhead and the group click follow it.
+    pub(crate) fn monitor_late(&mut self, late: Option<f64>) {
+        if late != self.elsewhere {
+            self.elsewhere = late;
+            self.send(Msg::Late(self.output().round() as u64));
+        }
     }
 
     /// Ends the take under way, if any: its writer closes the files once the callback stops tapping.
@@ -581,7 +600,7 @@ impl Control {
         self.send(Msg::Loop(self.cycle));
         self.send(Msg::Click(self.click));
         self.send(Msg::Group(self.group));
-        self.send(Msg::Late(latency.output));
+        self.send(Msg::Late(self.output().round() as u64));
         self.send_ahead(true);
         let pos = pos as f64;
         self.send(if self.playing {
@@ -1967,6 +1986,53 @@ mod tests {
         let (mic, app) = (done_of(&dir.join("mic.flac")), done_of(&dir.join("app.flac")));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((mic.latency, app.latency), (102.0, 342.0), "{mic:?} {app:?}");
+    }
+
+    /// #1323: with the monitor on another device (Hear friends on…), takes are placed by that device's output, not
+    /// the device's; the playhead's lateness follows it, and back on the device's own outputs it is the device's.
+    #[test]
+    fn takes_follow_the_monitor_device_when_it_plays_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-elsewhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Control::start().unwrap();
+        let (e, mut p) = c.player();
+        c.monitor_late(Some(70.0)); // set before the device's player starts, as the host does
+        let latency = super::Latency {
+            take: 100.0,
+            output: 40,
+            measured: 0.0,
+        };
+        c.opened(e, 0, latency);
+        p.begin();
+        assert_eq!(p.late, 70, "the playhead is the monitor device's late");
+        let take = |strip, name: &str| JamArmTake {
+            strip,
+            path: dir.join(name),
+            dry: false,
+        };
+        c.arm(
+            vec![take(0, "mic.flac"), take(1, "app.flac")],
+            2.0,
+            |_| true,
+            |s| (s == 1).then_some(300.0),
+        );
+        c.request(Request::JamRecord {
+            on: true,
+            until: Some(1_000.0),
+        });
+        c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
+        while p.begin().1 {
+            p.render(None, None, None, 128);
+        }
+        c.tick();
+        let (mic, app) = (done_of(&dir.join("mic.flac")), done_of(&dir.join("app.flac")));
+        let _ = std::fs::remove_dir_all(&dir);
+        // the device's input (100 − 40) and the monitor's 70; the app's own 300 and the monitor's 70
+        assert_eq!((mic.latency, app.latency), (132.0, 372.0), "{mic:?} {app:?}");
+        c.monitor_late(None);
+        p.begin();
+        assert_eq!(p.late, 40, "back on the device's own outputs");
     }
 
     /// #1227: a take armed and recording while the device is closed (the app carrying a take on across a reopen)

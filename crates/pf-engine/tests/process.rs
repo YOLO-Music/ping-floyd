@@ -1537,6 +1537,71 @@ fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_devic
     );
 }
 
+/// #1323: a mix of app or cable strips alone asks for no inputs: the output alone opens and clocks them, so the strip
+/// plays and its take records, placed by its own path in.
+#[test]
+fn only_an_aux_strip_opens_the_output_alone_and_records() {
+    let (client, notices, mut reader) = start("auxonly", &[]);
+    let dir = state_dir("auxonly");
+    let jam = client.jam();
+    let mut on_aux = strip(vec![]);
+    on_aux.input = InputSpec::Aux(0);
+    client.send(&Request::Strips { strips: vec![on_aux] });
+    client.send(&Request::Aux {
+        slot: 0,
+        source: Some(AuxSource::Device {
+            backend: BackendKind::Null,
+            id: "null".into(),
+            first_input: 0,
+        }),
+    });
+    client.send(&Request::OpenInput {
+        input: InputPick {
+            label: String::new(),
+            others: Vec::new(),
+            backend: BackendKind::Null,
+            output: None,
+            shared: true,
+            browser_mics: Vec::new(),
+            friends_output: String::new(),
+            sample_rate: 48_000,
+            buffer: 128,
+            inputs: 0,
+            outputs: 2,
+        },
+    });
+    let seen = wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::AuxRunning { slot: 0, .. }))
+    });
+    assert!(
+        seen.iter()
+            .any(|n| matches!(n, Notice::Engine(EngineEvent::Picked { device, .. }) if device == "Null (test)")),
+        "{seen:?}"
+    );
+    let peak = call_peak(&mut reader, Duration::from_millis(500));
+    assert!((peak - TONE).abs() < 0.02, "the cable's tone: {peak}");
+    let take = dir.join("app.flac");
+    jam.send(&Request::JamArm {
+        takes: vec![JamArmTake {
+            strip: 0,
+            path: take.clone(),
+            dry: false,
+        }],
+        adjust: 0.0,
+    });
+    jam.send(&Request::JamRecord { on: true, until: None });
+    jam.send(&Request::JamPlay {
+        from: 4_800.0,
+        lead: 0.0,
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    jam.send(&Request::JamStop);
+    let d = done_of(&take);
+    assert_eq!(d.error, None, "{d:?}");
+    assert!(d.frames >= 12_000, "it recorded: {d:?}");
+    assert!(d.latency > 128.0, "its own path in (the ring's hold): {d:?}");
+}
+
 /// Mix mode: a track played into a stem reaches its `Jam` strip (its rack), is heard with the monitor off, never
 /// reaches the call and never plays on the pair as well.
 #[test]
@@ -1642,4 +1707,110 @@ fn a_rebounce_renders_a_file_through_the_strips_rack_into_a_new_one() {
     }
     assert!(std::fs::read_to_string(&err).unwrap().contains("no-such"));
     assert!(!bad.exists());
+}
+
+#[test]
+fn a_rebounce_cut_off_by_a_dead_engine_says_so() {
+    let (client, notices, _reader) = start("rebounce-dies", &["--test-inserts"]);
+    let dir = state_dir("rebounce-dies");
+    let src = dir.join("dry.wav");
+    std::fs::write(
+        &src,
+        pf_files::wav_bytes(&[vec![0.5; 4_800]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    // its processor never returns: the render is under way when the engine goes
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![]), strip(vec![Some(test_plugin("hang-audio", &[]))])],
+    });
+    // sent to the running engine, not queued for the next
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        *n == Notice::Engine(EngineEvent::Ready)
+    });
+    let render = |strip: usize, out: &std::path::Path| {
+        client.send(&Request::JamRender(pf_engine::JamRender {
+            strip,
+            source: src.clone(),
+            from: 0,
+            length: 4_800,
+            tail: 0,
+            out: out.to_owned(),
+        }));
+    };
+    // one that ended, and that the app took away: the engine's death later says nothing of it
+    let done = dir.join("done.wav");
+    render(0, &done);
+    assert!(appears(&done));
+    std::fs::remove_file(&done).unwrap();
+    let out = dir.join("rb.wav");
+    render(1, &out);
+    // under way: the engine took it up (one it never took up would go to the next engine)
+    assert!(
+        appears(&dir.join("rb.wav.started")),
+        "the engine never took the render up"
+    );
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarting);
+    let why = std::fs::read_to_string(dir.join("rb.wav.err")).unwrap();
+    assert!(why.contains("engine stopped"), "{why}");
+    assert!(!out.exists());
+    assert!(!dir.join("done.wav.err").exists() && !dir.join("rb.wav.started").exists());
+}
+
+/// A render's end is told only on disk: whether `file` shows within 10 s.
+fn appears(file: &std::path::Path) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !file.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    file.exists()
+}
+
+#[test]
+fn rebounces_queued_behind_one_that_kills_the_engine_finish_on_the_next() {
+    let (client, notices, _reader) = start("rebounce-requeue", &["--test-inserts"]);
+    let dir = state_dir("rebounce-requeue");
+    let src = dir.join("dry.wav");
+    std::fs::write(
+        &src,
+        pf_files::wav_bytes(&[vec![0.5; 4_800]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    // strip 0's plug-in aborts the engine as the rebounce loads it; strip 1 has no rack to load
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("abort-load", &[]))]), strip(vec![])],
+    });
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        *n == Notice::Engine(EngineEvent::Ready)
+    });
+    let render = |strip: usize, name: &str| {
+        client.send(&Request::JamRender(pf_engine::JamRender {
+            strip,
+            source: src.clone(),
+            from: 0,
+            length: 4_800,
+            tail: 0,
+            out: dir.join(name),
+        }));
+    };
+    render(0, "crash.wav");
+    render(1, "b.wav");
+    render(1, "c.wav");
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    assert!(
+        appears(&dir.join("b.wav")) && appears(&dir.join("c.wav")),
+        "the queued ones never came"
+    );
+    let why = std::fs::read_to_string(dir.join("crash.wav.err")).unwrap();
+    assert!(why.contains("engine stopped"), "{why}");
+    for left in [
+        "crash.wav",
+        "b.wav.err",
+        "c.wav.err",
+        "b.wav.run",
+        "c.wav.started",
+        "crash.wav.started",
+    ] {
+        assert!(!dir.join(left).exists(), "{left}");
+    }
 }

@@ -6,5 +6,6 @@
   {"t":"signal","to":3,"data":{"label":{"stream":"s2","kind":"camera"}}},
   {"t":"signal","to":3,"data":{"watch":false}},
   {"t":"signal","to":3,"data":{"file":{"want":"f1","xfer":"x1","description":{"type":"offer","sdp":"v=0"},"voice":true,"pings":true,"ready":true}}},
+  {"t":"signal","to":3,"data":{"file":{"want":"f1","xfer":"x2","description":{"type":"offer","sdp":"v=0"},"voice":false,"pings":true,"ready":true,"ranged":true}}},
   {"t":"signal","to":3,"data":{"file":{"xfer":"x1","error":"gone"}}}
 ]

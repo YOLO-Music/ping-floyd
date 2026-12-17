@@ -5,4 +5,9 @@ import type { SessionDescription } from "./SessionDescription";
 /**
  * A peer-to-peer file download's handshake, inside a `signal`.
  */
-export type FileSignal = { want?: string, xfer: string, description?: SessionDescription, voice?: boolean, pings?: boolean, ready?: boolean, error?: FileError, };
+export type FileSignal = { want?: string, xfer: string, description?: SessionDescription, voice?: boolean, pings?: boolean, ready?: boolean, 
+/**
+ * The asker can pull byte ranges (`range:<start>-<end>` over the channel) to play a file as it comes; a sender
+ * from before it ignores this and sends the whole file.
+ */
+ranged?: boolean, error?: FileError, };
