@@ -11,7 +11,7 @@
   import EmojiPicker from './EmojiPicker.svelte';
   import Player from './Player.svelte';
   import Icon from './Icon.svelte';
-  import { uploads, store } from './upload.svelte.js';
+  import { uploads, store, mine, urls } from './upload.svelte.js';
 
   const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
   const MORE = '😀 😁 🤣 😊 😍 🤩 😘 😎 🤔 🙄 😴 🥳 😭 😡 🤯 🥺 🙏 👏 🙌 💪 👀 🔥 ✨ 💯 ✅ ❌ 🎸 🥁 🎹 🎤 🎧 🎶 🍕 🍺 ☕ 💜'.split(' ');
@@ -86,7 +86,7 @@
     if (!box) return;
     const [s, e] = [box.selectionStart, box.selectionEnd];
     on = JSON.parse(composeActive(text, s, e));
-    sugg = s === e ? JSON.parse(suggestions(text.slice(0, s), json(core.people.members.filter((p) => !p.isMe && !p.ghost).map((p) => p.name)), json(core.chat.channels.map((c) => c.name)), json(core.chat.emoji.map((x) => [x.name, x.pic])))) : [];
+    sugg = s === e && /[@#:]\S*$/.test(text.slice(0, s)) ? JSON.parse(suggestions(text.slice(0, s), json(core.people.members.filter((p) => !p.isMe && !p.ghost).map((p) => p.name)), json(core.chat.channels.map((c) => c.name)), json(core.chat.emoji.map((x) => [x.name, x.pic])))) : [];
     pickAt = 0;
   }
   async function setBox({ value, start, end }) {
@@ -199,8 +199,6 @@
   }
   // --- files in chat (chat.md "Files in chat"): the paperclip, a drop on the chat, a paste with no text ---
   let picker = $state();
-  const mine = $state({}); // file id -> our File this page (friends fetch it from us)
-  const urls = $state({}); // file id -> a Blob URL we can play (a video, an audio file)
   const status = $state({}); // file id -> its status line
   async function sendFile(file) {
     const where = { dm, channel };
@@ -369,7 +367,6 @@
       status[m.file.id] = `${e?.message ?? e}`;
     }
   }
-  $effect(() => () => Object.values(urls).forEach((u) => URL.revokeObjectURL(u)));
   const timeOf = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 </script>
 

@@ -3,18 +3,22 @@
 // peer to peer instead (the file is already shared from this page), saying why.
 import { send, notice } from './core.svelte.js';
 
+export const mine = $state({}); // file id -> our File (friends fetch it from us; Keep and Play use it): kept for the page
+export const urls = $state({}); // file id -> a Blob URL we can play
 export const uploads = $state({}); // file id -> { name, pct: null | 0..100 }
-const held = new Map(); // file id -> { file, direct: [command, payload] }
+const held = new Map(); // file id -> { file, direct: [command, payload], timer }
 
 /** Asks the room to store `file` (≤ its fileMax); `direct` is the peer-to-peer command to fall back to. */
 export function store(file, ask, direct) {
   uploads[ask.id] = { name: file.name, pct: null };
-  held.set(ask.id, { file, direct });
+  // shortcut: a lost answer after a good POST sends the file again; a duplicate message is rare enough
+  held.set(ask.id, { file, direct, timer: setTimeout(() => fallback(ask.id, 'The room did not answer'), 15000) });
   send('storeFile', ask);
 }
 
 function fallback(id, why) {
   const h = held.get(id);
+  clearTimeout(h?.timer);
   held.delete(id);
   delete uploads[id];
   if (!h) return;
@@ -25,6 +29,7 @@ function fallback(id, why) {
 export function onFileEvent(t, c) {
   const h = held.get(c.id);
   if (!h) return;
+  clearTimeout(h.timer);
   if (t === 'fileRefused') return fallback(c.id, c.text);
   const x = new XMLHttpRequest();
   x.open('POST', c.url);

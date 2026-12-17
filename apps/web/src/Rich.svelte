@@ -8,12 +8,13 @@
   import Rich from './Rich.svelte';
 
   let { text, blocks = null } = $props();
+  // strings, so a people update that changes neither name nor roster doesn't re-read every message
+  const names = $derived(JSON.stringify(core.people.members.map((p) => p.name)));
+  const me = $derived(core.people.members.find((p) => p.isMe)?.name ?? '');
   const tree = $derived.by(() => {
     if (blocks) return blocks;
-    const names = core.people.members.map((p) => p.name);
-    const me = core.people.members.find((p) => p.isMe)?.name ?? '';
     try {
-      return JSON.parse(formatMessage(text, me, JSON.stringify(names)));
+      return JSON.parse(formatMessage(text, me, names));
     } catch {
       return [{ t: 'para', c: [{ t: 'text', c: text }] }];
     }

@@ -887,6 +887,9 @@ try {
     'rich box: Aa opens the formatting bar; Bold wraps the selection in pf-core\'s marks and shows pressed',
     (await b.until(`return $('.composer textarea').value === '**hello**'`)) && (await b.until(`return $('.aa [aria-label="Bold"]').getAttribute('aria-pressed') === 'true' && $('.aa [aria-label="Italic"]').getAttribute('aria-pressed') === 'false'`))
   );
+  await typeIn(b, 'a😀 hi', 4, 6); // an emoji is two UTF-16 units: pf-core's byte offsets must be mapped back
+  await b.evaluate(`$('.aa [aria-label="Italic"]').click()`);
+  check('rich box: marks land right after an emoji (UTF-16 offsets mapped to pf-core\'s bytes)', await b.until(`const i = $('.composer textarea'); return i.value === 'a😀 *hi*' && i.selectionStart === 5 && i.selectionEnd === 7`));
   await typeIn(b, '- one');
   await b.evaluate(`$('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
   check('rich box: Enter in a list item starts the next item (not a send)', await b.until(`return $('.composer textarea').value === '- one\\n- '`));
