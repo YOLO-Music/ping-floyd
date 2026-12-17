@@ -114,24 +114,83 @@ fn fetch_now(url: &str, part: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
+/// GET `url` whole into memory, up to `max` bytes (a stored chat file the player takes).
+pub fn fetch_bytes(url: &str, max: u64) -> Result<Vec<u8>, String> {
+    let mut res = agent(10).get(url).call().map_err(|e| e.to_string())?;
+    if !res.status().is_success() {
+        return Err(text_of(&mut res, "error").unwrap_or_else(|| format!("download failed ({})", res.status())));
+    }
+    res.body_mut()
+        .with_config()
+        .limit(max)
+        .read_to_vec()
+        .map_err(|e| e.to_string())
+}
+
 /// POST the file's bytes to the room (a bare body: no Content-Type), its blob or the room's words.
 fn post(url: &str, path: &Path) -> Result<String, String> {
     let f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
     let len = f.metadata().map_err(|e| format!("The file can't be read: {e}"))?.len();
+    post_reader(url, f, len, |_| {})
+}
+
+/// POST `len` bytes read from `body` to the room's `jam/<ticket>` (a chat file's: the room posts its message when they
+/// land), calling `progress(bytes sent so far)` as they go; the room's blob, or its words.
+pub fn post_reader(url: &str, body: impl Read, len: u64, progress: impl FnMut(u64)) -> Result<String, String> {
+    let (status, v) = send_body(url, body, len, progress)?;
+    match v.get("blob").and_then(Value::as_str) {
+        Some(blob) if status.is_success() => Ok(blob.to_owned()),
+        _ => Err(refusal(status, &v)),
+    }
+}
+
+/// POST a file to the room to keep in its Drive (`jam/file/<message id>?key=`): the room streams it on to Google, and
+/// answers ok or its words.
+pub fn keep_reader(url: &str, body: impl Read, len: u64) -> Result<(), String> {
+    let (status, v) = send_body(url, body, len, |_| {})?;
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(refusal(status, &v))
+    }
+}
+
+fn refusal(status: ureq::http::StatusCode, v: &Value) -> String {
+    v.get("error")
+        .and_then(Value::as_str)
+        .map_or_else(|| format!("The upload failed ({}).", status.as_u16()), str::to_owned)
+}
+
+fn send_body(
+    url: &str,
+    body: impl Read,
+    len: u64,
+    mut progress: impl FnMut(u64),
+) -> Result<(ureq::http::StatusCode, Value), String> {
+    let mut sent = 0u64;
+    let mut body = Counting(body, &mut |n| {
+        sent += n as u64;
+        progress(sent);
+    });
     let mut res = agent(0)
         .post(url)
         .header("Content-Length", len.to_string())
-        .send(ureq::SendBody::from_reader(&mut idle::Beating(f)))
+        .send(ureq::SendBody::from_reader(&mut body))
         .map_err(|_| "Couldn't reach the room.".to_owned())?;
     let status = res.status();
-    let body = res.body_mut().read_to_string().unwrap_or_default();
-    let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
-    match v.get("blob").and_then(Value::as_str) {
-        Some(blob) if status.is_success() => Ok(blob.to_owned()),
-        _ => Err(v
-            .get("error")
-            .and_then(Value::as_str)
-            .map_or_else(|| format!("The upload failed ({}).", status.as_u16()), str::to_owned)),
+    let text = res.body_mut().read_to_string().unwrap_or_default();
+    Ok((status, serde_json::from_str::<Value>(&text).unwrap_or_default()))
+}
+
+/// A reader that says how much each read gave.
+struct Counting<'a, R>(R, &'a mut dyn FnMut(usize));
+
+impl<R: Read> Read for Counting<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        idle::beat(); // a watched transfer's sign of life
+        (self.1)(n);
+        Ok(n)
     }
 }
 
@@ -363,9 +422,9 @@ mod tests {
         t.join().unwrap();
         assert_eq!(
             cmd,
-            Some(JamCmd::Fetched {
+            Some(JamCmd::FetchFailed {
                 blob: "b2".into(),
-                ok: false
+                why: "Join the room first.".into()
             })
         );
         assert!(!part.exists() && !to.exists() && !dir.join("peaks/b2.pk").exists());
@@ -426,7 +485,8 @@ mod tests {
             let (mut c, _) = l.accept().unwrap();
             let mut b = [0u8; 1024];
             let _ = c.read(&mut b);
-            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc").unwrap();
+            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc")
+                .unwrap();
             std::thread::sleep(Duration::from_secs(3)); // then nothing
         });
         let dir = folder("stall");
@@ -438,6 +498,26 @@ mod tests {
         assert!(!part.exists() && !to.exists());
         let _ = t.join();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+
+    fn a_streamed_post_reports_progress_and_sets_the_length() {
+        let (url, t) = serve("200 OK", "", br#"{"blob":"B1"}"#.to_vec());
+        let mut seen = Vec::new();
+        let data = vec![7u8; 100_000];
+        let r = post_reader(&format!("{url}/room/x/jam/tk"), &data[..], data.len() as u64, |n| {
+            seen.push(n);
+        });
+        assert_eq!(r, Ok("B1".into()));
+        assert_eq!(seen.last(), Some(&100_000));
+        let got = t.join().unwrap();
+        assert!(
+            String::from_utf8_lossy(&got[..200])
+                .to_lowercase()
+                .contains("content-length: 100000")
+        );
+        assert!(got.ends_with(&data));
     }
 
     #[test]

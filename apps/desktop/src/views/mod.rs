@@ -693,6 +693,7 @@ impl Shell {
     }
 
     fn set_room(&mut self, v: RoomVm, cx: &mut Context<Self>) {
+        self.files_room(&v);
         // what a bug report needs: each phase change and voice join or leave (#1069)
         if v.phase != self.room.phase {
             tracing::info!("room phase: {:?}", v.phase);
@@ -793,6 +794,7 @@ impl Shell {
                 self.announcer.say(&s);
                 self.got_notice(s);
             }
+            Event::DriveSignIn(url) => cx.open_url(&url),
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
             // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
             Event::Key(k) => {
@@ -807,6 +809,8 @@ impl Shell {
                     tracing::warn!("keeping the jam room's layout: {e}");
                 }
             }
+            Event::FileTicket { id, url } => self.file_ticket(&id, Ok(url), cx),
+            Event::FileRefused { id, text } => self.file_ticket(&id, Err(text), cx),
             Event::Ring { from, channel } => self.rang(from, channel, cx),
             Event::Reminder(r) => self.reminded(&r.text, cx),
             Event::JamAlert(a) => self.jam_alert(&a, cx),

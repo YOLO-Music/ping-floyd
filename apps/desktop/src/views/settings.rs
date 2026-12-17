@@ -6,7 +6,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
 use pf_core::Command;
-use pf_proto::{AdminReq, EmojiReq, Invites, MagicChange, MagicOp};
+use pf_proto::{AdminReq, DriveReq, EmojiReq, Invites, MagicChange, MagicOp};
 
 use super::{Shell, pal, quiet};
 use crate::palette::{self, ACCENTS, Palette, Theme};
@@ -277,6 +277,7 @@ impl Shell {
             Section::Appearance => self.appearance(&this, &hex),
             Section::Emoji => self.emoji_section(&this, cx),
             Section::Magic => self.magic_section(&this),
+            Section::Storage => self.storage_section(&this),
             Section::Notifications => card("Notifications").child(self.notify_section(cx)).into_any_element(),
             Section::App => self.app_section(&this),
             Section::Channels => self.channels_section(&this),
@@ -1005,6 +1006,50 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+
+    /// Room settings › Jam storage: the room's Google Drive for takes and kept files. Link opens Google's sign-in in the
+    /// system browser (the room's `drive.file` scope: only files this app makes); Unlink asks first.
+    fn storage_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let p = pal();
+        let d = &self.room.drive;
+        let state = if d.linked {
+            format!(
+                "Linked{}",
+                d.email.as_ref().map_or_else(String::new, |e| format!(" to {e}"))
+            )
+        } else if d.linking {
+            "Waiting for you to finish in your browser…".into()
+        } else if self.room.file_max.is_some() {
+            "Not linked: takes and kept files go to the room's own storage (50 MB a file).".into()
+        } else {
+            "This room's host has no Google Drive: only a room on the room server can link one.".into()
+        };
+        let mut c = card("Google Drive")
+            .child(div().text_color(rgb(p.muted)).child(
+                "Jam takes, imports and kept chat files go to a Google Drive you link, up to 1 GB a file. Ping Floyd only sees the files it makes there.",
+            ))
+            .child(state);
+        if let Some(e) = &d.error {
+            c = c.child(div().text_color(rgb(p.error)).child(e.clone()));
+        }
+        if self.room.file_max.is_some() {
+            c = c.child(if d.linked {
+                quiet("drive-unlink", "Unlink Google Drive").on_click(click(this, |s, cx| {
+                    s.ask(
+                        "Unlink Google Drive? Recordings already there stay in that Drive, but won't play here until it is linked again.",
+                        "Unlink",
+                        |s, _| s.send_command(Command::Drive(DriveReq::Unlink)),
+                        cx,
+                    );
+                }))
+            } else {
+                quiet("drive-link", "Link Google Drive").on_click(click(this, |s, _| {
+                    s.send_command(Command::Drive(DriveReq::Link));
+                }))
+            });
+        }
+        c.into_any_element()
     }
 
     /// Room settings › Magic words: every word switched on or off, your own words (Delete) and the form that adds one.

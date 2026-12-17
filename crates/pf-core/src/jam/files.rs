@@ -130,7 +130,10 @@ impl Prefetch {
     /// Queues the song's files not cached, behind what's queued.
     pub fn push(&mut self, song: &Value, have: &BTreeSet<String>) {
         for f in wanted(song, have) {
-            if self.busy.as_ref() != Some(&f.blob) && !self.failed.contains(&f.blob) && !self.queue.iter().any(|q| q.blob == f.blob) {
+            if self.busy.as_ref() != Some(&f.blob)
+                && !self.failed.contains(&f.blob)
+                && !self.queue.iter().any(|q| q.blob == f.blob)
+            {
                 self.queue.push_back(f);
             }
         }

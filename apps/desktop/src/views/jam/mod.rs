@@ -311,6 +311,7 @@ pub struct JamView {
 impl JamView {
     /// The jam room on the core's `JamVm`; `dir` is where its files (and their peak files) live, `player` the engine
     /// that plays the song.
+    #[allow(clippy::too_many_lines)] // one flat element tree
     pub fn new(
         commands: mpsc::UnboundedSender<Command>,
         mut vms: watch::Receiver<JamVm>,
@@ -1670,6 +1671,7 @@ impl JamView {
 
     /// Move N takes to Google Drive (with its progress and Cancel), and the takes the room won't take: Retry, Save to a
     /// file, Discard (#1007).
+    #[allow(clippy::too_many_lines)] // one flat element tree
     fn render_transfers(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         if let Some(m) = self.vm.moving {

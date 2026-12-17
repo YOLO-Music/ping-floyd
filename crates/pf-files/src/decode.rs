@@ -64,7 +64,10 @@ fn chunks(
     let track = format.default_track().ok_or(Error::Decode("no audio in the file"))?;
     let id = track.id;
     // the header's own format first, as an empty chunk: a valid file of 0 frames is silence, not an error
-    let (hr, hc) = (track.codec_params.sample_rate, track.codec_params.channels.map(|c| c.count() as u16));
+    let (hr, hc) = (
+        track.codec_params.sample_rate,
+        track.codec_params.channels.map(|c| c.count() as u16),
+    );
     if let (Some(r), Some(c)) = (hr, hc) {
         sink(r, c, &[])?;
     }
@@ -88,7 +91,10 @@ fn chunks(
             Err(_) => return Err(Error::Decode("the file is damaged")),
         };
         let spec = *buf.spec();
-        if sb.as_ref().is_none_or(|s| s.capacity() < buf.capacity() * spec.channels.count()) {
+        if sb
+            .as_ref()
+            .is_none_or(|s| s.capacity() < buf.capacity() * spec.channels.count())
+        {
             sb = Some(SampleBuffer::<f32>::new(buf.capacity() as u64, spec));
         }
         let Some(sb) = sb.as_mut() else { continue };
@@ -105,7 +111,9 @@ fn decode_max(bytes: Vec<u8>, ext: Option<&str>, max_secs: u32) -> Result<Decode
         rate: 0,
         channels: 0,
     };
-    chunks(Box::new(Cursor::new(bytes)), ext, |rate, channels, s| collect(&mut out, rate, channels, s, max_secs))?;
+    chunks(Box::new(Cursor::new(bytes)), ext, |rate, channels, s| {
+        collect(&mut out, rate, channels, s, max_secs)
+    })?;
     finish(out)
 }
 

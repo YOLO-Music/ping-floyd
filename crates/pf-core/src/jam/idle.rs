@@ -51,7 +51,10 @@ impl<R: Read> Read for Beating<R> {
 
 /// Runs `work` on its own thread. Its result, or [`STALLED`] when it beat nothing for `idle`; the thread is then told
 /// to stop and ends at its next read (or when its socket's own timeout does: ureq can't be interrupted).
-pub fn watch<T: Send + 'static>(idle: Duration, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+pub fn watch<T: Send + 'static>(
+    idle: Duration,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let (pulse, start) = (Arc::new(Pulse::default()), Instant::now());
     let (tx, rx) = std::sync::mpsc::channel();
     let p = pulse.clone();
@@ -66,7 +69,9 @@ pub fn watch<T: Send + 'static>(idle: Duration, work: impl FnOnce() -> Result<T,
             Ok(r) => return r,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("The transfer failed.".into()),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                let quiet = start.elapsed().saturating_sub(Duration::from_millis(pulse.last.load(Relaxed)));
+                let quiet = start
+                    .elapsed()
+                    .saturating_sub(Duration::from_millis(pulse.last.load(Relaxed)));
                 if quiet >= idle {
                     pulse.stop.store(true, Relaxed);
                     return Err(STALLED.into());
@@ -110,6 +115,9 @@ mod tests {
             Ok(())
         });
         assert!(r.is_err());
-        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "the abandoned read fails");
+        assert!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "the abandoned read fails"
+        );
     }
 }

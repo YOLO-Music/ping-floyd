@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use pf_proto::{AdminReq, BoardReq, EmojiReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src};
+use pf_proto::{
+    AdminReq, BoardReq, DriveReq, EmojiReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src,
+};
 
 use crate::call::{AudioQuality, Ears, VoiceBuffer};
 
@@ -48,6 +50,17 @@ pub enum Command {
         channel: String,
         text: String,
         image: String,
+        w: Option<u32>,
+        h: Option<u32>,
+    },
+    /// Ask the room to store a chat file up to its `file_max` (jam `file`): the answer is `Event::FileTicket` or
+    /// `Event::FileRefused`. `text` is the message's `📎` line and `[file:id]` tag; `id` names the upload.
+    StoreFile {
+        id: String,
+        channel: String,
+        size: u64,
+        text: String,
+        image: Option<String>,
         w: Option<u32>,
         h: Option<u32>,
     },
@@ -194,6 +207,9 @@ pub enum Command {
     SetProfile(Profile),
     /// An admin request (or `/claim`, `/ee`): the room checks we may, and answers with a notice.
     Admin(AdminReq),
+    /// The room's Google Drive (room server only): its status, an admin's Link (the answer is `Event::DriveSignIn`) or
+    /// Unlink (everyone gets the new status).
+    Drive(DriveReq),
     /// The jam room (jam-next.md).
     Jam(crate::jam::state::JamCmd),
     /// Play a board sound for our voice channel (it must be on the board; the room relays it to everyone there, us too).

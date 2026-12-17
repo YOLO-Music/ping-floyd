@@ -325,6 +325,9 @@ fn a_download_that_stalled_says_so_with_a_retry_and_waits_for_it() {
     assert_eq!((t.len(), t[0].id.as_str(), t[0].up), (1, "fetch:b9", false));
     assert!(t[0].error.as_deref().is_some_and(|e| e.contains("stalled")));
     jam.command(JamCmd::RetryFetch("b9".into()), 6);
-    assert!(jam.vm().transfers.is_empty(), "Retry clears it, and the download goes again");
+    assert!(
+        jam.vm().transfers.is_empty(),
+        "Retry clears it, and the download goes again"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }

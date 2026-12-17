@@ -667,7 +667,12 @@ impl JamState {
     }
 
     pub(super) fn transfers(&self) -> Vec<TransferVm> {
-        let rows = self.db.0.as_ref().and_then(|d| JamDb::outbox(d).ok()).unwrap_or_default();
+        let rows = self
+            .db
+            .0
+            .as_ref()
+            .and_then(|d| JamDb::outbox(d).ok())
+            .unwrap_or_default();
         let failed = self.fetch_failed.iter().map(|(blob, why)| TransferVm {
             id: format!("fetch:{blob}"),
             name: "A file of this song".into(),
