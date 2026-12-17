@@ -102,7 +102,8 @@ pub struct Schedule {
     known: bool,
     /// Maybe and No: kept here, not in the room.
     local: BTreeMap<String, Rsvp>,
-    reminded: BTreeSet<String>,
+    /// Event id -> the start it was reminded for (a jam moved to another time reminds again).
+    reminded: BTreeMap<String, u64>,
 }
 
 impl Schedule {
@@ -110,6 +111,7 @@ impl Schedule {
     pub fn set(&mut self, events: Vec<RoomEvent>, mine: Vec<String>) {
         self.known = true;
         self.local.retain(|id, _| events.iter().any(|e| &e.id == id));
+        self.reminded.retain(|id, _| events.iter().any(|e| &e.id == id));
         self.events = events;
         self.mine = mine.into_iter().collect();
     }
@@ -176,7 +178,7 @@ impl Schedule {
     fn remindable(&self, me: &str, now: u64) -> impl Iterator<Item = &RoomEvent> {
         self.events.iter().filter(move |e| {
             e.when.0 > now
-                && !self.reminded.contains(&e.id)
+                && self.reminded.get(&e.id) != Some(&e.when.0)
                 && matches!(self.answer(e, me), Some(Rsvp::Going | Rsvp::Maybe))
         })
     }
@@ -196,7 +198,11 @@ impl Schedule {
                 }
             })
             .collect();
-        self.reminded.extend(due.iter().map(|r| r.id.clone()));
+        for r in &due {
+            if let Some(e) = self.events.iter().find(|e| e.id == r.id) {
+                self.reminded.insert(r.id.clone(), e.when.0);
+            }
+        }
         due
     }
 

@@ -2,6 +2,7 @@
 use pf_proto::{MemberId, Ms, SearchHit};
 
 use super::*;
+use crate::jam::alerts::{JamAlert, JamAlertKind};
 use crate::testing::MemStorage;
 use crate::{ChannelVm, Delivery, DmVm};
 
@@ -256,4 +257,48 @@ fn read_all_marks_every_unread_channel_and_dm() {
             Command::ReadDm { with: MemberId(7) }
         ]
     );
+}
+
+fn alert(kind: JamAlertKind) -> JamAlert {
+    JamAlert {
+        kind,
+        song: "s1".into(),
+        title: "Ann started jamming on Riff".into(),
+    }
+}
+
+#[test]
+fn jam_alerts_follow_the_switches_away_dnd_and_mutes() {
+    let mut n = Notifier::new(MemStorage::default());
+    n.feed(URL, &ChatVm::default(), T0);
+    let (voice, song, take, note) = (
+        alert(JamAlertKind::Voice),
+        alert(JamAlertKind::Song),
+        alert(JamAlertKind::Take),
+        alert(JamAlertKind::Note),
+    );
+    assert!(n.jam(&song, T0).is_none(), "in the window: nothing");
+    n.view.away = true;
+    assert_eq!(n.jam(&song, T0).unwrap().target, Target::Song("s1".into()));
+    assert!(n.jam(&take, T0).is_none(), "New takes is off by default");
+    n.set_switch(Switch::JamTakes, true);
+    assert!(n.jam(&take, T0).is_some());
+    n.set_switch(Switch::JamSongs, false);
+    assert!(n.jam(&song, T0).is_none());
+    assert!(n.jam(&note, T0).is_some(), "a note for you has no switch");
+    // someone starting to jam: once per song per 10 minutes
+    assert!(n.jam(&voice, T0).is_some());
+    assert!(n.jam(&voice, T0 + 9 * 60_000).is_none());
+    assert!(n.jam(&voice, T0 + 10 * 60_000).is_some());
+    n.dnd = true;
+    assert!(n.jam(&note, T0).is_none(), "Do Not Disturb");
+    n.dnd = false;
+    n.mute(URL, None, Some(3_600_000), T0);
+    assert!(n.jam(&note, T0).is_none(), "the room is muted");
+    n.mute(URL, None, None, T0);
+    n.set_room_level(URL, Level::Nothing);
+    assert!(n.jam(&note, T0).is_none(), "the room is set to Nothing");
+    n.set_room_level(URL, Level::All);
+    n.set_switch(Switch::Toast, false);
+    assert!(n.jam(&note, T0).is_none(), "desktop notifications are off");
 }
