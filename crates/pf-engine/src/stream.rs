@@ -244,10 +244,10 @@ impl Stream {
         let end = (from + w.cap).min(self.frames);
         let held = f.buf[0].len() as u64;
         if !(f.buf_at..f.buf_at + held).contains(&to) {
-            if to != f.buf_at + held {
-                if let Err(e) = f.reader.seek(to) {
-                    return self.failed(f, &e.to_string());
-                }
+            if to != f.buf_at + held
+                && let Err(e) = f.reader.seek(to)
+            {
+                return failed(f, &e.to_string());
             }
             for b in &mut f.buf {
                 b.clear();
@@ -261,7 +261,7 @@ impl Stream {
                     }
                 }
                 Ok(_) => {}
-                Err(e) => return self.failed(f, &e.to_string()),
+                Err(e) => return failed(f, &e.to_string()),
             }
         }
         let held = f.buf_at + f.buf[0].len() as u64;
@@ -275,12 +275,12 @@ impl Stream {
         w.to.store(upto, Release);
         true
     }
+}
 
-    fn failed(&self, f: &mut Fill, e: &str) -> bool {
-        eprintln!("a streamed file plays silence: {e}"); // stderr is engine.log
-        f.failed = true;
-        false
-    }
+fn failed(f: &mut Fill, e: &str) -> bool {
+    eprintln!("a streamed file plays silence: {e}"); // stderr is engine.log
+    f.failed = true;
+    false
 }
 
 /// The reader thread and its streams; the thread ends with the last clone.

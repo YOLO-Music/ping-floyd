@@ -13,6 +13,7 @@ use symphonia::core::units::Time;
 
 use crate::{Error, RATE};
 
+const ERR: Error = Error::Decode("the file's sample rate can't be converted");
 /// The resampler's input chunk.
 const CHUNK: usize = 1024;
 
@@ -75,7 +76,7 @@ impl Reader {
             .transpose()
             .map_err(|_| Error::Decode("the file's sample rate can't be converted"))?;
         let output = vec![Vec::new(); channels];
-        let skip_out = resampler.as_ref().map_or(0, |r| r.output_delay());
+        let skip_out = resampler.as_ref().map_or(0, Resampler::output_delay);
         Ok(Self {
             track: track.id,
             format,
@@ -192,7 +193,7 @@ impl Reader {
     }
 
     fn need(&self) -> usize {
-        self.resampler.as_ref().map_or(0, |r| r.input_frames_next())
+        self.resampler.as_ref().map_or(0, Resampler::input_frames_next)
     }
 
     /// One chunk through the resampler into `output`; how many frames came out.
@@ -202,7 +203,6 @@ impl Reader {
         for o in &mut self.output {
             o.resize(max, 0.0);
         }
-        const ERR: Error = Error::Decode("the file's sample rate can't be converted");
         let input = SequentialSliceOfVecs::new(&self.input, self.channels, need).map_err(|_| ERR)?;
         let mut output = SequentialSliceOfVecs::new_mut(&mut self.output, self.channels, max).map_err(|_| ERR)?;
         let (_, made) = r.process_into_buffer(&input, &mut output, None).map_err(|_| ERR)?;
