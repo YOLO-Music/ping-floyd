@@ -2869,6 +2869,14 @@ test('song notes (#708): create, reply, resolve, edit, delete, caps, a note foll
   assert.deepEqual([song.comments[1].text, song.comments[1].color, song.comments[1].edited], ['redo the solo', 1, true]);
   ok({ comment: 4, color: null }, admin);
   assert.equal(song.comments[1].color, undefined);
+  // a move (an at alone): on a region it counts from its start, only the writer (or an admin), not an edit
+  ok({ comment: 4, at: 120000 }, alice); // the region starts at 97000
+  assert.deepEqual([song.comments[1].at, commentAt(song, song.comments[1]), song.comments[1].edited], [23000, 120000, true]);
+  ok({ comment: 3, at: 5 }, bob);
+  assert.deepEqual([song.comments[0].at, song.comments[0].edited], [5, undefined]);
+  assert.match(ch({ comment: 4, at: 120000 }).error, /Only whoever wrote it/);
+  assert.match(ch({ comment: 4, at: 96999 }, alice).error, /no place/); // before its region
+  assert.match(ch({ comment: 3, at: -1 }, bob).error, /no place/);
   // junk
   for (const m of [{ text: '' }, { text: '   ' }, { text: 'x'.repeat(501) }, { text: 5 }]) assert.match(ch({ at: 0, ...m }).error, /500 characters/, JSON.stringify(m));
   for (const m of [{ at: -1 }, { at: 1.5 }, { at: '9' }, { at: 0, len: -1 }]) assert.match(ch({ text: 'x', ...m }).error, /no place/, JSON.stringify(m));

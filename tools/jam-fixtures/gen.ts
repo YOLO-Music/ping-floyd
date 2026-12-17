@@ -232,12 +232,13 @@ function msgFor(op: string, songs: any[], sane: boolean): any {
           ...(chance(0.2) && { color: maybe(int(-1, 12), p) })
         };
       const head = { ...base, comment: chance(p) ? 999 : n.id };
-      const k = int(0, 5);
+      const k = int(0, 6);
       if (k === 0) return { ...head, reply: chance(0.9) ? pick(TEXTS) : pick(JUNK) };
       if (k === 1) return { ...head, done: chance(0.5) };
       if (k === 2) return { ...head, del: true };
       if (k === 3) return { ...head, text: pick(TEXTS) };
       if (k === 4) return { ...head, color: chance(0.3) ? null : maybe(int(-1, 12), p) };
+      if (k === 6) return { ...head, at: maybe(int(0, 40) * 6000, p), ...(chance(0.3) && { text: pick(TEXTS) }) }; // a move
       return { ...head, ...(chance(0.5) && { text: pick(TEXTS) }), ...(chance(0.5) && { color: null }) };
     }
     case 'lock':

@@ -143,6 +143,16 @@ impl JamView {
 
     /// The pointer moved with a scrub going: true when it was the LCD's.
     pub(super) fn lcd_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        if e.pressed_button.is_none() {
+            // the button went up where no mouse-up reaches us (over the title bar): finish the scrub here
+            if let Some(sc) = self.lcd.scrub.take() {
+                if sc.moved {
+                    self.lcd_send(sc.field, sc.now);
+                }
+                cx.notify();
+                return true;
+            }
+        }
         let Some(sc) = &mut self.lcd.scrub else { return false };
         let dy = sc.y0 - un(e.position.y);
         if dy.abs() >= 3.0 {
