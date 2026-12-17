@@ -4,7 +4,7 @@ use std::mem::ManuallyDrop;
 
 use ::windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use ::windows::Win32::Foundation::{E_FAIL, HMODULE, RECT};
-use ::windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use ::windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE};
 use ::windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEX2D_VPIV,
@@ -22,7 +22,7 @@ use ::windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use ::windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use ::windows::core::{Interface, Result};
 
-use crate::{Fps, Res};
+use crate::{CaptureError, Fps, Res};
 
 /// One D3D11 device for a capture, and the video processor sized for its current frames.
 pub(super) struct Converter {
@@ -50,15 +50,17 @@ struct Output {
 }
 
 impl Converter {
-    pub(super) fn new(res: Res, fps: Fps) -> Result<Self> {
-        // WARP is the fallback for machines (and CI runners) without a GPU
-        let (device, context) = create(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| create(D3D_DRIVER_TYPE_WARP))?;
+    pub(super) fn new(res: Res, fps: Fps) -> std::result::Result<Self, CaptureError> {
+        // no WARP fallback: it has no video processor (GPU-less machines and CI runners can't share)
+        const NO_GPU: CaptureError =
+            CaptureError::Unsupported("screen share needs a GPU driver with a video processor");
+        let (device, context) = create(D3D_DRIVER_TYPE_HARDWARE).map_err(|_| NO_GPU)?;
         // the capture's thread-pool threads and ours share the device
         // SAFETY: a plain flag on a live device.
         let _ = unsafe { device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true) };
         Ok(Self {
-            video: device.cast()?,
-            video_context: context.cast()?,
+            video: device.cast().map_err(|_| NO_GPU)?,
+            video_context: context.cast().map_err(|_| NO_GPU)?,
             device,
             context,
             res,

@@ -175,6 +175,8 @@ pub struct Strip {
     input: InputRoute,
     pub(crate) mix: Mix,
     pub(crate) carry: Option<StripIndex>,
+    /// Sent on the instrument track instead of the call bus.
+    pub(crate) instrument: bool,
     run: Running,
 }
 
@@ -205,8 +207,17 @@ impl Strip {
             input,
             mix,
             carry: None,
+            instrument: false,
             run,
         }
+    }
+
+    /// Sends this strip to friends on the instrument track (its own WebRTC track, with each listener's own
+    /// volume) instead of the call bus: every Low latency strip does.
+    #[must_use]
+    pub fn on_instrument_track(mut self) -> Self {
+        self.instrument = true;
+        self
     }
 
     /// Puts a ready insert in `slot`, its bypass already set (past slot 14 it's dropped here, off the audio

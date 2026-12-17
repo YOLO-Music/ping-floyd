@@ -10,17 +10,17 @@ use objc2_audio_toolbox::{
     AURenderCallbackStruct, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstanceDispose,
     AudioComponentInstanceNew, AudioOutputUnitStart, AudioOutputUnitStop, AudioUnit, AudioUnitGetProperty,
     AudioUnitInitialize, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitSetProperty, AudioUnitUninitialize,
-    kAudioOutputUnitProperty_CurrentDevice, kAudioOutputUnitProperty_EnableIO,
+    kAudioOutputUnitProperty_CurrentDevice, kAudioOutputUnitProperty_EnableIO, kAudioOutputUnitProperty_IsRunning,
     kAudioOutputUnitProperty_SetInputCallback, kAudioUnitManufacturer_Apple, kAudioUnitProperty_SetRenderCallback,
     kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output,
     kAudioUnitSubType_HALOutput, kAudioUnitType_Output,
 };
 use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectID, AudioObjectPropertyAddress, AudioObjectRemovePropertyListener,
-    kAudioDeviceProcessorOverload, kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyLatency,
-    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertySafetyOffset, kAudioDevicePropertyStreams,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput,
-    kAudioStreamPropertyLatency,
+    kAudioDeviceProcessorOverload, kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyDeviceIsAlive,
+    kAudioDevicePropertyLatency, kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertySafetyOffset,
+    kAudioDevicePropertyStreams, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioStreamPropertyLatency,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, kAudioFormatFlagIsFloat,
@@ -427,6 +427,11 @@ impl MacStream {
         };
         check(status, "configuring the AUHAL")
     }
+
+    #[cfg(test)]
+    pub(super) fn unit(&self) -> AudioUnit {
+        self.unit
+    }
 }
 
 impl Stream for MacStream {
@@ -436,6 +441,43 @@ impl Stream for MacStream {
 
     fn reported_latency_frames(&self) -> Option<u32> {
         self.latency
+    }
+
+    fn ended(&self) -> Option<Error> {
+        ended(self.device, self.unit)
+    }
+}
+
+/// [`Stream::ended`], read from the HAL when asked: the device unplugged or dead is `DeviceGone`, the AUHAL
+/// stopped without our asking (the HAL stops IO when the device goes away or its driver fails) is `Driver`.
+/// Polled rather than listened to: the supervisor asks beside `stats`, and two property reads are cheap.
+pub(super) fn ended(device: AudioObjectID, unit: AudioUnit) -> Option<Error> {
+    match get(
+        device,
+        kAudioDevicePropertyDeviceIsAlive,
+        kAudioObjectPropertyScopeGlobal,
+        0_u32,
+    ) {
+        Ok(0) => return Some(Error::DeviceGone),
+        Ok(_) => {}
+        Err(e) => return Some(e),
+    }
+    let (mut running, mut size) = (0_u32, size_of::<u32>() as u32);
+    // SAFETY: `running` is a u32 and `size` says so; the unit lives as long as the stream asking.
+    let status = unsafe {
+        AudioUnitGetProperty(
+            unit,
+            kAudioOutputUnitProperty_IsRunning,
+            kAudioUnitScope_Global,
+            0,
+            NonNull::from(&mut running).cast(),
+            NonNull::from(&mut size),
+        )
+    };
+    match check(status, "reading whether the AUHAL runs") {
+        Ok(()) if running == 0 => Some(Error::Driver("the device stopped".into())),
+        Ok(()) => None,
+        Err(e) => Some(e),
     }
 }
 

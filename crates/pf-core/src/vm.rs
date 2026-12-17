@@ -234,6 +234,8 @@ pub struct PersonVm {
     pub profile: Option<Profile>,
     /// No signed identity, on a room server (listed under Guests). Always false on a host, which checks none.
     pub guest: bool,
+    /// One account is one person: its devices' labels ("Mac app", "Windows browser"), for the hover. Empty for a guest.
+    pub devices: Vec<String>,
 }
 
 /// A signed-in account that isn't here (worker only).

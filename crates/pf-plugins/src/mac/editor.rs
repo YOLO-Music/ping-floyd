@@ -48,12 +48,15 @@ impl Editor {
         window.setTitle(&NSString::from_str(title));
         window.setContentView(Some(&view));
         window.center();
-        window.makeKeyAndOrderFront(None);
-        Ok(Self { window })
+        let editor = Self { window };
+        editor.show();
+        Ok(editor)
     }
 
+    /// To the front, even while the app (another process for pf-engine) is the active one.
     pub(crate) fn show(&self) {
         self.window.makeKeyAndOrderFront(None);
+        self.window.orderFrontRegardless();
     }
 }
 
