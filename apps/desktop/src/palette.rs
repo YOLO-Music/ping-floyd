@@ -96,6 +96,10 @@ pub struct Palette {
     /// Links and focus rings.
     pub link: u32,
     pub error: u32,
+    /// The rail and your row: a step darker than the panel.
+    pub deep: u32,
+    /// Quieter text (topics, hints), 4.5:1 on the background.
+    pub muted: u32,
 }
 
 impl Palette {
@@ -103,7 +107,9 @@ impl Palette {
     #[must_use]
     pub fn of(t: Theme) -> Self {
         let (bg, panel, row, text, accent, on_accent, error) = match t {
-            Theme::Dark | Theme::System => (0x1e1e2e, 0x313244, 0x45475a, 0xcdd6f4, 0x89b4fa, 0x1e1e2e, 0xf38ba8),
+            Theme::Dark | Theme::System => (
+                0x31_3338, 0x2b_2d31, 0x40_4249, 0xdb_dee1, 0x58_65f2, 0xff_ffff, 0xfa_777c,
+            ),
             Theme::Slate => (0x1f2933, 0x2b3a47, 0x3e4c59, 0xe4e7eb, 0x7cc4fa, 0x1f2933, 0xf68e8e),
             Theme::Midnight => (0x0b0d17, 0x151a2c, 0x232a45, 0xd5dbf5, 0x7b9cff, 0x0b0d17, 0xff8fa3),
             Theme::Aubergine => (0xf6f0f8, 0xe8dbee, 0xd7c3e0, 0x2d1b33, 0x7b3f8f, 0xffffff, 0xb3261e),
@@ -120,6 +126,8 @@ impl Palette {
             on_accent,
             link: accent,
             error,
+            deep: mix(panel, 0x00_0000, 0.3),
+            muted: reach_contrast(mix(text, bg, 0.35), bg, 4.5, text),
         }
     }
 
@@ -133,6 +141,15 @@ impl Palette {
         self.link = reach_contrast(accent, self.bg, min, if theme.light() { 0x00_0000 } else { 0xff_ffff });
         self
     }
+}
+
+/// `a` moved `k` (0..1) of the way to `b`.
+#[allow(clippy::many_single_char_names)]
+fn mix(a: u32, b: u32, k: f64) -> u32 {
+    let (x, y) = (channels(a), channels(b));
+    (0..3).fold(0u32, |acc, n| {
+        (acc << 8) | ((x[n] + (y[n] - x[n]) * k).round() as u32).min(255)
+    })
 }
 
 fn channels(c: u32) -> [f64; 3] {

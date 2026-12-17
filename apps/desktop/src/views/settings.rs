@@ -1,0 +1,743 @@
+//! User settings and Room settings: one window filling the app, a grouped section list with a search, one section at a time
+//! (today's settings-nav.ts). A setting is a row; on/off is a switch, a few choices are segments.
+use accesskit::Toggled;
+use gpui::{
+    App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
+};
+use pf_core::Command;
+use pf_proto::{AdminReq, Invites};
+
+use super::{Shell, button, pal, quiet};
+use crate::palette::{self, ACCENTS, Palette, Theme};
+use crate::prefs::{Prefs, ZOOMS};
+use crate::settings_nav::{self, Section};
+use crate::update::update_box;
+use crate::widgets::{TextInput, list_picking};
+
+/// The settings window's state.
+pub struct SettingsUi {
+    section: Section,
+    search: Entity<TextInput>,
+    hit: Option<usize>,
+    hex: Entity<TextInput>,
+}
+
+impl SettingsUi {
+    pub fn new(section: Section, cx: &mut Context<Shell>) -> Self {
+        Self {
+            section,
+            search: cx.new(|cx| TextInput::new("Search settings", "Search settings", cx)),
+            hit: None,
+            hex: cx.new(|cx| TextInput::new("Custom accent colour", "#rrggbb", cx)),
+        }
+    }
+}
+
+type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A click that runs `f` on the shell.
+fn click(this: &WeakEntity<Shell>, f: impl Fn(&mut Shell, &mut Context<Shell>) + Clone + 'static) -> Handler {
+    let this = this.clone();
+    Box::new(move |_, _, cx| {
+        let f = f.clone();
+        this.update(cx, |s, cx| f(s, cx)).ok();
+    })
+}
+
+fn switch(id: &'static str, label: &str, help: &str, on: bool, h: Handler) -> impl IntoElement {
+    let p = pal();
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(id)
+                .role(Role::Switch)
+                .aria_label(SharedString::from(label.to_string()))
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .focusable()
+                .tab_stop(true)
+                .flex()
+                .gap_2()
+                .items_center()
+                .on_click(h)
+                .child(
+                    div()
+                        .w(px(36.))
+                        .h(px(18.))
+                        .rounded_full()
+                        .bg(rgb(if on { p.accent } else { p.row }))
+                        .child(
+                            div()
+                                .size(px(14.))
+                                .mt(px(2.))
+                                .rounded_full()
+                                .bg(rgb(p.text))
+                                .ml(px(if on { 20. } else { 2. })),
+                        ),
+                )
+                .child(label.to_string()),
+        )
+        .child(div().text_size(px(12.)).child(help.to_string()))
+}
+
+fn card(title: &str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .bg(rgb(pal().panel))
+        .child(div().text_size(px(16.)).child(title.to_string()))
+}
+
+fn choice(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, h: Handler) -> impl IntoElement {
+    let p = pal();
+    quiet(id, label)
+        .aria_selected(on)
+        .bg(rgb(if on { p.accent } else { p.row }))
+        .text_color(rgb(if on { p.on_accent } else { p.text }))
+        .on_click(h)
+}
+
+impl Shell {
+    fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
+        f(&mut self.prefs);
+        palette::apply(self.prefs.theme(), self.prefs.accent_rgb(), self.os_dark);
+        if let Err(e) = crate::prefs::save(&self.settings, &self.prefs) {
+            tracing::warn!("saving settings: {e}");
+        }
+        cx.notify();
+    }
+
+    /// Ctrl or ⌘ with =, - (a step) or 0 (100%).
+    pub(super) fn zoom(&mut self, to: Option<bool>, cx: &mut Context<Self>) {
+        let z = to.map_or(100, |up| self.prefs.zoom_step(up));
+        self.set_prefs(|p| p.zoom = z, cx);
+    }
+
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_ui = None;
+        self.notice = None;
+        self.info = None;
+        cx.notify();
+    }
+
+    fn admin(&self, r: AdminReq) {
+        self.send_command(Command::Admin(r));
+    }
+
+    #[allow(clippy::too_many_lines)] // one flat element tree
+    pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let this = cx.weak_entity();
+        let p = pal();
+        let admin = self.am_admin() && self.entered;
+        let Some(ui) = &self.settings_ui else {
+            return div().into_any_element();
+        };
+        let (section, query) = (ui.section, ui.search.read(cx).text().to_string());
+        let hits = settings_nav::search(&query, admin);
+        let hit_labels: Vec<SharedString> = hits
+            .iter()
+            .map(|e| format!("{}: {}", e.section.label(), e.control).into())
+            .collect();
+        let hit_sel = ui.hit;
+        let search = ui.search.clone();
+        let hex = ui.hex.clone();
+
+        let mut nav = div()
+            .w(px(260.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .bg(rgb(p.panel))
+            .child(search);
+        if !query.trim().is_empty() {
+            if hits.is_empty() {
+                nav = nav.child(div().id("no-hits").role(Role::Status).child("Nothing found."));
+            } else {
+                let sections: Vec<Section> = hits.iter().map(|e| e.section).collect();
+                let (t1, t2) = (this.clone(), this.clone());
+                nav = nav.child(list_picking(
+                    "settings-hits",
+                    "Search results",
+                    &hit_labels,
+                    hit_sel,
+                    move |i, _, cx| {
+                        t1.update(cx, |s, cx| {
+                            if let Some(u) = &mut s.settings_ui {
+                                u.hit = Some(i);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                    Some(move |i: usize, _: &mut Window, cx: &mut App| {
+                        let to = sections[i];
+                        t2.update(cx, |s, cx| {
+                            if let Some(u) = &mut s.settings_ui {
+                                u.section = to;
+                                u.hit = None;
+                                u.search.update(cx, |t, cx| t.set_text("", cx));
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+                ));
+            }
+        }
+        for (group, sections) in settings_nav::sections(admin) {
+            let title = if group == settings_nav::Group::Room {
+                self.current.clone().unwrap_or_else(|| group.label().into())
+            } else {
+                group.label().into()
+            };
+            nav = nav.child(div().mt_2().text_size(px(12.)).child(title));
+            for s in sections {
+                let on = s == section;
+                nav = nav.child(
+                    quiet(("section", s as usize), s.label())
+                        .bg(rgb(if on { p.accent } else { p.panel }))
+                        .text_color(rgb(if on { p.on_accent } else { p.text }))
+                        .aria_selected(on)
+                        .on_click(click(&this, move |sh, cx| {
+                            if let Some(u) = &mut sh.settings_ui {
+                                u.section = s;
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        nav = nav.child(div().flex_1()).child(
+            div()
+                .id("version")
+                .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+        );
+
+        let body = match section {
+            Section::Appearance => self.appearance(&this, &hex),
+            Section::Notifications => card("Notifications")
+                .child("Notification settings come with the notifications work (#998); the bell's link lands here.")
+                .into_any_element(),
+            Section::App => self.app_section(&this),
+            Section::Channels => self.channels_section(&this),
+            Section::People => self.people_section(&this),
+            Section::Access => self.access_section(&this),
+            Section::Danger => self.danger_section(&this),
+        };
+        let mut main = div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(div().text_size(px(20.)).child(section.label()))
+            .child(body);
+        if let Some(n) = &self.info {
+            main = main.child(div().id("settings-info").role(Role::Status).child(n.clone()));
+        }
+        if let Some(n) = &self.notice {
+            main = main.child(
+                div()
+                    .id("settings-status")
+                    .role(Role::Status)
+                    .text_color(rgb(p.error))
+                    .child(n.clone()),
+            );
+        }
+        main = main.child(button("close-settings", "Close settings").on_click(click(&this, Self::close_settings)));
+        div()
+            .id("settings")
+            .absolute()
+            .occlude()
+            .inset_0()
+            .flex()
+            .bg(rgb(p.bg))
+            .on_key_down({
+                let t = this.clone();
+                move |e, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        t.update(cx, |s, cx| {
+                            // Escape clears the search, then closes
+                            let typed = s
+                                .settings_ui
+                                .as_ref()
+                                .is_some_and(|u| !u.search.read(cx).text().is_empty());
+                            if typed {
+                                if let Some(u) = &s.settings_ui {
+                                    u.search.update(cx, |t, cx| t.set_text("", cx));
+                                }
+                                cx.notify();
+                            } else {
+                                s.close_settings(cx);
+                            }
+                        })
+                        .ok();
+                    }
+                }
+            })
+            .child(nav)
+            .child(main)
+            .into_any_element()
+    }
+
+    fn appearance(&self, this: &WeakEntity<Self>, hex: &Entity<TextInput>) -> gpui::AnyElement {
+        let p = pal();
+        let mut gallery = div().flex().flex_wrap().gap_2();
+        for (i, t) in Theme::ALL.into_iter().enumerate() {
+            let on = self.prefs.theme() == t;
+            let mini = Palette::of(t.resolve(true));
+            gallery = gallery.child(
+                div()
+                    .id(("theme", i))
+                    .role(Role::RadioButton)
+                    .aria_label(t.label())
+                    .aria_selected(on)
+                    .focusable()
+                    .tab_stop(true)
+                    .w(px(120.))
+                    .p_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .bg(rgb(if on { p.accent } else { p.row }))
+                    .text_color(rgb(if on { p.on_accent } else { p.text }))
+                    .on_click(click(this, move |s, cx| {
+                        s.set_prefs(|p| p.theme = t.key().into(), cx);
+                    }))
+                    // a mini preview: the theme's background, a panel and its button
+                    .child(
+                        div()
+                            .h(px(48.))
+                            .flex()
+                            .bg(rgb(mini.bg))
+                            .child(div().w(px(30.)).h_full().bg(rgb(mini.panel)))
+                            .child(div().m_2().w(px(40.)).h(px(10.)).bg(rgb(mini.accent))),
+                    )
+                    .child(t.label()),
+            );
+        }
+        let mut swatches = div().flex().flex_wrap().gap_2();
+        for (i, (name, rgbv)) in ACCENTS.into_iter().enumerate() {
+            let on = self.prefs.accent_rgb() == Some(rgbv);
+            swatches = swatches.child(
+                div()
+                    .id(("accent", i))
+                    .role(Role::RadioButton)
+                    .aria_label(name)
+                    .aria_selected(on)
+                    .focusable()
+                    .tab_stop(true)
+                    .size(px(28.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(if on { p.text } else { p.panel }))
+                    .bg(rgb(rgbv))
+                    .on_click(click(this, move |s, cx| {
+                        s.set_prefs(|p| p.accent = Some(format!("#{rgbv:06x}")), cx);
+                    })),
+            );
+        }
+        let mut zooms = div().flex().flex_wrap().gap_1();
+        for (i, z) in ZOOMS.into_iter().enumerate() {
+            zooms = zooms.child(choice(
+                ("zoom", i),
+                format!("{z}%"),
+                self.prefs.zoom_pct() == z,
+                click(this, move |s, cx| s.set_prefs(|p| p.zoom = z, cx)),
+            ));
+        }
+        let custom = quiet("accent-custom", "Use this colour").on_click(click(this, |s, cx| {
+            let typed = s.settings_ui.as_ref().map(|u| u.hex.read(cx).text().trim().to_string());
+            if typed.as_deref().and_then(palette::parse_hex).is_some() {
+                s.notice = None;
+                s.set_prefs(|p| p.accent = typed.map(|t| t.to_lowercase()), cx);
+            } else {
+                s.notice = Some("Type a colour like #1d8cf8.".into());
+                cx.notify();
+            }
+        }));
+        let default = quiet("accent-default", "Theme default").on_click(click(this, |s, cx| {
+            s.set_prefs(|p| p.accent = None, cx);
+        }));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(card("Theme").child(gallery))
+            .child(
+                card("Accent colour")
+                    .child(swatches)
+                    .child(hex.clone())
+                    .child(div().flex().gap_2().child(custom).child(default)),
+            )
+            .child(card("Zoom").child(zooms).child("Ctrl or ⌘ with =, - or 0 also zooms."))
+            .into_any_element()
+    }
+
+    fn app_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let pr = &self.prefs;
+        let mut c = card("The window")
+            .child(switch(
+                "close-quits",
+                "Close button quits the app",
+                "Off: the window's X hides Ping Floyd to the tray and your call keeps going.",
+                pr.close_quits,
+                click(this, |s, cx| s.set_prefs(|p| p.close_quits = !p.close_quits, cx)),
+            ))
+            .child(switch(
+                "start-with-computer",
+                "Start with the computer",
+                "Launches hidden in the tray when you sign in.",
+                pr.start_with_computer,
+                click(this, |s, cx| {
+                    let on = !s.prefs.start_with_computer;
+                    match crate::autostart::set(on) {
+                        Ok(()) => s.set_prefs(|p| p.start_with_computer = on, cx),
+                        Err(e) => {
+                            s.notice = Some(format!("Couldn't change it: {e}"));
+                            cx.notify();
+                        }
+                    }
+                }),
+            ));
+        if cfg!(target_os = "macos") {
+            c = c
+                .child(switch(
+                    "menu-bar",
+                    "Show in menu bar",
+                    "The menu bar icon with the unread count.",
+                    pr.show_menu_bar,
+                    click(this, |s, cx| s.set_prefs(|p| p.show_menu_bar = !p.show_menu_bar, cx)),
+                ))
+                .child(switch(
+                    "dock-icon",
+                    "Show Dock icon",
+                    "Off: Ping Floyd lives in the menu bar.",
+                    pr.show_dock_icon,
+                    click(this, |s, cx| s.set_prefs(|p| p.show_dock_icon = !p.show_dock_icon, cx)),
+                ));
+        }
+        let call = &self.room.call;
+        let off = call.instruments_off;
+        let mut quality = div().flex().flex_wrap().gap_1();
+        for (i, (label, q)) in [
+            ("Max", pf_core::AudioQuality::Max),
+            ("High", pf_core::AudioQuality::High),
+            ("Data saver", pf_core::AudioQuality::DataSaver),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            quality = quality.child(choice(
+                ("quality", i),
+                label,
+                call.quality == q,
+                click(this, move |s, _| s.send_command(Command::SetAudioQuality(q))),
+            ));
+        }
+        let voice = card("Voice and audio")
+            .child("Audio quality")
+            .child(quality)
+            .child(switch(
+                "instruments-off",
+                "Mute friends' instruments",
+                "You stop hearing the instrument tracks; their voices stay.",
+                off,
+                click(this, move |s, _| s.send_command(Command::SetInstrumentsOff(!off))),
+            ));
+        // shortcut: the failed state's release-page link (`UpdateState::Failed.download`, #960) lands with that branch;
+        // then open it with `cx.open_url`.
+        let t = this.clone();
+        let updates = card("Updates")
+            .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            .child(update_box(&self.update, move |_, cx| {
+                t.update(cx, |s, _| s.press_update()).ok();
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(c)
+            .child(voice)
+            .child(updates)
+            .into_any_element()
+    }
+
+    fn channels_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let mut text = card("Text channels");
+        for (i, ch) in self.chat.channels.iter().enumerate() {
+            let name = ch.name.clone();
+            text = text.child(
+                div().flex().gap_2().items_center().child(format!("# {name}")).child(
+                    quiet(("del-text", i), "Delete")
+                        .aria_label(format!("Delete {name}"))
+                        .on_click(click(this, move |s, cx| {
+                            let n = name.clone();
+                            s.ask(
+                                format!("Delete # {n}? Its messages go too."),
+                                "Delete",
+                                move |s, _| s.admin(AdminReq::DeleteChannel { name: n }),
+                                cx,
+                            );
+                        })),
+                ),
+            );
+        }
+        text = text
+            .child(self.admin_in.text.clone())
+            .child(quiet("add-text", "Add text channel").on_click(click(this, |s, cx| {
+                let name = s.admin_in.text.read(cx).text().trim().to_string();
+                if !name.is_empty() {
+                    s.admin(AdminReq::NewChannel { name });
+                    s.admin_in.text.update(cx, |t, cx| t.set_text("", cx));
+                }
+            })));
+        let mut voice = card("Voice channels");
+        for (i, name) in self.room.voice_channels.iter().enumerate() {
+            let name = name.clone();
+            voice = voice.child(
+                div().flex().gap_2().items_center().child(name.clone()).child(
+                    quiet(("del-voice", i), "Delete")
+                        .aria_label(format!("Delete {name}"))
+                        .on_click(click(this, move |s, cx| {
+                            let n = name.clone();
+                            s.ask(
+                                format!("Delete {n}? Its people leave voice."),
+                                "Delete",
+                                move |s, _| s.admin(AdminReq::DeleteVoice { name: n }),
+                                cx,
+                            );
+                        })),
+                ),
+            );
+        }
+        voice = voice
+            .child(self.admin_in.voice.clone())
+            .child(quiet("add-voice", "Add voice channel").on_click(click(this, |s, cx| {
+                let name = s.admin_in.voice.read(cx).text().trim().to_string();
+                if !name.is_empty() {
+                    s.admin(AdminReq::NewVoice { name });
+                    s.admin_in.voice.update(cx, |t, cx| t.set_text("", cx));
+                }
+            })));
+        let baby = card("Babytalk").child(switch(
+            "babytalk",
+            "Babytalk",
+            "Turns every new message into baby talk. 🍼",
+            self.room.babytalk,
+            click(this, |s, _| s.admin(AdminReq::Babytalk { on: !s.room.babytalk })),
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(text)
+            .child(voice)
+            .child(baby)
+            .into_any_element()
+    }
+
+    fn people_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let mut c = card("People in the room");
+        for (i, m) in self.people.members.iter().enumerate() {
+            let (id, name, is_admin, me) = (m.id.clone(), m.name.clone(), m.admin, m.is_me);
+            let mut row = div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(format!("{name}{}", if is_admin { " (admin)" } else { "" }));
+            let a_id = id.clone();
+            row = row.child(
+                quiet(("admin", i), if is_admin { "Remove admin" } else { "Make admin" })
+                    .aria_label(format!(
+                        "{} {name}",
+                        if is_admin { "Remove admin from" } else { "Make admin" }
+                    ))
+                    .on_click(click(this, move |s, cx| {
+                        let id = a_id.clone();
+                        if is_admin && me {
+                            s.ask(
+                                "Remove your own admin? You'll lose admin in this room.",
+                                "Remove my admin",
+                                move |s, _| s.admin(AdminReq::Unadmin { id }),
+                                cx,
+                            );
+                        } else if is_admin {
+                            s.admin(AdminReq::Unadmin { id });
+                        } else {
+                            s.admin(AdminReq::Admin { id });
+                        }
+                    })),
+            );
+            if !me {
+                let (k_id, k_name, b_id, b_name) = (id.clone(), name.clone(), id, name.clone());
+                row = row
+                    .child(
+                        quiet(("kick", i), "Kick")
+                            .aria_label(format!("Kick {name}"))
+                            .on_click(click(this, move |s, cx| {
+                                let id = k_id.clone();
+                                s.ask(
+                                    format!("Kick {k_name}? They can rejoin with the password."),
+                                    "Kick",
+                                    move |s, _| s.admin(AdminReq::Kick { id }),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        quiet(("ban", i), "Ban")
+                            .aria_label(format!("Ban {name}"))
+                            .on_click(click(this, move |s, cx| {
+                                let id = b_id.clone();
+                                s.ask(
+                                    format!(
+                                        "Ban {b_name}? Nobody on their internet connection can join until you let everyone banned back in."
+                                    ),
+                                    "Ban",
+                                    move |s, _| s.admin(AdminReq::Ban { id }),
+                                    cx,
+                                );
+                            })),
+                    );
+            }
+            c = c.child(row);
+        }
+        c = c.child(quiet("unban", "Unban everyone").on_click(click(this, |s, _| s.admin(AdminReq::Unban))));
+        div().flex().flex_col().gap_3().child(c).into_any_element()
+    }
+
+    fn access_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let pw = card("Room password")
+            .child(self.admin_in.pw.clone())
+            .child(self.admin_in.pw2.clone())
+            .child("People here stay; people with access still get in.")
+            .child(quiet("save-password", "Change password").on_click(click(this, |s, cx| {
+                let (a, b) = (
+                    s.admin_in.pw.read(cx).text().to_string(),
+                    s.admin_in.pw2.read(cx).text().to_string(),
+                );
+                if a.is_empty() {
+                    s.notice = Some("Type the new password.".into());
+                } else if a != b {
+                    s.notice = Some("The two passwords don't match.".into());
+                } else {
+                    s.notice = None;
+                    s.new_password = Some(a.clone());
+                    s.admin(AdminReq::Password { password: a });
+                    s.admin_in.pw.update(cx, |t, cx| t.set_text("", cx));
+                    s.admin_in.pw2.update(cx, |t, cx| t.set_text("", cx));
+                }
+                cx.notify();
+            })));
+        let open = card("Open room").child(switch(
+            "open-room",
+            "Anyone can join without a password",
+            "Off again brings the password back.",
+            self.room.open,
+            click(this, |s, cx| {
+                if s.room.open {
+                    s.admin(AdminReq::Open { open: false });
+                } else {
+                    s.ask(
+                        "Let anyone join without a password?",
+                        "Open the room",
+                        |s, _| s.admin(AdminReq::Open { open: true }),
+                        cx,
+                    );
+                }
+            }),
+        ));
+        let mut access = card("Remembered access")
+            .child("Once you've joined with the password you get back in without it.")
+            .child(quiet("load-access", "Show who has access").on_click(click(this, |s, _| s.admin(AdminReq::Access))));
+        for (i, g) in self.room.grants.iter().enumerate() {
+            let who = g.who.clone();
+            access = access.child(
+                div().flex().gap_2().items_center().child(who.clone()).child(
+                    quiet(("revoke", i), "Remove access")
+                        .aria_label(format!("Remove access for {who}"))
+                        .on_click(click(this, move |s, _| s.admin(AdminReq::Revoke { who: who.clone() }))),
+                ),
+            );
+        }
+        let members = self.room.invites != Some(Invites::Admins);
+        access = access
+            .child(
+                quiet("revoke-all", "Remove everyone's access").on_click(click(this, |s, cx| {
+                    s.ask(
+                        "Remove everyone's remembered access? They'll need the password again.",
+                        "Remove access",
+                        |s, _| s.admin(AdminReq::RevokeAll),
+                        cx,
+                    );
+                })),
+            )
+            .child("Who can invite:")
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(choice(
+                        "invites-members",
+                        "Members",
+                        members,
+                        click(this, |s, _| {
+                            s.admin(AdminReq::Invites {
+                                invites: Invites::Members,
+                            });
+                        }),
+                    ))
+                    .child(choice(
+                        "invites-admins",
+                        "Admins",
+                        !members,
+                        click(this, |s, _| {
+                            s.admin(AdminReq::Invites {
+                                invites: Invites::Admins,
+                            });
+                        }),
+                    )),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(pw)
+            .child(open)
+            .child(access)
+            .into_any_element()
+    }
+
+    fn danger_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let room = self.current.clone().unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                card("Delete room")
+                    .child("Deletes the room for everyone: its chat and its password.")
+                    .child(
+                        quiet("delete-room", "Delete room")
+                            .bg(rgb(pal().error))
+                            .text_color(rgb(pal().bg))
+                            .on_click(click(this, move |s, cx| {
+                                s.ask(
+                                    format!("Delete {room} for everyone? Its chat and password are lost."),
+                                    "Delete room",
+                                    |s, _| s.admin(AdminReq::DeleteRoom),
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+}

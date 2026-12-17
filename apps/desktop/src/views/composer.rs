@@ -148,7 +148,7 @@ fn spelling(word: &str) -> Option<Vec<String>> {
     pf_mac::spelling_fixes(word)
 }
 
-/// shortcut: no spell checker off Mac yet; Windows' (ISpellChecker) comes with the Windows build.
+/// shortcut: no spell checker off Mac yet; Windows' (`ISpellChecker`) comes with the Windows build.
 #[cfg(not(target_os = "macos"))]
 fn spelling(_word: &str) -> Option<Vec<String>> {
     None
