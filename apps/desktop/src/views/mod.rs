@@ -353,11 +353,24 @@ impl Shell {
             }
         })
         .detach();
-        if let Some(mut speaking) = w.call.map(|c| c.speaking) {
+        if let Some(crate::call::CallView {
+            mut speaking,
+            mut links,
+        }) = w.call
+        {
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
                     if this.update(cx, |s, cx| s.set_speaking(v, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            cx.spawn(async move |this, cx| {
+                while links.changed().await.is_ok() {
+                    let v = links.borrow_and_update().clone();
+                    if this.update(cx, |s, cx| s.set_links(v, cx)).is_err() {
                         break;
                     }
                 }
@@ -543,6 +556,7 @@ impl Shell {
                     tracing::warn!("keeping the jam room's layout: {e}");
                 }
             }
+            Event::Ring { from, channel } => self.rang(from, channel, cx),
             // the jam room's file transfers and engine commands: its view runs them
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).

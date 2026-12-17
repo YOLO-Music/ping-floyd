@@ -12,23 +12,16 @@ use super::ears::{Ears, Track};
 pub mod clip;
 pub mod cues;
 mod ring;
-pub use ring::{RingVm, Ringing, can_ring, ring_vm};
+pub use ring::{RING_MS, RingVm, Ringing, can_ring, ring_vm};
 
 /// How a call reaches a friend: both ends on one network, through a NAT, or through the TURN relay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Path {
-    DirectHost,
-    DirectSrflx,
-    Relayed,
-}
+pub use pf_rtc::Path;
 
-impl Path {
-    fn label(self) -> &'static str {
-        match self {
-            Path::DirectHost => "Direct (host)",
-            Path::DirectSrflx => "Direct (srflx)",
-            Path::Relayed => "Relayed",
-        }
+fn label(p: Path) -> &'static str {
+    match p {
+        Path::DirectHost => "Direct (host)",
+        Path::DirectSrflx => "Direct (srflx)",
+        Path::Relayed => "Relayed",
     }
 }
 
@@ -45,6 +38,19 @@ pub struct Link {
     pub path: Option<Path>,
     /// The call is up (not "Connecting…").
     pub connected: bool,
+}
+
+impl From<pf_rtc::Link> for Link {
+    fn from(l: pf_rtc::Link) -> Self {
+        Self {
+            rtt_ms: l.rtt_ms,
+            buffer_ms: l.buffer_ms,
+            loss: l.loss,
+            jitter_ms: l.jitter_ms,
+            path: l.path,
+            connected: l.connected,
+        }
+    }
 }
 
 impl Link {
@@ -74,7 +80,7 @@ impl Link {
         let word = ["bad", "so-so", "good"][usize::from(self.bars() - 1)];
         let (path, parts) = match self.path {
             Some(p) => (
-                format!("{} · ", p.label()),
+                format!("{} · ", label(p)),
                 format!(
                     " (RTT/2 {} + buffer {} + packet 10)",
                     self.rtt_ms.div_ceil(2),
@@ -110,9 +116,21 @@ pub struct CallFeed {
     /// The live level of what each friend sends, per track, in dB (the meters under My ears' faders).
     /// shortcut: carried in the feed; ADR-026's 30 Hz meter feed replaces it when #978 wires the meters.
     pub levels: BTreeMap<(MemberId, Track), f32>,
-    /// Who keeps a clip buffer (their tile says so, so nobody is recorded without knowing).
-    /// shortcut: carried in the feed until the roster has `PersonVm.clip` (asked on #978)
-    pub clip: BTreeSet<MemberId>,
+}
+
+/// Adds each connected friend's delay to their graph, at most once a second (each friend's stats land apart),
+/// keeping the person card's two minutes.
+pub fn log_delays(feed: &mut CallFeed, now_ms: u64) {
+    for (id, l) in feed.links.iter().filter(|(_, l)| l.connected) {
+        let log = feed.delays.entry(id.clone()).or_default();
+        if log.last().is_none_or(|(t, _)| now_ms >= t + 1000) {
+            log.push((now_ms, l.delay_ms()));
+        }
+    }
+    feed.delays.retain(|_, log| {
+        log.retain(|(t, _)| now_ms.saturating_sub(*t) <= super::ears::CARD_MS);
+        !log.is_empty()
+    });
 }
 
 /// Someone's own Mute or Deafen, as the crossed-out mic or headphones show it.
@@ -262,14 +280,13 @@ impl CallAction {
                 name: name.clone(),
                 ears: *ears,
             }),
-            // shortcut: Ring sends nothing until the Store has `Command::Ring` (asked on #978)
+            CallAction::Ring(to) => Some(Command::Ring { to: to.clone() }),
             CallAction::OpenEars(_)
             | CallAction::CloseEars
             | CallAction::OpenProfile(_)
             | CallAction::ChannelMenu(_)
             | CallAction::CopyLink(_)
             | CallAction::AskVoiceName
-            | CallAction::Ring(_)
             | CallAction::RingDecline => None,
         }
     }
@@ -374,7 +391,11 @@ pub(super) fn initial_of(name: &str) -> String {
 
 fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
     // a friend's delay only means something when we share a call
-    let link = (with_me && !p.is_me).then(|| feed.links.get(&p.id)).flatten();
+    // a call still connecting has no numbers worth showing
+    let link = (with_me && !p.is_me)
+        .then(|| feed.links.get(&p.id))
+        .flatten()
+        .filter(|l| l.connected);
     let (muted, deafened) = mic_of(p, feed);
     TileVm {
         id: p.id.clone(),
@@ -383,10 +404,10 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         initial: initial_of(&p.name),
         color: color_of(&p.name),
         speaking: feed.speaking.contains(&p.id),
-        connecting: with_me && !p.is_me && !link.is_some_and(|l| l.connected),
+        connecting: with_me && !p.is_me && link.is_none(),
         mic: Mic::of(muted, deafened),
         muted_for_me: !p.is_me && p.ears.muted,
-        clip: feed.clip.contains(&p.id),
+        clip: p.clip,
         delay: link.map(|l| format!("{} ms", l.delay_ms())),
         bars: link.map(Link::bars),
         tip: link.map(Link::tip),
@@ -524,6 +545,7 @@ pub(super) mod tests {
             guest: false,
             devices: Vec::new(),
             ears: pf_core::Ears::default(),
+            clip: false,
         }
     }
 
@@ -573,10 +595,45 @@ pub(super) mod tests {
         let s = call_screen(&roster(), &feed).unwrap();
         assert!(s.tiles[1].connecting && !s.tiles[0].connecting);
         assert_eq!(s.status.text(), "Connecting…");
+        let waiting = Link {
+            connected: false,
+            ..GOOD
+        };
+        feed.links.insert(MemberId(2), waiting);
+        let s = call_screen(&roster(), &feed).unwrap();
+        assert!(s.tiles[1].connecting && s.tiles[1].delay.is_none() && s.tiles[1].bars.is_none());
         feed.links.insert(MemberId(2), GOOD);
         let s = call_screen(&roster(), &feed).unwrap();
         assert!(!s.tiles[1].connecting);
         assert_eq!(s.status.text(), "Voice connected");
+    }
+
+    #[test]
+    fn delays_log_each_connected_friend_once_a_poll_for_two_minutes() {
+        let mut feed = CallFeed {
+            links: [
+                (MemberId(2), GOOD),
+                (
+                    MemberId(3),
+                    Link {
+                        connected: false,
+                        ..GOOD
+                    },
+                ),
+            ]
+            .into(),
+            ..CallFeed::default()
+        };
+        log_delays(&mut feed, 10_000);
+        log_delays(&mut feed, 10_050); // another friend's stats, the same poll
+        log_delays(&mut feed, 12_000);
+        assert_eq!(feed.delays[&MemberId(2)], [(10_000, 42), (12_000, 42)]);
+        assert!(!feed.delays.contains_key(&MemberId(3)), "not connected: no delay yet");
+        log_delays(&mut feed, 131_000);
+        assert_eq!(feed.delays[&MemberId(2)], [(12_000, 42), (131_000, 42)]);
+        feed.links.clear();
+        log_delays(&mut feed, 300_000);
+        assert!(feed.delays.is_empty(), "older than the card's two minutes");
     }
 
     #[test]
@@ -626,11 +683,11 @@ pub(super) mod tests {
         r.members[1].muted = true;
         r.members[0].ears.muted = true;
         r.members[1].ears.muted = true;
+        r.members[1].clip = true;
         let feed = CallFeed {
             speaking: [MemberId(1)].into(),
             links: [(MemberId(2), GOOD)].into(),
             mic: Some((true, false)),
-            clip: [MemberId(2)].into(),
             ..CallFeed::default()
         };
         let s = call_screen(&r, &feed).unwrap();
@@ -674,6 +731,10 @@ pub(super) mod tests {
         );
         assert_eq!(s.dock[2].action.command(), Some(Command::SetVoice(None)));
         assert_eq!(CallAction::OpenEars(MemberId(2)).command(), None);
+        assert_eq!(
+            CallAction::Ring(MemberId(3)).command(),
+            Some(Command::Ring { to: MemberId(3) })
+        );
         let ears = Ears {
             muted: true,
             ..Ears::default()
