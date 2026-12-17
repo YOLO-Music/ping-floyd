@@ -190,6 +190,9 @@ export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
 export const shareFile = (file) => app.shareFile(file);
 /** A friend's file straight from them, checked against the card's name: a Blob, or a rejection with the status words. */
 export const downloadFile = (from, id, name, size, progress) => app.downloadFile(from, id, name, size, progress);
+/** A friend's file to play as it comes: a DirectFile (byte ranges from the sender), or a Blob of the whole file from a sender
+ * that can't serve ranges (rejected over `maxMb` then). Use direct.js's streamDirect, which wires it to the service worker. */
+export const streamFile = (from, id, name, size, progress, maxMb) => app.streamFile(from, id, name, size, progress, maxMb);
 /** One account command in pf-core's serde form: account('signOut', {everywhere: false}). */
 export const account = (t, c = null) => app.account(JSON.stringify({ t, c }));
 

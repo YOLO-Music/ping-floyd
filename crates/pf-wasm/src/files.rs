@@ -2,7 +2,7 @@
 //! own `RTCPeerConnection` and data channel, one per transfer, signalled through the room's `signal` relay. The rules
 //! (the name check, the pace, the caps) are pf-rtc's `transfer`; the page picks, previews and saves.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -10,8 +10,8 @@ use std::time::Duration;
 use pf_core::{Clock, Command, FileEvent, RoomVm};
 use pf_proto::{FileError, FileSignal, IceServer, MemberId, SessionDescription, Signal};
 use pf_rtc::transfer::{
-    BUFFERED_MAX, CHUNK, FILE_MAX, Failure, Meta, PING_EVERY_MS, Pace, RATE_WITHOUT_PINGS, SERVE_MAX, fits_shown,
-    meta_ok, piece_ms,
+    BUFFERED_MAX, CHUNK, FILE_MAX, Failure, Meta, PING_EVERY_MS, Pace, RANGE_MAX, RANGED, RATE_WITHOUT_PINGS,
+    SERVE_MAX, fits_shown, meta_ok, piece_ms, range_ok, range_text,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
@@ -34,6 +34,8 @@ const ASK_WAIT: Duration = Duration::from_secs(20);
 const SERVE_WAIT: Duration = Duration::from_secs(30);
 /// The sender reads the file this much at a time.
 const READ: f64 = 1_048_576.0;
+/// A sender whose asker has pulled nothing this long closes the connection (the asker then opens a new one).
+const RANGE_IDLE: Duration = Duration::from_secs(120);
 /// What arrives is folded into one Blob every this many bytes: a browser keeps a big Blob off its JS heap.
 const FOLD: u64 = 64 << 20;
 
@@ -106,6 +108,49 @@ impl Files {
         shown: (String, String),
         progress: js_sys::Function,
     ) -> Result<Blob, Failure> {
+        match self.session(&from, &id, &shown, &progress, None).await? {
+            (Asked::Whole(b), _) => Ok(b),
+            (Asked::Ranged(_), _) => Err(Failure::Wrong),
+        }
+    }
+
+    /// Opens file `id` of `from` to play as it comes: a [`DirectFile`] to pull ranges from, or, when the sender can't
+    /// serve ranges (an older app), the whole file as a `Blob` (`TooBig` over `max_whole` bytes).
+    pub(crate) async fn stream(
+        &self,
+        from: MemberId,
+        id: String,
+        shown: (String, String),
+        progress: js_sys::Function,
+        max_whole: u64,
+    ) -> Result<JsValue, Failure> {
+        Ok(
+            match self.session(&from, &id, &shown, &progress, Some(max_whole)).await? {
+                (Asked::Whole(b), _) => b.into(),
+                (Asked::Ranged(m), live) => DirectFile(Rc::new(Direct {
+                    files: self.clone(),
+                    from,
+                    id,
+                    shown,
+                    size: m.size,
+                    live: tokio::sync::Mutex::new(Some(live)),
+                    pulled: Cell::new(0.0),
+                }))
+                .into(),
+            },
+        )
+    }
+
+    /// One ask: a connection, our offer, the sender's answer and what follows. `ranged` is `None` for a plain download,
+    /// or `Some(most to take whole)` to also ask for ranges.
+    async fn session(
+        &self,
+        from: &MemberId,
+        id: &str,
+        shown: &(String, String),
+        progress: &js_sys::Function,
+        ranged: Option<u64>,
+    ) -> Result<(Asked, Live), Failure> {
         let xfer = pf_core::chat::files::new_id();
         let (tx, answers) = unbounded_channel();
         let (ice, voice) = {
@@ -118,24 +163,25 @@ impl Files {
         let mut offered = c.offer().await;
         if offered.is_none() {
             // Chrome now and then refuses a new connection's description (files.ts): once more, on a fresh one
-            c.pc.close();
             c = Conn::new(&ice).map_err(|_| Failure::Connect)?;
             offered = c.offer().await;
         }
         let r = match offered {
             Some((dc, sdp)) => {
                 let ask = Ask {
-                    from: &from,
-                    id: &id,
+                    from,
+                    id,
                     xfer: &xfer,
-                    shown: &shown,
+                    shown,
                     voice,
+                    ranged,
                 };
-                self.ask(&mut c, &dc, sdp, &ask, answers, &progress).await
+                self.ask(&mut c, &dc, sdp, &ask, answers, progress)
+                    .await
+                    .map(|a| (a, Live { c, dc }))
             }
             None => Err(Failure::Connect),
         };
-        c.pc.close();
         self.0.borrow_mut().downloads.remove(&xfer);
         r
     }
@@ -148,13 +194,14 @@ impl Files {
         ask: &Ask<'_>,
         mut answers: UnboundedReceiver<FileSignal>,
         progress: &js_sys::Function,
-    ) -> Result<Blob, Failure> {
+    ) -> Result<Asked, Failure> {
         let Ask {
             from,
             id,
             xfer,
             shown,
             voice,
+            ranged,
         } = *ask;
         let (name, size) = (shown.0.as_str(), shown.1.as_str());
         self.send(
@@ -169,6 +216,7 @@ impl Files {
                 voice: Some(voice),
                 pings: Some(true),
                 ready: Some(true),
+                ranged: ranged.map(|_| true),
                 error: None,
             },
         );
@@ -208,17 +256,25 @@ impl Files {
                     // the sender waits for it (#412)
                     Ev::Open => drop(dc.send_with_str("ready")),
                     Ev::Ping(s, _) => drop(dc.send_with_str(&s)),
+                    // a sender that serves ranges says so right after the name line, before any byte
+                    Ev::Text(s) if s == RANGED && ranged.is_some() && got == 0 && meta.is_some() => {
+                        return meta.take().map(Asked::Ranged).ok_or(Failure::Wrong);
+                    }
                     Ev::Text(s) => {
                         let m = meta_ok(&s, name)
                             .filter(|m| meta.is_none() && fits_shown(m.size, size))
                             .ok_or(Failure::Wrong)?;
                         if m.size == 0 {
-                            return blob(&parts);
+                            return blob(&parts).map(Asked::Whole);
                         }
                         meta = Some(m);
                     }
                     Ev::Bytes(b) => {
                         let m = meta.as_ref().ok_or(Failure::Wrong)?;
+                        // no ranges from this sender: it sends the whole file, which only a small one is worth taking
+                        if ranged.is_some_and(|most| m.size > most) {
+                            return Err(Failure::TooBig);
+                        }
                         got += u64::from(b.byte_length());
                         if got > m.size {
                             return Err(Failure::Wrong);
@@ -237,7 +293,7 @@ impl Files {
                             let _ = progress.call1(&JsValue::NULL, &JsValue::from(pct as u32));
                         }
                         if got == m.size {
-                            return blob(&parts);
+                            return blob(&parts).map(Asked::Whole);
                         }
                     }
                     Ev::Closed => return Err(Failure::Lost),
@@ -328,6 +384,7 @@ impl Files {
                 voice: None,
                 pings: None,
                 ready: None,
+                ranged: None,
                 error: None,
             },
         );
@@ -362,7 +419,8 @@ impl Files {
             .map_err(|_| Served::Stopped)
     }
 
-    /// The name line, then the bytes, paced in a call (by pings when the asker echoes them).
+    /// The name line, then the bytes, paced in a call (by pings when the asker echoes them): the whole file, or, to an
+    /// asker that pulls ranges, only what it asks for.
     async fn send_file(
         &self,
         dc: &RtcDataChannel,
@@ -370,57 +428,24 @@ impl Files {
         ask: &FileSignal,
         file: &File,
     ) -> Result<(), JsValue> {
+        let size = file.size() as u64;
         let meta = Meta {
             name: pf_proto::un_bidi(&file.name()),
-            size: file.size() as u64,
+            size,
             kind: file.type_(),
         };
         dc.send_with_str(&serde_json::to_string(&meta).map_err(|e| e.to_string())?)?;
-        let pings = ask.pings == Some(true);
-        let (mut pace, mut next, mut pinged) = (Pace::new(), 0.0_f64, f64::NEG_INFINITY);
-        let mut off = 0.0;
-        while off < file.size() {
-            let piece = file.slice_with_f64_and_f64(off, (off + READ).min(file.size()))?;
-            let buf = js_sys::Uint8Array::new(&JsFuture::from(piece.array_buffer()).await?);
-            let len = buf.length();
-            let mut i = 0;
-            while i < len {
-                while let Ok(e) = events.try_recv() {
-                    match e {
-                        Ev::Ping(s, at) => {
-                            if let Some(sent) = s.strip_prefix("ping:").and_then(|t| t.parse::<f64>().ok()) {
-                                pace.ping(at - sent);
-                            }
-                        }
-                        Ev::Closed | Ev::Failed => return Err("closed".into()),
-                        _ => {}
-                    }
-                }
-                while dc.buffered_amount() > BUFFERED_MAX as u32 {
-                    WebClock.sleep(Duration::from_millis(5)).await;
-                    if dc.ready_state() != web_sys::RtcDataChannelState::Open {
-                        return Err("closed".into());
-                    }
-                }
-                if ask.voice == Some(true) || self.0.borrow().voice {
-                    let now = js_sys::Date::now();
-                    if pings && now - pinged >= PING_EVERY_MS as f64 {
-                        pinged = now;
-                        let _ = dc.send_with_str(&format!("ping:{now}"));
-                    }
-                    let rate = if pings { pace.rate() } else { RATE_WITHOUT_PINGS };
-                    next = next.max(now) + piece_ms(rate);
-                    let wait = next - js_sys::Date::now();
-                    if wait > 20.0 {
-                        WebClock.sleep(Duration::from_millis(wait as u64)).await;
-                    }
-                }
-                let end = (i + CHUNK as u32).min(len);
-                dc.send_with_array_buffer_view(&buf.subarray(i, end))?;
-                i = end;
-            }
-            off += f64::from(len);
+        let mut pacing = Pacing {
+            pace: Pace::new(),
+            next: 0.0,
+            pinged: f64::NEG_INFINITY,
+            pings: ask.pings == Some(true),
+        };
+        if ask.ranged == Some(true) && size > 0 {
+            dc.send_with_str(RANGED)?;
+            return self.serve_ranges(dc, events, ask, file, &mut pacing).await;
         }
+        self.send_span(dc, events, ask, file, (0, size), &mut pacing).await?;
         // the asker closes once it has it all; wait for that so the last pieces aren't cut off
         let closed = async {
             while let Some(e) = events.recv().await {
@@ -435,6 +460,100 @@ impl Files {
         }
         Ok(())
     }
+
+    /// Sends the bytes of each `range:<start>-<end>` the asker sends, until it leaves or sits idle ([`RANGE_IDLE`]).
+    async fn serve_ranges(
+        &self,
+        dc: &RtcDataChannel,
+        events: &mut UnboundedReceiver<Ev>,
+        ask: &FileSignal,
+        file: &File,
+        pacing: &mut Pacing,
+    ) -> Result<(), JsValue> {
+        loop {
+            let e = tokio::select! {
+                e = events.recv() => e,
+                () = WebClock.sleep(RANGE_IDLE) => return Ok(()),
+            };
+            match e {
+                None | Some(Ev::Closed | Ev::Failed) => return Ok(()),
+                Some(Ev::Text(s)) => match range_ok(&s, file.size() as u64) {
+                    Some(span) => self.send_span(dc, events, ask, file, span, pacing).await?,
+                    None => return Ok(()), // not a request we know: the asker is not one of ours
+                },
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Sends bytes `span.0..span.1` of the file in pieces, paced in a call.
+    async fn send_span(
+        &self,
+        dc: &RtcDataChannel,
+        events: &mut UnboundedReceiver<Ev>,
+        ask: &FileSignal,
+        file: &File,
+        span: (u64, u64),
+        pacing: &mut Pacing,
+    ) -> Result<(), JsValue> {
+        let end = span.1 as f64;
+        let mut off = span.0 as f64;
+        while off < end {
+            let piece = file.slice_with_f64_and_f64(off, (off + READ).min(end))?;
+            let buf = js_sys::Uint8Array::new(&JsFuture::from(piece.array_buffer()).await?);
+            let len = buf.length();
+            let mut i = 0;
+            while i < len {
+                while let Ok(e) = events.try_recv() {
+                    match e {
+                        Ev::Ping(s, at) => {
+                            if let Some(sent) = s.strip_prefix("ping:").and_then(|t| t.parse::<f64>().ok()) {
+                                pacing.pace.ping(at - sent);
+                            }
+                        }
+                        Ev::Closed | Ev::Failed => return Err("closed".into()),
+                        _ => {}
+                    }
+                }
+                while dc.buffered_amount() > BUFFERED_MAX as u32 {
+                    WebClock.sleep(Duration::from_millis(5)).await;
+                    if dc.ready_state() != web_sys::RtcDataChannelState::Open {
+                        return Err("closed".into());
+                    }
+                }
+                if ask.voice == Some(true) || self.0.borrow().voice {
+                    let now = js_sys::Date::now();
+                    if pacing.pings && now - pacing.pinged >= PING_EVERY_MS as f64 {
+                        pacing.pinged = now;
+                        let _ = dc.send_with_str(&format!("ping:{now}"));
+                    }
+                    let rate = if pacing.pings {
+                        pacing.pace.rate()
+                    } else {
+                        RATE_WITHOUT_PINGS
+                    };
+                    pacing.next = pacing.next.max(now) + piece_ms(rate);
+                    let wait = pacing.next - js_sys::Date::now();
+                    if wait > 20.0 {
+                        WebClock.sleep(Duration::from_millis(wait as u64)).await;
+                    }
+                }
+                let to = (i + CHUNK as u32).min(len);
+                dc.send_with_array_buffer_view(&buf.subarray(i, to))?;
+                i = to;
+            }
+            off += f64::from(len);
+        }
+        Ok(())
+    }
+}
+
+/// A transfer's pace: the in-call rate and when the next piece may go and the last ping did.
+struct Pacing {
+    pace: Pace,
+    next: f64,
+    pinged: f64,
+    pings: bool,
 }
 
 /// How a serve ended badly: before its answer went (the asker is told), or after.
@@ -451,6 +570,20 @@ struct Ask<'a> {
     xfer: &'a str,
     shown: &'a (String, String),
     voice: bool,
+    /// Also ask for ranges: the most a sender without them may send whole.
+    ranged: Option<u64>,
+}
+
+/// What an ask came to: the whole file, or a sender that serves ranges (with its name line).
+enum Asked {
+    Whole(Blob),
+    Ranged(Meta),
+}
+
+/// A transfer's connection and its channel, closed with it.
+struct Live {
+    c: Conn,
+    dc: RtcDataChannel,
 }
 
 impl Files {
@@ -464,6 +597,7 @@ impl Files {
                 voice: None,
                 pings: None,
                 ready: None,
+                ranged: None,
                 error: Some(error),
             },
         );
@@ -504,6 +638,7 @@ struct Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
+        self.pc.close();
         self.pc.set_onicegatheringstatechange(None);
         self.pc.set_onconnectionstatechange(None);
         self.pc.set_ondatachannel(None);
@@ -611,4 +746,132 @@ fn wire(dc: &RtcDataChannel, tx: &UnboundedSender<Ev>) -> [Handler; 3] {
     dc.set_onclose(Some(close.as_ref().unchecked_ref()));
     dc.set_onmessage(Some(message.as_ref().unchecked_ref()));
     [open, close, message]
+}
+
+/// A friend's file the page plays as it comes: pulls any byte range from the sender over one open channel (the
+/// service worker's range proxy asks for them as the player reads and seeks). A channel the sender dropped while idle
+/// is opened again by the next pull.
+#[wasm_bindgen]
+pub struct DirectFile(Rc<Direct>);
+
+struct Direct {
+    files: Files,
+    from: MemberId,
+    id: String,
+    shown: (String, String),
+    size: u64,
+    /// One pull at a time: the bytes of a range follow its request on one ordered channel.
+    live: tokio::sync::Mutex<Option<Live>>,
+    pulled: Cell<f64>,
+}
+
+#[wasm_bindgen]
+impl DirectFile {
+    /// The file's size in bytes, as the sender says.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn size(&self) -> f64 {
+        self.0.size as f64
+    }
+
+    /// Bytes pulled so far (seeks pull again what they pass over).
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn pulled(&self) -> f64 {
+        self.0.pulled.get()
+    }
+
+    /// Bytes `start..end` (at most 16 MB), as a `Uint8Array`, or a rejection with the status line's words.
+    pub fn read(&self, start: f64, end: f64) -> js_sys::Promise {
+        let d = Rc::clone(&self.0);
+        wasm_bindgen_futures::future_to_promise(async move {
+            d.read(start as u64, end as u64)
+                .await
+                .map(JsValue::from)
+                .map_err(|why| JsValue::from_str(why.text()))
+        })
+    }
+
+    /// Closes the connection (the file can still be read: the next pull opens a new one).
+    pub fn close(&self) {
+        wasm_bindgen_futures::spawn_local({
+            let d = Rc::clone(&self.0);
+            async move { *d.live.lock().await = None }
+        });
+    }
+}
+
+impl Direct {
+    async fn read(&self, start: u64, end: u64) -> Result<js_sys::Uint8Array, Failure> {
+        if start >= end || end > self.size || end - start > RANGE_MAX {
+            return Err(Failure::Wrong);
+        }
+        let mut live = self.live.lock().await;
+        for tries in 0..2 {
+            if live.is_none() {
+                let none = js_sys::Function::new_no_args("");
+                let (asked, l) = self
+                    .files
+                    .session(&self.from, &self.id, &self.shown, &none, Some(0))
+                    .await?;
+                // the same file again, and one that serves ranges
+                if !matches!(asked, Asked::Ranged(m) if m.size == self.size) {
+                    return Err(Failure::Wrong);
+                }
+                *live = Some(l);
+            }
+            let Some(l) = live.as_mut() else { break };
+            match self.pull(l, start, end).await {
+                Err(Failure::Lost | Failure::Connect) if tries == 0 => *live = None, // dropped while idle: once more, fresh
+                r => {
+                    if r.is_err() {
+                        *live = None;
+                    }
+                    return r;
+                }
+            }
+        }
+        Err(Failure::Lost)
+    }
+
+    async fn pull(&self, l: &mut Live, start: u64, end: u64) -> Result<js_sys::Uint8Array, Failure> {
+        let want = end - start;
+        if l.dc.ready_state() != web_sys::RtcDataChannelState::Open {
+            return Err(Failure::Lost);
+        }
+        l.dc.send_with_str(&range_text(start, end)).map_err(|_| Failure::Lost)?;
+        let out = js_sys::Uint8Array::new_with_length(want as u32);
+        let mut got = 0;
+        // a sender gone quiet this long has stalled: one timer at a time, re-armed when it fires early
+        let mut until = js_sys::Date::now() + SERVE_WAIT.as_secs_f64() * 1000.0;
+        let mut timer = Box::pin(WebClock.sleep(SERVE_WAIT));
+        while got < want {
+            tokio::select! {
+                () = &mut timer => {
+                    let left = until - js_sys::Date::now();
+                    if left <= 0.0 {
+                        return Err(Failure::Lost);
+                    }
+                    timer = Box::pin(WebClock.sleep(Duration::from_millis(left as u64 + 1)));
+                }
+                e = l.c.events.recv() => match e.ok_or(Failure::Lost)? {
+                    Ev::Ping(s, _) => drop(l.dc.send_with_str(&s)),
+                    Ev::Bytes(b) => {
+                        let n = u64::from(b.byte_length());
+                        if got + n > want {
+                            return Err(Failure::Wrong);
+                        }
+                        out.set(&js_sys::Uint8Array::new(&b), got as u32);
+                        got += n;
+                        until = js_sys::Date::now() + SERVE_WAIT.as_secs_f64() * 1000.0;
+                    }
+                    Ev::Closed => return Err(Failure::Lost),
+                    Ev::Failed => return Err(Failure::Connect),
+                    _ => {}
+                },
+            }
+        }
+        self.pulled.set(self.pulled.get() + want as f64);
+        Ok(out)
+    }
 }

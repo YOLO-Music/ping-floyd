@@ -193,6 +193,7 @@ impl Task {
                     voice: None,
                     pings: None,
                     ready: None,
+                    ranged: None,
                     error: Some(error),
                 };
                 send(&self.out, &from, error);
@@ -393,6 +394,7 @@ async fn download(
             voice: Some(voice),
             pings: Some(true),
             ready: Some(true),
+            ranged: None,
             error: None,
         });
         let mut sink = Sink::open(&to)?;
@@ -552,6 +554,7 @@ async fn serve(t: &Transfer, file: &Shared, ask: &FileSignal, offer: &str, ours:
             voice: None,
             pings: None,
             ready: None,
+            ranged: None,
             error: None,
         });
         // their channel, then (askers since #412) their "ready"; older askers: its open
@@ -588,6 +591,7 @@ async fn serve(t: &Transfer, file: &Shared, ask: &FileSignal, offer: &str, ours:
             voice: None,
             pings: None,
             ready: None,
+            ranged: None,
             error: Some(FileError::Failed),
         });
     }
