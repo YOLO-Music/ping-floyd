@@ -343,7 +343,7 @@ impl Engine {
         Levels {
             strips: each.iter().map(|l| l.map_or(0.0, |l| l.peak)).collect(),
             inputs: each.iter().map(|l| l.map_or(0.0, |l| l.input_peak)).collect(),
-            call: c.call_peak(),
+            call: c.call_meter_peak(),
             protect_db: c.protect_reduction_db(),
         }
     }

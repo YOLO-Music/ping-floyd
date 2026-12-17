@@ -71,5 +71,9 @@ if ($t) {
   [System.Windows.Forms.SendKeys]::SendWait("hello")
   Start-Sleep -m 600
   Check ($t.GetCurrentPattern($VP).Current.Value -eq "hello") "text field typed hello reads back as [$($t.GetCurrentPattern($VP).Current.Value)]"
+  # a screen reader or automation tool sets the whole value (#1112 item 8)
+  $t.GetCurrentPattern($VP).SetValue("set by UIA"); Start-Sleep -m 500
+  Check ($t.GetCurrentPattern($VP).Current.Value -eq "set by UIA") "text field SetValue reads back as [$($t.GetCurrentPattern($VP).Current.Value)]"
+  Check (-not $t.GetCurrentPattern($VP).Current.IsReadOnly) "text field is not read-only"
 }
 exit $fail

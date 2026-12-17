@@ -107,6 +107,9 @@ impl MixerWindow {
         if !s.channels.is_empty() {
             col = col.child(channel_chips(&s, this));
         }
+        if s.daw {
+            col = col.child(self.daw_help(&s, i));
+        }
         if s.can_low_latency {
             col = col.child(
                 lamp(
@@ -520,6 +523,45 @@ impl MixerWindow {
         p.child(self.strip_presets(s, this))
     }
 
+    /// A DAW strip's hookup: the signal check (its meter), the steps for the DAW found running, and a warning
+    /// while Hear is on (the DAW already plays on this device).
+    fn daw_help(&self, s: &StripVm, i: usize) -> impl IntoElement + use<> {
+        let heard = self.meters.get(i).is_some_and(|m| m.max_db > -50.0);
+        let device = (self.vm.devices.iter().find(|d| d.picked))
+            .map_or_else(|| "the device the mixer runs on".to_owned(), |d| d.name.clone());
+        let small = |id: &'static str, color: u32, text: String| {
+            div()
+                .id((id, s.id.0))
+                .role(Role::Status)
+                .text_size(gpui::rems(11. / 16.))
+                .text_color(rgb(color))
+                .child(text)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(gpui::rems(2. / 16.))
+            .child(if heard {
+                small("daw-check", LIT, "✓ Your DAW comes through".into())
+            } else {
+                small("daw-check", AMBER, "Press play in your DAW…".into())
+            })
+            .when(!heard, |d| {
+                d.child(small(
+                    "daw-steps",
+                    pal().muted,
+                    super::daw::steps(self.daw_app, &device),
+                ))
+            })
+            .when(s.listen, |d| {
+                d.child(small(
+                    "daw-hear",
+                    AMBER,
+                    "Heard twice? Your DAW already plays here: turn Hear off".into(),
+                ))
+            })
+    }
+
     fn slot_row(
         &self,
         s: &StripVm,
@@ -562,6 +604,28 @@ impl MixerWindow {
                     .on_click(cx.listener(move |m, _, _, cx| m.toggle(Open::Picker(at), cx))),
             );
         };
+        if slot.unavailable {
+            // a cut built-in (#993): its name, and Remove; its uid stays saved until then
+            return row
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .px_1()
+                        .bg(rgb(0x0045_2a2f))
+                        .text_color(rgb(pal().muted))
+                        .child(format!("{name} (gone)")),
+                )
+                .child(
+                    chip(
+                        SharedId::menu(at),
+                        format!("Remove {name} from input {n} slot {}", at.slot + 1),
+                        "Remove".into(),
+                    )
+                    .flex_none()
+                    .on_click(sends(this, C::Place { at, uid: None })),
+                );
+        }
         let ghost: gpui::SharedString = name.clone().into();
         row.child(
             lamp(

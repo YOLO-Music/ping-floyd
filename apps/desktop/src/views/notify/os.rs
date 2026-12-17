@@ -1,7 +1,6 @@
 //! The OS's side of desktop notifications: one shown in the notification centre whose click comes back to the UI.
 //! Mac: mac-notification-sys (MIT or Apache-2.0; the legacy centre, which works for an unbundled binary too).
-//! shortcut: Windows shows none yet (its toasts need the app's `AppUserModelID` registered); add them with the Windows
-//! notification work (a "windows" issue).
+//! Windows: `WinRT` toasts (`platform/win_toast.rs`).
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Shows `title` and `body`, silently (the message sound is ours); a click sends `back` on `clicks`.
@@ -27,6 +26,8 @@ pub fn show<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender
             }
         });
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    crate::platform::win_toast::show(title, body, clicks, back);
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (body, clicks, back);
 }

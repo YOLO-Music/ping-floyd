@@ -1,5 +1,6 @@
 //! The mixer in its own window (#957): strips side by side in a lane that scrolls sideways, To call (the master)
 //! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
+mod daw;
 pub mod engine;
 mod friends;
 mod meter;
@@ -99,6 +100,8 @@ pub struct MixerWindow {
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
     /// Rescan is running.
     scanning: bool,
+    /// The DAW found running (its name, where its output is set), for a DAW strip's steps.
+    pub(crate) daw_app: Option<(&'static str, &'static str)>,
     /// The Friends view is shown (else Inputs).
     pub(crate) friends_view: bool,
     pub(crate) friends: friends::Friends,
@@ -237,6 +240,7 @@ impl MixerWindow {
         })
         .detach();
         Self::follow_friends(&w.friends, cx);
+        Self::find_daw(cx);
         let n = first.strips.len();
         Self {
             commands: w.commands,
@@ -250,6 +254,7 @@ impl MixerWindow {
             adding: false,
             name: None,
             scanning: false,
+            daw_app: None,
             friends_view: pf_core::Storage::get(&w.saved, friends::VIEW).as_deref() == Some("friends"),
             friends: friends::Friends::default(),
             link: w.friends.clone(),
@@ -258,6 +263,19 @@ impl MixerWindow {
             looks: false,
             mute_audio: w.mute_audio,
         }
+    }
+
+    /// Looks for a running DAW off the UI thread, for a DAW strip's steps.
+    fn find_daw(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async { daw::running() }).await;
+            this.update(cx, |m, cx| {
+                m.daw_app = found;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Rescan: the engine's devices again, and every plug-in bundle again (a plug-in installed since shows).
@@ -436,6 +454,18 @@ impl Render for MixerWindow {
                         "Instrument / Low latency".into(),
                     )
                     .on_click(add_input(&this, true)),
+                )
+                .child(
+                    chip(
+                        "add-daw",
+                        "Add your DAW's output, as music".into(),
+                        "DAW / Music".into(),
+                    )
+                    .on_click(cx.listener(|m, _, _, cx| {
+                        m.send(MixerCommand::AddDaw);
+                        m.adding = false;
+                        Self::find_daw(cx);
+                    })),
                 )
         } else {
             div().child(

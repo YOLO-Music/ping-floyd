@@ -218,6 +218,11 @@ impl Editor {
     pub fn active(&self) -> Marks {
         compose::active(&self.edit())
     }
+    /// A screen reader's or UI Automation's `SetValue`: the whole text becomes `value`, as typed (`on_change` runs).
+    fn set_value(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let all = 0..self.content.encode_utf16().count();
+        self.replace_text_in_range(Some(all), value, window, cx);
+    }
 
     /// Replaces the text (without calling `on_change`) and puts the caret at its end.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -938,6 +943,14 @@ impl Render for Editor {
             .role(gpui::Role::MultilineTextInput)
             .aria_label(self.label.clone())
             .aria_value(SharedString::from(self.content.clone()))
+            .on_a11y_action(gpui::AccessibleAction::SetValue, {
+                let this = cx.entity().downgrade();
+                move |data, window, cx| {
+                    if let Some(accesskit::ActionData::Value(v)) = data {
+                        this.update(cx, |t, cx| t.set_value(v, window, cx)).ok();
+                    }
+                }
+            })
             .key_context("Editor")
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
