@@ -32,7 +32,7 @@ use super::processor::{AuProcessor, Input, feed};
 use super::{property, set_property};
 use crate::error::Error;
 use crate::error::check;
-use crate::plugin::{ParamId, PluginState};
+use crate::plugin::{ParamId, PluginState, Restart};
 use vst3::Steinberg::Vst::RestartFlags_;
 
 /// An Audio Unit's identity: its type, subtype and maker codes, as `auval` shows them (`aumf T3K0 TFTF`).
@@ -434,7 +434,7 @@ impl AuPlugin {
         if Arc::strong_count(&self.out) > 1 {
             return Err(Error::ProcessorInUse);
         }
-        // `strong_count` is a relaxed load: see the last processor's drop before uninitialising under it.
+        // Pairs with the Release in the last AuProcessor's Arc drop: its renders happen before what follows.
         fence(Ordering::Acquire);
         let mut p = AuProcessor::new(self.au, max_frames, self.out.clone());
         let (ins, outs) = self.configure(sample_rate_hz, max_frames, Some(p.input()))?;
@@ -446,8 +446,8 @@ impl AuPlugin {
 
     /// What changed since the last call (or `activate`), as VST3's `RestartFlags` bits: `kLatencyChanged`
     /// (re-read `latency_frames`), `kIoChanged` (its channels changed: `activate` again). 0 when nothing did.
-    pub fn take_restart_flags(&self) -> i32 {
-        self.restart.swap(0, Ordering::Relaxed)
+    pub fn take_restart_flags(&mut self) -> Restart {
+        Restart(self.restart.swap(0, Ordering::Relaxed))
     }
 
     /// Opens the plug-in's editor in its own window, or brings it to the front. Its × hides it. Main thread only.
@@ -475,7 +475,7 @@ impl Drop for AuPlugin {
             std::mem::forget(self.restart.clone());
             return;
         }
-        // `strong_count` is a relaxed load: see the last processor's drop before disposing under it.
+        // As in `activate`.
         fence(Ordering::Acquire);
         // SAFETY: a live instance on the UI thread; no processor is out and the editor is gone.
         unsafe {

@@ -37,6 +37,7 @@ pub struct AuProcessor {
     list: StereoBufferList,
     stamp: AudioTimeStamp,
     max_frames: usize,
+    silenced_blocks: u64,
     _out: Arc<()>,
 }
 
@@ -70,6 +71,7 @@ impl AuProcessor {
             },
             stamp,
             max_frames,
+            silenced_blocks: 0,
             _out: out,
         }
     }
@@ -91,6 +93,9 @@ impl AuProcessor {
     pub fn process(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), Error> {
         let frames = output.first().map_or(0, |c| c.len());
         if frames > self.max_frames {
+            for c in output.iter_mut() {
+                c.fill(0.0);
+            }
             return Err(Error::BlockTooLong {
                 frames,
                 max: self.max_frames,
@@ -129,6 +134,7 @@ impl AuProcessor {
         };
         self.stamp.mSampleTime += frames as f64;
         if status != 0 || self.out_channels == 0 {
+            self.silenced_blocks += 1;
             for c in output.iter_mut() {
                 c.fill(0.0);
             }
@@ -143,13 +149,19 @@ impl AuProcessor {
             out[..n].copy_from_slice(src);
             out[n..].fill(0.0);
         }
-        // A NaN or infinity from the plug-in would poison everything after it: drop the block.
+        // Silence when it put out a NaN or Inf, so the next insert never gets one (it would latch).
         if !output.iter().all(|c| c.iter().all(|s| s.is_finite())) {
+            self.silenced_blocks += 1;
             for c in output.iter_mut() {
                 c.fill(0.0);
             }
         }
         Ok(())
+    }
+
+    /// Blocks put out as silence because `process` failed or gave a non-finite sample.
+    pub fn silenced_blocks(&self) -> u64 {
+        self.silenced_blocks
     }
 }
 

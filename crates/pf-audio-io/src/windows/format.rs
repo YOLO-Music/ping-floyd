@@ -1,9 +1,22 @@
 //! Device sample formats, and which buffer sizes a device can really deliver.
 
+use std::num::NonZeroU32;
+
 use pf_audio::BufferSize;
 
 /// Every size the engine offers (ADR-013).
 const SIZES: [BufferSize; 3] = [BufferSize::F64, BufferSize::F128, BufferSize::F256];
+
+/// A device's own fixed period: as one of [`SIZES`] when it is one, else [`BufferSize::Device`].
+fn own(frames: u32) -> Option<BufferSize> {
+    let n = NonZeroU32::new(frames)?;
+    Some(
+        SIZES
+            .into_iter()
+            .find(|b| b.frames() == frames as usize)
+            .unwrap_or(BufferSize::Device(n)),
+    )
+}
 
 /// One sample as a device stores it, little-endian.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,15 +74,21 @@ pub(crate) fn hns(frames: usize, rate: u32) -> i64 {
 }
 
 /// Sizes a WASAPI shared low-latency stream can run: `IAudioClient3` takes a period from `min` to
-/// `max` frames in steps of `fundamental` (M0a: a Focusrite offers only 480, so none fit).
-pub(crate) fn shared_sizes(fundamental: u32, min: u32, max: u32) -> Vec<BufferSize> {
-    SIZES
+/// `max` frames in steps of `fundamental`, and always the device's `default` period (M0a: a
+/// Focusrite offers only 480, so that is all it lists).
+pub(crate) fn shared_sizes(default: u32, fundamental: u32, min: u32, max: u32) -> Vec<BufferSize> {
+    let mut sizes: Vec<BufferSize> = SIZES
         .into_iter()
         .filter(|b| {
             let f = b.frames() as u32;
             fundamental > 0 && (min..=max).contains(&f) && f.is_multiple_of(fundamental)
         })
-        .collect()
+        .collect();
+    if let Some(own) = own(default).filter(|b| !sizes.contains(b)) {
+        sizes.push(own);
+        sizes.sort_by_key(|b| b.frames());
+    }
+    sizes
 }
 
 /// Sizes a WASAPI exclusive stream can run at `rate`: any period at least the device's minimum.
@@ -94,16 +113,20 @@ pub(crate) fn exclusive_modes(min_period_hns: i64, rates: &[u32]) -> (Vec<u32>, 
     (rates, sizes)
 }
 
-/// Sizes an ASIO driver offers: `granularity` -1 means powers of two from `min` to `max`, 0 only
-/// `preferred`, else steps of it from `min` (the ASIO SDK's `getBufferSize`).
+/// Sizes an ASIO driver offers: `granularity` -1 means powers of two from `min` to `max`, 0 (or
+/// `min == max`) only `preferred`, the driver's own period, else steps of it from `min` (the ASIO SDK's
+/// `getBufferSize`).
 #[cfg_attr(not(feature = "asio"), allow(dead_code))]
 pub(crate) fn asio_sizes(min: i32, max: i32, preferred: i32, granularity: i32) -> Vec<BufferSize> {
+    if granularity == 0 || min == max {
+        // one size only: the driver's own period, whatever it is
+        return u32::try_from(preferred).ok().and_then(own).into_iter().collect();
+    }
     SIZES
         .into_iter()
         .filter(|b| {
             let f = i32::from(b.frames() as u16);
             match granularity {
-                0 => f == preferred,
                 -1 => (min..=max).contains(&f),
                 g if g > 0 => (min..=max).contains(&f) && (f - min) % g == 0,
                 _ => false,
@@ -163,11 +186,14 @@ mod tests {
     }
 
     #[test]
-    fn shared_mode_lists_only_what_iaudioclient3_runs() {
-        assert_eq!(shared_sizes(480, 480, 480), []); // the Focusrite in M0a
-        assert_eq!(shared_sizes(32, 128, 480), [F128, F256]);
-        assert_eq!(shared_sizes(48, 48, 480), []); // 64, 128 and 256 aren't multiples of 48
-        assert_eq!(shared_sizes(0, 0, 480), []);
+    fn shared_mode_lists_what_iaudioclient3_runs_and_the_devices_own_period() {
+        let own = |n| BufferSize::Device(NonZeroU32::new(n).unwrap());
+        assert_eq!(shared_sizes(480, 480, 480, 480), [own(480)]); // the Focusrite in M0a
+        assert_eq!(shared_sizes(480, 32, 128, 480), [F128, F256, own(480)]);
+        assert_eq!(shared_sizes(480, 48, 48, 480), [own(480)]); // 64, 128 and 256 aren't multiples of 48
+        assert_eq!(shared_sizes(256, 32, 128, 480), [F128, F256]); // its own is one of ours
+        assert_eq!(shared_sizes(441, 0, 0, 441), [own(441)]); // 44.1 kHz
+        assert_eq!(shared_sizes(0, 0, 0, 480), []);
     }
 
     #[test]
@@ -192,6 +218,10 @@ mod tests {
         assert_eq!(asio_sizes(64, 2048, 256, -1), [F64, F128, F256]);
         assert_eq!(asio_sizes(256, 256, 256, 0), [F256]);
         assert_eq!(asio_sizes(32, 1024, 128, 0), [F128]);
+        let own = BufferSize::Device(NonZeroU32::new(512).unwrap());
+        assert_eq!(asio_sizes(512, 512, 512, 0), [own]); // Voicemeeter's virtual ASIO
+        assert_eq!(asio_sizes(512, 512, 512, -1), [own]);
+        assert_eq!(asio_sizes(0, 0, 0, 0), []);
         assert_eq!(asio_sizes(48, 480, 96, 48), []);
         assert_eq!(asio_sizes(32, 512, 64, 32), [F64, F128, F256]);
     }

@@ -155,6 +155,7 @@ fn a_block_that_comes_out_non_finite_is_silenced() {
     // AUDelay passes its dry input through, NaN included.
     proc.process(&[&[f32::NAN; N]], &mut [&mut l, &mut r]).unwrap();
     assert!(l.iter().chain(&r).all(|&s| s == 0.0));
+    assert_eq!(proc.silenced_blocks(), 1);
 }
 
 #[test]
@@ -165,10 +166,10 @@ fn listeners_flag_a_latency_or_format_change_until_taken() {
 
     // `new` sets its formats with the listeners already on: proof they're registered.
     let mut p = AuPlugin::new(au_delay()).unwrap();
-    assert_eq!(p.take_restart_flags() & kIoChanged as i32, kIoChanged as i32);
+    assert_eq!(p.take_restart_flags().0 & kIoChanged as i32, kIoChanged as i32);
     let _proc = p.activate(RATE, N).unwrap();
     assert_eq!(
-        p.take_restart_flags(),
+        p.take_restart_flags().0,
         0,
         "activate's own changes are already taken into account"
     );

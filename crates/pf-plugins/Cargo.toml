@@ -9,6 +9,7 @@ license = "MIT"
 libloading = "0.8"
 rtrb = "0.3"
 thiserror = "2"
+tracing = "0.1"
 # VST3 bindings generated from Steinberg's MIT SDK 3.8 headers (ADR-050; spike M0f)
 vst3 = "0.3.0"
 

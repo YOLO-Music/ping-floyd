@@ -1,6 +1,8 @@
 //! Audio Unit hosting on Mac, through the `AUv2` C API (spike M0f): [`scan`], [`AuPlugin`] on the UI thread (ADR-030)
 //! and its [`AuProcessor`] on the audio thread (ADR-032). An `AUv3` loads through the same API: the system bridges
-//! it, out of process.
+//! it, out of process. It keeps the crate's rules for every backend: finite output (a failed or non-finite block
+//! goes out as silence, counted), restarts kept until taken ([`AuPlugin::take_restart_flags`]), and the processor
+//! gone, seen through an `Acquire` fence, before the instance is touched.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
