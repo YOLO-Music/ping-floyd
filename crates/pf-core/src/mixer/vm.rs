@@ -129,6 +129,7 @@ pub fn db_text(db: f32) -> String {
     if db <= FLOOR_DB {
         return "−∞".into();
     }
+    let db = (db * 10.0).round() / 10.0; // −0.04 reads 0.0, not −0.0
     let sign = if db > 0.0 {
         "+"
     } else if db < 0.0 {
@@ -203,8 +204,8 @@ impl Mixer {
             .unwrap_or(&COLORS[i % COLORS.len()])
             .1
             .to_owned();
-        let fader_db = (to_db(s.input.gain) * 2.0).round() / 2.0;
-        let fader_db = fader_db.clamp(FLOOR_DB, max);
+        // unrounded, so a fine (Alt) step moves from where it is; the text rounds
+        let fader_db = to_db(s.input.gain).clamp(FLOOR_DB, max);
         let trim = s.input.trim.unwrap_or(0.0);
         let slots: Vec<SlotVm> = (0..SLOTS)
             .map(|k| {
@@ -212,7 +213,8 @@ impl Mixer {
                 let plugin = x.and_then(|x| self.plugins.iter().find(|p| p.uid == x.saved.uid));
                 let name = x.map(|x| self.plugin_name(&x.saved.uid));
                 let bypass = x.is_some_and(|x| x.saved.bypass);
-                let problem = x.and_then(|x| x.failed.clone());
+                let missing = !self.plugins.is_empty() && plugin.is_none();
+                let problem = x.and_then(|x| x.failed.clone().or_else(|| missing.then(|| "Not installed".to_owned())));
                 let label = match &name {
                     None => format!("Input {number} slot {}: empty", k + 1),
                     Some(n) => format!(

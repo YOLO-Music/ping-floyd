@@ -229,9 +229,8 @@ impl Strip {
     /// threshold moves live through `params`; off it crossfades out over 5 ms ([`crate::Command::Gate`]).
     #[must_use]
     pub fn with_gate(mut self, params: GateParams, on: bool) -> Self {
-        let mut gate = Fx::new(Gate::new(SampleRate::ENGINE.0 as f32, params));
-        gate.set_bypass(!on);
-        self.gate = Some(gate);
+        let gate = Gate::new(SampleRate::ENGINE.0 as f32, params);
+        self.gate = Some(if on { Fx::new(gate) } else { Fx::bypassed(gate) });
         self
     }
 
@@ -261,6 +260,13 @@ impl Strip {
 
     pub(crate) fn take_running(&mut self, from: &mut Self) {
         std::mem::swap(&mut self.run, &mut from.run);
+        // the gate goes on as it was (open mid-word stays open), taking the new layout's on or off; its threshold
+        // is the carried one's, as the engine keeps a strip's `GateParams` while the strip lives
+        if let (Some(new), Some(old)) = (&mut self.gate, &mut from.gate) {
+            let on = !new.is_bypassed();
+            std::mem::swap(new, old);
+            new.set_bypass(!on);
+        }
     }
 
     /// Reads the chain's latency (each insert's cached value; bypassed ones still delay) for the compensation;

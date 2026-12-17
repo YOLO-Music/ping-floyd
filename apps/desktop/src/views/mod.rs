@@ -233,6 +233,8 @@ pub struct Shell {
     mixer: MixerWiring,
     /// The mixer's own window while it's open.
     mixer_window: Option<gpui::WindowHandle<MixerWindow>>,
+    /// Its window is on its way: a second click waits for it instead of opening two.
+    mixer_opening: bool,
 }
 
 impl Shell {
@@ -372,6 +374,7 @@ impl Shell {
             exit_after_first_frame: w.exit_after_first_frame,
             mixer: w.mixer,
             mixer_window: None,
+            mixer_opening: false,
         };
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
@@ -587,12 +590,21 @@ impl Shell {
         {
             return;
         }
+        if self.mixer_opening {
+            return;
+        }
+        self.mixer_opening = true;
         let opening = crate::mixer::open(self.mixer.clone(), cx);
-        cx.spawn(async move |this, cx| match opening.await {
-            Ok(h) => {
-                this.update(cx, |s, _| s.mixer_window = Some(h)).ok();
-            }
-            Err(e) => tracing::warn!("opening the mixer: {e:#}"),
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |s, _| {
+                s.mixer_opening = false;
+                match opened {
+                    Ok(h) => s.mixer_window = Some(h),
+                    Err(e) => tracing::warn!("opening the mixer: {e:#}"),
+                }
+            })
+            .ok();
         })
         .detach();
     }
