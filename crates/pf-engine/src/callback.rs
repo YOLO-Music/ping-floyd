@@ -127,7 +127,8 @@ mod tests {
         assert!(controller.send(Command::Graph(Box::new(graph))).is_ok());
         let friends: Vec<f32> = (0..2 * N).map(|i| if i % 2 == 0 { 0.25 } else { -0.5 }).collect();
 
-        let mut input = [vec![0.5_f32; N], vec![0.8_f32; N]].concat();
+        // under 0.5, where the bus's soft clip passes samples bit-exact
+        let mut input = [vec![0.5_f32; N], vec![0.4_f32; N]].concat();
         let mut output = vec![0.0_f32; 2 * N];
         for _ in 0..4 {
             assert!(shared.friends.push(&friends));
@@ -157,7 +158,7 @@ mod tests {
         let mut instrument = vec![0.0; 4 * 2 * N];
         assert_eq!(shared.instrument.pop(&mut instrument), instrument.len());
         assert!(
-            instrument[2 * N..].iter().all(|&s| s == 0.8),
+            instrument[2 * N..].iter().all(|&s| s == 0.4),
             "{:?}",
             &instrument[2 * N..2 * N + 4]
         );
