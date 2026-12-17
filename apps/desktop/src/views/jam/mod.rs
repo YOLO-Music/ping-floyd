@@ -1132,11 +1132,6 @@ impl JamView {
         (f64::from(un(p.x - b.origin.x)), un(p.y - b.origin.y))
     }
 
-    /// The pointer's y in the tracks (design pixels, under the ruler, scrolled by `y0`): what a lifted track follows.
-    fn tracks_y(&self, p: gpui::Point<Pixels>) -> f32 {
-        tracks_y(p.y, self.bounds.get().origin.y, scale(), self.y0)
-    }
-
     #[allow(clippy::too_many_lines)] // one match over what was pressed
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
@@ -1334,7 +1329,7 @@ impl JamView {
             return;
         }
         if let Some((f, _, g)) = self.reorder {
-            self.reorder = Some((f, self.tracks_y(e.position), g));
+            self.reorder = Some((f, self.local(e.position).1 - RULER_H + self.y0, g));
             cx.notify();
             return;
         }
@@ -2615,7 +2610,7 @@ impl JamView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                            let y = s.tracks_y(e.position);
+                            let y = s.local(e.position).1 - RULER_H + s.y0;
                             s.reorder = Some((i, y, y - ry));
                             cx.stop_propagation();
                             cx.notify();
@@ -2895,14 +2890,13 @@ pub(super) fn u(v: f32) -> Pixels {
     px(v * scale())
 }
 
-/// A window y to the tracks' design-pixel y at zoom `scale`: the pointer from the lanes' top, less the ruler, plus the scroll.
-fn tracks_y(y: Pixels, origin: Pixels, scale: f32, y0: f32) -> f32 {
-    f32::from(y - origin) / scale - RULER_H + y0
-}
-
 /// Real pixels back to design pixels (what the model's geometry and hit tests speak).
 fn un(p: Pixels) -> f32 {
-    f32::from(p) / scale()
+    un_at(p, scale())
+}
+
+fn un_at(p: Pixels, scale: f32) -> f32 {
+    f32::from(p) / scale
 }
 
 impl Area {
@@ -3542,7 +3536,7 @@ mod reorder_tests {
             // 30 design px under the ruler, scrolled 10: window pixels are the design ones times the zoom
             let (origin, y0) = (px(200.), 10.);
             let y = origin + px((RULER_H + 30.) * z);
-            assert!((tracks_y(y, origin, z, y0) - 40.).abs() < 1e-3, "zoom {z}");
+            assert!((un_at(y - origin, z) - RULER_H + y0 - 40.).abs() < 1e-3, "zoom {z}");
         }
     }
 
