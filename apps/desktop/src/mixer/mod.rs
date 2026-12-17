@@ -158,6 +158,8 @@ pub struct MixerWindow {
 const PLACE: &str = "mixerWindow";
 /// The strips' rows need this much height with the faders at their shortest: a shorter window scrolls up and down.
 const ROWS_MIN: f32 = 440.0;
+/// The same for compact strips: their surface is short (640x440 shows it whole).
+const ROWS_COMPACT: f32 = 270.0;
 
 /// The window's last place: on which screen (its uuid), where on it, its size when not maximized, and maximized.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -763,7 +765,7 @@ impl Render for MixerWindow {
                         // as tall as the window, the faders shrinking to fit; never below what the strips need (then it scrolls)
                         div()
                             .h_full()
-                            .min_h(px(ROWS_MIN))
+                            .min_h(px(if strip::compact(window) { ROWS_COMPACT } else { ROWS_MIN }))
                             .flex_none()
                             .flex()
                             .child(
@@ -793,13 +795,13 @@ impl Render for MixerWindow {
                                     .overflow_x_scroll()
                                     .flex()
                                     .items_stretch() // every strip as tall as the tallest, so tops and rows line up
-                                    .gap_2()
+                                    .gap(px(if strip::compact(window) { 4. } else { 6. }))
                                     .p_2()
                                     .children(strips)
                                     .children(song)
                                     .child(add),
                             )
-                            .child(self.render_master(&this)),
+                            .child(self.render_master(&this, strip::compact(window))),
                     ),
             )
         };
@@ -988,7 +990,7 @@ fn add_input(
 
 impl MixerWindow {
     #[allow(clippy::too_many_lines)] // the bus strip's element tree
-    fn render_master(&self, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+    fn render_master(&self, this: &WeakEntity<MixerWindow>, compact: bool) -> impl IntoElement {
         let m = &self.vm.master;
         let now = Instant::now();
         let (peak, tone) = self.master.readout();
@@ -996,7 +998,7 @@ impl MixerWindow {
             .id("master")
             .role(Role::Group)
             .aria_label("To call")
-            .w(gpui::rems(150. / 16.))
+            .w(gpui::rems(if compact { 100. } else { 132. } / 16.))
             .flex_none()
             .m_2() // the lane's padding, so the bus lines up with the strips
             .flex()
@@ -1043,6 +1045,7 @@ impl MixerWindow {
                 div()
                     .text_color(rgb(pal().muted))
                     .text_size(gpui::rems(11. / 16.))
+                    .when(compact, gpui::Styled::hidden) // the notes fold away with the strips' rows
                     .child(m.protect_text.clone()),
             )
             // a quiet warning, as the dropouts chip
@@ -1056,6 +1059,7 @@ impl MixerWindow {
                     .flex()
                     .flex_wrap()
                     .gap_1()
+                    .when(compact, gpui::Styled::hidden)
                     .child(track_chip("Voice track", m.voice_strips))
                     .child(track_chip("Instrument track", m.instrument_strips)),
             )
@@ -1063,6 +1067,7 @@ impl MixerWindow {
                 div()
                     .text_color(rgb(pal().muted))
                     .text_size(gpui::rems(11. / 16.))
+                    .when(compact, gpui::Styled::hidden)
                     .child(m.fader_note.clone()),
             )
             .child(div().flex_1())
@@ -1113,9 +1118,9 @@ impl MixerWindow {
             )
             .child(
                 div()
-                    .h(px(look::FOOT_H))
+                    .h(px(if compact { look::FOOT_C } else { look::FOOT_H }))
                     .flex_none()
-                    .pt(px(look::READOUT_H + 8.))
+                    .pt(px(look::READOUT_H + if compact { 4. } else { 8. }))
                     .child(
                         lamp(
                             "protect",

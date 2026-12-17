@@ -214,6 +214,8 @@ pub struct App {
     calls: crate::calls::Handle,
     files: crate::files::Files,
     notify: crate::notify::Host,
+    /// Who we are to a room, for the saved rooms kept live in the background.
+    identity: pf_core::AccountIdentity<WebHttp, LocalStore, WebClock>,
 }
 
 #[wasm_bindgen]
@@ -224,7 +226,7 @@ impl App {
     pub fn new(on_update: js_sys::Function, origin: &str, device: &str) -> App {
         let (account, identity, run) = pf_core::spawn_account(origin, device, WebHttp, LocalStore, WebClock);
         spawn_local(run);
-        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, identity, LocalReads);
+        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, identity.clone(), LocalReads);
         spawn_local(run);
         macro_rules! watch {
             ($rx:expr, $kind:literal) => {{
@@ -266,7 +268,65 @@ impl App {
             calls,
             files,
             notify,
+            identity,
         }
+    }
+
+    /// Keeps a saved room live in the background (#543): its own lite session (no voice, only the newest history), given
+    /// the join as the page's `join` sends it. `on_update({unread, mentions, refused})` runs as its chats change.
+    #[wasm_bindgen(js_name = openLite)]
+    pub fn open_lite(&self, on_update: js_sys::Function, join: &str) -> Result<Lite, JsError> {
+        let mut c: Command = serde_json::from_str(join).map_err(|e| JsError::new(&e.to_string()))?;
+        let Command::Join(req) = &mut c else {
+            return Err(JsError::new("not a join"));
+        };
+        req.lite = Some(std::collections::BTreeMap::new());
+        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, self.identity.clone(), LocalReads);
+        spawn_local(run);
+        let pf_core::Core {
+            commands,
+            mut room,
+            mut chat,
+            calls,
+            files,
+            jam,
+            ..
+        } = core;
+        let _ = commands.send(c);
+        let tell_chat = |chat: &pf_core::ChatVm| {
+            let (unread, mentions) = chat
+                .channels
+                .iter()
+                .fold((0, 0), |(u, m), c| (u + c.unread, m + c.mentions));
+            let unread = unread + chat.dms.iter().map(|d| d.unread).sum::<u32>();
+            serde_json::json!({ "unread": unread, "mentions": mentions, "refused": false })
+        };
+        let cb = on_update.clone();
+        spawn_local(async move {
+            while chat.changed().await.is_ok() {
+                tell(&cb, "lite", &tell_chat(&chat.borrow_and_update()));
+            }
+        });
+        // a room that refused a lite join (a changed password, a ban) goes back to being a plain saved room
+        spawn_local(async move {
+            while room.changed().await.is_ok() {
+                if matches!(
+                    room.borrow_and_update().phase,
+                    pf_core::Phase::Failed(_) | pf_core::Phase::Removed(_)
+                ) {
+                    tell(
+                        &on_update,
+                        "lite",
+                        &serde_json::json!({ "unread": 0, "mentions": 0, "refused": true }),
+                    );
+                    break;
+                }
+            }
+        });
+        Ok(Lite {
+            commands,
+            _hold: Box::new((calls, files, jam)),
+        })
     }
 
     /// Opens the mic for a call, in the tap that joins voice (a refusal rejects, in the browser's words).
@@ -283,11 +343,16 @@ impl App {
         self.calls.close_mic();
     }
 
-    /// Opens the camera and sends it on every call (a refusal rejects, in the browser's words).
-    #[wasm_bindgen(js_name = openCamera)]
-    pub fn open_camera(&self) -> js_sys::Promise {
-        let calls = self.calls.clone();
-        wasm_bindgen_futures::future_to_promise(async move { calls.open_camera().await.map(|()| JsValue::UNDEFINED) })
+    /// Sends this camera stream (opened by the page's camera dialog) on every call; one already on is swapped in place.
+    #[wasm_bindgen(js_name = setCamera)]
+    pub fn set_camera(&self, stream: web_sys::MediaStream) {
+        self.calls.set_camera(stream);
+    }
+
+    /// The mixer closed: the level meter sleeps.
+    #[wasm_bindgen(js_name = sleepMeter)]
+    pub fn sleep_meter(&self) {
+        self.calls.sleep_meter();
     }
 
     /// Turns the camera off.
@@ -362,7 +427,13 @@ impl App {
     /// The mic's peak now, 0 to 1 (the mixer's meter; 0 with no mic).
     #[wasm_bindgen(js_name = micLevel)]
     pub fn mic_level(&self) -> f64 {
-        self.calls.mic_level()
+        self.calls.mic_levels().0
+    }
+
+    /// The mic's RMS now, 0 to 1 (after Trim): what the auto level rides.
+    #[wasm_bindgen(js_name = micRms)]
+    pub fn mic_rms(&self) -> f64 {
+        self.calls.mic_levels().1
     }
 
     /// The packet-loss hint ("Audio to friends is losing packets: try High."), or "" while no friend keeps losing our audio.
@@ -489,6 +560,22 @@ impl App {
     pub fn account(&self, json: &str) -> Result<(), JsError> {
         let c: AccountCommand = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.account.send(c).map_err(|_| JsError::new("the account stopped"))
+    }
+}
+
+/// One saved room kept live in the background; `leave()` ends it (dropping it does too).
+#[wasm_bindgen]
+pub struct Lite {
+    commands: mpsc::UnboundedSender<Command>,
+    /// What the core hands to the calls and files: nothing reads them here, and they must stay open.
+    _hold: Box<dyn std::any::Any>,
+}
+
+#[wasm_bindgen]
+impl Lite {
+    /// Leaves the room.
+    pub fn leave(&self) {
+        let _ = self.commands.send(Command::Leave);
     }
 }
 

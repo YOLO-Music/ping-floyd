@@ -5,10 +5,14 @@
   import { release } from './jam-play.svelte.js';
   import Schedule from './Schedule.svelte';
   import Song from './Song.svelte';
+  import { ui } from './page.svelte.js';
+  import { longpress } from './longpress.js';
+  import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
   const jam = $derived(core.jam);
   let name = $state('');
+  let sheet = $state(null); // a phone's song sheet: the song
   const ago = (ms) => new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
   function create(e) {
     e.preventDefault();
@@ -33,13 +37,14 @@
     </form>
     <ul class="songs">
       {#each jam.songs as s (s.id)}
-        <li>
+        <li class="song-li" use:longpress={() => ui.phone && (sheet = s)}>
           <button class="song-row" class:news={s.news} onclick={() => send('jam', { Open: s.id })}>
             <Icon name="music" />
             <span class="song-name">{s.name}{#if s.news}<i class="new-dot" role="img" aria-label="Changed since you looked"></i>{/if}</span>
             <span class="hint">{s.by} · {s.tracks} {s.tracks === 1 ? 'track' : 'tracks'} · {ago(s.changed)}</span>
             <Icon name="chevron-right" />
           </button>
+          {#if ui.phone}<button class="icon more" aria-label={`${s.name}: options`} aria-haspopup="dialog" onclick={() => (sheet = s)}>⋯</button>{/if}
         </li>
       {:else}
         <li class="empty">No songs yet. Start one above.</li>
@@ -48,6 +53,16 @@
     {#if jam.status}<p class="hint" role="status">{jam.status}</p>{/if}
   {/if}
 </section>
+
+{#if sheet}
+  <Sheet label={sheet.name} onclose={() => (sheet = null)}>
+    <h2 class="sheet-title">{sheet.name}</h2>
+    <p class="hint">{sheet.by} · {sheet.tracks} {sheet.tracks === 1 ? 'track' : 'tracks'} · {ago(sheet.changed)}{sheet.news ? ' · changed since you looked' : ''}</p>
+    <div class="rows">
+      <button onclick={() => (send('jam', { Open: sheet.id }), (sheet = null))}><Icon name="music" /> Open</button>
+    </div>
+  </Sheet>
+{/if}
 
 <style>
   .songs { list-style: none; padding: 0; margin: 0; }
@@ -58,4 +73,9 @@
   .song-row :global(svg:last-child) { grid-area: c; }
   .new-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: inline-block; }
   .new-song input { flex: 1; min-width: 0; }
+  .song-li { display: flex; align-items: center; }
+  .song-li .song-row { flex: 1; min-width: 0; }
+  .song-li .more { flex: none; }
+  /* tablets and touch screens: a finger-sized row */
+  @media (pointer: coarse) { .song-row { min-height: 64px; } }
 </style>
