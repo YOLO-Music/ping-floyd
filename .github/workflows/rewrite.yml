@@ -96,6 +96,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
 
+  # pf-core's session against the room server on local wrangler dev (workerd on the runner; nothing is deployed).
+  # Not a required check until it has been green for a week (#927).
+  rust-wrangler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - working-directory: server
+        run: npm ci
+      - run: mkdir -p out/renderer # wrangler.toml's assets directory must exist; the test needs no web app
+      - run: cargo test -p pf-core --test wrangler -- --ignored
+
   # Velopack packages for Next (ADR-015, #888), uploaded as artifacts. Build-only: publishing next-v0.N.M
   # pre-releases to GitHub Releases is not wired yet.
   # Installers build after merge, not per PR (owner, 2026-12-16: merging was the bottleneck; these are the slowest jobs and

@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -11,7 +10,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::Error;
 use crate::command::{Command, JoinRequest, RoomUrl};
-use crate::platform::{Clock, Conn, Identity, NoIdentity, Socket};
+use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, Socket};
 use crate::vm::{
     ChannelVm, ChatVm, Delivery, Event, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase, Problem, Revised, RoomVm,
 };
@@ -25,8 +24,8 @@ const SEND_DEADLINE: Duration = Duration::from_secs(10);
 /// A connect that hasn't opened by now is a failed one (a half-open network can hang forever).
 const CONNECT: Duration = Duration::from_secs(15);
 
-type Sleep = Pin<Box<dyn Future<Output = ()> + Send>>;
-type Connecting = Pin<Box<dyn Future<Output = Result<(Conn, Option<String>), Error>> + Send>>;
+type Sleep = BoxFuture<()>;
+type Connecting = BoxFuture<Result<(Conn, Option<String>), Error>>;
 
 /// The UI's end: send commands, read the latest view models, drain events (ADR-026).
 pub struct Core {
@@ -39,7 +38,7 @@ pub struct Core {
 
 /// Makes the `Store` and its handle, for a guest (or an identity only given at `Join`). Spawn the returned future on
 /// the runtime (`tokio::spawn`, or the browser's). It ends when `Core.commands` is dropped.
-pub fn spawn<S: Socket, C: Clock>(socket: S, clock: C) -> (Core, impl Future<Output = ()> + Send) {
+pub fn spawn<S: Socket, C: Clock>(socket: S, clock: C) -> (Core, impl Future<Output = ()> + MaybeSend) {
     spawn_with(socket, clock, NoIdentity)
 }
 
@@ -48,7 +47,7 @@ pub fn spawn_with<S: Socket, C: Clock, I: Identity>(
     socket: S,
     clock: C,
     identity: I,
-) -> (Core, impl Future<Output = ()> + Send) {
+) -> (Core, impl Future<Output = ()> + MaybeSend) {
     let (commands, rx) = mpsc::unbounded_channel();
     let (room_tx, room) = watch::channel(RoomVm::default());
     let (chat_tx, chat) = watch::channel(ChatVm::default());
