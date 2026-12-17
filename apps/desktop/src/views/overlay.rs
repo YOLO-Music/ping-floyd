@@ -12,12 +12,12 @@ use super::Shell;
 use crate::widgets::{Menu, MenuItem};
 
 /// Builds a dialog's body each frame from the shell's current state.
-pub(crate) type DialogBody = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement>;
+pub(crate) type ModalBody = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement>;
 
 /// The open dialog.
-pub(crate) struct Dialog {
+pub(crate) struct Modal {
     title: SharedString,
-    body: DialogBody,
+    body: ModalBody,
     focus: FocusHandle,
     back: Option<FocusHandle>,
 }
@@ -45,12 +45,9 @@ impl Shell {
         };
         let label = label.into();
         let menu = cx.new(|cx| Menu::new(label, items, close, cx));
+        let back = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);
-        self.menu = Some(OpenMenu {
-            at,
-            menu,
-            back: window.focused(cx),
-        });
+        self.menu = Some(OpenMenu { at, menu, back });
         cx.notify();
     }
 
@@ -64,7 +61,7 @@ impl Shell {
     }
 
     /// Opens a modal dialog titled `title` whose body `body` builds each frame.
-    pub(crate) fn open_dialog(
+    pub(crate) fn open_modal(
         &mut self,
         title: impl Into<SharedString>,
         body: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement + 'static,
@@ -74,7 +71,7 @@ impl Shell {
         let focus = cx.focus_handle();
         let back = window.focused(cx);
         window.focus(&focus, cx);
-        self.dialog = Some(Dialog {
+        self.modal = Some(Modal {
             title: title.into(),
             body: Rc::new(body),
             focus,
@@ -83,8 +80,8 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(d) = self.dialog.take()
+    pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = self.modal.take()
             && let Some(f) = d.back
         {
             window.focus(&f, cx);
@@ -96,7 +93,7 @@ impl Shell {
     pub(super) fn render_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         if let Some((title, body, focus)) = self
-            .dialog
+            .modal
             .as_ref()
             .map(|d| (d.title.clone(), d.body.clone(), d.focus.clone()))
         {
@@ -108,7 +105,7 @@ impl Shell {
                 .track_focus(&focus)
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "escape" {
-                        s.close_dialog(w, cx);
+                        s.close_modal(w, cx);
                         cx.stop_propagation();
                     }
                 }))
@@ -135,7 +132,7 @@ impl Shell {
                                 .tab_stop(true)
                                 .px_2()
                                 .child("×")
-                                .on_click(cx.listener(|s, _, w, cx| s.close_dialog(w, cx))),
+                                .on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))),
                         ),
                 )
                 .child(
@@ -157,10 +154,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.close_dialog(w, cx)),
-                    )
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|s, _, w, cx| s.close_modal(w, cx)))
                     .child(card)
                     .into_any_element(),
             );

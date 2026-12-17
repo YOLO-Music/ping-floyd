@@ -252,7 +252,7 @@ impl Shell {
     }
 
     fn ask_delete(&mut self, channel: String, id: MsgId, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_dialog(
+        self.open_modal(
             "Delete this message?",
             move |_, _, cx| {
                 let (channel, id) = (channel.clone(), id.clone());
@@ -260,14 +260,14 @@ impl Shell {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_dialog(w, cx))))
+                    .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
                     .child(super::button("delete", "Delete").bg(rgb(ERROR)).on_click(cx.listener(
                         move |s, _, w, cx| {
                             s.send_command(Command::Delete {
                                 channel: channel.clone(),
                                 id: id.clone(),
                             });
-                            s.close_dialog(w, cx);
+                            s.close_modal(w, cx);
                         },
                     )))
                     .into_any_element()
@@ -278,7 +278,7 @@ impl Shell {
     }
 
     fn forward_dialog(&mut self, src: Src, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_dialog(
+        self.open_modal(
             "Forward to",
             move |s, _, cx| {
                 let mut col = div().flex().flex_col().gap_1();
@@ -290,7 +290,7 @@ impl Shell {
                                 channel: channel.clone(),
                                 src: src.clone(),
                             });
-                            s.close_dialog(w, cx);
+                            s.close_modal(w, cx);
                         },
                     )));
                 }
@@ -302,7 +302,7 @@ impl Shell {
                                 to: to.clone(),
                                 src: src.clone(),
                             });
-                            s.close_dialog(w, cx);
+                            s.close_modal(w, cx);
                         },
                     )));
                 }
@@ -319,7 +319,7 @@ impl Shell {
         self.send_command(Command::Pins {
             channel: channel.clone(),
         });
-        self.open_dialog(
+        self.open_modal(
             format!("Pinned in #{channel}"),
             move |s, _, cx| {
                 let pins = s
@@ -340,7 +340,7 @@ impl Shell {
                     col = col.child(
                         pick_row(("pin", i), format!("{}: {}", p.name, tools::quote_text(&p.text))).on_click(
                             cx.listener(move |s, _, w, cx| {
-                                s.close_dialog(w, cx);
+                                s.close_modal(w, cx);
                                 if let Some(id) = &id {
                                     s.jump_to(id, cx);
                                 }

@@ -1,0 +1,9 @@
+//! Links `ScreenCaptureKit` weakly: it's macOS 12.3+, and pf-capture's screen sharing checks for macOS 14 at run
+//! time, so older Macs still start the app.
+#![allow(clippy::print_stdout)] // cargo reads a build script's instructions from stdout
+
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+    }
+}

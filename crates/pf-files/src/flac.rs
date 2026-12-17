@@ -16,23 +16,8 @@ pub fn flac_bytes<C: AsRef<[f32]>>(channels: &[C], rate: u32) -> Result<Vec<u8>,
     if !(1..1 << 20).contains(&rate) || n as u64 >= 1 << 36 {
         return Err(Error::Unsupported("FLAC rate or length"));
     }
-    let top = f64::from((1 << 23) - 1);
-    let pcm: Vec<Vec<i64>> = channels
-        .iter()
-        .map(|c| {
-            c.as_ref()
-                .iter()
-                .map(|&x| {
-                    if x.is_nan() {
-                        0
-                    } else {
-                        js_round(f64::from(x.clamp(-1.0, 1.0)) * top) as i64
-                    }
-                })
-                .collect()
-        })
-        .collect();
     let mut w = Bits::default();
+    w.out.reserve(n * channels.len() * 2); // ~2 of a sample's 3 bytes
     w.out.extend_from_slice(b"fLaC");
     w.put(1 << 7, 8); // the last metadata block, STREAMINFO
     w.put(34, 24);
@@ -40,18 +25,19 @@ pub fn flac_bytes<C: AsRef<[f32]>>(channels: &[C], rate: u32) -> Result<Vec<u8>,
     w.put(BLOCK as u64, 16);
     w.put(0, 48); // frame sizes unknown
     w.put(u64::from(rate), 20);
-    w.put(pcm.len() as u64 - 1, 3);
+    w.put(channels.len() as u64 - 1, 3);
     w.put(u64::from(BITS - 1), 5);
     w.put(n as u64, 36);
     w.put(0, 64);
     w.put(0, 64); // MD5 not computed
     for (f, at) in (0..n).step_by(BLOCK).enumerate() {
-        frame(&mut w, &pcm, f as u64, at..n.min(at + BLOCK), rate);
+        frame(&mut w, channels, f as u64, at..n.min(at + BLOCK), rate);
     }
     Ok(w.out)
 }
 
-fn frame(w: &mut Bits, pcm: &[Vec<i64>], number: u64, range: std::ops::Range<usize>, rate: u32) {
+/// One frame of `range`, each channel's block converted to 24-bit here (not the whole input at once).
+fn frame<C: AsRef<[f32]>>(w: &mut Bits, channels: &[C], number: u64, range: std::ops::Range<usize>, rate: u32) {
     let start = w.out.len();
     let len = range.len();
     w.put(0xFFF8, 16); // sync, reserved, fixed block size
@@ -69,7 +55,7 @@ fn frame(w: &mut Bits, pcm: &[Vec<i64>], number: u64, range: std::ops::Range<usi
         },
         4,
     );
-    w.put(pcm.len() as u64 - 1, 4); // independent channels
+    w.put(channels.len() as u64 - 1, 4); // independent channels
     w.put(0b110 << 1, 4); // 24 bits, reserved
     for b in utf8(number) {
         w.put(u64::from(b), 8);
@@ -81,8 +67,18 @@ fn frame(w: &mut Bits, pcm: &[Vec<i64>], number: u64, range: std::ops::Range<usi
     }
     let crc = crc8(&w.out[start..]);
     w.put(u64::from(crc), 8);
-    for ch in pcm {
-        subframe(w, &ch[range.clone()]);
+    let top = f64::from((1 << 23) - 1);
+    let mut x = Vec::with_capacity(len);
+    for ch in channels {
+        x.clear();
+        x.extend(ch.as_ref()[range.clone()].iter().map(|&v| {
+            if v.is_nan() {
+                0
+            } else {
+                js_round(f64::from(v.clamp(-1.0, 1.0)) * top) as i32
+            }
+        }));
+        subframe(w, &x);
     }
     w.align();
     let crc = crc16(&w.out[start..]);
@@ -90,8 +86,8 @@ fn frame(w: &mut Bits, pcm: &[Vec<i64>], number: u64, range: std::ops::Range<usi
 }
 
 /// The smallest of constant, verbatim and fixed orders 0-4.
-fn subframe(w: &mut Bits, x: &[i64]) {
-    let sample = |w: &mut Bits, v: i64| w.put(v as u64, BITS);
+fn subframe(w: &mut Bits, x: &[i32]) {
+    let sample = |w: &mut Bits, v: i32| w.put(i64::from(v) as u64, BITS);
     if x.iter().all(|&v| v == x[0]) {
         w.put(0, 8); // constant
         sample(w, x[0]);
@@ -123,13 +119,14 @@ fn subframe(w: &mut Bits, x: &[i64]) {
     }
 }
 
-fn residual(x: &[i64], i: usize, order: usize) -> i64 {
+fn residual(x: &[i32], i: usize, order: usize) -> i64 {
+    let x = |k: usize| i64::from(x[k]);
     match order {
-        0 => x[i],
-        1 => x[i] - x[i - 1],
-        2 => x[i] - 2 * x[i - 1] + x[i - 2],
-        3 => x[i] - 3 * x[i - 1] + 3 * x[i - 2] - x[i - 3],
-        _ => x[i] - 4 * x[i - 1] + 6 * x[i - 2] - 4 * x[i - 3] + x[i - 4],
+        0 => x(i),
+        1 => x(i) - x(i - 1),
+        2 => x(i) - 2 * x(i - 1) + x(i - 2),
+        3 => x(i) - 3 * x(i - 1) + 3 * x(i - 2) - x(i - 3),
+        _ => x(i) - 4 * x(i - 1) + 6 * x(i - 2) - 4 * x(i - 3) + x(i - 4),
     }
 }
 

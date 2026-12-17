@@ -1,8 +1,11 @@
 //! Next's identity and start-up files (ADR-003).
+pub mod capture;
 pub mod daw;
 pub mod idle;
+pub mod keys;
 pub mod me;
 pub mod rooms;
+pub mod theme;
 pub mod update;
 pub mod views;
 pub mod widgets;
@@ -28,6 +31,8 @@ pub struct Args {
     pub server: Option<String>,
     /// Start the fake updater in this state (`idle`, `checking`, `uptodate`, `downloading`, `ready`, `failed`), for UI tests.
     pub fake_update: Option<String>,
+    /// Share made-up screens, windows and cameras that draw test pictures (UI tests, and where pf-capture has no backend).
+    pub fake_capture: bool,
 }
 
 impl Args {
@@ -39,6 +44,7 @@ impl Args {
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--mute-audio" => out.mute_audio = true,
+                "--fake-capture" => out.fake_capture = true,
                 "--exit-after-first-frame" => out.exit_after_first_frame = true,
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
                 "--server" => out.server = Some(it.next().ok_or("--server needs an address")?),
@@ -110,10 +116,12 @@ mod tests {
                 bench_log: Some("b.txt".into()),
                 server: None,
                 fake_update: None,
+                fake_capture: false,
             }
         );
         assert!(Args::parse(["--nope".to_string()]).is_err());
         let launched = Args::parse(["-psn_0_12345", "pingfloyd-next://join/abc", "--mute-audio"].map(String::from));
+        assert!(Args::parse(["--fake-capture".to_string()]).unwrap().fake_capture);
         assert_eq!(
             launched.unwrap(),
             Args {
@@ -122,6 +130,7 @@ mod tests {
                 bench_log: None,
                 server: None,
                 fake_update: None,
+                fake_capture: false,
             }
         );
         assert!(Args::parse(["--bench-log".to_string()]).is_err());

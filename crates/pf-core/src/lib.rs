@@ -12,10 +12,12 @@ pub mod chat;
 mod command;
 mod error;
 pub mod helpers;
+pub mod jam;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 pub mod people;
 mod platform;
+mod share;
 mod store;
 pub mod testing;
 mod vm;
@@ -31,6 +33,11 @@ pub use error::Error;
 pub use native::{TokioClock, UreqHttp, WsSocket};
 pub use platform::{
     Clock, Conn, Http, HttpAnswer, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
+};
+pub use share::{
+    CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm, PickerVm,
+    ShareCommand, ShareCore, ShareFps, ShareOptions, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Started, Thumb,
+    spawn_share,
 };
 pub use store::{Core, spawn, spawn_with, spawn_with_reads};
 pub use vm::{

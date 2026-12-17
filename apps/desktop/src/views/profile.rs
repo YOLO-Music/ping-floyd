@@ -1,6 +1,6 @@
 //! You and one person (#998): the status menu from your picture, the custom status and profile dialogs, the person card
 //! and a person's right-click menu (people.ts `showPerson`/`cardItems`, me.ts `openStatus`/`editStatus`, profiles.ts).
-//! Menus and dialogs are the shell's own (`open_menu`, `open_dialog`).
+//! Menus and dialogs are the shell's own (`open_menu`, `open_modal`).
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels,
     Point, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
@@ -191,10 +191,10 @@ impl Shell {
                         AdminReq::Kick { id }
                     }));
                     s.people_ui.card = None;
-                    s.close_dialog(w, cx);
+                    s.close_modal(w, cx);
                 }));
             let cancel =
-                btn("confirm-cancel", "Cancel", false).on_click(cx.listener(|s, _, w, cx| s.close_dialog(w, cx)));
+                btn("confirm-cancel", "Cancel", false).on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx)));
             div()
                 .flex()
                 .flex_col()
@@ -203,7 +203,7 @@ impl Shell {
                 .child(div().flex().justify_end().gap_2().child(cancel).child(go))
                 .into_any_element()
         };
-        self.open_dialog(title, body, w, cx);
+        self.open_modal(title, body, w, cx);
     }
 
     pub(super) fn open_profile(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -212,7 +212,7 @@ impl Shell {
         self.people_ui.about.update(cx, |t, cx| t.set_text(&about, cx));
         self.people_ui.card = None;
         self.people_ui.pending = Some(Pending::Profile);
-        self.open_dialog("Your profile", |s, _, cx| s.profile_body(cx), w, cx);
+        self.open_modal("Your profile", |s, _, cx| s.profile_body(cx), w, cx);
     }
 
     fn open_status_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -223,12 +223,12 @@ impl Shell {
             .update(cx, |t, cx| t.set_text(&st.emoji, cx));
         self.people_ui.clear_after = ClearAfter::Never;
         self.people_ui.pending = Some(Pending::Status);
-        self.open_dialog("Custom status", |s, _, cx| s.status_body(cx), w, cx);
+        self.open_modal("Custom status", |s, _, cx| s.status_body(cx), w, cx);
     }
 
     /// Our dialogs save when they close (×, Escape, a click outside), whichever way that was.
     fn people_dialog_closed(&mut self, cx: &mut Context<Self>) {
-        if self.dialog.is_some() {
+        if self.modal.is_some() {
             return;
         }
         match self.people_ui.pending.take() {
@@ -386,7 +386,7 @@ impl Shell {
             .border_color(rgb(0x0045_475a))
             .occlude()
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                if s.menu.is_none() && s.dialog.is_none() {
+                if s.menu.is_none() && s.modal.is_none() {
                     s.people_ui.card = None;
                     cx.notify();
                 }
@@ -435,7 +435,7 @@ impl Shell {
                 btn("status-clear", "Clear status", false).on_click(cx.listener(|s, _, w, cx| {
                     s.people_ui.status_text.update(cx, |t, cx| t.set_text("", cx));
                     s.people_ui.status_emoji.update(cx, |t, cx| t.set_text("", cx));
-                    s.close_dialog(w, cx);
+                    s.close_modal(w, cx);
                 })),
             )
             .into_any_element()

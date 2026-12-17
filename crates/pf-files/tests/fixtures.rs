@@ -159,7 +159,7 @@ fn mixdown_matches_jam_export() {
                 .collect(),
         })
         .collect();
-    let [l, r] = mixdown(&tracks, int(&json["from"]), int(&json["to"]));
+    let [l, r] = mixdown(&tracks, int(&json["from"]), int(&json["to"])).unwrap();
     let got: Vec<u8> = l.iter().chain(&r).flat_map(|x| x.to_le_bytes()).collect();
     same("mix.f32", &got);
 }

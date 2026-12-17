@@ -38,6 +38,7 @@ impl Shell {
             move |i, _, cx| {
                 t.update(cx, |s, cx| {
                     s.people_ui.dm = None;
+                    s.voice_ui.show_chat = true;
                     s.open_channel(i, cx);
                 })
                 .ok();
@@ -86,7 +87,8 @@ impl Shell {
             .gap_1()
             .p_2()
             .child(header)
-            .child(messages);
+            .children(self.render_stage(cx))
+            .child(div().flex_1().min_h(px(0.)).child(messages));
         if let Some(n) = &self.notice {
             main = main.child(
                 div()
@@ -97,6 +99,7 @@ impl Shell {
             );
         }
         main = main.child(self.message.clone());
+        let main = self.render_call(cx).map_or(main, |c| c.flex_1().min_w(px(0.)));
 
         let mut side = div()
             .w(px(200.))
@@ -110,6 +113,8 @@ impl Shell {
             .children(self.render_dm_rows(cx))
             .child(div().flex_1().min_h(px(0.)).child(self.render_members(cx)))
             .child(self.render_me_row(cx))
+            .child(self.render_share_buttons(cx))
+            .child(self.render_voice_list(cx))
             .child(leave);
         let t = this.clone();
         side = side.child(update_box(&self.update, move |_, cx| {
@@ -128,12 +133,14 @@ impl Shell {
             None => main.into_any_element(),
         };
         let overlays = self.render_people_overlays(cx);
+        let dialogs = self.render_share_dialogs(cx);
         div()
             .size_full()
             .relative()
             .flex()
             .child(side)
             .child(main)
+            .children(dialogs)
             .children(overlays)
     }
 }
