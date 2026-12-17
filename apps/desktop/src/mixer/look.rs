@@ -24,6 +24,8 @@ pub const FOOT_H: f32 = READOUT_H + LAMP_H * 3. + 4. * 4.;
 /// The meter's width and the gap between fader, scale and meter.
 pub const METER_W: f32 = 12.0;
 pub const FADER_GAP: f32 = 4.0;
+/// The fader row shrinks this many times faster than the rows around it, so a short window takes its height first.
+pub const FADER_YIELDS: f32 = 100.0;
 /// The meter's colour zones in dBFS: green to `GREEN_TO`, a blend to `AMBER_FROM`, amber to `RED_FROM`, red above.
 const GREEN_TO: f64 = -18.0;
 const AMBER_FROM: f64 = -6.0;
@@ -113,7 +115,7 @@ pub fn lamp_text(c: u32) -> u32 {
     reach_contrast(c, pal().panel, 4.5, if light() { 0x00_0000 } else { 0xff_ffff })
 }
 
-/// A meter bar `h` px tall at `w` px wide: zones coloured by position, a segment mask, a peak line and the clip LED. `max` is
+/// A meter bar `w` px wide and as tall as its row (`_h`, the fader's nominal height, is unused now): zones coloured by position, a segment mask, a peak line and the clip LED. `max` is
 /// the fader's top, so meter and fader share one scale. Built per render (a few small allocations); the paint itself allocates nothing.
 #[allow(clippy::too_many_arguments, clippy::many_single_char_names)] // one call per meter: a struct would only rename these
 pub fn meter(
@@ -124,7 +126,7 @@ pub fn meter(
     clip: bool,
     max: f64,
     w: f32,
-    h: f32,
+    _h: f32,
 ) -> Stateful<gpui::Div> {
     let at = |db: f64| fraction(db, max) as f32;
     let (g, a, r) = (at(GREEN_TO), at(AMBER_FROM), at(RED_FROM));
@@ -137,7 +139,7 @@ pub fn meter(
         .bottom_0()
         .left_0()
         .right_0()
-        .h(px(h - 2.)) // inside the 1 px border, so the zones sit on the fader's scale
+        .h(relative(1.0 / at(now_db).max(0.001))) // the lit part is that fraction of the bar: the stack is the whole bar
         .flex()
         .flex_col_reverse()
         .child(div().w_full().h(relative(g)).bg(green))
@@ -156,7 +158,8 @@ pub fn meter(
         .aria_min_numeric_value(FLOOR_DB)
         .aria_max_numeric_value(max)
         .w(px(w))
-        .h(px(h))
+        .h_full()
+        .min_h(px(super::super::widgets::fader::FADER_MIN))
         .flex_none()
         .relative()
         .rounded(px(3.))

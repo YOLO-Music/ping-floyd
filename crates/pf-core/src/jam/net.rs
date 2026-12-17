@@ -156,6 +156,9 @@ pub fn keep_reader(url: &str, body: impl Read, len: u64) -> Result<(), String> {
     }
 }
 
+/// What a post says when the room never answered.
+pub const NO_ROOM: &str = "Couldn't reach the room.";
+
 fn refusal(status: ureq::http::StatusCode, v: &Value) -> String {
     v.get("error")
         .and_then(Value::as_str)
@@ -177,7 +180,7 @@ fn send_body(
         .post(url)
         .header("Content-Length", len.to_string())
         .send(ureq::SendBody::from_reader(&mut body))
-        .map_err(|_| "Couldn't reach the room.".to_owned())?;
+        .map_err(|_| NO_ROOM.to_owned())?;
     let status = res.status();
     let text = res.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str::<Value>(&text).unwrap_or_default()))
