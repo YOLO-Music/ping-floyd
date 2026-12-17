@@ -1875,6 +1875,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let linked = a.linked == Some(true);
         let error = a.error;
         self.room.drive_linked = linked;
+        self.jam.set_drive_linked(linked);
         self.room.drive = DriveVm {
             linked,
             email: a.email,

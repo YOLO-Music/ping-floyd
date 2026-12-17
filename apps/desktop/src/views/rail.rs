@@ -85,6 +85,7 @@ impl Shell {
             declined,
             text: text.into(),
             yes,
+            no: "Cancel",
             then: Box::new(then),
             focus: cx.focus_handle(),
             focused: false,
@@ -416,7 +417,7 @@ impl Shell {
             c.back = window.focused(cx);
             window.focus(&c.focus, cx);
         }
-        let (text, focus, yes_label) = (c.text.clone(), c.focus.clone(), c.yes);
+        let (text, focus, yes_label, no_label) = (c.text.clone(), c.focus.clone(), c.yes, c.no);
         let close = |s: &mut Self, w: &mut gpui::Window, cx: &mut Context<Self>| -> Option<Confirm> {
             let c = s.confirm.take();
             if let Some(f) = c.as_ref().and_then(|c| c.back.as_ref()) {
@@ -433,7 +434,7 @@ impl Shell {
                     (c.then)(s, cx);
                 }
             }));
-        let no = quiet("confirm-no", "Cancel").on_click(cx.listener(move |s, _, w, cx| {
+        let no = quiet("confirm-no", no_label).on_click(cx.listener(move |s, _, w, cx| {
             if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
                 d(s, cx);
             }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
     Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    prelude::FluentBuilder as _, rgb,
 };
 use pf_core::chat::compose::{Mark, Marks};
 use pf_core::chat::drafts::{Drafts, Recall, down_moves, right_edits, slow_down_restores, up_recalls};
@@ -533,7 +533,7 @@ impl Shell {
         let hint =
             (self.chat.channels.get(self.channel)).map_or_else(|| "Message".into(), |c| format!("Message #{}", c.name));
         self.message.update(cx, |e, _| e.set_placeholder(hint));
-        let boxed = Self::box_keys(div().flex_1().min_w(px(0.)).relative(), cx)
+        let boxed = Self::box_keys(div().flex_1().min_w(gpui::rems(10.)).relative(), cx)
             .child(self.message.clone())
             .children(self.render_pop(cx));
         // today's .composer: one rounded field the width of the column, its buttons inside on the right
@@ -542,6 +542,7 @@ impl Shell {
                 .relative()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_end()
                 .gap(gpui::rems(2. / 16.))
                 .pr(gpui::rems(6. / 16.))

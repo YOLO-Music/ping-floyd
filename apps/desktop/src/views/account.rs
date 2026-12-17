@@ -119,7 +119,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn account_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    pub(super) fn account_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         self.acct_ui.mode = mode;
         self.acct.error = None;
         cx.notify();
