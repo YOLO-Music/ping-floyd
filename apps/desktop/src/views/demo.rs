@@ -99,7 +99,7 @@ impl Shell {
         .detach();
     }
 
-    /// `--smoke file.json`: `[{"at": ms, "do": "chat"|"file"|"react"|"voice"|"mixer"|"settings"|"join", ...}]`, each step
+    /// `--smoke file.json`: `[{"at": ms, "do": "chat"|"file"|"react"|"voice"|"mixer"|"settings"|"join"|"jam-open"|"plays-for"|"play"|"notes"|"note"|"quality"|"max-all"|"buffer", ...}]`, each step
     /// `at` ms after the room accepted us (the steps in order). Test copies only.
     fn start_script(file: &std::path::Path, cx: &mut Context<Self>) {
         let steps: Vec<serde_json::Value> = std::fs::read_to_string(file)
@@ -157,6 +157,38 @@ impl Shell {
                             s.send_command(Command::SetVoice(v));
                         }
                         "mixer" => s.toggle_mixer(cx),
+                        // the jam room by script: open the first song, Plays for, Play, the Notes panel and a note
+                        "jam-open" => {
+                            if let Some(song) = s.jam_vm.borrow().songs.first() {
+                                s.pane = Pane::Jam;
+                                s.send_command(Command::Jam(JamCmd::Open(song.id.clone())));
+                            }
+                        }
+                        "plays-for" | "play" | "notes" | "note" => s.jam.update(cx, |j, cx| j.smoke_step(st, cx)),
+                        // Voice and audio in User settings: what its chips and switch send (a script has no mouse)
+                        "quality" => {
+                            let q = match st["to"].as_str() {
+                                Some("high") => pf_core::AudioQuality::High,
+                                Some("data") => pf_core::AudioQuality::DataSaver,
+                                _ => pf_core::AudioQuality::Max,
+                            };
+                            s.send_command(Command::SetAudioQuality(q));
+                            s.set_prefs(|p| p.audio_quality = q, cx);
+                        }
+                        "max-all" => {
+                            let on = st["on"].as_bool().unwrap_or(true);
+                            s.send_command(Command::SetMaxEverything(on));
+                            s.set_prefs(|p| p.max_all = on, cx);
+                        }
+                        "buffer" => {
+                            let b = if st["to"].as_str() == Some("smoothest") {
+                                pf_core::VoiceBuffer::Smoothest
+                            } else {
+                                pf_core::VoiceBuffer::Lowest
+                            };
+                            s.send_command(Command::SetVoiceBuffer(b));
+                            s.set_prefs(|p| p.voice_buffer = b, cx);
+                        }
                         "settings" => {
                             let name = st["section"].as_str().unwrap_or("account");
                             let found = Section::ALL.into_iter().find(|x| x.label().to_lowercase() == name);

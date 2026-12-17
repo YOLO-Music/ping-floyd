@@ -17,6 +17,7 @@ pub mod play;
 pub mod popout;
 pub mod rec;
 pub mod side;
+mod smoke;
 mod track;
 
 use std::cell::Cell;
