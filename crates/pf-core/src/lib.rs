@@ -46,9 +46,9 @@ pub use platform::{
     Clock, Conn, Http, HttpAnswer, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
 };
 pub use share::{
-    CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm, PickerVm,
-    ShareCommand, ShareCore, ShareFps, ShareOptions, ShareRes, ShareVm, SourceId, SourceKind, SourceVm, Started, Thumb,
-    spawn_share,
+    Allow, CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm,
+    PickerVm, ShareCommand, ShareCore, ShareFps, ShareOptions, ShareRes, ShareVm, SourceId, SourceKind, SourceVm,
+    Started, Thumb, spawn_share,
 };
 pub use store::{Core, spawn, spawn_with, spawn_with_reads};
 pub use vm::{
