@@ -1,5 +1,6 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
-import init, { App, roomUrl } from './pkg/pf_wasm.js';
+import init, { App, roomUrl, fileLine } from './pkg/pf_wasm.js';
+export { fileLine };
 
 export const core = $state({
   ready: false,
@@ -117,7 +118,7 @@ export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
 /** Shares a file in chat (pf-wasm's files): gives back its chat message; throws over 1 GB, saying so. */
 export const shareFile = (file) => app.shareFile(file);
 /** A friend's file straight from them, checked against the card's name: a Blob, or a rejection with the status words. */
-export const downloadFile = (from, id, name, progress) => app.downloadFile(from, id, name, progress);
+export const downloadFile = (from, id, name, size, progress) => app.downloadFile(from, id, name, size, progress);
 /** One account command in pf-core's serde form: account('signOut', {everywhere: false}). */
 export const account = (t, c = null) => app.account(JSON.stringify({ t, c }));
 
