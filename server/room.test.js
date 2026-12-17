@@ -4061,3 +4061,64 @@ test(
     }
   }
 );
+
+test('jam req and batch (room server): req echoed to the sender only and on a refusal; a batch is one broadcast, one ration unit, all or none', async () => {
+  const a = client('jamreq');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('jamreq');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'R' });
+  const song = (await a.next('jamSong')).song.id;
+  await b.next('jamSong');
+  a.send({ t: 'jam', do: 'addtrack', song, req: 7 });
+  const [ma, mb] = [await a.next('jamSong'), await b.next('jamSong')];
+  assert.deepEqual([ma.req, mb.req, ma.song.tracks.length], [7, undefined, 1]);
+  a.send({ t: 'jam', do: 'edit', song, name: 'x', req: 2 ** 31 + 1 });
+  assert.equal('req' in (await a.next('jamSong')), false, 'a req out of range is ignored');
+  await b.next('jamSong');
+  a.send({ t: 'jam', do: 'edit', song: 'nope', req: 9 });
+  const n = await a.next('notice');
+  assert.deepEqual([n.text, n.req], ['That song is gone.', 9]);
+  a.send({ t: 'jam', do: 'batch', song, req: 11, ops: [{ do: 'edit', name: 'Y' }, { do: 'addtrack' }] });
+  const [ba, bb] = [await a.next('jamSong'), await b.next('jamSong')];
+  assert.deepEqual([ba.req, bb.req, ba.song.name, ba.song.tracks.length, bb.song.tracks.length], [11, undefined, 'Y', 2, 2]);
+  a.send({
+    t: 'jam',
+    do: 'batch',
+    song,
+    req: 12,
+    ops: [
+      { do: 'edit', name: 'Z' },
+      { do: 'track', track: 999 }
+    ]
+  });
+  const bad = await a.next('notice');
+  assert.deepEqual([bad.text, bad.req], ['That track is gone.', 12]);
+  a.send({ t: 'jam', do: 'batch', song, req: 13, ops: Array.from({ length: 17 }, () => ({ do: 'edit', name: 'Q' })) });
+  assert.match((await a.next('notice')).text, /1 to 16/);
+  a.send({ t: 'jam', do: 'batch', song, ops: [{ do: 'delsong' }] });
+  assert.match((await a.next('notice')).text, /can't go in a batch/);
+  a.send({ t: 'jam', do: 'open', song });
+  assert.equal((await a.next('jamSong')).song.name, 'Y', 'refused batches changed nothing');
+  // one ration unit each: LIMITS.jamEdit is 20 in 10 s, so new + 19 two-op batches pass and the next is refused
+  const c = client('jamreq2');
+  await c.join('cat', 'pw');
+  await c.next('welcome');
+  c.send({ t: 'jam', do: 'new', name: 'L' });
+  const s2 = (await c.next('jamSong')).song.id;
+  for (let i = 0; i < 19; i++)
+    c.send({
+      t: 'jam',
+      do: 'batch',
+      song: s2,
+      ops: [
+        { do: 'edit', name: 'n' + i },
+        { do: 'edit', name: 'm' + i }
+      ]
+    });
+  for (let i = 0; i < 19; i++) await c.next('jamSong');
+  c.send({ t: 'jam', do: 'batch', song: s2, ops: [{ do: 'edit', name: 'z' }] });
+  assert.match((await c.next('notice')).text, /Slow down/);
+});

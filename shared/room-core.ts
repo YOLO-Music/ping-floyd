@@ -357,7 +357,8 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       }
       const upload = msg.do === 'upload' || msg.do === 'riff' || msg.do === 'file'; // a riff: a chat message's audio; a file: a chat file (the room server's)
       const req = Number.isInteger(msg.req) ? msg.req : undefined; // the app's own number for this upload
-      const fail = (error: string) => port.send(me, upload ? { t: 'jamTicket', req, error } : { t: 'notice', text: error });
+      const tag = Number.isInteger(msg.req) && msg.req > 0 && msg.req <= 2 ** 31 ? msg.req : undefined; // an edit's own number, echoed to its sender
+      const fail = (error: string) => port.send(me, upload ? { t: 'jamTicket', req, error } : { t: 'notice', text: error, ...(tag && { req: tag }) });
       // per address: uploads always, edits (each a save) unless exempt
       const slow = upload ? ration('jamUpload', me.ip, LIMITS.jamUpload) : limit('jamEdit', me, LIMITS.jamEdit);
       if (slow) return fail(slow);
@@ -370,7 +371,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
         port.update(me, { jamLock: change.lock } as Partial<M>); // the record lock: rec in the roster
         return port.roster();
       }
-      if (!upload) return jamDone(change, me, msg.do === 'new' || msg.do === 'dupsong'); // created: the maker's app opens it
+      if (!upload) return jamDone(change, me, msg.do === 'new' || msg.do === 'dupsong', tag); // created: the maker's app opens it
       const t = await port.jam.ticket(me, change, msg);
       if (t.error) return fail(t.error);
       port.send(me, { t: 'jamTicket', req, ticket: t.ticket, ...(t.drive && { drive: t.drive }) });
@@ -467,12 +468,15 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
   // A jam change stored, then everyone told: the song (each their own mine) or that it's gone, then the list. A deleted
   // song's jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list).
   // me: who made it (an upload's: its ticket's, who may have left since)
-  async function jamDone(change: any, me: { id: number }, created?: boolean) {
+  async function jamDone(change: any, me: { id: number }, created?: boolean, req?: number) {
     const saved = port.jam.save(change);
     const { song, removed } = change;
     const out = { t: 'jamSong', song: { id: removed, deleted: true }, from: me.id, ...(created && { created }) },
       seen = song && jamShown(song);
-    for (const m of port.members()) port.send(m, song ? { ...out, song: jamSongFor(song, m, seen) } : out); // each their own mine
+    for (const m of port.members()) {
+      const o = req && m.id === me.id ? { ...out, req } : out; // only the sender's copy carries its req
+      port.send(m, song ? { ...o, song: jamSongFor(song, m, seen) } : o);
+    } // each their own mine
     all({ t: 'jams', jams: jamList(port.jam.songs()) });
     const gone = removed ? port.members().filter((m) => m.voice === `jam:${removed}`) : [];
     for (const m of gone) port.update(m, OUT as Partial<M>);
