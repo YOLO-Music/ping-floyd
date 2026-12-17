@@ -99,8 +99,9 @@ impl Shell {
         .detach();
     }
 
-    /// `--smoke file.json`: `[{"at": ms, "do": "chat"|"file"|"react"|"voice"|"mixer"|"settings"|"join", ...}]`, each step
-    /// `at` ms after the room accepted us (the steps in order). Test copies only.
+    /// `--smoke file.json`: `[{"at": ms, "do": "chat"|"file"|"react"|"voice"|"mixer"|"settings"|"join"|"click"|"stopclick"|
+    /// "playall"|"stopplay"|"deafen"|"chatpane"|"probe", ...}]`, each step `at` ms after the room accepted us (the steps in order).
+    /// Test copies only.
     fn start_script(file: &std::path::Path, cx: &mut Context<Self>) {
         let steps: Vec<serde_json::Value> = std::fs::read_to_string(file)
             .map_err(|e| e.to_string())
@@ -167,6 +168,21 @@ impl Shell {
                                 .update(cx, |t, cx| t.set_text(st["room"].as_str().unwrap_or_default(), cx));
                             s.join_typed(cx);
                         }
+                        // playing together (#1171): the click and the open song for everyone, Deafen, and a log line of
+                        // the engine's playhead
+                        "click" => s.send_command(Command::Jam(JamCmd::Click {
+                            bpm: st["bpm"].as_f64(),
+                            beats: st["beats"].as_u64().and_then(|b| u32::try_from(b).ok()),
+                        })),
+                        "stopclick" => s.send_command(Command::Jam(JamCmd::StopClick)),
+                        "playall" => s.send_command(Command::Jam(JamCmd::PlayEveryone {
+                            from: st["from"].as_f64().unwrap_or(0.0),
+                            loop_: None,
+                        })),
+                        "stopplay" => s.send_command(Command::Jam(JamCmd::StopPlay)),
+                        "deafen" => s.toggle_deafen(),
+                        "chatpane" => s.pane = Pane::Chat,
+                        "probe" => s.jam.read(cx).probe(),
                         other => tracing::warn!("smoke: unknown step {other}"),
                     }
                     cx.notify();

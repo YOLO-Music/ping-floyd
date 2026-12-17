@@ -1118,15 +1118,70 @@ try {
       (await a.evaluate(`return /\\/jam\\/blob\\//.test(window.__plays[0].src) && !window.__plays[0].loop && !$$('.file-card .file-status').some((s) => /Downloading/.test(s.textContent))`))
   );
   check('web player: the room serves a file in ranges (206 with Content-Range, Accept-Ranges)', await a.evaluate(`const au = $$('.file-card').find((c) => c.textContent.includes('idea.wav')).querySelector('audio'); const r = await fetch(au.src, { headers: { Range: 'bytes=10-19' } }); return r.status === 206 && /^bytes 10-19\\/8044$/.test(r.headers.get('Content-Range')) && r.headers.get('Accept-Ranges') === 'bytes' && (await r.arrayBuffer()).byteLength === 10`));
-  await b.evaluate(`const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(27e6)], 'long take.wav', { type: 'audio/wav' }));
+  // a direct file (over the room's limit) plays as it comes (#1125): the sender serves byte ranges over its data channel and the page's
+  // service worker hands them to <audio>; a sender from before ranges, or a page the worker doesn't control, downloads it whole first
+  const wavIn = `window.__wav = (n) => { const w = new Uint8Array(44 + n); const v = new DataView(w.buffer);
+    [...'RIFF'].forEach((c, i) => (w[i] = c.charCodeAt(0))); v.setUint32(4, 36 + n, true); [...'WAVEfmt '].forEach((c, i) => (w[8 + i] = c.charCodeAt(0)));
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+    [...'data'].forEach((c, i) => (w[36 + i] = c.charCodeAt(0))); v.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) w[44 + i] = 128 + ((i * 7 + Math.floor(i / 512)) % 41) - 20; return w; }`;
+  const sampleAt = (p) => 128 + (((p - 44) * 7 + Math.floor((p - 44) / 512)) % 41) - 20;
+  const sendWav = (name, n) => b.evaluate(`${wavIn}; const dt = new DataTransfer(); dt.items.add(new File([window.__wav(${n})], ${JSON.stringify(name)}, { type: 'audio/wav' }));
     const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
+  const audioOf = (name) => `$$('.file-card').find((c) => c.textContent.includes(${JSON.stringify(name)}))?.querySelector('audio')`;
+  const statusOf = (name) => `$$('.file-card').find((c) => c.textContent.includes(${JSON.stringify(name)}))?.querySelector('.file-status')?.textContent ?? ''`;
+  await sendWav('long take.wav', 40e6);
   check(
-    "web player: a direct file (over the room's limit) downloads first: Play calls play() in the tap on a silent loop, then plays the file",
+    "web player: a direct file (over the room's limit) streams: Play calls play() in the tap on a silent loop, then the element plays it through the service worker",
     (await a.until(`return !!$$('.file-card').find((c) => c.textContent.includes('long take.wav'))?.querySelector('.player button')`, 20000)) &&
       (await tap(a, 'long take.wav', '.player button')) >= 1 &&
       (await a.evaluate(`const p = window.__plays[0]; return p.src.startsWith('blob:') && p.loop`)) &&
-      (await a.until(`const au = $$('.file-card').find((c) => c.textContent.includes('long take.wav')).querySelector('audio'); return !au.loop && au.src.startsWith('blob:') && window.__plays.length >= 2`, 90000))
+      (await a.until(`const au = ${audioOf('long take.wav')}; return !au.loop && /\\/__pf\\/direct\\//.test(au.src) && window.__plays.length >= 2`, 30000))
   );
+  check(
+    'web player: it plays before it is all there (the clock moves while the card says it has loaded only part)',
+    await a.until(`const au = ${audioOf('long take.wav')}; return au.currentTime > 0.5 && /^Streaming, \\d+% loaded$/.test(${statusOf('long take.wav')})`, 20000),
+    await a.evaluate(`return ${statusOf('long take.wav')}`)
+  );
+  check(
+    'web player: the worker serves any range of it, byte for byte (206, Content-Range, the sender\'s bytes; past the end is 416)',
+    await a.evaluate(`const au = ${audioOf('long take.wav')}; const r = await fetch(au.src, { headers: { Range: 'bytes=27000000-27000015' } }); const got = new Uint8Array(await r.arrayBuffer());
+      const past = await fetch(au.src, { headers: { Range: 'bytes=40000044-' } });
+      return r.status === 206 && r.headers.get('Content-Range') === 'bytes 27000000-27000015/40000044' && got.length === 16 && got.every((x, i) => x === (${sampleAt.toString()})(27000000 + i)) && past.status === 416`)
+  );
+  check(
+    'web player: seek works: a jump near the end plays from there',
+    (await a.evaluate(`const au = ${audioOf('long take.wav')}; au.currentTime = 4900; return true`)) &&
+      (await a.until(`const au = ${audioOf('long take.wav')}; return !au.seeking && au.currentTime > 4900.5 && !au.paused`, 30000))
+  );
+  await a.evaluate(`${audioOf('long take.wav')}.pause()`);
+  await sleep(1500);
+  const loaded = await a.evaluate(`return ${statusOf('long take.wav')}`);
+  await sleep(2500);
+  check('web player: pause stops pulling (the card\'s loaded share holds still)', loaded === (await a.evaluate(`return ${statusOf('long take.wav')}`)) && /^Streaming/.test(loaded), loaded);
+  await a.evaluate(`${audioOf('long take.wav')}.play()`);
+  check('web player: play after a pause carries on from the same place', await a.until(`const au = ${audioOf('long take.wav')}; return !au.paused && au.currentTime > 4901`, 15000));
+  // a sender from before ranges (here: the friend's page hides the ask for them, so it sends the whole file) downloads first, as it did
+  await b.evaluate(`const d = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data'); window.__oldData = d;
+    Object.defineProperty(MessageEvent.prototype, 'data', { ...d, get() { const v = d.get.call(this); return typeof v === 'string' ? v.replace(/"ranged":true/g, '"ranged":false') : v; } })`);
+  await sendWav('older sender.wav', 27e6);
+  check(
+    'web player: a sender without ranges falls back to the whole download: the element plays a Blob after it',
+    (await a.until(`return !!$$('.file-card').find((c) => c.textContent.includes('older sender.wav'))?.querySelector('.player button')`, 20000)) &&
+      (await tap(a, 'older sender.wav', '.player button')) >= 1 &&
+      (await a.until(`const au = ${audioOf('older sender.wav')}; return !au.loop && au.src.startsWith('blob:') && au.currentTime > 0.3`, 60000))
+  );
+  await b.evaluate(`Object.defineProperty(MessageEvent.prototype, 'data', window.__oldData)`);
+  // a page the worker doesn't control can't stream: the whole download as well
+  await a.evaluate(`Object.defineProperty(navigator.serviceWorker, 'controller', { get: () => null, configurable: true })`);
+  await sendWav('no worker.wav', 27e6);
+  check(
+    'web player: a page the service worker does not control falls back to the whole download too',
+    (await a.until(`return !!$$('.file-card').find((c) => c.textContent.includes('no worker.wav'))?.querySelector('.player button')`, 20000)) &&
+      (await tap(a, 'no worker.wav', '.player button')) >= 1 &&
+      (await a.until(`const au = ${audioOf('no worker.wav')}; return !au.loop && au.src.startsWith('blob:') && au.currentTime > 0.3`, 60000))
+  );
+  await a.evaluate(`delete navigator.serviceWorker.controller`);
   await b.evaluate(`const bytes = new Uint8Array(2000); const dt = new DataTransfer(); dt.items.add(new File([bytes], 'clip.mp4', { type: 'video/mp4' }));
     const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
   check(

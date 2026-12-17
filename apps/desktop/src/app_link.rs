@@ -40,10 +40,12 @@ pub fn should_write(current: Option<&str>, ours: &str, exists: impl Fn(&str) -> 
 }
 
 /// The HKCU key the scheme lives under.
+#[cfg(windows)]
 const KEY: &str = r"HKCU\Software\Classes\pingfloyd";
 
 /// The `reg add` argument lists that make `pingfloyd://` open `exe` (the key's default, the `URL Protocol` marker and
 /// the open command). Pure, so a test can check the strings without touching the registry.
+#[cfg(windows)]
 fn reg_adds(key: &str, exe: &str) -> [Vec<String>; 3] {
     let add = |k: String, name: &[&str], data: String| {
         let mut v = vec!["add".to_owned(), k];
@@ -135,6 +137,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_registry_strings_are_the_scheme_keys() {
         let adds = super::reg_adds(super::KEY, r"C:\x\pf desktop.exe");
         assert_eq!(super::KEY, r"HKCU\Software\Classes\pingfloyd");

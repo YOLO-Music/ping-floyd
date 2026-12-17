@@ -71,3 +71,29 @@ impl JamView {
         .into_any_element()
     }
 }
+
+impl JamView {
+    /// + Track (today's addTrackItems): an audio track, or an instrument track playing a built-in sound.
+    // shortcut: no VST3 instruments yet (the engine plays no plug-in sound) and no input choice; add with it.
+    pub(super) fn add_track_menu(&mut self, e: &ClickEvent, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        let add = |label: &'static str, sound: Option<&'static str>| {
+            let me = me.clone();
+            MenuItem::new(label, move |_, cx| {
+                let op = match sound {
+                    Some(kind) => json!({ "do": "addtrack", "sound": { "kind": kind } }),
+                    None => json!({ "do": "addtrack" }),
+                };
+                me.update(cx, |s, _| s.send(JamCmd::Op(op))).ok();
+            })
+        };
+        let items = vec![
+            add("Audio track", None),
+            add("Keys", Some("keys")),
+            add("Bass", Some("bass")),
+            add("Pad", Some("pad")),
+            add("Drums", Some("drums")),
+        ];
+        self.open_menu("Add a track", e.position(), items, w, cx);
+    }
+}
