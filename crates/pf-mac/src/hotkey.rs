@@ -62,6 +62,7 @@ const CLASS_KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
 const KIND_HOTKEY_PRESSED: u32 = 5;
 const PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const TYPE_HOTKEY_ID: u32 = u32::from_be_bytes(*b"hkid");
+const EVENT_NOT_HANDLED: OsStatus = -9874;
 const SIGNATURE: u32 = u32::from_be_bytes(*b"PFhk");
 
 /// Carbon modifier bits for `HotKeys::register`.
@@ -94,8 +95,10 @@ extern "C" fn pressed(_next: *mut c_void, event: EventRef, user: *mut c_void) ->
         // and Carbon calls us on the main thread only, the thread that owns it.
         let on_press = unsafe { &*user.cast::<OnPress>() };
         on_press(id.id);
+        0
+    } else {
+        EVENT_NOT_HANDLED
     }
-    0
 }
 
 /// The registered global hotkeys. Lives on the main thread; dropping it unregisters them all.
@@ -106,7 +109,8 @@ pub struct HotKeys {
 }
 
 impl HotKeys {
-    /// Installs the press handler: `on_press` gets the id a key was registered with. `None` if Carbon refuses.
+    /// Installs the press handler: `on_press` gets the id a key was registered with, on the main thread (create and drop
+    /// this there too). `None` if Carbon refuses.
     pub fn new(on_press: impl Fn(u32) + 'static) -> Option<Self> {
         let on_press = Box::into_raw(Box::new(Box::new(on_press) as OnPress));
         let spec = EventType {

@@ -20,6 +20,7 @@ mod acts {
         [
             OpenSwitcher,
             OpenShortcuts,
+            OpenSettings,
             CloseDialog,
             SwitcherNext,
             SwitcherPrev,
@@ -42,6 +43,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SWITCH, OpenSwitcher, None),
         KeyBinding::new(HELP, OpenShortcuts, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("alt-up", ChannelPrev, None),
         KeyBinding::new("alt-down", ChannelNext, None),
         KeyBinding::new("alt-shift-up", UnreadPrev, None),
@@ -460,6 +463,9 @@ impl Shell {
                 s.open_dialog(w, cx);
                 s.save_keys(cx);
             }))
+            .on_action(
+                cx.listener(|s, _: &OpenSettings, _, cx| s.open_settings(crate::settings_nav::Section::Appearance, cx)),
+            )
             .on_action(cx.listener(|s, _: &CloseDialog, _, cx| s.close_dialog(cx)))
             .on_action(cx.listener(|s, _: &SwitcherNext, _, cx| {
                 let n = s.found(cx).len();

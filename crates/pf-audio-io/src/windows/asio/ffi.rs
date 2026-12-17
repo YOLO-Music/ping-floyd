@@ -261,6 +261,11 @@ impl Driver {
 
     /// The sample type of one input or output channel.
     pub(super) fn sample_type(&self, is_input: bool, channel: i32) -> Result<i32, Error> {
+        self.channel(is_input, channel).map(|(t, _)| t)
+    }
+
+    /// One input or output channel's sample type and name (nul-terminated in 32 bytes).
+    pub(super) fn channel(&self, is_input: bool, channel: i32) -> Result<(i32, String), Error> {
         let mut info = ChannelInfo {
             channel,
             is_input: i32::from(is_input),
@@ -271,7 +276,11 @@ impl Driver {
         };
         // SAFETY: the object is live; a valid in/out struct.
         check(unsafe { (self.v().channel_info)(self.raw(), &raw mut info) })?;
-        Ok(info.sample_type)
+        let end = info.name.iter().position(|&b| b == 0).unwrap_or(info.name.len());
+        Ok((
+            info.sample_type,
+            String::from_utf8_lossy(&info.name[..end]).trim().to_owned(),
+        ))
     }
 
     /// Asks for `infos`' channels at `frames` a half buffer; the driver fills in their buffers,

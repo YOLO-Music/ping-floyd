@@ -170,6 +170,8 @@ pub struct Engine {
     /// Protect on each call bus, as today's `makeBus` (one `ProtectParams`: the master shows the larger reduction).
     call_protect: Fx<Protect>,
     instrument_protect: Fx<Protect>,
+    /// This thread has made Strong noise suppression's one-time allocations.
+    warm: bool,
 }
 
 /// The core's side of the engine, on a normal thread.
@@ -216,6 +218,7 @@ impl Engine {
             instrument_bus: [0.0; 2 * MAX_BLOCK],
             call_protect: Fx::new(Protect::new(rate, protect.clone())),
             instrument_protect: Fx::new(Protect::new(rate, protect.clone())),
+            warm: false,
         };
         let controller = Controller {
             commands: commands_in,
@@ -460,6 +463,12 @@ impl Engine {
 impl AudioCallback for Engine {
     fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
         self.drain_commands();
+        if !self.warm && self.graph.strips.iter().any(Strip::has_denoise) {
+            // RNNoise's FFT plans are per thread: made the block its strip arrives (as the stream starts), not at
+            // its first frame of sound, mid-song
+            pf_dsp::Denoise::warm_thread();
+            self.warm = true;
+        }
         let frames = output.frames();
         let mut offset = 0;
         while offset < frames {

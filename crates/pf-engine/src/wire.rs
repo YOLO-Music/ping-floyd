@@ -193,6 +193,60 @@ pub enum Request {
         /// Recording.
         on: bool,
     },
+    /// A stereo source beside the device in aux slot `slot` (0 to [`crate::AUX`] − 1), which strips read as
+    /// [`InputSpec::Aux`]: an app's sound (Add app) or another device's input (the DAW strip's virtual cable). It runs
+    /// while a device is open, on a clock of its own (steered into the device's); `None` empties the slot. Answered by
+    /// [`EngineEvent::AuxRunning`], or `Failed { what: "aux", at: Some((slot, 0)) }` in the user's words.
+    Aux {
+        /// The slot.
+        slot: usize,
+        /// What plays into it.
+        source: Option<AuxSource>,
+    },
+    /// Friends, Hear, the app's sounds and the jam song on another device's output pair instead of the open
+    /// device's (`Monitor`'s `first_output` is then unused; `Monitor`'s `on` still holds). `None`: back on the open
+    /// device. It runs while a device is open; answered by [`EngineEvent::OutputRunning`], or
+    /// `Failed { what: "output" }`, which plays on the open device meanwhile.
+    Output {
+        /// Where.
+        output: Option<OutputSpec>,
+    },
+}
+
+/// What plays into an aux slot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AuxSource {
+    /// An app's sound by its process name as Add app saves it ("Spotify", an exe's name without `.exe`): its
+    /// whole process tree, found by its window when the slot starts (Windows 10 2004+: process loopback; never
+    /// Ping Floyd's own tree). On a Mac, `ScreenCaptureKit`'s app audio.
+    App {
+        /// The process name.
+        name: String,
+    },
+    /// Another device's input pair from `first_input` (one input plays on both sides): a virtual cable
+    /// (VB-CABLE, `BlackHole`) or an interface's Loopback endpoint, never exclusive on Windows.
+    #[serde(rename_all = "camelCase")]
+    Device {
+        /// Where it's listed.
+        backend: BackendKind,
+        /// Its id as listed.
+        id: String,
+        /// The pair's first input.
+        first_input: usize,
+    },
+}
+
+/// Another device's output pair, for [`Request::Output`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputSpec {
+    /// Where it's listed.
+    pub backend: BackendKind,
+    /// Its id as listed (a Windows audio output endpoint, a Core Audio device).
+    pub id: String,
+    /// The pair's first output (one output gets both sides mixed).
+    pub first_output: usize,
 }
 
 /// One armed strip.
@@ -323,12 +377,29 @@ pub enum EngineEvent {
     },
     /// Something asked couldn't be done; `reason` is the underlying error.
     Failed {
-        /// What was asked: "open", "devices", "insert", "editor", "strips", "request", "measure" or "state".
+        /// What was asked: "open", "devices", "insert", "editor", "strips", "request", "measure", "state", "aux"
+        /// or "output".
         what: String,
-        /// The strip and slot it was about, if any.
+        /// The strip and slot it was about, if any; for "aux", the aux slot and 0.
         at: Option<(usize, usize)>,
         /// Why.
         reason: String,
+        /// For "insert": the uid of the plug-in that failed, so it marks the slot only if that plug-in still sits
+        /// there (a failure can land after a move or a replace).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uid: Option<String>,
+    },
+    /// An aux slot's source runs (again, after a device open).
+    AuxRunning {
+        /// The slot.
+        slot: usize,
+        /// The app's or the device's name.
+        name: String,
+    },
+    /// The output on another device runs (again, after a device open).
+    OutputRunning {
+        /// The device's name.
+        name: String,
     },
 }
 
@@ -416,6 +487,18 @@ pub struct DeviceEntry {
     pub sample_rates: Vec<u32>,
     /// Buffer sizes in frames it really delivers.
     pub buffer_sizes: Vec<u32>,
+    /// Its inputs' names where the driver gives them (ASIO, Core Audio; empty on Windows audio, whose endpoint is
+    /// the name): [`loopback_pair`] finds an interface's Loopback in them.
+    #[serde(default)]
+    pub input_names: Vec<String>,
+}
+
+/// The first input of a device's Loopback pair by its inputs' names (an interface's "Loopback 1" and "Loopback 2",
+/// "Loop-back L/R"): where the DAW strip goes. `None` when no two inputs side by side are named so.
+#[must_use]
+pub fn loopback_pair(names: &[String]) -> Option<usize> {
+    let looped = |n: &String| n.to_lowercase().contains("loop");
+    names.windows(2).position(|w| looped(&w[0]) && looped(&w[1]))
 }
 
 /// One strip: its input, mix and 15 slots.
@@ -458,6 +541,8 @@ pub enum InputSpec {
     Mono(usize),
     /// This channel and the next.
     Stereo(usize),
+    /// Aux slot `n`'s pair ([`Request::Aux`]): silence while it has no source.
+    Aux(usize),
 }
 
 /// A strip's mix (pf-audio's [`Mix`], in dB).
@@ -585,6 +670,10 @@ impl InputSpec {
             // No interface has 65,536 channels: an absurd one saturates to a channel the device lacks (silence).
             Self::Mono(c) => InputRoute::Mono(u16::try_from(c).unwrap_or(u16::MAX)),
             Self::Stereo(c) => InputRoute::Stereo(u16::try_from(c).unwrap_or(u16::MAX - 1)),
+            // a slot past the last reads past the edge's channels: silence
+            Self::Aux(k) => InputRoute::Stereo(
+                u16::try_from(crate::edge::AUX_BASE + 2 * k.min(crate::edge::AUX)).unwrap_or(u16::MAX - 1),
+            ),
         }
     }
 }
@@ -763,6 +852,96 @@ mod tests {
             assert_eq!(read::<Request>(&mut input).unwrap().as_ref(), Some(m));
         }
         assert_eq!(read::<Request>(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn aux_sources_and_the_output_elsewhere_round_trip() {
+        let sent = [
+            Request::Aux {
+                slot: 1,
+                source: Some(super::AuxSource::App { name: "Spotify".into() }),
+            },
+            Request::Aux {
+                slot: 0,
+                source: Some(super::AuxSource::Device {
+                    backend: BackendKind::Wasapi,
+                    id: "{0.0.1.00000000}.{cable}".into(),
+                    first_input: 0,
+                }),
+            },
+            Request::Aux { slot: 2, source: None },
+            Request::Output {
+                output: Some(super::OutputSpec {
+                    backend: BackendKind::Wasapi,
+                    id: "{0.0.0.00000000}.{speakers}".into(),
+                    first_output: 0,
+                }),
+            },
+            Request::Output { output: None },
+        ];
+        let mut pipe = Vec::new();
+        for m in &sent {
+            write(&mut pipe, m).unwrap();
+        }
+        let mut input = pipe.as_slice();
+        for m in &sent {
+            assert_eq!(read::<Request>(&mut input).unwrap().as_ref(), Some(m));
+        }
+    }
+
+    #[test]
+    fn an_insert_failure_carries_its_uid_and_older_events_read_without_one() {
+        let failed = EngineEvent::Failed {
+            what: "insert".into(),
+            at: Some((0, 1)),
+            reason: "gone".into(),
+            uid: Some("ABCD".into()),
+        };
+        let text = serde_json::to_string(&failed).unwrap();
+        assert!(text.contains(r#""uid":"ABCD""#), "{text}");
+        assert_eq!(serde_json::from_str::<EngineEvent>(&text).unwrap(), failed);
+        // without one it's as before, so an older reader takes it and it reads back
+        let other = EngineEvent::Failed {
+            what: "open".into(),
+            at: None,
+            reason: "busy".into(),
+            uid: None,
+        };
+        let none = serde_json::to_string(&other).unwrap();
+        assert!(!none.contains("uid"), "{none}");
+        assert_eq!(serde_json::from_str::<EngineEvent>(&none).unwrap(), other);
+    }
+
+    #[test]
+    fn the_loopback_pair_is_found_by_its_inputs_names() {
+        let names = |n: &[&str]| n.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            super::loopback_pair(&names(&["Mic 1", "Mic 2", "Loopback 1", "Loopback 2"])),
+            Some(2)
+        );
+        assert_eq!(
+            super::loopback_pair(&names(&["In 1", "LOOP-BACK L", "Loop-back R"])),
+            Some(1)
+        );
+        assert_eq!(
+            super::loopback_pair(&names(&["Loopback", "In 2"])),
+            None,
+            "one alone isn't a pair"
+        );
+        assert_eq!(super::loopback_pair(&[]), None);
+    }
+
+    #[test]
+    fn an_aux_input_reads_its_slot_past_the_device_and_past_the_last_slot_silence() {
+        use pf_audio::InputRoute;
+        let base = crate::edge::AUX_BASE as u16;
+        assert_eq!(super::InputSpec::Aux(0).to_route(), InputRoute::Stereo(base));
+        assert_eq!(super::InputSpec::Aux(3).to_route(), InputRoute::Stereo(base + 6));
+        assert_eq!(
+            super::InputSpec::Aux(9).to_route(),
+            InputRoute::Stereo(base + 8),
+            "no slot: no channel"
+        );
     }
 
     #[test]
