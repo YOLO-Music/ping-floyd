@@ -58,7 +58,14 @@ impl MeFile {
 /// A picture file's bytes as a profile picture: a 128 px square from its middle, a JPEG data URL (~10 KB; profiles.ts
 /// `avatarFrom`). An error says why it couldn't be read.
 pub fn avatar_from(bytes: &[u8]) -> Result<String, image::ImageError> {
-    let img = image::load_from_memory(bytes)?;
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    // a phone's photo is stored sideways with an EXIF orientation: turn it upright first
+    let orientation = decoder.orientation()?;
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
     let s = img.width().min(img.height());
     let square = img.crop_imm((img.width() - s) / 2, (img.height() - s) / 2, s, s);
     let small = square
@@ -100,6 +107,37 @@ mod tests {
             "only the middle: no red at the edge ({edge:?})"
         );
         assert!(avatar_from(b"not a picture").is_err());
+    }
+
+    #[test]
+    fn a_phone_photo_is_turned_upright_by_its_exif_orientation() {
+        use image::ImageEncoder as _;
+        // 200×100: red on top, blue below, stored with "rotate 90° clockwise" (EXIF orientation 6)
+        let img = image::RgbImage::from_fn(200, 100, |_, y| {
+            if y < 50 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        // a little-endian TIFF header and one IFD entry: 0x0112 Orientation, SHORT, 1, value 6
+        let exif = [
+            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mut png = Vec::new();
+        let mut enc = image::codecs::png::PngEncoder::new(&mut png);
+        enc.set_exif_metadata(exif.to_vec()).unwrap();
+        enc.write_image(img.as_raw(), 200, 100, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let url = avatar_from(&png).unwrap();
+        let b64 = url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        let back = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(b64).unwrap())
+            .unwrap()
+            .into_rgb8();
+        // upright, the top is on the right: blue left, red right
+        let (left, right) = (back.get_pixel(10, 20), back.get_pixel(118, 110));
+        assert!(left[2] > 200 && left[0] < 60, "left is blue ({left:?})");
+        assert!(right[0] > 200 && right[2] < 60, "right is red ({right:?})");
     }
 
     #[test]

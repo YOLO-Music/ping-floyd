@@ -23,13 +23,20 @@ use tracing_subscriber::fmt::writer::MakeWriterExt as _;
 /// Logs to stderr and to `<settings>/logs/` (ADR-053).
 // shortcut: one plain file, no rotation (5 x 5 MB); add it with the first real logging.
 fn init_logging(settings: &Path) -> anyhow::Result<()> {
+    use tracing_subscriber::{
+        filter::LevelFilter, filter::Targets, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+    };
     let logs = settings.join("logs");
     std::fs::create_dir_all(&logs)?;
     let file = std::fs::File::create(logs.join("pf-next.log"))?;
-    tracing_subscriber::fmt()
+    // libwebrtc's ICE noise (failed sends on VPN candidates…) drowned our own lines: only its errors (#1069)
+    let only = Targets::new()
+        .with_default(LevelFilter::INFO)
+        .with_target("libwebrtc", LevelFilter::ERROR);
+    let out = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr.and(Arc::new(file)))
-        .with_ansi(false)
-        .init();
+        .with_ansi(false);
+    tracing_subscriber::registry().with(out).with(only).init();
     Ok(())
 }
 
@@ -73,10 +80,12 @@ fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse. No auto-apply:
     // a downloaded package installs only through Restart to update, after the updater's signature check.
-    velopack::VelopackApp::build()
-        .set_auto_apply_on_startup(false)
-        .on_before_uninstall_fast_callback(|_| pf_desktop::autostart::remove())
-        .run();
+    let app = velopack::VelopackApp::build().set_auto_apply_on_startup(false);
+    // Velopack has the uninstall hook on Windows only (the Mac's login item goes with the app)
+    #[cfg(windows)]
+    let app = app.on_before_uninstall_fast_callback(|_| pf_desktop::autostart::remove());
+    let mut app = app;
+    app.run();
     // the plug-in scan's child: load one bundle, list what it offers, exit (pf_plugins::scan_bundle runs it)
     let mut raw = std::env::args_os().skip(1);
     if raw.next().is_some_and(|a| a == pf_desktop::mixer::engine::SCAN_ARG) {

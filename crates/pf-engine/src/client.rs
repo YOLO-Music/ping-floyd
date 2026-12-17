@@ -93,6 +93,7 @@ struct State {
     /// The jam room's last `JamSong` and `JamLoop` (the transport itself isn't resent: a restart stops it).
     jam_song: Option<Request>,
     jam_loop: Option<Request>,
+    jam_click: Option<Request>,
 }
 
 struct Inner {
@@ -496,7 +497,11 @@ impl State {
             }
             Request::JamSong { .. } => self.jam_song = Some(request.clone()),
             Request::JamLoop { .. } => self.jam_loop = Some(request.clone()),
-            Request::Devices { .. }
+            Request::JamClick { .. } => self.jam_click = Some(request.clone()),
+            // a restart ends a take: it isn't armed again
+            Request::JamArm { .. }
+            | Request::JamRecord { .. }
+            | Request::Devices { .. }
             | Request::OpenEditor { .. }
             | Request::Measure { .. }
             | Request::JamPlay { .. }
@@ -523,6 +528,7 @@ impl State {
         all.extend(self.device.clone());
         all.extend(self.jam_song.clone());
         all.extend(self.jam_loop.clone());
+        all.extend(self.jam_click.clone());
         all
     }
 
@@ -960,7 +966,7 @@ mod tests {
             song(1.0),
             Request::JamLoop { span: Some((0.0, 9.0)) },
             song(0.5),
-            Request::JamPlay { from: 3.0 },
+            Request::JamPlay { from: 3.0, lead: 0.0 },
             Request::JamSeek { to: 4.0 },
         ] {
             state.apply(&r);

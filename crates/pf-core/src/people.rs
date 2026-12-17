@@ -515,7 +515,6 @@ mod tests {
             guest: false,
             ears: crate::Ears::default(),
             devices: Vec::new(),
-            clip: false,
         }
     }
 
@@ -671,6 +670,11 @@ mod tests {
             Some("Reaper")
         );
         assert_eq!(daw_of(&["Ableton Live 12 Suite.exe"]), Some("Ableton Live"));
+        assert_eq!(
+            daw_of(&["/Applications/Ableton Live 12 Suite.app/Contents/MacOS/Live"]),
+            Some("Ableton Live"),
+            "the Mac's path, whose process is only Live"
+        );
         assert_eq!(daw_of(&["FL64.exe"]), Some("FL Studio"));
         assert_eq!(daw_of(&["Reason 13"]), Some("Reason"));
         assert_eq!(daw_of(&["ardour-8.4"]), Some("Ardour"));

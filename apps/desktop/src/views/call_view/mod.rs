@@ -139,16 +139,6 @@ fn chip(text: &'static str) -> gpui::Div {
 /// The marks after a name: you, their mic, Mute for me, Connecting…, their delay and bars.
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
     let mut out = Vec::new();
-    // first, so a narrow row never cuts who is recording
-    if t.clip {
-        out.push(
-            chip("● clip buffer on")
-                .id(SharedString::from(format!("{key}-clip-{}", t.id.0)))
-                .role(Role::Image)
-                .aria_label("Keeps a clip buffer of this call")
-                .into_any_element(),
-        );
-    }
     if t.you {
         out.push(div().text_color(rgb(MUTED)).child("you").into_any_element());
     }
@@ -491,8 +481,7 @@ pub(super) struct VoiceUi {
     ring_pop: Option<Entity<RingPop>>,
     /// The Add voice channel dialog's name field.
     voice_name: Option<Entity<TextInput>>,
-    /// Where cues go; `None` plays nothing (tests, and until there is an output).
-    /// shortcut: unset until #994's engine can play a one-shot sound (asked on #978); `cues::sound` makes the samples
+    /// Where cues go: the engine's `call::Cues`; `None` plays nothing (tests, and without an engine).
     pub(super) cue_out: Option<Box<dyn FnMut(Cue)>>,
 }
 

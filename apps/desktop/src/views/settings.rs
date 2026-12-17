@@ -220,9 +220,7 @@ impl Shell {
 
         let body = match section {
             Section::Appearance => self.appearance(&this, &hex),
-            Section::Notifications => card("Notifications")
-                .child("Notification settings come with the notifications work (#998); the bell's link lands here.")
-                .into_any_element(),
+            Section::Notifications => card("Notifications").child(self.notify_section(cx)).into_any_element(),
             Section::App => self.app_section(&this),
             Section::Channels => self.channels_section(&this),
             Section::People => self.people_section(&this),

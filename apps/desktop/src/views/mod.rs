@@ -18,6 +18,8 @@ mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod dms;
+mod effects;
+mod notify;
 mod people;
 mod profile;
 mod rich;
@@ -270,7 +272,7 @@ pub struct Shell {
     saved: Saved,
     room: RoomVm,
     chat: Rc<ChatVm>,
-    people: PeopleVm,
+    people: Rc<PeopleVm>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
     joining: Option<Joining>,
@@ -352,6 +354,8 @@ pub struct Shell {
     compose: composer::Compose,
     /// The member list, your status, the person card, your profile and conversations (#998).
     people_ui: people::PeopleUi,
+    /// Notifications, the unread look and the room effects (#998).
+    notify_ui: notify::NotifyUi,
 }
 
 impl Shell {
@@ -458,11 +462,14 @@ impl Shell {
             }
         })
         .detach();
+        let mut cue_out: Option<Box<dyn FnMut(call_model::cues::Cue)>> = None;
         if let Some(crate::call::CallView {
             mut speaking,
             mut links,
+            cues,
         }) = w.call
         {
+            cue_out = Some(Box::new(move |c| cues.play(&call_model::cues::sound(c, 48_000))));
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
@@ -498,7 +505,7 @@ impl Shell {
             saved,
             room: RoomVm::default(),
             chat: Rc::default(),
-            people: PeopleVm::default(),
+            people: Rc::default(),
             share,
             voice_ui: call_view::VoiceUi::default(),
             joining: None,
@@ -557,7 +564,9 @@ impl Shell {
             os_dark: false,
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
+            notify_ui: notify::NotifyUi::new(&w.settings, cx),
         };
+        shell.voice_ui.cue_out = cue_out;
         shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
@@ -571,6 +580,13 @@ impl Shell {
     }
 
     fn set_room(&mut self, v: RoomVm, cx: &mut Context<Self>) {
+        // what a bug report needs: each phase change and voice join or leave (#1069)
+        if v.phase != self.room.phase {
+            tracing::info!("room phase: {:?}", v.phase);
+        }
+        if v.call.voice != self.room.call.voice {
+            tracing::info!("voice: {:?} -> {:?}", self.room.call.voice, v.call.voice);
+        }
         if v.phase == Phase::Joined {
             self.switching = None;
             self.adding = false;
@@ -616,6 +632,7 @@ impl Shell {
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
         let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         self.chat = Rc::new(v.clone());
+        self.notify_chat(cx);
         self.dms_changed();
         let now = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if now.is_none() || now != was {
@@ -646,11 +663,12 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        self.keep_my_name(&v, cx);
         self.voice_roster(&v);
         if in_voice(&self.people) && !in_voice(&v) {
             self.left_voice();
         }
-        self.people = v;
+        self.people = Rc::new(v);
         cx.notify();
     }
 
@@ -680,6 +698,12 @@ impl Shell {
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
+            Event::Effects(e) => self.notify_ui.fx.play(&e),
+            Event::Babytalk(on) => {
+                self.notify_ui.fx.baby(on);
+                self.announcer
+                    .say(if on { "Baby talk is on." } else { "Baby talk is over." });
+            }
         }
         cx.notify();
     }
@@ -824,6 +848,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.baby_frame();
         if let Some(file) = self.bench_log.take() {
             // the first render is the first interactive frame
             if let Err(e) = write_bench_line(&file, self.started) {
@@ -842,6 +867,7 @@ impl Render for Shell {
             };
             window.focus(&field, cx);
         }
+        self.notify_frame(window, cx);
         self.settle_dialog_focus(window, cx);
         let dark = !matches!(window.appearance(), gpui::WindowAppearance::Light);
         if dark != self.os_dark || self.prefs.theme() == crate::palette::Theme::System {
@@ -850,9 +876,9 @@ impl Render for Shell {
         }
         // zoom: spacing and inherited text sizes follow the rem size
         window.set_rem_size(px(16. * self.prefs.zoom_pct() as f32 / 100.));
-        let title = match (&self.current, self.entered) {
-            (Some(room), true) => format!("{room} - {APP_NAME}"),
-            _ => APP_NAME.to_string(),
+        let (title, bar) = match (&self.current, self.entered) {
+            (Some(room), true) => (format!("{room} - {APP_NAME}"), room.clone()),
+            _ => (APP_NAME.to_string(), APP_NAME.to_string()),
         };
         if title != self.title {
             window.set_window_title(&title);
@@ -865,13 +891,6 @@ impl Render for Shell {
         } else {
             self.render_join(cx).into_any_element()
         };
-        let bar = crate::widgets::title_bar::title_bar(
-            self.current
-                .clone()
-                .filter(|_| self.entered)
-                .unwrap_or_else(|| APP_NAME.into()),
-            window,
-        );
         let body = if in_room {
             div()
                 .size_full()
@@ -916,7 +935,7 @@ impl Render for Shell {
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
             .flex()
             .flex_col()
-            .child(bar)
+            .child(crate::widgets::title_bar::title_bar(bar, window))
             .child(div().flex_1().min_h(px(0.)).child(body));
         Self::on_shortcut_actions(root, cx)
             .children(pill)
@@ -924,6 +943,7 @@ impl Render for Shell {
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
+            .children(self.render_effects(window))
             .children(confirm)
             .children(viewer)
     }

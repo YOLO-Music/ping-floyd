@@ -15,6 +15,7 @@ macro_rules! icons {
 
 icons!(
     "arrow-left",
+    "bell-off",
     "chevron-down",
     "chevron-right",
     "copy",

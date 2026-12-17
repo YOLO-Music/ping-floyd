@@ -9,7 +9,6 @@ use pf_proto::{AdminReq, MemberId, Voice};
 
 use super::ears::{Ears, Track};
 
-pub mod clip;
 pub mod cues;
 mod ring;
 pub use ring::{RING_MS, RingVm, Ringing, can_ring, ring_vm};
@@ -181,8 +180,6 @@ pub struct TileVm {
     pub connecting: bool,
     pub mic: Mic,
     pub muted_for_me: bool,
-    /// "● clip buffer on".
-    pub clip: bool,
     /// "42 ms", with `bars` and its tooltip; only for a friend we have a call with.
     pub delay: Option<String>,
     pub bars: Option<u8>,
@@ -410,7 +407,6 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         connecting: with_me && !p.is_me && link.is_none(),
         mic: Mic::of(muted, deafened),
         muted_for_me: !p.is_me && p.ears.muted,
-        clip: p.clip,
         delay: link.map(|l| format!("{} ms", l.delay_ms())),
         bars: link.map(Link::bars),
         tip: link.map(Link::tip),
@@ -548,7 +544,6 @@ pub(super) mod tests {
             guest: false,
             devices: Vec::new(),
             ears: pf_core::Ears::default(),
-            clip: false,
         }
     }
 
@@ -686,7 +681,6 @@ pub(super) mod tests {
         r.members[1].muted = true;
         r.members[0].ears.muted = true;
         r.members[1].ears.muted = true;
-        r.members[1].clip = true;
         let feed = CallFeed {
             speaking: [MemberId(1)].into(),
             links: [(MemberId(2), GOOD)].into(),
@@ -695,7 +689,6 @@ pub(super) mod tests {
         };
         let s = call_screen(&r, &feed).unwrap();
         let (ann, bob) = (&s.tiles[0], &s.tiles[1]);
-        assert!(!ann.clip && bob.clip, "the clip buffer shows on its keeper's tile");
         assert!(ann.speaking && !bob.speaking);
         assert_eq!((ann.mic, bob.mic), (Mic::Muted, Mic::Deafened));
         assert_eq!(bob.mic.label(), Some("Deafened"));

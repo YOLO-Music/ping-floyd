@@ -37,7 +37,8 @@ impl Shell {
             .child(
                 super::frame::icon_btn("pins-btn", "pin", "Pinned messages", None)
                     .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
-            );
+            )
+            .child(self.render_header_tools(cx));
         let messages = self.render_messages(cx);
         let mut chat = div()
             .size_full()
@@ -63,6 +64,7 @@ impl Shell {
             .as_ref()
             .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w))
             .cloned();
+        self.read_dm_if_seen(window);
         let chat = match dm {
             Some(d) => self.render_dm(&d, cx).into_any_element(),
             None => chat.into_any_element(),
@@ -75,12 +77,14 @@ impl Shell {
         };
         let sidebar = self.render_sidebar(cx);
         let members = self.render_member_column(cx);
+        let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);
         div()
             .size_full()
             .relative()
             .flex()
+            .on_key_down(keys)
             .bg(rgb(p.bg))
             .child(sidebar)
             .child(div().flex_1().min_w(px(0.)).h_full().child(main))

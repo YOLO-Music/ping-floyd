@@ -5,22 +5,19 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement as _, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb,
-    uniform_list,
+    App, ElementId, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// Runs when a row is chosen (clicked, or Enter on the selected one), as opposed to merely moved to.
 type OnPick = Option<OnSelect>;
 
-#[allow(clippy::too_many_arguments)]
 fn row(
     id: &SharedString,
     i: usize,
     count: usize,
     label: SharedString,
-    content: AnyElement,
     selected: bool,
     on_select: &OnSelect,
     pick: &OnPick,
@@ -29,7 +26,7 @@ fn row(
     div()
         .id((id.clone(), i))
         .role(Role::ListBoxOption)
-        .aria_label(label)
+        .aria_label(label.clone())
         .aria_position_in_set(i + 1)
         .aria_size_of_set(count)
         .aria_selected(selected)
@@ -40,12 +37,12 @@ fn row(
             }
         })
         .px_2()
-        .min_h(px(24.))
+        .h(px(24.))
         .flex()
         .items_center()
         .rounded(px(4.))
         .when(selected, |d| d.bg(rgb(crate::palette::current().row)))
-        .child(content)
+        .child(label)
 }
 
 /// The index after pressing Up or Down on `selected`, or `None` for any other key.
@@ -127,39 +124,9 @@ pub fn list_picking(
     let rows = items
         .iter()
         .enumerate()
-        .map(|(i, l)| {
-            row(
-                &id,
-                i,
-                items.len(),
-                l.clone(),
-                l.clone().into_any_element(),
-                selected == Some(i),
-                &on_select,
-                &pick,
-            )
-        })
+        .map(|(i, l)| row(&id, i, items.len(), l.clone(), selected == Some(i), &on_select, &pick))
         .collect::<Vec<_>>();
     container(id, label, items.len(), selected, &on_select, &pick).children(rows)
-}
-
-/// Like [`list`], with each row drawn by its own element (icons, badges); the names are what a screen reader reads.
-pub fn list_rich(
-    id: impl Into<SharedString>,
-    label: &str,
-    items: Vec<(SharedString, AnyElement)>,
-    selected: Option<usize>,
-    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    let id: SharedString = id.into();
-    let on_select: OnSelect = Rc::new(on_select);
-    let count = items.len();
-    let rows = items
-        .into_iter()
-        .enumerate()
-        .map(|(i, (l, c))| row(&id, i, count, l, c, selected == Some(i), &on_select, &None))
-        .collect::<Vec<_>>();
-    container(id, label, count, selected, &on_select, &None).children(rows)
 }
 
 /// A scrolling list of `count` rows of which only the visible ones are built; `label_of` names row `i`.
@@ -188,7 +155,6 @@ pub fn virtual_list(
                         i,
                         count,
                         label_of(i),
-                        label_of(i).into_any_element(),
                         selected == Some(i),
                         &rows_select,
                         &None,

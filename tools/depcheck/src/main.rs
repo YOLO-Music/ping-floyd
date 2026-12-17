@@ -17,7 +17,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("pf-audio-io", &["pf-audio"]),
     ("pf-plugins", &[]),
     ("pf-rtc", &["pf-audio", "pf-proto"]),
-    ("pf-engine", &["pf-audio", "pf-audio-io", "pf-plugins"]),
+    ("pf-engine", &["pf-audio", "pf-audio-io", "pf-plugins", "pf-files"]), // pf-files: the jam engine decodes songs (#1065)
     ("pf-capture", &[]),
     ("pf-mac", &[]),
     ("pf-relay", &["pf-proto"]),
@@ -37,7 +37,10 @@ const UNSAFE_OK: &[&str] = &[
 ];
 
 /// Single files elsewhere that may allow `unsafe_code`, each one OS call (ADR-051).
-const UNSAFE_FILES: &[&str] = &["apps/desktop/src/widgets/a11y.rs"]; // Win32 SystemParametersInfoW
+const UNSAFE_FILES: &[&str] = &[
+    "apps/desktop/src/widgets/a11y.rs",    // Win32 SystemParametersInfoW
+    "apps/desktop/src/single_instance.rs", // Win32 named mutex + finding the first window (#1081)
+];
 
 /// Edges between our crates that the table forbids, as "a -> b".
 fn bad_edges(pairs: &[(String, Vec<String>)]) -> Vec<String> {

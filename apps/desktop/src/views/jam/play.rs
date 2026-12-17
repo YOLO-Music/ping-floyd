@@ -47,7 +47,7 @@ impl Player {
 
     /// Play from sample `from`.
     pub fn play(&self, from: f64) {
-        self.send(&Request::JamPlay { from });
+        self.send(&Request::JamPlay { from, lead: 0.0 });
     }
 
     /// Stop where it is.

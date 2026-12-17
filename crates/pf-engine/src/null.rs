@@ -30,6 +30,10 @@ pub(crate) const LOOPBACK: &str = "null-loopback";
 /// One that makes listing devices fail as busy while it's open, as an ASIO driver does.
 pub(crate) const LISTS_BUSY: &str = "null-lists-busy";
 
+/// A null device whose id ends so runs only at 44.1 kHz (a driver another app holds there): asked for 48 it refuses
+/// with its rate, and the engine converts (#1078). `null-44k`, `null-loopback-44k`.
+pub(crate) const AT_44K: &str = "-44k";
+
 /// Open [`LISTS_BUSY`] streams.
 static BUSY: AtomicUsize = AtomicUsize::new(0);
 
@@ -84,8 +88,11 @@ impl Backend for Null {
         if device.0 == SLOW_OPEN {
             std::thread::sleep(Duration::from_millis(500));
         }
+        if device.0.ends_with(AT_44K) && config.sample_rate.0 != 44_100 {
+            return Err(Error::Rate(Some(44_100)));
+        }
         let busy = device.0 == LISTS_BUSY;
-        let loopback = device.0 == LOOPBACK;
+        let loopback = device.0.starts_with(LOOPBACK);
         let frames = config.buffer.frames();
         let rate = config.sample_rate.0.max(1);
         let halt = Arc::new(AtomicBool::new(false));

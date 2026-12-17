@@ -1,8 +1,8 @@
 //! The window's frame, as today's app draws it (renderer/style.css `.app`): the sidebar (room name, channels, the voice panel
 //! and your row) and the member list. The rooms rail is `rail.rs`; the main column is the chat or the call (`room.rs`).
 use gpui::{
-    Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, rgb,
+    Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder as _, px, rgb,
 };
 use pf_core::Command;
 
@@ -74,18 +74,6 @@ pub(super) fn badge(n: u32) -> gpui::Div {
         .child(n.to_string())
 }
 
-/// The unread pill on the sidebar's left edge (today's `.channel.unread::before`), for a row inside the list's padding.
-pub(super) fn unread_pill() -> gpui::Div {
-    div()
-        .absolute()
-        .left(px(-16.))
-        .top(px(12.))
-        .w(px(4.))
-        .h(px(8.))
-        .rounded_r(px(4.))
-        .bg(rgb(pal().text))
-}
-
 impl Shell {
     /// Whether we are an admin of the room we're in.
     pub(super) fn me_in_voice(&self) -> Option<String> {
@@ -149,56 +137,7 @@ impl Shell {
                 })
             });
 
-        // like Discord: unread names bright and bold with a pill on the edge, mentions a red count, a draft a pencil
-        let channels: Vec<(SharedString, gpui::AnyElement)> = self
-            .chat
-            .channels
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let draft = self.has_draft(&c.name);
-                let pencil = if draft { " ✎" } else { "" };
-                let label = match (c.mentions, c.unread) {
-                    (0, 0) => format!("# {}{pencil}", c.name),
-                    (0, _) => format!("# {}{pencil} •", c.name),
-                    (n, _) => format!("# {}{pencil} ({n})", c.name),
-                };
-                let unread = (c.unread > 0 || c.mentions > 0) && i != self.channel;
-                let bright = unread || i == self.channel;
-                let row = div()
-                    .relative()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .py(px(5.))
-                    .when(unread, |d| d.child(unread_pill()))
-                    .child(icon("hash", 18., rgb(p.muted)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_color(rgb(if bright { p.text } else { p.muted }))
-                            .when(unread, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
-                            .child(c.name.clone()),
-                    )
-                    .when(draft, |d| d.child(icon("pencil", 14., rgb(p.muted))))
-                    .when(c.mentions > 0, |d| d.child(badge(c.mentions)));
-                (SharedString::from(label), row.into_any_element())
-            })
-            .collect();
-        let tc = this.clone();
-        let channel_list =
-            crate::widgets::list_rich("channels", "Channels", channels, Some(self.channel), move |i, _, cx| {
-                tc.update(cx, |s, cx| {
-                    s.people_ui.dm = None;
-                    s.voice_ui.show_chat = true;
-                    s.pane = super::Pane::Chat;
-                    s.open_channel(i, cx);
-                })
-                .ok();
-            });
+        let channel_list = self.render_channels(cx);
         let voice_list = self.render_voice_list(cx);
         let jam_on = self.pane == super::Pane::Jam;
         let jam_row = crate::widgets::a11y::focus_ring(div().id("jam-room"))
