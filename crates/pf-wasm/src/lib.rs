@@ -4,6 +4,8 @@
 mod address;
 #[cfg(target_arch = "wasm32")]
 mod browser;
+#[cfg(target_arch = "wasm32")]
+mod calls;
 
 pub use address::room_url;
 #[cfg(target_arch = "wasm32")]
@@ -136,6 +138,7 @@ mod tests {
             profile: None,
             guest: true,
             devices: vec![],
+            clip: false,
             ears: pf_core::Ears::default(),
         };
         let v = to_value(&p).unwrap();

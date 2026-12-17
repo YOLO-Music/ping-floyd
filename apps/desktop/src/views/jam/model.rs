@@ -757,8 +757,8 @@ pub fn mute_op(t: &Track) -> Value {
     json!({ "do": "track", "track": t.id, "mute": !t.mute })
 }
 
-/// The transport. The playhead runs on the wall clock: shortcut: no engine is wired to the app yet; read pf-engine's
-/// shm `(sample_pos, host_ns)` feed instead once the jam engine lands (#1023).
+/// The transport: play state and where it started. While the engine plays the song its playhead is the engine's
+/// (`play::Player`); this clock stands in when no device is open.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Transport {
     pub pos: f64,

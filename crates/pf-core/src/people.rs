@@ -515,6 +515,7 @@ mod tests {
             guest: false,
             ears: crate::Ears::default(),
             devices: Vec::new(),
+            clip: false,
         }
     }
 

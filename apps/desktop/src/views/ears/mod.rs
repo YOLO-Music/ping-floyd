@@ -239,7 +239,9 @@ pub fn card_voice(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64
     let ears = p.ears;
     let graph = feed.delays.get(id).and_then(|log| delay_graph(log, now_ms, CARD_MS));
     Some(CardVoiceVm {
-        delay: feed.links.get(id).map(|l| format!("{} ms", l.delay_ms())),
+        delay: (feed.links.get(id))
+            .filter(|l| l.connected)
+            .map(|l| format!("{} ms", l.delay_ms())),
         jam_tip: graph.as_ref().is_some_and(|g| g.avg() > TIP_MS),
         graph,
         volume: (p.voice != Voice::Out).then(|| fader(p, ears, Track::Voice, feed.instruments_off)),

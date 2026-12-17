@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div, px, rgb,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div, px, rgb,
 };
 use pf_core::chat::compose::{Mark, Marks};
 use pf_core::chat::drafts::{Drafts, Recall, down_moves, right_edits, slow_down_restores, up_recalls};
@@ -195,7 +195,7 @@ impl Shell {
             return;
         };
         self.compose.drafts.set(&room, &channel, text, now_ms());
-        if let Err(e) = std::fs::write(&self.compose.file, self.compose.drafts.to_json()) {
+        if let Err(e) = crate::rooms::write_atomic(&self.compose.file, self.compose.drafts.to_json().as_bytes()) {
             tracing::warn!("keeping the draft: {e}");
         }
     }
@@ -354,20 +354,6 @@ impl Shell {
         self.open_menu("Message box", at, items, window, cx);
     }
 
-    fn more_menu(&mut self, ed: &Entity<Editor>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let active = ed.read(cx).active();
-        let items = MORE
-            .iter()
-            .map(|&(mark, label, k)| {
-                let ed = ed.clone();
-                MenuItem::new(label, move |w, cx| format(&ed, mark, w, cx))
-                    .checked(active & mark.bit() != 0)
-                    .hint(key_hint(k))
-            })
-            .collect();
-        self.open_menu("More formatting", at, items, window, cx);
-    }
-
     /// The emoji picker: into the box, or a reaction to `key`.
     pub(super) fn open_picker(&mut self, react: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
@@ -503,7 +489,7 @@ impl Shell {
         let mut col = div().flex().flex_col();
         if self.compose.bar {
             let active = self.message.read(cx).active();
-            col = col.child(format_bar("format-bar", &self.message, active, &cx.weak_entity()));
+            col = col.child(format_bar("format-bar", &self.message, active));
         }
         let aa = tool("aa", "Formatting", "Aa", self.compose.bar).on_click(cx.listener(|s, _, w, cx| {
             s.compose.bar = !s.compose.bar;
@@ -536,8 +522,8 @@ impl Shell {
     }
 }
 
-/// The Aa bar's buttons, then the ⋯ menu's rows: (mark, label, what it shows, shortcut).
-const BAR: [(Mark, &str, &str, &str); 7] = [
+/// The Aa bar's toggles, every mark on the surface: (mark, label, what it shows, shortcut).
+const BAR: [(Mark, &str, &str, &str); 13] = [
     (Mark::Bold, "Bold", "B", "B"),
     (Mark::Italic, "Italic", "I", "I"),
     (Mark::Underline, "Underline", "U", "U"),
@@ -545,15 +531,12 @@ const BAR: [(Mark, &str, &str, &str); 7] = [
     (Mark::Code, "Code", "</>", "E"),
     (Mark::Link, "Link", "Link", "K"),
     (Mark::Ul, "Bulleted list", "•", "Shift+8"),
-];
-const MORE: [(Mark, &str, &str); 7] = [
-    (Mark::Ol, "Numbered list", "Shift+7"),
-    (Mark::Block, "Code block", "Shift+C"),
-    (Mark::Quote, "Quote", "Shift+9"),
-    (Mark::Spoiler, "Spoiler", ""),
-    (Mark::H1, "Heading 1", ""),
-    (Mark::H2, "Heading 2", ""),
-    (Mark::H3, "Heading 3", ""),
+    (Mark::Ol, "Numbered list", "1.", "Shift+7"),
+    (Mark::Block, "Code block", "{ }", "Shift+C"),
+    (Mark::Quote, "Quote", "❝", "Shift+9"),
+    (Mark::Spoiler, "Spoiler", "▒", ""),
+    (Mark::H1, "Heading 1", "H1", ""),
+    (Mark::H2, "Heading 2", "H2", ""),
 ];
 
 fn key_hint(k: &str) -> String {
@@ -571,18 +554,14 @@ fn format(ed: &Entity<Editor>, mark: Mark, window: &mut Window, cx: &mut App) {
     window.focus(&ed.focus_handle(cx), cx);
 }
 
-/// The Aa bar over a box: its marks as toggles (pressed where the caret is), then ⋯ for the rest.
-pub(super) fn format_bar(
-    id: &'static str,
-    ed: &Entity<Editor>,
-    active: Marks,
-    this: &WeakEntity<Shell>,
-) -> gpui::Stateful<gpui::Div> {
+/// The Aa bar over a box: every mark a toggle, pressed where the caret is.
+pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -> gpui::Stateful<gpui::Div> {
     let mut bar = div()
         .id(id)
         .role(Role::Toolbar)
         .aria_label("Formatting")
         .flex()
+        .flex_wrap()
         .gap_1()
         .px_2()
         .bg(rgb(PANEL));
@@ -594,13 +573,7 @@ pub(super) fn format_bar(
                 .on_click(move |_, w, cx| format(&ed, mark, w, cx)),
         );
     }
-    let (ed, this) = (ed.clone(), this.clone());
-    bar.child(
-        tool("More formatting", "More formatting", "⋯", false).on_click(move |e: &ClickEvent, w, cx| {
-            let ed = ed.clone();
-            this.update(cx, |s, cx| s.more_menu(&ed, e.position(), w, cx)).ok();
-        }),
-    )
+    bar
 }
 
 /// A small toggle button: one fixed name, its pressed state on the surface.
