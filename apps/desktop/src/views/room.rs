@@ -96,6 +96,7 @@ impl Shell {
                     format!(" — {topic}")
                 }
             )))
+            .children(self.render_stage(cx))
             .child(div().flex_1().min_h(px(0.)).child(messages));
         if let Some((channel, key)) = failed {
             let t = this.clone();
@@ -131,6 +132,7 @@ impl Shell {
             .child(channel_list)
             .child("People")
             .child(people_list)
+            .child(self.render_share_buttons(cx))
             .child(leave);
         let t = this.clone();
         side = side.child(update_box(&self.update, move |_, cx| {
@@ -139,6 +141,13 @@ impl Shell {
         if reconnecting {
             side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
         }
-        div().size_full().flex().child(side).child(main)
+        let dialogs = self.render_share_dialogs(cx);
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .child(side)
+            .child(main)
+            .children(dialogs)
     }
 }

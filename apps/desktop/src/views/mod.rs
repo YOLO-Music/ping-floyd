@@ -2,6 +2,7 @@
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
 mod join;
 mod room;
+mod share;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -36,6 +37,10 @@ pub struct Wiring {
     pub people: watch::Receiver<PeopleVm>,
     /// One-off things (toasts).
     pub events: mpsc::UnboundedReceiver<Event>,
+    /// Screen share and camera.
+    pub share: pf_core::ShareCore,
+    /// Their previews.
+    pub previews: crate::capture::Previews,
     /// The update flow (the Velopack one, or the fake).
     pub updater: Box<dyn Updater>,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
@@ -98,6 +103,11 @@ fn problem_text(address: &str, p: &Problem) -> String {
 fn retry_text(attempt: u32) -> String {
     let wait = 2u64.pow(attempt.saturating_sub(1).min(6)).min(60);
     format!("Could not connect. Trying again in {wait} s…")
+}
+
+/// Whether the roster has us in a voice channel.
+fn in_voice(p: &PeopleVm) -> bool {
+    p.members.iter().any(|m| m.is_me && m.voice != pf_proto::Voice::Out)
 }
 
 /// The index of the message whose key is `key` (the highlighted row follows the message, not its place).
@@ -182,6 +192,7 @@ pub struct Shell {
     room: RoomVm,
     chat: Vec<ChannelView>,
     people: PeopleVm,
+    share: share::ShareView,
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
     current: Option<String>,
@@ -292,6 +303,7 @@ impl Shell {
         })
         .detach();
 
+        let share = share::ShareView::start(w.share, w.previews, cx);
         let mut shell = Self {
             commands: w.commands,
             server: w.server,
@@ -299,6 +311,7 @@ impl Shell {
             room: RoomVm::default(),
             chat: Vec::new(),
             people: PeopleVm::default(),
+            share,
             joining: None,
             current: None,
             current_url: None,
@@ -357,6 +370,7 @@ impl Shell {
             tracing::warn!("forgetting the deleted room: {e}");
         }
         if matches!(v.phase, Phase::Idle | Phase::Failed(_) | Phase::Removed(_)) {
+            self.left_voice();
             self.joining = None;
             self.current = None;
             self.entered = false;
@@ -404,6 +418,9 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        if in_voice(&self.people) && !in_voice(&v) {
+            self.left_voice();
+        }
         self.people = v;
         cx.notify();
     }
