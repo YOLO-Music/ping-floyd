@@ -1,0 +1,157 @@
+//! The OS glue the shell calls (#1031): the app menu, the Dock or taskbar badge, permissions and Start with the
+//! computer. One API for every OS; `mac.rs` is the Mac half, and off Mac each call does nothing yet (Windows' halves
+//! come with #997 and #998). Attention (the Dock bounce, the taskbar flash) is GPUI's own `window.request_attention()`:
+//! both OSes, and only while the window isn't active.
+use gpui::App;
+pub use pf_mac::{Access, LoginItem};
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::{launched_at_login, permission, set_app_menu, set_badge, set_start_with_computer, start_with_computer};
+
+/// The unread mark on the Dock or taskbar icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Badge {
+    /// Nothing unread.
+    None,
+    /// Something unread, with no mention or direct message.
+    Dot,
+    /// Unread mentions and direct messages.
+    Count(u32),
+}
+
+impl Badge {
+    /// A count of unread mentions and DMs wins; else a dot for any other unread.
+    pub fn from_unread(mentions: u32, other_unread: bool) -> Self {
+        match (mentions, other_unread) {
+            (0, false) => Self::None,
+            (0, true) => Self::Dot,
+            (n, _) => Self::Count(n),
+        }
+    }
+
+    /// Its text on the Dock icon and beside the menu bar icon: `""`, `•` or the count (at most 999).
+    pub fn label(self) -> String {
+        match self {
+            Self::None => String::new(),
+            Self::Dot => "•".into(),
+            Self::Count(n) => n.min(999).to_string(),
+        }
+    }
+}
+
+/// A permission the app may need, and where to allow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    /// The microphone (joining voice).
+    Mic,
+    /// The camera.
+    Camera,
+    /// Screen and system audio recording (sharing).
+    Screen,
+    /// Start with the computer, when macOS wants the user's approval (`LoginItem::NeedsApproval`).
+    LoginItem,
+}
+
+/// Plain words saying where to allow `what`, for a notice beside the thing that needed it.
+pub fn how_to_allow(what: Permission) -> String {
+    let app = crate::APP_NAME;
+    if !cfg!(target_os = "macos") {
+        return format!("Allow {app} in your system's privacy settings.");
+    }
+    match what {
+        Permission::Mic => format!(
+            "{app} may not use your microphone, so friends hear silence. Allow it in System Settings › Privacy & Security › Microphone, then join again."
+        ),
+        Permission::Camera => {
+            format!("Camera access is off. Allow {app} in System Settings › Privacy & Security › Camera.")
+        }
+        Permission::Screen => format!(
+            "macOS doesn't let {app} record your screen or its sound. Allow it in System Settings › Privacy & Security › Screen & System Audio Recording, then share again."
+        ),
+        Permission::LoginItem => {
+            format!("macOS needs your OK: turn {app} on in System Settings › General › Login Items.")
+        }
+    }
+}
+
+/// Opens the System Settings pane where `what` is allowed. Does nothing off Mac.
+pub fn open_settings(what: Permission, cx: &App) {
+    if cfg!(target_os = "macos") {
+        cx.open_url(settings_url(what));
+    }
+}
+
+/// System Settings' pane for each (macOS 13+ still takes the old preference-pane ids).
+fn settings_url(what: Permission) -> &'static str {
+    match what {
+        Permission::Mic => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        Permission::Camera => "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
+        Permission::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        Permission::LoginItem => "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+    }
+}
+
+/// Puts the app menu in the menu bar. Windows has none.
+#[cfg(not(target_os = "macos"))]
+pub fn set_app_menu(_cx: &mut App) {}
+
+/// Shows `badge` on the Dock icon. Does nothing off Mac yet.
+#[cfg(not(target_os = "macos"))]
+pub fn set_badge(_badge: Badge) {}
+
+/// Whether the app may use `what` now. Only reads it: the first use asks. Always allowed off Mac yet.
+#[cfg(not(target_os = "macos"))]
+pub fn permission(_what: Permission) -> Access {
+    Access::Allowed
+}
+
+/// Whether the app starts with the computer. Off off Mac yet.
+#[cfg(not(target_os = "macos"))]
+pub fn start_with_computer() -> LoginItem {
+    LoginItem::Off
+}
+
+/// Turns Start with the computer on or off; it launches hidden (see `launched_at_login`). Not built off Mac yet.
+#[cfg(not(target_os = "macos"))]
+pub fn set_start_with_computer(_on: bool) -> Result<LoginItem, String> {
+    Err("Start with the computer isn't built on this system yet.".into())
+}
+
+/// Whether the OS started the app with the computer, so it opens hidden. Call while starting up.
+#[cfg(not(target_os = "macos"))]
+pub fn launched_at_login() -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn badge_is_a_count_else_a_dot() {
+        assert_eq!(Badge::from_unread(0, false), Badge::None);
+        assert_eq!(Badge::from_unread(0, true), Badge::Dot);
+        assert_eq!(Badge::from_unread(3, true), Badge::Count(3));
+        assert_eq!(
+            [Badge::None, Badge::Dot, Badge::Count(12), Badge::Count(5000)].map(Badge::label),
+            ["", "•", "12", "999"]
+        );
+    }
+
+    #[test]
+    fn each_permission_says_where() {
+        for (what, pane) in [
+            (Permission::Mic, "Microphone"),
+            (Permission::Camera, "Camera"),
+            (Permission::Screen, "Screen & System Audio Recording"),
+            (Permission::LoginItem, "Login Items"),
+        ] {
+            if cfg!(target_os = "macos") {
+                assert!(how_to_allow(what).contains(pane), "{what:?}");
+            }
+            assert!(settings_url(what).starts_with("x-apple.systempreferences:"));
+        }
+    }
+}

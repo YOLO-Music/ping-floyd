@@ -1,0 +1,132 @@
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{MainThreadMarker, msg_send};
+use objc2_app_kit::NSApplication;
+use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio, AVMediaTypeVideo};
+use objc2_core_graphics::CGPreflightScreenCaptureAccess;
+use objc2_foundation::{NSAppleEventManager, NSError, NSString};
+
+use crate::{Access, LoginItem};
+
+#[link(name = "ServiceManagement", kind = "framework")]
+unsafe extern "C" {}
+
+/// Sets the Dock icon's badge; `""` clears it. Does nothing off the main thread.
+pub fn set_dock_badge(label: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let label = (!label.is_empty()).then(|| NSString::from_str(label));
+    NSApplication::sharedApplication(mtm)
+        .dockTile()
+        .setBadgeLabel(label.as_deref());
+}
+
+/// Shows the standard About panel (name, version and icon from Info.plist). Does nothing off the main thread.
+pub fn show_about_panel() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    NSApplication::sharedApplication(mtm).orderFrontStandardAboutPanel(None);
+}
+
+/// Closes the key window the way its close button does, so the app's should-close hooks run (GPUI's
+/// `remove_window` skips them). Does nothing off the main thread or with no key window.
+pub fn close_key_window() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    if let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() {
+        window.performClose(None);
+    }
+}
+
+/// The microphone's (`camera` false) or the camera's status. Only reads it: never asks.
+pub fn media_access(camera: bool) -> Access {
+    // SAFETY: framework constants.
+    let Some(kind) = (unsafe { if camera { AVMediaTypeVideo } else { AVMediaTypeAudio } }) else {
+        return Access::NotAsked;
+    };
+    // SAFETY: audio and video are the two media types this accepts.
+    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(kind) } {
+        AVAuthorizationStatus::Authorized => Access::Allowed,
+        AVAuthorizationStatus::NotDetermined => Access::NotAsked,
+        _ => Access::Denied,
+    }
+}
+
+/// Screen and System Audio Recording: macOS answers only yes or no, so "not asked yet" reads as denied. Never asks.
+pub fn screen_access() -> Access {
+    if CGPreflightScreenCaptureAccess() {
+        Access::Allowed
+    } else {
+        Access::Denied
+    }
+}
+
+/// `SMAppService.mainApp` (macOS 13+), or None when the class is missing.
+fn main_app() -> Option<Retained<AnyObject>> {
+    let class = AnyClass::get(c"SMAppService")?;
+    // SAFETY: a class method that returns the app's own service object.
+    unsafe { msg_send![class, mainAppService] }
+}
+
+/// The login item's status.
+pub fn login_item() -> LoginItem {
+    let Some(app) = main_app() else {
+        return LoginItem::NotFound;
+    };
+    // SAFETY: `status` is an NSInteger property (SMAppServiceStatus).
+    let status: isize = unsafe { msg_send![&app, status] };
+    match status {
+        0 => LoginItem::Off,
+        1 => LoginItem::On,
+        2 => LoginItem::NeedsApproval,
+        _ => LoginItem::NotFound,
+    }
+}
+
+/// Adds the app to the user's Login Items (`register`), or removes it. Changes the user's real settings.
+pub fn set_login_item(on: bool) -> Result<(), String> {
+    let app = main_app().ok_or("Start with the computer needs macOS 13 or later")?;
+    // SAFETY: both take an NSError out-pointer, which `_` turns into the Result.
+    let done: Result<(), Retained<NSError>> = unsafe {
+        if on {
+            msg_send![&app, registerAndReturnError: _]
+        } else {
+            msg_send![&app, unregisterAndReturnError: _]
+        }
+    };
+    done.map_err(|e| e.localizedDescription().to_string())
+}
+
+/// Whether macOS opened the app as a login item. Only right while the app finishes launching (GPUI's `run` callback).
+pub fn launched_at_login() -> bool {
+    const OPEN_APPLICATION: u32 = u32::from_be_bytes(*b"oapp"); // kAEOpenApplication
+    const PROP_DATA: u32 = u32::from_be_bytes(*b"prdt"); // keyAEPropData
+    const LOGIN_ITEM: u32 = u32::from_be_bytes(*b"lgit"); // keyAELaunchedAsLogInItem
+    let Some(event) = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else {
+        return false;
+    };
+    // SAFETY: eventID is an AEEventID (FourCharCode) property; paramDescriptorForKeyword: takes an AEKeyword and returns
+    // an optional descriptor, whose enumCodeValue is an OSType. (Called by selector: the typed ones need CoreServices.)
+    unsafe {
+        let id: u32 = msg_send![&event, eventID];
+        let param: Option<Retained<AnyObject>> = msg_send![&event, paramDescriptorForKeyword: PROP_DATA];
+        id == OPEN_APPLICATION
+            && param.is_some_and(|p| {
+                let code: u32 = msg_send![&p, enumCodeValue];
+                code == LOGIN_ITEM
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Queries only: no prompt, no change. The real register and unregister are a hands-on check (#959).
+    #[test]
+    fn reads_statuses_without_asking() {
+        let _ = (media_access(false), media_access(true), screen_access());
+        let _ = login_item();
+        assert!(!launched_at_login()); // a test isn't a login item
+        set_dock_badge("1"); // off the main thread: does nothing
+        set_dock_badge("");
+        close_key_window();
+    }
+}

@@ -3,6 +3,7 @@ pub mod capture;
 pub mod jam_export;
 pub mod keys;
 pub mod mixer;
+pub mod platform;
 pub mod rooms;
 pub mod theme;
 pub mod update;

@@ -15,6 +15,7 @@ pf-capture = { path = "../../crates/pf-capture" }
 pf-core = { path = "../../crates/pf-core" }
 pf-engine = { path = "../../crates/pf-engine" }
 pf-plugins = { path = "../../crates/pf-plugins" }
+pf-mac = { path = "../../crates/pf-mac" }
 pf-proto = { path = "../../crates/pf-proto" }
 # the jam room's Export: the decoder and writers; rubato brings imports to 48 kHz
 pf-files = { path = "../../crates/pf-files" }
