@@ -37,7 +37,7 @@
     const q = new URLSearchParams(location.search);
     if (!core.ready || !q.has('open')) return;
     history.replaceState(null, '', location.pathname + location.hash);
-    if (q.get('to')) go({ kind: q.get('open'), to: q.get('to') });
+    if (q.get('to') && ['channel', 'dm'].includes(q.get('open'))) go({ kind: q.get('open'), to: q.get('to') });
   });
 
   function remind() {

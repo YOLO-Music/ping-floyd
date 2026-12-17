@@ -13,7 +13,7 @@ let seq = 0;
 // A message from the worker (a click on one) opens its target in this tab.
 let reg = null;
 if ('serviceWorker' in navigator && isSecureContext) {
-  navigator.serviceWorker.register('/sw.js', { scope: '/' }).then((r) => (reg = r), () => {});
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(() => navigator.serviceWorker.ready).then((r) => (reg = r), () => {}); // ready: the worker is active
   navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'open' && open(e.data.target));
 }
 
@@ -24,7 +24,7 @@ export function show({ title, body, target, silent = false }) {
   if (away() && permission.v === 'granted') {
     const tag = target ? `${target.kind}-${target.to}` : undefined;
     if (reg?.showNotification) {
-      reg.showNotification(title, { body, tag, silent, data: target }).catch(() => toast({ title, body, target }));
+      reg.showNotification(title, { body, tag, silent, renotify: !!tag && !silent, data: target }).catch(() => toast({ title, body, target }));
       return;
     }
     try {
