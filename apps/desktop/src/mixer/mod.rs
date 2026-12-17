@@ -3,12 +3,8 @@
 mod daw;
 pub mod engine;
 mod friends;
-<<<<<<< HEAD
-mod knob;
-||||||| 087182e6
-=======
 mod fx_install;
->>>>>>> origin/rewrite
+mod knob;
 pub(crate) mod look;
 mod meter;
 pub mod racks;
