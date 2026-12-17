@@ -29,10 +29,11 @@ pub trait ClipDecoder: Send {
 pub fn open_clip(path: &Path, from: f64, max_side: u32) -> Result<Box<dyn ClipDecoder>, String> {
     #[cfg(target_os = "macos")]
     return Ok(Box::new(pf_mac::ClipReader::open(path, from, max_side)?));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return Ok(Box::new(pf_win::ClipReader::open(path, from, max_side)?));
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (path, from, max_side);
-        // shortcut: Media Foundation (`IMFSourceReader`) in pf-win comes with #1304's Windows half
         Err("Video doesn't play here yet: download it".into())
     }
 }
@@ -42,7 +43,9 @@ pub fn open_clip(path: &Path, from: f64, max_side: u32) -> Result<Box<dyn ClipDe
 pub fn clip_sound(path: &Path, max_secs: u32) -> Result<Option<[Vec<f32>; 2]>, String> {
     #[cfg(target_os = "macos")]
     return pf_mac::clip_sound(path, max_secs);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return pf_win::clip_sound(path, max_secs);
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (path, max_secs);
         Err("Video doesn't play here yet: download it".into())
@@ -57,6 +60,22 @@ impl ClipDecoder for pf_mac::ClipReader {
 
     fn next_frame(&mut self) -> Option<Frame> {
         pf_mac::ClipReader::next_frame(self).map(|f| Frame {
+            at_ms: f.at_ms,
+            width: f.width,
+            height: f.height,
+            bgra: f.bgra,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl ClipDecoder for pf_win::ClipReader {
+    fn length(&self) -> f64 {
+        self.length
+    }
+
+    fn next_frame(&mut self) -> Option<Frame> {
+        pf_win::ClipReader::next_frame(self).map(|f| Frame {
             at_ms: f.at_ms,
             width: f.width,
             height: f.height,

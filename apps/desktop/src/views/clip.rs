@@ -52,11 +52,11 @@ fn clock(base: u64, since: Option<Instant>) -> u64 {
     base + since.map_or(0, |s| s.elapsed().as_millis() as u64)
 }
 
-/// Whether a video file plays in its card here: the formats the OS decoder reads (`AVFoundation` on the Mac; Media
-/// Foundation on Windows is #1304's other half).
+/// Whether a video file plays in its card here: the formats the OS decoder reads (`AVFoundation` on the Mac, Media
+/// Foundation on Windows).
 pub(super) fn plays_here(name: &str) -> bool {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    cfg!(target_os = "macos") && matches!(ext.as_deref(), Some("mp4" | "m4v" | "mov"))
+    cfg!(any(target_os = "macos", windows)) && matches!(ext.as_deref(), Some("mp4" | "m4v" | "mov"))
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
