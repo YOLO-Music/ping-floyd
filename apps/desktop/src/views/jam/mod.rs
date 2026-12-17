@@ -20,10 +20,10 @@ use std::time::Instant;
 
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, CursorStyle, DismissEvent, Entity, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, PathPromptOptions, PinchEvent, Pixels, Point, Render, Rgba, Role, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Toggled, Window, anchored, canvas, deferred, div, fill, point, prelude::*, px,
-    rgb, rgba, size,
+    Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, PathPromptOptions, PinchEvent, Pixels, Point, Render, Rgba, Role, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Toggled, Window, anchored, canvas, deferred, div, fill, point,
+    prelude::*, px, rgb, rgba, size,
 };
 use pf_core::Command;
 use pf_core::jam::edit::Edge;
@@ -43,8 +43,10 @@ use model::{
 
 use crate::jam_export::drag::{self, DragNote, DragOut};
 use crate::jam_export::{ExportFor, ExportPopover};
+use crate::mixer::look::{glow, lamp_text, light, line, mix, shadow, tint, well_color};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::icons::icon;
 use crate::widgets::{Menu, MenuItem, Slider, slider};
 
 const HEAD_W: f32 = 236.;
@@ -52,7 +54,12 @@ const HEAD_W: f32 = 236.;
 const INK: u32 = 0x001e_1f22;
 const LIT: u32 = 0x0089_b4fa;
 const CYCLE: u32 = 0x00f5_c542;
-const HEAD: u32 = 0x00f3_8ba8;
+const HEAD: u32 = 0x00ff_6b81;
+const GREEN: u32 = 0x0043_d17a;
+/// The LCD stays dark in every theme (a display, like the mixer's meter wells).
+const LCD_TEXT: u32 = 0x00df_f3ff;
+const LCD_BG: u32 = 0x000b_1a22;
+const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
 /// Track colors (today's `JAM_COLORS`): a track's own `color`, else one picked by its maker's name.
 const COLORS: [u32; 12] = [
     0x00ff_7b7b,
@@ -69,11 +76,11 @@ const COLORS: [u32; 12] = [
     0x00c7_ccd4,
 ];
 
-fn color_of(t: &model::Track) -> u32 {
+fn color_of(t: &model::Track, i: usize) -> u32 {
     let by =
         t.by.bytes()
             .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
-    COLORS[t.color.unwrap_or(by) % COLORS.len()]
+    COLORS[t.color.unwrap_or(by.wrapping_add(i)) % COLORS.len()]
 }
 
 /// `hex` at `a` (0–1) opacity.
@@ -227,6 +234,8 @@ pub struct JamView {
     drag: Option<Drag>,
     free: bool,
     moved: bool,
+    /// A track header lifted for reordering: its index, the pointer's y in the tracks, and where on the header it was grabbed.
+    reorder: Option<(usize, f32, f32)>,
     transport: Transport,
     cycle: Option<(f64, f64)>,
     cycle_on: bool,
@@ -305,6 +314,7 @@ impl JamView {
             drag: None,
             free: false,
             moved: false,
+            reorder: None,
             transport: Transport::default(),
             cycle: None,
             cycle_on: false,
@@ -389,6 +399,20 @@ impl JamView {
         .detach();
         self.export = Some(pop);
         cx.notify();
+    }
+
+    /// Moves track `from` to place `to` for everyone (the room's `order` change).
+    fn move_track(&mut self, from: usize, to: usize) {
+        let Some(s) = self.song.clone().filter(|_| !self.read_only()) else {
+            return;
+        };
+        if from == to || from >= s.tracks.len() || to >= s.tracks.len() {
+            return;
+        }
+        let mut ids: Vec<Value> = s.tracks.iter().map(|t| t.id.clone()).collect();
+        let id = ids.remove(from);
+        ids.insert(to, id);
+        self.send(JamCmd::Op(serde_json::json!({ "do": "order", "tracks": ids })));
     }
 
     fn solo_ids(&self) -> Vec<Value> {
@@ -1178,6 +1202,11 @@ impl JamView {
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((f, _, g)) = self.reorder {
+            self.reorder = Some((f, self.local(e.position).1 - RULER_H + self.y0, g));
+            cx.notify();
+            return;
+        }
         let Some(s) = self.song.clone() else { return };
         let (x, y) = self.local(e.position);
         let at = self.geo.at(x);
@@ -1230,6 +1259,14 @@ impl JamView {
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((f, py, _)) = self.reorder.take() {
+            if let Some(s) = self.song.clone() {
+                let to = drop_index(&rows(&s, self.vm.layout.size, &self.folders), f, py);
+                self.move_track(f, to);
+            }
+            cx.notify();
+            return;
+        }
         let Some(d) = self.drag.take() else { return };
         match d {
             Drag::Cycle {
@@ -1345,7 +1382,56 @@ fn lamp(
 ) -> gpui::Stateful<gpui::Div> {
     btn(id, label, tip)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .when(on, |d| d.bg(rgb(lit)).text_color(rgb(INK)))
+        .when(on, |d| {
+            d.bg(rgb(lit)).text_color(rgb(INK)).shadow(vec![glow(lit, 10., 0.4)])
+        })
+}
+
+/// An icon button in a bar well (34×30): lit as a lamp (tinted fill, ring, glow) while `on`. `tip` is its name.
+pub(super) fn ibtn(
+    id: impl Into<gpui::ElementId>,
+    name: &'static str,
+    tip: &str,
+    on: bool,
+    lit: u32,
+) -> gpui::Stateful<gpui::Div> {
+    let ink = if on { lamp_text(lit) } else { pal().text };
+    focus_ring(div().id(id))
+        .role(Role::Button)
+        .aria_label(SharedString::from(tip.to_owned()))
+        .focusable()
+        .tab_stop(true)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(34.))
+        .h(px(30.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .hover(|s| s.bg(tint(pal().text, 0.1)))
+        .when(on, |d| {
+            d.bg(tint(lit, 0.28))
+                .border_color(tint(lit, 0.85))
+                .shadow(vec![glow(lit, 12., 0.45)])
+        })
+        .child(icon(name, 17., rgb(ink)))
+}
+
+/// A dark well the bar's controls sit in.
+fn bar_well() -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded(px(9.))
+        .bg(rgb(well_color()))
+        .border_1()
+        .border_color(rgb(line()))
+        .shadow(vec![shadow(1., 3., if light() { 0.15 } else { 0.35 }, true)])
 }
 
 type Step = fn(&Song, &BTreeSet<String>, f64) -> Vec<Value>;
@@ -1514,6 +1600,7 @@ impl JamView {
                 self.plays_everyone,
                 LIT,
             )
+            .flex_none()
             .on_click(cx.listener(|s, _, _, cx| {
                 s.plays_everyone = !s.plays_everyone;
                 if !s.plays_everyone && s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
@@ -1532,6 +1619,7 @@ impl JamView {
                 click_on,
                 LIT,
             )
+            .flex_none()
             .on_click(cx.listener(|s, _, _, cx| {
                 if s.vm.together.click.is_some() {
                     s.send(JamCmd::StopClick);
@@ -1555,15 +1643,32 @@ impl JamView {
             div()
                 .id("jam-together-status")
                 .role(Role::Status)
+                .flex_none()
+                .min_w(px(0.))
+                .max_w(px(210.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(11.))
                 .text_color(rgb(pal().muted))
                 .child(line)
                 .into_any_element(),
         );
         if let Some((song, text)) = &self.join_offer {
             let song = song.clone();
-            out.push(div().child(text.clone()).into_any_element());
+            out.push(
+                div()
+                    .flex_none()
+                    .min_w(px(0.))
+                    .max_w(px(180.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(12.))
+                    .child(text.clone())
+                    .into_any_element(),
+            );
             out.push(
                 btn("jam-join", "Join", "Open the song and play it with everyone")
+                    .flex_none()
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.join_offer = None;
                         s.join_wait = Some(song.clone());
@@ -1583,21 +1688,6 @@ impl JamView {
         let (can_undo, can_redo, pending) = open.map_or((false, false, 0), |o| (o.can_undo, o.can_redo, o.pending));
         let playing = self.transport.playing();
         let news = open.map_or(0, |o| o.news.len());
-        let lcd = div()
-            .id("jam-lcd")
-            .role(Role::Status)
-            .aria_label(SharedString::from(format!("Bar {bar}, beat {beat}")))
-            .flex()
-            .gap_3()
-            .px_3()
-            .py_0p5()
-            .rounded_md()
-            .bg(rgb(0x0011_111b))
-            .text_color(rgb(0x00a6_e3a1))
-            .child(format!("{bar}.{beat}.{sub}"))
-            .child(clock(pos))
-            .child(format!("{} BPM", s.bpm))
-            .child(format!("{}/4", s.beats));
         // the tempo and meter are the song's, for everyone (the room waits them out during a take)
         let (bpm, beats) = (s.bpm, s.beats);
         let edit = |id: &'static str, label: &'static str, tip: &'static str, field: &'static str, by: f64| {
@@ -1606,9 +1696,17 @@ impl JamView {
             } else {
                 (beats, 1.0, 12.0)
             };
-            btn(id, label, tip)
-                .px_1()
+            focus_ring(div().id(id))
+                .role(Role::Button)
+                .aria_label(SharedString::from(tip))
+                .focusable()
+                .tab_stop(true)
+                .px(px(3.))
+                .text_size(px(14.))
+                .text_color(tint(LCD_TEXT, 0.55))
+                .hover(|d| d.text_color(rgb(LCD_TEXT)))
                 .when(self.read_only(), |d| d.opacity(0.4))
+                .child(label)
                 .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                     let k = if e.modifiers().shift { 10.0 } else { 1.0 };
                     let to = (now.round() + by * k).clamp(lo, hi);
@@ -1620,26 +1718,149 @@ impl JamView {
                     cx.notify();
                 }))
         };
-        let tempo = div()
+        let field = |value: String, label: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .px(px(8.))
+                .child(
+                    div()
+                        .font_family(MONO)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(20.))
+                        .line_height(px(22.))
+                        .text_color(rgb(LCD_TEXT))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .line_height(px(10.))
+                        .text_color(tint(LCD_TEXT, 0.5))
+                        .child(label),
+                )
+        };
+        let hair = || div().w(px(1.)).h(px(28.)).bg(tint(LCD_TEXT, 0.14));
+        let lcd = div()
+            .id("jam-lcd")
+            .role(Role::Status)
+            .aria_label(SharedString::from(format!("Bar {bar}, beat {beat}")))
             .flex()
+            .flex_none()
             .items_center()
-            .gap_0p5()
-            .child(div().text_color(rgb(pal().muted)).pr_1().child("Tempo"))
-            .child(edit("jam-bpm-down", "−", "Tempo down (Shift: 10)", "bpm", -1.0))
-            .child(edit("jam-bpm-up", "+", "Tempo up (Shift: 10)", "bpm", 1.0))
-            .child(div().text_color(rgb(pal().muted)).pl_2().pr_1().child("Meter"))
-            .child(edit("jam-beats-down", "−", "Fewer beats in a bar", "beats", -1.0))
-            .child(edit("jam-beats-up", "+", "More beats in a bar", "beats", 1.0));
-        let mut row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
+            .h(px(42.))
+            .px(px(4.))
+            .rounded(px(9.))
+            .bg(rgb(LCD_BG))
+            .border_1()
+            .border_color(tint(0x00_0000, 0.5))
+            .shadow(vec![shadow(1., 4., 0.6, true)])
+            .child(field(format!("{bar}.{beat}.{sub}"), "BAR · BEAT"))
+            .child(hair())
+            .child(field(clock(pos)[..clock(pos).len() - 2].to_owned(), "TIME"))
+            .child(hair())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(edit("jam-bpm-down", "−", "Tempo down (Shift: 10)", "bpm", -1.0))
+                    .child(field(format!("{}", s.bpm), "BPM").px_0())
+                    .child(edit("jam-bpm-up", "+", "Tempo up (Shift: 10)", "bpm", 1.0)),
+            )
+            .child(hair())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(edit("jam-beats-down", "−", "Fewer beats in a bar", "beats", -1.0))
+                    .child(field(format!("{}/4", s.beats), "METER").px_0())
+                    .child(edit("jam-beats-up", "+", "More beats in a bar", "beats", 1.0)),
+            );
+        let mut rec = self.render_rec(cx).into_iter();
+        let (rec_btn, click, count_in, punch) = (rec.next(), rec.next(), rec.next(), rec.next());
+        let arms: Vec<_> = rec.collect();
+        let transport = bar_well()
+            .child(
+                ibtn("jam-start", "skip-back", "Go to the start (Home)", false, LIT).on_click(cx.listener(
+                    |s, _, _, cx| {
+                        s.seek(0.0);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                ibtn(
+                    "jam-play",
+                    if playing { "square" } else { "play" },
+                    "Play or stop (Space)",
+                    playing,
+                    GREEN,
+                )
+                .aria_toggled(if playing { Toggled::True } else { Toggled::False })
+                .on_click(cx.listener(|s, _, _, cx| s.play_stop(cx))),
+            )
+            .children(rec_btn)
+            .child(
+                ibtn("jam-cycle", "repeat", "Cycle (C)", self.cycle_on, CYCLE)
+                    .aria_toggled(if self.cycle_on { Toggled::True } else { Toggled::False })
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.toggle_cycle();
+                        cx.notify();
+                    })),
+            );
+        // the pane's width as last painted (timeline and heads): what fits in the first row
+        let w = f32::from(self.bounds.get().size.width) + HEAD_W;
+        let (wide, mid) = (w >= 1300., w >= 1050.);
+        let seg = |id: &'static str, icon_name: &'static str, tip: &str, on: bool| {
+            ibtn(id, icon_name, tip, on, LIT).aria_toggled(if on { Toggled::True } else { Toggled::False })
+        };
+        let click_well = bar_well().children(click).children(count_in).children(punch);
+        let zoom_well = bar_well()
+            .child(
+                ibtn("jam-zoom-out", "zoom-out", "Zoom out (Ctrl/⌘ + ←)", false, LIT)
+                    .on_click(cx.listener(|s, _, _, cx| s.zoom(1.0 / 1.5, cx))),
+            )
+            .child(
+                ibtn("jam-zoom-in", "zoom-in", "Zoom in (Ctrl/⌘ + →)", false, LIT)
+                    .on_click(cx.listener(|s, _, _, cx| s.zoom(1.5, cx))),
+            )
+            .child(
+                ibtn("jam-fit", "maximize-2", "Zoom to fit (Z)", false, LIT)
+                    .on_click(cx.listener(|s, _, _, cx| s.fit(cx))),
+            );
+        let mut files = bar_well();
+        if !self.read_only() {
+            files = files.child(
+                ibtn("jam-import", "download", "Import audio files as tracks", false, LIT)
+                    .on_click(cx.listener(|s, _, _, cx| s.import_picked(cx))),
+            );
+        }
+        if self.dir.is_some() {
+            files = files.child(
+                ibtn("jam-export", "upload", "Export the song", self.export.is_some(), LIT)
+                    .aria_toggled(if self.export.is_some() {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_export(cx))),
+            );
+        }
+        let strip = || {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px_2()
+                .h(px(54.))
+                .flex_none()
+                .overflow_hidden()
+        };
+        let mut row = strip()
             .bg(rgb(pal().panel))
             .child(
-                btn("jam-close", "‹ Songs", "Back to the songs").on_click(cx.listener(|s, _, _, _| {
+                ibtn("jam-close", "arrow-left", "Back to the songs", false, LIT).on_click(cx.listener(|s, _, _, _| {
                     if s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
                         s.send(JamCmd::LeavePlay); // the others play on
                     }
@@ -1649,77 +1870,69 @@ impl JamView {
                     s.send(JamCmd::Close);
                 })),
             )
-            .child(div().text_size(px(15.)).child(s.name.clone()))
-            .child(
-                btn("jam-start", "⏮", "Go to the start (Home)").on_click(cx.listener(|s, _, _, cx| {
-                    s.seek(0.0);
-                    cx.notify();
-                })),
-            )
-            .child(
-                btn(
-                    "jam-play",
-                    if playing { "■ Stop" } else { "▶ Play" },
-                    "Play or stop (Space)",
+            .when(wide, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .max_w(px(130.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(14.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(s.name.clone()),
                 )
-                .aria_toggled(if playing { Toggled::True } else { Toggled::False })
-                .on_click(cx.listener(|s, _, _, cx| s.play_stop(cx))),
-            )
-            .children(self.render_rec(cx))
+            })
+            .child(transport);
+        // the second row: what doesn't fit beside the display (the room's together lamps, the arms, and when narrow the click and zoom)
+        let mut sub = strip().h(px(38.)).border_t_1().border_color(rgb(line()));
+        if mid {
+            row = row.child(click_well);
+        } else {
+            sub = sub.child(click_well);
+        }
+        row = row
             .child(lcd)
-            .child(tempo)
-            .children(self.render_together(cx))
+            .child(div().flex_1().min_w(px(0.)))
             .child(
-                lamp("jam-cycle", "Cycle", "Cycle (C)", self.cycle_on, CYCLE).on_click(cx.listener(|s, _, _, cx| {
-                    s.toggle_cycle();
-                    cx.notify();
-                })),
+                bar_well()
+                    .child(
+                        ibtn("jam-undo", "undo-2", "Undo (Ctrl/⌘ + Z)", false, LIT)
+                            .when(!can_undo, |d| d.opacity(0.4))
+                            .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Undo))),
+                    )
+                    .child(
+                        ibtn("jam-redo", "redo-2", "Redo (Ctrl/⌘ + Shift + Z)", false, LIT)
+                            .when(!can_redo, |d| d.opacity(0.4))
+                            .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Redo))),
+                    ),
             )
             .child(
-                lamp("jam-follow", "Catch", "Follow the playhead", self.follow, LIT).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        s.follow = !s.follow;
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                lamp("jam-snap", "Snap", "Snap to beats (Alt or Shift: free)", self.snap, LIT).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        s.snap = !s.snap;
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(div().text_color(rgb(pal().muted)).child("Zoom"))
-            .child(
-                btn("jam-zoom-out", "−", "Zoom out (Ctrl/⌘ + ←)")
-                    .on_click(cx.listener(|s, _, _, cx| s.zoom(1.0 / 1.5, cx))),
-            )
-            .child(btn("jam-zoom-in", "+", "Zoom in (Ctrl/⌘ + →)").on_click(cx.listener(|s, _, _, cx| s.zoom(1.5, cx))))
-            .child(btn("jam-fit", "Fit", "Zoom to fit (Z)").on_click(cx.listener(|s, _, _, cx| s.fit(cx))))
-            .child(
-                btn("jam-undo", "↶", "Undo (Ctrl/⌘ + Z)")
-                    .when(!can_undo, |d| d.opacity(0.4))
-                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Undo))),
-            )
-            .child(
-                btn("jam-redo", "↷", "Redo (Ctrl/⌘ + Shift + Z)")
-                    .when(!can_redo, |d| d.opacity(0.4))
-                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Redo))),
+                bar_well()
+                    .child(
+                        seg("jam-follow", "locate-fixed", "Follow the playhead", self.follow).on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.follow = !s.follow;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        seg("jam-snap", "magnet", "Snap to beats (Alt or Shift: free)", self.snap).on_click(
+                            cx.listener(|s, _, _, cx| {
+                                s.snap = !s.snap;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
             );
-        if !self.read_only() {
-            row = row.child(
-                btn("jam-import", "Import…", "Import audio files as tracks")
-                    .on_click(cx.listener(|s, _, _, cx| s.import_picked(cx))),
-            );
+        sub = sub.children(arms).children(self.render_together(cx));
+        sub = sub.child(div().flex_1().min_w(px(0.)));
+        if mid {
+            row = row.child(zoom_well);
+        } else {
+            sub = sub.child(zoom_well);
         }
-        if self.dir.is_some() {
-            row = row.child(
-                lamp("jam-export", "Export…", "Export the song", self.export.is_some(), LIT)
-                    .on_click(cx.listener(|s, _, _, cx| s.toggle_export(cx))),
-            );
-        }
+        row = row.child(files);
         if news > 0 {
             row = row.child(
                 btn(
@@ -1727,13 +1940,22 @@ impl JamView {
                     format!("{news} new"),
                     "Step through what changed since you were here (N)",
                 )
+                .flex_none()
                 .on_click(cx.listener(|s, _, _, cx| s.next_change(cx))),
             );
         }
         if pending > 0 {
-            row = row.child(div().text_color(rgb(pal().muted)).child("Saving…"));
+            row = row.child(div().flex_none().text_color(rgb(pal().muted)).child("Saving…"));
         }
-        row
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(rgb(pal().panel))
+            .border_b_1()
+            .border_color(rgb(line()))
+            .child(row)
+            .child(sub)
     }
 
     /// The selection's tools on one row (Logic's region inspector): gain, fades, split, join, delete.
@@ -1842,17 +2064,34 @@ impl JamView {
         let mut col = div().relative().overflow_hidden().flex_1().min_h(px(0.));
         let view_h = f32::from(self.bounds.get().size.height);
         let ro = self.read_only();
+        // a lifted header follows the pointer while the others slide into the places they would take
+        let lifted = self.reorder.filter(|(f, ..)| *f < rows.len());
+        let slots: Vec<f32> = match lifted {
+            None => rows.iter().map(|r| r.y).collect(),
+            Some((f, py, _)) => {
+                let mut order: Vec<usize> = (0..rows.len()).filter(|k| *k != f).collect();
+                order.insert(drop_index(rows, f, py), f);
+                let mut y = 0.;
+                let mut out = vec![0.; rows.len()];
+                for k in order {
+                    out[k] = y;
+                    y += rows[k].h;
+                }
+                out
+            }
+        };
         for (i, (t, r)) in s.tracks.iter().zip(rows).enumerate() {
-            let top = r.y - self.y0;
+            let up = matches!(lifted, Some((f, ..)) if f == i);
+            let top = match lifted {
+                Some((f, py, g)) if f == i => py - g,
+                _ => slots[i],
+            } - self.y0;
+            let ry = r.y;
             if top + r.h < 0. || top > view_h {
                 continue;
             }
             let op = mute_op(t);
-            let who = if t.by.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", t.by)
-            };
+            let who = t.by.clone();
             let mute = lamp(
                 ("jam-mute", i),
                 "M",
@@ -1861,6 +2100,10 @@ impl JamView {
                 LIT,
             )
             .w(px(24.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
             .when(!ro, |d| {
                 d.on_click(cx.listener(move |s, _, _, _| s.send(JamCmd::Op(op.clone()))))
             });
@@ -1874,6 +2117,10 @@ impl JamView {
                 CYCLE,
             )
             .w(px(24.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
             .on_click(cx.listener(move |s, _, _, cx| {
                 if !s.solo.remove(&key) {
                     s.solo.insert(key.clone());
@@ -1924,8 +2171,44 @@ impl JamView {
                     .text_size(px(10.))
                     .child("REC")
             });
+            let grip = (!ro && s.tracks.len() > 1).then(|| {
+                div()
+                    .id(("jam-grip", i))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("Move {} (drag, or Up and Down)", t.name)))
+                    .focusable()
+                    .tab_stop(true)
+                    .flex_none()
+                    .w(px(10.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::OpenHand)
+                    .text_color(rgb(pal().muted))
+                    .child("⋮")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            let y = s.local(e.position).1 - RULER_H + s.y0;
+                            s.reorder = Some((i, y, y - ry));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
+                        match e.keystroke.key.as_str() {
+                            "up" => s.move_track(i, i.wrapping_sub(1)),
+                            "down" => s.move_track(i, i + 1),
+                            _ => return,
+                        }
+                        cx.stop_propagation();
+                    }))
+            });
+            let menu_ro = ro;
             col = col.child(
                 div()
+                    .id(("jam-head", i))
                     .absolute()
                     .left_0()
                     .top(px(top))
@@ -1936,8 +2219,27 @@ impl JamView {
                     .p_1()
                     .border_b_1()
                     .border_color(rgb(pal().row))
-                    .bg(rgb(pal().panel))
-                    .child(div().w(px(5.)).h_full().rounded_sm().bg(rgb(color_of(t))))
+                    .bg(rgb(if up { pal().row } else { pal().panel }))
+                    .when(up, |d| d.shadow(vec![shadow(4., 12., 0.4, false)]))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            if menu_ro {
+                                return;
+                            }
+                            let me = cx.weak_entity();
+                            let mv = |d: isize| {
+                                let me = me.clone();
+                                move |_: &mut Window, cx: &mut App| {
+                                    me.update(cx, |s, _| s.move_track(i, i.wrapping_add_signed(d))).ok();
+                                }
+                            };
+                            let items = vec![MenuItem::new("Move up", mv(-1)), MenuItem::new("Move down", mv(1))];
+                            s.open_menu("Track", e.position, items, w, cx);
+                        }),
+                    )
+                    .children(grip)
+                    .child(div().w(px(5.)).h_full().rounded_sm().bg(rgb(color_of(t, i))))
                     .child(
                         div()
                             .flex()
@@ -1951,8 +2253,24 @@ impl JamView {
                                     .items_center()
                                     .gap_1()
                                     .overflow_hidden()
-                                    .child(div().flex_shrink_0().child(t.name.clone()))
-                                    .child(div().flex_1().min_w(px(0.)).text_color(rgb(pal().muted)).child(who))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(13.))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(t.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_size(px(11.))
+                                            .text_right()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_color(rgb(pal().muted))
+                                            .child(who),
+                                    )
                                     .children(rec),
                             )
                             .child(
@@ -2080,6 +2398,15 @@ impl JamView {
     }
 }
 
+/// Where a lifted header lands: the number of other rows whose middle is above the pointer.
+fn drop_index(rows: &[Row], from: usize, y: f32) -> usize {
+    rows.iter()
+        .enumerate()
+        .filter(|(k, r)| *k != from && r.y + r.h / 2. < y)
+        .count()
+        .min(rows.len().saturating_sub(1))
+}
+
 /// What the canvas paints, taken by value (it runs after render).
 struct Paint {
     song: Rc<Song>,
@@ -2117,7 +2444,7 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let g = p.geo;
     let mut q = |r: Bounds<Pixels>, c: Rgba| window.paint_quad(fill(r, c));
-    q(a.r(0., 0., w, h), rgb(pal().deep));
+    q(a.r(0., 0., w, h), rgb(if light() { pal().bg } else { pal().deep }));
     q(a.r(0., 0., w, CYCLE_H + PUNCH_H), rgb(pal().panel));
     q(
         a.r(0., CYCLE_H + PUNCH_H, w, RULER_H - CYCLE_H - PUNCH_H),
@@ -2125,10 +2452,16 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     );
     q(a.r(0., RULER_H - 1., w, 1.), rgb(pal().row));
     // the grid: bars across the tracks, beats in the ruler
-    for (s, _, on_bar) in ticks(&p.song, &g) {
+    for (s, label, on_bar) in ticks(&p.song, &g) {
         let x = g.x(s) as f32;
         if on_bar {
-            q(a.r(x, RULER_H, 1., h - RULER_H), alpha(pal().row, 0.7));
+            // every 4th bar a step stronger
+            let k = if label.is_some_and(|n| (n - 1) % 4 == 0) {
+                1.0
+            } else {
+                0.55
+            };
+            q(a.r(x, RULER_H, 1., h - RULER_H), alpha(pal().row, k));
             q(
                 a.r(x, CYCLE_H + PUNCH_H, 1., RULER_H - CYCLE_H - PUNCH_H),
                 rgb(pal().muted),
@@ -2159,7 +2492,8 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             continue;
         }
         q(a.r(0., top + r.h - 1., w, 1.), rgb(pal().row));
-        let hue = color_of(t);
+        let hue = color_of(t, ti);
+        let tab = if t.mute { mix(hue, 0x0080_8080, 0.5) } else { hue };
         for (ci, c) in t.clips.iter().enumerate() {
             let (x0, x1) = (g.x(c.start), g.x(c.end()));
             if x1 < 0.0 || x0 > g.width {
@@ -2168,11 +2502,9 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             let span = (x0.max(0.0) as f32, x1.min(g.width) as f32);
             let (l, rr) = span;
             let bh = r.base - 3.;
-            q(
-                a.r(l, top + 1., rr - l, bh),
-                alpha(hue, if t.mute { 0.25 } else { 0.45 }),
-            );
-            q(a.r(l, top + 1., rr - l, NAME_H), alpha(hue, 0.95));
+            region_fill(&mut q, a.r(l, top + 1., rr - l, bh), hue, t.mute);
+            q(a.r(l, top + 1., rr - l, NAME_H), rgb(tab));
+            outline(&mut q, a.r(l, top + 1., rr - l, bh), alpha(hue, 0.85), 1.);
             let body = (top + 1. + NAME_H, bh - NAME_H);
             wave(&mut q, a, p, c, None, span, body);
             fades(&mut q, a, &g, c, span, body);
@@ -2208,9 +2540,34 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         q(r, alpha(LIT, 0.12));
         outline(&mut q, r, alpha(LIT, 0.8), 1.);
     }
-    let x = g.x(p.head) as f32;
+    let x = (g.x(p.head) as f32).round();
     if (0.0..=w).contains(&x) {
-        q(a.r(x, 0., 1.5, h), rgb(HEAD));
+        // a soft glow, the 1 px line, and its head sitting on the ruler (12×9, pointing down)
+        q(a.r(x - 3., 0., 7., h), alpha(HEAD, 0.1));
+        q(a.r(x, 0., 1., h), rgb(HEAD));
+        for i in 0..9 {
+            let hw = 12. - i as f32 * 1.25;
+            q(a.r(x + 0.5 - hw / 2., RULER_H - 9. + i as f32, hw, 1.), rgb(HEAD));
+        }
+    }
+}
+
+/// A region's body: a vertical gradient of its track colour (toward black in the dark themes, white in the light
+/// ones), drawn as 2 px bands; a muted track's at 40% of its colour.
+fn region_fill(q: &mut impl FnMut(Bounds<Pixels>, Rgba), r: Bounds<Pixels>, hue: u32, muted: bool) {
+    let hue = if muted { mix(hue, 0x0080_8080, 0.6) } else { hue };
+    let (to, k0, k1) = if light() {
+        (0x00ff_ffff, 0.55, 0.7)
+    } else {
+        (0x0000_0000, 0.3, 0.58)
+    };
+    let (top, h) = (f32::from(r.origin.y), f32::from(r.size.height));
+    let bands = (h / 2.).ceil().max(1.) as i32;
+    for i in 0..bands {
+        let y = i as f32 * 2.;
+        let c = mix(hue, to, k0 + (k1 - k0) * (y / h.max(1.)));
+        let band = Bounds::new(point(r.origin.x, px(top + y)), size(r.size.width, px((h - y).min(2.))));
+        q(band, rgb(c));
     }
 }
 
@@ -2256,6 +2613,8 @@ fn wave(
         let top = (f32::from(hi) / 127. * gain).clamp(-1., 1.);
         let bot = (f32::from(lo) / 127. * gain).clamp(-1., 1.);
         let (y0, y1) = (mid - top * hh / 2., mid - bot * hh / 2.);
+        // two passes: a light highlight half a pixel up, then the dark stroke
+        q(a.r(x as f32, y0 - 0.5, 1., (y1 - y0).max(1.)), alpha(0x00ff_ffff, 0.4));
         q(a.r(x as f32, y0, 1., (y1 - y0).max(1.)), alpha(INK, 0.75));
     }
 }
@@ -2335,7 +2694,8 @@ impl JamView {
             .on_action(cx.listener(|s, _: &Redo, _, _| s.send(JamCmd::Redo)))
             .on_action(cx.listener(|s, _: &Escape, _, cx| {
                 // one thing a press: a drag, a mark, a question, Export, then the selection
-                if s.drag.take().is_none()
+                if s.reorder.take().is_none()
+                    && s.drag.take().is_none()
                     && s.mark.take().is_none()
                     && s.ask.take().is_none()
                     && s.export.take().is_none()
@@ -2600,8 +2960,24 @@ mod tests {
             gain: 1.0,
             clips: Vec::new(),
         };
-        assert_eq!(color_of(&t(Some(2), "x")), COLORS[2]);
-        assert_eq!(color_of(&t(None, "Sam")), color_of(&t(None, "Sam")));
+        assert_eq!(color_of(&t(Some(2), "x"), 5), COLORS[2]);
+        // one maker's neighbouring tracks differ
+        assert_ne!(color_of(&t(None, "Sam"), 0), color_of(&t(None, "Sam"), 1));
         assert_eq!(alpha(0x0011_2233, 1.0), rgba(0x1122_33ff));
+    }
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::*;
+
+    #[test]
+    fn a_lifted_header_lands_after_the_rows_whose_middle_it_passed() {
+        let r = |y| Row { y, h: 100., base: 100. };
+        let rows = [r(0.), r(100.), r(200.)];
+        assert_eq!(drop_index(&rows, 0, 10.), 0);
+        assert_eq!(drop_index(&rows, 0, 160.), 1);
+        assert_eq!(drop_index(&rows, 0, 900.), 2);
+        assert_eq!(drop_index(&rows, 2, 10.), 0);
     }
 }
