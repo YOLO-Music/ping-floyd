@@ -200,6 +200,8 @@ pub enum JamCmd {
     /// Rebounce (#1134): a region's sound through its track's rack, rendered into `path` (WAV), goes up as a new take
     /// in the region's folder (`into`), at `start` for `length` samples.
     Rebounce {
+        /// The song it was rendered for: dropped if another is open now.
+        song: String,
         path: PathBuf,
         track: Value,
         into: Value,
@@ -868,12 +870,13 @@ impl JamState {
                 self.prefetch.done(&blob);
             }
             JamCmd::Rebounce {
+                song,
                 path,
                 track,
                 into,
                 start,
                 length,
-            } => self.rebounce(&path, &track, &into, start, length),
+            } => self.rebounce(&song, &path, &track, &into, start, length),
             JamCmd::MoveToDrive => self.move_to_drive(),
             JamCmd::CancelMove => self.cancel_move(),
             JamCmd::Discard(out) => self.discard(out),

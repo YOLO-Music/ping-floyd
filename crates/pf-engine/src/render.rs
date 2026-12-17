@@ -61,7 +61,12 @@ pub(crate) fn start(
 
 /// Says why `out` won't come.
 pub(crate) fn refuse(out: &Path, why: &str) {
-    let _ = std::fs::write(err_path(out), why);
+    // written beside it and renamed, so the app never reads it half-written
+    let mut part = err_path(out).into_os_string();
+    part.push(".part");
+    if std::fs::write(&part, why).is_ok() {
+        let _ = std::fs::rename(&part, err_path(out));
+    }
 }
 
 /// Where a render's failure is told.
@@ -109,10 +114,9 @@ pub(crate) fn render(
                 (0.0, 0.0)
             };
         }
-        if let Some(mut p) = Planar::try_new(&mut buf[..2 * n], n) {
-            for insert in &mut chain {
-                insert.process(&mut p);
-            }
+        let mut p = Planar::try_new(&mut buf[..2 * n], n).ok_or("a block of no frames")?;
+        for insert in &mut chain {
+            insert.process(&mut p);
         }
         let skip = latency.saturating_sub(pos).min(n);
         let (l, r) = buf[..2 * n].split_at(n);

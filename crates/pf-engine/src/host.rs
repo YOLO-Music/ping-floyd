@@ -357,7 +357,8 @@ impl Host {
             | Request::JamLoop { .. }
             | Request::JamClick { .. }
             | Request::JamRecord { .. } => self.jam.request(request),
-            Request::JamRender(r) => self.render(r),
+            // its plug-ins load here: marked slow, so the watchdog gives a heavy one its time
+            Request::JamRender(r) => self.slow(|h| h.render(r)),
             Request::JamArm { takes, adjust } => {
                 let strips = &self.strips;
                 let mono = |i: usize| strips.get(i).is_some_and(|s| matches!(s.input, InputSpec::Mono(_)));
