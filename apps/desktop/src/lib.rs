@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod call;
 pub mod capture;
 pub mod files;
+pub mod host;
 mod images;
 pub mod import;
 pub mod invite;
@@ -184,7 +185,13 @@ mod tests {
             }
         );
         let link = "pingfloyd://discord?proof=123456";
-        assert_eq!(Args::parse([link, "--mute-audio"].map(String::from)).unwrap().link.as_deref(), Some(link));
+        assert_eq!(
+            Args::parse([link, "--mute-audio"].map(String::from))
+                .unwrap()
+                .link
+                .as_deref(),
+            Some(link)
+        );
         assert!(Args::parse(["--bench-log".to_string()]).is_err());
         assert_eq!(
             Args::parse(["--profile", "b2"].map(String::from))
