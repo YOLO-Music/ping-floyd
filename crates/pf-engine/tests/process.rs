@@ -1856,3 +1856,33 @@ fn board_sounds_mix_on_the_output_pair_stop_by_handle_and_deafen_holds_them() {
     voices.stop_kind(Kind::Board);
     assert_eq!(played_settles(&mut played, 0.0), 0.0, "Leave stops them");
 }
+
+#[test]
+fn a_rebounce_waiting_for_an_engine_that_cannot_spawn_fails_at_once() {
+    let dir = state_dir("rebounce-nospawn");
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = Config {
+        exe: dir.join("no-such-engine"),
+        state_dir: dir.clone(),
+        args: Vec::new(),
+    };
+    let (client, notices) = Client::start(config).unwrap();
+    let engine = Engine(Some(client), dir.clone());
+    let client = engine.0.as_ref().unwrap();
+    let spawn_failed = |n: &Notice| matches!(n, Notice::SpawnFailed(_));
+    wait_for(&notices, Duration::from_secs(10), spawn_failed);
+    // it waits for the app to open a device; the Open tries the spawn again, and giving up fails what waits
+    client.send(&Request::JamRender(pf_engine::JamRender {
+        strip: 0,
+        source: dir.join("dry.wav"),
+        from: 0,
+        length: 4_800,
+        tail: 0,
+        out: dir.join("r.wav"),
+    }));
+    open_null(client);
+    wait_for(&notices, Duration::from_secs(10), spawn_failed);
+    assert!(appears(&dir.join("r.wav.err")), "the render was left waiting");
+    let why = std::fs::read_to_string(dir.join("r.wav.err")).unwrap();
+    assert!(why.contains("won't restart"), "{why}");
+}
