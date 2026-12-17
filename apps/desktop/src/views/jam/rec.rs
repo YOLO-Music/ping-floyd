@@ -7,10 +7,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, IntoElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, rgb};
-use pf_core::jam::files::take_file;
+use pf_core::jam::files::{dry_file, take_file};
 use pf_core::jam::pass::Span;
 use pf_core::jam::record::{self, Transport};
-use pf_core::jam::rules::RATE;
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::take::Sidecar;
 use pf_engine::{JamArmTake, JamTakeDone};
@@ -38,16 +37,21 @@ pub(super) struct Rec {
     pub(super) range: Option<(f64, f64)>,
     /// The count-in clicks until the playhead gets here, Click on or not (Logic's).
     click_until: Option<f64>,
+    /// Strip keys that keep a dry copy of their takes (today's Record a dry copy, #1121): the input before the rack,
+    /// on this computer only, to re-amp later.
+    dry: Vec<String>,
     phase: Phase,
 }
 
-/// What `rec.json` in the jam folder keeps across launches: Click, Count-in, and each song's arms.
+/// What `rec.json` in the jam folder keeps across launches: Click, Count-in, each song's arms and the dry copies.
 #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Kept {
     click: bool,
     count_in: u32,
     /// Song id → its arms (strip key, the track's id or none for a new track).
     songs: std::collections::BTreeMap<String, Vec<(String, Option<Value>)>>,
+    #[serde(default)]
+    dry: Vec<String>,
 }
 
 fn kept(dir: &std::path::Path) -> Kept {
@@ -64,7 +68,8 @@ enum Phase {
     Locking(Instant),
     Recording {
         takes: Vec<Take>,
-        punch_at: Option<f64>,
+        /// The engine ends it at the punch-out by itself.
+        punched: bool,
     },
     Stopping {
         takes: Vec<Take>,
@@ -76,6 +81,8 @@ struct Take {
     id: String,
     path: PathBuf,
     done: bool,
+    /// Its dry copy (it lands with the take, by the take's id).
+    dry: bool,
 }
 
 impl Rec {
@@ -92,6 +99,7 @@ impl JamView {
         self.rec.click = k.click;
         self.rec.count_in = k.count_in.min(2);
         self.rec.arms = song.and_then(|s| k.songs.get(s).cloned()).unwrap_or_default();
+        self.rec.dry = k.dry;
     }
 
     /// Keeps Click, Count-in and this song's arms for the next launch (written whole, then renamed).
@@ -102,6 +110,7 @@ impl JamView {
         let mut k = kept(dir);
         k.click = self.rec.click;
         k.count_in = self.rec.count_in;
+        k.dry.clone_from(&self.rec.dry);
         if self.rec.arms.is_empty() {
             k.songs.remove(song);
         } else {
@@ -216,36 +225,12 @@ impl JamView {
             self.send(JamCmd::Unlock);
             return Phase::Idle;
         }
-        let (mut takes, mut arm) = (Vec::new(), Vec::new());
-        for (strip, key, track) in self.armed() {
-            let id = record::take_id();
-            let Some(path) = take_file(&dir, &id, "flac") else {
-                continue;
-            };
-            #[allow(clippy::cast_possible_truncation)] // samples
-            let start = st.cut.map_or(t.now, |c| c.start).round() as i64;
-            self.send(JamCmd::TakeArmed(Sidecar {
-                id: id.clone(),
-                room: String::new(),
-                song: song.id.clone(),
-                track: track.unwrap_or(Value::Null),
-                start,
-                punch: st.cut,
-                strip: key,
-                ext: "flac".into(),
-                dry: None,
-                passes: Vec::new(),
-                done: false,
-                offline: false,
-            }));
-            arm.push(JamArmTake {
-                strip,
-                path: path.clone(),
-            });
-            takes.push(Take { id, path, done: false });
-        }
-        self.player.arm(arm);
-        self.player.record(true);
+        #[allow(clippy::cast_possible_truncation)] // samples
+        let start = st.cut.map_or(t.now, |c| c.start).round() as i64;
+        let takes = self.rec_arm(&song.id, &dir, start, st.cut);
+        // the engine ends a punch by itself, its strips' latency past the punch-out (#1120)
+        let until = record::punch_out(t.punch, t.cycle);
+        self.player.record(true, until);
         if st.restart {
             self.player.cycle(self.loop_span());
             self.transport.pos = st.from;
@@ -253,9 +238,65 @@ impl JamView {
             self.player.play_lead(st.from, st.lead);
             self.head_was = None;
         }
-        // shortcut: a quarter second stands in for the strips' latency, as the playhead is seen; the landing cuts exactly
-        let punch_at = record::punch_out_at(t.punch, t.cycle, RATE / 4.0);
-        Phase::Recording { takes, punch_at }
+        Phase::Recording {
+            takes,
+            punched: until.is_some(),
+        }
+    }
+
+    /// Arms the armed strips, each into a new take (and its dry copy where that's on), whose sidecars go to the room.
+    fn rec_arm(&mut self, song: &str, dir: &std::path::Path, start: i64, cut: Option<Span>) -> Vec<Take> {
+        let (mut takes, mut arm) = (Vec::new(), Vec::new());
+        for (strip, key, track) in self.armed() {
+            let id = record::take_id();
+            let Some(path) = take_file(dir, &id, "flac") else {
+                continue;
+            };
+            let dry = (self.rec.dry.contains(&key))
+                .then(|| dry_file(dir, &id, "flac"))
+                .flatten()
+                .filter(|d| d.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()));
+            self.send(JamCmd::TakeArmed(Sidecar {
+                id: id.clone(),
+                room: String::new(),
+                song: song.to_owned(),
+                track: track.unwrap_or(Value::Null),
+                start,
+                punch: cut,
+                strip: key,
+                ext: "flac".into(),
+                dry: dry.as_ref().map(|_| id.clone()),
+                passes: Vec::new(),
+                done: false,
+                offline: false,
+            }));
+            arm.push(JamArmTake {
+                strip,
+                path: path.clone(),
+                dry: false,
+            });
+            if let Some(d) = dry {
+                arm.push(JamArmTake {
+                    strip,
+                    path: d.clone(),
+                    dry: true,
+                });
+                takes.push(Take {
+                    id: id.clone(),
+                    path: d,
+                    done: false,
+                    dry: true,
+                });
+            }
+            takes.push(Take {
+                id,
+                path,
+                done: false,
+                dry: false,
+            });
+        }
+        self.player.arm(arm);
+        takes
     }
 
     /// Stop was pressed while recording: the engine's stop ends the take, its files close.
@@ -268,6 +309,35 @@ impl JamView {
         } else if let Phase::Locking(_) = self.rec.phase {
             self.send(JamCmd::Unlock);
             self.rec.phase = Phase::Idle;
+        }
+    }
+
+    /// Lands each take whose `<file>.done` the engine wrote (a dry copy only says if it failed).
+    fn rec_landed(&mut self, takes: &mut [Take]) {
+        for t in takes.iter_mut().filter(|t| !t.done) {
+            let mut f = t.path.clone().into_os_string();
+            f.push(".done");
+            let Ok(b) = std::fs::read(&f) else { continue };
+            t.done = true;
+            let _ = std::fs::remove_file(&f);
+            match serde_json::from_slice::<JamTakeDone>(&b) {
+                Ok(d) => {
+                    if let Some(e) = &d.error {
+                        let what = if t.dry { "A take's dry copy" } else { "A take" };
+                        self.status = Some(format!("{what} couldn't be saved: {e}"));
+                    }
+                    if t.dry {
+                        continue;
+                    }
+                    #[allow(clippy::cast_precision_loss)] // samples
+                    let passes = record::passes(d.at as f64, d.head as f64, d.frames as f64, d.latency, d.cycle);
+                    self.send(JamCmd::TakeDone {
+                        id: t.id.clone(),
+                        passes,
+                    });
+                }
+                Err(e) => self.status = Some(format!("A take couldn't be read back: {e}")),
+            }
         }
     }
 
@@ -286,36 +356,35 @@ impl JamView {
                 }
                 Phase::Idle
             }
-            Phase::Recording { takes, punch_at } if punch_at.is_some_and(|p| self.now() > p) => {
-                self.player.record(false); // the punch-out: the take ends, playing goes on
-                Phase::Stopping {
-                    takes,
-                    since: Instant::now(),
+            // the engine ended the take by itself: at the punch-out (it lands, playing goes on), or at a device close
+            Phase::Recording { mut takes, punched } => {
+                self.rec_landed(&mut takes);
+                let ended = !takes.is_empty() && takes.iter().all(|t| t.done);
+                match (ended, punched) {
+                    (true, true) => {
+                        self.send(JamCmd::Unlock);
+                        Phase::Idle
+                    }
+                    // a device reopen mid-take (#1227): the song plays on, so the take goes on into new files, held by
+                    // the engine until the device is back; each piece lands where it was played.
+                    // shortcut: a piece onto a new track lands on a new track of its own; join them by hand
+                    (true, false) if self.player.playing_at().is_some() => {
+                        match (self.song.clone(), self.dir.clone()) {
+                            (Some(song), Some(dir)) => {
+                                #[allow(clippy::cast_possible_truncation)] // samples
+                                let start = self.now().round() as i64;
+                                let takes = self.rec_arm(&song.id, &dir, start, None);
+                                self.player.record(true, None);
+                                Phase::Recording { takes, punched }
+                            }
+                            _ => Phase::Recording { takes, punched },
+                        }
+                    }
+                    _ => Phase::Recording { takes, punched }, // still going, or stopped meanwhile: Stop ends it
                 }
             }
             Phase::Stopping { mut takes, since } => {
-                for t in takes.iter_mut().filter(|t| !t.done) {
-                    let mut f = t.path.clone().into_os_string();
-                    f.push(".done");
-                    let Ok(b) = std::fs::read(&f) else { continue };
-                    t.done = true;
-                    let _ = std::fs::remove_file(&f);
-                    match serde_json::from_slice::<JamTakeDone>(&b) {
-                        Ok(d) => {
-                            if let Some(e) = &d.error {
-                                self.status = Some(format!("A take couldn't be saved: {e}"));
-                            }
-                            #[allow(clippy::cast_precision_loss)] // samples
-                            let passes =
-                                record::passes(d.at as f64, d.head as f64, d.frames as f64, d.latency, d.cycle);
-                            self.send(JamCmd::TakeDone {
-                                id: t.id.clone(),
-                                passes,
-                            });
-                        }
-                        Err(e) => self.status = Some(format!("A take couldn't be read back: {e}")),
-                    }
-                }
+                self.rec_landed(&mut takes);
                 if takes.iter().all(|t| t.done) || since.elapsed() > DONE_WAIT {
                     if !takes.iter().all(|t| t.done) {
                         self.status = Some("A take didn't finish: the audio engine stopped answering.".into());
@@ -326,7 +395,7 @@ impl JamView {
                     Phase::Stopping { takes, since }
                 }
             }
-            p => p,
+            p @ Phase::Locking(_) => p,
         };
         let going = !matches!(phase, Phase::Idle);
         self.rec.phase = phase;
@@ -505,6 +574,32 @@ impl JamView {
                         .collect();
                     if items.is_empty() {
                         items.push(MenuItem::new("Add an input in the mixer to record", |_, _| {}));
+                    }
+                    // today's Record a dry copy (#1121): the strip's input before its rack too, to re-amp later
+                    if let Some(k) = s
+                        .rec
+                        .arms
+                        .iter()
+                        .find(|a| a.1.as_ref() == Some(&id))
+                        .map(|a| a.0.clone())
+                    {
+                        let on = s.rec.dry.contains(&k);
+                        let me = cx.weak_entity();
+                        items.push(
+                            MenuItem::new("Record a dry copy too (re-amp later)", move |_, cx| {
+                                me.update(cx, |s, cx| {
+                                    if on {
+                                        s.rec.dry.retain(|d| d != &k);
+                                    } else {
+                                        s.rec.dry.push(k.clone());
+                                    }
+                                    s.rec_save();
+                                    cx.notify();
+                                })
+                                .ok();
+                            })
+                            .checked(on),
+                        );
                     }
                     items.push(MenuItem::new("Don't record here", arm(None)));
                     s.open_menu(format!("Record on {track}"), e.position(), items, w, cx);
