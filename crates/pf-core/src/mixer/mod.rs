@@ -8,6 +8,7 @@
 
 mod device;
 mod scenes;
+pub(crate) use scenes::uuid;
 mod vm;
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,34 @@ pub use vm::{AudioDeviceVm, GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 pub const SLOTS: usize = 15;
 /// The fader's bottom, dB: shown as −∞, sent as silence (fader.ts `FLOOR`).
 pub const FLOOR_DB: f32 = -60.0;
+/// A mic strip's noise suppression (today's `ns`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoiseMode {
+    Off,
+    /// The call's own noise suppression (the engine's AEC stage); nothing more on the strip.
+    Standard,
+    /// `RNNoise` on the strip (adds 10 ms).
+    Strong,
+}
+
+impl NoiseMode {
+    /// As saved.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Standard => "standard",
+            Self::Strong => "strong",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [Self::Off, Self::Standard, Self::Strong]
+            .into_iter()
+            .find(|m| m.as_str() == s)
+    }
+}
+
 /// A gate's threshold until one is set (mixer.js).
 pub const GATE_DB: f32 = -50.0;
 /// Most strips one engine runs (pf-audio's `MAX_STRIPS`).
@@ -127,6 +156,11 @@ pub enum MixerCommand {
     Gate {
         strip: StripId,
         on: bool,
+    },
+    /// A mic strip's noise suppression: Off, Standard or Strong (`RNNoise`). A DAW (music) strip keeps its own choice.
+    Noise {
+        strip: StripId,
+        mode: NoiseMode,
     },
     /// Its threshold, dBFS (−100 to 0); moves live.
     Threshold {
@@ -260,6 +294,8 @@ pub struct EngineStrip {
     pub instrument: bool,
     /// A mic strip's gate: (on, threshold dBFS).
     pub gate: Option<(bool, f32)>,
+    /// A mic strip's Strong noise suppression (`RNNoise`), ahead of its gate.
+    pub strong: bool,
     pub slots: Vec<Option<EngineSlot>>,
 }
 
@@ -309,6 +345,8 @@ pub enum EngineChange {
         strip: usize,
         on: bool,
         threshold_db: f32,
+        /// Strong noise suppression.
+        strong: bool,
     },
     /// Open the device the strips run on (replacing the one open), picked as today's app picks it.
     Open(EngineOpen),
@@ -388,6 +426,13 @@ struct Input {
     rest: Map<String, Value>,
 }
 
+impl Input {
+    /// A DAW strip: a stereo pair, with its own noise choice.
+    fn music(&self) -> bool {
+        self.rest.get("music").and_then(Value::as_bool) == Some(true)
+    }
+}
+
 fn one() -> f64 {
     1.0
 }
@@ -448,6 +493,18 @@ impl Strip {
     /// A DAW (music) strip: today's `music` input, a pair from its channel.
     fn daw(&self) -> bool {
         self.input.rest.get("music").and_then(Value::as_bool) == Some(true)
+    }
+
+    /// Its noise suppression, as saved (a DAW strip's own choice, default Off; else default Standard).
+    fn noise(&self) -> NoiseMode {
+        let (key, default) = if self.input.music() {
+            ("nsMusic", NoiseMode::Off)
+        } else {
+            ("ns", NoiseMode::Standard)
+        };
+        // read leniently: a value that isn't one of ours is the default, never a lost input
+        let saved = self.input.rest.get(key).and_then(Value::as_str);
+        saved.and_then(NoiseMode::parse).unwrap_or(default)
     }
 
     /// Its rack's storage key, once it has one (its first slot gives it one).
@@ -626,6 +683,7 @@ impl Mixer {
             gate: s
                 .has_gate()
                 .then(|| (s.input.gate, s.input.threshold.unwrap_or(GATE_DB))),
+            strong: s.has_gate() && s.noise() == NoiseMode::Strong,
             slots: s
                 .slots
                 .iter()
@@ -655,6 +713,7 @@ impl Mixer {
     }
 
     /// Applies one command, saves what it changed, and gives what the engine must hear.
+    #[allow(clippy::too_many_lines)] // one arm per command
     pub fn apply(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         use MixerCommand as C;
         let out = match cmd {
@@ -742,6 +801,7 @@ impl Mixer {
                 vec![self.layout()]
             }
             C::Gate { strip, on } => return self.gate(strip, st, |i| i.gate = on),
+            C::Noise { strip, mode } => return self.noise(strip, mode, st),
             C::Threshold { strip, db } => {
                 return self.gate(strip, st, |i| i.threshold = Some(db.clamp(-100.0, 0.0)));
             }
@@ -927,15 +987,24 @@ impl Mixer {
         let Some(i) = self.at(strip).filter(|&i| self.strips[i].has_gate()) else {
             return vec![];
         };
-        let input = &mut self.strips[i].input;
-        f(input);
+        f(&mut self.strips[i].input);
+        let strong = self.strips[i].noise() == NoiseMode::Strong;
+        let input = &self.strips[i].input;
         let change = EngineChange::Gate {
             strip: i,
             on: input.gate,
             threshold_db: input.threshold.unwrap_or(GATE_DB),
+            strong,
         };
         self.save_inputs(st);
         vec![change]
+    }
+
+    fn noise(&mut self, strip: StripId, mode: NoiseMode, st: &impl Storage) -> Vec<EngineChange> {
+        self.gate(strip, st, |i| {
+            let key = if i.music() { "nsMusic" } else { "ns" };
+            i.rest.insert(key.into(), Value::String(mode.as_str().into()));
+        })
     }
 
     fn looks(&mut self, strip: StripId, st: &impl Storage, f: impl FnOnce(&mut Input)) -> Vec<EngineChange> {

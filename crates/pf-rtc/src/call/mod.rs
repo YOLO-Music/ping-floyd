@@ -350,7 +350,6 @@ pub(crate) fn rtc_config(servers: &[pf_proto::IceServer]) -> RtcConfiguration {
 /// The calls task's state: it alone owns the peers (ADR-025).
 struct Task {
     me: MemberId,
-    factory: PeerConnectionFactory,
     rtc: RtcConfiguration,
     voice: Sent,
     instrument: Option<(Sent, NativeAudioSource)>,
@@ -376,6 +375,9 @@ struct Task {
     generation: u64,
     out: UnboundedSender<Output>,
     events: UnboundedSender<Event>,
+    /// Last, so it drops after the peers and tracks made from it, also when a runtime going away cancels the task
+    /// mid-teardown (fields drop in order; first, a test binary segfaulted on the next test's factory, #1109).
+    factory: PeerConnectionFactory,
 }
 
 impl Task {

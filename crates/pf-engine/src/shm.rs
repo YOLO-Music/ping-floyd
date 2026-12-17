@@ -49,7 +49,8 @@ pub(crate) struct Shared {
     pub(crate) call: Ring,
     /// Engine → app: the instrument track (every Low latency strip).
     pub(crate) instrument: Ring,
-    /// Engine → app: what the output pair played (friends and the monitor), voice mode's echo reference.
+    /// Engine → app: what the output pair played but our own monitor (friends, cues, the jam song), voice mode's echo
+    /// reference.
     pub(crate) played: Ring,
     /// App → engine: each received track, played on the monitor pair at its own gain.
     pub(crate) friends: [Friend; FRIENDS],

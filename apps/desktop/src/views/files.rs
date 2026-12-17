@@ -25,6 +25,8 @@ use crate::widgets::a11y::focus_ring;
 
 /// A friend's audio file is fetched into memory for the player up to this (today's `PLAY_MAX`).
 const PLAY_MAX: u64 = 200_000_000;
+/// The player plays files up to this long: decoded, a minute is about 23 MB, and longer ones are downloaded instead.
+const PLAY_SECS: u32 = 20 * 60;
 /// A picture over this isn't decoded for its preview (a big photo is hundreds of MB decoded); it goes as a file.
 const PREVIEW_READ_MAX: u64 = 50 << 20;
 
@@ -52,8 +54,6 @@ pub(super) struct FilesUi {
     to_play: HashSet<String>,
     /// The playing file's sound on the engine's voices.
     sound: Option<(String, Sound)>,
-    /// The last file decoded for the player (one at a time plays): Play again starts at once.
-    decoded: Option<(String, Arc<Vec<Vec<f32>>>)>,
 }
 
 impl Shell {
@@ -75,10 +75,14 @@ impl Shell {
 
     fn files_changed(&mut self, status: BTreeMap<String, Status>, cx: &mut Context<Self>) {
         for (id, s) in &status {
-            if let Status::Fetched(bytes) = s
+            if *s == Status::Fetched
                 && self.files_ui.to_play.remove(id)
+                && let Some(bytes) = self.files_ui.view.as_ref().and_then(|v| {
+                    let mut held = v.fetched.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    held.remove(id)
+                })
             {
-                self.decode_for_player(id.clone(), bytes.to_vec(), cx);
+                self.decode_for_player(id.clone(), bytes, cx);
             }
         }
         Rc::make_mut(&mut self.files_ui.cards).status = status;
@@ -130,6 +134,17 @@ impl Shell {
     pub(super) fn paste_files(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
         for e in item.entries() {
             match e {
+                // Windows' Print Screen: a bitmap tens of MB and with no preview; as a PNG it's a screenshot like any
+                ClipboardEntry::Image(img) if img.format == gpui::ImageFormat::BMP => {
+                    let bmp = img.bytes.clone();
+                    let png = cx.background_spawn(async move { as_png(&bmp).unwrap_or(bmp) });
+                    cx.spawn(async move |this, cx| {
+                        let b: Arc<[u8]> = png.await.into();
+                        this.update(cx, |s, cx| s.share("image.png", b.len() as u64, Data::Bytes(b), cx))
+                            .ok();
+                    })
+                    .detach();
+                }
                 ClipboardEntry::Image(img) => {
                     let ext = img
                         .format
@@ -259,24 +274,33 @@ impl Shell {
             out.pause(*sound, !paused);
             return self.player_tick(cx);
         }
-        if let Some((id, ch)) = self.files_ui.decoded.clone()
-            && id == f.id
-        {
-            return self.start_playing(id, &ch, cx);
+        let fetching = matches!(
+            self.files_ui.cards.status.get(&f.id),
+            Some(Status::Connecting | Status::Progress(_))
+        );
+        if fetching || self.files_ui.to_play.contains(&f.id) {
+            return;
         }
         if let Some(data) = self.files_ui.data.get(&f.id).cloned() {
             let read = cx.background_spawn(async move {
+                let size = match &data {
+                    Data::Path(p) => std::fs::metadata(p).map_err(|_| "No longer shared")?.len(),
+                    Data::Bytes(b) => b.len() as u64,
+                };
+                if size > PLAY_MAX {
+                    return Err("Too big to play here: download it");
+                }
                 match data {
-                    Data::Path(p) => std::fs::read(p).ok(),
-                    Data::Bytes(b) => Some(b.to_vec()),
+                    Data::Path(p) => std::fs::read(p).map_err(|_| "No longer shared"),
+                    Data::Bytes(b) => Ok(b.to_vec()),
                 }
             });
             let id = f.id.clone();
             cx.spawn(async move |this, cx| {
                 let bytes = read.await;
                 this.update(cx, |s, cx| match bytes {
-                    Some(b) => s.decode_for_player(id, b, cx),
-                    None => s.note(&id, "No longer shared", cx),
+                    Ok(b) => s.decode_for_player(id, b, cx),
+                    Err(why) => s.note(&id, why, cx),
                 })
                 .ok();
             })
@@ -307,15 +331,19 @@ impl Shell {
             .flat_map(|c| &c.messages)
             .find_map(|m| m.file.as_ref().filter(|f| f.id == id))
             .and_then(|f| f.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()));
-        let decoded = cx.background_spawn(async move { pf_files::decode_48k(bytes, ext.as_deref()) });
+        let Some(out) = self.voice_ui.cue_out.clone() else {
+            return self.note(&id, "Nothing to play it on", cx);
+        };
+        // decoded and handed to the voices (which copy it) off the UI thread; nothing is kept after it ends
+        let started = cx.background_spawn(async move {
+            let ch = pf_files::decode_48k_max(bytes, ext.as_deref(), PLAY_SECS)?;
+            Ok::<_, pf_files::Error>((ch.first().map_or(0, Vec::len), out.play(Kind::File, &ch)))
+        });
         cx.spawn(async move |this, cx| {
-            let decoded = decoded.await;
-            this.update(cx, |s, cx| match decoded {
-                Ok(ch) => {
-                    let ch = Arc::new(ch);
-                    s.files_ui.decoded = Some((id.clone(), Arc::clone(&ch)));
-                    s.start_playing(id, &ch, cx);
-                }
+            let started = started.await;
+            this.update(cx, |s, cx| match started {
+                Ok((frames, Some(sound))) => s.start_playing(id, frames, sound, cx),
+                Ok((_, None)) => s.note(&id, "Other sounds are playing: try again", cx),
                 Err(e) => s.note(&id, format!("This file doesn't play here: {e}"), cx),
             })
             .ok();
@@ -323,19 +351,12 @@ impl Shell {
         .detach();
     }
 
-    /// Plays decoded audio on the engine's voices (no engine, as in tests: nothing plays), stopping the one before.
-    fn start_playing(&mut self, id: String, ch: &[Vec<f32>], cx: &mut Context<Self>) {
-        let Some(out) = self.voice_ui.cue_out.clone() else {
-            return self.note(&id, "Nothing to play it on", cx);
-        };
-        if let Some((_, before)) = self.files_ui.sound.take() {
+    /// Shows a sound playing on the engine's voices (no engine, as in tests: nothing plays), stopping the one before.
+    fn start_playing(&mut self, id: String, frames: usize, sound: Sound, cx: &mut Context<Self>) {
+        if let (Some((_, before)), Some(out)) = (self.files_ui.sound.take(), &self.voice_ui.cue_out) {
             out.stop(before);
         }
         Rc::make_mut(&mut self.files_ui.cards).notes.remove(&id);
-        let frames = ch.first().map_or(0, Vec::len);
-        let Some(sound) = out.play(Kind::File, ch) else {
-            return self.note(&id, "Other sounds are playing: try again", cx);
-        };
         self.files_ui.sound = Some((id.clone(), sound));
         Rc::make_mut(&mut self.files_ui.cards).playing = Some((id, 0, frames, false));
         cx.spawn(async move |this, cx| {
@@ -417,8 +438,16 @@ fn player_text(at: usize, frames: usize, paused: bool) -> String {
 }
 
 /// A picture by its name: these get a preview.
+/// A pasted bitmap as a PNG.
+fn as_png(bmp: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory_with_format(bmp, image::ImageFormat::Bmp).ok()?;
+    let mut png = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(png)
+}
+
 fn is_picture(name: &str) -> bool {
-    !kind_of(name).is_empty() && kind_of(name).starts_with("image/")
+    kind_of(name).starts_with("image/")
 }
 
 /// A MIME type by extension, for the sender's `{type}` line (a browser's `File.type`); empty when unknown.
@@ -611,7 +640,7 @@ fn status_text(s: &Status) -> String {
         Status::Connecting => "Connecting…".into(),
         Status::Progress(pct) => format!("Downloading {pct}%"),
         Status::Saved => "Downloaded".into(),
-        Status::Fetched(_) => String::new(), // the player's: it says the rest
+        Status::Fetched => String::new(), // the player's: it says the rest
         Status::Failed(why) => format!("{}. Try again", why.text()),
     }
 }
@@ -653,6 +682,16 @@ mod tests {
         let (_, w, h) = preview_of(&png(120, 90)).unwrap();
         assert_eq!((w, h), (120, 90));
         assert!(preview_of(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_pasted_bitmap_goes_as_a_png() {
+        let img = image::RgbaImage::from_pixel(64, 32, image::Rgba([10, 200, 10, 255]));
+        let mut bmp = Cursor::new(Vec::new());
+        img.write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+        let png = as_png(bmp.get_ref()).unwrap();
+        assert!(png.starts_with(b"\x89PNG") && png.len() < bmp.get_ref().len());
+        assert!(as_png(b"not a bitmap").is_none());
     }
 
     #[test]

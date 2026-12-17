@@ -293,7 +293,7 @@ impl Client {
         self.instrument.take()
     }
 
-    /// What the output pair played, for voice mode's echo cancelling; `None` once taken.
+    /// What the output pair played but our own monitor, for voice mode's echo cancelling; `None` once taken.
     pub fn played_reader(&mut self) -> Option<CallReader> {
         let reader = self.played.take()?;
         reader.shared.played.pop_with(usize::MAX, |_, _| {}); // what played before anyone listened: no reference

@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
-use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, SlotAt, SlotVm, StripVm};
+use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotVm, StripVm};
 
 use super::{
     AMBER, BLUE, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, RED, chip, hex, lamp, readout_color, sends,
@@ -463,6 +463,31 @@ impl MixerWindow {
             let t = this.clone();
             let input = self.inputs.get(i).copied().unwrap_or(super::meter::SILENT_DB);
             p = p
+                .child(div().text_size(gpui::rems(11. / 16.)).child("Noise suppression"))
+                .child(
+                    div()
+                        .id(("noise-group", id.0))
+                        .role(Role::RadioGroup)
+                        .aria_label(format!("Input {n} noise suppression"))
+                        .flex()
+                        .gap(gpui::rems(2. / 16.))
+                        .children(
+                            [
+                                (NoiseMode::Off, "Off"),
+                                (NoiseMode::Standard, "Standard"),
+                                (NoiseMode::Strong, "Strong"),
+                            ]
+                            .map(|(mode, text)| {
+                                noise_choice(
+                                    ("noise", id.0 * 3 + mode as u32),
+                                    format!("Input {n} noise suppression {text}"),
+                                    text,
+                                    g.noise == mode,
+                                )
+                                .on_click(sends(this, C::Noise { strip: id, mode }))
+                            }),
+                        ),
+                )
                 .child(
                     lamp(
                         ("gate-on", id.0),
@@ -929,4 +954,29 @@ impl SharedId {
     fn color(strip: u32, name: &str) -> gpui::ElementId {
         gpui::ElementId::Name(format!("color-{strip}-{name}").into())
     }
+}
+
+/// One segment of a strip's noise suppression: a radio button, lit when picked.
+fn noise_choice(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    text: &'static str,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::RadioButton)
+        .aria_label(label)
+        .aria_selected(on)
+        .focusable()
+        .tab_stop(on)
+        .flex_1()
+        .h(gpui::rems(22. / 16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(if on { LIT } else { pal().bg }))
+        .text_color(rgb(if on { pal().bg } else { pal().muted }))
+        .child(text)
 }

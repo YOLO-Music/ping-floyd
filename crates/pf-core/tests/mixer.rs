@@ -204,6 +204,65 @@ fn low_latency_moves_a_strip_to_the_instrument_track_unmuted_without_a_gate() {
 }
 
 #[test]
+fn noise_suppression_is_off_standard_or_strong_saved_as_todays_ns_and_goes_live() {
+    use pf_core::NoiseMode;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    assert_eq!(
+        m.vm().strips[0].gate.as_ref().unwrap().noise,
+        NoiseMode::Standard,
+        "voice default"
+    );
+    assert_eq!(
+        m.apply(
+            C::Noise {
+                strip: s,
+                mode: NoiseMode::Strong
+            },
+            &st
+        ),
+        [EngineChange::Gate {
+            strip: 0,
+            on: false,
+            threshold_db: -50.0,
+            strong: true
+        }]
+    );
+    assert!(strips(&m.start())[0].strong);
+    let back = Mixer::load(&st);
+    assert_eq!(
+        back.vm().strips[0].gate.as_ref().unwrap().noise,
+        NoiseMode::Strong,
+        "saved"
+    );
+    assert!(
+        st.get("inputs").unwrap_or_default().contains(r#""ns":"strong""#),
+        "today's field name"
+    );
+    m.apply(
+        C::Noise {
+            strip: s,
+            mode: NoiseMode::Off,
+        },
+        &st,
+    );
+    assert!(!strips(&m.start())[0].strong);
+    // a Low latency strip has none
+    m.apply(C::LowLatency { strip: s, on: true }, &st);
+    assert!(
+        m.apply(
+            C::Noise {
+                strip: s,
+                mode: NoiseMode::Strong
+            },
+            &st
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn the_gate_and_its_threshold_go_live_and_are_saved() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
@@ -213,7 +272,8 @@ fn the_gate_and_its_threshold_go_live_and_are_saved() {
         [EngineChange::Gate {
             strip: 0,
             on: true,
-            threshold_db: -50.0
+            threshold_db: -50.0,
+            strong: false
         }]
     );
     assert_eq!(
@@ -221,7 +281,8 @@ fn the_gate_and_its_threshold_go_live_and_are_saved() {
         [EngineChange::Gate {
             strip: 0,
             on: true,
-            threshold_db: -100.0
+            threshold_db: -100.0,
+            strong: false
         }]
     );
     let back = Mixer::load(&st);

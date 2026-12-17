@@ -8,7 +8,7 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release},
 };
 
-use pf_audio::{AudioCallback, Engine, Planar};
+use pf_audio::{AudioCallback, Engine, MAX_BLOCK, Planar};
 use rtrb::Consumer;
 
 use crate::jam::Player;
@@ -71,6 +71,8 @@ pub(crate) struct Callback {
     sent: Option<(u64, usize)>,
     /// The jam song and its transport (`None` in tests that don't play one).
     jam: Option<Player>,
+    /// Our own monitor, set aside while friends and the jam are mixed (left, then right; [`MAX_BLOCK`] each).
+    own: Box<[f32]>,
 }
 
 impl Callback {
@@ -92,6 +94,7 @@ impl Callback {
             clock: 0,
             sent: None,
             jam: None,
+            own: vec![0.0; 2 * MAX_BLOCK].into_boxed_slice(),
         }
     }
 
@@ -130,58 +133,77 @@ impl AudioCallback for Callback {
         forward(&mut self.call, &self.shared.call);
         forward(&mut self.instrument, &self.shared.instrument);
 
-        // Friends' audio onto the monitor pair, each track at its gain, clamped like the monitor itself.
+        // Friends' audio and the jam song onto the monitor pair, a piece at a time. Each piece's own monitor is set
+        // aside first, so the played ring (voice mode's echo reference) holds only what isn't our input: with Hear
+        // yourself on, the canceller took our own voice out of what friends got (#1109).
         let block = output.frames();
         let first = self.first_output.load(Relaxed);
         let mut pair = output.channels_mut().skip(first);
         let (mut l, mut r) = (pair.next(), pair.next());
-        let frames = l.as_ref().map_or(0, |c| c.len());
-        for (friend, primed) in self.shared.friends.iter().zip(&mut self.primed) {
-            let gain = f32::from_bits(friend.gain.load(Relaxed));
-            let mut peak = 0f32;
-            play(&friend.ring, primed, 2 * frames, |i, s| {
-                peak = peak.max(s.abs());
-                let side = if i % 2 == 0 { &mut l } else { &mut r };
-                if let Some(x) = side.as_mut().and_then(|c| c.get_mut(i / 2)) {
-                    *x = (*x + gain * s).clamp(-1.0, 1.0);
+        let mut at = 0;
+        while at < block {
+            let n = (block - at).min(MAX_BLOCK);
+            let mut pl = l.as_deref_mut().map(|c| &mut c[at..at + n]);
+            let mut pr = r.as_deref_mut().map(|c| &mut c[at..at + n]);
+            let (own_l, own_r) = self.own[..2 * n].split_at_mut(n);
+            for (side, own) in [(&mut pl, &mut *own_l), (&mut pr, &mut *own_r)] {
+                own.fill(0.0);
+                if let Some(c) = side {
+                    own.copy_from_slice(c);
+                    c.fill(0.0);
                 }
-            });
-            friend.peak.fetch_max(peak.to_bits(), Relaxed);
-        }
-
-        // The app's sounds (cues, riffs, the soundboard) join them, as the app's voices module says.
-        for voice in &self.shared.voices {
-            let cmd = voice.cmd.load(Acquire);
-            match cmd & 3 {
-                PLAY => {
-                    voice.ring.pop_with(2 * frames, |i, s| {
-                        let side = if i % 2 == 0 { &mut l } else { &mut r };
-                        if let Some(x) = side.as_mut().and_then(|c| c.get_mut(i / 2)) {
-                            *x = (*x + s).clamp(-1.0, 1.0);
-                        }
-                    });
-                }
-                // once per Off, then the app may fill it again
-                OFF if voice.took.load(Relaxed) != cmd => {
-                    voice.ring.skip_to(0);
-                    voice.took.store(cmd, Release);
-                }
-                _ => {}
             }
-        }
-
-        // The jam song joins them on the same pair.
-        if let Some(jam) = &mut self.jam {
-            let (pos, playing) = jam.render(l.as_deref_mut(), r.as_deref_mut(), block);
-            self.shared.jam_pos.store(pos, Relaxed);
-            self.shared.jam_playing.store(u32::from(playing), Relaxed);
-        }
-
-        // What the pair played, for voice mode's echo cancelling; nobody reading it just fills it (dropped).
-        if let (Some(l), Some(r)) = (&l, &r) {
-            self.shared
-                .played
-                .push_with(2 * frames, |i| if i % 2 == 0 { l[i / 2] } else { r[i / 2] });
+            let frames = pl.as_ref().map_or(0, |c| c.len());
+            for (friend, primed) in self.shared.friends.iter().zip(&mut self.primed) {
+                let gain = f32::from_bits(friend.gain.load(Relaxed));
+                let mut peak = 0f32;
+                play(&friend.ring, primed, 2 * frames, |i, s| {
+                    peak = peak.max(s.abs());
+                    let side = if i % 2 == 0 { &mut pl } else { &mut pr };
+                    if let Some(x) = side.as_mut().and_then(|c| c.get_mut(i / 2)) {
+                        *x = (*x + gain * s).clamp(-1.0, 1.0);
+                    }
+                });
+                friend.peak.fetch_max(peak.to_bits(), Relaxed);
+            }
+            // the app's sounds (cues, riffs, the soundboard), as the app's voices module says
+            for voice in &self.shared.voices {
+                let cmd = voice.cmd.load(Acquire);
+                match cmd & 3 {
+                    PLAY => {
+                        voice.ring.pop_with(2 * frames, |i, s| {
+                            let side = if i % 2 == 0 { &mut pl } else { &mut pr };
+                            if let Some(x) = side.as_mut().and_then(|c| c.get_mut(i / 2)) {
+                                *x = (*x + s).clamp(-1.0, 1.0);
+                            }
+                        });
+                    }
+                    // once per Off, then the app may fill it again
+                    OFF if voice.took.load(Relaxed) != cmd => {
+                        voice.ring.skip_to(0);
+                        voice.took.store(cmd, Release);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(jam) = &mut self.jam {
+                let (pos, playing) = jam.render(pl.as_deref_mut(), pr.as_deref_mut(), n);
+                self.shared.jam_pos.store(pos, Relaxed);
+                self.shared.jam_playing.store(u32::from(playing), Relaxed);
+            }
+            // nobody reading it just fills it (dropped)
+            if let (Some(pl), Some(pr)) = (&pl, &pr) {
+                self.shared
+                    .played
+                    .push_with(2 * n, |i| if i % 2 == 0 { pl[i / 2] } else { pr[i / 2] });
+            }
+            // and our monitor back under them, clamped like the monitor itself
+            for (side, own) in [(pl, &*own_l), (pr, &*own_r)] {
+                for (x, o) in side.into_iter().flatten().zip(own) {
+                    *x = (*x + o).clamp(-1.0, 1.0);
+                }
+            }
+            at += n;
         }
     }
 }
@@ -370,6 +392,57 @@ mod tests {
         block(&mut cb, &mut output);
         assert_eq!(voice.ring.available(), 2 * (PRIME_FRAMES - N));
         assert!(output[..N].iter().all(|&s| s == 0.25));
+    }
+
+    /// #1109: Hear yourself on, the output pair has our voice and the friend's, but the played ring (the echo
+    /// canceller's reference) only the friend's, or voice mode would cancel our own voice for friends.
+    #[test]
+    fn the_played_ring_leaves_out_our_own_monitor() {
+        let (_, shared) = crate::os::create_fresh().unwrap();
+        let shared = Arc::new(shared);
+        let (engine, mut controller) = Engine::new();
+        let outs = [controller.take_call_out(), controller.take_instrument_out()];
+        let mut cb = Callback::new(
+            engine,
+            outs,
+            Arc::clone(&shared),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::default(),
+        );
+        let mix = Mix {
+            listen: true,
+            ..Mix::default()
+        };
+        let graph = Graph::try_new(vec![Strip::new(InputRoute::Mono(0), mix)]).unwrap();
+        assert!(controller.send(Command::Graph(Box::new(graph))).is_ok());
+        assert!(
+            controller
+                .send(Command::Monitor {
+                    on: true,
+                    first_output: 0
+                })
+                .is_ok()
+        );
+        let friend = &shared.friends[0];
+        friend.gain.store(1f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        assert!(friend.ring.push(&stereo(PRIME_FRAMES, 0.25, 0.25)));
+        let mut input = vec![0.5_f32; 2 * N];
+        let mut output = vec![0.0_f32; 2 * N];
+        for _ in 0..3 {
+            assert!(friend.ring.push(&stereo(N, 0.25, 0.25)));
+            output.fill(0.0);
+            assert_no_alloc(|| {
+                let input = Planar::try_new(&mut input, N).unwrap();
+                let mut output = Planar::try_new(&mut output, N).unwrap();
+                cb.process(&input, &mut output);
+            });
+        }
+        // past the monitor's glide: we hear both
+        assert!(output.iter().all(|&s| s == 0.75), "{:?}", &output[..4]);
+        let mut played = vec![0.0; 2 * N];
+        shared.played.pop_with(2 * 2 * N, |_, _| {});
+        assert_eq!(shared.played.pop(&mut played), 2 * N);
+        assert!(played.iter().all(|&s| s == 0.25), "{:?}", &played[..4]);
     }
 
     /// Runs `blocks` blocks with output 0 fed back to input 1 `delay` frames later; the probe's answer.

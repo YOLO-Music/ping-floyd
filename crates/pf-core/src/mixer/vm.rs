@@ -1,7 +1,8 @@
 //! What the mixer window draws: every label, value text and lamp state, so the UI formats nothing (ADR-026).
 
 use super::{
-    COLORS, DeviceChoiceVm, FLOOR_DB, GATE_DB, InputChoiceVm, Mixer, Plugin, SLOTS, SavedVm, Strip, StripId, to_db,
+    COLORS, DeviceChoiceVm, FLOOR_DB, GATE_DB, InputChoiceVm, Mixer, NoiseMode, Plugin, SLOTS, SavedVm, Strip, StripId,
+    to_db,
 };
 
 use crate::vm::Revised;
@@ -17,6 +18,8 @@ pub enum Track {
 /// A mic strip's noise gate, on its Gate slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GateVm {
+    /// The strip's noise suppression, the Noise segment.
+    pub noise: NoiseMode,
     pub on: bool,
     pub threshold_db: f32,
     /// The slot's value: the threshold when on, else `Off`.
@@ -331,6 +334,7 @@ impl Mixer {
                 let db = s.input.threshold.unwrap_or(GATE_DB);
                 let threshold_text = format!("{}{} dB", if db < 0.0 { "−" } else { "" }, db.abs().round());
                 GateVm {
+                    noise: s.noise(),
                     on: s.input.gate,
                     threshold_db: db,
                     text: if s.input.gate {

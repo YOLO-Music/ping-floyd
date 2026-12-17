@@ -16,7 +16,7 @@ mod mixdown;
 mod mp3;
 mod wav;
 
-pub use decode::{Decoded, decode, decode_48k};
+pub use decode::{Decoded, decode, decode_48k, decode_48k_max};
 pub use error::Error;
 pub use flac::{FLAC_LENGTH_AT, FlacStream, flac_bytes};
 pub use mixdown::{MAX, MixClip, MixTrack, RATE, mixdown};
