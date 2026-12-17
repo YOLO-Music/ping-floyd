@@ -1,7 +1,7 @@
 //! The device picker (#957): the devices the engine lists, the one the strips run on, and each strip's input on it.
 //! The engine runs one device, so a pick moves every device strip onto it; each strip then picks its input.
 
-use super::{EngineChange, Mixer, MixerCommand, StripId};
+use super::{AuxSource, EngineChange, Mixer, MixerCommand, StripId};
 use crate::platform::Storage;
 
 /// Most inputs a strip can pick (and the engine opens): In 1 to In 8.
@@ -58,11 +58,19 @@ impl Mixer {
                 if !self.add(String::new(), String::new(), false, st) {
                     return vec![];
                 }
-                // the device's Loopback when its inputs are named so, else In 1 + 2
+                // the device's Loopback when its inputs are named so, else a virtual cable listed, else In 1 + 2
                 let loopback = self.current_device().and_then(|d| d.loopback);
+                let cable = (self.listed().iter())
+                    .find(|d| d.inputs > 0 && is_cable(&d.name))
+                    .filter(|_| loopback.is_none())
+                    .cloned();
                 if let Some(s) = self.strips.last_mut() {
                     s.input.rest.insert("music".into(), true.into());
                     s.input.channel = loopback.map(f64::from);
+                    if let Some(c) = cable {
+                        s.input.rest.insert("cable".into(), c.id.into());
+                        s.input.label = Some(c.name);
+                    }
                 }
                 self.save_inputs(st);
                 let mut out = vec![self.layout()];
@@ -85,8 +93,9 @@ impl Mixer {
                 vec![]
             }
             MixerCommand::AddApp(name) => {
-                let apps = self.aux_slots();
-                let room = apps.iter().any(Option::is_none) || apps.iter().flatten().any(|a| *a == name);
+                let slots = self.aux_slots();
+                let app = AuxSource::App(name.clone());
+                let room = slots.iter().any(Option::is_none) || slots.iter().flatten().any(|a| *a == app);
                 if name.is_empty() || !room || !self.add(String::new(), String::new(), false, st) {
                     return vec![];
                 }
@@ -159,7 +168,7 @@ impl Mixer {
         let Some(d) = self.listed().iter().find(|d| d.id == id && d.inputs > 0).cloned() else {
             return vec![];
         };
-        for s in self.strips.iter_mut().filter(|s| s.input.app.is_none()) {
+        for s in self.strips.iter_mut().filter(|s| s.aux().is_none()) {
             s.input.id.clone_from(&d.id);
             s.input.label = Some(d.name.clone());
             let pair = f64::from(u8::from(pair(&s.input)));
@@ -177,7 +186,7 @@ impl Mixer {
 
     /// A strip's input on the device: one channel, or `None` for In 1 + 2.
     fn pick_channel(&mut self, strip: StripId, channel: Option<u16>, st: &impl Storage) -> Vec<EngineChange> {
-        let Some(i) = self.at(strip).filter(|&i| self.strips[i].input.app.is_none()) else {
+        let Some(i) = self.at(strip).filter(|&i| self.strips[i].aux().is_none()) else {
             return vec![];
         };
         self.strips[i].input.channel = channel.map(f64::from);
@@ -279,7 +288,7 @@ impl Mixer {
         let Some(d) = self.current_device() else {
             return vec![];
         };
-        if s.input.app.is_some() {
+        if s.aux().is_some() {
             return vec![];
         }
         let pair = pair(&s.input);
@@ -315,4 +324,10 @@ impl Mixer {
 /// A DAW (music) strip holds a pair from its channel, as today's.
 fn pair(i: &super::Input) -> bool {
     i.rest.get("music").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// A virtual cable by its name: VB-CABLE's "CABLE Output (VB-Audio Virtual Cable)", `BlackHole 2ch`.
+pub(super) fn is_cable(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["vb-audio", "cable output", "blackhole"].iter().any(|k| n.contains(k))
 }

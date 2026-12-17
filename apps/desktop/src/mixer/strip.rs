@@ -673,8 +673,18 @@ impl MixerWindow {
     /// while Hear is on (the DAW already plays on this device).
     fn daw_help(&self, s: &StripVm, i: usize) -> impl IntoElement + use<> {
         let heard = self.meters.get(i).is_some_and(|m| m.max_db > -50.0);
-        let device = (self.vm.devices.iter().find(|d| d.picked))
-            .map_or_else(|| "the device the mixer runs on".to_owned(), |d| d.name.clone());
+        let device = if s.cable {
+            s.source.clone()
+        } else {
+            (self.vm.devices.iter().find(|d| d.picked))
+                .map_or_else(|| "the device the mixer runs on".to_owned(), |d| d.name.clone())
+        };
+        // no cable and no Loopback: the free cable for this system, as today's help links it
+        let (cable, url) = if cfg!(target_os = "macos") {
+            ("Get BlackHole (free)", "https://existential.audio/blackhole/")
+        } else {
+            ("Get VB-CABLE (free)", "https://vb-audio.com/Cable/")
+        };
         let small = |id: &'static str, color: u32, text: String| {
             div()
                 .id((id, s.id.0))
@@ -699,7 +709,18 @@ impl MixerWindow {
                     super::daw::steps(self.daw_app, &device),
                 ))
             })
-            .when(s.listen, |d| {
+            .when(!heard && self.vm.cable_links, |d| {
+                d.child(
+                    chip(
+                        ("daw-cable", s.id.0),
+                        format!("{cable}: a virtual cable for your DAW's output"),
+                        cable.into(),
+                    )
+                    .on_click(move |_, _, cx| cx.open_url(url)),
+                )
+            })
+            // a cable isn't heard any other way: Hear on is how you hear it
+            .when(s.listen && !s.cable, |d| {
                 d.child(small(
                     "daw-hear",
                     AMBER,
@@ -852,14 +873,17 @@ impl MixerWindow {
             .gap(gpui::rems(2. / 16.))
             .p_1()
             .bg(rgb(pal().bg));
-        if self.vm.plugins.is_empty() {
-            p = p.child(
-                div()
-                    .text_size(gpui::rems(11. / 16.))
-                    .text_color(rgb(pal().muted))
-                    .child("No plug-ins found yet (VST3)"),
-            );
-        }
+        // today's empty-rack hint, less the built-in effects (cut: plug-ins cover them)
+        p = p.child(
+            div()
+                .text_size(gpui::rems(11. / 16.))
+                .text_color(rgb(pal().muted))
+                .child(if self.vm.plugins.is_empty() {
+                    "Add effects: any VST3 you've installed. None found yet"
+                } else {
+                    "Add effects: any VST3 you've installed"
+                }),
+        );
         // empty, or not: the free ones are one click away (Windows: BYOD and ChowTapeModel come from their sites)
         p = p.when(!super::fx_install::pinned().is_empty(), |p| {
             p.child(
