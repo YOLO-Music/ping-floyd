@@ -1,8 +1,8 @@
 //! The window's frame, as today's app draws it (renderer/style.css `.app`): the sidebar (room name, channels, the voice panel
 //! and your row) and the member list. The rooms rail is `rail.rs`; the main column is the chat or the call (`room.rs`).
 use gpui::{
-    Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, rgb,
+    Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder as _, px, rgb,
 };
 use pf_core::Command;
 
@@ -112,36 +112,7 @@ impl Shell {
                 })
             });
 
-        let channels: Vec<SharedString> = self
-            .chat
-            .channels
-            .iter()
-            .map(|c| {
-                let pencil = if self.has_draft(&c.name) { " ✎" } else { "" };
-                match (c.mentions, c.unread) {
-                    (0, 0) => format!("# {}{pencil}", c.name),
-                    (0, _) => format!("# {}{pencil} •", c.name),
-                    (n, _) => format!("# {}{pencil} ({n})", c.name),
-                }
-            })
-            .map(Into::into)
-            .collect();
-        let tc = this.clone();
-        let channel_list = crate::widgets::list(
-            "channels",
-            "Channels",
-            &channels,
-            Some(self.channel),
-            move |i, _, cx| {
-                tc.update(cx, |s, cx| {
-                    s.people_ui.dm = None;
-                    s.voice_ui.show_chat = true;
-                    s.pane = super::Pane::Chat;
-                    s.open_channel(i, cx);
-                })
-                .ok();
-            },
-        );
+        let channel_list = self.render_channels(cx);
         let voice_list = self.render_voice_list(cx);
         let jam_on = self.pane == super::Pane::Jam;
         let jam_row = crate::widgets::a11y::focus_ring(div().id("jam-room"))

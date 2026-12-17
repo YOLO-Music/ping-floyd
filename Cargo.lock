@@ -4427,6 +4427,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "jiff",
+ "mac-notification-sys",
  "pf-capture",
  "pf-core",
  "pf-engine",

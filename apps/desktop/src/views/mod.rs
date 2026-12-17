@@ -18,6 +18,8 @@ mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod dms;
+mod effects;
+mod notify;
 mod people;
 mod profile;
 mod rich;
@@ -352,6 +354,8 @@ pub struct Shell {
     compose: composer::Compose,
     /// The member list, your status, the person card, your profile and conversations (#998).
     people_ui: people::PeopleUi,
+    /// Notifications, the unread look and the room effects (#998).
+    notify_ui: notify::NotifyUi,
 }
 
 impl Shell {
@@ -557,6 +561,7 @@ impl Shell {
             os_dark: false,
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
+            notify_ui: notify::NotifyUi::new(&w.settings, cx),
         };
         shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
@@ -616,6 +621,7 @@ impl Shell {
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
         let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         self.chat = Rc::new(v.clone());
+        self.notify_chat(cx);
         self.dms_changed();
         let now = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if now.is_none() || now != was {
@@ -681,6 +687,8 @@ impl Shell {
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
+            Event::Effects(e) => self.notify_ui.fx.play(&e),
+            Event::Babytalk(on) => self.notify_ui.fx.baby(on),
         }
         cx.notify();
     }
@@ -843,6 +851,7 @@ impl Render for Shell {
             };
             window.focus(&field, cx);
         }
+        self.notify_frame(window, cx);
         self.settle_dialog_focus(window, cx);
         let dark = !matches!(window.appearance(), gpui::WindowAppearance::Light);
         if dark != self.os_dark || self.prefs.theme() == crate::palette::Theme::System {
@@ -915,6 +924,7 @@ impl Render for Shell {
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
+            .children(self.render_effects(window, cx))
             .children(confirm)
             .children(viewer)
     }

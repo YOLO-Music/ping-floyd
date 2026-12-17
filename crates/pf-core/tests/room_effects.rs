@@ -1,0 +1,79 @@
+//! Room effects against a fake room: a live message sets them off (the room's phrases and magic markers too), the
+//! welcome's history never does, and baby talk turned on or off live gives its fanfare once, with the seed kept.
+#![allow(clippy::unwrap_used)]
+
+use pf_core::helpers::beth::Effect;
+use pf_core::testing::{FakeSocket, ServerEnd, TestClock};
+use pf_core::{Command, Core, Event, JoinRequest, RoomUrl, spawn};
+use serde_json::json;
+
+async fn joined() -> (Core, ServerEnd) {
+    let (socket, mut net) = FakeSocket::new();
+    let (core, task) = spawn(socket, TestClock::default());
+    tokio::spawn(task);
+    let req = JoinRequest {
+        url: RoomUrl("ws://x/room/jam".into()),
+        name: "alice".into(),
+        ..JoinRequest::default()
+    };
+    core.commands.send(Command::Join(Box::new(req))).unwrap();
+    let s = net.accept().await.unwrap();
+    let welcome = json!({"t":"welcome","v":2,"id":5,"channels":["general"],"topics":{},"voiceChannels":[],
+        "history":{"general":[{"id":1,"channel":"general","from":2,"name":"bob","text":"chocolate milk","ts":1000}]},
+        "pics":{},"profiles":{},"board":[],"emoji":[],"jams":[],"ee":["pizza time"],"babytalk":true,"babySeed":7});
+    s.to_client.send(welcome.to_string()).unwrap();
+    let mut core = core;
+    core.room.wait_for(|r| r.babytalk).await.unwrap();
+    (core, s)
+}
+
+fn chat(id: u32, text: &str, fx: &serde_json::Value) -> String {
+    json!({"t":"chat","msg":{"id":id,"channel":"general","from":2,"name":"bob","text":text,"ts":2000 + id},"fx":fx})
+        .to_string()
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_messages_set_off_room_effects_and_baby_talk_its_fanfare() {
+    let (mut core, s) = joined().await;
+    assert_eq!(
+        core.room.borrow().baby_seed,
+        Some(7),
+        "the welcome's seed, and no fanfare for it"
+    );
+
+    s.to_client
+        .send(chat(2, "ok it's PIZZA time", &json!([{"id":"rain"}])))
+        .unwrap();
+    let Some(Event::Effects(e)) = core.events.recv().await else {
+        panic!("effects")
+    };
+    assert_eq!(
+        e,
+        [
+            Effect::Beth {
+                text: Some("pizza time".into())
+            },
+            Effect::Magic {
+                fx: r#"{"id":"rain"}"#.into()
+            }
+        ]
+    );
+    // nothing to set off: no event; then baby talk off and on again, each once
+    s.to_client.send(chat(3, "hi", &json!(null))).unwrap();
+    s.to_client
+        .send(json!({"t":"babytalk","on":false}).to_string())
+        .unwrap();
+    s.to_client
+        .send(json!({"t":"babytalk","on":false}).to_string())
+        .unwrap();
+    s.to_client
+        .send(json!({"t":"babytalk","on":true,"seed":9}).to_string())
+        .unwrap();
+    assert_eq!(
+        core.events.recv().await,
+        Some(Event::Babytalk(false)),
+        "the plain message set off nothing"
+    );
+    assert_eq!(core.events.recv().await, Some(Event::Babytalk(true)));
+    core.room.wait_for(|r| r.baby_seed == Some(9)).await.unwrap();
+}
