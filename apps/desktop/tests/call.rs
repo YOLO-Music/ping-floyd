@@ -91,7 +91,7 @@ fn client(name: &str) -> Client {
     tokio::spawn(task);
     let state = std::env::temp_dir().join(format!("pf-desktop-call-{}-{name}", std::process::id()));
     let mut engine = call::start_engine(engine_exe(), &state).unwrap();
-    let taps = call::Taps::take(&mut engine);
+    let taps = call::Taps::take(&mut engine, false); // the null device: nothing plays
     let view = call::spawn(
         &tokio::runtime::Handle::current(),
         core.calls,
@@ -150,30 +150,40 @@ async fn two_next_clients_hear_each_other_through_their_engines() {
     let b_id = joined(&mut b, w.1, &room, "bob").await;
     eprintln!("joined: alice {a_id:?}, bob {b_id:?}");
 
-    // each one's tone reaches the other's engine and is played there: their ring lights
-    until(&mut a.call.speaking, 40, |s| s.contains(&b_id)).await;
-    until(&mut b.call.speaking, 40, |s| s.contains(&a_id)).await;
+    // each one's tone reaches the other's engine and is played there: their ring lights, both ways (#1068: one
+    // direction stayed silent in 1 run of 3)
+    hears(&mut a, &b_id, true, 40, "alice never heard bob").await;
+    hears(&mut b, &a_id, true, 40, "bob never heard alice").await;
 
-    // muted, bob sends nothing at all: his ring goes out at alice's
-    b.commands
-        .send(Command::SetMic {
-            muted: true,
-            deafened: false,
-        })
-        .unwrap();
-    until(&mut a.call.speaking, 10, |s| !s.contains(&b_id)).await;
-    // and back
-    b.commands
-        .send(Command::SetMic {
-            muted: false,
-            deafened: false,
-        })
-        .unwrap();
-    until(&mut a.call.speaking, 10, |s| s.contains(&b_id)).await;
+    // muted, bob sends nothing at all: his ring goes out at alice's, while he still hears her
+    let mic = |muted| Command::SetMic { muted, deafened: false };
+    b.commands.send(mic(true)).unwrap();
+    hears(&mut a, &b_id, false, 10, "alice still hears bob muted").await;
+    hears(&mut b, &a_id, true, 2, "bob stopped hearing alice when he muted").await;
+    // and back, both ways
+    b.commands.send(mic(false)).unwrap();
+    hears(&mut a, &b_id, true, 10, "alice never heard bob unmute").await;
+    hears(&mut b, &a_id, true, 2, "bob stopped hearing alice when he unmuted").await;
 
     // leaving voice hangs up: alice stops hearing bob
     b.commands.send(Command::SetVoice(None)).unwrap();
-    until(&mut a.call.speaking, 10, |s| !s.contains(&b_id)).await;
+    hears(&mut a, &b_id, false, 10, "alice still hears bob after he left").await;
+}
+
+/// Waits until `c` hears `who` (or, `on` false, stops hearing them); held a whole second, so a blink doesn't count.
+async fn hears(c: &mut Client, who: &MemberId, on: bool, secs: u64, what: &str) {
+    let held = async {
+        loop {
+            c.call.speaking.wait_for(|s| s.contains(who) == on).await.unwrap();
+            let flip = c.call.speaking.wait_for(|s| s.contains(who) != on);
+            if tokio::time::timeout(Duration::from_secs(1), flip).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(secs + 1), held)
+        .await
+        .unwrap_or_else(|_| panic!("{what} (within {secs} s)"));
 }
 
 /// The manual cross-app call (#978): Next as `next` against today's app in a muted headless Chrome (its web build, served

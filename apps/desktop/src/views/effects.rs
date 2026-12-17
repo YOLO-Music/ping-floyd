@@ -2,7 +2,7 @@
 //! party, chocolate milk, magic words) and baby talk's fanfare, each a click-through layer of moving bits gone after a
 //! few seconds, at most one of a kind every 10 s. Reduced motion: still bits, fewer, for 2 to 2.6 s, and nothing that
 //! shakes or flashes. Also baby talk's pictures, which every avatar draws while it's on.
-//! shortcut: their sounds wait for the engine's one-shot output (#994, as the voice cues do); the screen shake and the
+//! Each returns the sounds of what played (`views::sounds` makes and plays them). shortcut: the screen shake and the
 //! party's colouring of the message itself are left out.
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -16,6 +16,7 @@ use pf_core::helpers::beth::{Effect, baby_face};
 use pf_proto::Fx;
 
 use super::Shell;
+use super::sounds::{FxSound, magic_sound};
 use crate::widgets::a11y::reduced_motion;
 
 /// One of a kind at most this often (each effect's own clock, as today).
@@ -147,13 +148,15 @@ impl RoomFx {
         });
     }
 
-    /// Plays what a live message set off.
-    pub(crate) fn play(&mut self, effects: &[Effect]) {
+    /// Plays what a live message set off; the sounds of those that played (each kind at most every 10 s).
+    pub(crate) fn play(&mut self, effects: &[Effect]) -> Vec<FxSound> {
         let still = reduced_motion();
         let now = Instant::now();
+        let mut sounds = Vec::new();
         for e in effects {
             match e {
                 Effect::Beth { text } if self.gate("party", now) => {
+                    sounds.push(FxSound::Party);
                     let banner = format!(
                         "🏳️‍🌈 {} 🏳️‍🌈",
                         text.as_deref()
@@ -169,6 +172,7 @@ impl RoomFx {
                     self.push("party", Motion::Fall, bits, Some(banner), 3000);
                 }
                 Effect::Choco if self.gate("choco", now) => {
+                    sounds.push(FxSound::Choco);
                     let glass = vec![Look::Text("🥛".into(), 160.)];
                     let mut g = self.bits(Motion::Pop, &glass, 1, 3.0, 0.0);
                     if let Some(b) = g.first_mut() {
@@ -194,14 +198,15 @@ impl RoomFx {
                     }
                     self.push("choco", Motion::Still, s, None, if still { 2000 } else { 5400 });
                 }
-                Effect::Magic { fx } => self.magic(fx, still, now),
+                Effect::Magic { fx } => sounds.extend(self.magic(fx, still, now)),
                 _ => {}
             }
         }
+        sounds
     }
 
     /// Baby talk turned on or off just now: a banner (and on, a rain of 🍼👶🧸) over the chat for 3 s; the newest only.
-    pub(crate) fn baby(&mut self, on: bool) {
+    pub(crate) fn baby(&mut self, on: bool) -> FxSound {
         let still = reduced_motion();
         self.layers.retain(|l| l.key != "baby");
         let banner = if on {
@@ -225,16 +230,20 @@ impl RoomFx {
             Some(banner.into()),
             if still { 2000 } else { 3000 },
         );
+        if on { FxSound::BabyOn } else { FxSound::BabyOff }
     }
 
-    /// A magic word's marker (`{ id }` or `{ style, emoji, sound }`, as JSON).
-    fn magic(&mut self, marker: &str, still: bool, now: Instant) {
-        let Some((key, layers)) = serde_json::from_str::<Fx>(marker).ok().and_then(|m| look_of(&m)) else {
-            return;
-        };
+    /// A magic word's marker (`{ id }` or `{ style, emoji, sound }`, as JSON); its sound, if it played.
+    fn magic(&mut self, marker: &str, still: bool, now: Instant) -> Option<FxSound> {
+        let m = serde_json::from_str::<Fx>(marker).ok()?;
+        let (key, layers) = look_of(&m)?;
         if !self.gate(&format!("mw:{key}"), now) {
-            return;
+            return None;
         }
+        let sound = match &m.id {
+            Some(id) => magic_sound(id).map(str::to_owned),
+            None => m.sound.clone(),
+        };
         for (kind, bits, n) in layers {
             let Some((motion, t0, spread)) = motion_of(&kind) else {
                 continue;
@@ -278,6 +287,7 @@ impl RoomFx {
             let bits = self.bits(m, &looks, n, t0, spread);
             self.push("magic", m, bits, None, life);
         }
+        sound.map(FxSound::Magic)
     }
 
     /// Draws the layers still playing (and drops the ended ones); asks for the next frame while any plays.
@@ -317,10 +327,10 @@ impl RoomFx {
                         div()
                             .px_4()
                             .py_2()
-                            .rounded(px(12.))
+                            .rounded(gpui::rems(12. / 16.))
                             .bg(rgba(0xffff_ffe6))
                             .text_color(rgb(0x002a_1a3a))
-                            .text_size(px(28.))
+                            .text_size(gpui::rems(28. / 16.))
                             .font_weight(gpui::FontWeight::BOLD)
                             .child(text.clone()),
                     ),
@@ -591,16 +601,38 @@ mod tests {
     #[test]
     fn a_fanfare_replaces_the_last_and_the_party_banner_is_the_phrase() {
         let mut f = RoomFx::default();
-        f.baby(true);
-        f.baby(false);
+        assert_eq!(f.baby(true), FxSound::BabyOn);
+        assert_eq!(f.baby(false), FxSound::BabyOff);
         let banners: Vec<_> = f.layers.iter().filter_map(|l| l.banner.clone()).collect();
         assert_eq!(banners, ["🎓 Baby talk is over. Everyone has grown up."]);
-        f.play(&[Effect::Beth {
-            text: Some("pizza time".into()),
-        }]);
+        let sounds = f.play(&[
+            Effect::Beth {
+                text: Some("pizza time".into()),
+            },
+            Effect::Magic {
+                fx: r#"{"id":"cat"}"#.into(),
+            },
+            Effect::Magic {
+                fx: r#"{"style":"rain","emoji":["🎸"],"sound":"boom"}"#.into(),
+            },
+        ]);
+        assert_eq!(
+            sounds,
+            [
+                FxSound::Party,
+                FxSound::Magic("meow".into()),
+                FxSound::Magic("boom".into())
+            ]
+        );
         assert!(f.layers.iter().any(|l| l.banner.as_deref() == Some("🏳️‍🌈 PIZZA TIME 🏳️‍🌈")));
         let n = f.layers.len();
-        f.play(&[Effect::Beth { text: None }]);
+        let again = f.play(&[
+            Effect::Beth { text: None },
+            Effect::Magic {
+                fx: r#"{"id":"cat"}"#.into(),
+            },
+        ]);
         assert_eq!(f.layers.len(), n, "within 10 s: not again");
+        assert!(again.is_empty(), "nor its sound");
     }
 }

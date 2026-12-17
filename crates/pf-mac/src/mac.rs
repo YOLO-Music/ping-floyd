@@ -1,12 +1,15 @@
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
-use objc2::{MainThreadMarker, msg_send};
-use objc2_app_kit::{NSApplication, NSSpellChecker};
+use objc2::{AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSCellImagePosition, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem,
+    NSSpellChecker, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+};
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio, AVMediaTypeVideo};
 use objc2_core_graphics::CGPreflightScreenCaptureAccess;
-use objc2_foundation::{NSAppleEventManager, NSError, NSString};
+use objc2_foundation::{NSAppleEventManager, NSData, NSError, NSObject, NSSize, NSString};
 
-use crate::{Access, LoginItem};
+use crate::{Access, LoginItem, MenuRow};
 
 #[link(name = "ServiceManagement", kind = "framework")]
 unsafe extern "C" {}
@@ -147,6 +150,109 @@ pub fn idle_ms() -> Option<u64> {
         CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType(u32::MAX));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a finite, non-negative number of seconds
     (s.is_finite() && s >= 0.).then_some((s * 1000.) as u64)
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and `Picker` doesn't implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PFMenuBarPicker"]
+    #[ivars = Box<dyn Fn(isize)>]
+    struct Picker;
+
+    impl Picker {
+        // SAFETY: an action method: takes the sender (the menu item), returns nothing.
+        #[unsafe(method(picked:))]
+        fn picked(&self, item: &NSMenuItem) {
+            (self.ivars())(item.tag());
+        }
+    }
+);
+
+/// The app's icon in the menu bar (an `NSStatusItem`), with a title beside it and a menu. Removed when dropped.
+pub struct MenuBarItem {
+    item: Retained<NSStatusItem>,
+    menu: Retained<NSMenu>,
+    /// The rows' target: a menu item holds it weakly.
+    picker: Retained<Picker>,
+}
+
+impl MenuBarItem {
+    /// Adds the icon: `icon_png` (a black and clear template, drawn 16 pt high, so a 32 px PNG is sharp on Retina),
+    /// `tooltip` on hover. A picked row calls `on_pick` with its tag, on the main thread, while `AppKit` runs the menu:
+    /// queue the work, don't run it there. `None` off the main thread or for an unreadable PNG.
+    pub fn new(icon_png: &[u8], tooltip: &str, on_pick: impl Fn(isize) + 'static) -> Option<Self> {
+        let mtm = MainThreadMarker::new()?;
+        let icon = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(icon_png))?;
+        icon.setSize(NSSize::new(16., 16.));
+        icon.setTemplate(true); // macOS tints it to the menu bar
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        let Some(button) = item.button(mtm) else {
+            NSStatusBar::systemStatusBar().removeStatusItem(&item);
+            return None;
+        };
+        button.setImage(Some(&icon));
+        button.setImagePosition(NSCellImagePosition::ImageLeft); // the title (the unread count) after it
+        button.setToolTip(Some(&NSString::from_str(tooltip)));
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false); // rows are enabled as told, not by AppKit's target check
+        item.setMenu(Some(&menu));
+        let picker = Picker::alloc(mtm).set_ivars(Box::new(on_pick) as Box<dyn Fn(isize)>);
+        // SAFETY: NSObject's plain init, on an instance whose ivars are set.
+        let picker: Retained<Picker> = unsafe { msg_send![super(picker), init] };
+        Some(Self { item, menu, picker })
+    }
+
+    /// The text beside the icon (the unread count); `""` for none.
+    pub fn set_title(&self, title: &str) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        if let Some(button) = self.item.button(mtm) {
+            button.setTitle(&NSString::from_str(title));
+        }
+    }
+
+    /// Replaces the menu's rows.
+    pub fn set_menu(&self, rows: &[MenuRow]) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        self.menu.removeAllItems();
+        for row in rows {
+            let MenuRow::Item {
+                label,
+                checked,
+                enabled,
+                tag,
+            } = *row
+            else {
+                self.menu.addItem(&NSMenuItem::separatorItem(mtm));
+                continue;
+            };
+            // SAFETY: `picked:` is a method `Picker` defines (above), with an action method's signature.
+            let row = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(label),
+                    Some(sel!(picked:)),
+                    &NSString::new(),
+                )
+            };
+            // SAFETY: the target is a `Picker`, which answers `picked:`; `self.picker` keeps it alive (a weak property).
+            unsafe { row.setTarget(Some(&self.picker)) };
+            row.setTag(tag);
+            row.setEnabled(enabled);
+            row.setState(if checked {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
+            self.menu.addItem(&row);
+        }
+    }
+}
+
+impl Drop for MenuBarItem {
+    fn drop(&mut self) {
+        NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+    }
 }
 
 #[cfg(test)]

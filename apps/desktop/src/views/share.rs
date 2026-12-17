@@ -16,12 +16,10 @@ use pf_rtc::VideoKind;
 use tokio::sync::mpsc;
 
 use super::call_view::Extras;
-use super::{ERROR, PANEL, Shell, button};
+use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
 use crate::media::{CallMedia, Remote};
 
-const ACCENT: u32 = 0x0058_65f2;
-const OFF: u32 = 0x0040_4249;
 const LIVE: u32 = 0x00fa_777c;
 
 /// What the shell keeps for screen share and camera.
@@ -106,8 +104,8 @@ fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, on: bool)
         .px_3()
         .py_1()
         .rounded_md()
-        .bg(rgb(if on { ACCENT } else { OFF }))
-        .text_color(rgb(if on { 0x001e_1e2e } else { super::TEXT }))
+        .bg(rgb(if on { pal().accent } else { pal().row }))
+        .text_color(rgb(if on { 0x001e_1e2e } else { pal().text }))
         .child(label)
 }
 
@@ -117,7 +115,7 @@ fn row(label: &'static str, items: impl IntoIterator<Item = gpui::Stateful<gpui:
         .flex()
         .items_center()
         .gap_2()
-        .child(div().w(px(90.)).child(label))
+        .child(div().w(gpui::rems(90. / 16.)).child(label))
         .child(
             div()
                 .id(label)
@@ -136,17 +134,23 @@ fn dialog(label: &'static str) -> gpui::Stateful<gpui::Div> {
         .id(label)
         .role(Role::Dialog)
         .aria_label(label)
-        .w(px(660.))
+        .w(gpui::rems(660. / 16.))
         .p_4()
         .flex()
         .flex_col()
         .gap_3()
-        .bg(rgb(PANEL))
+        .bg(rgb(pal().panel))
         .rounded_md()
 }
 
 fn error(id: &'static str, e: Option<&String>) -> Option<gpui::Stateful<gpui::Div>> {
-    e.map(|e| div().id(id).role(Role::Alert).text_color(rgb(ERROR)).child(e.clone()))
+    e.map(|e| {
+        div()
+            .id(id)
+            .role(Role::Alert)
+            .text_color(rgb(pal().error))
+            .child(e.clone())
+    })
 }
 
 /// A video picture, or what to say instead.
@@ -298,12 +302,10 @@ impl Shell {
         let tx = self.share.tx.clone();
         let picture = self.share.screen.clone();
         let bounds = gpui::Bounds::centered(None, size(px(960.), px(540.)), cx);
+        let title: SharedString = format!("Your share: {}", title.unwrap_or_default()).into();
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(format!("Your share: {}", title.unwrap_or_default()).into()),
-                ..Default::default()
-            }),
+            titlebar: Some(crate::widgets::title_bar::options(title.clone())),
             ..Default::default()
         };
         let opening = cx.open_window(opts, move |window, cx| {
@@ -313,7 +315,7 @@ impl Shell {
                 let _ = back.send(ShareCommand::PopOut(false));
                 true
             });
-            cx.new(|_| PopOut { picture, tx })
+            cx.new(|_| PopOut { picture, tx, title })
         });
         self.share.opening = true;
         cx.spawn(async move |this, cx| {
@@ -342,25 +344,34 @@ impl Shell {
     /// Share screen and Camera: toggles that say Stop while live.
     pub(super) fn render_share_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (screen, camera) = (self.share.vm.screen.is_some(), self.share.vm.camera.is_some());
-        let toggle = |id: &'static str, on: bool, label: &'static str| {
-            div()
-                .id(id)
+        // today's voice panel row: wide icon buttons, the label their name (and tooltip)
+        let toggle = |id: &'static str, on: bool, label: &'static str, glyph: &'static str| {
+            crate::widgets::a11y::focus_ring(div().id(id))
                 .role(Role::Button)
                 .aria_label(label)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .tooltip(super::call_view::tip(label))
                 .focusable()
                 .tab_stop(true)
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .bg(rgb(if on { LIVE } else { OFF }))
-                .text_color(rgb(if on { 0x001e_1f22 } else { super::TEXT }))
-                .child(label)
+                .cursor_pointer()
+                .flex_1()
+                .h(gpui::rems(32. / 16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(gpui::rems(6. / 16.))
+                .bg(rgb(if on { LIVE } else { super::pal().row }))
+                .child(crate::widgets::icon(
+                    glyph,
+                    20.,
+                    rgb(if on { 0x001e_1f22 } else { super::pal().text }),
+                ))
         };
         let share = toggle(
             "share-screen",
             screen,
             if screen { "Stop sharing" } else { "Share screen" },
+            if screen { "screen-share-off" } else { "screen-share" },
         )
         .on_click(sends(
             cx,
@@ -370,7 +381,13 @@ impl Shell {
                 ShareCommand::OpenPicker
             },
         ));
-        let cam = toggle("camera", camera, if camera { "Stop camera" } else { "Camera" }).on_click(sends(
+        let cam = toggle(
+            "camera",
+            camera,
+            if camera { "Stop camera" } else { "Camera" },
+            if camera { "video-off" } else { "video" },
+        )
+        .on_click(sends(
             cx,
             if camera {
                 ShareCommand::StopCamera
@@ -378,7 +395,7 @@ impl Shell {
                 ShareCommand::OpenCamera
             },
         ));
-        div().flex().flex_wrap().gap_1().child(share).child(cam)
+        div().flex().gap_2().child(cam).child(share)
     }
 
     /// The shares, above the messages while one is live (cameras are on the call's tiles).
@@ -402,7 +419,7 @@ impl Shell {
         let mut stage = if fill {
             stage.size_full()
         } else {
-            stage.w_full().h(px(260.))
+            stage.w_full().h(gpui::rems(260. / 16.))
         };
         if let Some(s) = &vm.screen {
             let pop = if s.popped {
@@ -627,13 +644,13 @@ impl Shell {
             .items_center()
             .child(
                 div()
-                    .w(px(34.))
-                    .h(px(18.))
+                    .w(gpui::rems(34. / 16.))
+                    .h(gpui::rems(18. / 16.))
                     .rounded_full()
-                    .bg(rgb(if o.sound { ACCENT } else { OFF }))
+                    .bg(rgb(if o.sound { pal().accent } else { pal().row }))
                     .flex()
                     .when(o.sound, gpui::Styled::justify_end)
-                    .child(div().size(px(18.)).rounded_full().bg(rgb(super::TEXT))),
+                    .child(div().size(gpui::rems(18. / 16.)).rounded_full().bg(rgb(pal().text))),
             )
             .child(if o.sound {
                 "Include computer sound: on"
@@ -660,7 +677,7 @@ impl Shell {
                 .child(row("Resolution", res))
                 .child(row("Frame rate", fps))
                 .child(sound)
-                .child(div().text_size(px(12.)).child(
+                .child(div().text_size(gpui::rems(12. / 16.)).child(
                     "Sends what your computer plays, without Ping Floyd's own sound, so friends don't hear themselves.",
                 ))
                 .children(error("share-error", p.error.as_ref()))
@@ -691,18 +708,23 @@ impl Shell {
             .aria_selected(selected)
             .focusable()
             .tab_stop(true)
-            .w(px(196.))
+            .w(gpui::rems(196. / 16.))
             .p_1()
             .flex()
             .flex_col()
             .gap_1()
             .rounded_md()
             .border_2()
-            .border_color(rgb(if selected { ACCENT } else { PANEL }))
-            .bg(rgb(OFF))
-            .child(div().h(px(100.)).bg(rgb(0x0011_111b)).child(video(&thumb, "")))
+            .border_color(rgb(if selected { pal().accent } else { pal().panel }))
+            .bg(rgb(pal().row))
+            .child(
+                div()
+                    .h(gpui::rems(100. / 16.))
+                    .bg(rgb(0x0011_111b))
+                    .child(video(&thumb, "")),
+            )
             .child(div().truncate().child(s.title.clone()))
-            .child(div().text_size(px(12.)).truncate().child(kind))
+            .child(div().text_size(gpui::rems(12. / 16.)).truncate().child(kind))
             .on_click(sends(cx, ShareCommand::PickSource(s.id.clone())))
             .into_any_element()
     }
@@ -740,10 +762,10 @@ impl Shell {
                     ShareCommand::CloseCamera,
                     cx,
                 ))
-                .child(div().h(px(300.)).bg(rgb(0x0011_111b)).child(preview))
+                .child(div().h(gpui::rems(300. / 16.)).bg(rgb(0x0011_111b)).child(preview))
                 .child(row("Camera", cams))
                 .child(row("Quality", res))
-                .child(div().text_size(px(12.)).child(
+                .child(div().text_size(gpui::rems(12. / 16.)).child(
                     "A phone can be your camera too: on a Mac with an iPhone nearby it shows up here (Continuity \
                      Camera), or join the room from the phone's browser.",
                 ))
@@ -766,7 +788,7 @@ impl Shell {
         div()
             .flex()
             .items_center()
-            .child(div().flex_1().text_size(px(18.)).child(title))
+            .child(div().flex_1().text_size(gpui::rems(18. / 16.)).child(title))
             .child(
                 div()
                     .id(close_id)
@@ -792,8 +814,8 @@ impl Shell {
             .gap_2()
             .child(
                 button(cancel_id, "Cancel")
-                    .bg(rgb(OFF))
-                    .text_color(rgb(super::TEXT))
+                    .bg(rgb(pal().row))
+                    .text_color(rgb(pal().text))
                     .on_click(sends(cx, cancel)),
             )
             .child(primary)
@@ -804,17 +826,19 @@ impl Shell {
 pub(super) struct PopOut {
     picture: Preview,
     tx: mpsc::UnboundedSender<ShareCommand>,
+    title: SharedString,
 }
 
 impl Render for PopOut {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let tx = self.tx.clone();
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(0x0011_111b))
-            .text_color(rgb(super::TEXT))
+            .text_color(rgb(pal().text))
+            .child(crate::widgets::title_bar::title_bar(self.title.clone(), window))
             .child(
                 div()
                     .flex_1()

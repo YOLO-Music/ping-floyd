@@ -96,13 +96,30 @@ pub fn roster_cues(before: &PeopleVm, after: &PeopleVm, deafened: bool) -> Optio
     }
 }
 
-/// A mono buffer at `rate` Hz that `cue` mixes into.
-struct Buf {
-    rate: f32,
-    out: Vec<f32>,
+/// A mono buffer at `rate` Hz that sounds mix into (the chat's sounds use it too: `views::sounds`).
+pub(in crate::views) struct Buf {
+    pub rate: f32,
+    pub out: Vec<f32>,
 }
 
 impl Buf {
+    pub fn new(rate: u32) -> Self {
+        Self {
+            rate: rate as f32,
+            out: Vec::new(),
+        }
+    }
+
+    /// Adds `f(x)` for `len` seconds from `t`, `x` being the seconds since `t`.
+    pub fn add(&mut self, t: f32, len: f32, mut f: impl FnMut(f32) -> f32) {
+        let start = self.at(t);
+        let end = self.at(t + len);
+        let rate = self.rate;
+        for (n, s) in self.out[start..end].iter_mut().enumerate() {
+            *s += f(n as f32 / rate);
+        }
+    }
+
     fn at(&mut self, t: f32) -> usize {
         let i = (t * self.rate) as usize;
         if self.out.len() <= i {
@@ -112,7 +129,7 @@ impl Buf {
     }
 
     /// A sine at `freq` from `t`: a 5 ms rise to 0.12, then down to silence at 0.25 s (today's `blip`).
-    fn blip(&mut self, t: f32, freq: f32) {
+    pub fn blip(&mut self, t: f32, freq: f32) {
         let start = self.at(t);
         let end = self.at(t + 0.3);
         for (n, s) in self.out[start..end].iter_mut().enumerate() {
@@ -128,10 +145,10 @@ impl Buf {
     }
 
     /// A thud (today's `thump`): a falling sine body and a band-passed noise burst, both decaying.
-    fn thump(&mut self, t: f32, th: Thump, noise: &mut Noise) {
+    pub fn thump(&mut self, t: f32, th: Thump, noise: &mut Noise) {
         let start = self.at(t);
         let end = self.at(t + th.decay + 0.05);
-        let mut bp = Bandpass::new(th.band, th.q, self.rate);
+        let mut bp = Biquad::band(th.band, th.q, self.rate);
         let mut phase = 0.0f32;
         for (n, s) in self.out[start..end].iter_mut().enumerate() {
             let x = n as f32 / self.rate;
@@ -151,13 +168,13 @@ impl Buf {
 }
 
 #[derive(Clone, Copy)]
-struct Thump {
-    freq: f32,
-    drop: f32,
-    decay: f32,
-    band: f32,
-    q: f32,
-    gain: f32,
+pub(in crate::views) struct Thump {
+    pub freq: f32,
+    pub drop: f32,
+    pub decay: f32,
+    pub band: f32,
+    pub q: f32,
+    pub gain: f32,
 }
 
 const KNOCK: Thump = Thump {
@@ -170,10 +187,10 @@ const KNOCK: Thump = Thump {
 };
 
 /// White noise from a fixed seed, so a cue sounds the same each time and tests are repeatable.
-struct Noise(u32);
+pub(in crate::views) struct Noise(pub u32);
 
 impl Noise {
-    fn next(&mut self) -> f32 {
+    pub fn next(&mut self) -> f32 {
         // xorshift32
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
@@ -182,33 +199,66 @@ impl Noise {
     }
 }
 
-/// Web Audio's band-pass biquad (the RBJ cookbook's, 0 dB at its centre).
-struct Bandpass {
-    b0: f32,
-    b2: f32,
+/// Web Audio's band-pass (0 dB at its centre) and low-pass biquads (the RBJ cookbook's), retunable for sweeps.
+pub(in crate::views) struct Biquad {
+    low: bool,
+    q: f32,
+    rate: f32,
+    b: [f32; 3],
     a1: f32,
     a2: f32,
     x: [f32; 2],
     y: [f32; 2],
 }
 
-impl Bandpass {
-    fn new(freq: f32, q: f32, rate: f32) -> Self {
-        let w = std::f32::consts::TAU * freq / rate;
-        let alpha = w.sin() / (2.0 * q);
-        let a0 = 1.0 + alpha;
-        Self {
-            b0: alpha / a0,
-            b2: -alpha / a0,
-            a1: -2.0 * w.cos() / a0,
-            a2: (1.0 - alpha) / a0,
-            x: [0.0; 2],
-            y: [0.0; 2],
-        }
+impl Biquad {
+    pub fn band(freq: f32, q: f32, rate: f32) -> Self {
+        Self::new(false, freq, q, rate)
     }
 
-    fn run(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.b2 * self.x[1] - self.a1 * self.y[0] - self.a2 * self.y[1];
+    /// `q_db` as Web Audio's low-pass reads its Q (default 1).
+    pub fn low(freq: f32, q_db: f32, rate: f32) -> Self {
+        Self::new(true, freq, q_db, rate)
+    }
+
+    fn new(low: bool, freq: f32, q: f32, rate: f32) -> Self {
+        let mut f = Self {
+            low,
+            q,
+            rate,
+            b: [0.0; 3],
+            a1: 0.0,
+            a2: 0.0,
+            x: [0.0; 2],
+            y: [0.0; 2],
+        };
+        f.tune(freq);
+        f
+    }
+
+    /// A new centre or corner, keeping the filter's state.
+    pub fn tune(&mut self, freq: f32) {
+        let w = std::f32::consts::TAU * freq.clamp(10.0, self.rate * 0.49) / self.rate;
+        let (sin, cos) = w.sin_cos();
+        let alpha = if self.low {
+            sin / (2.0 * 10f32.powf(self.q / 20.0))
+        } else {
+            sin / (2.0 * self.q)
+        };
+        let a0 = 1.0 + alpha;
+        self.b = if self.low {
+            let k = (1.0 - cos) / 2.0 / a0;
+            [k, 2.0 * k, k]
+        } else {
+            [alpha / a0, 0.0, -alpha / a0]
+        };
+        self.a1 = -2.0 * cos / a0;
+        self.a2 = (1.0 - alpha) / a0;
+    }
+
+    pub fn run(&mut self, x: f32) -> f32 {
+        let y =
+            self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a1 * self.y[0] - self.a2 * self.y[1];
         self.x = [x, self.x[0]];
         self.y = [y, self.y[0]];
         y
@@ -218,10 +268,7 @@ impl Bandpass {
 /// `cue`'s sound: mono samples at `rate` Hz, ready for the output.
 #[must_use]
 pub fn sound(cue: Cue, rate: u32) -> Vec<f32> {
-    let mut b = Buf {
-        rate: rate as f32,
-        out: Vec::new(),
-    };
+    let mut b = Buf::new(rate);
     let mut noise = Noise(0x9e37_79b9);
     let notes: &[f32] = match cue {
         Cue::Mute => &[660.0, 440.0],

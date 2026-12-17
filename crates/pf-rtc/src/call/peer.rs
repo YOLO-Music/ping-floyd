@@ -178,11 +178,14 @@ impl Peer {
         Ok(sdp)
     }
 
-    pub(crate) fn close(&mut self) {
-        for task in self.receiving.drain(..) {
+    /// Closes the connection; gives back its received tracks' tasks, aborted.
+    pub(crate) fn close(&mut self) -> Vec<JoinHandle<()>> {
+        for task in &self.receiving {
             task.abort();
         }
-        self.video.close();
+        let mut tasks = self.video.close();
         self.pc.close();
+        tasks.append(&mut self.receiving);
+        tasks
     }
 }

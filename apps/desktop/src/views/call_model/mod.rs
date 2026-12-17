@@ -177,6 +177,8 @@ pub struct TileVm {
     /// The letter avatar's letter and colour (`0xRRGGBB`), which also tints the tile.
     pub initial: String,
     pub color: u32,
+    /// Their profile picture (a `data:` URL), drawn instead of the letter when it decodes.
+    pub pic: Option<String>,
     pub speaking: bool,
     /// A friend whose call isn't up yet: dimmed, "Connecting…".
     pub connecting: bool,
@@ -397,6 +399,7 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         you: p.is_me,
         initial: letter_of(&p.name),
         color: color_of(&p.name),
+        pic: p.pic.clone(),
         speaking: feed.speaking.contains(&p.id),
         connecting: with_me && !p.is_me && link.is_none(),
         mic: Mic::of(muted, deafened),

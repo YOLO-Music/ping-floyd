@@ -5,7 +5,7 @@ use gpui::{
     Toggled, Window, div, px, rgb,
 };
 
-use crate::theme::{FOCUS, SURFACE};
+use crate::palette::pal;
 
 /// A toggle button (Mute, Deafen…): one fixed name, whatever its state, with the state as `Toggled`. Only the icon
 /// and tooltip may change; never put "Unmute" in the name.
@@ -24,14 +24,14 @@ pub fn toggle(
             .focusable()
             .tab_stop(true)
             .px_2()
-            .bg(rgb(SURFACE)),
+            .bg(rgb(pal().row)),
     )
     .child(name)
 }
 
 /// Draws the focus ring (keyboard focus only) on a focusable element. Every focusable control uses it.
 pub fn focus_ring<E: StatefulInteractiveElement + Styled>(e: E) -> E {
-    e.focus_visible(|s| s.border_2().border_color(rgb(FOCUS)))
+    e.focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
 }
 
 /// What screen readers say once, as a status region. Keep one in the window's root and call [`Announcer::say`] from

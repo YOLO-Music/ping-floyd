@@ -64,10 +64,14 @@ pub(crate) struct PeerVideo {
 }
 
 impl PeerVideo {
-    pub(crate) fn close(&mut self) {
-        for (_, _, task) in self.receiving.drain(..) {
-            task.abort();
-        }
+    /// Aborts the received videos' tasks and gives them back, to wait for.
+    pub(crate) fn close(&mut self) -> Vec<tokio::task::JoinHandle<()>> {
+        (self.receiving.drain(..))
+            .map(|(_, _, task)| {
+                task.abort();
+                task
+            })
+            .collect()
     }
 }
 

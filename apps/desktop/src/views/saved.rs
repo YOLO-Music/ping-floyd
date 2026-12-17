@@ -3,8 +3,7 @@
 //! an optional reminder (in 1 hour, 3 hours, tomorrow morning) that notifies once.
 //! shortcut: the list stays on this device until the desktop runs the account's sync (which already carries `saved`).
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px,
-    rgb,
+    Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, rgb,
 };
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _};
@@ -243,7 +242,7 @@ impl Shell {
         let mut jump = button(("saved", i), label.clone())
             .flex_1()
             .py_1()
-            .rounded(px(4.))
+            .rounded(gpui::rems(4. / 16.))
             .hover(|s| s.bg(rgb(pal().row)))
             .child(label.clone());
         jump = if here {
@@ -289,7 +288,12 @@ impl Shell {
             .items_center()
             .gap_1()
             .child(jump)
-            .child(div().text_size(px(12.)).text_color(rgb(pal().muted)).child(when))
+            .child(
+                div()
+                    .text_size(gpui::rems(12. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(when),
+            )
             .child(remind)
             .child(remove)
     }
