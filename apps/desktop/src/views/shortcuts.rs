@@ -911,7 +911,9 @@ impl Shell {
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| s.record(ev, cx)))
             .w(gpui::rems(520. / 16.))
-            .max_h(gpui::rems(480. / 16.))
+            // the MIDI pedal rows made it taller than 480 px: scroll inside the window, never spill out of the panel
+            .max_h(gpui::relative(0.85))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
