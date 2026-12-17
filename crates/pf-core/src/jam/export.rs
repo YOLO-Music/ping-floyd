@@ -72,7 +72,8 @@ pub fn song_end(song: &Value) -> u64 {
         .iter()
         .flat_map(|t| list(t, "clips"))
         .map(|c| nan(c, "start") + nan(c, "length"))
-        .fold(0.0, f64::max) as u64
+        .fold(0.0, f64::max)
+        .round() as u64
 }
 
 /// Export's "Cycle" (jam.ts `loopRange`): loop bars `from` to `to` (1-based, a beat as a fraction) in samples.
@@ -157,11 +158,13 @@ pub fn render<'a>(
         let Some(t) = tracks.get(*i) else { continue };
         let mut clips = Vec::with_capacity(pieces.len());
         for p in pieces {
+            // the end rounded, not the length: pieces split at a fraction still meet
+            let (s, e) = (at(p.start), at(p.start + p.length));
             clips.push(MixClip {
                 audio: audio(p).ok_or_else(|| ExportError::Missing(p.blob.clone()))?,
-                start: at(p.start),
+                start: s,
                 in_: at(p.at),
-                length: at(p.length),
+                length: e.saturating_sub(s),
                 gain: p.gain,
                 fade_in: at(p.fade_in),
                 fade_out: at(p.fade_out),
@@ -186,7 +189,7 @@ pub fn peak(channels: &[Vec<f32>]) -> f32 {
 /// as they are, so no hiss is boosted to full scale.
 pub fn normalize(channels: &mut [Vec<f32>], db: f64) {
     let p = peak(channels);
-    if p > 1e-5 {
+    if p > 1e-5 && p.is_finite() {
         let k = 10f64.powf(db / 20.0) / f64::from(p);
         for x in channels.iter_mut().flatten() {
             *x = (f64::from(*x) * k) as f32;
@@ -216,7 +219,8 @@ pub fn encode(
 }
 
 /// A region that plays its whole file untouched (jam-export.ts `plainClip`, e.g. a dropped import): dragged out as a
-/// copy of its cached file, in its own format. Any other is rendered as a WAV 24 ([`region`]).
+/// copy of its cached file, in its own format. Any other is rendered as a WAV 24 ([`region`]); a MIDI region is not
+/// plain (today it drags out as a .mid).
 #[allow(clippy::float_cmp, reason = "today's exact `=== 1`: any other gain is an edit")]
 pub fn plain_clip(c: &Value) -> bool {
     or0(c, "in") == 0.0
@@ -226,6 +230,7 @@ pub fn plain_clip(c: &Value) -> bool {
         && num(c, "gain").unwrap_or(1.0) == 1.0
         && or0(c, "fadeIn") == 0.0
         && or0(c, "fadeOut") == 0.0
+        && !truthy(get(c, "notes"))
 }
 
 /// A region dragged out: its file's name ("<song> - <track> - bar N"), a song of just it (its window, gain, fades
@@ -265,7 +270,10 @@ pub fn file_name(name: &str) -> String {
                 c
             }
         })
-        .take(80)
+        .scan(0, |n, c| {
+            *n += c.len_utf16(); // today's 80 UTF-16 units: 40 emoji, not 80 (a name over 255 bytes)
+            (*n <= 80).then_some(c)
+        })
         .collect();
     let s = s.trim_matches(|c: char| c == '.' || c.is_whitespace());
     let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();

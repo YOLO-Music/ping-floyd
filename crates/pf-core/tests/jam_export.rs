@@ -146,6 +146,10 @@ fn normalize_clip_and_encode() {
     assert!((f64::from(peak(&n)) - 10f64.powf(-0.05)).abs() < 1e-6);
     assert!(!encode(loud.clone(), Format::Mp3(192), true, &mut |_| {}).unwrap().1);
     // silence stays silence
+    // an infinite sample can't zero the file
+    let mut inf = vec![vec![0.5f32, f32::INFINITY]];
+    normalize(&mut inf, -1.0);
+    assert!((inf[0][0] - 0.5).abs() < 1e-9);
     let mut quiet = vec![vec![1e-6f32; 4]];
     normalize(&mut quiet, -1.0);
     assert!(quiet[0].iter().all(|&x| x.to_bits() == 1e-6f32.to_bits()));
@@ -163,6 +167,9 @@ fn a_region_dragged_out() {
     let t = &s["tracks"][1];
     assert!(plain_clip(&json!({ "blob": "x", "start": 5, "length": 10 })));
     assert!(!plain_clip(&t["clips"][0]) && !plain_clip(&t["clips"][2]));
+    assert!(!plain_clip(
+        &json!({ "blob": "x", "start": 5, "length": 10, "notes": [[0, 480, 60, 100]] })
+    ));
     // its window, fades and comp at unity and centre: the track's own gain, pan and mono don't apply
     let (name, one, from, to) = region(&s, t, &t["clips"][2]);
     assert_eq!((name.as_str(), from, to), ("Tune - Vox - bar 1", 2800, 4000));
@@ -195,6 +202,7 @@ fn file_names_as_export_file_ts() {
         assert_eq!(file_name(a), b, "{a:?}");
     }
     assert_eq!(file_name(&"x".repeat(200)).len(), 80);
+    assert_eq!(file_name(&"🎸".repeat(100)).chars().count(), 40);
 }
 
 #[test]
@@ -212,4 +220,19 @@ fn write_new_never_overwrites() {
     assert_eq!(base, ["Song.wav", "Song (2).wav", "Song (3).wav"]);
     assert_eq!(std::fs::read(&names[0]).unwrap(), b"a");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn pieces_split_at_a_fraction_still_meet() {
+    let one = vec![vec![1f32; 3000]];
+    let s = json!({ "tracks": [{ "id": 1, "gain": 1, "pan": 0, "stereo": true, "clips": [
+        { "id": 1, "blob": "a", "start": 0.4, "in": 0, "length": 1000.2 },
+        { "id": 2, "blob": "a", "start": 1000.6, "in": 0, "length": 999.4 }] }] });
+    let [l, _] = render(&s, &parts(&s, None, &[], 0, 2000), 0, 2000, |_| Some(one.as_slice())).unwrap();
+    assert!(
+        l[1..2000].iter().all(|&x| x > 0.0),
+        "a gap at {:?}",
+        l.iter().position(|&x| x == 0.0)
+    );
+    assert_eq!(song_end(&s), 2000);
 }
