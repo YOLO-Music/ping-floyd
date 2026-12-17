@@ -89,8 +89,8 @@ pub(crate) fn start_camera(id: &CameraId, res: Res, fps: Fps) -> Result<VideoStr
         }
         session.addOutput(&data);
         session.commitConfiguration();
-        cap_fps(&device, fps);
         session.startRunning(); // blocks until it runs
+        cap_fps(&device, fps); // after the start, or the preset resets it
         (session, queue)
     };
     // an unplugged camera ends the stream: the reader sees it as the end

@@ -1,23 +1,29 @@
 //! macOS secure keyboard entry while a password field has focus, so other apps can't read the keys (#956 finding 6).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Whether we turned it on: Carbon counts enables, so each on must be matched by exactly one off.
-static ON: AtomicBool = AtomicBool::new(false);
+/// How many secret fields hold it on. Carbon is called only on 0 to 1 and 1 to 0, so its own count stays at 0 or 1.
+static HOLDERS: AtomicUsize = AtomicUsize::new(0);
 
-/// Turns secure keyboard entry on while a secret field has focus in the active window, off otherwise. Idempotent
-/// and balanced: repeated calls change nothing, and it's turned off at exit. Does nothing off Mac.
+/// Secure keyboard entry, on while any secret field has focus in the active window. Each holder calls `true` once
+/// when it takes focus and `false` once when it loses it (`TextInput` keeps a flag so its calls pair up); an
+/// extra `false` is ignored. Two fields hand over safely: the new one's `true` comes before the old one's `false`.
+/// Turned off at exit. Does nothing off Mac.
 pub fn secure_input(on: bool) {
     #[cfg(target_os = "macos")]
-    set(&ON, on, carbon::enable, carbon::disable);
+    set(&HOLDERS, on, carbon::enable, carbon::disable);
     #[cfg(not(target_os = "macos"))]
-    let _ = (on, &ON);
+    let _ = (on, &HOLDERS);
 }
 
-/// Calls `enable` or `disable` only when `on` changes `state`.
-fn set(state: &AtomicBool, on: bool, enable: fn(), disable: fn()) {
-    if state.swap(on, Ordering::AcqRel) != on {
-        if on { enable() } else { disable() }
+/// Counts a holder in or out; calls `enable` when the first comes in and `disable` when the last goes out.
+fn set(holders: &AtomicUsize, on: bool, enable: fn(), disable: fn()) {
+    if on {
+        if holders.fetch_add(1, Ordering::AcqRel) == 0 {
+            enable();
+        }
+    } else if holders.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1) {
+        disable();
     }
 }
 
@@ -36,7 +42,9 @@ mod carbon {
     }
 
     extern "C" fn off_at_exit() {
-        super::secure_input(false);
+        if super::HOLDERS.swap(0, std::sync::atomic::Ordering::AcqRel) > 0 {
+            disable();
+        }
     }
 
     pub(super) fn enable() {
@@ -45,7 +53,7 @@ mod carbon {
         AT_EXIT.call_once(|| unsafe {
             atexit(off_at_exit);
         });
-        // SAFETY: no arguments; Carbon keeps a per-process count, which `set` keeps balanced.
+        // SAFETY: no arguments; Carbon keeps a per-process count, which `set` keeps at 0 or 1.
         unsafe { EnableSecureEventInput() };
     }
 
@@ -74,23 +82,27 @@ mod tests {
 
     #[test]
     fn on_and_off_calls_balance() {
-        let state = AtomicBool::new(false);
-        for on in [false, true, true, false, false, true, false] {
-            set(&state, on, enable, disable);
+        let holders = AtomicUsize::new(0);
+        // a stray off, field A on, focus moves to B (B's on, then A's off), B off, another stray off
+        for on in [false, true, true, false, false, false] {
+            set(&holders, on, enable, disable);
+            if on {
+                assert_eq!(ENABLES.load(Ordering::Relaxed) - DISABLES.load(Ordering::Relaxed), 1); // on while held
+            }
         }
         assert_eq!(
             (ENABLES.load(Ordering::Relaxed), DISABLES.load(Ordering::Relaxed)),
-            (2, 2)
+            (1, 1)
         );
-        assert!(!state.load(Ordering::Relaxed));
+        assert_eq!(holders.load(Ordering::Relaxed), 0);
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn the_real_calls_leave_it_off() {
         secure_input(true);
-        secure_input(true);
         secure_input(false);
-        assert!(!ON.load(Ordering::Relaxed));
+        secure_input(false);
+        assert_eq!(HOLDERS.load(Ordering::Relaxed), 0);
     }
 }

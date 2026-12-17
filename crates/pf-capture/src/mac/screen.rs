@@ -330,6 +330,11 @@ fn start(
         });
         // SAFETY: a valid block that only sends on a channel.
         unsafe { stream.startCaptureWithCompletionHandler(Some(&done)) };
+    })
+    .inspect_err(|_| {
+        // a start that answers late must not keep recording with no one to stop it
+        // SAFETY: stopping our own stream; no handler.
+        unsafe { stream.stopCaptureWithCompletionHandler(None) };
     })?;
     if let Some(e) = error {
         return Err(e);
@@ -457,7 +462,9 @@ fn push_sample(ring: &mut rtrb::Producer<f32>, sample: &CMSampleBuffer) {
     };
     match &list.buffers[..(list.count as usize).min(2)] {
         [l, r] => push_stereo(ring, floats(l), floats(r), 1),
-        [both] if both.mNumberChannels == 2 => push_stereo(ring, floats(both), &floats(both)[1..], 2),
+        [both] if both.mNumberChannels == 2 => {
+            push_stereo(ring, floats(both), floats(both).get(1..).unwrap_or_default(), 2)
+        }
         [mono] => push_stereo(ring, floats(mono), floats(mono), 1),
         _ => 0,
     };
