@@ -19,12 +19,9 @@ use tokio::sync::{mpsc, watch};
 use self::engine::Engine;
 use self::meter::{Meter, Readout};
 pub use self::saved::FileStorage;
+use crate::palette::pal;
 use crate::widgets::{TextInput, fader};
 
-const BG: u32 = 0x001e_1e2e;
-const PANEL: u32 = 0x0031_3244;
-const TEXT: u32 = 0x00cd_d6f4;
-const DIM: u32 = 0x00a6_adc8;
 const LIT: u32 = 0x00a6_e3a1;
 const AMBER: u32 = 0x00f9_e2af;
 const RED: u32 = 0x00f3_8ba8;
@@ -72,7 +69,7 @@ impl Render for Ghost {
             .px_2()
             .py_1()
             .bg(rgb(BLUE))
-            .text_color(rgb(BG))
+            .text_color(rgb(pal().bg))
             .child(self.0.clone())
     }
 }
@@ -234,13 +231,13 @@ pub(crate) fn lamp(
         .focusable()
         .tab_stop(true)
         .flex_1()
-        .h(px(22.))
+        .h(gpui::rems(22. / 16.))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(11.))
-        .bg(rgb(if on { color } else { BG }))
-        .text_color(rgb(if on { BG } else { DIM }))
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(if on { color } else { pal().bg }))
+        .text_color(rgb(if on { pal().bg } else { pal().muted }))
         .child(text)
 }
 
@@ -253,17 +250,17 @@ pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) 
         .focusable()
         .tab_stop(true)
         .px_2()
-        .h(px(22.))
+        .h(gpui::rems(22. / 16.))
         .flex()
         .items_center()
-        .text_size(px(11.))
-        .bg(rgb(0x0045_475a))
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(pal().row))
         .child(text)
 }
 
 pub(crate) fn readout_color(r: Readout) -> u32 {
     match r {
-        Readout::Plain => DIM,
+        Readout::Plain => pal().muted,
         Readout::Amber => AMBER,
         Readout::Red => RED,
     }
@@ -273,7 +270,7 @@ pub(crate) fn readout_color(r: Readout) -> u32 {
 pub(crate) fn hex(c: &str) -> u32 {
     c.strip_prefix('#')
         .and_then(|h| u32::from_str_radix(h, 16).ok())
-        .unwrap_or(0x0058_5b70)
+        .unwrap_or(pal().row)
 }
 
 impl Render for MixerWindow {
@@ -288,9 +285,9 @@ impl Render for MixerWindow {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .w(px(140.))
+                .w(gpui::rems(140. / 16.))
                 .p_2()
-                .bg(rgb(PANEL))
+                .bg(rgb(pal().panel))
                 .child("What is it for?")
                 .child(chip("add-voice", "Add a voice input".into(), "Voice".into()).on_click(add_input(&this, false)))
                 .child(
@@ -319,9 +316,9 @@ impl Render for MixerWindow {
             .flex_1()
             .min_h(px(0.))
             .flex()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(12.))
+            .bg(rgb(pal().bg))
+            .text_color(rgb(pal().text))
+            .text_size(gpui::rems(12. / 16.))
             .on_key_down(cx.listener(|m, e: &gpui::KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && (m.open.is_some() || m.adding) {
                     m.open = None;
@@ -347,7 +344,7 @@ impl Render for MixerWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
+            .bg(rgb(pal().bg))
             .child(crate::widgets::title_bar::title_bar("Mixer", window))
             .child(mixer)
     }
@@ -383,20 +380,20 @@ impl MixerWindow {
             .id("master")
             .role(Role::Group)
             .aria_label("To call")
-            .w(px(150.))
+            .w(gpui::rems(150. / 16.))
             .flex_none()
             .flex()
             .flex_col()
             .gap_1()
             .p_2()
-            .bg(rgb(PANEL))
-            .child(div().text_size(px(13.)).child("To call"))
+            .bg(rgb(pal().panel))
+            .child(div().text_size(gpui::rems(13. / 16.)).child("To call"))
             .child(div().text_color(rgb(readout_color(tone))).child(peak))
             .child(
                 div()
                     .flex()
                     .gap_1()
-                    .h(px(240.))
+                    .h(gpui::rems(240. / 16.))
                     .child(
                         div()
                             .id("master-meter")
@@ -405,10 +402,10 @@ impl MixerWindow {
                             .aria_numeric_value(self.master.now_db.max(fader::FLOOR_DB))
                             .aria_min_numeric_value(fader::FLOOR_DB)
                             .aria_max_numeric_value(6.0)
-                            .w(px(12.))
+                            .w(gpui::rems(12. / 16.))
                             .h_full()
                             .relative()
-                            .bg(rgb(BG))
+                            .bg(rgb(pal().bg))
                             .child(
                                 div()
                                     .absolute()
@@ -424,8 +421,8 @@ impl MixerWindow {
                                     .top_0()
                                     .left_0()
                                     .right_0()
-                                    .h(px(4.))
-                                    .bg(rgb(if self.master.clipping(now) { RED } else { BG })),
+                                    .h(gpui::rems(4. / 16.))
+                                    .bg(rgb(if self.master.clipping(now) { RED } else { pal().bg })),
                             ),
                     )
                     // Protect's gain reduction, hanging from the top: its full height is 24 dB
@@ -435,9 +432,9 @@ impl MixerWindow {
                             .role(Role::Meter)
                             .aria_label("Protect gain reduction")
                             .aria_numeric_value(f64::from(self.reduction))
-                            .w(px(4.))
+                            .w(gpui::rems(4. / 16.))
                             .h_full()
-                            .bg(rgb(BG))
+                            .bg(rgb(pal().bg))
                             .child(
                                 div()
                                     .w_full()
@@ -453,8 +450,8 @@ impl MixerWindow {
             )
             .child(
                 div()
-                    .text_color(rgb(DIM))
-                    .text_size(px(11.))
+                    .text_color(rgb(pal().muted))
+                    .text_size(gpui::rems(11. / 16.))
                     .child(m.protect_text.clone()),
             )
             .child(
@@ -467,8 +464,8 @@ impl MixerWindow {
             )
             .child(
                 div()
-                    .text_color(rgb(DIM))
-                    .text_size(px(11.))
+                    .text_color(rgb(pal().muted))
+                    .text_size(gpui::rems(11. / 16.))
                     .child(m.fader_note.clone()),
             )
     }
@@ -477,8 +474,8 @@ impl MixerWindow {
 fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {
     div()
         .px_1()
-        .text_size(px(11.))
-        .bg(rgb(if strips > 0 { 0x0045_475a } else { BG }))
-        .text_color(rgb(if strips > 0 { TEXT } else { DIM }))
+        .text_size(gpui::rems(11. / 16.))
+        .bg(rgb(if strips > 0 { pal().row } else { pal().bg }))
+        .text_color(rgb(if strips > 0 { pal().text } else { pal().muted }))
         .child(format!("{name} · {strips}"))
 }

@@ -50,7 +50,6 @@ use crate::widgets::{Editor, TextInput};
 use crate::{APP_NAME, write_bench_line};
 
 use crate::prefs::{self, Prefs};
-use crate::theme::{ERROR, PANEL, TEXT};
 
 /// What start-up hands the shell.
 pub struct Wiring {
@@ -911,8 +910,8 @@ impl Render for Shell {
                 .id("switching")
                 .role(Role::Status)
                 .absolute()
-                .top(px(40.))
-                .left(px(72.))
+                .top(gpui::rems(40. / 16.))
+                .left(gpui::rems(72. / 16.))
                 .px_3()
                 .py_1()
                 .rounded_full()

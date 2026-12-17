@@ -18,7 +18,7 @@ impl Shell {
             .items_center()
             .gap_2()
             .px_4()
-            .h(px(48.))
+            .h(gpui::rems(48. / 16.))
             .border_b_1()
             .border_color(rgb(p.deep))
             .child(crate::widgets::icon("hash", 22., rgb(p.muted)))
@@ -57,7 +57,7 @@ impl Shell {
                     .child(n.clone()),
             );
         }
-        chat = chat.child(div().px_4().pb(px(20.)).child(self.render_composer(cx)));
+        chat = chat.child(div().px_4().pb(gpui::rems(20. / 16.)).child(self.render_composer(cx)));
         let dm = self
             .people_ui
             .dm
