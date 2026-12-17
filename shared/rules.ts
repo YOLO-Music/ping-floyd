@@ -972,6 +972,7 @@ function settle(old, tracks, comments) {
 // before someone took a lock (e.g. the last take, still uploading) may land during their take, and is accepted.
 function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: JamCaps & { now?: number; locks?: any[] } = {}) {
   if (msg.do === 'unlock') return { unlock: true };
+  if (msg.do === 'batch') return jamBatch(songs, msg, me, { now, locks, ...caps });
   if (msg.do === 'new') {
     if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
     return {
@@ -1595,7 +1596,32 @@ function mp3Ok(b, partial, wide) {
   }
   return false;
 }
-export { eqOf, JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk, jamRoom, jamUsed, commentAt };
+// { do: 'batch', song, ops: [1-16 edit ops on that song] }: the ops in order on a copy of the songs (each sees the one before),
+// all or none: the first error refuses the batch with its text. One { song, freed?, trash? } as a single edit's: the files
+// of every op, only those nothing in the final songs plays. jamChange runs it, so both servers take it without change.
+const BATCH_NOT = ['batch', 'upload', 'lock', 'unlock', 'new', 'dupsong', 'delsong', 'open', 'riff', 'file', 'uploaded'];
+function jamBatch(songs, msg, me, { now = Date.now(), ...opts }: JamCaps & { now?: number; locks?: any[] } = {}): any {
+  const { ops } = msg;
+  if (!Array.isArray(ops) || !ops.length || ops.length > 16) return { error: 'A batch holds 1 to 16 changes.' };
+  let cur = songs;
+  const gone: string[] = [],
+    drive = new Set<string>();
+  for (const op of ops) {
+    if (!op || typeof op !== 'object' || typeof op.do !== 'string' || BATCH_NOT.includes(op.do) || (op.song !== undefined && op.song !== msg.song)) return { error: "That change can't go in a batch." };
+    const r: any = jamChange(cur, { ...op, song: msg.song }, me, { now, ...opts });
+    if (r.error) return r;
+    if (!r.song) return { error: "That change can't go in a batch." };
+    cur = cur.map((s) => (s.id === r.song.id ? r.song : s));
+    gone.push(...(r.freed ?? []), ...(r.trash ?? []));
+    for (const b of r.trash ?? []) drive.add(b);
+  }
+  const used = new Set(jamFiles(cur).map((f) => f.blob)),
+    free = [...new Set(gone)].filter((b) => !used.has(b)),
+    freed = free.filter((b) => !drive.has(b)),
+    trash = free.filter((b) => drive.has(b));
+  return { song: cur.find((s) => s.id === msg.song), ...(freed.length && { freed }), ...(trash.length && { trash }) };
+}
+export { jamBatch, eqOf, JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk, jamRoom, jamUsed, commentAt };
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.ts: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
