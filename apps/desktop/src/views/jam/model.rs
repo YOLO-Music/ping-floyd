@@ -138,6 +138,8 @@ pub struct Track {
     pub mute: bool,
     /// The song's volume for the track (1 at 0 dB; the room's 0…2).
     pub gain: f64,
+    /// Left −1 … right 1 (0 centre), for everyone: the same balance law as the mixer's.
+    pub pan: f64,
     pub instrument: bool,
     pub clips: Vec<Clip>,
 }
@@ -271,6 +273,7 @@ impl Song {
                     .and_then(|c| usize::try_from(c).ok()),
                 mute: t.get("mute").and_then(Value::as_bool).unwrap_or(false),
                 gain: t.get("gain").and_then(Value::as_f64).unwrap_or(1.0),
+                pan: t.get("pan").and_then(Value::as_f64).unwrap_or(0.0).clamp(-1.0, 1.0),
                 instrument: t.get("sound").is_some_and(|s| !s.is_null()),
                 clips: arr(t, "clips").iter().map(clip_of).collect(),
             })
@@ -864,6 +867,21 @@ pub fn volume_op(t: &Track, db: f64) -> Value {
     json!({ "do": "track", "track": t.id, "gain": (g * 1e4).round() / 1e4 })
 }
 
+/// A track's pan as the song's op: −1 … 1 in hundredths (the room's range).
+pub fn pan_op(t: &Track, pan: f64) -> Value {
+    json!({ "do": "track", "track": t.id, "pan": (pan.clamp(-1.0, 1.0) * 100.0).round() / 100.0 })
+}
+
+/// A track's pan as its readout says it: C, L30 or R30 (percent).
+pub fn pan_text(pan: f64) -> String {
+    let p = (pan * 100.0).round() as i32;
+    match p {
+        0 => "C".into(),
+        p if p < 0 => format!("L{}", -p),
+        p => format!("R{p}"),
+    }
+}
+
 /// A track's volume in dB (−60 for silence).
 pub fn volume_db(t: &Track) -> f64 {
     if t.gain <= 0.001 { -60.0 } else { 20.0 * t.gain.log10() }
@@ -1375,6 +1393,12 @@ mod tests {
         assert_eq!(volume_op(t, 0.0)["gain"], json!(1.0));
         assert_eq!(volume_op(t, -60.0)["gain"], json!(0.0));
         assert_eq!(volume_op(t, 12.0)["gain"], json!(2.0), "the room's most");
+        assert_eq!(pan_op(t, -0.333)["pan"], json!(-0.33));
+        assert_eq!(pan_op(t, 3.0)["pan"], json!(1.0), "the room's most");
+        assert_eq!(
+            (pan_text(0.0), pan_text(-0.3), pan_text(0.25)),
+            ("C".into(), "L30".into(), "R25".into())
+        );
         assert!((volume_db(t) - 0.0).abs() < 1e-9);
     }
 
