@@ -352,6 +352,33 @@ try {
   await b.evaluate(`const i = $('.composer input'); i.value = ${JSON.stringify(evil)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   check("a look-alike of KLIPY's host stays text", await b.until(`return $$('.msg .text').some((p) => p.textContent === ${JSON.stringify(evil)}) && !$$('img.gif').some((g) => g.src.includes('evil'))`));
 
+  // files in chat (#998): the paperclip sends a card, a friend downloads it straight from the sender, byte for byte
+  const pattern = '(i * 7 + Math.floor(i / 512)) % 256';
+  await b.evaluate(`const bytes = Uint8Array.from({ length: 300000 }, (_, i) => ${pattern});
+    const dt = new DataTransfer(); dt.items.add(new File([bytes], 'take one.bin', { type: 'application/octet-stream' }));
+    const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
+  check(
+    "web files: the paperclip's file is a card (name, size; yours says it stays available, a friend's has Download)",
+    (await b.until(`return $$('.file-card').some((c) => c.textContent.includes('take one.bin') && /Stays available/.test(c.textContent))`)) &&
+      (await a.until(`return $$('.file-card').some((c) => c.querySelector('.file-name').textContent === 'take one.bin' && c.querySelector('.file-size').textContent === '300 KB' && !!c.querySelector('.file-get'))`))
+  );
+  // the page saves through a link to a Blob: the test reads that Blob instead of saving it (the page's CSP has no blob: fetch)
+  await a.evaluate(`window.__saved = null; const click = HTMLAnchorElement.prototype.click;
+    const blobs = new Map(), url = URL.createObjectURL; URL.createObjectURL = (o) => { const u = url(o); blobs.set(u, o); return u; };
+    HTMLAnchorElement.prototype.click = function () { if (!this.download) return click.call(this); blobs.get(this.href).arrayBuffer().then((b) => (window.__saved = { name: this.download, bytes: new Uint8Array(b) })); };
+    $$('.file-card').find((c) => c.textContent.includes('take one.bin')).querySelector('.file-get').click()`);
+  const saved = await a.until(`const s = window.__saved; return s && { name: s.name, n: s.bytes.length, ok: s.bytes.every((x, i) => x === ${pattern}) }`, 20000);
+  check('web files: the download arrives byte for byte under the name shown', saved?.name === 'take one.bin' && saved.n === 300000 && saved.ok, JSON.stringify(saved));
+  check('web files: its status says Downloaded', await a.until(`return $$('.file-card .file-status').some((s) => s.textContent === 'Downloaded')`));
+  await b.evaluate(`const c = Object.assign(document.createElement('canvas'), { width: 2000, height: 1000 }); const g = c.getContext('2d');
+    g.fillStyle = '#c83'; g.fillRect(0, 0, 2000, 1000); g.fillStyle = '#38c'; g.fillRect(500, 200, 900, 500);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([blob], 'shot.png', { type: 'image/png' }));
+    $('.composer input:not([type=file])').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))`);
+  check(
+    'web files: a pasted picture goes with its preview (a JPEG of 800 px under 100 KB), the card its caption',
+    await a.until(`return $$('.msg').some((m) => m.querySelector('.file-name')?.textContent === 'shot.png' && /^data:image\\/jpeg;/.test(m.querySelector('img.pic')?.src) && m.querySelector('img.pic').getAttribute('width') === '800' && m.querySelector('img.pic').src.length <= 100000)`, 15000)
+  );
+
   // a room's menu in the rail and a voice channel's in the drawer: a long press, a bottom sheet
   await a.tap('.menu-btn');
   await a.until(`return !!$('.drawer.open')`);
