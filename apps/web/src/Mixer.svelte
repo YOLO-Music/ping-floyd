@@ -13,6 +13,7 @@
   const self = $derived(me());
   const call = $derived(core.room.call);
   const friends = $derived(core.people.members.filter((m) => !m.isMe && self?.voice && m.voice === self.voice));
+  // shortcut: the fader's floor is -60 dB (that is silence); finer cuts need a wider scale
   const FLOOR = -60;
   const toDb = (v) => (v <= 0 ? FLOOR : Math.max(FLOOR, 20 * Math.log10(v)));
   const toVol = (db) => (db <= FLOOR ? 0 : Math.min(1, 10 ** (db / 20)));
@@ -23,6 +24,7 @@
   let level = $state(0);
   let peak = $state(0);
   $effect(() => {
+    if (view !== 'inputs') return;
     let frame;
     const tick = () => {
       level = micLevel();
