@@ -32,7 +32,8 @@ pub fn mix(a: u32, b: u32, k: f32) -> u32 {
 #[must_use]
 pub fn light() -> bool {
     let bg = pal().bg;
-    (bg >> 16) & 0xff > 0x90
+    let lum = [16, 8, 0].iter().map(|s| f64::from((bg >> s) & 0xff)).sum::<f64>() / 3.0;
+    lum > 144.0
 }
 
 /// `c` at `alpha`.
@@ -84,7 +85,7 @@ pub fn lamp_text(c: u32) -> u32 {
 }
 
 /// A meter bar `h` px tall at `w` rem px wide: zones coloured by position, a peak line and the clip LED. `max` is
-/// the fader's top, so meter and fader share one scale. Layout only: nothing is allocated while painting.
+/// the fader's top, so meter and fader share one scale. Built per render (a few small allocations); the paint itself allocates nothing.
 #[allow(clippy::too_many_arguments, clippy::many_single_char_names)] // one call per meter: a struct would only rename these
 pub fn meter(
     id: impl Into<gpui::ElementId>,
@@ -107,7 +108,7 @@ pub fn meter(
         .bottom_0()
         .left_0()
         .right_0()
-        .h(px(h))
+        .h(px(h - 2.)) // inside the 1 px border, so the zones sit on the fader's scale
         .flex()
         .flex_col_reverse()
         .child(div().w_full().h(relative(g)).bg(green))
@@ -188,6 +189,14 @@ pub fn well() -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zones_sit_in_order_for_every_fader_top() {
+        for max in [6.0, 12.0, 18.0] {
+            let at = |db: f64| fraction(db, max);
+            assert!(at(GREEN_TO) < at(AMBER_FROM) && at(AMBER_FROM) < at(RED_FROM) && at(RED_FROM) < 1.0);
+        }
+    }
 
     #[test]
     fn mix_blends_per_channel() {

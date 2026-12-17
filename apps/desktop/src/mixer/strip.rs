@@ -17,7 +17,7 @@ use crate::palette::pal;
 use crate::widgets::fader::{fader, scale};
 use crate::widgets::{Slider, TextInput, slider};
 
-/// A strip's width: a device name shows whole in most cases, and every strip lines up.
+/// A strip's width: every strip is this wide, so they line up.
 const WIDTH: f32 = 116.0;
 
 impl MixerWindow {
@@ -675,7 +675,7 @@ impl MixerWindow {
         }
         let ghost: gpui::SharedString = name.clone().into();
         row.child(
-            // the status dot: green and glowing when on, grey when bypassed
+            // the status dot (a11y wiring must match `lamp()`): green and glowing when on, grey when bypassed
             div()
                 .id(SharedId::bypass(at))
                 .role(Role::Switch)
