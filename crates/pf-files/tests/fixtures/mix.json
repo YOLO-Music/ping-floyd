@@ -91,6 +91,31 @@
      "fadeOut": 80
     }
    ]
+  },
+  {
+   "gain": 0.9,
+   "pan": 0.2,
+   "stereo": true,
+   "clips": [
+    {
+     "blob": "m2",
+     "start": 1000,
+     "in": 0,
+     "length": 4800,
+     "gain": 1,
+     "fadeIn": 2000,
+     "fadeOut": 0
+    },
+    {
+     "blob": "s2",
+     "start": 3000,
+     "in": 0,
+     "length": 4000,
+     "gain": 1,
+     "fadeIn": 1500,
+     "fadeOut": 1500
+    }
+   ]
   }
  ]
 }
