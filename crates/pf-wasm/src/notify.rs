@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pf_core::notify::{MUTES, Notifier, Switch, View, title_of};
+use pf_core::notify::{MUTES, Notifier, Switch, View, read_all, title_of};
 use pf_core::saved::{Remind, Saved, SavedItem};
 use pf_core::{ChatVm, Level};
 use serde::Deserialize;
@@ -136,6 +136,55 @@ impl Host {
         }
         self.emit();
         Ok(())
+    }
+}
+
+/// A background room's own Notifier (#543): its levels and mutes, with the page's focus, Do Not Disturb and Deafen.
+pub(crate) struct LiteNotify {
+    n: Notifier<LocalStore>,
+    host: Rc<RefCell<Notifier<LocalStore>>>,
+    url: String,
+}
+
+impl Host {
+    pub(crate) fn lite(&self, url: String) -> LiteNotify {
+        LiteNotify {
+            n: Notifier::new(LocalStore),
+            host: self.n.clone(),
+            url,
+        }
+    }
+}
+
+impl LiteNotify {
+    /// The rail's pill (channels set to Nothing or muted don't count), what Mark as read would send, and the alerts for
+    /// what's new, as the page's `lite` update.
+    pub(crate) fn feed(&mut self, chat: &ChatVm) -> (serde_json::Value, Vec<pf_core::Command>) {
+        let now = now();
+        {
+            let h = self.host.borrow();
+            // never "here": the room isn't on screen. Toasts while the window is away, as the shown room's and the
+            // desktop's background rooms (`lite_alert`); focused, the sound and the pill say it
+            self.n.view = View {
+                away: h.view.away,
+                ..View::default()
+            };
+            (self.n.dnd, self.n.deafened) = (h.dnd, h.deafened);
+        }
+        let alerts = self.n.feed(&self.url, chat, now);
+        let loud = self
+            .n
+            .vm(now)
+            .channels
+            .into_values()
+            .filter(|c| c.level != Level::Nothing && c.muted.is_none());
+        let (unread, mentions) = loud.fold((0, 0), |(u, m), c| (u + c.unread, m + c.mentions));
+        // a DM always counts, as its alert goes through a mute (`alert_of`)
+        let unread = unread + chat.dms.iter().map(|d| d.unread).sum::<u32>();
+        let reads = read_all(chat);
+        let v =
+            json!({ "unread": unread, "mentions": mentions, "reads": reads.len(), "alerts": alerts, "refused": false });
+        (v, reads)
     }
 }
 
