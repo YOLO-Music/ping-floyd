@@ -124,13 +124,31 @@ pub fn list_picking(
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
     on_pick: Option<impl Fn(usize, &mut Window, &mut App) + 'static>,
 ) -> gpui::Stateful<gpui::Div> {
+    list_picking_with(id, label, items, selected, on_select, on_pick, |_, row| row)
+}
+
+/// [`list_picking`], each row (by index) passed through `decorate`: an unread look, a right-click menu.
+pub fn list_picking_with(
+    id: impl Into<SharedString>,
+    label: &str,
+    items: &[SharedString],
+    selected: Option<usize>,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+    on_pick: Option<impl Fn(usize, &mut Window, &mut App) + 'static>,
+    mut decorate: impl FnMut(usize, gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>,
+) -> gpui::Stateful<gpui::Div> {
     let pick: OnPick = on_pick.map(|f| Rc::new(f) as OnSelect);
     let id: SharedString = id.into();
     let on_select: OnSelect = Rc::new(on_select);
     let rows = items
         .iter()
         .enumerate()
-        .map(|(i, l)| row(&id, i, items.len(), l.clone(), selected == Some(i), &on_select, &pick))
+        .map(|(i, l)| {
+            decorate(
+                i,
+                row(&id, i, items.len(), l.clone(), selected == Some(i), &on_select, &pick),
+            )
+        })
         .collect::<Vec<_>>();
     let labels = Rc::new(items.to_vec());
     container(id, label, items.len(), selected, &on_select, &pick, labels).children(rows)

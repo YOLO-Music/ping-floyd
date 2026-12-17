@@ -396,7 +396,13 @@ impl Host {
             Request::JamArm { takes, adjust } => {
                 let strips = &self.strips;
                 let mono = |i: usize| strips.get(i).is_some_and(|s| matches!(s.input, InputSpec::Mono(_)));
-                self.jam.arm(takes, adjust, mono);
+                // a strip on a running aux source comes in through it (a silent slot: as the device, nothing to place)
+                let (sides, block) = (&self.sides, self.run.as_ref().map_or(0, |r| r.block));
+                let aux = |i: usize| match strips.get(i)?.input {
+                    InputSpec::Aux(k) => sides.get(k)?.as_ref().map(|s| s.delay(block)),
+                    _ => None,
+                };
+                self.jam.arm(takes, adjust, mono, aux);
             }
         }
     }
