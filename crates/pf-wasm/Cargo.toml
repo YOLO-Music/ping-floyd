@@ -15,16 +15,17 @@ pf-proto = { path = "../pf-proto" }
 # The browser's socket, timers and localStorage (ADR-021); the rest tests natively.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
-pf-rtc = { path = "../pf-rtc" } # only its SDP munge, so the browser sends what desktop sends
+pf-rtc = { path = "../pf-rtc" } # its SDP munge and files' transfer rules, so the browser does what desktop does
 serde = "1"
 serde_json = "1"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "macros"] }
 wasm-bindgen = "0.2.130" # apps/web/build.mjs runs wasm-bindgen-cli of this exact version
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
-    "AbortSignal", "AudioContext", "AudioDestinationNode", "AudioParam", "CloseEvent", "console", "Document", "GainNode",
+    "AbortSignal", "AudioContext", "Blob", "BlobPropertyBag", "File", "AudioDestinationNode", "AudioParam", "CloseEvent", "console", "Document", "GainNode",
     "HtmlAudioElement", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints",
-    "MediaStreamTrack", "MediaStreamTrackState", "MessageEvent", "Navigator", "RtcConfiguration", "RtcIceCandidate", "RtcIceCandidateInit",
+    "MediaStreamTrack", "MediaStreamTrackState", "MessageEvent", "Navigator", "RtcConfiguration", "RtcDataChannel", "RtcDataChannelEvent", "RtcDataChannelState", "RtcDataChannelType",
+    "RtcIceCandidate", "RtcIceGatheringState", "RtcSessionDescription", "RtcIceCandidateInit",
     "RtcOfferOptions", "RtcPeerConnection", "RtcPeerConnectionIceEvent", "RtcPeerConnectionState",
     "RtcRtpEncodingParameters", "RtcRtpParameters", "RtcRtpReceiver", "RtcRtpSender", "RtcRtpTransceiver", "RtcSdpType",
     "RtcSessionDescriptionInit", "RtcSignalingState", "RtcTrackEvent", "RequestInit", "Response", "Storage", "WebSocket", "Window",
