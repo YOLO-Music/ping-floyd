@@ -1,0 +1,6 @@
+[
+  {"t":"jamTicket","req":1,"ticket":"tk-1"},
+  {"t":"jamTicket","req":2,"ticket":"tk-2","drive":"https://www.googleapis.com/upload/drive/v3/files?upload_id=x"},
+  {"t":"jamTicket","req":3,"blob":"drive-file-id"},
+  {"t":"jamTicket","req":4,"error":"A file can be up to 50 MB."}
+]

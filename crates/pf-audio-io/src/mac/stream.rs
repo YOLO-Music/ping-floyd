@@ -1,0 +1,398 @@
+//! One AUHAL running a device, and the callback the HAL's IO thread calls.
+
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr::{NonNull, null_mut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+use objc2_audio_toolbox::{
+    AURenderCallbackStruct, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstanceDispose,
+    AudioComponentInstanceNew, AudioOutputUnitStart, AudioOutputUnitStop, AudioUnit, AudioUnitGetProperty,
+    AudioUnitInitialize, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitSetProperty, AudioUnitUninitialize,
+    kAudioOutputUnitProperty_CurrentDevice, kAudioOutputUnitProperty_EnableIO,
+    kAudioOutputUnitProperty_SetInputCallback, kAudioUnitManufacturer_Apple, kAudioUnitProperty_SetRenderCallback,
+    kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output,
+    kAudioUnitSubType_HALOutput, kAudioUnitType_Output,
+};
+use objc2_core_audio::{
+    AudioObjectAddPropertyListener, AudioObjectID, AudioObjectPropertyAddress, AudioObjectRemovePropertyListener,
+    kAudioDeviceProcessorOverload, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal,
+};
+use objc2_core_audio_types::{
+    AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, kAudioFormatFlagIsFloat,
+    kAudioFormatFlagIsPacked, kAudioFormatLinearPCM,
+};
+use pf_audio::{AudioCallback, Planar, StreamConfig};
+
+use super::{address, check, get};
+use crate::{Error, Stream, StreamStats};
+
+/// The most frames one callback can carry; the HAL asks for one device buffer (at most 256 here).
+const MAX_FRAMES: usize = 4096;
+
+/// What the stream counts, shared with the IO thread and the overload listener.
+#[derive(Debug, Default)]
+pub(super) struct Counters {
+    dropouts: AtomicU64,
+    faults: AtomicU64,
+}
+
+impl Counters {
+    pub(super) fn stats(&self) -> StreamStats {
+        StreamStats {
+            dropouts: self.dropouts.load(Relaxed),
+            faults: self.faults.load(Relaxed),
+            ..StreamStats::default()
+        }
+    }
+}
+
+/// Everything the IO thread touches, allocated before the unit starts.
+pub(super) struct Rt {
+    unit: AudioUnit,
+    callback: Box<dyn AudioCallback>,
+    inputs: usize,
+    outputs: usize,
+    /// What AUHAL renders the input into, interleaved.
+    pub(super) interleaved: Vec<f32>,
+    input: Vec<f32>,
+    output: Vec<f32>,
+    /// The callback panicked; it isn't called again (ADR-024: the supervisor restarts the engine).
+    faulted: bool,
+    counters: Arc<Counters>,
+}
+
+impl Rt {
+    pub(super) fn new(
+        unit: AudioUnit,
+        callback: Box<dyn AudioCallback>,
+        inputs: usize,
+        outputs: usize,
+        counters: Arc<Counters>,
+    ) -> Self {
+        Self {
+            unit,
+            callback,
+            inputs,
+            outputs,
+            interleaved: vec![0.0; MAX_FRAMES * inputs],
+            input: vec![0.0; MAX_FRAMES * inputs],
+            output: vec![0.0; MAX_FRAMES * outputs],
+            faulted: false,
+            counters,
+        }
+    }
+
+    /// One IO cycle after the input is in `interleaved`: deinterleave, call back, interleave into `out`.
+    pub(super) fn run(&mut self, frames: usize, out: &mut [f32]) {
+        if frames == 0 || frames > MAX_FRAMES {
+            out.fill(0.0);
+            self.counters.dropouts.fetch_add(1, Relaxed);
+            return;
+        }
+        let input = &mut self.input[..frames * self.inputs];
+        for (c, plane) in input.chunks_exact_mut(frames).enumerate() {
+            for (s, frame) in plane.iter_mut().zip(self.interleaved.chunks_exact(self.inputs)) {
+                *s = frame[c];
+            }
+        }
+        let output = &mut self.output[..frames * self.outputs];
+        if !self.faulted
+            && let (Some(input), Some(mut output)) = (Planar::try_new(input, frames), Planar::try_new(output, frames))
+        {
+            let callback = &mut self.callback;
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback.process(&input, &mut output))) {
+                std::mem::forget(payload); // freeing on the audio thread is forbidden; one fault leaks one box
+                self.faulted = true;
+                self.counters.faults.fetch_add(1, Relaxed);
+            }
+        }
+        let output = &mut self.output[..frames * self.outputs];
+        if self.faulted {
+            output.fill(0.0);
+        }
+        for (c, plane) in output.chunks_exact(frames).enumerate() {
+            for (frame, s) in out.chunks_exact_mut(self.outputs).zip(plane) {
+                frame[c] = *s;
+            }
+        }
+    }
+}
+
+/// The HAL's IO thread calls this once per device buffer: as the render callback when the stream
+/// has outputs, or as the input callback (with no `io`) when it only records.
+unsafe extern "C-unwind" fn io_proc(
+    refcon: NonNull<c_void>,
+    flags: NonNull<AudioUnitRenderActionFlags>,
+    timestamp: NonNull<AudioTimeStamp>,
+    _bus: u32,
+    frames: u32,
+    io: *mut AudioBufferList,
+) -> i32 {
+    // SAFETY: refcon is the Rt the stream leaked for this unit; only this thread touches it until
+    // the stream's Drop has stopped the unit.
+    let rt = unsafe { refcon.cast::<Rt>().as_mut() };
+    // SAFETY: when not null, `io` is the HAL's list, valid for this call.
+    let buffer = unsafe { io.as_ref() }.map(|list| list.mBuffers[0]);
+    let out: &mut [f32] = match buffer {
+        Some(b) if !b.mData.is_null() => {
+            // SAFETY: our client format makes it one interleaved f32 buffer of mDataByteSize bytes.
+            unsafe { std::slice::from_raw_parts_mut(b.mData.cast(), b.mDataByteSize as usize / size_of::<f32>()) }
+        }
+        _ => &mut [],
+    };
+    let n = frames as usize;
+    if rt.inputs > 0 && n <= MAX_FRAMES {
+        let mut list = AudioBufferList {
+            mNumberBuffers: 1,
+            mBuffers: [AudioBuffer {
+                mNumberChannels: rt.inputs as u32,
+                mDataByteSize: (n * rt.inputs * size_of::<f32>()) as u32,
+                mData: rt.interleaved.as_mut_ptr().cast(),
+            }],
+        };
+        // SAFETY: the unit is ours and running; `list` points into `interleaved`, which holds n frames.
+        let status =
+            unsafe { AudioUnitRender(rt.unit, flags.as_ptr(), timestamp, 1, frames, NonNull::from(&mut list)) };
+        if status != 0 {
+            rt.interleaved.fill(0.0);
+            rt.counters.dropouts.fetch_add(1, Relaxed);
+        }
+    }
+    #[cfg(test)]
+    assert_no_alloc::assert_no_alloc(|| rt.run(n, out));
+    #[cfg(not(test))]
+    rt.run(n, out);
+    0
+}
+
+/// The HAL calls this on its notification thread when an IO cycle overran.
+unsafe extern "C-unwind" fn on_overload(
+    _device: AudioObjectID,
+    _count: u32,
+    _addresses: NonNull<AudioObjectPropertyAddress>,
+    refcon: *mut c_void,
+) -> i32 {
+    // SAFETY: refcon is the stream's Counters, kept alive until Drop removes this listener.
+    if let Some(counters) = unsafe { refcon.cast::<Counters>().as_ref() } {
+        counters.dropouts.fetch_add(1, Relaxed);
+    }
+    0
+}
+
+/// A running AUHAL. Dropping it stops the unit before freeing what the IO thread uses.
+pub(super) struct MacStream {
+    unit: AudioUnit,
+    device: AudioObjectID,
+    rt: NonNull<Rt>,
+    counters: Arc<Counters>,
+    listening: bool,
+}
+
+// SAFETY: the unit's API may be called from any thread but the IO thread, and `rt` is only touched
+// by the IO thread until Drop has stopped the unit.
+unsafe impl Send for MacStream {}
+
+impl MacStream {
+    pub(super) fn open(
+        device: AudioObjectID,
+        config: StreamConfig,
+        callback: Box<dyn AudioCallback>,
+    ) -> Result<Self, Error> {
+        let description = AudioComponentDescription {
+            componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_HALOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0,
+        };
+        // SAFETY: a valid description; null searches from the first component.
+        let component = unsafe { AudioComponentFindNext(null_mut(), NonNull::from(&description)) };
+        if component.is_null() {
+            return Err(Error::Driver("no AUHAL component".into()));
+        }
+        let mut unit: AudioUnit = null_mut();
+        // SAFETY: `component` is the AUHAL; `unit` receives the new instance.
+        let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
+        check(status, "creating the AUHAL")?;
+        let counters = Arc::new(Counters::default());
+        let (inputs, outputs) = (usize::from(config.inputs), usize::from(config.outputs));
+        let rt = Box::new(Rt::new(unit, callback, inputs, outputs, Arc::clone(&counters)));
+        // From here an early return drops `stream`, which undoes whatever was set up.
+        let mut stream = Self {
+            unit,
+            device,
+            rt: NonNull::from(Box::leak(rt)),
+            counters,
+            listening: false,
+        };
+        stream.start(config)?;
+        Ok(stream)
+    }
+
+    fn start(&mut self, config: StreamConfig) -> Result<(), Error> {
+        self.configure(config)?;
+        // Re-read what AUHAL really bound before any sound can flow.
+        let (mut bound, mut size) = (0_u32, size_of::<u32>() as u32);
+        // SAFETY: `bound` is a u32 and `size` says so.
+        let status = unsafe {
+            AudioUnitGetProperty(
+                self.unit,
+                kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global,
+                0,
+                NonNull::from(&mut bound).cast(),
+                NonNull::from(&mut size),
+            )
+        };
+        check(status, "reading the AUHAL's device")?;
+        if bound != self.device {
+            return Err(Error::Driver(format!(
+                "AUHAL bound device {bound}, not {}",
+                self.device
+            )));
+        }
+        let frames = config.buffer.frames() as u32;
+        let got = get(
+            self.device,
+            kAudioDevicePropertyBufferFrameSize,
+            kAudioObjectPropertyScopeGlobal,
+            0_u32,
+        )?;
+        if got != frames {
+            return Err(Error::Unsupported(format!("{frames} frames; the device runs {got}")));
+        }
+
+        let overload = address(kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal);
+        // SAFETY: `counters` outlives the listener, which Drop removes with the same arguments.
+        let status = unsafe {
+            AudioObjectAddPropertyListener(
+                self.device,
+                NonNull::from(&overload),
+                Some(on_overload),
+                Arc::as_ptr(&self.counters).cast_mut().cast(),
+            )
+        };
+        check(status, "listening for overloads")?;
+        self.listening = true;
+        // SAFETY: the unit is initialised and its callback's Rt is allocated.
+        check(unsafe { AudioOutputUnitStart(self.unit) }, "starting the device")
+    }
+
+    /// Points the AUHAL at the device, in our format, with our callback.
+    fn configure(&self, config: StreamConfig) -> Result<(), Error> {
+        let (inputs, outputs) = (u32::from(config.inputs), u32::from(config.outputs));
+        let frames = config.buffer.frames() as u32;
+        let format = |channels: u32| AudioStreamBasicDescription {
+            mSampleRate: f64::from(config.sample_rate.0),
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4 * channels,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4 * channels,
+            mChannelsPerFrame: channels,
+            mBitsPerChannel: 32,
+            mReserved: 0,
+        };
+        let callback = AURenderCallbackStruct {
+            inputProc: Some(io_proc),
+            inputProcRefCon: self.rt.as_ptr().cast(),
+        };
+        // EnableIO must come before the device is set.
+        self.set(
+            kAudioOutputUnitProperty_EnableIO,
+            kAudioUnitScope_Input,
+            1,
+            &u32::from(inputs > 0),
+        )?;
+        self.set(
+            kAudioOutputUnitProperty_EnableIO,
+            kAudioUnitScope_Output,
+            0,
+            &u32::from(outputs > 0),
+        )?;
+        self.set(
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &self.device,
+        )?;
+        self.set(kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames)?;
+        if inputs > 0 {
+            self.set(
+                kAudioUnitProperty_StreamFormat,
+                kAudioUnitScope_Output,
+                1,
+                &format(inputs),
+            )?;
+        }
+        if outputs > 0 {
+            self.set(
+                kAudioUnitProperty_StreamFormat,
+                kAudioUnitScope_Input,
+                0,
+                &format(outputs),
+            )?;
+            self.set(
+                kAudioUnitProperty_SetRenderCallback,
+                kAudioUnitScope_Input,
+                0,
+                &callback,
+            )?;
+        } else {
+            self.set(
+                kAudioOutputUnitProperty_SetInputCallback,
+                kAudioUnitScope_Global,
+                0,
+                &callback,
+            )?;
+        }
+        // SAFETY: the unit is configured and ours.
+        check(unsafe { AudioUnitInitialize(self.unit) }, "initialising the AUHAL")
+    }
+
+    /// Sets an AUHAL property.
+    fn set<T>(&self, property: u32, scope: u32, element: u32, value: &T) -> Result<(), Error> {
+        // SAFETY: `value` is a T of the size passed, which is the type `property` takes.
+        let status = unsafe {
+            AudioUnitSetProperty(
+                self.unit,
+                property,
+                scope,
+                element,
+                (&raw const *value).cast(),
+                size_of::<T>() as u32,
+            )
+        };
+        check(status, "configuring the AUHAL")
+    }
+}
+
+impl Stream for MacStream {
+    fn stats(&self) -> StreamStats {
+        self.counters.stats()
+    }
+}
+
+impl Drop for MacStream {
+    fn drop(&mut self) {
+        let overload = address(kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal);
+        // SAFETY: called off the IO thread, AudioOutputUnitStop returns once the IO proc can't run
+        // again, so after it `rt` is ours alone. Each call is valid on a unit in any state.
+        unsafe {
+            AudioOutputUnitStop(self.unit);
+            if self.listening {
+                AudioObjectRemovePropertyListener(
+                    self.device,
+                    NonNull::from(&overload),
+                    Some(on_overload),
+                    Arc::as_ptr(&self.counters).cast_mut().cast(),
+                );
+            }
+            AudioUnitUninitialize(self.unit);
+            AudioComponentInstanceDispose(self.unit);
+            drop(Box::from_raw(self.rt.as_ptr()));
+        }
+    }
+}

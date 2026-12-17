@@ -1,7 +1,7 @@
 # Ping Floyd Next workspace (ADR-020). Sits beside the old app's package.json until the merge.
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/desktop", "tools/depcheck"]
+members = ["crates/*", "apps/desktop", "tools/depcheck", "tools/bench"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"

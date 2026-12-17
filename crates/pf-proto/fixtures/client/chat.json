@@ -1,0 +1,5 @@
+[
+  {"t":"chat","channel":"general","text":"hello"},
+  {"t":"chat","channel":"general","text":"look","image":"data:image/jpeg;base64,AAAA","w":320,"h":200,"reply":{"id":3,"name":"bob","text":"earlier"},"nonce":"n-1"},
+  {"t":"chat","channel":"random","text":"lunch?","poll":{"question":"Where?","options":["pizza","tacos"],"hours":2.5}}
+]

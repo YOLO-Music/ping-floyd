@@ -1,0 +1,5 @@
+[
+  {"t":"event","do":"add","title":"Friday jam","when":1700100000000,"voice":"lounge"},
+  {"t":"event","do":"rsvp","id":"ab12cd34","going":true},
+  {"t":"event","do":"delete","id":"ab12cd34"}
+]
