@@ -596,24 +596,28 @@ impl Render for MixerWindow {
         let mixer = if self.friends_view {
             mixer.child(self.render_friends(window, cx))
         } else {
+            // the strips and the bus share one row as tall as the tallest, so their tops and rows line up;
+            // a window too short for it scrolls up and down
             mixer.child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .child(
-                        div()
-                            .id("lane")
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_x_scroll()
-                            .flex()
-                            .gap_2()
-                            .p_2()
-                            .children(strips)
-                            .child(add),
-                    )
-                    .child(self.render_master(&this)),
+                div().id("rows").flex_1().min_h(px(0.)).overflow_y_scroll().child(
+                    div()
+                        .min_h_full()
+                        .flex()
+                        .child(
+                            div()
+                                .id("lane")
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_x_scroll()
+                                .flex()
+                                .items_stretch() // every strip as tall as the tallest, so tops and rows line up
+                                .gap_2()
+                                .p_2()
+                                .children(strips)
+                                .child(add),
+                        )
+                        .child(self.render_master(&this)),
+                ),
             )
         };
         div()
@@ -726,10 +730,13 @@ impl MixerWindow {
             .aria_label("To call")
             .w(gpui::rems(150. / 16.))
             .flex_none()
+            .m_2() // the lane's padding, so the bus lines up with the strips
             .flex()
             .flex_col()
             .gap_1()
-            .p_2()
+            .px_2()
+            .pt_2()
+            .pb_1() // the strips' bottom padding, so the foot rows line up
             .rounded(px(10.))
             .bg(gpui::linear_gradient(
                 180.,
@@ -764,13 +771,40 @@ impl MixerWindow {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("To call"),
             )
-            .child(div().text_color(rgb(readout_color(tone))).child(peak))
+            .child(
+                div()
+                    .text_color(rgb(pal().muted))
+                    .text_size(gpui::rems(11. / 16.))
+                    .child(m.protect_text.clone()),
+            )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_1()
-                    .h(gpui::rems(240. / 16.))
-                    .mb(px(8.))
+                    .child(track_chip("Voice track", m.voice_strips))
+                    .child(track_chip("Instrument track", m.instrument_strips)),
+            )
+            .child(
+                div()
+                    .text_color(rgb(pal().muted))
+                    .text_size(gpui::rems(11. / 16.))
+                    .child(m.fader_note.clone()),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .h(px(look::READOUT_H))
+                    .flex_none()
+                    .text_color(rgb(readout_color(tone)))
+                    .child(peak),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(look::FADER_GAP))
+                    .h(px(fader::FADER_H))
                     .child(fader::scale(6.0))
                     .child(look::meter(
                         "master-meter",
@@ -779,7 +813,7 @@ impl MixerWindow {
                         self.master.held_db,
                         self.master.clipping(now),
                         6.0,
-                        12.,
+                        look::METER_W,
                         fader::FADER_H,
                     ))
                     // Protect's gain reduction, hanging from the top: its full height is 24 dB
@@ -803,35 +837,17 @@ impl MixerWindow {
                     ),
             )
             .child(
-                lamp(
-                    "protect",
-                    "Protect from clipping".into(),
-                    "Protect",
-                    m.protect,
-                    look::LED_GREEN,
-                )
-                .flex_none()
-                .on_click(sends(this, MixerCommand::Protect(!m.protect))),
-            )
-            .child(
-                div()
-                    .text_color(rgb(pal().muted))
-                    .text_size(gpui::rems(11. / 16.))
-                    .child(m.protect_text.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(track_chip("Voice track", m.voice_strips))
-                    .child(track_chip("Instrument track", m.instrument_strips)),
-            )
-            .child(
-                div()
-                    .text_color(rgb(pal().muted))
-                    .text_size(gpui::rems(11. / 16.))
-                    .child(m.fader_note.clone()),
+                div().h(px(look::FOOT_H)).flex_none().pt_1().child(
+                    lamp(
+                        "protect",
+                        "Protect from clipping".into(),
+                        "Protect",
+                        m.protect,
+                        look::LED_GREEN,
+                    )
+                    .flex_none()
+                    .on_click(sends(this, MixerCommand::Protect(!m.protect))),
+                ),
             )
     }
 }

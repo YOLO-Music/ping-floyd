@@ -18,6 +18,8 @@ pub const FLOOR_DB: f64 = -60.0;
 pub const FADER_W: f32 = 34.0;
 /// Its height.
 pub const FADER_H: f32 = 240.0;
+/// The dB scale's width.
+pub const SCALE_W: f32 = 26.0;
 const STEP: f64 = 0.5;
 const FINE: f64 = 0.1;
 
@@ -256,7 +258,7 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
 /// one already kept is dropped, as fitFaders does.
 pub fn scale(max: f64) -> impl IntoElement {
     let muted = crate::palette::pal().muted;
-    let mut s = div().w(px(26.)).h(px(FADER_H)).flex_none().relative();
+    let mut s = div().w(px(SCALE_W)).h(px(FADER_H)).flex_none().relative();
     let mut last = f32::MIN;
     for (db, text) in [
         (6.0, "+6"),
