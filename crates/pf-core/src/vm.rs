@@ -350,4 +350,6 @@ pub enum Event {
     Babytalk(bool),
     /// A scheduled jam you're going to (or may) starts in 10 minutes: a chat notice and a notification.
     Reminder(crate::schedule::Reminder),
+    /// Jam activity (someone started jamming, a new song or take, a note for you): the `Notifier` decides if it shows.
+    JamAlert(crate::jam::alerts::JamAlert),
 }

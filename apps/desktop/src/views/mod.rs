@@ -5,6 +5,7 @@ pub mod call_view;
 mod chat;
 pub mod ears;
 mod frame;
+mod host;
 pub mod jam;
 mod join;
 mod overlay;
@@ -90,6 +91,8 @@ pub struct Wiring {
     pub server: String,
     /// The settings folder.
     pub settings: PathBuf,
+    /// Hosting a server on this computer (join card).
+    pub host: crate::host::Host,
     /// First-frame bookkeeping (`--bench-log`, `--exit-after-first-frame`).
     pub started: Instant,
     /// Where to write the bench line.
@@ -327,6 +330,7 @@ pub struct Shell {
     saved_msgs: Vec<saved::SavedMsg>,
     menu: Option<overlay::OpenMenu>,
     modal: Option<overlay::Modal>,
+    host_ui: host::HostUi,
     name: Entity<TextInput>,
     address: Entity<TextInput>,
     password: Entity<TextInput>,
@@ -585,6 +589,7 @@ impl Shell {
             prefs,
             settings_ui: None,
             confirm: None,
+            host_ui: host::HostUi::new(w.host, cx),
             adding: false,
             switching: None,
             info: crate::import::summary(),
@@ -726,6 +731,7 @@ impl Shell {
             }
             Event::Ring { from, channel } => self.rang(from, channel, cx),
             Event::Reminder(r) => self.reminded(&r.text, cx),
+            Event::JamAlert(a) => self.jam_alert(&a),
             // the jam room's file transfers and engine commands: its view runs them
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             Event::Sound { url, .. } => self.board_play(url, cx),

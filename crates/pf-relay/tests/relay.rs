@@ -207,3 +207,17 @@ async fn a_chat_json_from_before_is_imported_once_and_a_corrupt_chat_db_kept_asi
     assert!(kept);
     r.close().await;
 }
+
+#[tokio::test]
+async fn a_chat_db_that_cannot_be_opened_refuses_to_host() {
+    let data = dir("unopenable").join("chat.json");
+    std::fs::create_dir_all(data.with_file_name("chat.db")).unwrap(); // a folder where the database should be
+    let e = Relay::start(Options {
+        port: 0,
+        host: Some("127.0.0.1".parse().unwrap()),
+        password: "pw".into(),
+        data_file: data,
+    })
+    .await;
+    assert!(matches!(e, Err(pf_relay::StartError::Busy(_))));
+}

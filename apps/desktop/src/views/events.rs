@@ -43,6 +43,8 @@ struct Form {
     pm: bool,
     voice: Option<String>,
     error: Option<String>,
+    /// The jam's own start when editing: kept if the pickers still say what they said (they round to 5 minutes).
+    orig: Option<u64>,
 }
 
 #[derive(Default)]
@@ -98,6 +100,7 @@ fn next_hour(now: u64) -> u64 {
 
 impl Form {
     fn new(title: Entity<TextInput>, ms: u64, editing: Option<String>, voice: Option<String>) -> Self {
+        let editing_when = editing.as_ref().map(|_| ms);
         let z = at(ms);
         let h = z.hour() % 12;
         Self {
@@ -110,6 +113,7 @@ impl Form {
             pm: z.hour() >= 12,
             voice,
             error: None,
+            orig: editing_when,
         }
     }
 }
@@ -471,7 +475,8 @@ impl Shell {
                     let now = now_ms();
                     f.error = match moment(f.day, f.hour, f.minute, f.pm) {
                         _ if title_text.is_empty() => Some("Give the jam a title.".into()),
-                        Some(ms) if ms + 60_000 >= now => {
+                        Some(ms) if f.orig.is_some_and(|o| same_pick(o, ms)) || ms + 60_000 >= now => {
+                            let ms = f.orig.filter(|&o| same_pick(o, ms)).unwrap_or(ms);
                             let (when, voice) = (Ms(ms), f.voice.clone());
                             let cmd = match f.editing.clone() {
                                 Some(id) => ScheduleCmd::Edit {
@@ -574,6 +579,12 @@ impl Shell {
             .child(div().flex().gap_2().child(save).child(back))
             .into_any_element()
     }
+}
+
+/// The pickers still say the jam's own start (to the 5 minutes they show).
+fn same_pick(orig: u64, picked: u64) -> bool {
+    let z = at(orig);
+    local(z.date(), z.hour(), z.minute() / 5 * 5) == Some(picked)
 }
 
 fn month_name(d: Date) -> String {

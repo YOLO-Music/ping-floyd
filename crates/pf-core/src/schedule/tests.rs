@@ -179,3 +179,12 @@ fn reminders_come_ten_minutes_before_once_for_going_and_maybe() {
     assert_eq!(s.due("bob", T0 + 1), vec![]);
     assert_eq!(s.wake_at("bob", T0 + 1), None);
 }
+
+#[test]
+fn a_moved_jam_reminds_again() {
+    let mut s = Schedule::default();
+    s.set(vec![ev("a", T0, &["bob"])], vec![]);
+    assert_eq!(s.due("bob", T0 - REMIND_MS).len(), 1);
+    s.set(vec![ev("a", T0 + 3_600_000, &["bob"])], vec![]);
+    assert_eq!(s.due("bob", T0 + 3_600_000 - REMIND_MS).len(), 1);
+}

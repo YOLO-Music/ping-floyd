@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod call;
 pub mod capture;
 pub mod files;
+pub mod host;
 mod images;
 pub mod import;
 pub mod invite;

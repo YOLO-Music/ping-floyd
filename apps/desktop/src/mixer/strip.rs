@@ -138,7 +138,7 @@ impl MixerWindow {
                 } else if d.2 < i {
                     st.mr(px(32.))
                 } else {
-                    st.ml(px(32.))
+                    st.pl(px(32.)) // padding, not margin: the strip keeps the pointer under it
                 }
             })
             .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
