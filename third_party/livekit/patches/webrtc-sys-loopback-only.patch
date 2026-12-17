@@ -19,7 +19,7 @@ index 12b69729..9c982799 100644
  std::shared_ptr<PeerConnectionFactory>
  create_peer_connection_factory_with_zero_playout_delay();
 diff --git a/webrtc-sys/src/peer_connection_factory.cpp b/webrtc-sys/src/peer_connection_factory.cpp
-index fb904ce0..e9c90f3b 100644
+index fb904ce0..9995d115 100644
 --- a/webrtc-sys/src/peer_connection_factory.cpp
 +++ b/webrtc-sys/src/peer_connection_factory.cpp
 @@ -14,11 +14,13 @@
@@ -36,17 +36,52 @@ index fb904ce0..e9c90f3b 100644
  #include <memory>
  #include <mutex>
  #include <string>
-@@ -142,6 +144,9 @@ class CompositeFieldTrials final : public webrtc::FieldTrialsView {
+@@ -32,6 +34,9 @@
+ #include "api/environment/environment_factory.h"
+ #include "api/field_trials_view.h"
+ #include "api/peer_connection_interface.h"
++#include "rtc_base/ip_address.h"
++#include "rtc_base/network.h"
++#include "rtc_base/network_constants.h"
+ #include "api/rtc_error.h"
+ #include "api/enable_media.h"
+ #include "api/rtc_event_log/rtc_event_log_factory.h"
+@@ -142,6 +147,34 @@ class CompositeFieldTrials final : public webrtc::FieldTrialsView {
  // "Name1/Value1/Name2/Value2/" format of webrtc::FieldTrials.
  std::mutex g_field_trials_mutex;
  std::string g_field_trials;
 +// Set with set_loopback_only(): factories made afterwards gather on loopback
 +// adapters alone.
 +std::atomic<bool> g_loopback_only{false};
++
++// The one network a loopback-only factory sees: 127.0.0.1. The ignore mask
++// alone can't hide adapters whose type is unknown (a VPN's virtual adapter).
++class LoopbackNetworkManager final : public webrtc::NetworkManagerBase {
++ public:
++  void StartUpdating() override {
++    if (!merged_) {
++      merged_ = true;
++      webrtc::IPAddress lo(0x7F000001u);
++      auto net = std::make_unique<webrtc::Network>(
++          "lo", "loopback", webrtc::TruncateIP(lo, 8), 8,
++          webrtc::ADAPTER_TYPE_LOOPBACK);
++      net->AddIP(lo);
++      std::vector<std::unique_ptr<webrtc::Network>> list;
++      list.push_back(std::move(net));
++      bool changed = false;
++      MergeNetworkList(std::move(list), &changed);
++    }
++    NotifyNetworksChanged();
++  }
++  void StopUpdating() override {}
++
++ private:
++  bool merged_ = false;
++};
  
  // webrtc::FieldTrials is not part of the prebuilt libwebrtc, so the string is
  // parsed here.
-@@ -206,6 +211,10 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
+@@ -206,6 +239,10 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
  
  }  // namespace
  
@@ -57,13 +92,23 @@ index fb904ce0..e9c90f3b 100644
  void set_field_trials(rust::Str field_trials) {
    std::lock_guard<std::mutex> lock(g_field_trials_mutex);
    g_field_trials = std::string(field_trials);
-@@ -275,6 +284,13 @@ PeerConnectionFactory::PeerConnectionFactory(
+@@ -234,6 +271,9 @@ PeerConnectionFactory::PeerConnectionFactory(
+   dependencies.signaling_thread = rtc_runtime_->signaling_thread();
+   dependencies.socket_factory = rtc_runtime_->network_thread()->socketserver();
+   dependencies.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();
++  if (g_loopback_only) {
++    dependencies.network_manager = std::make_unique<LoopbackNetworkManager>();
++  }
+   dependencies.env = env_;
+ 
+   if (zero_playout_delay) {
+@@ -275,6 +315,13 @@ PeerConnectionFactory::PeerConnectionFactory(
      RTC_LOG_ERR(LS_ERROR) << "Failed to create PeerConnectionFactory";
      return;
    }
 +
 +  if (g_loopback_only) {
-+    // Every adapter type but loopback ignored (loopback is ignored by default).
++    // Loopback is ignored by default; the network manager offers nothing else.
 +    webrtc::PeerConnectionFactoryInterface::Options options;
 +    options.network_ignore_mask = ~webrtc::ADAPTER_TYPE_LOOPBACK;
 +    peer_factory_->SetOptions(options);

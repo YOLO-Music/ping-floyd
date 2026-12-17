@@ -2,6 +2,7 @@
 //! Free functions over the model and one action callback, so the shell and `examples/call_demo.rs` draw the same thing.
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyView, App, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
@@ -16,12 +17,12 @@ mod ring;
 pub use ring::RingPop;
 
 use super::Shell;
-use super::call_model::cues::{BlipRules, Cue, dock_cue, roster_cues};
+use super::call_model::cues::{BlipRules, Cue, RING_EVERY_MS, dock_cue, roster_cues};
 use super::call_model::{
     CallAction, CallFeed, CallScreen, DockButton, Mic, Status, TileVm, VoiceChannelVm, call_screen, fit_grid,
     my_channel, my_mic,
 };
-use super::call_model::{RingVm, Ringing, can_add_voice, channel_menu, ring_vm, voice_link};
+use super::call_model::{RING_MS, RingVm, Ringing, can_add_voice, channel_menu, ring_vm, voice_link};
 use super::ears::{EarsPop, ears_vm};
 use crate::theme::{ERROR, MUTED, PANEL, SURFACE, TEXT, contrast};
 use crate::widgets::a11y::focus_ring;
@@ -30,7 +31,7 @@ use crate::widgets::{MenuItem, TextInput};
 /// Runs a voice UI action; the shell turns it into a `Command`.
 pub type OnAction = Rc<dyn Fn(CallAction, &mut Window, &mut App)>;
 
-const WELL: u32 = 0x0011_111b;
+const WELL: u32 = 0x001e_1f22;
 pub(super) const TILE: u32 = 0x0018_1825;
 // the call's own colours; the rest are the theme's (its contrast test covers those, ours is below)
 pub(super) const GREEN: u32 = 0x00a6_e3a1;
@@ -358,7 +359,17 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
 /// The sidebar's voice channels: each joins on click, ours highlighted, with who is in each under it. Right-click or
 /// Shift+F10 opens a channel's menu; `can_add` shows the admins' "+".
 pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui::Div {
-    let mut head = div().flex().items_center().justify_between().child("Voice");
+    let mut head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .pt_3()
+        .pb_1()
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(crate::palette::current().muted))
+        .child("VOICE CHANNELS");
     if can_add {
         let a = on.clone();
         head = head.child(
@@ -434,7 +445,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
 /// The voice UI's own state in the shell: the calls' feed and whether the main column shows the call or the chat.
 #[derive(Default)]
 pub(super) struct VoiceUi {
-    /// Empty until #978's call wiring fills it.
+    /// Speaking and the links come from the calls (`CallView`); the rest waits on the engine's feeds.
     pub(super) feed: CallFeed,
     /// In voice, a text channel picked: the chat instead of the call (like Discord).
     pub(super) show_chat: bool,
@@ -442,15 +453,12 @@ pub(super) struct VoiceUi {
     /// The friend whose quick popover is open, and where it was clicked.
     ears_open: Option<(MemberId, Point<Pixels>)>,
     pop: Option<Entity<EarsPop>>,
-    /// A ring that came in, until it stops.
-    /// shortcut: nothing sets it until the Store reports rings (asked on #978); the demo shows the dialog. Whatever
-    /// sets it must also start a `RING_MS` timer that redraws, or a quiet room keeps the dialog past 20 s.
+    /// A ring that came in, until it stops (`Shell::rang` sets it and redraws until `RING_MS`).
     pub(super) ringing: Option<Ringing>,
     ring_pop: Option<Entity<RingPop>>,
     /// The Add voice channel dialog's name field.
     voice_name: Option<Entity<TextInput>>,
-    /// Where cues go; `None` plays nothing (tests, and until there is an output).
-    /// shortcut: unset until #994's engine can play a one-shot sound (asked on #978); `cues::sound` makes the samples
+    /// Where cues go: the engine's `call::Cues`; `None` plays nothing (tests, and without an engine).
     pub(super) cue_out: Option<Box<dyn FnMut(Cue)>>,
 }
 
@@ -462,13 +470,48 @@ impl VoiceUi {
     }
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
 
 impl Shell {
+    /// A friend rings us: the dialog, and a trill every 3 s while it has its tone, until it stops or 20 s pass.
+    pub(super) fn rang(&mut self, from: MemberId, channel: String, cx: &mut Context<Self>) {
+        let since_ms = now_ms();
+        self.voice_ui.ringing = Some(Ringing {
+            from,
+            channel,
+            since_ms,
+        });
+        cx.spawn(async move |this, cx| {
+            let mut at = 0;
+            while at < RING_MS {
+                let ringing = this.update(cx, |s, cx| {
+                    let ui = &s.voice_ui;
+                    let vm = (ui.ringing.as_ref())
+                        .filter(|r| r.since_ms == since_ms) // a newer ring runs its own
+                        .and_then(|r| ring_vm(r, &s.people, &ui.feed, now_ms()));
+                    if vm.as_ref().is_some_and(|v| v.tone) {
+                        s.voice_ui.cue(Some(Cue::Ring));
+                    }
+                    cx.notify();
+                    vm.is_some()
+                });
+                if !matches!(ringing, Ok(true)) {
+                    return;
+                }
+                let step = RING_EVERY_MS.min(RING_MS - at);
+                cx.background_executor().timer(Duration::from_millis(step)).await;
+                at += step;
+            }
+            // the time is up: the redraw drops the dialog
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     fn voice_action(&mut self, a: &CallAction, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mine = my_channel(&self.people).map(str::to_string);
         if let Some(mic) = my_mic(&self.people, &self.voice_ui.feed) {
@@ -676,17 +719,7 @@ impl Shell {
         if ring.is_none() {
             self.voice_ui.ringing = None;
         }
-        let dock = (self.voice_ui.show_chat)
-            .then(|| call_screen(&self.people, &self.voice_ui.feed))
-            .flatten()
-            .map(|s| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .children(s.dock.iter().map(|b| dock_button(b, &on)))
-            });
         voice_list(&list, can_add, &on)
-            .children(dock)
             .child(pop)
             .child(self.ring_pop(ring, on, cx))
     }

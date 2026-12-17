@@ -66,7 +66,8 @@ pub fn ee_hit<'a>(text: &str, phrases: &'a [String]) -> Option<&'a str> {
 }
 
 /// One effect a live message sets off.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Effect {
     /// The rainbow party; `text` is the room's phrase for its banner (none when the original matched).
     Beth {

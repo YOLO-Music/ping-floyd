@@ -20,17 +20,34 @@ impl Shell {
         self.people_ui.dm = Some(with.clone());
         self.voice_ui.show_chat = true;
         self.pane = super::Pane::Chat;
+        self.people_ui.dm_scroll.scroll_to_bottom();
+        // starts it when nobody wrote yet; reading follows from what's on screen (`read_dm_if_seen`)
         self.send_command(Command::ReadDm { with: with.clone() });
         cx.notify();
     }
 
-    /// The new chat: an open conversation with something unread is read now; a closed one is shut.
+    /// The new chat: a closed conversation is shut; a new message in the open one scrolls it to the bottom.
     pub(super) fn dms_changed(&mut self) {
         let Some(with) = self.people_ui.dm.clone() else { return };
         match self.chat.dms.iter().find(|d| d.with == with) {
-            Some(d) if d.unread > 0 => self.send_command(Command::ReadDm { with }),
+            Some(d) if d.messages.len() != self.people_ui.dm_len => {
+                self.people_ui.dm_len = d.messages.len();
+                self.people_ui.dm_scroll.scroll_to_bottom();
+            }
             Some(_) => {}
             None => self.people_ui.dm = None,
+        }
+    }
+
+    /// The open conversation is read only while you can see it: its pane showing (not the jam room, not the call) in
+    /// the active window (dms.ts `dmVisible`).
+    pub(super) fn read_dm_if_seen(&self, window: &gpui::Window) {
+        let Some(with) = &self.people_ui.dm else { return };
+        let seen = self.pane == super::Pane::Chat
+            && (self.voice_ui.show_chat || !super::in_voice(&self.people))
+            && window.is_window_active();
+        if seen && self.chat.dms.iter().any(|d| &d.with == with && d.unread > 0) {
+            self.send_command(Command::ReadDm { with: with.clone() });
         }
     }
 
@@ -67,6 +84,7 @@ impl Shell {
             } else {
                 d.name.clone()
             };
+            let w3 = d.with.clone();
             div()
                 .id(SharedString::from(format!("dm-{}", d.with.0)))
                 .flex()
@@ -74,6 +92,11 @@ impl Shell {
                 .gap_2()
                 .px_1()
                 .when(open, |r| r.bg(rgb(SURFACE)))
+                .when(d.unread > 0, |r| r.font_weight(gpui::FontWeight::BOLD))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| s.dm_menu(&w3, e.position, w, cx)),
+                )
                 .child(
                     focus_ring(
                         div()
@@ -178,6 +201,7 @@ impl Shell {
             .child(
                 div()
                     .id("dm-messages")
+                    .track_scroll(&self.people_ui.dm_scroll)
                     .role(Role::List)
                     .aria_label(format!("Conversation with {}", d.name))
                     .flex_1()

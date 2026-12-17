@@ -6,7 +6,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, Subscription, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba, size, white,
+    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
 
 use unicode_segmentation::*;
@@ -593,7 +593,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.2))
+            (input.placeholder.clone(), rgb(crate::palette::current().muted).into())
         } else {
             (
                 if input.secret {
@@ -783,15 +783,15 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(0xeeeeee))
-            .line_height(px(30.))
-            .text_size(px(24.))
+            .line_height(px(22.))
+            .text_size(px(15.))
             .child(
                 div()
-                    .h(px(30. + 4. * 2.))
+                    .h(px(22. + 4. * 2.))
+                    .rounded(px(6.))
                     .w_full()
                     .p(px(4.))
-                    .bg(white())
+                    .bg(rgb(crate::palette::current().row))
                     .child(TextElement { input: cx.entity() }),
             )
     }

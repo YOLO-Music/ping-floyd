@@ -34,6 +34,9 @@
 #include "api/environment/environment_factory.h"
 #include "api/field_trials_view.h"
 #include "api/peer_connection_interface.h"
+#include "rtc_base/ip_address.h"
+#include "rtc_base/network.h"
+#include "rtc_base/network_constants.h"
 #include "api/rtc_error.h"
 #include "api/enable_media.h"
 #include "api/rtc_event_log/rtc_event_log_factory.h"
@@ -148,6 +151,31 @@ std::string g_field_trials;
 // adapters alone.
 std::atomic<bool> g_loopback_only{false};
 
+// The one network a loopback-only factory sees: 127.0.0.1. The ignore mask
+// alone can't hide adapters whose type is unknown (a VPN's virtual adapter).
+class LoopbackNetworkManager final : public webrtc::NetworkManagerBase {
+ public:
+  void StartUpdating() override {
+    if (!merged_) {
+      merged_ = true;
+      webrtc::IPAddress lo(0x7F000001u);
+      auto net = std::make_unique<webrtc::Network>(
+          "lo", "loopback", webrtc::TruncateIP(lo, 8), 8,
+          webrtc::ADAPTER_TYPE_LOOPBACK);
+      net->AddIP(lo);
+      std::vector<std::unique_ptr<webrtc::Network>> list;
+      list.push_back(std::move(net));
+      bool changed = false;
+      MergeNetworkList(std::move(list), &changed);
+    }
+    NotifyNetworksChanged();
+  }
+  void StopUpdating() override {}
+
+ private:
+  bool merged_ = false;
+};
+
 // webrtc::FieldTrials is not part of the prebuilt libwebrtc, so the string is
 // parsed here.
 class StringFieldTrials final : public webrtc::FieldTrialsView {
@@ -243,6 +271,9 @@ PeerConnectionFactory::PeerConnectionFactory(
   dependencies.signaling_thread = rtc_runtime_->signaling_thread();
   dependencies.socket_factory = rtc_runtime_->network_thread()->socketserver();
   dependencies.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();
+  if (g_loopback_only) {
+    dependencies.network_manager = std::make_unique<LoopbackNetworkManager>();
+  }
   dependencies.env = env_;
 
   if (zero_playout_delay) {
@@ -286,7 +317,7 @@ PeerConnectionFactory::PeerConnectionFactory(
   }
 
   if (g_loopback_only) {
-    // Every adapter type but loopback ignored (loopback is ignored by default).
+    // Loopback is ignored by default; the network manager offers nothing else.
     webrtc::PeerConnectionFactoryInterface::Options options;
     options.network_ignore_mask = ~webrtc::ADAPTER_TYPE_LOOPBACK;
     peer_factory_->SetOptions(options);

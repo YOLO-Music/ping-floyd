@@ -75,6 +75,8 @@ pub struct RoomVm {
     pub board: Vec<Sound>,
     /// The soundboard's last sound search (Add sounds) and its answer.
     pub sounds: Option<SoundsVm>,
+    /// Baby talk's seed while it's on: everyone's baby picture comes from it and the name.
+    pub baby_seed: Option<u32>,
 }
 revised!(RoomVm);
 
@@ -283,6 +285,8 @@ pub struct PersonVm {
     pub ears: Ears,
     /// One account is one person: its devices' labels ("Mac app", "Windows browser"), for the hover. Empty for a guest.
     pub devices: Vec<String>,
+    /// They keep a clip buffer of the call ("● clip buffer on"): only while in voice, as the roster says.
+    pub clip: bool,
 }
 
 /// A signed-in account that isn't here (worker only).
@@ -324,4 +328,10 @@ pub enum Event {
     /// or deafened, and when it's from someone muted for us; never shown in chat. The player still skips friends' sounds
     /// (`from` isn't `RoomVm.me`) while the "sounds from friends" switch (`soundBoard`) is off.
     Sound { from: MemberId, name: String, url: String },
+    /// A friend rings us into their voice channel.
+    Ring { from: MemberId, channel: String },
+    /// A live message set off room effects (never history): at most 3, layered.
+    Effects(Vec<crate::helpers::beth::Effect>),
+    /// An admin turned baby talk on or off just now (never the welcome): its fanfare.
+    Babytalk(bool),
 }

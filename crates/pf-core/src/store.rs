@@ -141,6 +141,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         told: Told::default(),
         jam: JamState::default(),
         jam_timer: None,
+        ee: Vec::new(),
     };
     (
         Core {
@@ -284,6 +285,8 @@ struct Store<S, C, I, R> {
     /// The jam room (jam-next.md): one field of the one Store, and when it wants a tick.
     jam: JamState,
     jam_timer: Option<(u64, Sleep)>,
+    /// The room's own phrases for the room effects (`ee`, from the welcome and admins' `/ee`).
+    ee: Vec<String>,
 }
 
 const NO_PROFILE: &str = "{}";
@@ -468,6 +471,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     fn call_command(&mut self, c: Command) {
         match c {
             Command::Signal { to, data } => self.send(&ClientMsg::Signal { to, data }),
+            Command::Ring { to } => self.send(&ClientMsg::Ring { to }),
             Command::SetEars { name, ears } => {
                 self.ears.insert(name.to_lowercase(), ears);
                 self.paint_people();
@@ -599,6 +603,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.send(&ClientMsg::Mic { muted, deafened });
             }
             c @ (Command::Signal { .. }
+            | Command::Ring { .. }
             | Command::SetEars { .. }
             | Command::SetInstrumentsOff(_)
             | Command::SetAudioQuality(_)
@@ -1324,6 +1329,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         match msg {
             ServerMsg::Welcome(w) => self.welcome(w),
             ServerMsg::Signal { from, data } => self.call(CallEvent::Signal { from, data }),
+            ServerMsg::Ring { from, channel } => self.event(Event::Ring { from, channel }),
             ServerMsg::Members { members, gone } => self.members(members, gone.as_ref()),
             ServerMsg::Error { msg, code } => self.refused(Problem { message: msg, code }),
             ServerMsg::Notice { text, nonce } => {
@@ -1359,7 +1365,14 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.event(Event::Moved);
             }
             ServerMsg::Open { open } => self.room.open = open,
-            ServerMsg::Babytalk { on, .. } => self.room.babytalk = on,
+            ServerMsg::Babytalk { on, seed } => {
+                if on != self.room.babytalk {
+                    self.event(Event::Babytalk(on));
+                }
+                self.room.babytalk = on;
+                self.room.baby_seed = seed.filter(|_| on);
+            }
+            ServerMsg::Ee { ee } => self.ee = ee,
             ServerMsg::Access { grants, invites } => {
                 self.room.grants = grants;
                 self.room.invites = Some(invites);
@@ -1369,12 +1382,22 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             ServerMsg::Chat {
                 msg: ChatMessage::Stored(m),
                 nonce,
-                ..
+                fx,
             } => {
                 // someone who sent a message is no longer typing (an update to it says nothing of that)
                 self.typing.retain(|((i, c), _)| !(*i == m.from && *c == m.channel));
                 self.paint_typing();
                 self.put(&m, nonce.as_deref(), false);
+                // a live message's room effects; the room's magic markers go on as their JSON
+                let fx: Vec<String> = fx
+                    .iter()
+                    .flatten()
+                    .filter_map(|f| serde_json::to_string(f).ok())
+                    .collect();
+                let effects = crate::helpers::beth::chat_effects(&m.text, &self.ee, &fx);
+                if !effects.is_empty() {
+                    self.event(Event::Effects(effects));
+                }
             }
             ServerMsg::Update { msg } => match msg {
                 // a change to a message we don't hold (older than our history) is ignored, as `messageUpdate` does
@@ -1598,6 +1621,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.room.open = f.open == Some(true);
         self.room.voice_channels = f.voice_channels.unwrap_or_default();
         self.take_key(f.key);
+        self.room.babytalk = f.babytalk == Some(true);
+        self.room.baby_seed = f.baby_seed.filter(|_| self.room.babytalk);
+        self.ee = f.ee.unwrap_or_default();
         self.room.board = f.board;
         self.mine.extend(f.mine.unwrap_or_default());
         self.set_channels(&f.channels, &f.topics);
@@ -1954,6 +1980,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             guest: self.accounts && !m.who.as_deref().is_some_and(|w| w.starts_with("a:")),
             ears: self.ears.get(&m.name.to_lowercase()).copied().unwrap_or_default(),
             devices: Vec::new(),
+            clip: m.clip == Some(true),
         };
         let rows = self
             .raw

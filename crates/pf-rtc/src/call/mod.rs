@@ -8,6 +8,7 @@
 mod aec;
 mod peer;
 mod send;
+mod stats;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_stream::StreamExt;
 
 use self::peer::{Event, Peer, Sent};
+pub use self::stats::{Link, Path};
 use crate::frame::CHANNELS;
 use crate::{Error, Inbound, Sink, Source};
 
@@ -103,7 +105,7 @@ pub const FIELD_TRIALS: &str = "WebRTC-Audio-NetEqDelayManagerConfig/quantile:0.
 const STEREO: i32 = 2;
 
 /// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TrackKind {
     /// Their voice track (or an older app's only track).
     Voice,
@@ -176,6 +178,13 @@ pub enum Output {
     Connected(MemberId),
     /// The call with this friend ended (they left, or it's being rebuilt): drop their tracks.
     Closed(MemberId),
+    /// A friend's link, every 2 s and as the call connects.
+    Stats {
+        /// Whose.
+        from: MemberId,
+        /// Its numbers.
+        link: Link,
+    },
 }
 
 /// The handle to the running calls; dropping it hangs up everyone and stops the call thread. [`Calls::close`] also
@@ -331,6 +340,7 @@ struct Task {
 
 impl Task {
     async fn run(&mut self, mut inputs: UnboundedReceiver<Input>, mut events: UnboundedReceiver<Event>) {
+        let mut poll = tokio::time::interval(stats::POLL);
         loop {
             tokio::select! {
                 input = inputs.recv() => match input {
@@ -338,6 +348,11 @@ impl Task {
                     None => break,
                 },
                 Some(event) = events.recv() => self.event(event).await,
+                _ = poll.tick() => {
+                    for id in self.peers.keys().cloned().collect::<Vec<_>>() {
+                        self.stats(&id).await;
+                    }
+                }
             }
         }
         let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
@@ -578,14 +593,22 @@ impl Task {
                 };
                 match state {
                     PeerConnectionState::Connected => {
-                        peer.connected = true;
+                        (peer.connected, peer.live) = (true, true);
                         let _ = self.out.send(Output::Connected(id.clone()));
                         if let Some(peer) = self.peers.get(&id) {
                             self.tune(peer);
                         }
+                        self.stats(&id).await; // the tile shows connected now, not at the next poll
                     }
-                    // the starter restarts ICE (the polite side waits for its offer, as with any offer)
-                    PeerConnectionState::Failed if !peer.polite => self.negotiate(&id, true).await,
+                    PeerConnectionState::Disconnected | PeerConnectionState::Failed => {
+                        peer.live = false;
+                        let restart = state == PeerConnectionState::Failed && !peer.polite;
+                        self.stats(&id).await; // the tile dims now
+                        // the starter restarts ICE (the polite side waits for its offer, as with any offer)
+                        if restart {
+                            self.negotiate(&id, true).await;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -600,6 +623,16 @@ impl Task {
                 }
             }
         }
+    }
+
+    /// Reads a call's stats and sends its link. A report that doesn't come within a poll is skipped.
+    async fn stats(&mut self, id: &MemberId) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        let Ok(Ok(report)) = tokio::time::timeout(stats::POLL, peer.pc.get_stats()).await else {
+            return;
+        };
+        let link = stats::link_of(&report, &mut peer.window, peer.live);
+        let _ = self.out.send(Output::Stats { from: id.clone(), link });
     }
 
     fn current(&self, id: &MemberId, generation: u64) -> Option<&Peer> {
