@@ -198,7 +198,7 @@ async fn a_dropped_socket_reconnects_with_backoff_and_resume_keeping_state_and_g
     let j = next_json(&mut s).await;
     assert_eq!(j["resume"], json!({"id":5,"secret":"s1"}));
     assert_eq!(
-        clock.sleeps()[..3],
+        backoffs(&clock)[..3],
         [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)]
     );
     s.to_client.send(welcome(5, "s2", true)).unwrap();
@@ -292,7 +292,7 @@ async fn a_refused_join_fails_without_retrying_and_a_deleted_room_removes() {
     );
     drop(s);
     tokio::time::sleep(Duration::from_secs(120)).await;
-    assert!(clock.sleeps().is_empty() && net.accept_now().is_none(), "no retry");
+    assert!(backoffs(&clock).is_empty() && net.accept_now().is_none(), "no retry");
 
     let s = joined(&mut core, &mut net).await;
     s.to_client
@@ -353,4 +353,13 @@ async fn presence_status_and_rename_go_out_as_the_protocol_says() {
         ),
         ("al", true, Some(pf_proto::Presence::Dnd))
     );
+}
+
+/// The reconnect waits (1 s, 2 s, 4 …), not the 10 s send deadline, 15 s connect limit or 20 s ghost timer.
+fn backoffs(clock: &TestClock) -> Vec<Duration> {
+    clock
+        .sleeps()
+        .into_iter()
+        .filter(|d| *d < Duration::from_secs(8))
+        .collect()
 }

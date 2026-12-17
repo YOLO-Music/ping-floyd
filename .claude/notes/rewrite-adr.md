@@ -403,6 +403,7 @@ Four kinds of thread, and nothing else:
 - **Graph changes are prepared off-thread and swapped by message.** The old graph goes back through a "garbage" ring to a normal thread, which drops it.
 - **A NaN guard (±64) on every strip and bus,** and the monitor output clamped to ±1, as pf-host does today.
 - **Thread priority.** Windows: MMCSS "Pro Audio". Mac: join the device's audio workgroup (`os_workgroup`). The cpal fallback uses its `realtime` feature.
+  - **The exception: ASIO.** The driver owns its callback thread and sets that thread's priority itself, so the ASIO backend joins nothing. Joining MMCSS from inside `bufferSwitch` would be a syscall that can block, on a thread the driver may keep after `ASIOStop`.
 
 ---
 
