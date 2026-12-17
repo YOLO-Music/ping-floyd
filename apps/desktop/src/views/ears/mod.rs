@@ -6,7 +6,7 @@
 use pf_core::{PeopleVm, PersonVm};
 use pf_proto::{MemberId, Voice};
 
-use super::call_model::{CallFeed, color_of, initial_of};
+use super::call_model::{CallFeed, can_ring, color_of, initial_of};
 
 mod view;
 pub use view::{EarsPop, card_voice as draw_card_voice};
@@ -94,7 +94,7 @@ pub struct FaderVm {
     pub db: f32,
     pub value: String,
     pub muted: bool,
-    /// The mute lamp's name: "Mute bob's voice" or "Unmute bob's voice".
+    /// The mute lamp's one name, whatever its state: "Mute bob's voice".
     pub mute_label: String,
     /// Silenced anyway (their Instrument under Mute for me or Mute friends' instruments): dimmed, not hidden.
     pub off: bool,
@@ -179,6 +179,10 @@ pub struct EarsVm {
     /// Voice, then Instrument while they send one.
     pub faders: Vec<FaderVm>,
     pub graph: Option<GraphVm>,
+    /// What the faders change.
+    pub ears: Ears,
+    /// The live level of their voice and instrument, in dB, by `Track`.
+    pub levels: [Option<f32>; 2],
 }
 
 /// The voice part of a friend's person card.
@@ -191,8 +195,10 @@ pub struct CardVoiceVm {
     pub jam_tip: bool,
     /// Volume, while they are in any voice channel (opens nothing: it is the fader itself).
     pub volume: Option<FaderVm>,
-    /// Mute for me.
-    pub muted_for_me: bool,
+    /// What Volume and its Mute for me change.
+    pub ears: Ears,
+    /// Ring: we are in voice and they aren't in our channel.
+    pub ring: bool,
 }
 
 fn fader(p: &PersonVm, ears: Ears, track: Track, instruments_off: bool) -> FaderVm {
@@ -214,7 +220,7 @@ fn fader(p: &PersonVm, ears: Ears, track: Track, instruments_off: bool) -> Fader
         db,
         value: db_text(db),
         muted,
-        mute_label: format!("{} {what}", if muted { "Unmute" } else { "Mute" }),
+        mute_label: format!("Mute {what}"),
         off,
     }
 }
@@ -242,6 +248,8 @@ pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -
         color: color_of(&p.name),
         faders,
         graph: feed.delays.get(id).and_then(|log| delay_graph(log, now_ms, POPOVER_MS)),
+        ears,
+        levels: [Track::Voice, Track::Instrument].map(|t| feed.levels.get(&(id.clone(), t)).copied()),
     })
 }
 
@@ -256,7 +264,8 @@ pub fn card_voice(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64
         jam_tip: graph.as_ref().is_some_and(|g| g.avg() > TIP_MS),
         graph,
         volume: (p.voice != Voice::Out).then(|| fader(p, ears, Track::Voice, feed.instruments_off)),
-        muted_for_me: ears.muted,
+        ears,
+        ring: can_ring(people, id),
     })
 }
 
@@ -264,8 +273,11 @@ pub fn card_voice(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64
 #[must_use]
 pub fn with_db(mut ears: Ears, track: Track, db: f32) -> Ears {
     match track {
-        Track::Voice => (ears.volume, ears.muted) = (db_gain(db), false),
-        Track::Instrument => (ears.instrument_volume, ears.instrument_muted) = (db_gain(db), false),
+        // snapped to the fader's 0.5 dB steps, so a drag to the bottom is silence, as it shows
+        Track::Voice => (ears.volume, ears.muted) = (db_gain((db * 2.0).round() / 2.0), false),
+        Track::Instrument => {
+            (ears.instrument_volume, ears.instrument_muted) = (db_gain((db * 2.0).round() / 2.0), false);
+        }
     }
     ears
 }
@@ -322,7 +334,10 @@ mod tests {
         );
         let vm = ears_vm(&roster(), &feed, &bob, 0).unwrap();
         assert!(vm.faders[1].off && vm.faders[0].muted);
-        assert_eq!(vm.faders[0].mute_label, "Unmute bob's voice");
+        assert_eq!(
+            vm.faders[0].mute_label, "Mute bob's voice",
+            "one name; the state is the toggle's"
+        );
         feed.ears.clear();
         feed.instruments_off = true;
         assert!(ears_vm(&roster(), &feed, &bob, 0).unwrap().faders[1].off);
@@ -347,6 +362,7 @@ mod tests {
         assert!(!e.instrument_muted);
         assert!((e.instrument_volume - 0.501).abs() < 0.001);
         assert_eq!(e.volume, 1.0, "the voice is left alone");
+        assert_eq!(with_db(e, Track::Voice, -59.8).volume, 0.0, "the bottom is silence");
     }
 
     #[test]
@@ -379,6 +395,11 @@ mod tests {
         let feed = CallFeed::default();
         let dan = card_voice(&roster(), &feed, &MemberId(4), 0).unwrap();
         assert!(dan.volume.is_none() && dan.delay.is_none());
+        assert!(dan.ring, "we're in voice, dan isn't");
+        assert!(
+            !card_voice(&roster(), &feed, &MemberId(2), 0).unwrap().ring,
+            "bob is with us"
+        );
         assert!(card_voice(&roster(), &feed, &MemberId(1), 0).is_none());
     }
 }
