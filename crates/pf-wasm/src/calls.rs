@@ -29,6 +29,10 @@ use crate::browser::WebClock;
 const WATCHDOG: Duration = Duration::from_secs(10);
 /// The voice buffer's Smoothest, in ms (pf-rtc's `Buffer::Smoothest`): `jitterBufferTarget` on every receiver.
 const SMOOTHEST_MS: f64 = 60.0;
+/// How often the tiles' state (connected, speaking) is read.
+const TICK: Duration = Duration::from_millis(200);
+/// A friend's audio level (0 to 1, linear) over this (about -34 dBFS, desktop's threshold) lights their ring.
+const SPEAKING: f64 = 0.02;
 
 /// What the page holds of the call's media: the mic it opened in a tap, and how friends play.
 #[derive(Default)]
@@ -123,6 +127,12 @@ pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: Unbounde
         media: Rc::default(),
         tx: tx.clone(),
     };
+    let ticks = tx.clone();
+    spawn_local(async move {
+        while ticks.send(In::Tick).is_ok() {
+            WebClock.sleep(TICK).await;
+        }
+    });
     let core = tx.clone();
     spawn_local(async move {
         while let Some(e) = events.recv().await {
@@ -146,6 +156,7 @@ pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: Unbounde
         gains: BTreeMap::new(),
         quality: AudioQuality::default(),
         buffer: VoiceBuffer::default(),
+        shown: (Vec::new(), Vec::new()),
     };
     spawn_local(async move {
         while let Some(input) = rx.recv().await {
@@ -165,6 +176,8 @@ enum In {
     Watchdog(MemberId, u64),
     /// The page switched the speaker path.
     Speaker,
+    /// Time to read who is connected and speaking.
+    Tick,
 }
 
 /// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).
@@ -245,6 +258,8 @@ struct Calls {
     gains: BTreeMap<MemberId, Gains>,
     quality: AudioQuality,
     buffer: VoiceBuffer,
+    /// The (connected, speaking) friends the core was last told.
+    shown: (Vec<MemberId>, Vec<MemberId>),
 }
 
 impl Calls {
@@ -267,6 +282,7 @@ impl Calls {
                     self.negotiate(&id, false).await;
                 }
             }
+            In::Tick => self.report(),
             In::Speaker => {
                 // the same streams through the other path
                 let streams: Vec<(MemberId, Kind, MediaStream)> = self
@@ -405,6 +421,29 @@ impl Calls {
                 _handlers: [on_candidate, on_state, on_track],
             },
         );
+    }
+
+    /// Tells the core who is connected and who is speaking (sorted), when either changed.
+    fn report(&mut self) {
+        let mut now: (Vec<MemberId>, Vec<MemberId>) = (Vec::new(), Vec::new());
+        for (id, peer) in &self.peers {
+            if peer.pc.connection_state() != RtcPeerConnectionState::Connected {
+                continue;
+            }
+            now.0.push(id.clone());
+            if peer.pc.get_receivers().iter().any(|r| speaking(&r.unchecked_into())) {
+                now.1.push(id.clone());
+            }
+        }
+        now.0.sort();
+        now.1.sort();
+        if now != self.shown {
+            self.shown = now.clone();
+            let _ = self.commands.send(Command::CallState {
+                up: now.0,
+                speaking: now.1,
+            });
+        }
     }
 
     fn close(&mut self, id: &MemberId) {
@@ -635,6 +674,26 @@ impl Calls {
             let _ = JsFuture::from(set).await; // refused mid-negotiation: the next tune sets it
         });
     }
+}
+
+/// Whether a receiver's newest audio source is loud enough (an unstable web-sys API: read as properties; a browser
+/// without it never lights a ring).
+fn speaking(receiver: &RtcRtpReceiver) -> bool {
+    let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &k.into()).ok();
+    let Some(sources) = js_sys::Reflect::apply(
+        &get(receiver, "getSynchronizationSources")
+            .unwrap_or_default()
+            .unchecked_into::<js_sys::Function>(),
+        receiver,
+        &js_sys::Array::new(),
+    )
+    .ok() else {
+        return false;
+    };
+    let src = js_sys::Array::from(&sources).get(0);
+    get(&src, "audioLevel")
+        .and_then(|l| l.as_f64())
+        .is_some_and(|l| l > SPEAKING)
 }
 
 /// pf-rtc's `Quality::voice_bps` in voice mode, the web's only one (no music mode in the browser yet).

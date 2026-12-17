@@ -106,6 +106,7 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .voice-bar .speaker[aria-pressed='true'] { color: inherit; }
 .ghost { opacity: 0.5; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); display: inline-grid; place-items: center; font-weight: 600; flex: none; }
+.avatar.speaking { box-shadow: 0 0 0 3px var(--bg-2), 0 0 0 5px var(--green, #23a55a); }
 .avatar.big { width: 72px; height: 72px; font-size: 28px; }
 .state, .status { color: var(--muted); font-size: 12px; }
 
