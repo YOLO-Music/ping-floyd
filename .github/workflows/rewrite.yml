@@ -35,6 +35,18 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check bans licenses sources
+      # the jam rules port is locked to main's TypeScript (#958): a rules change there fails here until it's ported
+      # (regenerate with `node tools/jam-fixtures/gen.ts` once main's rules are on this branch, then port the diff)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: jam rules fixtures match main's rules
+        run: |
+          git fetch --depth=1 origin main
+          mkdir -p "$RUNNER_TEMP/main"
+          git archive FETCH_HEAD shared renderer | tar -x -C "$RUNNER_TEMP/main"
+          JAM_SRC="$RUNNER_TEMP/main" node tools/jam-fixtures/gen.ts
+          git diff --exit-code --stat crates/pf-core/tests/fixtures/jam-rules
 
   # advisories: a new RustSec entry must not turn a required check red with no code change
   rust-advisories:

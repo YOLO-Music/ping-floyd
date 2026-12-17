@@ -7,6 +7,7 @@ license = "MIT"
 
 [dependencies]
 pf-proto = { path = "../pf-proto" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 # no net/rt-multi-thread here: this crate builds for wasm32 (pf-wasm)

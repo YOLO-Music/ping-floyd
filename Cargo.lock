@@ -3646,6 +3646,7 @@ dependencies = [
  "futures-util",
  "pf-proto",
  "rustls",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",

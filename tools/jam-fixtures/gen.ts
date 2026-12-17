@@ -4,9 +4,13 @@
 // unless the rules did. CI (rewrite.yml, rust-lint) runs it and fails when the committed fixtures drift, so a rules change
 // on main fails Next until it is ported.
 //   node tools/jam-fixtures/gen.ts            (Node ≥ 23.6: it strips the types itself)
+// JAM_SRC=<folder> reads shared/ and renderer/ from there instead (CI: main's, since `rewrite` doesn't carry main)
 import { writeFileSync, mkdirSync } from 'node:fs';
-import * as rules from '../../shared/rules.ts';
-import * as pass from '../../renderer/jam-pass.ts';
+import { pathToFileURL } from 'node:url';
+
+const SRC = process.env.JAM_SRC ? pathToFileURL(process.env.JAM_SRC.replace(/\/?$/, '/')) : new URL('../../', import.meta.url);
+const rules: any = await import(new URL('shared/rules.ts', SRC).href);
+const pass: any = await import(new URL('renderer/jam-pass.ts', SRC).href);
 
 const OUT = new URL('../../crates/pf-core/tests/fixtures/jam-rules/', import.meta.url);
 const CASES = Number(process.env.JAM_CASES) || 3000;
@@ -380,10 +384,11 @@ if (batch)
       song = pick(songs);
     const ops = Array.from({ length: chance(0.05) ? 17 : int(1, 5) }, () => {
       const m = msgFor(pick(['clip', 'clip', 'split', 'delclip', 'track', 'marker', 'comment', chance(0.1) ? 'upload' : 'clip']), [song], true);
-      delete m.song;
-      return m;
+      if (!chance(0.05)) delete m.song; // kept: the batch's song (fine) or another one (refused)
+      if (chance(0.03)) m.song = 'another';
+      return chance(0.03) ? pick([{ do: 'lock' }, { do: 'batch', ops: [] }, { do: 'delsong' }, null, [], { do: 7 }]) : m;
     });
-    const msg = { do: 'batch', song: song.id, ops };
+    const msg = { do: 'batch', song: song.id, ops: chance(0.03) ? pick([[], null, 'x']) : ops };
     uuid = '';
     const input = clone({ songs, msg, me });
     const out: any = clone(batch(songs, msg, me, { now: tick() }));
@@ -398,7 +403,8 @@ const P = (fn: string, args: any[], out: any) => passCases.push({ fn, args: clon
 for (let i = 0; i < 300; i++) {
   const s = pick(pick(states.filter((x) => x.length)));
   const dry = s.tracks.flatMap((t) => t.clips.filter(() => chance(0.2)).map((c) => c.id));
-  P('playable', [songRef(s), dry], pass.playable(clone(s), chance(0.5) ? new Set(dry) : undefined));
+  const useDry = chance(0.5);
+  P('playable', [songRef(s), useDry ? dry : []], pass.playable(clone(s), useDry ? new Set(dry) : undefined));
 }
 const swipes = allClips.filter((x) => x.c.lanes);
 for (let i = 0; i < 300 && swipes.length; i++) {
