@@ -263,7 +263,7 @@ The song document and every change are decided by rules.ts (`jamChange`, `jamAdd
 | `new` | `name?` (40), `bpm?` (30 to 300), `beats?` (1 to 12) | anyone; at most `JAM.SONGS` (20) |
 | `dupsong`, `edit` (`name, bpm, beats, text`), `delsong` | `song` | anyone; `delsong` its maker or an admin |
 | `addtrack` (`name, sound?`), `track` (`track, name, gain, pan, stereo, mute, color, eq, sound`), `deltrack`, `order` (`tracks`) | `song` | anyone; `deltrack` an empty track, or its recorder, or an admin. At most `JAM.TRACKS` (16) |
-| `clip` (`start, in, length, lane, comp, gain, fadeIn, fadeOut, notes`), `split` (`at`), `join` (`with`), `delclip`, `dellane` (`lane`), `midi` (`track, start, length, name, notes, sound`) | `song, track, clip` | anyone; deletes by the recorder or an admin. Caps: `JAM.CLIPS`, `JAM.LANES`, `JAM.SEGMENTS`, `JAM.NOTES`, `JAM.SONG_NOTES` |
+| `clip` (`start, in, length, lane, comp, gain, fadeIn, fadeOut, notes`, `to`: another track of the song, same kind, the region moves there), `copy` (`start`, `to`?: a new region on the same file, no upload), `split` (`at`), `join` (`with`), `delclip`, `dellane` (`lane`), `midi` (`track, start, length, name, notes, sound`) | `song, track, clip` | anyone; deletes by the recorder or an admin. Caps: `JAM.CLIPS`, `JAM.LANES`, `JAM.SEGMENTS`, `JAM.NOTES`, `JAM.SONG_NOTES` |
 | `marker` (`marker?, at, name, del?`), `comment` (`comment?, at, len, track, clip, text, color, reply, done, del`) | `song` | anyone; editing or deleting a note: its writer or an admin. `JAM.MARKERS` |
 | `lock` | `song, tracks?, takes?` | the record lock: roster `rec`/`recTracks`; others can't touch those tracks' takes, the tempo or the song while it's held |
 | `unlock` | | releases it |

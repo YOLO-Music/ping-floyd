@@ -1029,6 +1029,12 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
   // song notes on the region `to` instead (a split's right part, a join's whole), at the same place
   const reanchor = (ok, to) => song.comments && { comments: song.comments.map((n) => (ok(n) ? { ...n, clip: to.id, at: commentAt(song, n) - to.start } : n)) };
   // a delete: what it frees, against the songs as they are after it
+  // a region may go on this track: the same kind (audio or instrument), and nobody recording there
+  const placeOn = (dest, c) => {
+    if (!!dest.sound !== isMidi(c)) return { error: isMidi(c) ? 'A MIDI region goes on an instrument track.' : 'Audio goes on an audio track: this one plays an instrument.' };
+    const h = busy.find((l) => l.tracks.includes(dest.id));
+    return h ? { error: `${h.name} is recording on “${dest.name}”: wait for the take.` } : null;
+  };
   const freeing = (r, gone) => ({ ...r, ...freedOf(gone.flatMap(filesOf), r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });
   switch (msg.do) {
     case 'lock': {
@@ -1198,7 +1204,37 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       }
       // what the bounce must follow (a move, gain or fades don't change it)
       if (isMidi(c) && (msg.notes !== undefined || c.in !== clip.in || c.length !== clip.length)) c = restale(c);
+      if (msg.to !== undefined) {
+        // to another track (Logic moves regions up and down): the same kind, none being recorded on
+        const dest = song.tracks.find((t) => t.id === msg.to);
+        if (!dest) return { error: 'That track is gone.' };
+        if (dest !== track) {
+          const bad = placeOn(dest, c);
+          if (bad) return bad;
+          return changed(song.tracks.map((x) => (x === track ? { ...track, clips: track.clips.filter((k) => k !== clip) } : x === dest ? { ...dest, clips: [...dest.clips, fitFades(restale(c))] } : x)));
+        }
+      }
       return withClips(track.clips.map((x) => (x === clip ? fitFades(c) : x)));
+    }
+    case 'copy': {
+      // anyone: a new region on the same file (a paste: no upload, so no room used), at msg.start, on msg.to or the same
+      // track; its comments stay behind. Deleting it frees the file only once no region plays it.
+      if (!clip) return { error: 'That take is gone.' };
+      const dest = msg.to === undefined ? track : song.tracks.find((t) => t.id === msg.to);
+      if (!dest) return { error: 'That track is gone.' };
+      const start = jamInt(msg.start, 0, HOUR);
+      if (start === undefined) return { error: "A take can't start before the song." };
+      const bad = dest === track ? null : placeOn(dest, clip);
+      if (bad) return bad;
+      if (clipsFull()) return clipsFull();
+      if (piecesFull()) return piecesFull();
+      const d = start - clip.start;
+      if (clip.lanes?.some((l) => l.start + d < 0)) return { error: "A take can't start before the song." };
+      const copy = { ...clip, id: song.next, start, ...(clip.lanes && { lanes: clip.lanes.map((l) => ({ ...l, start: l.start + d })) }) };
+      return changed(
+        song.tracks.map((x) => (x === dest ? { ...dest, clips: [...dest.clips, copy] } : x)),
+        { next: song.next + 1 }
+      );
     }
     case 'split': {
       // anyone, like a move: two clips on the one file at timeline sample `at`; join undoes it
@@ -1470,7 +1506,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
   return { error: 'Unknown jam change.' };
 }
 // what someone else's lock on a track refuses there (a take onto it, an import, a retake into or move of its takes too); its mix stays open
-const HELD = ['deltrack', 'clip', 'split', 'join', 'delclip', 'dellane', 'upload', 'midi'];
+const HELD = ['deltrack', 'clip', 'copy', 'split', 'join', 'delclip', 'dellane', 'upload', 'midi'];
 const newTrack = (song, name, me, sound?) => ({
   id: song.next,
   name: plain(name, 40) || `${me.name}'s track`,

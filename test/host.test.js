@@ -2131,6 +2131,32 @@ test('room emoji: a PNG or GIF ≤ 8 KB named a-z 0-9 _; admins add and remove t
   }
 });
 
+test('jam rules: a region moves to another track, and a copy shares its file (#1119, #1117)', () => {
+  const { jamChange } = require('../shared/rules.ts');
+  const me = { id: 1, name: 'alice' };
+  const song = {
+    id: 's1', name: 'T', bpm: 120, beats: 4, by: 'alice', next: 10,
+    tracks: [
+      { id: 1, name: 'Gtr', by: 'alice', clips: [{ id: 2, blob: 'b1', ext: 'wav', size: 100, by: 'alice', start: 0, in: 0, length: 96000 }] },
+      { id: 4, name: 'Bass', by: 'alice', clips: [] },
+      { id: 5, name: 'Keys', by: 'alice', sound: { kind: 'synth' }, clips: [] }
+    ]
+  };
+  const j = (m, locks = []) => jamChange([song], { song: 's1', ...m }, me, { locks });
+  const ids = (r) => r.song.tracks.map((t) => t.clips.map((c) => [c.id, c.start]));
+  assert.deepEqual(ids(j({ do: 'clip', track: 1, clip: 2, start: 48000, to: 4 })), [[], [[2, 48000]], []]);
+  assert.match(j({ do: 'clip', track: 1, clip: 2, to: 5 }).error, /plays an instrument/);
+  assert.equal(j({ do: 'clip', track: 1, clip: 2, to: 9 }).error, 'That track is gone.');
+  const other = [{ id: 2, name: 'bob', song: 's1', tracks: [4], takes: 1 }];
+  assert.match(j({ do: 'clip', track: 1, clip: 2, to: 4 }, other).error, /bob is recording on “Bass”/);
+  const c = j({ do: 'copy', track: 1, clip: 2, start: 200000, to: 4 });
+  assert.equal(c.song.next, 11);
+  assert.deepEqual(c.song.tracks[1].clips.map((x) => [x.id, x.blob, x.start]), [[10, 'b1', 200000]]);
+  assert.equal(c.song.tracks[0].clips.length, 1, 'the original stays');
+  assert.match(j({ do: 'copy', track: 1, clip: 2, start: -5 }).error, /before the song/);
+  assert.match(j({ do: 'copy', track: 1, clip: 2, start: 0, to: 5 }).error, /plays an instrument/);
+});
+
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
   const { JAM, jamChange, jamAdd, jamList, jamShown, jamSongFor, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice' },
@@ -2382,6 +2408,7 @@ test('jam rules: track locks (several recorders; their tracks, the tempo and the
   for (const msg of [
     { do: 'clip', track: A, clip: ca, start: 48000 },
     { do: 'clip', track: A, clip: ca, lane: 0 },
+    { do: 'copy', track: A, clip: ca, start: 48000 },
     { do: 'split', track: A, clip: ca, at: 48000 },
     { do: 'join', track: A, clip: ca, with: ca },
     { do: 'delclip', track: A, clip: ca },
@@ -2402,6 +2429,7 @@ test('jam rules: track locks (several recorders; their tracks, the tempo and the
     { do: 'edit', name: 'Renamed', bpm: s.bpm },
     { do: 'clip', track: B, clip: cb, start: 48000 },
     { do: 'split', track: B, clip: cb, at: 48000 },
+    { do: 'copy', track: B, clip: cb, start: 48000 },
     { do: 'addtrack' },
     { do: 'upload', track: B, ext: 'wav', size: 10, start: 0, in: 0, length: 10 },
     { do: 'upload', ext: 'wav', size: 10, start: 0, in: 0, length: 10 },

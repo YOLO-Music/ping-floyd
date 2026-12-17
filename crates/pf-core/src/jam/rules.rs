@@ -51,8 +51,8 @@ pub const HOUR: f64 = RATE * 3600.0;
 const TICKS_MAX: f64 = HOUR * 300.0 / 6000.0;
 const NOTE_COST: usize = 100;
 /// What someone else's lock on a track refuses there.
-const HELD: [&str; 8] = [
-    "deltrack", "clip", "split", "join", "delclip", "dellane", "upload", "midi",
+const HELD: [&str; 9] = [
+    "deltrack", "clip", "copy", "split", "join", "delclip", "dellane", "upload", "midi",
 ];
 
 /// Who is asking. On the server that's `byKey` (the SHA-256 of their ownerKey); in an app, which never sees byKeys,
@@ -765,6 +765,24 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
         ))
     };
     let pieces_full = |more: f64| (segments_of(song) + res_clips + more > SEGMENTS).then(pieces_msg);
+    // a region may go on this track: the same kind (audio or instrument), and nobody recording there
+    let place_on = |dest: &Value, c: &Value| -> Option<Value> {
+        let midi = is_midi(Some(c));
+        if truthy(get(dest, "sound")) != midi {
+            return Some(err(if midi {
+                "A MIDI region goes on an instrument track."
+            } else {
+                "Audio goes on an audio track: this one plays an instrument."
+            }));
+        }
+        busy.iter().find(|l| lock_has(l, get(dest, "id"))).map(|h| {
+            err(format!(
+                "{} is recording on “{}”: wait for the take.",
+                h.name,
+                str_of(dest, "name").unwrap_or("")
+            ))
+        })
+    };
     // the song with these tracks and extra fields (None: removed), its notes settled
     let changed = |tracks: Vec<Value>, extra: Vec<(&str, Option<Value>)>| -> Value {
         let mut s = song.clone();
@@ -1270,11 +1288,102 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
             {
                 c = restale(c);
             }
+            if has(msg, "to") {
+                // to another track (Logic moves regions up and down): the same kind, none being recorded on
+                let Some(dest) = tracks.iter().find(|t| same(get(t, "id"), get(msg, "to"))) else {
+                    return err("That track is gone.");
+                };
+                if !same(get(dest, "id"), get(track, "id")) {
+                    if let Some(bad) = place_on(dest, &c) {
+                        return bad;
+                    }
+                    let moved = tracks
+                        .iter()
+                        .map(|x| {
+                            let mut x = x.clone();
+                            if same(get(&x, "id"), get(track, "id")) {
+                                let rest: Vec<Value> = clip_list(&x)
+                                    .into_iter()
+                                    .filter(|k| !same(get(k, "id"), get(clip, "id")))
+                                    .collect();
+                                set(&mut x, "clips", Value::Array(rest));
+                            } else if same(get(&x, "id"), get(dest, "id")) {
+                                let mut all = clip_list(&x);
+                                all.push(fit_fades(restale(c.clone())));
+                                set(&mut x, "clips", Value::Array(all));
+                            }
+                            x
+                        })
+                        .collect();
+                    return changed(moved, Vec::new());
+                }
+            }
             let mut clips = clip_list(track);
             if let Some(i) = ci {
                 clips[i] = fit_fades(c);
             }
             with_clips(clips, Vec::new())
+        }
+        "copy" => {
+            // anyone: a new region on the same file (a paste: no upload, so no room used), at msg.start, on msg.to or
+            // the same track; its comments stay behind. Deleting it frees the file only once no region plays it.
+            let (Some(track), Some(clip)) = (track, clip) else {
+                return err("That take is gone.");
+            };
+            let dest = if has(msg, "to") {
+                tracks.iter().find(|t| same(get(t, "id"), get(msg, "to")))
+            } else {
+                Some(track)
+            };
+            let Some(dest) = dest else {
+                return err("That track is gone.");
+            };
+            let Some(start) = int_in(get(msg, "start"), 0.0, HOUR) else {
+                return err("A take can't start before the song.");
+            };
+            if !same(get(dest, "id"), get(track, "id"))
+                && let Some(bad) = place_on(dest, clip)
+            {
+                return bad;
+            }
+            if let Some(f) = clips_full(1.0) {
+                return f;
+            }
+            if let Some(f) = pieces_full(1.0) {
+                return f;
+            }
+            let d = start - nan(clip, "start");
+            if list(clip, "lanes").iter().any(|l| nan(l, "start") + d < 0.0) {
+                return err("A take can't start before the song.");
+            }
+            let mut copy = clip.clone();
+            set(&mut copy, "id", n(next));
+            set(&mut copy, "start", n(start));
+            if truthy(get(clip, "lanes")) {
+                let lanes = list(clip, "lanes")
+                    .iter()
+                    .map(|l| {
+                        let mut l = l.clone();
+                        let at = nan(&l, "start") + d;
+                        set(&mut l, "start", n(at));
+                        l
+                    })
+                    .collect();
+                set(&mut copy, "lanes", Value::Array(lanes));
+            }
+            let all = tracks
+                .iter()
+                .map(|x| {
+                    let mut x = x.clone();
+                    if same(get(&x, "id"), get(dest, "id")) {
+                        let mut clips = clip_list(&x);
+                        clips.push(copy.clone());
+                        set(&mut x, "clips", Value::Array(clips));
+                    }
+                    x
+                })
+                .collect();
+            changed(all, vec![("next", Some(n(next + 1.0)))])
         }
         "split" => {
             let (Some(track), Some(clip)) = (track, clip) else {

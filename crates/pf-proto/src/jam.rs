@@ -414,6 +414,18 @@ pub enum JamReq {
         fade_out: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notes: Option<Vec<i32>>,
+        /// Another track of the song: the region moves there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<TrackId>,
+    },
+    /// A new region on the same file (a paste), at `start`, on `to` or the same track.
+    Copy {
+        song: SongId,
+        track: TrackId,
+        clip: ClipId,
+        start: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<TrackId>,
     },
     Split {
         song: SongId,

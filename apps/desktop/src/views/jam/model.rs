@@ -499,11 +499,14 @@ pub fn hit(song: &Song, g: &Geo, rows: &[Row], open: &BTreeSet<String>, x: f64, 
 /// A pointer gesture in progress.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Drag {
-    /// The regions picked (track, clip, start before), moved by `by` samples.
+    /// The regions picked (track, clip, start before), moved by `by` samples and `dt` tracks down (negative: up), as
+    /// far as the pointer went from the row `t0` it was pressed on.
     Move {
         picks: Vec<(usize, usize, f64)>,
         from: f64,
         by: f64,
+        t0: usize,
+        dt: isize,
     },
     Trim {
         t: usize,
@@ -598,10 +601,17 @@ pub fn brace_after(bar: f64, mode: CycleMode, from: f64, was: Option<(f64, f64)>
     }
 }
 
+/// The track row under `y` (from the first row's top, scroll included), the nearest when it is above or below them all.
+pub fn row_at(rows: &[Row], y: f32) -> usize {
+    rows.iter()
+        .position(|r| y < r.y + r.h)
+        .unwrap_or_else(|| rows.len().saturating_sub(1))
+}
+
 /// What a finished drag sends (today's op frames, without `t` and `song`), or the status line's words.
 pub fn ops_of(song: &Song, d: &Drag, free: bool) -> Result<Vec<Value>, String> {
     Ok(match d {
-        Drag::Move { picks, by, .. } => {
+        Drag::Move { picks, by, dt, .. } => {
             let by = if free {
                 by.round()
             } else {
@@ -609,16 +619,31 @@ pub fn ops_of(song: &Song, d: &Drag, free: bool) -> Result<Vec<Value>, String> {
             };
             let low = picks.iter().map(|p| p.2).fold(f64::INFINITY, f64::min);
             let by = by.max(-low).round();
-            if by == 0.0 {
+            if by == 0.0 && *dt == 0 {
                 return Ok(Vec::new());
             }
-            picks
-                .iter()
-                .filter_map(|(t, c, s0)| {
-                    let (tr, cl) = pick(song, *t, *c).ok()?;
-                    Some(op("clip", tr, cl, fields(&[("start", json!((s0 + by).round()))])))
-                })
-                .collect()
+            let mut ops = Vec::new();
+            for (t, c, s0) in picks {
+                let Ok((tr, cl)) = pick(song, *t, *c) else { continue };
+                let mut o = op("clip", tr, cl, fields(&[("start", json!((s0 + by).round()))]));
+                if *dt != 0 {
+                    // regions keep their kind: audio on audio tracks, MIDI on instrument tracks (the room says so too)
+                    let to = t
+                        .checked_add_signed(*dt)
+                        .and_then(|i| song.tracks.get(i))
+                        .ok_or("There is no track there.")?;
+                    if to.instrument != tr.instrument {
+                        return Err(if tr.instrument {
+                            "A MIDI region goes on an instrument track.".to_owned()
+                        } else {
+                            "Audio goes on an audio track: this one plays an instrument.".to_owned()
+                        });
+                    }
+                    o["to"] = to.id.clone();
+                }
+                ops.push(o);
+            }
+            ops
         }
         Drag::Trim { t, c, edge, to } => {
             let (tr, cl) = pick(song, *t, *c)?;
@@ -668,6 +693,19 @@ pub fn preview(song: &Song, d: &Drag, free: bool) -> Option<Song> {
         let Some((t, c)) = out.find(&o["clip"].to_string()) else {
             continue;
         };
+        // across tracks: the region leaves its row for the one it went to
+        if let Some(to) = out
+            .tracks
+            .iter()
+            .position(|x| Some(&x.id) == o.get("to"))
+            .filter(|to| *to != t)
+        {
+            let cl = out.tracks[t].clips.remove(c);
+            out.tracks[to].clips.push(cl);
+            let c = out.tracks[to].clips.len() - 1;
+            out.tracks[to].clips[c].start = o["start"].as_f64().unwrap_or(out.tracks[to].clips[c].start);
+            continue;
+        }
         let cl = &mut out.tracks[t].clips[c];
         let start = o["start"].as_f64().unwrap_or(cl.start);
         // a trim from the start shifts what file sample each clip sample plays
@@ -1016,6 +1054,8 @@ mod tests {
             picks: vec![(0, 0, 96000.0), (0, 1, 192_000.0)],
             from: 0.0,
             by: 26000.0,
+            t0: 0,
+            dt: 0,
         };
         let ops = ops_of(&s, &d, false).unwrap();
         assert_eq!(
@@ -1028,8 +1068,48 @@ mod tests {
             picks: vec![(0, 0, 96000.0)],
             from: 0.0,
             by: -1e9,
+            t0: 0,
+            dt: 0,
         };
         assert_eq!(ops_of(&s, &back, false).unwrap()[0]["start"], json!(0.0));
+    }
+
+    #[test]
+    fn a_move_down_a_track_names_the_track_and_keeps_audio_on_audio() {
+        let s = song();
+        let d = Drag::Move {
+            picks: vec![(0, 0, 96000.0)],
+            from: 0.0,
+            by: 0.0,
+            t0: 0,
+            dt: 1,
+        };
+        assert_eq!(
+            ops_of(&s, &d, false).unwrap(),
+            vec![json!({"do": "clip", "track": 1, "clip": 10, "start": 96000.0, "to": 2})]
+        );
+        let p = preview(&s, &d, false).unwrap();
+        assert_eq!(
+            (p.tracks[0].clips.len(), p.tracks[1].clips.len()),
+            (1, 2),
+            "it shows on the row it goes to"
+        );
+        let off = Drag::Move {
+            picks: vec![(0, 0, 96000.0)],
+            from: 0.0,
+            by: 0.0,
+            t0: 0,
+            dt: 5,
+        };
+        assert_eq!(ops_of(&s, &off, false), Err("There is no track there.".to_owned()));
+        let mut kinds = s.clone();
+        kinds.tracks[1].instrument = true;
+        assert!(ops_of(&kinds, &d, false).unwrap_err().contains("instrument"));
+        let rows = rows(&s, TrackSize::M, &BTreeSet::new());
+        assert_eq!(
+            (row_at(&rows, 10.0), row_at(&rows, rows[1].y + 5.0), row_at(&rows, 1e6)),
+            (0, 1, 1)
+        );
     }
 
     #[test]
@@ -1084,6 +1164,8 @@ mod tests {
             picks: vec![(0, 1, 192_000.0)],
             from: 0.0,
             by: 1000.0,
+            t0: 0,
+            dt: 0,
         };
         assert_eq!(preview(&s, &m, false), None, "under half a beat: stays");
     }
