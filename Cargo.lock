@@ -3951,6 +3951,10 @@ dependencies = [
 [[package]]
 name = "pf-capture"
 version = "0.0.0"
+dependencies = [
+ "rtrb",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "pf-core"
@@ -4000,7 +4004,7 @@ dependencies = [
  "rtrb",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "windows 0.62.2",
 ]
 
