@@ -3,6 +3,8 @@
 //! of them can lose the progress or the Restart button.
 use std::sync::{Arc, Mutex};
 
+pub mod velopack;
+
 use gpui::{
     App, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px, rgb,
@@ -35,7 +37,7 @@ pub enum UpdateState {
     },
 }
 
-/// What the app asks of the update flow (the Velopack one lives in its own PR; `FakeUpdater` stands in).
+/// What the app asks of the update flow: `velopack::VelopackUpdater`, or `FakeUpdater` for tests and `--fake-update`.
 pub trait Updater: Send + 'static {
     /// Checks the feed; also starts the download when a newer version is found.
     fn check(&self);

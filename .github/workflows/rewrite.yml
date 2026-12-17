@@ -118,6 +118,10 @@ jobs:
   # Installers build after merge, not per PR (owner, 2026-12-16: merging was the bottleneck; these are the slowest jobs and
   # package-mac holds a scarce macOS runner). A red one on `rewrite` is fixed forward at once by the lead.
   package-mac:
+    # MAC_SIGN_P12/MAC_SIGN_PASSWORD (today's "Ping Floyd Signing" certificate) live only in the "mac-signing" environment,
+    # so only a next-v* tag run signs with it; elsewhere no environment, no key, ad-hoc (build.sh). The environment's
+    # deployment policy must allow next-v* tags too (today: main and v*).
+    environment: ${{ startsWith(github.ref, 'refs/tags/next-v') && 'mac-signing' || '' }}
     runs-on: macos-latest
     if: github.event_name != 'pull_request'
     timeout-minutes: 60
@@ -136,6 +140,9 @@ jobs:
       # vpk: keep in step with the velopack crate in apps/desktop/Cargo.toml
       - run: dotnet tool install -g vpk --version 1.3.39-g8d2844f && echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
       - run: apps/desktop/packaging/mac/build.sh 0.0.${{ github.run_number }}
+        env:
+          MAC_SIGN_P12: ${{ secrets.MAC_SIGN_P12 }}
+          MAC_SIGN_PASSWORD: ${{ secrets.MAC_SIGN_PASSWORD }}
       # The release folder: the dmg, Velopack's files and SHA256SUMS-osx.txt, which install.sh checks (#964).
       # The glob expands before the redirect makes the list, so the list leaves itself out.
       - working-directory: target/pkg-mac
