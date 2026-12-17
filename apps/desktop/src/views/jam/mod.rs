@@ -282,10 +282,6 @@ pub struct JamView {
     menu: Option<OpenMenu>,
     export: Option<Entity<ExportPopover>>,
     drag_out: Option<Entity<DragOut>>,
-    /// Plays for: Everyone (the transport's Play plays it for the voice channel), and the pick to go back to when a
-    /// play we joined ends.
-    plays_everyone: bool,
-    plays_was: Option<bool>,
     /// The click for everyone runs (it holds the device open), and the starter has sent the end of a song it played.
     click_held: bool,
     end_sent: bool,
@@ -411,8 +407,6 @@ impl JamView {
             menu: None,
             export: None,
             drag_out,
-            plays_everyone: false,
-            plays_was: None,
             click_held: false,
             end_sent: false,
             join_wait: None,
@@ -644,9 +638,6 @@ impl JamView {
                     self.transport.pos = at;
                     self.player.stop();
                 }
-                if let Some(was) = self.plays_was.take() {
-                    self.plays_everyone = was;
-                }
             }
         }
         cx.notify();
@@ -690,8 +681,6 @@ impl JamView {
             return;
         };
         self.join_offer = None;
-        self.plays_was.get_or_insert(self.plays_everyone);
-        self.plays_everyone = true;
         // the starter's loop (bars): everyone wraps at the same bar
         self.cycle_on = loop_.is_some();
         if let Some((a, b)) = loop_ {
@@ -780,13 +769,37 @@ impl JamView {
 
     // ---------- transport and keys
 
+    /// Plays for is Everyone: the transport's Play plays the song for the voice channel.
+    fn plays_everyone(&self) -> bool {
+        self.player
+            .mixer_vms()
+            .is_some_and(|v| v.borrow().plays_for == pf_core::PlaysFor::Everyone)
+    }
+
+    /// The jam bar's Plays for pick. Another than Everyone while we play along with everyone: the others play on, it
+    /// stops for us (the mixer ends its hold first, as it refuses a pick during one).
+    fn pick_plays_for(&mut self, p: pf_core::PlaysFor, cx: &mut Context<Self>) {
+        if p != pf_core::PlaysFor::Everyone && self.vm.together.play.as_ref().is_some_and(|x| x.joined) {
+            self.send(JamCmd::LeavePlay);
+            self.player.mixer(pf_core::MixerCommand::Together(false));
+            if self.transport.playing() {
+                let at = self.now();
+                self.transport.stop(Instant::now(), self.loop_span());
+                self.transport.pos = at;
+                self.player.stop();
+            }
+        }
+        self.player.mixer(pf_core::MixerCommand::PlaysFor(p));
+        cx.notify();
+    }
+
     fn play_stop(&mut self, cx: &mut Context<Self>) {
         let end = self.song.as_ref().map_or(0.0, |s| s.end());
         if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
             self.send(JamCmd::StopPlay); // Stop stops it for all; the room's answer stops us
             return;
         }
-        if !self.transport.playing() && self.plays_everyone {
+        if !self.transport.playing() && self.plays_everyone() {
             let loop_ = self
                 .loop_span()
                 .zip(self.song.as_ref())
@@ -1907,26 +1920,20 @@ impl JamView {
         });
         let tempo = t.click.as_ref().map(|k| format!("{} BPM, {}/4", k.bpm, k.beats));
         let click_on = t.click.is_some();
-        let mut out = vec![
-            lamp(
-                "jam-everyone",
-                "Everyone",
-                "Plays for: on, Play starts the song on every app in your voice channel at the same moment",
-                self.plays_everyone,
-                LIT,
-            )
-            .flex_none()
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.plays_everyone = !s.plays_everyone;
-                if !s.plays_everyone && s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
-                    // Just me: the others play on, it stops for us
-                    s.send(JamCmd::LeavePlay);
-                    s.plays_was = None;
-                    s.play_stop(cx);
-                }
-                cx.notify();
-            }))
-            .into_any_element(),
+        let mut out = vec![];
+        // Plays for (the Song strip's picker too, in the mixer): Everyone makes the transport's Play a play for the voice channel
+        if let Some(v) = self.player.mixer_vms().map(|v| v.borrow().clone()) {
+            let this = cx.weak_entity();
+            out.push(
+                crate::mixer::plays_for_picker("jam-plays-for", &v, move |p, _, cx| {
+                    this.update(cx, |s, cx| s.pick_plays_for(p, cx)).ok();
+                })
+                .w(u(120.))
+                .flex_none()
+                .into_any_element(),
+            );
+        }
+        out.push(
             lamp(
                 "jam-click-all",
                 "Click for all",
@@ -1948,7 +1955,7 @@ impl JamView {
                 cx.notify();
             }))
             .into_any_element(),
-        ];
+        );
         out.extend(self.voice_button(cx));
         // Measure: the engine keeps what it finds per device and places takes by it (today's recording offset)
         let device = self
