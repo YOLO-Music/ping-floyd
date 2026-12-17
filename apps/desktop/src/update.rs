@@ -7,7 +7,7 @@ pub mod velopack;
 
 use gpui::{
     App, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, rgb,
+    Window, div, rgb,
 };
 
 /// Where an update is.
@@ -182,8 +182,8 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
                 .tab_stop(true)
                 .px_3()
                 .py_1()
-                .min_w(px(120.))
-                .bg(rgb(0x0045_475a))
+                .min_w(gpui::rems(120. / 16.))
+                .bg(rgb(crate::palette::pal().row))
                 .on_click(move |_, w, cx| on_press(w, cx))
                 .child(label),
         );

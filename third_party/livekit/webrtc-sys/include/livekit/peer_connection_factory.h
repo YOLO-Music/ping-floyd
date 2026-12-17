@@ -14,6 +14,7 @@
  * limitations under the License.
  *
  * Modified by Ping Floyd (2026, ADR-014): set_field_trials, an arbitrary field-trials string.
+ * Modified by Ping Floyd (2026, #1068): set_loopback_only, ICE on 127.0.0.1 alone (tests: no firewall prompt).
  */
 
 #pragma once
@@ -101,6 +102,7 @@ class PeerConnectionFactory {
 };
 
 void set_field_trials(rust::Str field_trials);
+void set_loopback_only(bool on);
 std::shared_ptr<PeerConnectionFactory> create_peer_connection_factory();
 std::shared_ptr<PeerConnectionFactory>
 create_peer_connection_factory_with_zero_playout_delay();

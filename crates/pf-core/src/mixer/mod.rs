@@ -6,6 +6,7 @@
 //! Saved as today: the inputs under `inputs` (mixer.js's fields, ADR-040), Protect under `protect` (`on`/`off`).
 //! Each strip's 15 slots are Next's own, under `rack:<key>` (pf-audio's `Rack` JSON).
 
+mod device;
 mod vm;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ use crate::helpers::presets::{Json, input_of};
 use crate::platform::{MaybeSend, Storage};
 use crate::vm::Revised;
 
+pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
 pub use vm::{AudioDeviceVm, GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
 /// Insert slots per strip (ADR-030, Logic's count).
@@ -195,6 +197,15 @@ pub enum MixerCommand {
     Measured(Result<Option<u32>, String>),
     /// A song is open in the jam room (or none is): it holds the device open too, so the song plays.
     Jam(bool),
+    /// The engine's devices, for the device picker.
+    Devices(Vec<AudioDevice>),
+    /// Run the strips on this device (its id, as listed).
+    Device(String),
+    /// A strip's input on the device: one channel, or `None` for In 1 + 2.
+    Channel {
+        strip: StripId,
+        channel: Option<u16>,
+    },
 }
 
 /// A strip's mix as the engine takes it.
@@ -306,6 +317,8 @@ pub struct EngineOpen {
     pub others: Vec<String>,
     /// Never exclusive: no Low latency strip needs it, and a mic is shared with other apps.
     pub shared: bool,
+    /// Input channels to open: the device's own, up to 8.
+    pub inputs: u16,
 }
 
 /// What the engine said of the device, for its strip.
@@ -313,6 +326,8 @@ pub struct EngineOpen {
 struct Device {
     /// The open asked last; `None` once closed, failed or ended, so the next input change opens it again.
     asked: Option<EngineOpen>,
+    /// The device's name, once the engine opened it.
+    name: Option<String>,
     running: Option<String>,
     problem: Option<String>,
     round_trip: Option<String>,
@@ -429,6 +444,8 @@ pub struct Mixer {
     next: u32,
     protect: bool,
     plugins: Vec<Plugin>,
+    /// The engine's input devices; `None` until it lists them.
+    devices: Option<Vec<AudioDevice>>,
     device: Device,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
@@ -477,6 +494,7 @@ impl Mixer {
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
             plugins: Vec::new(),
+            devices: None,
             device: Device::default(),
             held: (false, false, false),
         };
@@ -625,6 +643,7 @@ impl Mixer {
             | C::Picked { .. }
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
+            C::Devices(_) | C::Device(_) | C::Channel { .. } => return self.picker_command(cmd, st),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
@@ -654,10 +673,9 @@ impl Mixer {
                 return vec![];
             }
             C::AddInput { id, label, low_latency } => {
-                if self.strips.len() >= MAX_STRIPS {
+                if !self.add(id, label, low_latency, st) {
                     return vec![];
                 }
-                self.push(new_input(id, label, low_latency), st);
                 vec![self.layout()]
             }
             C::Remove(id) => match self.at(id) {
@@ -711,6 +729,21 @@ impl Mixer {
         out
     }
 
+    /// Add input, on the device the strips run on (the engine runs one) unless one is named; false at the limit.
+    fn add(&mut self, mut id: String, mut label: String, low_latency: bool, st: &impl Storage) -> bool {
+        if self.strips.len() >= MAX_STRIPS {
+            return false;
+        }
+        if label.is_empty()
+            && let Some(s) = self.strips.iter().find(|s| s.input.app.is_none())
+        {
+            id.clone_from(&s.input.id);
+            label = s.input.label.clone().unwrap_or_default();
+        }
+        self.push(new_input(id, label, low_latency), st);
+        true
+    }
+
     /// The window and calls holding the device, Measure, and what the engine says of the device.
     fn device_command(&mut self, cmd: MixerCommand) -> Vec<EngineChange> {
         use MixerCommand as C;
@@ -748,6 +781,7 @@ impl Mixer {
             }
             C::Picked { device, path, refused } => {
                 self.device.running = Some(format!("Running on {device} · {path}"));
+                self.device.name = Some(device);
                 self.device.problem =
                     refused.map(|r| format!("Exclusive mode didn't work ({r}), so it runs shared: a little later"));
                 vec![]
@@ -774,15 +808,10 @@ impl Mixer {
 
     /// The strip whose input the device is, and how to open it.
     fn wanted(&self) -> Option<(usize, EngineOpen)> {
-        let device = |s: &Strip| s.input.app.is_none();
-        let lead = self
-            .strips
-            .iter()
-            .position(Strip::low_latency)
-            .or_else(|| self.strips.iter().position(device))?;
+        let lead = self.lead()?;
         let label = |s: &Strip| s.input.label.clone().unwrap_or_default();
         let others = (self.strips.iter().enumerate())
-            .filter(|&(i, s)| i != lead && device(s))
+            .filter(|&(i, s)| i != lead && s.input.app.is_none())
             .map(|(_, s)| label(s))
             .filter(|l| !l.is_empty())
             .collect();
@@ -790,8 +819,15 @@ impl Mixer {
             label: label(&self.strips[lead]),
             others,
             shared: !self.strips[lead].low_latency(),
+            inputs: self.open_inputs(),
         };
         Some((lead, open))
+    }
+
+    /// The strip whose input the device is: the first Low latency strip, else the first device strip.
+    fn lead(&self) -> Option<usize> {
+        (self.strips.iter().position(Strip::low_latency))
+            .or_else(|| self.strips.iter().position(|s| s.input.app.is_none()))
     }
 
     /// Opens the device the strips want, if it isn't the one asked; closes it once nothing holds it (the window, a

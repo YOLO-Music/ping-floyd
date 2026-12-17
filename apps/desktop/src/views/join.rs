@@ -1,7 +1,6 @@
 //! The join screen (web.md, "Your rooms"): name, room, password, Join, and the rooms joined before.
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
-    rgb,
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, rgb,
 };
 use pf_core::Phase;
 
@@ -24,12 +23,12 @@ impl Shell {
             _ => (None, self.form_error.clone()),
         };
         let mut card = div()
-            .w(px(420.))
+            .w(gpui::rems(420. / 16.))
             .flex()
             .flex_col()
             .gap_2()
             .p_4()
-            .child(div().text_size(px(24.)).child("Ping Floyd Next"))
+            .child(div().text_size(gpui::rems(24. / 16.)).child("Ping Floyd Next"))
             .child("Is there anybody out there?")
             .child(field("Your name", &self.name))
             .child(field("Room", &self.address))

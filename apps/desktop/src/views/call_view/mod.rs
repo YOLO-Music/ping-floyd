@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use pf_core::PeopleVm;
+use pf_core::people::ink_on;
 use pf_proto::MemberId;
 
 mod ring;
@@ -24,21 +25,18 @@ use super::call_model::{
 };
 use super::call_model::{RING_MS, RingVm, Ringing, can_add_voice, channel_menu, ring_vm, voice_link};
 use super::ears::{EarsPop, ears_vm};
-use crate::theme::{ERROR, MUTED, PANEL, SURFACE, TEXT, contrast};
+use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::{MenuItem, TextInput};
 
 /// Runs a voice UI action; the shell turns it into a `Command`.
 pub type OnAction = Rc<dyn Fn(CallAction, &mut Window, &mut App)>;
 
-const WELL: u32 = 0x001e_1f22;
-pub(super) const TILE: u32 = 0x0018_1825;
+pub(super) const TILE: u32 = 0x0018_1825; // shortcut: a fixed dark tile under the person's tint, as the shares' black; theme it with the call area
 // the call's own colours; the rest are the theme's (its contrast test covers those, ours is below)
 pub(super) const GREEN: u32 = 0x00a6_e3a1;
 const AMBER: u32 = 0x00f9_e2af;
-const RED: u32 = ERROR;
-/// The letter avatar's dark ink, for the light colours white is unreadable on (today's `inkOn`).
-const DARK_INK: u32 = 0x0011_1214;
+const RED: u32 = crate::palette::RED;
 const ASPECT: f32 = 16.0 / 9.0;
 const GAP: f32 = 8.0;
 
@@ -54,14 +52,14 @@ impl Render for Tip {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(PANEL))
-            .text_color(rgb(TEXT))
+            .bg(rgb(pal().panel))
+            .text_color(rgb(pal().text))
             .text_xs()
             .child(self.0.clone())
     }
 }
 
-fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub(super) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
@@ -75,16 +73,14 @@ fn tint(color: u32) -> u32 {
     mix(16) | mix(8) | mix(0)
 }
 
-/// White or dark letters, whichever reads better on `color`.
-pub(super) fn ink_on(color: u32) -> u32 {
-    if contrast(0x00ff_ffff, color) >= contrast(DARK_INK, color) {
-        0x00ff_ffff
-    } else {
-        DARK_INK
-    }
-}
-
 fn avatar(t: &TileVm, size: f32) -> gpui::Div {
+    if let Some(i) = t.pic.as_deref().and_then(super::people::pic_image) {
+        return div()
+            .flex_none()
+            .size(px(size))
+            .rounded_full()
+            .child(gpui::img(i).size_full().rounded_full());
+    }
     div()
         .flex_none()
         .size(px(size))
@@ -110,10 +106,15 @@ fn bars(id: SharedString, level: u8, text: &str) -> gpui::Stateful<gpui::Div> {
         .flex()
         .items_end()
         .gap_px()
-        .h(px(10.));
+        .h(gpui::rems(10. / 16.));
     for (i, h) in [4.0, 7.0, 10.0].into_iter().enumerate() {
         let on = i < usize::from(level);
-        b = b.child(div().w(px(3.)).h(px(h)).bg(rgb(if on { color } else { SURFACE })));
+        b = b.child(
+            div()
+                .w(gpui::rems(3. / 16.))
+                .h(px(h))
+                .bg(rgb(if on { color } else { pal().row })),
+        );
     }
     b
 }
@@ -124,7 +125,7 @@ fn chip(text: &'static str) -> gpui::Div {
         .px_1()
         .rounded_sm()
         .bg(rgb(RED))
-        .text_color(rgb(WELL))
+        .text_color(rgb(pal().deep))
         .text_xs()
         .child(text)
 }
@@ -133,7 +134,7 @@ fn chip(text: &'static str) -> gpui::Div {
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
     let mut out = Vec::new();
     if t.you {
-        out.push(div().text_color(rgb(MUTED)).child("you").into_any_element());
+        out.push(div().text_color(rgb(pal().muted)).child("you").into_any_element());
     }
     if let Some(m) = t.mic.label() {
         out.push(
@@ -161,7 +162,7 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
             div()
                 .id(SharedString::from(format!("{key}-ms-{}", t.id.0)))
                 .tooltip(tip(text.clone()))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(d.clone())
                 .into_any_element(),
         );
@@ -212,8 +213,8 @@ fn tile(t: &TileVm, w: f32, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         .child(
             div()
                 .absolute()
-                .left(px(8.))
-                .bottom(px(8.))
+                .left(gpui::rems(8. / 16.))
+                .bottom(gpui::rems(8. / 16.))
                 .max_w(px(w - 16.))
                 .flex()
                 .items_center()
@@ -223,7 +224,7 @@ fn tile(t: &TileVm, w: f32, on: &OnAction) -> gpui::Stateful<gpui::Div> {
                 .rounded_md()
                 .overflow_hidden()
                 .bg(rgba(0x0000_0099))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(pal().text))
                 .text_sm()
                 .child(
                     // the name keeps its room; marks past the edge are cut instead
@@ -235,17 +236,17 @@ fn tile(t: &TileVm, w: f32, on: &OnAction) -> gpui::Stateful<gpui::Div> {
 }
 
 fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
+    let lit = b.pressed == Some(true);
     let glyph = match b.id {
-        "mute" => "🎙",
-        "deafen" => "🎧",
-        "leave-voice" => "📞",
-        _ => "•",
+        "mute" if lit => "mic-off",
+        "mute" => "mic",
+        "deafen" if lit => "headphone-off",
+        "deafen" => "headphones",
+        "leave-voice" => "phone-off",
+        _ => "x",
     };
-    let fill = if b.apart || b.pressed == Some(true) {
-        RED
-    } else {
-        SURFACE
-    };
+    let red = b.apart || lit;
+    let fill = if red { crate::palette::RED } else { pal().row };
     let (action, a) = (b.action.clone(), on.clone());
     let mut el = focus_ring(div().id(b.id))
         .role(Role::Button)
@@ -254,14 +255,18 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
-        .size(px(44.))
+        .size(gpui::rems(44. / 16.))
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
         .bg(rgb(fill))
         .on_click(move |_, w, cx| a(action.clone(), w, cx))
-        .child(glyph);
+        .child(crate::widgets::icon(
+            glyph,
+            22.,
+            rgb(if red { 0x00ff_ffff } else { pal().text }),
+        ));
     if let Some(p) = b.pressed {
         el = el.aria_toggled(p.into());
     }
@@ -310,7 +315,7 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
         .gap_2()
         .child(grid);
     if s.alone {
-        middle = middle.child(div().text_color(rgb(MUTED)).child("Waiting for friends to join…"));
+        middle = middle.child(div().text_color(rgb(pal().muted)).child("Waiting for friends to join…"));
     }
     let dock = div()
         .id("call-dock")
@@ -321,7 +326,7 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
         .gap_2()
         .p_2()
         .rounded_full()
-        .bg(rgb(PANEL))
+        .bg(rgb(pal().panel))
         .children(s.dock.iter().map(|b| dock_button(b, on)));
     div()
         .size_full()
@@ -330,16 +335,23 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
         .items_center()
         .gap_2()
         .p_2()
-        .bg(rgb(WELL))
-        .text_color(rgb(TEXT))
+        .bg(rgb(pal().deep))
+        .text_color(rgb(pal().text))
         .child(
-            div().w_full().flex().gap_2().child(format!("🔊 {}", s.channel)).child(
-                div()
-                    .id("voice-status")
-                    .role(Role::Status)
-                    .text_color(rgb(status_color))
-                    .child(s.status.text()),
-            ),
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(crate::widgets::icon("volume-2", 20., rgb(pal().muted)))
+                .child(div().font_weight(gpui::FontWeight::BOLD).child(s.channel.clone()))
+                .child(
+                    div()
+                        .id("voice-status")
+                        .role(Role::Status)
+                        .text_color(rgb(status_color))
+                        .child(s.status.text()),
+                ),
         )
         .children(stage)
         .child(middle)
@@ -354,9 +366,9 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
         .items_center()
         .justify_between()
         .px_2()
-        .pt_3()
+        .pt_4()
         .pb_1()
-        .text_size(px(12.))
+        .text_size(gpui::rems(12. / 16.))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(crate::palette::current().muted))
         .child("VOICE CHANNELS");
@@ -370,10 +382,14 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .focusable()
                 .tab_stop(true)
                 .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(gpui::rems(6. / 16.))
                 .px_2()
-                .rounded_sm()
+                .py(gpui::rems(5. / 16.))
+                .rounded(gpui::rems(4. / 16.))
                 .on_click(move |_, w, cx| a(CallAction::AskVoiceName, w, cx))
-                .child("+"),
+                .child(crate::widgets::icon("plus", 16., rgb(pal().muted))),
         );
     }
     let mut out = div().flex().flex_col().gap_1().child(head);
@@ -393,10 +409,14 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .focusable()
                 .tab_stop(true)
                 .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(gpui::rems(6. / 16.))
                 .px_2()
-                .rounded_sm()
-                .bg(rgb(if c.here { SURFACE } else { PANEL }))
-                .text_color(rgb(if c.here { TEXT } else { MUTED }))
+                .py(gpui::rems(5. / 16.))
+                .rounded(gpui::rems(4. / 16.))
+                .hover(|s| s.bg(rgb(pal().row)))
+                .text_color(rgb(if c.here { pal().text } else { pal().muted }))
                 .on_click(move |_, w, cx| a(CallAction::JoinVoice(name.clone()), w, cx))
                 .on_mouse_down(MouseButton::Right, move |_, w, cx| {
                     m(CallAction::ChannelMenu(menu_name.clone()), w, cx);
@@ -408,18 +428,25 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                         cx.stop_propagation();
                     }
                 })
-                .child(format!("🔊 {}", c.name)),
+                .child(crate::widgets::icon(
+                    "volume-2",
+                    18.,
+                    rgb(if c.here { GREEN } else { pal().muted }),
+                ))
+                .child(c.name.clone()),
         );
         for p in &c.people {
             let row = div()
                 .id(("voice-row", p.id.0))
-                .pl_4()
+                .pl(gpui::rems(26. / 16.))
+                .py(gpui::rems(3. / 16.))
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap_2()
                 .overflow_hidden()
                 .text_sm()
-                .child(avatar(p, 22.0).border_2().border_color(if p.speaking {
+                .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
+                .child(avatar(p, 24.0).border_2().border_color(if p.speaking {
                     rgb(GREEN).into()
                 } else {
                     transparent_black()
@@ -448,14 +475,18 @@ pub(super) struct VoiceUi {
     ring_pop: Option<Entity<RingPop>>,
     /// The Add voice channel dialog's name field.
     voice_name: Option<Entity<TextInput>>,
-    /// Where cues go: the engine's `call::Cues`; `None` plays nothing (tests, and without an engine).
-    pub(super) cue_out: Option<Box<dyn FnMut(Cue)>>,
+    /// Where cues and the chat's sounds go (mono at 48 kHz): the engine's `call::Cues`; `None` plays nothing (tests, and
+    /// without an engine).
+    pub(super) cue_out: Option<SoundOut>,
 }
+
+/// Plays mono samples at 48 kHz once.
+pub(super) type SoundOut = Box<dyn Fn(&[f32])>;
 
 impl VoiceUi {
     fn cue(&mut self, cue: Option<Cue>) {
-        if let (Some(c), Some(out)) = (cue, self.cue_out.as_mut()) {
-            out(c);
+        if let (Some(c), Some(out)) = (cue, &self.cue_out) {
+            out(&super::call_model::cues::sound(c, super::sounds::RATE));
         }
     }
 }
@@ -523,10 +554,17 @@ impl Shell {
                 self.voice_ui.ears_open = Some((id.clone(), at));
                 self.ears_pop(cx).update(cx, |p, cx| p.opening(window, cx));
             }
-            // shortcut: Profile opens #998's person card once it lands; until then it only closes the popover
-            CallAction::CloseEars | CallAction::OpenProfile(_) => {
+            CallAction::CloseEars => {
                 self.voice_ui.ears_open = None;
                 self.ears_pop(cx).update(cx, |p, cx| p.closing(cx));
+            }
+            CallAction::OpenProfile(id) => {
+                self.voice_ui.ears_open = None;
+                self.ears_pop(cx).update(cx, |p, cx| p.closing(cx));
+                // a frame later: the popover has given the focus back to its tile, so the card takes it from there and
+                // returns it there when it closes
+                let id = id.clone();
+                cx.on_next_frame(window, move |s, w, cx| s.open_person(&id, w, cx));
             }
             // shortcut: opened by keyboard it sits at the pointer too; anchor it to the row then
             CallAction::ChannelMenu(name) => self.voice_menu(name, at, window, cx),
@@ -542,8 +580,23 @@ impl Shell {
         }
         if matches!(a, CallAction::JoinVoice(_) | CallAction::RingJoin(_)) {
             self.voice_ui.show_chat = false;
+            // macOS turned the mic off for us: friends would hear silence, so say where to allow it (#1031)
+            if crate::platform::permission(crate::platform::Permission::Mic) == crate::platform::Access::Denied {
+                self.notice = Some(crate::platform::how_to_allow(crate::platform::Permission::Mic));
+            }
         }
         cx.notify();
+    }
+
+    /// A `pf:voice:<name>` link in chat: joins that voice channel (ours: shows the call); a notice when there's none.
+    pub(super) fn voice_link_clicked(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.room.voice_channels.iter().any(|c| c == name) {
+            let title = pf_core::people::voice_title(name);
+            self.notice = Some(format!("There's no voice channel {title} in this room."));
+            return cx.notify();
+        }
+        let at = window.mouse_position();
+        self.voice_action(&CallAction::JoinVoice(name.to_owned()), at, window, cx);
     }
 
     fn on_action(cx: &mut Context<Self>) -> OnAction {
@@ -601,14 +654,16 @@ impl Shell {
                     .justify_end()
                     .gap_2()
                     .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
-                    .child(super::button("delete", "Delete").bg(rgb(ERROR)).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            if let Some(c) = CallAction::DeleteVoice(name.clone()).command() {
-                                s.send_command(c);
-                            }
-                            s.close_modal(w, cx);
-                        },
-                    )))
+                    .child(
+                        super::button("delete", "Delete")
+                            .bg(rgb(pal().error))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if let Some(c) = CallAction::DeleteVoice(name.clone()).command() {
+                                    s.send_command(c);
+                                }
+                                s.close_modal(w, cx);
+                            })),
+                    )
                     .into_any_element()
             },
             window,
@@ -729,6 +784,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::palette::contrast;
 
     #[test]
     fn letters_and_status_read_on_their_colours() {
@@ -744,9 +800,8 @@ mod tests {
         ] {
             assert!(contrast(ink_on(c), c) >= 3.0, "{c:06x}: {}", contrast(ink_on(c), c));
         }
-        assert_eq!(ink_on(0x00f0_b232), DARK_INK, "yellow gets dark letters");
-        for fg in [AMBER, GREEN, TEXT, MUTED] {
-            assert!(contrast(fg, WELL) >= 4.5, "{fg:06x} on the well");
+        for fg in [AMBER, GREEN, pal().text, pal().muted] {
+            assert!(contrast(fg, pal().deep) >= 4.5, "{fg:06x} on the well");
         }
     }
 

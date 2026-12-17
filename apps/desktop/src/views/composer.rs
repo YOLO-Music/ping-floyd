@@ -7,7 +7,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div, px, rgb,
+    Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
 use pf_core::chat::compose::{Mark, Marks};
 use pf_core::chat::drafts::{Drafts, Recall, down_moves, right_edits, slow_down_restores, up_recalls};
@@ -15,9 +16,8 @@ use pf_core::chat::suggest;
 use pf_core::helpers::emoji::{self, Emoji};
 use pf_core::{Command, Phase};
 
-use super::Shell;
 use super::rich::Rich;
-use crate::theme::{MUTED, PANEL, SURFACE};
+use super::{Shell, pal};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::editor::Word;
 use crate::widgets::{Editor, MenuItem, TextInput};
@@ -425,7 +425,7 @@ impl Shell {
             .id("emoji-grid")
             .flex()
             .flex_wrap()
-            .max_h(px(240.))
+            .max_h(gpui::rems(240. / 16.))
             .overflow_y_scroll();
         for (i, e) in found.iter().enumerate() {
             let face = match &e.pic {
@@ -439,14 +439,14 @@ impl Shell {
                     .role(Role::Button)
                     .aria_label(SharedString::from(e.name.clone()))
                     .focusable()
-                    .w(px(32.))
-                    .h(px(32.))
+                    .w(gpui::rems(32. / 16.))
+                    .h(gpui::rems(32. / 16.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(20.))
-                    .rounded(px(4.))
-                    .hover(|s| s.bg(rgb(SURFACE)))
+                    .text_size(gpui::rems(20. / 16.))
+                    .rounded(gpui::rems(4. / 16.))
+                    .hover(|s| s.bg(rgb(pal().row)))
                     .child(face)
                     .on_click(cx.listener(move |s, _, w, cx| s.pick_emoji(&pick, w, cx))),
             );
@@ -460,13 +460,13 @@ impl Shell {
                 .absolute()
                 .bottom_full()
                 .right_0()
-                .w(px(340.))
+                .w(gpui::rems(340. / 16.))
                 .p_2()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .rounded(px(8.))
-                .bg(rgb(PANEL))
+                .rounded(gpui::rems(8. / 16.))
+                .bg(rgb(pal().panel))
                 .occlude()
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "escape" {
@@ -476,7 +476,10 @@ impl Shell {
                 }))
                 .child(search)
                 .child(if found.is_empty() {
-                    div().text_color(rgb(MUTED)).child("No emoji found").into_any_element()
+                    div()
+                        .text_color(rgb(pal().muted))
+                        .child("No emoji found")
+                        .into_any_element()
                 } else {
                     grid.into_any_element()
                 })
@@ -491,13 +494,18 @@ impl Shell {
             let active = self.message.read(cx).active();
             col = col.child(format_bar("format-bar", &self.message, active));
         }
-        let aa = tool("aa", "Formatting", "Aa", self.compose.bar).on_click(cx.listener(|s, _, w, cx| {
-            s.compose.bar = !s.compose.bar;
-            w.focus(&s.message.focus_handle(cx), cx);
-            cx.notify();
-        }));
-        let smiley =
-            tool("emoji-btn", "Emoji", "☺", self.compose.picker.is_some()).on_click(cx.listener(|s, _, w, cx| {
+        let p = super::pal();
+        let aa = box_btn("aa", "Formatting", self.compose.bar)
+            .font_weight(gpui::FontWeight::BOLD)
+            .child("Aa")
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.compose.bar = !s.compose.bar;
+                w.focus(&s.message.focus_handle(cx), cx);
+                cx.notify();
+            }));
+        let smiley = box_btn("emoji-btn", "Emoji", self.compose.picker.is_some())
+            .child(crate::widgets::icon("smile", 20., rgb(p.muted)))
+            .on_click(cx.listener(|s, _, w, cx| {
                 if s.compose.picker.is_some() {
                     s.close_picker(w, cx);
                 } else {
@@ -505,21 +513,53 @@ impl Shell {
                 }
             }));
         let picker = self.render_emoji_picker(cx);
-        let boxed = Self::box_keys(div().flex_1().relative(), cx)
+        let hint =
+            (self.chat.channels.get(self.channel)).map_or_else(|| "Message".into(), |c| format!("Message #{}", c.name));
+        self.message.update(cx, |e, _| e.set_placeholder(hint));
+        let boxed = Self::box_keys(div().flex_1().min_w(px(0.)).relative(), cx)
             .child(self.message.clone())
             .children(self.render_pop(cx));
+        // today's .composer: one rounded field the width of the column, its buttons inside on the right
         col.child(
             div()
                 .relative()
+                .w_full()
                 .flex()
                 .items_end()
-                .gap_1()
+                .gap(gpui::rems(2. / 16.))
+                .pr(gpui::rems(6. / 16.))
+                .rounded(gpui::rems(8. / 16.))
+                .bg(rgb(p.input))
                 .child(boxed)
-                .child(smiley)
                 .child(aa)
+                .child(smiley)
                 .children(picker),
         )
     }
+}
+
+/// A button inside the message box (today's `.composer-btn`): muted until hovered, lit while its panel is open.
+fn box_btn(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    let p = super::pal();
+    focus_ring(div().id(SharedString::from(format!("fmt-{id}"))))
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .flex_none()
+        .min_w(gpui::rems(32. / 16.))
+        .h(gpui::rems(32. / 16.))
+        .my(gpui::rems(6. / 16.))
+        .px(gpui::rems(6. / 16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(gpui::rems(6. / 16.))
+        .text_color(rgb(if on { p.text } else { p.muted }))
+        .when(on, |d| d.bg(rgb(p.row)))
+        .hover(move |s| s.bg(rgb(p.row)).text_color(rgb(p.text)))
 }
 
 /// The Aa bar's toggles, every mark on the surface: (mark, label, what it shows, shortcut).
@@ -564,7 +604,7 @@ pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -
         .flex_wrap()
         .gap_1()
         .px_2()
-        .bg(rgb(PANEL));
+        .bg(rgb(pal().panel));
     for (mark, label, face, k) in BAR {
         let ed = ed.clone();
         bar = bar.child(
@@ -585,8 +625,8 @@ fn tool(id: &'static str, label: &'static str, face: &'static str, on: bool) -> 
         .focusable()
         .tab_stop(true)
         .px_2()
-        .py(px(2.))
-        .rounded(px(4.))
-        .bg(rgb(if on { SURFACE } else { PANEL }))
+        .py(gpui::rems(2. / 16.))
+        .rounded(gpui::rems(4. / 16.))
+        .bg(rgb(if on { pal().row } else { pal().panel }))
         .child(face)
 }
