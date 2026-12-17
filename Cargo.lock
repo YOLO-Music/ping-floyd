@@ -3686,6 +3686,22 @@ name = "pf-dsp"
 version = "0.0.0"
 
 [[package]]
+name = "pf-engine"
+version = "0.0.0"
+dependencies = [
+ "assert_no_alloc",
+ "libc",
+ "pf-audio",
+ "pf-audio-io",
+ "pf-plugins",
+ "rtrb",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "pf-plugins"
 version = "0.0.0"
 dependencies = [
