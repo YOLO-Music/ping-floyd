@@ -89,6 +89,7 @@ impl Handle {
                 media.mic = Some(first);
             }
             dead => {
+                media.trimmed = None; // it listened to the old mic: the page sets Trim again
                 if let Some(dead) = dead {
                     stop(&dead);
                 }
@@ -140,7 +141,11 @@ impl Handle {
                 Some((ctx, an))
             })();
         }
-        let trim = 10f64.powf(m.trim_db / 20.0);
+        let trim = if m.trimmed.is_some() {
+            10f64.powf(m.trim_db / 20.0)
+        } else {
+            1.0
+        };
         let Some((ctx, an)) = &m.meter else { return 0.0 };
         if ctx.state() != web_sys::AudioContextState::Running {
             let _ = ctx.resume();
@@ -231,6 +236,7 @@ impl Handle {
     /// Sets the To call strip's Trim (dB, ±24): 0 sends the mic direct (no added delay), else through a gain.
     pub(crate) fn set_trim(&self, db: f64) {
         let mut m = self.media.borrow_mut();
+        let before = m.trim_db != 0.0;
         m.trim_db = db.clamp(-24.0, 24.0);
         let gain = 10f32.powf(m.trim_db as f32 / 20.0);
         if let Some((ctx, g, _)) = &m.trimmed {
@@ -259,8 +265,11 @@ impl Handle {
                 Some((ctx, g, track))
             })();
         }
+        let flipped = before != (m.trim_db != 0.0);
         drop(m);
-        let _ = self.tx.send(In::Trim);
+        if flipped {
+            let _ = self.tx.send(In::Trim); // the slider fires often: the calls swap tracks only when the path changes
+        }
     }
 
     /// Our camera, for our own tile.

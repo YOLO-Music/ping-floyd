@@ -203,10 +203,11 @@ export const saveScene = (name) => {
 };
 export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
 export function loadScene(id) {
-  const i = scenes.list.find((s) => s.id === id)?.inputs[0];
+  const inputs = scenes.list.find((s) => s.id === id)?.inputs ?? [];
+  const i = inputs.find((x) => x.label === 'To call') ?? inputs.find((x) => x.send);
   if (!i) return;
   setTrim(i.trim ?? 0);
-  if (!!i.muted !== !!me()?.muted) send('setMic', { muted: !!i.muted, deafened: !!me()?.deafened });
+  if (i.muted && !me()?.muted) send('setMic', { muted: !!i.muted, deafened: !!me()?.deafened });
 }
 export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
 /** The camera: on in a call (its own tap), sent to every friend; a refusal says so as a notice. */
