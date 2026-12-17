@@ -34,6 +34,8 @@ pub struct SlotVm {
     pub bypass: bool,
     /// The engine couldn't load it.
     pub problem: Option<String>,
+    /// A built-in Ping Floyd no longer has (#993): shown by name, bypassed, with Remove; its uid stays saved.
+    pub unavailable: bool,
     /// TONE3000's credit on any slot that holds it (ADR-030).
     pub credit: Option<String>,
     /// For screen readers: `Input 1 slot 3: Fuzz, bypassed`.
@@ -79,7 +81,7 @@ pub struct StripVm {
     pub slots: Vec<SlotVm>,
     /// How many slots to draw: the filled ones and one empty below, as Logic shows them.
     pub slots_shown: usize,
-    /// One line under the strip (a rack's dropped built-ins).
+    /// One line under the strip: the hint for a cut built-in it holds.
     pub note: Option<String>,
     /// The device the strips run on, on the strip whose input it is.
     pub device: Option<AudioDeviceVm>,
@@ -238,12 +240,17 @@ impl Mixer {
     fn slot_vm(&self, s: &Strip, number: usize, k: usize) -> SlotVm {
         let x = s.slots[k].as_ref();
         let plugin = x.and_then(|x| self.plugins.iter().find(|p| p.uid == x.saved.uid));
-        let name = x.map(|x| self.plugin_name(&x.saved.uid));
-        let bypass = x.is_some_and(|x| x.saved.bypass);
+        let cut = x.and_then(|x| super::CUT.iter().find(|(uid, _)| *uid == x.saved.uid));
+        let name = x.map(|x| cut.map_or_else(|| self.plugin_name(&x.saved.uid), |c| c.1.to_owned()));
+        let bypass = cut.is_some() || x.is_some_and(|x| x.saved.bypass);
         let missing = !self.plugins.is_empty() && plugin.is_none();
-        let problem = x.and_then(|x| x.failed.clone().or_else(|| missing.then(|| "Not installed".to_owned())));
+        let problem = match cut {
+            Some(_) => Some("No longer built in".to_owned()),
+            None => x.and_then(|x| x.failed.clone().or_else(|| missing.then(|| "Not installed".to_owned()))),
+        };
         let label = match &name {
             None => format!("Input {number} slot {}: empty", k + 1),
+            Some(n) if cut.is_some() => format!("Input {number} slot {}: {n}, unavailable", k + 1),
             Some(n) => format!(
                 "Input {number} slot {}: {n}{}{}",
                 k + 1,
@@ -260,6 +267,7 @@ impl Mixer {
             name,
             bypass,
             problem,
+            unavailable: cut.is_some(),
             label,
         }
     }
@@ -335,7 +343,13 @@ impl Mixer {
             }),
             slots,
             slots_shown,
-            note: s.note.clone(),
+            // the hint for a cut built-in: where its kind went
+            note: (s.slots.iter().flatten())
+                .any(|x| super::CUT.iter().any(|(uid, _)| *uid == x.saved.uid))
+                .then(|| {
+                    "Built-in effects are gone: Remove them and add a free plug-in (Dragonfly Reverb, Surge XT Effects)"
+                        .into()
+                }),
             device: self.device_vm(i),
             removable: count > 1,
             channels: self.channels_vm(i),

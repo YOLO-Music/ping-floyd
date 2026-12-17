@@ -147,7 +147,7 @@ impl Shell {
                         })
                         .ok();
                     })
-                    .child("×"),
+                    .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted))),
                 )
         });
         Some(

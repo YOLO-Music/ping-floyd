@@ -30,8 +30,8 @@ pub const FLOOR_DB: f32 = -60.0;
 pub const GATE_DB: f32 = -50.0;
 /// Most strips one engine runs (pf-audio's `MAX_STRIPS`).
 const MAX_STRIPS: usize = 16;
-/// Built-ins the owner cut (#869): a saved slot holding one is dropped with a note (#993).
-const CUT: &[(&str, &str)] = &[
+/// Built-ins the owner cut (#869): a saved slot holding one shows unavailable, bypassed, until removed (#993).
+pub(crate) const CUT: &[(&str, &str)] = &[
     ("builtin:reverb", "Reverb"),
     ("builtin:delay", "Delay"),
     ("builtin:eq", "EQ"),
@@ -433,8 +433,6 @@ struct Strip {
     /// Never saved: Listen on speakers would feed back at launch.
     listen: bool,
     solo: bool,
-    /// A one-line note: what a saved rack held that Next no longer has.
-    note: Option<String>,
 }
 
 impl Strip {
@@ -547,7 +545,7 @@ impl Mixer {
         self.strips.push(strip);
     }
 
-    /// A new strip for `input`, its saved rack loaded (the cut built-ins dropped with a note).
+    /// A new strip for `input`, its saved rack loaded (a cut built-in stays, shown unavailable).
     fn strip_of(&mut self, input: Input, st: &impl Storage) -> Strip {
         let mut strip = Strip {
             id: StripId(self.next),
@@ -555,7 +553,6 @@ impl Mixer {
             slots: [const { None }; SLOTS],
             listen: false,
             solo: false,
-            note: None,
         };
         self.next += 1;
         let rack: RackFile = strip
@@ -563,25 +560,9 @@ impl Mixer {
             .and_then(|k| st.get(&k))
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        let mut cut = Vec::new();
-        let kept = rack.slots.into_iter().take(SLOTS).map(|s| {
-            s.filter(|s| match CUT.iter().find(|(uid, _)| *uid == s.uid) {
-                Some((_, name)) => {
-                    cut.push(*name);
-                    false
-                }
-                None => true,
-            })
-        });
-        for (slot, saved) in strip.slots.iter_mut().zip(kept) {
+        for (slot, saved) in strip.slots.iter_mut().zip(rack.slots.into_iter().take(SLOTS)) {
             *slot = saved.map(|saved| Slot { saved, failed: None });
         }
-        // #993: dropped on import, one line on the strip
-        strip.note = match cut.as_slice() {
-            [] => None,
-            [one] => Some(format!("{one} was removed: add a plug-in for it")),
-            many => Some(format!("{} were removed: add plug-ins for them", many.join(", "))),
-        };
         strip
     }
 
@@ -603,11 +584,9 @@ impl Mixer {
     }
 
     fn monitor_change(&self) -> EngineChange {
-        // a saved pair the device doesn't have (yet): Out 1 + 2
-        let first = Some(self.first_output).filter(|f| f + 1 < self.open_outputs());
         EngineChange::Monitor {
             on: self.monitor(),
-            first_output: first.unwrap_or(0),
+            first_output: self.first_output(),
         }
     }
 
@@ -887,19 +866,20 @@ impl Mixer {
 
     /// Opens the device the strips want, if it isn't the one asked; closes it once nothing holds it (the window, a
     /// call, the jam room) or no strip wants one.
-    fn reopen(&mut self) -> Option<EngineChange> {
+    fn reopen(&mut self) -> Vec<EngineChange> {
         let want = self
             .wanted()
             .map(|(_, o)| o)
             .filter(|_| self.held.0 || self.held.1 || self.held.2);
         if want == self.device.asked {
-            return None;
+            return vec![];
         }
         let was = std::mem::take(&mut self.device).asked;
         self.device.asked.clone_from(&want);
         match want {
-            Some(o) => Some(EngineChange::Open(o)),
-            None => was.map(|_| EngineChange::Close),
+            // the pair again: the new device may not have the last one
+            Some(o) => vec![EngineChange::Open(o), self.monitor_change()],
+            None => was.map(|_| EngineChange::Close).into_iter().collect(),
         }
     }
 
