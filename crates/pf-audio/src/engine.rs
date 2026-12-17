@@ -425,7 +425,9 @@ impl Engine {
         }
         guard(call, GUARD);
         let call_peak = peak(call);
-        if !self.direct {
+        if self.direct {
+            guard(call, 1.0); // as captured; a float device past full scale still stops there
+        } else {
             finish(&mut self.call_protect, call, frames);
         }
         if self.call.slots() >= call.len() {

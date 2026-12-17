@@ -1064,7 +1064,6 @@ fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElemen
     row
 }
 
-/// The device line, on the strip whose input it is: Running on…, the red line, Measure and the round trip.
 /// The device line on the strip whose input it is: where it runs, why the buffer moved, and what went wrong (with
 /// Retry).
 fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {

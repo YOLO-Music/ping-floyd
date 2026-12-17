@@ -732,11 +732,12 @@ fn protect_and_the_soft_clip_finish_both_call_buses() {
     send(&mut c, Command::Direct { on: true });
     block(&mut engine, &mut input, 2);
     let call = call_left(&mut c);
-    let raw = 10_f32.powf(12.0 / 20.0);
-    assert!(
-        (call[call.len() - 1] - raw).abs() < 1e-6,
-        "direct: the bus as it is, no clip"
-    );
+    assert_eq!(call[call.len() - 1], 1.0, "direct: no soft clip, only full scale's hard stop");
+    let mut quiet = [vec![0.1; N], vec![0.1; N]].concat();
+    block(&mut engine, &mut quiet, 2);
+    let call = call_left(&mut c);
+    let gained = 0.1 * 10_f32.powf(12.0 / 20.0);
+    assert!((call[call.len() - 1] - gained).abs() < 1e-6, "under full scale: as it is");
 }
 
 /// A mic strip's gate (#992): with the threshold at the top silence arrives, off it passes, and it moves live.

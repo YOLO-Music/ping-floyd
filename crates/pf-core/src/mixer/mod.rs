@@ -1081,6 +1081,7 @@ impl Mixer {
                     f64::from(b - self.buffer) / 48.0
                 ));
                 self.buffer = b;
+                // kept, as today's `safeHint` keeps the safer buffer from the next launch; a pick undoes it
                 st.set("buffer", &b.to_string());
                 return self.reopen();
             }

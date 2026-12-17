@@ -477,6 +477,7 @@ impl Mixer {
         if self.wanted().map(|(lead, _)| lead) != Some(i) || (d.asked.is_none() && d.problem.is_none()) {
             return None;
         }
+        let late = d.reported.map(|f| f + self.strips[i].latency);
         let text = match (&d.running, &d.asked) {
             (Some(r), _) => r.clone(),
             (None, Some(_)) if d.problem.is_none() => "Opening…".into(),
@@ -487,8 +488,8 @@ impl Mixer {
             problem: d.problem.clone(),
             can_measure: d.running.is_some(),
             round_trip: d.round_trip.clone(),
-            latency: d.reported.map(|f| hear_text(f + self.strips[i].latency)),
-            late: (d.reported).map(|f| format!("{:.0} ms", f64::from(f + self.strips[i].latency) / 48.0)),
+            latency: late.map(hear_text),
+            late: late.map(|f| format!("{:.0} ms", f64::from(f) / 48.0)),
             buffer_note: self.buffer_note.clone(),
             buffer: self.buffer,
         })

@@ -748,15 +748,19 @@ impl Supervisor {
         let mut strikes: Vec<Strike> = Vec::new();
         let mut restarted = false;
         loop {
-            if lock(&self.inner).quitting {
-                return;
+            {
+                let mut g = lock(&self.inner);
+                if g.quitting {
+                    return;
+                }
+                g.revive = false; // before the spawn: an Open sent while it fails still revives it
             }
             let mut child = match self.spawn() {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = self.notices.send(Notice::SpawnFailed(e.to_string()));
-                    // as after giving up: an Open (the mixer's Retry) tries again
-                    lock(&self.inner).revive = false;
+                    // as after giving up: an Open (the mixer's Retry) tries again, and says Restarted once it runs
+                    restarted = true;
                     if !self.wait_for_revive() {
                         return;
                     }
