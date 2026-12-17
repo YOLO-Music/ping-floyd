@@ -6,7 +6,7 @@ mod friends;
 mod fx_install;
 mod knob;
 pub(crate) mod look;
-mod meter;
+pub(crate) mod meter;
 pub mod racks;
 mod saved;
 mod scenes;
