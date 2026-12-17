@@ -38,7 +38,10 @@ pub fn set_app_menu(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &BringAllToFront, _| pf_mac::bring_all_to_front());
+    cx.on_action(|_: &BringAllToFront, cx| {
+        cx.activate(true); // arrangeInFront alone leaves the app behind the frontmost one
+        pf_mac::bring_all_to_front();
+    });
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Minimize, cx| in_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_active_window(cx, |w| w.zoom_window()));
