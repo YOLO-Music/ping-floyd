@@ -146,6 +146,9 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     for f in &shared.friends {
         f.ring.reset_reader();
     }
+    for v in &shared.voices {
+        v.ring.reset_reader();
+    }
 
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
