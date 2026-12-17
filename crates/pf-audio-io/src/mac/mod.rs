@@ -113,6 +113,8 @@ fn info(id: AudioObjectID) -> Result<DeviceInfo, Error> {
             .into_iter()
             .filter(|b| (range.mMinimum..=range.mMaximum).contains(&(b.frames() as f64)))
             .collect(),
+        // shortcut: no channel names yet (kAudioObjectPropertyElementName per input), the Mac half of #979
+        input_names: Vec::new(),
     })
 }
 

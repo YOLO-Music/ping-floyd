@@ -19,6 +19,7 @@ fn devices(names: &[&str]) -> Vec<DeviceInfo> {
             outputs: 2,
             sample_rates: vec![SampleRate::ENGINE],
             buffer_sizes: vec![BufferSize::F128],
+            input_names: Vec::new(),
         })
         .collect()
 }

@@ -199,6 +199,7 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
             what,
             at: Some((strip, slot)),
             reason,
+            ..
         }) if what == "insert" => Some(MixerCommand::InsertFailed { strip, slot, reason }),
         Notice::Engine(EngineEvent::Picked { device, path, refused }) => {
             Some(MixerCommand::Picked { device, path, refused })
@@ -578,6 +579,7 @@ mod tests {
                 outputs: 2,
                 sample_rates: vec![48_000],
                 buffer_sizes: vec![128],
+                input_names: Vec::new(),
             }],
         });
         assert_eq!(

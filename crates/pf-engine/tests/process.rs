@@ -5,8 +5,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use pf_engine::{
-    BackendKind, CallReader, Client, Config, DeviceSpec, EngineEvent, InputPick, InputSpec, InsertSpec, JamArmTake,
-    JamPiece, JamTakeDone, JamTrack, MixSpec, Notice, Request, SlotSpec, StripSpec,
+    AuxSource, BackendKind, CallReader, Client, Config, DeviceSpec, EngineEvent, InputPick, InputSpec, InsertSpec,
+    JamArmTake, JamPiece, JamTakeDone, JamTrack, MixSpec, Notice, OutputSpec, Request, SlotSpec, StripSpec,
 };
 
 /// The null device's tone on input 1 is 0.25 (−12 dBFS); through a strip at 0 dB it reaches the call bus as is.
@@ -1189,4 +1189,70 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
         );
         jam.send(&Request::JamStop);
     }
+}
+
+#[test]
+fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_device() {
+    let (client, notices, mut reader) = start("aux", &[]);
+    let mut on_aux = strip(vec![]);
+    on_aux.input = InputSpec::Aux(0);
+    client.send(&Request::Strips { strips: vec![on_aux] });
+    // set before the device opens: they start with it; a second null device's tone on input 1 plays in slot 0
+    client.send(&Request::Aux {
+        slot: 0,
+        source: Some(AuxSource::Device {
+            backend: BackendKind::Null,
+            id: "null".into(),
+            first_input: 0,
+        }),
+    });
+    client.send(&Request::Aux {
+        slot: 1,
+        source: Some(AuxSource::App {
+            name: "no-such-app-979".into(),
+        }),
+    });
+    client.send(&Request::Monitor {
+        on: true,
+        first_output: 0,
+    });
+    open_null(&client);
+    let seen = wait_for(
+        &notices,
+        Duration::from_secs(10),
+        |n| matches!(n, Notice::Engine(EngineEvent::Failed { what, at: Some((1, 0)), .. }) if what == "aux"),
+    );
+    assert!(
+        seen.iter()
+            .any(|n| matches!(n, Notice::Engine(EngineEvent::AuxRunning { slot: 0, .. }))),
+        "{seen:?}"
+    );
+    let peak = call_peak(&mut reader, Duration::from_millis(500));
+    assert!(
+        (peak - TONE).abs() < 0.02,
+        "the side device's tone through the steered ring: {peak}"
+    );
+
+    client.send(&Request::Output {
+        output: Some(OutputSpec {
+            backend: BackendKind::Null,
+            id: "null".into(),
+            first_output: 0,
+        }),
+    });
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::OutputRunning { .. }))
+    });
+    assert!(
+        call_peak(&mut reader, Duration::from_millis(200)) > 0.2,
+        "the call goes on"
+    );
+    client.send(&Request::Output { output: None });
+    client.send(&Request::Aux { slot: 0, source: None });
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = call_peak(&mut reader, Duration::from_millis(100)); // what was in flight
+    assert!(
+        call_peak(&mut reader, Duration::from_millis(300)) < 0.001,
+        "the slot emptied: silence"
+    );
 }

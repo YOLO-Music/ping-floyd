@@ -173,6 +173,17 @@ fn warm(mut fx: Fx<Denoise>) -> Fx<Denoise> {
 }
 
 #[test]
+fn a_thread_warmed_once_runs_any_new_denoiser_without_allocating() {
+    Denoise::warm_thread();
+    let mut fx = Fx::new(Denoise::new());
+    let mut x = sine(220.0, 0.2, 4_800);
+    assert_no_alloc(|| {
+        Denoise::warm_thread(); // warm already: nothing
+        fx.process(&mut x, None);
+    });
+}
+
+#[test]
 fn a_minute_of_random_input_through_rnnoise() {
     // the network is slow unoptimised, so a minute here, not ten
     soak_for(warm(Fx::new(Denoise::new())), 60, |_| ());

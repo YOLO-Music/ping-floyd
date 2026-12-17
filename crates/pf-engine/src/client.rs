@@ -95,6 +95,9 @@ struct State {
     jam_song: Option<Request>,
     jam_loop: Option<Request>,
     jam_click: Option<Request>,
+    /// Each aux slot's source and the output elsewhere, as last sent.
+    aux: [Option<wire::AuxSource>; crate::AUX],
+    output: Option<wire::OutputSpec>,
 }
 
 struct Inner {
@@ -166,6 +169,7 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
         };
         let _ = notices.send(Notice::Engine(EngineEvent::Failed {
             what: "request".into(),
+            uid: None,
             at,
             reason,
         }));
@@ -444,6 +448,7 @@ impl State {
     fn admits(&self, request: &Request) -> Result<(), String> {
         match request {
             Request::Strips { strips } if strips.len() > MAX_STRIPS => Err(format!("more than {MAX_STRIPS} strips")),
+            Request::Aux { slot, .. } if *slot >= crate::AUX => Err(format!("aux slots are 0 to {}", crate::AUX - 1)),
             Request::Place { insert: Some(_), .. } => {
                 let mut next = self.clone();
                 next.apply(request);
@@ -512,6 +517,12 @@ impl State {
             Request::JamSong { .. } => self.jam_song = Some(request.clone()),
             Request::JamLoop { .. } => self.jam_loop = Some(request.clone()),
             Request::JamClick { .. } => self.jam_click = Some(request.clone()),
+            Request::Aux { slot, source } => {
+                if let Some(s) = self.aux.get_mut(*slot) {
+                    s.clone_from(source);
+                }
+            }
+            Request::Output { output } => self.output.clone_from(output),
             // a restart ends a take: it isn't armed again
             Request::JamArm { .. }
             | Request::JamRecord { .. }
@@ -528,7 +539,7 @@ impl State {
         self.strips.get_mut(strip)?.slots.get_mut(slot)?.as_mut()
     }
 
-    /// Everything, in the order the engine builds it once: the strips, the monitor, then the device.
+    /// Everything, in the order the engine builds it once: the strips, the monitor, the sides, then the device.
     fn requests(&self) -> Vec<Request> {
         let mut all = vec![Request::Strips {
             strips: self.strips.clone(),
@@ -538,6 +549,17 @@ impl State {
         }
         if let Some(on) = self.protect {
             all.push(Request::Protect { on });
+        }
+        for (slot, source) in self.aux.iter().enumerate().filter(|(_, s)| s.is_some()) {
+            all.push(Request::Aux {
+                slot,
+                source: source.clone(),
+            });
+        }
+        if self.output.is_some() {
+            all.push(Request::Output {
+                output: self.output.clone(),
+            });
         }
         all.extend(self.device.clone());
         all.extend(self.jam_song.clone());
@@ -863,6 +885,7 @@ fn read_events(events: std::io::PipeReader, inner: &Mutex<Inner>, notices: &Send
                     if let Err(reason) = g.state.keep_state(*strip, *slot, uid, &state) {
                         refused = Some(EngineEvent::Failed {
                             what: "state".into(),
+                            uid: None,
                             at: Some((*strip, *slot)),
                             reason,
                         });
