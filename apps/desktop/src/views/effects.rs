@@ -10,8 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Image, ImageFormat, IntoElement, ParentElement, SharedString, Styled, Window, div, px, rgb,
-    rgba,
+    AnyElement, Image, ImageFormat, IntoElement, ParentElement, SharedString, Styled, Window, div, px, rgb, rgba,
 };
 use pf_core::helpers::beth::{Effect, baby_face};
 use pf_proto::Fx;
@@ -520,11 +519,14 @@ pub(crate) fn baby_pic(name: &str) -> Option<Arc<Image>> {
 }
 
 impl Shell {
-    /// The overlay, drawn over everything; also tells the avatars whether baby talk is on.
-    pub(super) fn render_effects(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Tells this frame's avatars whether baby talk is on: before anything draws one.
+    pub(super) fn baby_frame(&self) {
         // an older server says only `true`: its seed is 1 (`babySeedOf`)
-        let seed = self.room.babytalk.then(|| self.room.baby_seed.unwrap_or(1));
-        BABY.with(|b| b.set(seed));
+        BABY.with(|b| b.set(self.room.babytalk.then(|| self.room.baby_seed.unwrap_or(1))));
+    }
+
+    /// The overlay, drawn over everything.
+    pub(super) fn render_effects(&mut self, window: &mut Window) -> Option<AnyElement> {
         self.notify_ui.fx.render(window)
     }
 }
