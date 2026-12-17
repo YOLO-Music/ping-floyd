@@ -124,10 +124,7 @@ async fn mute_deafen_ears_and_quality_reach_the_calls() {
     let s = joined(&core, &mut net).await;
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
     roster(&s, &[(5, "alice", json!("lounge")), (6, "Bob", json!("lounge"))]);
-    let unity = Gains {
-        voice: 1.0,
-        instrument: 1.0,
-    };
+    let unity = Gains::UNITY;
     assert_eq!(gains(&mut core).await, unity);
 
     // My ears, by name whatever its case
@@ -146,7 +143,8 @@ async fn mute_deafen_ears_and_quality_reach_the_calls() {
         gains(&mut core).await,
         Gains {
             voice: 0.5,
-            instrument: 0.0
+            instrument: 0.0,
+            share: 1.0,
         }
     );
 
@@ -186,5 +184,30 @@ async fn rings_pass_both_ways() {
             assert_eq!((from, channel.as_str()), (MemberId(6), "stage"));
             break;
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn file_signals_go_to_the_files_in_voice_or_not_never_the_calls() {
+    let (mut core, mut net) = start();
+    let s = joined(&core, &mut net).await;
+    // the welcome's ICE servers, for transfers out of voice too
+    let ice = core.files.recv().await.unwrap();
+    assert!(matches!(ice, pf_core::FileEvent::Ice(ref v) if v.len() == 1), "{ice:?}");
+    s.to_client
+        .send(json!({"t":"signal","from":6,"data":{"file":{"want":"abcd1234","xfer":"x1","pings":true}}}).to_string())
+        .unwrap();
+    let Some(pf_core::FileEvent::Signal { from, file }) = core.files.recv().await else {
+        panic!("no file signal")
+    };
+    assert_eq!(
+        (from, file.want.as_deref(), file.xfer.as_str()),
+        (MemberId(6), Some("abcd1234"), "x1")
+    );
+    while let Ok(e) = core.calls.try_recv() {
+        assert!(
+            !matches!(e, CallEvent::Signal { .. }),
+            "a file signal reached the calls"
+        );
     }
 }

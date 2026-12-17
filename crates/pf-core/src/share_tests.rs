@@ -189,6 +189,22 @@ async fn a_failed_start_keeps_the_picker_with_why() {
 }
 
 #[tokio::test]
+async fn an_unsupported_backend_says_why() {
+    let mut h = Harness::new();
+    let why = CaptureError::Unsupported("screen share needs a GPU driver with a video processor".into());
+    h.fake.script.lock().unwrap().fail.push_back(why);
+    h.send(ShareCommand::OpenPicker).await;
+    h.send(ShareCommand::PickSource(SourceId("win1".into()))).await;
+    let vm = h.send(ShareCommand::GoLive).await;
+    assert_eq!(
+        vm.picker.unwrap().error.as_deref(),
+        Some(
+            "Could not start sharing: not available on this computer: screen share needs a GPU driver with a video processor."
+        )
+    );
+}
+
+#[tokio::test]
 async fn an_unsupported_or_empty_list_says_so() {
     let mut h = Harness::new();
     h.fake.script.lock().unwrap().sources.clear();

@@ -9,6 +9,7 @@ mod aec;
 mod peer;
 mod send;
 mod stats;
+mod video;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,6 +32,7 @@ use tokio_stream::StreamExt;
 use self::peer::{Event, Peer, Sent};
 pub use self::stats::{Link, Path};
 use crate::frame::CHANNELS;
+use crate::video::{Picture, VideoKind, VideoSend};
 use crate::{Error, Inbound, Sink, Source};
 
 /// A call that isn't connected this long after the starter made it is rebuilt from scratch.
@@ -111,6 +113,8 @@ pub enum TrackKind {
     Voice,
     /// Their instrument (instrument) track.
     Instrument,
+    /// Their screen share's sound (an audio track in a stream with video).
+    Share,
 }
 
 /// Makes a received track's [`Sink`], given whose it is and what it carries.
@@ -160,6 +164,15 @@ pub enum Input {
     Quality(Quality),
     /// The voice buffer.
     Buffer(Buffer),
+    /// Start, change or (`None`) stop sending our screen share or camera (#1002).
+    Video {
+        /// Which.
+        kind: VideoKind,
+        /// Its frames and caps; `None` stops it.
+        send: Option<VideoSend>,
+    },
+    /// The share's sound (only while sharing), or `None` to stop it.
+    ShareSound(Option<Box<dyn Source>>),
 }
 
 /// What the calls task gives back.
@@ -184,6 +197,22 @@ pub enum Output {
         from: MemberId,
         /// Its numbers.
         link: Link,
+    },
+    /// A friend's screen share or camera arrived; its pictures come on `frames` until it ends (the channel closes).
+    Video {
+        /// Whose.
+        from: MemberId,
+        /// A share or a camera.
+        kind: VideoKind,
+        /// Its pictures, at most ~30 a second, the newest only.
+        frames: tokio::sync::mpsc::Receiver<Picture>,
+    },
+    /// A friend started or stopped watching our share.
+    Watching {
+        /// Who.
+        from: MemberId,
+        /// Watching now.
+        watching: bool,
     },
 }
 
@@ -217,6 +246,7 @@ impl Calls {
         let aec = Arc::new(AtomicBool::new(config.mode == Mode::Voice));
         let stop = Arc::new(AtomicBool::new(false));
         let (instrument_tx, instrument) = std::sync::mpsc::channel();
+        let (share_tx, share) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Handle::current();
         let thread = send::spawn(send::Send {
             voice: config.voice,
@@ -224,6 +254,7 @@ impl Calls {
             reference: config.reference,
             aec: Arc::clone(&aec),
             instrument,
+            share,
             stop: Arc::clone(&stop),
             runtime,
         })
@@ -247,6 +278,9 @@ impl Calls {
             members: Vec::new(),
             peers: HashMap::new(),
             labels: HashMap::new(),
+            cameras: HashMap::new(),
+            media: video::Sending::default(),
+            share_tx,
             generation: 0,
             out,
             events,
@@ -297,7 +331,7 @@ fn source() -> NativeAudioSource {
     NativeAudioSource::new(off, 48_000, CHANNELS as u32, 0)
 }
 
-fn rtc_config(servers: &[pf_proto::IceServer]) -> RtcConfiguration {
+pub(crate) fn rtc_config(servers: &[pf_proto::IceServer]) -> RtcConfiguration {
     let mut config = RtcConfiguration::default();
     config.ice_servers = servers
         .iter()
@@ -333,6 +367,12 @@ struct Task {
     /// Each member's instrument stream id, from their `label`; may arrive before their peer does. Only members of
     /// our voice channel, one each, dropped when their call closes: bounded by the channel.
     labels: HashMap<MemberId, String>,
+    /// Each member's camera stream id, from their `label`, as `labels`.
+    cameras: HashMap<MemberId, String>,
+    /// Our share, its sound and our camera.
+    media: video::Sending,
+    /// The share's sound into the call thread.
+    share_tx: std::sync::mpsc::Sender<Option<(Box<dyn Source>, NativeAudioSource)>>,
     generation: u64,
     out: UnboundedSender<Output>,
     events: UnboundedSender<Event>,
@@ -370,6 +410,7 @@ impl Task {
                 self.members = members;
                 let members = &self.members;
                 self.labels.retain(|id, _| members.contains(id));
+                self.cameras.retain(|id, _| members.contains(id));
                 for id in self.members.clone() {
                     // only the lower id starts a call: both starting at once left ends without candidates
                     if id > self.me && !self.peers.contains_key(&id) {
@@ -409,6 +450,8 @@ impl Task {
                     receiver.set_jitter_buffer_minimum_delay(buffer.minimum());
                 }
             }
+            Input::Video { kind, send } => self.video(kind, send).await,
+            Input::ShareSound(ring) => self.share_sound(ring).await,
         }
     }
 
@@ -473,6 +516,7 @@ impl Task {
             });
         }
         self.peers.insert(id.clone(), peer);
+        self.video_to(id);
     }
 
     /// Tells a friend the stream is the instrument before the offer that carries it (same socket, so it lands first).
@@ -491,6 +535,7 @@ impl Task {
     /// Hangs up on one friend; gives back the aborted tasks of their received tracks.
     fn close(&mut self, id: &MemberId) -> Vec<tokio::task::JoinHandle<()>> {
         self.labels.remove(id); // a rebuilt call labels again before its offer
+        self.cameras.remove(id);
         let Some(mut peer) = self.peers.remove(id) else {
             return Vec::new();
         };
@@ -507,10 +552,13 @@ impl Task {
         match data {
             // the starter rebuilds; we wait for its new offer
             Signal::Reset { reset: true } => drop(self.close(&from)),
-            // the wire's `guitar` is the instrument track (today's app's word); a camera's label waits for video
+            // the wire's `guitar` is the instrument track (today's app's word)
             Signal::Label { label } => {
-                if label.kind == StreamKind::Guitar && self.members.contains(&from) {
-                    self.labels.insert(from, label.stream);
+                if self.members.contains(&from) {
+                    match label.kind {
+                        StreamKind::Guitar => self.labels.insert(from, label.stream),
+                        StreamKind::Camera => self.cameras.insert(from, label.stream),
+                    };
                 }
             }
             Signal::Description { description } => self.description(from, description).await,
@@ -532,8 +580,9 @@ impl Task {
                     Err(e) => tracing::warn!("candidate from {}: {e:?}", from.0),
                 }
             }
-            // a share's watch, a file transfer: not calls
-            Signal::Reset { .. } | Signal::Watch { .. } | Signal::File { .. } => {}
+            Signal::Watch { watch } => self.watch(from, watch),
+            // a file transfer: not calls
+            Signal::Reset { .. } | Signal::File { .. } => {}
         }
     }
 
@@ -556,6 +605,7 @@ impl Task {
             Ok(None) => {}
             Err(e) => tracing::warn!("signal from {}: {e}", from.0),
         }
+        self.ended(&from);
         if let Some(peer) = self.peers.get(&from) {
             self.tune(peer);
         }
@@ -640,13 +690,17 @@ impl Task {
     }
 
     fn track(&mut self, id: MemberId, generation: u64, event: TrackEvent) {
-        let MediaStreamTrack::Audio(track) = event.track else {
-            return;
+        let mid = event.transceiver.mid();
+        let track = match event.track {
+            MediaStreamTrack::Audio(track) => track,
+            MediaStreamTrack::Video(track) => return self.video_track(id, generation, track, &event.streams, mid),
         };
         // the wire says `guitar` for the instrument track: today's app's word, which it still sends and reads
         let label = self.labels.get(&id);
         let kind = match event.streams.first() {
             Some(s) if label.is_some_and(|l| *l == s.id()) => TrackKind::Instrument,
+            // shortcut: assumes libwebrtc ties the stream's video to it before the audio's track event fires
+            Some(s) if !s.video_tracks().is_empty() => TrackKind::Share,
             _ => TrackKind::Voice,
         };
         let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
@@ -664,11 +718,17 @@ impl Task {
         };
         // NativeAudioStream allocates a Vec per frame: it stays on this task, never the audio thread
         let mut stream = NativeAudioStream::new(track, 48_000, STEREO);
-        peer.receiving.push(tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             while let Some(frame) = stream.next().await {
                 inbound.push(&frame.data);
             }
-        }));
+        });
+        if kind == TrackKind::Share {
+            // a share's sound ends with the share
+            peer.video.receiving.push((mid.unwrap_or_default(), Some(kind), task));
+        } else {
+            peer.receiving.push(task);
+        }
         let _ = self.out.send(Output::Track { from: id, kind });
     }
 
@@ -698,6 +758,7 @@ impl Task {
                 tracing::debug!("set_parameters: {e}");
             }
         }
+        self.tune_video(peer);
     }
 }
 

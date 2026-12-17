@@ -7,6 +7,7 @@
 //! Each strip's 15 slots are Next's own, under `rack:<key>` (pf-audio's `Rack` JSON).
 
 mod device;
+mod scenes;
 mod vm;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ use crate::platform::{MaybeSend, Storage};
 use crate::vm::Revised;
 
 pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
+pub use scenes::{SavedVm, SceneCommand};
 pub use vm::{AudioDeviceVm, GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
 /// Insert slots per strip (ADR-030, Logic's count).
@@ -66,6 +68,8 @@ pub struct Plugin {
     pub uid: String,
     pub name: String,
     pub vendor: String,
+    /// The uids today's app gave it (its scan's, and `amp` for TONE3000): a slot saved with one becomes this one.
+    pub aliases: Vec<String>,
 }
 
 /// What the mixer window asks (ADR-026).
@@ -206,6 +210,10 @@ pub enum MixerCommand {
         strip: StripId,
         channel: Option<u16>,
     },
+    /// Where friends and Hear play: the device's output pair from this channel (0: Out 1 + 2).
+    Output(u16),
+    /// Scenes and strip presets.
+    Scene(SceneCommand),
 }
 
 /// A strip's mix as the engine takes it.
@@ -261,9 +269,11 @@ pub enum EngineChange {
         strip: usize,
         mix: EngineMix,
     },
-    /// The monitor master: on while any strip listens or is soloed.
+    /// The monitor master: on while any strip listens or is soloed; friends and it play on the output pair from
+    /// `first_output`.
     Monitor {
         on: bool,
+        first_output: u16,
     },
     Place {
         strip: usize,
@@ -319,6 +329,8 @@ pub struct EngineOpen {
     pub shared: bool,
     /// Input channels to open: the device's own, up to 8.
     pub inputs: u16,
+    /// Output channels to open: the device's own, up to 8 (friends and Hear play on a pair of them).
+    pub outputs: u16,
 }
 
 /// What the engine said of the device, for its strip.
@@ -443,12 +455,21 @@ pub struct Mixer {
     strips: Vec<Strip>,
     next: u32,
     protect: bool,
+    /// Where friends and Hear play: the output pair from this channel (0: Out 1 + 2).
+    first_output: u16,
     plugins: Vec<Plugin>,
     /// The engine's input devices; `None` until it lists them.
     devices: Option<Vec<AudioDevice>>,
     device: Device,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
+    /// The saved scenes and strip presets, checked.
+    scenes: Vec<Json>,
+    presets: Vec<Json>,
+    /// The mix's fingerprint as last saved or loaded as a scene.
+    last_scene: Option<String>,
+    /// The Scenes panel's last word: saved, loaded, what was left out.
+    scene_status: Option<String>,
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -493,11 +514,17 @@ impl Mixer {
             strips: Vec::new(),
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
+            first_output: st.get("monitorOutput").and_then(|t| t.parse().ok()).unwrap_or(0),
             plugins: Vec::new(),
             devices: None,
             device: Device::default(),
             held: (false, false, false),
+            scenes: Vec::new(),
+            presets: Vec::new(),
+            last_scene: None,
+            scene_status: None,
         };
+        m.reread(st);
         for input in inputs {
             m.push(input, st);
         }
@@ -508,6 +535,12 @@ impl Mixer {
     }
 
     fn push(&mut self, input: Input, st: &impl Storage) {
+        let strip = self.strip_of(input, st);
+        self.strips.push(strip);
+    }
+
+    /// A new strip for `input`, its saved rack loaded (the cut built-ins dropped with a note).
+    fn strip_of(&mut self, input: Input, st: &impl Storage) -> Strip {
         let mut strip = Strip {
             id: StripId(self.next),
             input,
@@ -541,14 +574,14 @@ impl Mixer {
             [one] => Some(format!("{one} was removed: add a plug-in for it")),
             many => Some(format!("{} were removed: add plug-ins for them", many.join(", "))),
         };
-        self.strips.push(strip);
+        strip
     }
 
     /// Everything the engine needs after a start (or its restart): the strips, the monitor and Protect.
     pub fn start(&self) -> Vec<EngineChange> {
         vec![
             self.layout(),
-            EngineChange::Monitor { on: self.monitor() },
+            self.monitor_change(),
             EngineChange::Protect { on: self.protect },
         ]
     }
@@ -559,6 +592,15 @@ impl Mixer {
 
     fn monitor(&self) -> bool {
         self.strips.iter().any(|s| s.listen || s.solo)
+    }
+
+    fn monitor_change(&self) -> EngineChange {
+        // a saved pair the device doesn't have (yet): Out 1 + 2
+        let first = Some(self.first_output).filter(|f| f + 1 < self.open_outputs());
+        EngineChange::Monitor {
+            on: self.monitor(),
+            first_output: first.unwrap_or(0),
+        }
     }
 
     fn fader_max(&self) -> f32 {
@@ -643,12 +685,14 @@ impl Mixer {
             | C::Picked { .. }
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
-            C::Devices(_) | C::Device(_) | C::Channel { .. } => return self.picker_command(cmd, st),
+            C::Devices(_) | C::Device(_) | C::Channel { .. } | C::Output(_) => return self.picker_command(cmd, st),
+            C::Scene(c) => return self.scene_command(c, st),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
                 self.plugins = list;
-                return if changed { vec![self.layout()] } else { vec![] };
+                let moved = self.adopt(st);
+                return if changed || moved { vec![self.layout()] } else { vec![] };
             }
             C::SlotState {
                 strip,
@@ -684,7 +728,7 @@ impl Mixer {
                     if let Some(k) = gone.rack_key() {
                         st.remove(&k);
                     }
-                    vec![self.layout(), EngineChange::Monitor { on: self.monitor() }]
+                    vec![self.layout(), self.monitor_change()]
                 }
                 _ => return vec![],
             },
@@ -773,7 +817,7 @@ impl Mixer {
                 let (EngineInput::Mono(input) | EngineInput::Stereo(input)) =
                     self.engine_strip(&self.strips[lead]).input;
                 self.device.round_trip = Some("Measuring…".into());
-                // shortcut: Out 1, where the monitor plays; an output picker lands with device settings
+                // shortcut: the click goes out on Out 1 whatever pair the monitor plays on
                 vec![EngineChange::Measure {
                     output: 0,
                     input: usize::from(input),
@@ -820,6 +864,7 @@ impl Mixer {
             others,
             shared: !self.strips[lead].low_latency(),
             inputs: self.open_inputs(),
+            outputs: self.open_outputs(),
         };
         Some((lead, open))
     }
@@ -881,7 +926,7 @@ impl Mixer {
             mix: self.engine_mix(&self.strips[i]),
         }];
         if monitor {
-            out.push(EngineChange::Monitor { on: self.monitor() });
+            out.push(self.monitor_change());
         } else {
             self.save_inputs(st); // Listen and Solo are never saved
         }
@@ -1019,8 +1064,42 @@ impl Mixer {
                 });
             }
         }
-        out.push(EngineChange::Monitor { on: false });
+        out.push(self.monitor_change()); // off: nothing listens now
         out
+    }
+
+    /// Slots today's app saved, by the uid it gave a plug-in: they take Next's uid for it, and are saved so.
+    fn adopt(&mut self, st: &impl Storage) -> bool {
+        let mut any = false;
+        for i in 0..self.strips.len() {
+            let mut moved = false;
+            for s in self.strips[i].slots.iter_mut().flatten() {
+                if self.plugins.iter().any(|p| p.uid == s.saved.uid) {
+                    continue;
+                }
+                if let Some(p) = self.plugins.iter().find(|p| p.aliases.contains(&s.saved.uid)) {
+                    s.saved.uid.clone_from(&p.uid);
+                    moved = true;
+                }
+            }
+            if moved {
+                self.save_rack(i, st);
+            }
+            any |= moved;
+        }
+        any
+    }
+
+    /// Strip `i`'s plug-ins placed again, so each loads its saved state (the engine keeps a rack whose plug-ins
+    /// match, with their running state).
+    fn reload(&self, i: usize) -> impl Iterator<Item = EngineChange> + '_ {
+        (self.strips[i].slots.iter().enumerate()).filter_map(move |(k, s)| {
+            Some(EngineChange::Place {
+                strip: i,
+                slot: k,
+                insert: Some(self.engine_slot(&s.as_ref()?.saved)),
+            })
+        })
     }
 
     fn save_rack(&mut self, i: usize, st: &impl Storage) {

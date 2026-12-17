@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use pf_proto::{IdentityAnswer, Ms};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
@@ -34,7 +35,8 @@ const IDENTITY_WAIT: Duration = Duration::from_secs(1);
 
 /// What the UI asks of the account (ADR-026). Questions the account asks come as [`AccountEvent`]s and are answered with
 /// the matching command.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "t", content = "c", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AccountCommand {
     SignIn {
         user: String,
@@ -92,7 +94,8 @@ pub enum AccountCommand {
 }
 
 /// One-off things for the UI.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "t", content = "c", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AccountEvent {
     /// The form's error line.
     Error(String),
@@ -120,7 +123,8 @@ pub enum AccountEvent {
 }
 
 /// A signed-in device in the devices list.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceVm {
     pub id: String,
     pub label: String,
@@ -129,7 +133,8 @@ pub struct DeviceVm {
 }
 
 /// Server access (private server): the built-in names and the ones added in the app.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AccessVm {
     pub built_in: Vec<String>,
     /// Name and who added it.
@@ -137,7 +142,8 @@ pub struct AccessVm {
 }
 
 /// Signed in.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SignedInVm {
     pub user: String,
     /// Discord is linked (the mark by your name, Unlink).
@@ -155,7 +161,8 @@ pub struct SignedInVm {
 }
 
 /// The account as the UI draws it.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)] // the account's flags, as the UI draws them
 pub struct AccountVm {
     pub revision: u64,

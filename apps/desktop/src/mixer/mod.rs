@@ -1,8 +1,11 @@
 //! The mixer in its own window (#957): strips side by side in a lane that scrolls sideways, To call (the master)
 //! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
 pub mod engine;
+mod friends;
 mod meter;
+pub mod racks;
 mod saved;
+mod scenes;
 mod strip;
 
 use std::sync::Arc;
@@ -42,7 +45,11 @@ pub struct MixerWiring {
     pub mute_audio: bool,
     /// Where the window's size and place are kept.
     pub saved: FileStorage,
+    /// The room, for the Friends view.
+    pub friends: FriendsLink,
 }
+
+pub use friends::FriendsLink;
 
 /// What's open under a strip or a slot (one at a time, like a popover).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +84,7 @@ impl Render for Ghost {
 }
 
 /// The mixer window's one view.
+#[allow(clippy::struct_excessive_bools)] // independent switches of one window
 pub struct MixerWindow {
     commands: mpsc::UnboundedSender<MixerCommand>,
     pub(crate) vm: MixerVm,
@@ -91,6 +99,15 @@ pub struct MixerWindow {
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
     /// Rescan is running.
     scanning: bool,
+    /// The Friends view is shown (else Inputs).
+    pub(crate) friends_view: bool,
+    pub(crate) friends: friends::Friends,
+    pub(crate) link: FriendsLink,
+    pub(crate) saved: FileStorage,
+    /// The Scenes panel, when open.
+    scenes: Option<scenes::Scenes>,
+    /// Save a strip preset with its fader, pan, name and colour.
+    pub(crate) looks: bool,
     mute_audio: bool,
 }
 
@@ -219,6 +236,7 @@ impl MixerWindow {
             let _ = closed.send(MixerCommand::Closed);
         })
         .detach();
+        Self::follow_friends(&w.friends, cx);
         let n = first.strips.len();
         Self {
             commands: w.commands,
@@ -232,6 +250,12 @@ impl MixerWindow {
             adding: false,
             name: None,
             scanning: false,
+            friends_view: pf_core::Storage::get(&w.saved, friends::VIEW).as_deref() == Some("friends"),
+            friends: friends::Friends::default(),
+            link: w.friends.clone(),
+            saved: w.saved.clone(),
+            scenes: None,
+            looks: false,
             mute_audio: w.mute_audio,
         }
     }
@@ -436,15 +460,20 @@ impl Render for MixerWindow {
             .text_color(rgb(pal().text))
             .text_size(gpui::rems(12. / 16.))
             .on_key_down(cx.listener(|m, e: &gpui::KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && (m.open.is_some() || m.adding) {
+                if e.keystroke.key == "escape" && (m.open.is_some() || m.adding || m.scenes.is_some()) {
                     m.open = None;
+                    m.scenes = None;
                     m.adding = false;
                     m.name = None;
                     cx.notify();
                 }
             }))
             .child(self.render_header(cx))
-            .child(
+            .children(self.render_scenes(cx));
+        let mixer = if self.friends_view {
+            mixer.child(self.render_friends(window, cx))
+        } else {
+            mixer.child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
@@ -462,7 +491,8 @@ impl Render for MixerWindow {
                             .child(add),
                     )
                     .child(self.render_master(&this)),
-            );
+            )
+        };
         div()
             .size_full()
             .flex()
@@ -519,8 +549,16 @@ impl MixerWindow {
             .gap_2()
             .px_2()
             .pt_2()
+            .child(self.render_tabs(cx))
             .child(div().text_color(rgb(pal().muted)).child("Device"))
             .child(devices)
+            .child(
+                chip("scenes", "Scenes".into(), "Scenes".into())
+                    .aria_expanded(self.scenes.is_some())
+                    .bg(rgb(if self.scenes.is_some() { BLUE } else { pal().row }))
+                    .text_color(rgb(if self.scenes.is_some() { pal().bg } else { pal().text }))
+                    .on_click(cx.listener(|m, _, _, cx| m.toggle_scenes(cx))),
+            )
             .child(
                 chip(
                     "rescan",

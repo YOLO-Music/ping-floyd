@@ -56,7 +56,7 @@ fn pressed(el: gpui::Stateful<gpui::Div>, run: impl Fn(&mut Window, &mut App) + 
 
 /// One fader row: its title, its mute lamp, the fader with its dB, and under it the live level of what they send.
 #[allow(clippy::too_many_arguments)] // the row's data, plus GPUI's window and app the fader needs
-fn fader_row(
+pub fn fader_row(
     key: &str,
     f: &FaderVm,
     name: &str,
