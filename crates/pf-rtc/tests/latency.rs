@@ -134,6 +134,7 @@ fn measure(trials: &str, secs: f64) -> Run {
             }),
             mode: Mode::Music,
             field_trials: trials.into(),
+            loopback: true,
         };
         sides.push(Calls::start(config).unwrap());
     }

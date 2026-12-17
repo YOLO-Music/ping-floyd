@@ -23,7 +23,9 @@ mod notify;
 mod people;
 mod profile;
 mod rich;
+mod sounds;
 mod time;
+mod tray;
 mod viewer;
 
 use std::collections::BTreeMap;
@@ -49,7 +51,6 @@ use crate::widgets::{Editor, TextInput};
 use crate::{APP_NAME, write_bench_line};
 
 use crate::prefs::{self, Prefs};
-use crate::theme::{ERROR, PANEL, TEXT};
 
 /// What start-up hands the shell.
 pub struct Wiring {
@@ -356,6 +357,8 @@ pub struct Shell {
     people_ui: people::PeopleUi,
     /// Notifications, the unread look and the room effects (#998).
     notify_ui: notify::NotifyUi,
+    /// The tray and the close button, once the window exists (#1082).
+    tray_ui: Option<tray::TrayUi>,
 }
 
 impl Shell {
@@ -462,14 +465,14 @@ impl Shell {
             }
         })
         .detach();
-        let mut cue_out: Option<Box<dyn FnMut(call_model::cues::Cue)>> = None;
+        let mut cue_out: Option<call_view::SoundOut> = None;
         if let Some(crate::call::CallView {
             mut speaking,
             mut links,
             cues,
         }) = w.call
         {
-            cue_out = Some(Box::new(move |c| cues.play(&call_model::cues::sound(c, 48_000))));
+            cue_out = Some(Box::new(move |s| cues.play(s)));
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
@@ -565,6 +568,7 @@ impl Shell {
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(&w.settings, cx),
+            tray_ui: None,
         };
         shell.voice_ui.cue_out = cue_out;
         shell.start_people(cx);
@@ -580,6 +584,13 @@ impl Shell {
     }
 
     fn set_room(&mut self, v: RoomVm, cx: &mut Context<Self>) {
+        // what a bug report needs: each phase change and voice join or leave (#1069)
+        if v.phase != self.room.phase {
+            tracing::info!("room phase: {:?}", v.phase);
+        }
+        if v.call.voice != self.room.call.voice {
+            tracing::info!("voice: {:?} -> {:?}", self.room.call.voice, v.call.voice);
+        }
         if v.phase == Phase::Joined {
             self.switching = None;
             self.adding = false;
@@ -691,9 +702,13 @@ impl Shell {
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
-            Event::Effects(e) => self.notify_ui.fx.play(&e),
+            Event::Effects(e) => {
+                let sounds = self.notify_ui.fx.play(&e);
+                self.fx_sounds(&sounds);
+            }
             Event::Babytalk(on) => {
-                self.notify_ui.fx.baby(on);
+                let sound = self.notify_ui.fx.baby(on);
+                self.fx_sounds(&[sound]);
                 self.announcer
                     .say(if on { "Baby talk is on." } else { "Baby talk is over." });
             }
@@ -869,9 +884,9 @@ impl Render for Shell {
         }
         // zoom: spacing and inherited text sizes follow the rem size
         window.set_rem_size(px(16. * self.prefs.zoom_pct() as f32 / 100.));
-        let title = match (&self.current, self.entered) {
-            (Some(room), true) => format!("{room} - {APP_NAME}"),
-            _ => APP_NAME.to_string(),
+        let (title, bar) = match (&self.current, self.entered) {
+            (Some(room), true) => (format!("{room} - {APP_NAME}"), room.clone()),
+            _ => (APP_NAME.to_string(), APP_NAME.to_string()),
         };
         if title != self.title {
             window.set_window_title(&title);
@@ -899,8 +914,8 @@ impl Render for Shell {
                 .id("switching")
                 .role(Role::Status)
                 .absolute()
-                .top(px(8.))
-                .left(px(72.))
+                .top(gpui::rems(40. / 16.))
+                .left(gpui::rems(72. / 16.))
                 .px_3()
                 .py_1()
                 .rounded_full()
@@ -917,7 +932,7 @@ impl Render for Shell {
             .relative()
             .bg(rgb(pal().bg))
             .text_color(rgb(pal().text))
-            .text_size(gpui::rems(14. / 16.))
+            .text_size(gpui::rems(15. / 16.)) // today's --fs-base
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(Some(true), cx)))
             .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(Some(false), cx)))
             .on_action(cx.listener(|s, _: &ZoomReset, _, cx| s.zoom(None, cx)))
@@ -926,7 +941,10 @@ impl Render for Shell {
             // any input ends auto idle
             .capture_key_down(cx.listener(|s, _, _, _| s.people_input()))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
-            .child(body);
+            .flex()
+            .flex_col()
+            .child(crate::widgets::title_bar::title_bar(bar, window))
+            .child(div().flex_1().min_h(px(0.)).child(body));
         Self::on_shortcut_actions(root, cx)
             .children(pill)
             .children(settings)

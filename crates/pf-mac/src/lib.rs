@@ -1,6 +1,6 @@
 //! The macOS calls behind pf-desktop's `platform` module (#1031): the Dock badge, the About panel, the
 //! permission statuses (queried only, never asked or changed), the login item through `SMAppService`, and the
-//! spell checker's fixes for the message box.
+//! spell checker's fixes for the message box and the menu bar item (`MenuBarItem`).
 //! Each one does nothing, or answers "allowed", off Mac.
 #![allow(unsafe_code)] // FFI crate (ADR-051)
 
@@ -31,4 +31,22 @@ pub enum LoginItem {
     NeedsApproval,
     /// macOS can't find the app (an unbundled dev build): it can't be registered.
     NotFound,
+}
+
+/// A row of the menu bar item's menu (the tray's on Windows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuRow<'a> {
+    /// A clickable row; `tag` is what the item's `on_pick` gets.
+    Item {
+        /// Its text.
+        label: &'a str,
+        /// A checkmark beside it.
+        checked: bool,
+        /// Greyed out when false.
+        enabled: bool,
+        /// Handed back when it's picked.
+        tag: isize,
+    },
+    /// A line between groups.
+    Separator,
 }

@@ -1,7 +1,8 @@
 //! The Mac half of `platform`: the menu bar through GPUI, the rest through pf-mac's `AppKit` calls.
-use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window};
+use gpui::{ActivationPolicy, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window};
+use tokio::sync::mpsc::UnboundedSender;
 
-use super::{Access, Badge, LoginItem, Permission};
+use super::{Access, Badge, LoginItem, Permission, TrayRow};
 use crate::widgets::text_field::{Copy, Cut, Paste, SelectAll};
 
 #[allow(missing_docs)] // the macro writes the types
@@ -30,8 +31,9 @@ pub fn set_app_menu(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Minimize, cx| in_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_active_window(cx, |w| w.zoom_window()));
-    // shortcut: closing the main window quits (main.rs) until the menu bar icon lands (#997); then it hides
-    cx.on_action(|_: &CloseWindow, _| pf_mac::close_key_window());
+    // the main window's should-close hook (views/tray.rs) hides the app instead, unless Close button quits
+    // on its own turn of the main loop: the should-close hook needs the app, which is busy with this action
+    cx.on_action(|_: &CloseWindow, cx| cx.spawn(async |_| pf_mac::close_key_window()).detach());
     let app = crate::APP_NAME;
     let help: Vec<MenuItem> = shortcuts_action()
         .map(|action| MenuItem::Action {
@@ -87,6 +89,66 @@ fn shortcuts_action() -> Option<Box<dyn gpui::Action>> {
 /// Shows `badge` on the Dock icon. Call on the main thread (GPUI's).
 pub fn set_badge(badge: Badge) {
     pf_mac::set_dock_badge(&badge.label());
+}
+
+/// The menu bar icon (a black template macOS tints), the unread count beside it, and its menu. Gone when dropped.
+pub struct Tray(pf_mac::MenuBarItem);
+
+impl Tray {
+    /// Adds the icon; a picked row's tag goes to `picks`. `None` off the main thread.
+    pub fn new(picks: UnboundedSender<isize>) -> Option<Self> {
+        let icon = include_bytes!("../../assets/menu-bar-icon.png");
+        pf_mac::MenuBarItem::new(icon, crate::APP_NAME, move |tag| {
+            let _ = picks.send(tag); // the app is gone only at quit
+        })
+        .map(Self)
+    }
+
+    /// Its menu, and the unread count beside it (`""`, `•` or a number).
+    pub fn set(&self, rows: &[TrayRow], unread: &str) {
+        self.0.set_menu(rows);
+        self.0.set_title(unread);
+    }
+}
+
+/// Hides the app, every window with it (the mixer's too), the way ⌘H does; the Dock icon, the menu bar's Open or a
+/// second launch brings it back (`show_window`). The call, the mix and shares go on.
+pub fn hide_app(cx: &mut App) {
+    cx.hide();
+}
+
+/// Shows or hides the Dock icon (and with it the app menu, as for any menu bar app).
+pub fn set_dock_icon(cx: &mut App, on: bool) {
+    cx.set_activation_policy(if on {
+        ActivationPolicy::Regular
+    } else {
+        ActivationPolicy::Accessory
+    });
+    if on {
+        cx.activate(true); // else its menu bar may not come back until the app is reactivated (GPUI's note)
+    }
+}
+
+/// Whether macOS' "Show suggested and recent apps in Dock" is on: then the app can still show in the Dock with its
+/// icon off. `None` when it can't be read. Runs `defaults`: call it off the UI thread.
+pub fn dock_recents_on() -> Option<bool> {
+    let out = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "com.apple.dock", "show-recents"])
+        .output()
+        .ok()?;
+    show_recents(out.status.success(), &out.stdout, &out.stderr)
+}
+
+/// `defaults`' answer: 1 or 0, or a missing key (macOS' default: on). macOS 27 says "Could not find key", older
+/// ones "does not exist" (today's dock-recents.ts).
+fn show_recents(ok: bool, out: &[u8], err: &[u8]) -> Option<bool> {
+    let (out, err) = (String::from_utf8_lossy(out), String::from_utf8_lossy(err));
+    match (ok, out.trim()) {
+        (true, "1") => Some(true),
+        (true, "0") => Some(false),
+        (false, _) if err.contains("Could not find key") || err.contains("does not exist") => Some(true),
+        _ => None,
+    }
 }
 
 /// Whether the app may use `what` now. Only reads it, never asks: the first use asks (pf-capture for the camera and
@@ -221,6 +283,17 @@ mod tests {
         };
         assert_eq!(switch(&refused, true), Err("Operation not permitted".into()));
         assert_eq!(refused.status.get(), LoginItem::Off);
+    }
+
+    #[test]
+    fn dock_recents_reads_defaults_answer() {
+        assert_eq!(show_recents(true, b"1\n", b""), Some(true));
+        assert_eq!(show_recents(true, b"0\n", b""), Some(false));
+        let missing = b"The domain/default pair of (com.apple.dock, show-recents) does not exist";
+        assert_eq!(show_recents(false, b"", missing), Some(true), "macOS' default is on");
+        assert_eq!(show_recents(false, b"", b"Could not find key show-recents"), Some(true));
+        assert_eq!(show_recents(false, b"", b"something else"), None);
+        assert_eq!(show_recents(true, b"maybe", b""), None);
     }
 
     #[test]

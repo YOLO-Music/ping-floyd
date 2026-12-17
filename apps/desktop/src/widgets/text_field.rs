@@ -783,14 +783,14 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .line_height(px(22.))
-            .text_size(px(15.))
+            .line_height(gpui::rems(22. / 16.))
+            .text_size(gpui::rems(15. / 16.))
             .child(
                 div()
                     .h(px(22. + 4. * 2.))
-                    .rounded(px(6.))
+                    .rounded(gpui::rems(6. / 16.))
                     .w_full()
-                    .p(px(4.))
+                    .p(gpui::rems(4. / 16.))
                     .bg(rgb(crate::palette::current().row))
                     .child(TextElement { input: cx.entity() }),
             )

@@ -13,6 +13,7 @@
 // limitations under the License.
 //
 // Modified by Ping Floyd (2026, ADR-014): set_field_trials, an arbitrary field-trials string.
+// Modified by Ping Floyd (2026, #1068): set_loopback_only, ICE on 127.0.0.1 alone (tests: no firewall prompt).
 
 pub use cxx::SharedPtr;
 
@@ -94,6 +95,10 @@ pub mod ffi {
         /// [`PeerConnectionFactory`] created afterwards. They take precedence over
         /// the trials the factory sets itself; an empty string clears them.
         fn set_field_trials(field_trials: &str);
+        /// Every [`PeerConnectionFactory`] created afterwards gathers ICE candidates on loopback adapters
+        /// alone (true), or on every adapter as usual (false, the default). For tests on one computer: nothing
+        /// binds a public address, so Windows Firewall never asks.
+        fn set_loopback_only(on: bool);
         fn create_peer_connection_factory() -> SharedPtr<PeerConnectionFactory>;
         fn create_peer_connection_factory_with_zero_playout_delay(
         ) -> SharedPtr<PeerConnectionFactory>;
