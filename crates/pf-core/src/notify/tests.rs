@@ -364,3 +364,28 @@ fn a_notes_alert_follows_the_songs_bell() {
     n.mute(URL, Some("jam:s1"), Some(3_600_000), T0);
     assert!(n.jam(&ping, T0).is_none(), "the song is muted");
 }
+
+#[test]
+fn a_background_rooms_notifier_follows_that_rooms_own_mute_and_level() {
+    // the web keeps one Notifier per background room over the same settings (pf-wasm `LiteNotify`)
+    const OTHER: &str = "ws://s/room/other";
+    let st = MemStorage::default();
+    let (mut shown, mut bg) = (Notifier::new(st.clone()), Notifier::new(st.clone()));
+    shown.mute(URL, None, Some(0), T0);
+    bg.set_room_level(OTHER, Level::All);
+    let first = chat(vec![channel("general", vec![], 0, 0)]);
+    let later = chat(vec![channel("general", vec![msg(T0 + 1, "ann", "hi", false)], 1, 0)]);
+    for n in [&mut shown, &mut bg] {
+        n.view.away = true;
+    }
+    shown.feed(URL, &first, T0);
+    bg.feed(OTHER, &first, T0);
+    assert_eq!(shown.feed(URL, &later, T0 + 10), Alerts::default(), "the muted room");
+    assert_eq!(bg.feed(OTHER, &later, T0 + 10).toasts.len(), 1, "the other room at All");
+    assert_eq!(bg.vm(T0).channels["general"].level, Level::All);
+    // muting the other room silences it too, and its channels say so
+    bg.mute(OTHER, None, Some(0), T0);
+    let more = chat(vec![channel("general", vec![msg(T0 + 2, "ann", "@me", true)], 2, 1)]);
+    assert_eq!(bg.feed(OTHER, &more, T0 + 5000), Alerts::default());
+    assert_eq!(bg.vm(T0).channels["general"].muted, Some(0));
+}

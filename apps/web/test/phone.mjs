@@ -460,6 +460,8 @@ try {
   const mxPressed = (label) => a.evaluate(`return $$('.mixer .toggle').find((x) => x.textContent.trim() === '${label}').getAttribute('aria-pressed')`);
   const mxOut = (id) => `$('.mixer #${id}').closest('.row').querySelector('output').textContent`;
   check('Mixer (phone): an input card for the mic holds Trim, Auto level, Pan, Gate, Hear and Solo, all inside the 390 px screen', await a.until(`const c = $('.mixer .card[aria-label=Voice]'); const m = $('.mixer'); return !!c && ['#trim', '#pan'].every((s) => c.querySelector(s)) && ['Auto level', 'Gate', 'Hear', 'Solo'].every((l) => [...c.querySelectorAll('.toggle')].some((x) => x.textContent.trim() === l)) && m.scrollWidth <= m.clientWidth + 1`));
+  await a.shot('mixer-input-card');
+  check("Mixer (phone): the input card's controls are 44 px or taller (a finger's size)", await a.evaluate(`return [...$('.mixer .card[aria-label=Voice]').querySelectorAll('button, input')].every((x) => x.getBoundingClientRect().height >= 44 || x.type === 'range')`), await a.evaluate(`return [...$('.mixer .card[aria-label=Voice]').querySelectorAll('button, input')].map((x) => (x.textContent.trim() || x.id) + ':' + Math.round(x.getBoundingClientRect().height)).join()`));
   check('Protect: a lamp on To call, on by default, enabled (it loaded)', await a.evaluate(`const p = $('.mixer .card[aria-label="To call"] .toggle'); return p.textContent.trim() === 'Protect' && p.getAttribute('aria-pressed') === 'true' && !p.disabled && !!p.querySelector('svg')`));
   await mxPress('Protect');
   check('Protect: the lamp turns it off, saved', await a.until(`return localStorage.protect === 'off' && $('.mixer .card[aria-label="To call"] .toggle').getAttribute('aria-pressed') === 'false'`));
@@ -1241,13 +1243,24 @@ try {
     await sleep(600);
     await a.touch('touchEnd', x, y);
   };
+  // a DM waiting for A: the room's Mark as read clears it too (readDm)
+  const dmUnread = `return $$('.drawer .chan.unread').some((x) => x.textContent.trim().startsWith('@'))`;
+  await b.evaluate(`$$('.sidebar .chan').find((x) => x.textContent.trim().startsWith('@ ann')).click()`);
+  await b.until(`return /ann/.test($('.composer textarea').placeholder)`);
+  await say('a DM to mark read');
+  await b.evaluate(`$$('.sidebar .chan')[0].click()`);
   await sleep(400); // the drawer slides in (0.2 s)
+  check('a DM to A shows unread in the drawer', await a.until(dmUnread, 10000));
   await hold('.room-icon.here');
   check('phone: a long press on a room opens its menu (Mark as read, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Leave room,Forget room'`));
   await a.evaluate(`$$('.sheet .rows button').at(-1).click()`);
   check('Forget room asks first', await a.until(`return /^Forget web/.test($('.sheet .confirm')?.textContent ?? '')`));
   await a.evaluate(`$$('.sheet .rows button').at(-1).click()`); // Cancel
   await a.until(`return !$('.sheet')`);
+  await hold('.room-icon.here');
+  await a.until(`return !!$('.sheet .rows button')`);
+  await clickText(a, '.sheet .rows button', 'Mark as read');
+  check("the room's Mark as read clears the DM's unread too", await a.until(`return !$('.sheet') && !(() => { ${dmUnread} })()`, 10000));
   await hold('.voice-chan.here');
   check('phone: a long press on a voice channel opens its menu (Leave voice, Copy link)', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice' && /Copy link/.test($$('.sheet .rows button').at(-1).textContent)`));
   const chan = (await a.evaluate(`return $('.voice-chan.here').textContent.replace('🔊', '').trim()`));
@@ -1309,13 +1322,25 @@ try {
   await join(c, room2, 'cy');
   const pill = (sel) => `const r = $$('.room-icon').find((x) => (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)}) && !x.classList.contains('here')); return !!r && ${sel}`;
   check('other rooms: C is in the second room, the first stays on the rail with no pill yet', (await c.until(`return !!$('.tabs') && $$('.room-icon.here').length === 1`, 15000)) && (await c.evaluate(pill(`!r.querySelector('.room-unread')`))));
-  await sleep(4500); // a room's first history is no news
+  await c.evaluate(`document.hasFocus = () => false; dispatchEvent(new Event('blur'))`); // away: alerts are in-app toasts (no permission)
+  await sleep(4500);
+  check("other rooms: the room's history is no toast", await c.evaluate(`return !$('.toast-card')`), await c.evaluate(`return $('.toasts')?.textContent`));
   await say('lite ping');
   check('other rooms: a message in the first room lights its unread pill on the rail (the room stays live)', await c.until(pill(`!!r.querySelector('.room-unread') && /unread/.test(r.getAttribute('aria-label'))`), 20000));
-  check('other rooms: a new message in a background room is a toast naming the room', await c.until(`return /New message/.test($('.toasts')?.textContent ?? '') && $('.toasts').textContent.startsWith(${JSON.stringify(room)})`, 10000), await c.evaluate(`return $('.toasts').textContent`));
+  // that room's own level is All (set in its Notifications above; this room's is the default, Only @mentions)
+  check("other rooms: a plain message is a toast at that room's own level (All), naming the room, who and where", await c.until(`return $$('.toast-card').some((t) => t.textContent.startsWith(${JSON.stringify(`${room}: bob in #general`)}) && /lite ping/.test(t.textContent))`, 10000), await c.evaluate(`return $('.toasts')?.textContent`));
+  await sleep(3100); // one toast per channel per 3 s (a burst is one)
   await say('@cy hello');
   check('other rooms: an @mention shows its count', await c.until(pill(`r.querySelector('.room-mentions')?.textContent === '1'`), 20000), await c.evaluate(pill(`r.textContent`)));
-  check('other rooms: an @mention is a toast too', await c.until(`return /mentioned/.test($('.toasts')?.textContent ?? '')`, 10000), await c.evaluate(`return $('.toasts').textContent`));
+  check('other rooms: an @mention is a toast too', await c.until(`return $$('.toast-card').some((t) => t.textContent.startsWith(${JSON.stringify(`${room}: `)}) && /@cy hello/.test(t.textContent))`, 10000), await c.evaluate(`return $('.toasts').textContent`));
+  // that room muted (its own mute: mute:<its url>): a mention is no toast and the pill goes
+  await c.evaluate(`$$('.toast-card').forEach((t) => t.click()); localStorage['mute:' + location.origin.replace(/^http/, 'ws') + '/room/' + ${JSON.stringify(room)}] = '0'`);
+  await c.until(`return !$('.toast-card')`, 10000);
+  await say('@cy muted');
+  check("other rooms: muting that room silences its toasts and hides its pill", (await c.until(pill(`!r.querySelector('.room-unread') && !r.querySelector('.room-mentions')`), 20000)) && (await sleep(1500), await c.evaluate(`return !$('.toast-card')`)), await c.evaluate(`return $('.toasts')?.textContent + ' | ' + Object.keys(localStorage).filter((k) => k.startsWith('mute:'))`));
+  await c.evaluate(`Object.keys(localStorage).filter((k) => k.startsWith('mute:')).forEach((k) => localStorage.removeItem(k)); document.hasFocus = () => true; dispatchEvent(new Event('focus'))`);
+  await say('@cy unmuted');
+  await c.until(pill(`!!r.querySelector('.room-unread')`), 20000);
   await c.evaluate(`$$('.room-icon').find((x) => !x.classList.contains('here') && (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)})).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
   await c.evaluate(`$$('.sheet .rows button').find((x) => x.textContent === 'Mark as read').click()`);
   check("other rooms: Mark as read in the room's menu clears its pill without opening it", await c.until(pill(`!r.querySelector('.room-unread') && !r.querySelector('.room-mentions')`), 15000), await c.evaluate(pill(`r.textContent`)));

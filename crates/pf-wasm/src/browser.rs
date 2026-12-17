@@ -273,7 +273,7 @@ impl App {
     }
 
     /// Keeps a saved room live in the background (#543): its own lite session (no voice, only the newest history), given
-    /// the join as the page's `join` sends it. `on_update({unread, mentions, refused})` runs as its chats change.
+    /// the join as the page's `join` sends it. `on_update({unread, mentions, reads, alerts, refused})` runs as its chats change: the counts and alerts follow that room's own levels and mutes.
     #[wasm_bindgen(js_name = openLite)]
     pub fn open_lite(&self, on_update: js_sys::Function, join: &str) -> Result<Lite, JsError> {
         let mut c: Command = serde_json::from_str(join).map_err(|e| JsError::new(&e.to_string()))?;
@@ -281,6 +281,7 @@ impl App {
             return Err(JsError::new("not a join"));
         };
         req.lite = Some(std::collections::BTreeMap::new());
+        let req_url = req.url.0.clone();
         let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, self.identity.clone(), LocalReads);
         spawn_local(run);
         let pf_core::Core {
@@ -293,27 +294,15 @@ impl App {
             ..
         } = core;
         let _ = commands.send(c);
-        let tell_chat = |chat: &pf_core::ChatVm| {
-            let (unread, mentions) = chat
-                .channels
-                .iter()
-                .fold((0, 0), |(u, m), c| (u + c.unread, m + c.mentions));
-            let unread = unread + chat.dms.iter().map(|d| d.unread).sum::<u32>();
-            serde_json::json!({ "unread": unread, "mentions": mentions, "channels": chat.channels.iter().filter(|c| c.unread > 0).count(), "refused": false })
-        };
+        let mut notify = self.notify.lite(req_url);
         let cb = on_update.clone();
-        let unread_in = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-        let seen = unread_in.clone();
+        let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = reads.clone();
         spawn_local(async move {
             while chat.changed().await.is_ok() {
-                let vm = chat.borrow_and_update();
-                *seen.borrow_mut() = vm
-                    .channels
-                    .iter()
-                    .filter(|c| c.unread > 0)
-                    .map(|c| c.name.clone())
-                    .collect();
-                tell(&cb, "lite", &tell_chat(&vm));
+                let (v, r) = notify.feed(&chat.borrow_and_update());
+                *seen.borrow_mut() = r;
+                tell(&cb, "lite", &v);
             }
         });
         // a room that refused a lite join (a changed password, a ban) goes back to being a plain saved room
@@ -334,7 +323,7 @@ impl App {
         });
         Ok(Lite {
             commands,
-            unread_in,
+            reads,
             _hold: Box::new((calls, files, jam)),
         })
     }
@@ -565,8 +554,8 @@ impl App {
 #[wasm_bindgen]
 pub struct Lite {
     commands: mpsc::UnboundedSender<Command>,
-    /// The channels with unread messages as of the last update (Mark as read).
-    unread_in: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    /// What Mark as read sends as of the last update: every channel and conversation with unread.
+    reads: std::rc::Rc<std::cell::RefCell<Vec<Command>>>,
     /// What the core hands to the calls and files: nothing reads them here, and they must stay open.
     _hold: Box<dyn std::any::Any>,
 }
@@ -578,13 +567,11 @@ impl Lite {
         let _ = self.commands.send(Command::Leave);
     }
 
-    /// Marks every channel with unread messages read (the rail's Mark as read for a room in the background).
+    /// Marks every channel and conversation with unread read (the rail's Mark as read for a room in the background).
     #[wasm_bindgen(js_name = markRead)]
     pub fn mark_read(&self) {
-        for channel in self.unread_in.borrow().iter() {
-            let _ = self.commands.send(Command::MarkRead {
-                channel: channel.clone(),
-            });
+        for c in self.reads.borrow().iter() {
+            let _ = self.commands.send(c.clone());
         }
     }
 }

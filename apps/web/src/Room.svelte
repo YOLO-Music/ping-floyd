@@ -145,7 +145,10 @@
   let roomMenu = $state(null); // { room, forgetting }
   let voiceMenu = $state(null); // a voice channel's menu in the drawer
   const markOther = (address) => ((roomMenu = null), markRead(address));
-  const markRoomRead = () => channels.forEach((c) => c.unread && send('markRead', { channel: c.name }));
+  const markRoomRead = () => {
+    channels.forEach((c) => c.unread && send('markRead', { channel: c.name }));
+    core.chat.dms.forEach((d) => d.unread && send('readDm', { with: d.with }));
+  };
   function forget(r) {
     roomMenu = null;
     forgetRoom(r.address);
@@ -356,7 +359,7 @@
           <button class="danger" onclick={() => ((roomMenu = null), leaveRoom())}>Leave room</button>
         {:else}
           <button onclick={() => ((roomMenu = null), switchRoom(r))}>Open</button>
-          {#if lite.rooms[r.address]?.channels}<button onclick={() => markOther(r.address)}>Mark as read</button>{/if}
+          {#if lite.rooms[r.address]?.reads}<button onclick={() => markOther(r.address)}>Mark as read</button>{/if}
         {/if}
         <button class="danger" onclick={() => (roomMenu.forgetting = true)}>Forget room</button>
       </div>
