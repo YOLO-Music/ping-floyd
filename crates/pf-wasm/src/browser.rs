@@ -15,7 +15,7 @@ use web_sys::{MessageEvent, WebSocket};
 
 /// `Date.now()` and `setTimeout`.
 #[derive(Clone, Copy, Default)]
-struct WebClock;
+pub(crate) struct WebClock;
 
 impl Clock for WebClock {
     fn now_ms(&self) -> u64 {
@@ -157,6 +157,7 @@ fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
 #[wasm_bindgen]
 pub struct App {
     commands: mpsc::UnboundedSender<Command>,
+    calls: crate::calls::Handle,
 }
 
 #[wasm_bindgen]
@@ -188,9 +189,37 @@ impl App {
                 tell(&on_update, "event", &e);
             }
         });
+        let calls = crate::calls::spawn(core.calls, core.commands.clone());
         App {
             commands: core.commands,
+            calls,
         }
+    }
+
+    /// Opens the mic for a call, in the tap that joins voice (a refusal rejects, in the browser's words).
+    #[wasm_bindgen(js_name = openMic)]
+    pub fn open_mic(&self) -> js_sys::Promise {
+        self.calls.resume_audio();
+        let calls = self.calls.clone();
+        wasm_bindgen_futures::future_to_promise(async move { calls.open_mic().await.map(|()| JsValue::UNDEFINED) })
+    }
+
+    /// Closes the mic once we left voice.
+    #[wasm_bindgen(js_name = closeMic)]
+    pub fn close_mic(&self) {
+        self.calls.close_mic();
+    }
+
+    /// iPhone: friends from the loudspeaker (Web Audio, `true`) or the earpiece (an `<audio>` each).
+    #[wasm_bindgen(js_name = setSpeaker)]
+    pub fn set_speaker(&self, on: bool) {
+        self.calls.set_speaker(on);
+    }
+
+    /// Call in every tap: browsers keep sound started outside one silent.
+    #[wasm_bindgen(js_name = resumeAudio)]
+    pub fn resume_audio(&self) {
+        self.calls.resume_audio();
     }
 
     /// Sends one command, in its serde form (`{t: 'sendChat', c: {channel, text}}`); a malformed one throws.

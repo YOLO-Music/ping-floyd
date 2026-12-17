@@ -1,7 +1,7 @@
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{MainThreadMarker, msg_send};
-use objc2_app_kit::NSApplication;
+use objc2_app_kit::{NSApplication, NSSpellChecker};
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio, AVMediaTypeVideo};
 use objc2_core_graphics::CGPreflightScreenCaptureAccess;
 use objc2_foundation::{NSAppleEventManager, NSError, NSString};
@@ -115,6 +115,23 @@ pub fn launched_at_login() -> bool {
     }
 }
 
+/// The spell checker's guesses for `word` (at most 5), or `None` when it is spelt right in the user's languages.
+pub fn spelling_fixes(word: &str) -> Option<Vec<String>> {
+    let checker = NSSpellChecker::sharedSpellChecker();
+    let s = NSString::from_str(word);
+    let bad = checker.checkSpellingOfString_startingAt(&s, 0);
+    if bad.length == 0 {
+        return None; // {NSNotFound, 0}: nothing misspelt
+    }
+    let guesses = checker.guessesForWordRange_inString_language_inSpellDocumentWithTag(bad, &s, None, 0)?;
+    Some(guesses.iter().take(5).map(|g| g.to_string()).collect())
+}
+
+/// Adds `word` to the user's dictionary (the menu's Learn spelling).
+pub fn learn_spelling(word: &str) {
+    NSSpellChecker::sharedSpellChecker().learnWord(&NSString::from_str(word));
+}
+
 /// Milliseconds since the last key or pointer input anywhere on the computer (auto idle looks past our window, as
 /// today's `powerMonitor.getSystemIdleTime`).
 pub fn idle_ms() -> Option<u64> {
@@ -140,5 +157,10 @@ mod tests {
         set_dock_badge("1"); // off the main thread: does nothing
         set_dock_badge("");
         close_key_window();
+    }
+
+    #[test]
+    fn a_word_spelt_right_has_no_fixes() {
+        assert_eq!(spelling_fixes("the"), None);
     }
 }

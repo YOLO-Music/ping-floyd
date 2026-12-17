@@ -13,10 +13,13 @@ mod share;
 mod shortcuts;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
+mod composer;
 mod dms;
 mod people;
 mod profile;
+mod rich;
 mod time;
+mod viewer;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -37,7 +40,7 @@ use tokio::sync::{mpsc, watch};
 use crate::mixer::{MixerWindow, MixerWiring};
 use crate::rooms::{Saved, address_error, is_room, room_url};
 use crate::update::{UpdateState, Updater};
-use crate::widgets::TextInput;
+use crate::widgets::{Editor, TextInput};
 use crate::write_bench_line;
 
 use crate::theme::{ACCENT, BG, ERROR, ON_ACCENT, PANEL, TEXT};
@@ -229,7 +232,7 @@ pub struct Shell {
     reply: Option<Reply>,
     /// The message being edited, and its box.
     editing: Option<String>,
-    edit: Entity<TextInput>,
+    edit: Entity<Editor>,
     messages_focus: FocusHandle,
     /// How often we used each reaction (the tools bar shows the top three).
     react_use: BTreeMap<String, u32>,
@@ -239,7 +242,7 @@ pub struct Shell {
     name: Entity<TextInput>,
     address: Entity<TextInput>,
     password: Entity<TextInput>,
-    message: Entity<TextInput>,
+    message: Entity<Editor>,
     focus: Option<Focus>,
     /// The jam room, and what fills the room view: the chat or it.
     jam: Entity<jam::JamView>,
@@ -258,6 +261,8 @@ pub struct Shell {
     mixer_window: Option<gpui::WindowHandle<MixerWindow>>,
     /// Its window is on its way: a second click waits for it instead of opening two.
     mixer_opening: bool,
+    /// The message box's drafts, recall, picker and suggestions, and message bodies' pictures (composer.rs).
+    compose: composer::Compose,
     /// The member list, your status, the person card, your profile and conversations (#998).
     people_ui: people::PeopleUi,
 }
@@ -287,9 +292,8 @@ impl Shell {
                 .secret()
                 .on_submit(submit(t3, Self::join_typed))
         });
-        let t4 = this.clone();
-        let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(t4, Self::send_typed)));
-        let edit = cx.new(|cx| TextInput::new("Edit message", "", cx).on_submit(submit(this, Self::save_edit)));
+        let (message, edit) = composer::boxes(&this, cx);
+        let compose = composer::Compose::new(&w.settings, w.commands.clone(), this, cx);
         let saved = Saved::load(&w.settings);
         // the jam room's files, and the layout kept for it (ADR-031: per user)
         let _ = w.commands.send(Command::Jam(JamCmd::Init {
@@ -423,6 +427,7 @@ impl Shell {
             mixer: w.mixer,
             mixer_window: None,
             mixer_opening: false,
+            compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
         };
         shell.start_people(cx);
@@ -520,6 +525,7 @@ impl Shell {
     fn event(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
             Event::Notice(s) => {
+                self.box_notice(&s, cx);
                 self.announcer.say(&s);
                 self.notice = Some(s);
             }
@@ -618,7 +624,7 @@ impl Shell {
             pf_core::chat::slash::Outcome::Run(c) => {
                 self.notice = None;
                 self.send_command(*c);
-                self.message.update(cx, |t, cx| t.set_text("", cx));
+                self.clear_box(&text, cx);
                 cx.notify();
                 return;
             }
@@ -637,8 +643,12 @@ impl Shell {
         }
         self.notice = None;
         let reply = self.reply.take();
-        self.send_command(Command::SendChat { channel, text, reply });
-        self.message.update(cx, |t, cx| t.set_text("", cx));
+        self.send_command(Command::SendChat {
+            channel,
+            text: text.clone(),
+            reply,
+        });
+        self.clear_box(&text, cx);
         self.list.scroll_to_end();
         self.list.set_follow_mode(gpui::FollowMode::Tail);
         cx.notify();
@@ -685,11 +695,11 @@ impl Render for Shell {
         }
         if let Some(f) = self.focus.take() {
             let field = match f {
-                Focus::Message => &self.message,
-                Focus::Join if self.name.read(cx).text().is_empty() => &self.name,
-                Focus::Join => &self.address,
+                Focus::Message => self.message.focus_handle(cx),
+                Focus::Join if self.name.read(cx).text().is_empty() => self.name.focus_handle(cx),
+                Focus::Join => self.address.focus_handle(cx),
             };
-            window.focus(&field.focus_handle(cx), cx);
+            window.focus(&field, cx);
         }
         self.settle_dialog_focus(window, cx);
         let dialog = self.render_dialog(cx);
@@ -698,6 +708,7 @@ impl Render for Shell {
             Screen::Join => self.render_join(cx).into_any_element(),
         };
         let overlays = self.render_overlays(window, cx);
+        let viewer = rich::viewer_overlay(&self.compose.rich, window, cx);
         let root = div()
             .size_full()
             .relative()
@@ -714,6 +725,7 @@ impl Render for Shell {
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
+            .children(viewer)
     }
 }
 

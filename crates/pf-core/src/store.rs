@@ -1443,6 +1443,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.chat.previews.insert(a.url, v);
             }
             ServerMsg::Jams { jams } => self.jam.list(jams),
+            ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
             ServerMsg::Board { sounds } => self.room.board = sounds,
             ServerMsg::Sounds(a) => {
                 if let Some(v) = self.room.sounds.as_mut().filter(|v| v.q == a.q) {
@@ -1601,6 +1602,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.mine.extend(f.mine.unwrap_or_default());
         self.set_channels(&f.channels, &f.topics);
         self.history(f.history, true);
+        self.chat.emoji = f.emoji;
         // ids are the welcome's keys; one that isn't a number is no member of ours
         let by_id = |k: String| k.parse().ok().map(MemberId);
         self.pics
