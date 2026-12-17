@@ -2116,6 +2116,11 @@ impl JamView {
                     "Join with the next part (Ctrl/⌘ + J)",
                     |s, sel, _| join_ops(s, sel),
                 ))
+                .children(
+                    (picked.len() == 1)
+                        .then(|| self.rebounce_button(first_t, first, cx))
+                        .flatten(),
+                )
                 .child(btn("jam-copy", "Copy", "Copy (Ctrl/⌘ + C)").on_click(cx.listener(|s, _, _, cx| s.copy(cx))))
                 .when(!self.copied.is_empty(), |d| {
                     d.child(

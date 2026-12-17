@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
 use pf_core::jam::together::Grid;
 use pf_core::{MixerCommand, MixerVm};
-use pf_engine::{JamArmTake, JamHandle, JamPiece, JamTrack, Request};
+use pf_engine::{JamArmTake, JamHandle, JamPiece, JamRender, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
@@ -211,6 +211,11 @@ impl Player {
         (self.engine.as_ref())
             .and_then(|e| e.strip_level(strip))
             .map_or(0.0, |l| l.peak)
+    }
+
+    /// Rebounce: a file through a strip's rack, offline (answered on the disk).
+    pub fn render(&self, r: JamRender) {
+        self.send(&Request::JamRender(r));
     }
 
     fn send(&self, r: &Request) {

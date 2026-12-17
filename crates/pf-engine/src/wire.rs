@@ -142,6 +142,9 @@ pub enum Request {
         /// From and to, in samples.
         span: Option<(f64, f64)>,
     },
+    /// Rebounce (#1134): strip `strip`'s rack, as it sounds now, rendered offline from a file into a new one,
+    /// apart from the live strip. Answered on the disk: `out` once whole, or `<out>.err` saying why not.
+    JamRender(JamRender),
     /// The metronome on the monitor pair (never in a take or the call): on while `on`, and always through a
     /// count-in. Beats from sample 0, the first of each bar higher.
     JamClick {
@@ -247,6 +250,23 @@ pub struct OutputSpec {
     pub id: String,
     /// The pair's first output (one output gets both sides mixed).
     pub first_output: usize,
+}
+
+/// What a rebounce renders.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JamRender {
+    /// The strip whose rack (its slots not bypassed, in order) it runs through.
+    pub strip: usize,
+    /// A 48 kHz audio file (mono or stereo).
+    pub source: PathBuf,
+    /// Its first frame.
+    pub from: u64,
+    /// Frames of it.
+    pub length: u64,
+    /// Frames of silence after, for the rack's tails.
+    pub tail: u64,
+    /// The 24-bit stereo WAV it makes (a new file).
+    pub out: PathBuf,
 }
 
 /// One armed strip.
