@@ -40,7 +40,10 @@ const DIFFERENT = {
   eeLimited: { host: false, worker: true },
   // the Offline list (#610) is of signed-in accounts; host.ts checks no signed identities yet (#549), so it has no
   // accounts to list: its welcome has no offline, and the app then shows everyone under Online (no Guests or Offline)
-  offline: { host: false, worker: true }
+  offline: { host: false, worker: true },
+  // the daily write budget (worker.ts ADDR_WRITES): the room server's and pf-relay's (rows 346-347); host.ts has none.
+  // A key with a relay value is read for pf-relay, else the host's.
+  writeCap: { host: false, relay: true, worker: true }
   // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
   // account's identity (privateServer); host.ts never does, on purpose: Host is how everyone else runs rooms. Both run
   // here without the secret, so they agree; accounts.test.js checks the private server.
@@ -276,6 +279,17 @@ const cases = {
     assert.deepEqual((await again.next('read')).reads, { general: t, random: t }); // its own message after the welcome
     const other = await member(s, 'dave', { ownerKey: 'd'.repeat(30) });
     await nothing(other, 'read'); // nothing read yet: none
+  },
+  'the daily write budget: past 1000 writes a UTC day an address gets the notice (a read nothing); the admin app on a host is exempt': async (s, D) => {
+    const [a, b] = await adminAndMember(s);
+    for (let i = 0; i < 1000; i++) b.send({ t: 'read', reads: {} });
+    b.send({ t: 'chat', channel: 'general', text: 'one too many', nonce: 'n1' });
+    if (D.writeCap) assert.deepEqual(await b.next('notice', 10000), { t: 'notice', text: 'Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.', nonce: 'n1' });
+    else await until(b, 'chat', (m) => m.msg.text === 'one too many');
+    a.send({ t: 'chat', channel: 'general', text: 'the admin', nonce: 'n2' });
+    // a host's own app (every loopback socket's admin there) is exempt; on the room server alice shares bob's address
+    if (D.everyoneAdmin) await until(a, 'chat', (m) => m.msg.text === 'the admin');
+    else assert.equal((await a.next('notice', 10000)).nonce, 'n2');
   },
   'join: 5 wrong passwords lock that address out for a minute, even with the right one': async (s) => {
     await member(s, 'alice'); // the room server's first join sets the password
@@ -1225,7 +1239,7 @@ for (const [backend, server] of Object.entries(SERVERS)) {
       await room?.close();
       room = undefined;
     });
-    const D = Object.fromEntries(Object.entries(DIFFERENT).map(([k, v]) => [k, v[backend === 'relay' ? 'host' : backend]]));
+    const D = Object.fromEntries(Object.entries(DIFFERENT).map(([k, v]) => [k, v[backend === 'relay' && !('relay' in v) ? 'host' : backend]]));
     for (const [name, c] of Object.entries(cases)) {
       const { run, todo } = typeof c === 'function' ? { run: c } : c; // todo: { backend: the difference found, not intended }
       test(name, { timeout: 20000, todo: todo?.[backend === 'relay' ? 'host' : backend] }, async () => {

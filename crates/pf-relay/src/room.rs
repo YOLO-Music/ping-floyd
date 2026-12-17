@@ -27,6 +27,20 @@ pub enum Out {
 const WAITING_MAX: usize = 16;
 const IDLE_MS: u64 = 75_000;
 const HOSTED_ACCESS: &str = "A hosted room uses its password: share it to invite someone.";
+/// A room nobody joins for 90 days is deleted (its chat, songs and settings), as the room server's (worker.ts IDLE_MS).
+pub const ROOM_IDLE_MS: u64 = 90 * DAY_MS;
+const DAY_MS: u64 = 86_400_000;
+/// An address's writes a UTC day in this room (worker.ts ADDR_WRITES): a join is one, a wrong password WRONG_COST.
+pub const ADDR_WRITES: u32 = 1000;
+const WRONG_COST: u32 = 10;
+pub const WRITES_FULL: &str =
+    "Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.";
+/// Messages that may write, each one of the sender's budget (worker.ts WRITES), bar FREE's `t:do`.
+const WRITES: [&str; 15] = [
+    "chat", "forward", "react", "edit", "delete", "pin", "vote", "avatar", "profile", "event", "board", "emoji", "jam",
+    "admin", "read",
+];
+const FREE: [&str; 3] = ["jam:open", "admin:kick", "admin:ban"];
 
 /// The wire gate: every outgoing message is a `pf-proto` `ServerMsg`, so a message the proto doesn't know never leaves.
 fn wire(v: &Value) -> Option<String> {
@@ -144,6 +158,13 @@ pub struct Room {
     jam_dir_gone: bool,
     jam_gen: u64,
     pub dirty: bool,
+    /// When someone last joined (ms), kept as `!lastJoin`: 90 days after it the room is deleted.
+    last_join: u64,
+    /// Each address's writes today: lockoutKey -> (UTC day, count).
+    // shortcut: in memory, so a restart of the host forgets today's counts; store them if a flooder ever restarts it
+    writes: HashMap<String, (u64, u32)>,
+    /// The time in ms; tests set their own.
+    pub clock: fn() -> u64,
 }
 
 fn loopback(ip: &str) -> bool {
@@ -181,10 +202,14 @@ impl Room {
             jam_dir_gone: false,
             jam_gen: 0,
             dirty: false,
+            last_join: now_ms(),
+            writes: HashMap::new(),
+            clock: now_ms,
         };
         if let Some(Value::Object(mut l)) = loaded {
             room.load(&mut l);
         }
+        room.expire_idle();
         room
     }
 
@@ -224,6 +249,10 @@ impl Room {
                 let map = reads_of(Some(&v), &|_| true, now_ms()).into_iter().collect();
                 self.reads.insert(who, map);
             }
+        }
+        // a room from before `!lastJoin` starts its 90 days now
+        if let Some(t) = take(l, "!lastJoin").and_then(|v| v.as_u64()) {
+            self.last_join = t;
         }
         if let Some(Value::Array(b)) = take(l, "!bans") {
             self.bans = b.into_iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
@@ -273,6 +302,7 @@ impl Room {
         let mut bans: Vec<&String> = self.bans.iter().collect();
         bans.sort();
         o.insert("!bans".into(), json!(bans));
+        o.insert("!lastJoin".into(), json!(self.last_join));
         Value::Object(o).to_string()
     }
 
@@ -326,7 +356,7 @@ impl Room {
         self.send(id, &v);
     }
     fn ration(&mut self, kind: &'static str, key: &str, l: Limit) -> Option<&'static str> {
-        limited(self.times.entry(kind).or_default(), key, l, now_ms())
+        limited(self.times.entry(kind).or_default(), key, l, (self.clock)())
     }
     /// A ration the host's own app (loopback admin) is exempt from.
     fn limit(&mut self, kind: &'static str, id: u32, l: Limit, key: Option<&str>) -> Option<&'static str> {
@@ -403,7 +433,7 @@ impl Room {
             let _ = tx.send(Out::Kill);
             return;
         }
-        let now = now_ms();
+        let now = (self.clock)();
         self.conns.insert(
             conn,
             Conn {
@@ -431,7 +461,7 @@ impl Room {
 
     /// Sockets that went silent, or never joined, are dropped.
     pub fn sweep(&mut self) {
-        let now = now_ms();
+        let now = (self.clock)();
         for c in self.conns.values() {
             if now.saturating_sub(c.seen) > IDLE_MS || (!c.joined && now.saturating_sub(c.opened) > JOIN_WAIT_MS) {
                 let _ = c.tx.send(Out::Kill);
@@ -440,6 +470,41 @@ impl Room {
         for t in self.times.values_mut() {
             t.retain(|_, v| v.last().is_some_and(|&t| now.saturating_sub(t) < 3_600_000));
         }
+        let day = now / DAY_MS;
+        self.writes.retain(|_, w| w.0 == day);
+        self.expire_idle();
+    }
+
+    /// 90 days after the last join the room is deleted (worker.ts alarm): everything it keeps goes, and a stranger's
+    /// socket that never joined goes with it. Members here keep it (their join was its last).
+    fn expire_idle(&mut self) {
+        let now = (self.clock)();
+        if now.saturating_sub(self.last_join) < ROOM_IDLE_MS {
+            return;
+        }
+        self.last_join = now;
+        self.dirty = true;
+        if !self.members.is_empty() {
+            return;
+        }
+        for c in self.conns.values() {
+            let _ = c.tx.send(Out::Close);
+        }
+        self.erase();
+    }
+
+    /// An address's write budget today (worker.ts spend): `cost` more, or why not.
+    fn spend(&mut self, ip: &str, cost: u32) -> Option<&'static str> {
+        let day = (self.clock)() / DAY_MS;
+        let w = self.writes.entry(ip.to_string()).or_insert((day, 0));
+        if w.0 != day {
+            *w = (day, 0);
+        }
+        if w.1 >= ADDR_WRITES {
+            return Some(WRITES_FULL);
+        }
+        w.1 = w.1.saturating_add(cost);
+        None
     }
 
     fn forget(&mut self, id: u32) {
@@ -449,7 +514,7 @@ impl Room {
                 t.remove(&key);
             }
         }
-        let old = now_ms().saturating_sub(60_000);
+        let old = (self.clock)().saturating_sub(60_000);
         if let Some(t) = self.times.get_mut("joinTimes") {
             t.retain(|_, v| v.last().is_some_and(|&t| t > old));
         }
@@ -461,7 +526,7 @@ impl Room {
 
     /// A text frame from a socket.
     pub fn frame(&mut self, conn: u64, raw: &str) {
-        let now = now_ms();
+        let now = (self.clock)();
         let Some(c) = self.conns.get_mut(&conn) else { return };
         c.seen = now;
         if raw == "ping" {
@@ -480,10 +545,38 @@ impl Room {
                 if self.members.get(&id).is_none_or(|m| m.conn != conn) {
                     return; // removed by an admin (its socket is closing), or its id resumed on a newer socket
                 }
+                if let Some(e) = self.over_budget(id, &msg) {
+                    let t = str_of(msg.get("t"));
+                    // a read in the background: no notice
+                    if t == "jam"
+                        && let Some(req) = int_of(msg.get("req"))
+                    {
+                        self.send(id, &json!({"t": "jamTicket", "req": req, "error": e}));
+                    } else if t != "read" {
+                        self.notice(id, e, nonce_of(&msg).as_deref());
+                    }
+                    return;
+                }
                 self.message(id, &msg);
             }
         }
         self.dirty = true;
+    }
+
+    /// A message that writes spends one of its address's budget; the host's own app (its loopback admin) is exempt, as
+    /// from every limit here.
+    fn over_budget(&mut self, id: u32, msg: &Value) -> Option<&'static str> {
+        let t = str_of(msg.get("t"));
+        let free = msg
+            .get("do")
+            .and_then(Value::as_str)
+            .is_some_and(|d| FREE.contains(&format!("{t}:{d}").as_str()));
+        let m = self.members.get(&id)?;
+        if !WRITES.contains(&t) || free || (m.admin && loopback(&m.ip)) {
+            return None;
+        }
+        let ip = m.ip.clone();
+        self.spend(&ip, 1)
     }
 
     fn resume_ok(&self, asked: Option<&Value>) -> Option<u32> {
@@ -508,7 +601,7 @@ impl Room {
         let Some(ip) = self.conns.get(&conn).map(|c| c.ip.clone()) else {
             return;
         };
-        let now = now_ms();
+        let now = (self.clock)();
         let fail = self.fails.get(&ip).copied().unwrap_or((0, 0));
         let error = |s: &str| json!({"t": "error", "msg": s});
         if self.bans.contains(&ip) {
@@ -527,8 +620,17 @@ impl Room {
         {
             return self.close_out(conn, &error(e));
         }
+        // every join writes (worker.ts: its resume row, the alarm), a resume too; loopback is exempt, as from the ration
+        if !loopback(&ip)
+            && let Some(e) = self.spend(&ip, 1)
+        {
+            return self.close_out(conn, &error(e));
+        }
         let given = msg.get("password").and_then(Value::as_str).unwrap_or("");
         if !self.open && !bool::from(hash(given).ct_eq(&hash(&self.password))) {
+            if !loopback(&ip) {
+                let _ = self.spend(&ip, WRONG_COST - 1);
+            }
             let n = fail.0 + 1;
             self.fails.insert(
                 ip,
@@ -541,6 +643,7 @@ impl Room {
             return self.close_out(conn, &error("Wrong password"));
         }
         self.fails.remove(&ip);
+        self.last_join = now;
         let owner = jam::owner_key_of(msg.get("ownerKey"));
         let by_key = owner.as_deref().map(hex);
         let by_keys: Vec<String> = jam::owner_keys_of(msg.get("ownerKeysOld"))
@@ -1727,6 +1830,18 @@ impl Room {
         if !(m.admin && loopback(&m.ip)) {
             return Some("Only the host can delete a hosted room.".into());
         }
+        self.erase();
+        let v = json!({"t": "error", "msg": why, "code": "deleted"});
+        for m in self.members.values() {
+            m.text(wire(&v));
+            let _ = m.tx.send(Out::Close);
+        }
+        self.members.clear();
+        None
+    }
+
+    /// Everything the room keeps goes; it starts again from nothing (its password is the host's setting).
+    fn erase(&mut self) {
         self.tickets.clear();
         self.history = CHANNELS.iter().map(|c| ((*c).to_string(), vec![])).collect();
         self.jams.clear();
@@ -1743,14 +1858,9 @@ impl Room {
         self.bans.clear();
         self.jam_dir_gone = true;
         self.jam_gen += 1;
-        let v = json!({"t": "error", "msg": why, "code": "deleted"});
-        for m in self.members.values() {
-            m.text(wire(&v));
-            let _ = m.tx.send(Out::Close);
-        }
-        self.members.clear();
         self.resumes.clear();
-        None
+        self.fails.clear();
+        self.writes.clear();
     }
 
     // ---------- jam room
