@@ -12,15 +12,18 @@ use crate::rules::{
 
 /// What the HTTP side asks of the room.
 pub enum HttpEvent {
-    /// An upload's ticket: one use.
+    /// An upload's ticket: one use. A used one answers with its blob (a retry whose answer was lost, #1078).
     Ticket {
         ticket: String,
-        reply: oneshot::Sender<Result<(Value, u64), (u16, String)>>,
+        reply: oneshot::Sender<Result<TicketAnswer, (u16, String)>>,
     },
+    /// An upload that didn't land (or was cut off): its retry asks a new ticket.
+    Failed { ticket: String },
     /// May this key download jam audio (a connected member's)?
     Key { key: String, reply: oneshot::Sender<bool> },
     /// An upload's bytes are on disk as `blob`.
     Landed {
+        ticket: String,
         up: Value,
         blob: String,
         generation: u64,
@@ -28,7 +31,30 @@ pub enum HttpEvent {
     },
 }
 
+/// What a ticket's POST gets.
+pub enum TicketAnswer {
+    /// A fresh ticket: the upload it announced, and the room generation it was asked in.
+    Fresh(Value, u64),
+    /// A used ticket whose upload landed: its blob again.
+    Landed(String),
+}
+
+/// The most used tickets kept for retries (the oldest go first).
+const LANDED_MAX: usize = 1000;
+
 impl Room {
+    /// A used ticket's blob; `""` while its upload is under way. Oldest out past `LANDED_MAX`.
+    fn mark_landed(&mut self, ticket: &str, blob: &str) {
+        if self.landed.insert(ticket.to_string(), blob.to_string()).is_none() {
+            self.landed_order.push_back(ticket.to_string());
+        }
+        while self.landed_order.len() > LANDED_MAX {
+            if let Some(old) = self.landed_order.pop_front() {
+                self.landed.remove(&old);
+            }
+        }
+    }
+
     fn riffs(&self) -> Vec<Value> {
         jam::riffs_in(
             &self
@@ -239,22 +265,42 @@ impl Room {
             }
             HttpEvent::Ticket { ticket, reply } => {
                 let r = match self.tickets.remove(&ticket) {
-                    None => Err((403, "That upload ticket was used, or is unknown.".to_string())),
+                    None => match self.landed.get(&ticket).map(String::as_str) {
+                        Some("") => Err((409, "That upload is still on its way.".to_string())),
+                        Some(blob) => Ok(TicketAnswer::Landed(blob.to_string())),
+                        None => Err((403, "That upload ticket was used, or is unknown.".to_string())),
+                    },
                     Some(up) if up.get("until").and_then(Value::as_u64).is_none_or(|u| now_ms() > u) => {
                         Err((403, "That upload ticket expired.".to_string()))
                     }
-                    Some(up) => Ok((up, self.jam_gen)),
+                    Some(up) => {
+                        self.mark_landed(&ticket, ""); // under way: a retry meanwhile waits (409)
+                        Ok(TicketAnswer::Fresh(up, self.jam_gen))
+                    }
                 };
                 let _ = reply.send(r);
             }
+            HttpEvent::Failed { ticket } => self.forget_landed(&ticket),
             HttpEvent::Landed {
+                ticket,
                 up,
                 blob,
                 generation,
                 reply,
             } => {
-                let _ = reply.send(self.landed(&up, &blob, generation));
+                let r = self.landed(&up, &blob, generation);
+                match &r {
+                    Ok(()) => self.mark_landed(&ticket, &blob),
+                    Err(_) => self.forget_landed(&ticket), // nothing landed: a retry asks a new ticket
+                }
+                let _ = reply.send(r);
             }
+        }
+    }
+
+    fn forget_landed(&mut self, ticket: &str) {
+        if self.landed.remove(ticket).is_some() {
+            self.landed_order.retain(|t| t != ticket);
         }
     }
 

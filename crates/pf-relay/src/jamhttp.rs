@@ -16,7 +16,7 @@ use crate::{
     server::{Event, Shared},
 };
 
-pub use crate::room::HttpEvent;
+pub use crate::room::{HttpEvent, TicketAnswer};
 
 pub fn on_event(room: &mut Room, e: HttpEvent) {
     room.http_event(e);
@@ -49,6 +49,22 @@ fn no(status: u16, error: &str) -> Response {
             error: Some(error.into()),
         },
     )
+}
+
+/// An upload under way: if its request is dropped or fails before landing, the room is told so a retry asks a new ticket.
+struct Pending {
+    tx: tokio::sync::mpsc::UnboundedSender<Event>,
+    ticket: String,
+    armed: bool,
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.tx.send(Event::Http(HttpEvent::Failed {
+                ticket: std::mem::take(&mut self.ticket),
+            }));
+        }
+    }
 }
 
 async fn ask<T>(shared: &Shared, make: impl FnOnce(oneshot::Sender<T>) -> HttpEvent) -> Option<T> {
@@ -98,10 +114,30 @@ pub async fn handle(req: Request, shared: Shared) -> Response {
     let Some(ticket) = id_at_end(&path, "/jam/").filter(|_| req.method() == Method::POST) else {
         return no(404, "Not found.");
     };
-    let (up, generation) = match ask(&shared, |reply| HttpEvent::Ticket { ticket, reply }).await {
-        Some(Ok(t)) => t,
+    let (up, generation) = match ask(&shared, |reply| HttpEvent::Ticket {
+        ticket: ticket.clone(),
+        reply,
+    })
+    .await
+    {
+        Some(Ok(TicketAnswer::Fresh(up, generation))) => (up, generation),
+        // a retry of an upload whose answer was lost (#1078): its blob, never a second copy
+        Some(Ok(TicketAnswer::Landed(blob))) => {
+            return reply(
+                200,
+                &UploadAnswer {
+                    blob: Some(blob),
+                    error: None,
+                },
+            );
+        }
         Some(Err((s, e))) => return no(s, &e),
         None => return no(500, "Couldn't save the recording on the host."),
+    };
+    let mut pending = Pending {
+        tx: shared.tx.clone(),
+        ticket: ticket.clone(),
+        armed: true,
     };
     let size = up.get("size").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
     let announced = req
@@ -124,7 +160,9 @@ pub async fn handle(req: Request, shared: Shared) -> Response {
         let _ = tokio::fs::remove_file(&file).await;
         return no(s, &e);
     }
+    pending.armed = false; // the room settles the ticket from here
     match ask(&shared, |reply| HttpEvent::Landed {
+        ticket,
         up,
         blob: blob.clone(),
         generation,
