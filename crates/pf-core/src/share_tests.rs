@@ -349,6 +349,15 @@ async fn flip_switches_cameras_and_a_failed_switch_goes_back() {
     let vm = h.settle().await;
     assert!(vm.camera.is_none());
     assert_eq!(vm.notice.as_deref(), Some("Your camera stopped."));
+
+    // a share ending later doesn't tell it again
+    h.send(ShareCommand::OpenPicker).await;
+    h.send(ShareCommand::PickSource(SourceId("win1".into()))).await;
+    h.send(ShareCommand::GoLive).await;
+    drop(h.fake.script.lock().unwrap().ends.pop());
+    let vm = h.settle().await;
+    assert!(vm.screen.is_none());
+    assert_eq!(vm.notice, None);
 }
 
 #[tokio::test]

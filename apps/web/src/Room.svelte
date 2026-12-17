@@ -1,0 +1,266 @@
+<script>
+  // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
+  // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
+  import { tick } from 'svelte';
+  import { core, session, send, me, join, savedRooms, forgetRoom } from './core.svelte.js';
+  import { ui } from './page.svelte.js';
+  import Chat from './Chat.svelte';
+  import Voice from './Voice.svelte';
+  import People from './People.svelte';
+  import Sheet from './Sheet.svelte';
+
+  const self = $derived(me());
+  const here = $derived(self && self.voice !== false ? self.voice : null);
+  const channels = $derived(core.chat.channels);
+  const news = $derived(channels.some((c) => c.unread > 0) || core.chat.dms.some((d) => d.unread > 0));
+  const dm = $derived(ui.view.kind === 'dm' ? core.chat.dms.find((d) => d.with === ui.view.with) : null);
+  const rooms = $derived(savedRooms());
+
+  // a channel that's gone (or none picked yet): the first one
+  $effect(() => {
+    if (ui.view.kind === 'channel' && channels.length && !channels.some((c) => c.name === ui.view.name)) ui.view = { kind: 'channel', name: channels[0].name };
+    if (ui.view.kind === 'dm' && !dm && core.chat.dms.length === 0) ui.view = { kind: 'channel', name: channels[0]?.name ?? '' };
+  });
+
+  const title = $derived(
+    ui.phone && ui.tab !== 'chat' ? (ui.tab === 'voice' ? (here ?? 'Voice') : ui.tab === 'jams' ? 'Jams' : 'People') : dm ? dm.name : `# ${ui.view.name}`
+  );
+
+  // --- the drawer (phones): ☰ or a swipe right from the left edge opens it; the scrim, a swipe left, Escape or a pick
+  // closes it. Open, it has the focus and what's behind it is inert; closed with the focus inside, ☰ gets it back.
+  let menuBtn = $state();
+  let drawer = $state();
+  async function openDrawer() {
+    ui.drawer = true;
+    await tick();
+    drawer?.querySelector('button')?.focus();
+  }
+  function closeDrawer() {
+    const inside = drawer?.contains(document.activeElement);
+    ui.drawer = false;
+    if (inside) tick().then(() => menuBtn?.focus());
+  }
+  let edge = null;
+  function ontouchstart(e) {
+    const t = e.touches[0];
+    edge = ui.phone && (ui.drawer || t.clientX < 24) ? { x: t.clientX, y: t.clientY } : null;
+  }
+  function ontouchmove(e) {
+    if (!edge) return;
+    const t = e.touches[0],
+      dx = t.clientX - edge.x;
+    if (Math.abs(t.clientY - edge.y) > Math.abs(dx)) return (edge = null); // a scroll
+    if (e.cancelable) e.preventDefault(); // the browser's own Back swipe must not take it
+    if (!ui.drawer && dx > 40) (edge = null), openDrawer();
+    else if (ui.drawer && dx < -40) (edge = null), closeDrawer();
+  }
+  $effect(() => {
+    addEventListener('touchstart', ontouchstart, { passive: true });
+    addEventListener('touchmove', ontouchmove, { passive: false });
+    const esc = (e) => e.key === 'Escape' && ui.drawer && closeDrawer();
+    addEventListener('keydown', esc);
+    return () => {
+      removeEventListener('touchstart', ontouchstart);
+      removeEventListener('touchmove', ontouchmove);
+      removeEventListener('keydown', esc);
+    };
+  });
+
+  // picks in the drawer (or the sidebar on a computer)
+  function pickChannel(name) {
+    ui.view = { kind: 'channel', name };
+    ui.tab = 'chat';
+    closeDrawer();
+  }
+  function pickDm(id) {
+    ui.view = { kind: 'dm', with: id };
+    ui.tab = 'chat';
+    closeDrawer();
+  }
+  // a voice channel: in a call it switches; out of one it only previews (its Join focused on the Voice tab)
+  function pickVoice(c) {
+    if (here) send('setVoice', c);
+    else ui.preview = c;
+    ui.tab = 'voice';
+    closeDrawer();
+  }
+  function switchRoom(r) {
+    closeDrawer();
+    if (r.address === session.address) return;
+    try {
+      join(r.address, localStorage.name ?? '', r.password ?? '');
+    } catch {
+      forgetRoom(r.address); // saved by an older app and not joinable from a browser
+    }
+  }
+  function leaveRoom() {
+    closeDrawer();
+    send('leave');
+  }
+
+  // the message box on a phone: the app fits above the keyboard (iPhone Safari doesn't shrink the page for it)
+  let height = $state(null);
+  $effect(() => {
+    const vv = window.visualViewport;
+    if (!vv || !ui.phone || !ui.typing) return (height = null);
+    const fit = () => (height = `${vv.height}px`);
+    fit();
+    vv.addEventListener('resize', fit);
+    return () => vv.removeEventListener('resize', fit);
+  });
+
+  // ⋯ (Pinned messages, Mentions) and Search
+  let more = $state(null); // null | 'menu' | 'pins' | 'mentions'
+  let searching = $state(false);
+  let q = $state('');
+  const pins = $derived(channels.find((c) => c.name === ui.view.name)?.pins ?? []);
+  const mentions = $derived(channels.flatMap((c) => c.messages.filter((m) => m.mentionsMe).map((m) => ({ ...m, channel: c.name }))));
+  function showPins() {
+    send('pins', { channel: ui.view.name });
+    more = 'pins';
+  }
+  function search(e) {
+    e.preventDefault();
+    if (q.trim().length >= 2) send('search', { q: q.trim() });
+  }
+  const mic = (muted, deafened) => send('setMic', { muted, deafened });
+  const tabs = [
+    ['chat', 'Chat'],
+    ['voice', 'Voice'],
+    ['jams', 'Jams'],
+    ['people', 'People']
+  ];
+</script>
+
+<div class="app" style:height>
+  {#if ui.phone && ui.drawer}<div class="scrim drawer-scrim" onclick={closeDrawer} role="presentation"></div>{/if}
+  <div class="drawer" class:open={ui.drawer} bind:this={drawer} inert={ui.phone && !ui.drawer} aria-label="Rooms and channels">
+    <nav class="rail" aria-label="Rooms">
+      {#each rooms as r (r.address)}
+        <button class="room-icon" class:here={r.address === session.address} aria-label={r.address} title={r.address} onclick={() => switchRoom(r)}
+          >{r.address.slice(0, 2).toUpperCase()}</button
+        >
+      {/each}
+      <button class="room-icon add" aria-label="Join another room" onclick={leaveRoom}>+</button>
+    </nav>
+    <aside class="sidebar">
+      <h2 class="room-name">{session.address}</h2>
+      <h3>Text channels</h3>
+      <ul>
+        {#each channels as c (c.name)}
+          <li>
+            <button class="chan" class:here={ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0} onclick={() => pickChannel(c.name)}>
+              # {c.name}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
+            </button>
+          </li>
+        {/each}
+      </ul>
+      {#if core.chat.dms.length}
+        <h3>Direct messages</h3>
+        <ul>
+          {#each core.chat.dms as d (d.with)}
+            <li>
+              <button class="chan" class:here={dm?.with === d.with} class:unread={d.unread > 0} onclick={() => pickDm(d.with)}>
+                @ {d.name}{#if d.unread}<span class="badge">{d.unread}</span>{/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <h3>Voice channels</h3>
+      <ul>
+        {#each core.room.voiceChannels as c (c)}
+          <li>
+            <button class="chan" class:here={here === c} onclick={() => pickVoice(c)}>🔊 {c}</button>
+            <ul class="in-voice-list">
+              {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}<li>{m.name}</li>{/each}
+            </ul>
+          </li>
+        {/each}
+      </ul>
+    </aside>
+  </div>
+
+  <div class="behind" inert={ui.phone && ui.drawer}>
+    <header class="top">
+      {#if ui.phone}
+        <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}>☰</button>
+      {/if}
+      <h1 class="title">{title}</h1>
+      {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
+      {#if !ui.phone || ui.tab === 'chat'}
+        <button class="icon" aria-label="Search" onclick={() => (searching = true)}>🔍</button>
+        <button class="icon" aria-label="More" onclick={() => (more = 'menu')}>⋯</button>
+      {/if}
+    </header>
+
+    <main class="main">
+      {#if !ui.phone || ui.tab === 'chat'}<Chat />{/if}
+      {#if ui.phone && ui.tab === 'voice'}<Voice />{/if}
+      {#if !ui.phone && (here || ui.preview)}<div class="voice-pane"><Voice /></div>{/if}
+      {#if ui.phone && ui.tab === 'jams'}
+        <section class="jams"><p class="empty">Jams aren't in the browser yet: open them in the desktop app.</p></section>
+      {/if}
+      {#if ui.phone && ui.tab === 'people'}<People />{/if}
+    </main>
+    {#if !ui.phone}<aside class="members"><People /></aside>{/if}
+
+    {#if here}
+      <div class="voice-bar" role="group" aria-label="Voice">
+        <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}>{self.muted ? '🎙̸' : '🎙'}</button>
+        <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}
+          >{self.deafened ? '🔇' : '🎧'}</button
+        >
+        <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}>📞</button>
+      </div>
+    {/if}
+
+    {#if ui.phone}
+      <nav class="tabs" aria-label="Sections">
+        {#each tabs as [id, label] (id)}
+          <button class="tab" class:dot={id === 'chat' && news} class:live={id === 'voice' && here} aria-current={ui.tab === id ? 'page' : undefined} onclick={() => (ui.tab = id)}
+            >{label}</button
+          >
+        {/each}
+      </nav>
+    {/if}
+  </div>
+</div>
+
+{#if more === 'menu'}
+  <Sheet label="More" onclose={() => (more = null)}>
+    <div class="rows">
+      <button onclick={showPins}>Pinned messages</button>
+      <button onclick={() => (more = 'mentions')}>Mentions</button>
+    </div>
+  </Sheet>
+{:else if more === 'pins' || more === 'mentions'}
+  <Sheet label={more === 'pins' ? 'Pinned messages' : 'Mentions'} onclose={() => (more = null)}>
+    <h2 class="sheet-title">{more === 'pins' ? 'Pinned messages' : 'Mentions'}</h2>
+    <ul class="found">
+      {#each more === 'pins' ? pins : mentions as m (m.key)}
+        <li><b>{m.name}</b> {m.text}</li>
+      {:else}
+        <li class="empty">{more === 'pins' ? 'Nothing pinned here.' : 'No mentions.'}</li>
+      {/each}
+    </ul>
+  </Sheet>
+{/if}
+
+{#if searching}
+  <Sheet label="Search" onclose={() => (searching = false)}>
+    <form class="search" onsubmit={search}>
+      <input bind:value={q} placeholder="Search messages" aria-label="Search messages" enterkeyhint="search" />
+      <button class="primary" type="submit">Search</button>
+    </form>
+    {#if core.chat.search}
+      <ul class="found">
+        {#if core.chat.search.loading}<li class="empty">Searching…</li>{/if}
+        {#if core.chat.search.error}<li class="empty">{core.chat.search.error}</li>{/if}
+        {#each core.chat.search.hits as h, i (i)}
+          <li><button class="hit" onclick={() => ((searching = false), pickChannel(h.channel))}><b>#{h.channel} · {h.name}</b> {h.text}</button></li>
+        {/each}
+      </ul>
+    {/if}
+  </Sheet>
+{/if}
