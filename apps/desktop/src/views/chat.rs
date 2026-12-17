@@ -34,6 +34,7 @@ struct RowCtx {
     rich: Entity<super::rich::Rich>,
     /// Who is here, for the bylines' pictures and styled names.
     people: Rc<pf_core::PeopleVm>,
+    riff: super::player::RiffNow,
     /// Files' cards: their downloads and ours.
     files: Rc<super::files::Cards>,
 }
@@ -416,6 +417,7 @@ impl Shell {
             this: cx.weak_entity(),
             rich: self.compose.rich.clone(),
             people: self.people.clone(),
+            riff: self.riff_now(),
             files: self.files_ui.cards.clone(),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
@@ -828,6 +830,9 @@ fn message_row(
     }
     if let Some(p) = &m.poll {
         row = row.child(poll_card(&this, channel, m, p));
+    }
+    if let Some(r) = &m.riff {
+        row = row.child(super::player::riff_card(r, &ctx.riff, &key, &this));
     }
     if let Some(f) = &m.file {
         row = row.child(super::files::file_card(m, f, &ctx.files, &this));

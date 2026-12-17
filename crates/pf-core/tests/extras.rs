@@ -39,7 +39,8 @@ fn roster(ids: &[(u32, &str)]) -> String {
 async fn next_json(s: &mut ServerEnd) -> Value {
     loop {
         let t = s.from_client.recv().await.unwrap();
-        if t != "ping" {
+        // the room clock's round trips (`{"t":"time"}`) go out after each welcome: not what these look for
+        if t != "ping" && !t.contains(r#""t":"time""#) {
             return serde_json::from_str(&t).unwrap();
         }
     }

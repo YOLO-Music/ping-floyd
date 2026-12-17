@@ -287,6 +287,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         "deafen" if lit => "headphone-off",
         "deafen" => "headphones",
         "leave-voice" => "phone-off",
+        "dock-soundboard" => "audio-lines",
         "dock-share" if lit => "screen-share-off",
         "dock-share" => "screen-share",
         "dock-camera" if lit => "video-off",
@@ -640,6 +641,7 @@ impl Shell {
             } else {
                 pf_core::ShareCommand::StopShare
             }),
+            CallAction::Soundboard => self.open_board(window, cx),
             CallAction::Camera(on) => self.share_cmd(if *on {
                 pf_core::ShareCommand::OpenCamera
             } else {

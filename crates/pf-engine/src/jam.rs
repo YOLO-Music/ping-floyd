@@ -70,6 +70,10 @@ pub(crate) enum Msg {
     Seek(f64),
     Loop(Option<(f64, f64)>),
     Click(Option<Click>),
+    /// Play from, heard at (ms since the epoch on this clock).
+    PlayAt(f64, f64),
+    /// The click for everyone.
+    Group(Option<Group>),
     /// How late the output is heard, in samples: taken off the playhead the app reads.
     Late(u64),
     /// The armed strips' taps, swapped into the engine; the old ones go back.
@@ -84,6 +88,16 @@ pub(crate) struct Click {
     on: bool,
     /// Samples a beat.
     beat: f64,
+    beats: u32,
+    level: f32,
+}
+
+/// The click for everyone: beats on a grid from `at` (ms since the epoch, this computer's clock), on while set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Group {
+    at: f64,
+    /// Milliseconds a beat.
+    beat_ms: f64,
     beats: u32,
     level: f32,
 }
@@ -212,6 +226,7 @@ pub(crate) struct Control {
     playing: bool,
     cycle: Option<(f64, f64)>,
     click: Option<Click>,
+    group: Option<Group>,
     rec: Arc<Recording>,
     /// Record requests sent, numbered.
     seq: u64,
@@ -248,6 +263,7 @@ impl Control {
             playing: false,
             cycle: None,
             click: None,
+            group: None,
             rec: Arc::default(),
             seq: 0,
             writer: None,
@@ -351,6 +367,25 @@ impl Control {
                 });
                 self.send(Msg::Click(self.click));
             }
+            Request::JamPlayAt { from, at } => {
+                self.playing = true;
+                self.send(Msg::PlayAt(from, at));
+            }
+            Request::JamGroupClick {
+                on,
+                at,
+                bpm,
+                beats,
+                level,
+            } => {
+                self.group = (on && at.is_finite() && bpm.is_finite() && bpm > 0.0).then(|| Group {
+                    at,
+                    beat_ms: 60_000.0 / bpm.clamp(20.0, 300.0),
+                    beats: beats.clamp(1, 12),
+                    level: level.clamp(0.0, 1.0) as f32,
+                });
+                self.send(Msg::Group(self.group));
+            }
             Request::JamSeek { to } => self.send(Msg::Seek(to)),
             Request::JamLoop { span } => {
                 self.cycle = span;
@@ -370,6 +405,7 @@ impl Control {
         }
         self.send(Msg::Loop(self.cycle));
         self.send(Msg::Click(self.click));
+        self.send(Msg::Group(self.group));
         self.send(Msg::Late(latency.output));
         let pos = pos as f64;
         self.send(if self.playing {
@@ -567,6 +603,12 @@ pub(crate) struct Player {
     /// The count-in left: the click alone, the playhead held.
     lead: u64,
     click: Option<Click>,
+    group: Option<Group>,
+    /// A play for everyone waiting for its moment: from, and when it is heard.
+    pending: Option<(f64, f64)>,
+    /// Frames rendered, and where this device's clock sat against the wall's at its first (see `heard_at`).
+    rendered: u64,
+    anchor: Option<f64>,
     /// How late the output is heard.
     late: u64,
     /// Where it last started playing, and the frames played since (both for the heard playhead across a wrap).
@@ -599,6 +641,10 @@ fn player_with(rec: Arc<Recording>) -> (Ends, Player) {
         cycle: None,
         lead: 0,
         click: None,
+        group: None,
+        pending: None,
+        rendered: 0,
+        anchor: None,
         late: 0,
         started: 0,
         run: 0,
@@ -645,8 +691,31 @@ impl Player {
 
     /// Mixes `frames` frames of the song and the click into the pair (when playing); the heard playhead after them
     /// and whether it plays.
-    pub(crate) fn render(
+    pub(crate) fn render(&mut self, l: Option<&mut [f32]>, r: Option<&mut [f32]>, frames: usize) -> (u64, bool) {
+        let t0 = self.heard_at(wall_ms());
+        let out = self.render_at(t0, l, r, frames);
+        self.rendered += frames as u64;
+        out
+    }
+
+    /// The wall time (ms since the epoch) at which this block's first frame is heard. The device's frames are the
+    /// clock; the wall time at a callback only says where they sit against it, and a late callback says too much, so
+    /// the anchor drops at once to an earlier reading and rises only slowly (a quiet low percentile of the jitter).
+    fn heard_at(&mut self, wall: f64) -> f64 {
+        let frames_ms = self.rendered as f64 / 48.0;
+        let off = wall - frames_ms;
+        let anchor = match self.anchor {
+            Some(a) if off >= a => a + (off - a) * 0.002,
+            _ => off,
+        };
+        self.anchor = Some(anchor);
+        anchor + frames_ms + self.late as f64 / 48.0
+    }
+
+    /// [`Self::render`] for a block whose first frame is heard at `t0` (ms since the epoch).
+    pub(crate) fn render_at(
         &mut self,
+        t0: f64,
         mut l: Option<&mut [f32]>,
         mut r: Option<&mut [f32]>,
         frames: usize,
@@ -654,10 +723,33 @@ impl Player {
         if self.tapping {
             self.rec.frames.fetch_add(frames as u64, Relaxed);
         }
+        if let Some(g) = self.group {
+            let c = Click {
+                on: true,
+                beat: g.beat_ms * 48.0,
+                beats: g.beats,
+                level: g.level,
+            };
+            let v0 = ((t0 - g.at) * 48.0).round() as i64;
+            wave(c, v0, frames, 0, &mut l, &mut r, false);
+        }
+        let mut done = 0;
+        if let Some((from, at)) = self.pending {
+            let first = ((at - t0) * 48.0).ceil();
+            if first < frames as f64 {
+                // its moment is in this block (or past: it starts at once, that much further on)
+                self.pending = None;
+                self.pos = sample(from + (-first).max(0.0));
+                self.lead = 0;
+                self.started = self.pos;
+                self.run = 0;
+                self.playing = true;
+                done = first.max(0.0) as usize;
+            }
+        }
         if !self.playing {
             return (self.pos, false);
         }
-        let mut done = 0;
         if self.lead > 0 {
             let n = self.lead.min(frames as u64);
             self.click_into(
@@ -724,27 +816,7 @@ impl Player {
         let Some(c) = self.click.filter(|c| c.on || counting) else {
             return;
         };
-        for k in 0..frames {
-            let v = v0 as f64 + k as f64;
-            let beat = (v / c.beat).floor();
-            let phase = v - beat * c.beat;
-            if phase >= CLICK_LEN {
-                continue;
-            }
-            let hz = if (beat as i64).rem_euclid(i64::from(c.beats)) == 0 {
-                1_500.0
-            } else {
-                1_000.0
-            };
-            let env = (1.0 - phase / CLICK_LEN).powi(2);
-            let s = c.level * (env * (phase * hz * std::f64::consts::TAU / 48_000.0).sin()) as f32;
-            if let Some(x) = left.as_deref_mut().and_then(|ch| ch.get_mut(offset + k)) {
-                *x += s;
-            }
-            if let Some(x) = right.as_deref_mut().and_then(|ch| ch.get_mut(offset + k)) {
-                *x += s;
-            }
-        }
+        wave(c, v0, frames, offset, left, right, counting);
     }
 
     fn take_messages(&mut self) {
@@ -761,13 +833,22 @@ impl Player {
                     }
                 }
                 Msg::Play(from, lead) => {
+                    self.pending = None;
                     self.pos = sample(from);
                     self.lead = sample(lead);
                     self.started = self.pos;
                     self.run = 0;
                     self.playing = true;
                 }
-                Msg::Stop => self.playing = false,
+                Msg::PlayAt(from, at) => {
+                    self.pending = Some((from, at));
+                    self.playing = false;
+                }
+                Msg::Group(g) => self.group = g,
+                Msg::Stop => {
+                    self.playing = false;
+                    self.pending = None;
+                }
                 Msg::Seek(to) => {
                     self.pos = sample(to);
                     self.started = self.pos;
@@ -788,6 +869,50 @@ impl Player {
             }
         }
     }
+}
+
+/// The click over `frames` frames from `offset`, its beat grid at `v0` (signed: a count-in before 0; any other
+/// grid starts at its first beat).
+fn wave(
+    c: Click,
+    v0: i64,
+    frames: usize,
+    offset: usize,
+    left: &mut Option<&mut [f32]>,
+    right: &mut Option<&mut [f32]>,
+    counting: bool,
+) {
+    for k in 0..frames {
+        let v = v0 as f64 + k as f64;
+        if v < 0.0 && !counting {
+            continue;
+        }
+        let beat = (v / c.beat).floor();
+        let phase = v - beat * c.beat;
+        if phase >= CLICK_LEN {
+            continue;
+        }
+        let hz = if (beat as i64).rem_euclid(i64::from(c.beats)) == 0 {
+            1_500.0
+        } else {
+            1_000.0
+        };
+        let env = (1.0 - phase / CLICK_LEN).powi(2);
+        let s = c.level * (env * (phase * hz * std::f64::consts::TAU / 48_000.0).sin()) as f32;
+        if let Some(x) = left.as_deref_mut().and_then(|ch| ch.get_mut(offset + k)) {
+            *x += s;
+        }
+        if let Some(x) = right.as_deref_mut().and_then(|ch| ch.get_mut(offset + k)) {
+            *x += s;
+        }
+    }
+}
+
+/// Milliseconds since the epoch, as the app's clock reads it.
+fn wall_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
 /// Adds song samples `[from, from + frames)` into the pair's frames from `offset` on.
@@ -964,6 +1089,77 @@ mod tests {
         assert!(
             l[150..].iter().all(|&x| x == 0.0),
             "the metronome off: no click once it plays"
+        );
+    }
+
+    /// A block of `n` frames heard from room-local time `t0` ms.
+    fn block_at(p: &mut super::Player, t0: f64, n: usize) -> (Vec<f32>, u64, bool) {
+        p.take_messages();
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        let (pos, on) = p.render_at(t0, Some(&mut l), Some(&mut r), n);
+        (l, pos, on)
+    }
+
+    #[test]
+    fn a_group_click_beats_on_its_grid_in_local_time_and_none_before_the_first() {
+        let (mut ends, mut p) = player();
+        // beats 10 ms (480 frames) apart from t = 1_000 ms
+        let g = super::Group {
+            at: 1_000.0,
+            beat_ms: 10.0,
+            beats: 4,
+            level: 0.5,
+        };
+        assert!(ends.tx.push(Msg::Group(Some(g))).is_ok());
+        p.take_messages();
+        // a block heard from 995 ms: its frame 240 is 1_000 ms, the first beat; before it, silence
+        let (l, _, on) = block_at(&mut p, 995.0, 1_000);
+        assert!(!on, "the song isn't playing");
+        assert!(l[..240].iter().all(|&x| x == 0.0), "nothing before beat 0");
+        assert!(l[241..260].iter().any(|x| x.abs() > 0.1), "beat 0 sounds at frame 240");
+        // the next beat is 480 frames on
+        assert!(l[721..740].iter().any(|x| x.abs() > 0.1), "beat 1 at frame 720");
+        // a second app 3 ms later by its clock hears the same beat 144 frames earlier in its block
+        let (l2, _, _) = block_at(&mut p, 998.0, 1_000);
+        assert!(l2[..96].iter().all(|&x| x == 0.0));
+        assert!(l2[97..120].iter().any(|x| x.abs() > 0.1), "beat 0 at frame 96");
+    }
+
+    #[test]
+    fn a_play_at_waits_for_its_moment_then_starts_mid_block_or_late_further_on() {
+        let (mut ends, mut p) = player();
+        let ones: Vec<f32> = vec![1.0; 100_000];
+        let t = track(vec![piece(vec![ones], 0, 0, 100_000)]);
+        assert!(ends.tx.push(Msg::Song(Arc::new(Song { tracks: vec![t] }))).is_ok());
+        assert!(ends.tx.push(Msg::PlayAt(2_000.0, 1_010.0)).is_ok());
+        let (l, _, on) = block_at(&mut p, 1_000.0, 240); // 5 ms: not yet
+        assert!(!on && l.iter().all(|&x| x == 0.0), "waits");
+        let (l, pos, on) = block_at(&mut p, 1_005.0, 480); // its 240th frame is 1_010 ms
+        assert!(on);
+        assert!(l[..240].iter().all(|&x| x == 0.0) && l[240] == 1.0, "starts mid-block");
+        assert_eq!(pos, 2_240, "from 2_000, 240 frames in");
+        // another PlayAt already 2 ms late: it starts at frame 0, 96 frames further on
+        assert!(ends.tx.push(Msg::PlayAt(2_000.0, 1_008.0)).is_ok());
+        let (l, pos, on) = block_at(&mut p, 1_010.0, 100);
+        assert!(on && l[0] == 1.0);
+        assert_eq!(pos, 2_000 + 96 + 100);
+    }
+
+    #[test]
+    fn the_anchor_drops_at_once_and_rises_slowly() {
+        let (_, mut p) = player();
+        let a = p.heard_at(1_000.0);
+        p.rendered += 480;
+        let late = p.heard_at(1_000.0 + 10.0 + 8.0); // a callback 8 ms late
+        assert!(
+            (late - (a + 10.0)).abs() < 0.05,
+            "a late callback barely moves it: {late} vs {a}"
+        );
+        p.rendered += 480;
+        let early = p.heard_at(1_000.0 + 20.0 - 1.0);
+        assert!(
+            (early - (a + 20.0 - 1.0)).abs() < 1e-9,
+            "an earlier reading wins at once"
         );
     }
 
