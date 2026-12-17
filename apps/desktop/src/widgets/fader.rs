@@ -1,4 +1,4 @@
-//! A strip's vertical fader in dB, 34 × 240 at any window size (fader.ts `uiFader`): drag, arrow keys (Alt or
+//! A strip's vertical fader in dB, 34 wide and as tall as its row (240, down to 60 in a short window) (fader.ts `uiFader`): drag, arrow keys (Alt or
 //! Option for fine steps), Page keys, a double-click back to 0 dB, and the screen-reader actions; its value text
 //! is the pill's (`−∞`, `+3.0 dB`). A meter can sit in it, drawn on the same scale.
 use std::cell::Cell;
@@ -16,8 +16,11 @@ use crate::mixer::look;
 pub const FLOOR_DB: f64 = -60.0;
 /// Its width and height.
 pub const FADER_W: f32 = 34.0;
-/// Its height.
+/// Its height when there is room: the row it sits in is this tall and may shrink to [`FADER_MIN`] (the fader, its scale
+/// and the meter beside it each fill that row).
 pub const FADER_H: f32 = 240.0;
+/// The least it shrinks to, so the mixer fits a 640 × 440 window without scrolling.
+pub const FADER_MIN: f32 = 60.0;
 /// The dB scale's width.
 pub const SCALE_W: f32 = 26.0;
 const STEP: f64 = 0.5;
@@ -137,7 +140,8 @@ pub fn fader(
         })
         .focus_visible(|s| s.shadow(vec![look::ring()]))
         .w(px(FADER_W))
-        .h(px(FADER_H))
+        .h_full()
+        .min_h(px(FADER_MIN))
         .flex_none()
         .relative()
         .rounded(px(5.))
@@ -258,7 +262,12 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
 /// one already kept is dropped, as fitFaders does.
 pub fn scale(max: f64) -> impl IntoElement {
     let muted = crate::palette::pal().muted;
-    let mut s = div().w(px(SCALE_W)).h(px(FADER_H)).flex_none().relative();
+    let mut s = div()
+        .w(px(SCALE_W))
+        .h_full()
+        .min_h(px(FADER_MIN))
+        .flex_none()
+        .relative();
     let mut last = f32::MIN;
     for (db, text) in [
         (6.0, "+6"),
@@ -273,7 +282,8 @@ pub fn scale(max: f64) -> impl IntoElement {
         if db > max {
             continue;
         }
-        let y = (1.0 - fraction(db, max) as f32) * FADER_H;
+        let at = 1.0 - fraction(db, max) as f32;
+        let y = at * FADER_H; // the labels kept are those that clear each other at full height
         if y - last < 12.0 {
             continue;
         }
@@ -283,7 +293,8 @@ pub fn scale(max: f64) -> impl IntoElement {
             .child(
                 div()
                     .absolute()
-                    .top(px(y - 6.))
+                    .top(gpui::relative(at))
+                    .mt(px(-6.))
                     .right(px(if zero { 11. } else { 8. }))
                     .text_size(px(10.))
                     .whitespace_nowrap()
@@ -293,7 +304,7 @@ pub fn scale(max: f64) -> impl IntoElement {
             .child(
                 div()
                     .absolute()
-                    .top(px(y))
+                    .top(gpui::relative(at))
                     .right_0()
                     .w(px(if zero { 9. } else { 5. }))
                     .h(px(1.))

@@ -30,6 +30,8 @@ pub struct Player {
     stems: Vec<(String, usize)>,
     /// The song the plan is of (its id).
     song: String,
+    /// The engines that had ended by themselves when the transport last looked.
+    ended: u32,
 }
 
 impl Player {
@@ -40,6 +42,7 @@ impl Player {
         strips: Option<watch::Receiver<MixerVm>>,
     ) -> Self {
         Self {
+            ended: engine.as_ref().map_or(0, JamHandle::ended),
             engine,
             mixer,
             strips,
@@ -206,6 +209,14 @@ impl Player {
             self.looped = span;
             self.send(&Request::JamLoop { span });
         }
+    }
+
+    /// Whether an engine ended by itself (a crash, a hang) since the last ask: the next starts stopped.
+    pub fn engine_died(&mut self) -> bool {
+        let Some(n) = self.engine.as_ref().map(JamHandle::ended) else {
+            return false;
+        };
+        std::mem::replace(&mut self.ended, n) != n
     }
 
     /// Where the engine plays, while it plays (a device that isn't open never does).

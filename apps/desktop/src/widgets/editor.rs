@@ -571,7 +571,12 @@ impl Editor {
                 if let (true, Some(f)) = (files, &self.on_paste_files) {
                     f(item, window, cx);
                 } else if let Some(t) = item.text() {
-                    self.insert(&t.replace("\r\n", "\n"), window, cx); // plain text only
+                    let plain = t.replace("\r\n", "\n");
+                    // rich text (a page, Word, Docs) pastes as markdown when that keeps more than the text; never as HTML
+                    let md = crate::platform::clipboard_html()
+                        .map(|h| pf_core::chat::paste::md_from_html(&h))
+                        .filter(|m| !m.is_empty() && *m != pf_core::chat::paste::tidy(&plain));
+                    self.insert(md.as_deref().unwrap_or(&plain), window, cx);
                 }
             }
             "all" => {
