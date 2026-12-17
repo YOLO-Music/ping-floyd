@@ -2,6 +2,7 @@
 
 mod asio;
 mod block;
+mod default_output;
 mod format;
 mod thread;
 mod wasapi;
@@ -9,7 +10,8 @@ mod wasapi;
 use pf_audio::{AudioCallback, StreamConfig};
 
 pub use asio::Asio;
-pub use wasapi::{Wasapi, WasapiMode};
+pub use default_output::{DefaultOutputWatch, watch_default_output};
+pub use wasapi::{Wasapi, WasapiMode, default_output};
 
 use crate::policy::{Attempt, Opened, open_first};
 use crate::{Backend, DeviceId, Error};

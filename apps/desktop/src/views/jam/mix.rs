@@ -104,6 +104,7 @@ impl JamView {
             loop {
                 cx.background_executor().timer(Duration::from_millis(33)).await;
                 let gone = this.update(cx, |s, cx| {
+                    s.end_for_everyone();
                     if s.mix.on && !s.mix.racks.is_empty() {
                         let (now, calm) = (Instant::now(), cx.reduce_motion());
                         for (k, m) in s.mix.meters.iter_mut().enumerate() {

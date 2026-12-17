@@ -418,6 +418,11 @@ try {
   check('Screen share: Stop share ends it for the friend too', (await b.until(`return !!$('.share .primary') && $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'false'`)) && (await a.until(`return !$('.voice-bar .share-btn').classList.contains('dot')`, 10000)));
   await b.key('Escape');
   // the mixer card (phone): A's own mic meter moves with the fake beep; Friends has B's dB fader and Mute for me
+  const mxMore = async (name) => {
+    await a.evaluate(`$('.mixer .more').click()`);
+    await a.until(`return !!$('.mixer [role=menuitem]')`);
+    await a.evaluate(`$$('.mixer [role=menuitem]').find((x) => x.textContent.trim() === '${name}').click()`);
+  };
   const live = `return __ctx.filter((c) => c.state !== 'closed').length`;
   const idle = await a.evaluate(live);
   await a.tap('.voice-bar .mixer-btn');
@@ -425,9 +430,11 @@ try {
   await a.key('Escape');
   check('Mixer: closed, the meter sleeps (its audio context is closed)', await a.until(`${live.replace('return ', 'return (')}) === ${idle}`), `${idle} -> ${await a.evaluate(live)}`);
   await a.tap('.voice-bar .mixer-btn');
-  check('Mixer: a sheet with Inputs and Friends segments and a To call card', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .card[aria-label="To call"]')`));
+  check('Mixer: a sheet with Inputs and Friends segments, the ⋯, and the input card (To call is under the ⋯)', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .more') && !!$('.mixer .card[aria-label=Voice]') && !$('.mixer .card[aria-label="To call"]')`));
   await a.evaluate(`window.__ramps = 0; const o = AudioParam.prototype.setTargetAtTime; AudioParam.prototype.setTargetAtTime = function (...x) { __ramps++; return o.apply(this, x); }`);
+  await mxMore('To call');
   check("Mixer: To call's peak readout shows the fake mic's level", await a.until(`const t = $('.mixer .peak')?.textContent ?? ''; return t.startsWith('Peak') && !t.includes('inf')`, 8000));
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check('Mixer: Trim is a dB fader on To call (+12.0 dB), kept per device', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && localStorage.trim === '12'`));
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 9; r.dispatchEvent(new Event('input', { bubbles: true }))`);
@@ -437,12 +444,14 @@ try {
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 24; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check("Mixer: a clip warning when the mic's peak hits full scale (the fake beep at +24 dB), and the meter turns red", await a.until(`return /^Clipping/.test($('.mixer .clip-warning')?.textContent.trim() ?? '') && !!$('.mixer .meter.clip')`, 10000));
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await a.evaluate(`$$('.mixer .chip').find((x) => x.textContent.trim() === 'Adjust').click()`);
+  await a.until(`return !!$('.mixer .toggle')`);
   await a.evaluate(`$('.mixer .toggle').click()`);
   check('Mixer: Auto level is a toggle; the Trim fader follows the rider (-12 to +24 dB) and is off, the manual Trim is kept', await a.until(`const o = $('.mixer .card output'); const v = parseFloat(o.textContent); return $('.mixer .toggle').getAttribute('aria-pressed') === 'true' && $('.mixer #trim').disabled && v !== 12 && v >= -12 && v <= 24 && localStorage.trim === '12' && localStorage.autoLevel === 'on'`, 15000), await a.evaluate(`return $('.mixer .card output').textContent`));
   check('Mixer: with Auto level on, the voice still flows to the friend', (await flow(b)).recv > 50);
   await a.evaluate(`$('.mixer .toggle').click()`);
   check('Mixer: Auto level off brings the manual Trim back (+12.0 dB)', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && !$('.mixer #trim').disabled && localStorage.autoLevel === 'off'`));
-  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
+  await mxMore('Scenes');
   check('Mixer: Scenes starts empty, with a name box and Save current', await a.until(`return $('.mixer .chips .empty')?.textContent.includes('No scenes') && !!$('.mixer input[aria-label="Scene name"]')`));
   await a.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'Loud'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
   check("Mixer: a saved scene is a chip, kept in pf-core's shape (a uuid, its name, the To call input with its trim)", await a.until(`const s = JSON.parse(localStorage.scenes ?? '[]')[0]; return $$('.mixer .chip.play').some((x) => x.textContent === 'Loud') && s?.name === 'Loud' && s.inputs[0].trim === 12 && /^[0-9a-f-]{36}$/.test(s.id)`));
@@ -456,10 +465,28 @@ try {
   await a.evaluate(`window.__t = []; const st = AudioParam.prototype.setTargetAtTime; AudioParam.prototype.setTargetAtTime = function (v, ...x) { __t.push(+v.toFixed(4)); return st.call(this, v, ...x); }; window.__swaps = 0; const rt = RTCRtpSender.prototype.replaceTrack; RTCRtpSender.prototype.replaceTrack = function (...x) { __swaps++; return rt.apply(this, x); }`);
   const ramps = () => a.evaluate(`return __t.slice(-5)`); // the graph's ramps in order: trim, left, right, Hear, Solo
   const mxSlide = (id, v) => a.evaluate(`const r = $('.mixer #${id}'); r.value = ${v}; r.dispatchEvent(new Event('input', { bubbles: true }))`);
-  const mxPress = (label) => a.evaluate(`$$('.mixer .toggle').find((x) => x.textContent.trim() === '${label}').click()`);
-  const mxPressed = (label) => a.evaluate(`return $$('.mixer .toggle').find((x) => x.textContent.trim() === '${label}').getAttribute('aria-pressed')`);
+  const mxPress = (label) => a.evaluate(`$$('.mixer .toggle, .mixer .actions .chip').find((x) => x.textContent.trim() === '${label}').click()`);
+  const mxPressed = (label) => a.evaluate(`return $$('.mixer .toggle, .mixer .actions .chip').find((x) => x.textContent.trim() === '${label}').getAttribute('aria-pressed')`);
   const mxOut = (id) => `$('.mixer #${id}').closest('.row').querySelector('output').textContent`;
-  check('Mixer (phone): an input card for the mic holds Trim, Auto level, Pan, Gate, Hear and Solo, all inside the 390 px screen', await a.until(`const c = $('.mixer .card[aria-label=Voice]'); const m = $('.mixer'); return !!c && ['#trim', '#pan'].every((s) => c.querySelector(s)) && ['Auto level', 'Gate', 'Hear', 'Solo'].every((l) => [...c.querySelectorAll('.toggle')].some((x) => x.textContent.trim() === l)) && m.scrollWidth <= m.clientWidth + 1`));
+  check('Mixer (phone): an input card for the mic holds Trim, Pan, Gate and Solo under Adjust, with Adjust, Send, Hear and Mute on it (44 px tall), all inside the 390 px screen', await a.until(`const c = $('.mixer .card[aria-label=Voice]'); const m = $('.mixer'); return !!c && ['#trim', '#pan'].every((s) => c.querySelector(s)) && ['Auto level', 'Gate', 'Solo'].every((l) => [...c.querySelectorAll('.toggle')].some((x) => x.textContent.trim() === l)) && ['Adjust', 'Send', 'Hear', 'Mute'].every((l) => [...c.querySelectorAll('.actions .chip')].some((x) => x.textContent.trim() === l && x.getBoundingClientRect().height >= 44 && !!x.querySelector('svg'))) && m.scrollWidth <= m.clientWidth + 1`));
+  const mxChip = (l) => `$$('.mixer .actions .chip').find((x) => x.textContent.trim() === '${l}')`;
+  await a.evaluate(`${mxChip('Adjust')}.click()`);
+  check('Adjust: a chip that closes and opens the settings (Auto level, Pan, Gate, Solo) under Trim', await a.until(`return $('.mixer .chip[aria-controls=adjust]').getAttribute('aria-expanded') === 'false' && !$('.mixer #pan')`));
+  await a.evaluate(`${mxChip('Adjust')}.click()`);
+  check('Adjust: opens them again', await a.until(`return !!$('.mixer #pan') && !!$('.mixer #adjust')`));
+  const swapsSend = await a.evaluate(`return __swaps`);
+  await mxPress('Send');
+  check('Send: off keeps the mic from friends (the sent track swaps to the silent graph), kept, and says Hear still plays it', (await a.until(`return localStorage.send === 'off' && __swaps > ${swapsSend} && $('.mixer .card[aria-label=Voice] .hint:last-child')?.textContent.startsWith('Send is off')`)) && (await mxPressed('Send')) === 'false');
+  await mxPress('Send');
+  check('Send: on again sends the mic direct (one more swap), kept', (await a.until(`return localStorage.send === 'on' && __swaps > ${swapsSend + 1}`)) && (await mxPressed('Send')) === 'true' && (await flow(b)).recv > 50);
+  await mxPress('Mute');
+  const muteOn = await a.until(`return $$('.mixer .actions .chip').find((x) => x.textContent.trim() === 'Mute').getAttribute('aria-pressed') === 'true' && !!$('.voice-bar [aria-label^=Unmute]')`);
+  await mxPress('Mute');
+  check('Mute: a chip on the card that mutes the call (the voice bar agrees), and unmutes', muteOn && (await a.until(`return !$('.voice-bar [aria-label^=Unmute]')`)));
+  await a.evaluate(`$('.mixer .more').click()`);
+  check('The ⋯ holds To call and Scenes, each 44 px tall', await a.until(`const m = $$('.mixer [role=menuitem]'); return m.map((x) => x.textContent.trim()).join() === 'To call,Scenes' && m.every((x) => x.getBoundingClientRect().height >= 44) && $('.mixer .more').getAttribute('aria-expanded') === 'true'`));
+  await a.evaluate(`$('.mixer .more').click()`);
+  await mxMore('To call');
   check('Protect: a lamp on To call, on by default, enabled (it loaded)', await a.evaluate(`const p = $('.mixer .card[aria-label="To call"] .toggle'); return p.textContent.trim() === 'Protect' && p.getAttribute('aria-pressed') === 'true' && !p.disabled && !!p.querySelector('svg')`));
   await mxPress('Protect');
   check('Protect: the lamp turns it off, saved', await a.until(`return localStorage.protect === 'off' && $('.mixer .card[aria-label="To call"] .toggle').getAttribute('aria-pressed') === 'false'`));
@@ -484,6 +511,7 @@ try {
     return { hot: peak(hot), quiet: quiet.every((v, i) => v === Math.fround(0.5 * Math.sin(i / 20))), shut: peak(shut.slice(24000)), open: peak(open.slice(24000)) }`);
   check('Protect: an offline render of +12 dBFS holds at -1 dBFS, the quiet part bit-exact', wk.hot <= 0.8914 && wk.hot > 0.88 && wk.quiet, JSON.stringify(wk));
   check("the gate's worklet keeps today's -50 dB threshold: -63 dB is closed (silence), -23 dB passes", wk.shut < 1e-4 && wk.open > 0.09, JSON.stringify(wk));
+  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   const swapsBefore = await a.evaluate(`return __swaps`);
   await mxPress('Gate');
   check('Gate: a toggle (off by default, kept) that opens its threshold slider (-50 dB) with a line on the live meter', await a.until(`return localStorage.gate === 'on' && $('.mixer #gate')?.value === '-50' && !!$('.mixer .meter .tick')`));
@@ -517,10 +545,11 @@ try {
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
   check("Output: a browser that can't move its output (no setSinkId) shows no picker", await a.until(`return !!$('.mixer .card') && !$('.mixer [role=group][aria-label^=Output]')`));
   await a.evaluate(`HTMLMediaElement.prototype.setSinkId = __sink; $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
-  await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
+  await mxMore('Scenes');
   await a.evaluate(`$$('.mixer .chip.play').find((x) => x.textContent === 'Louder').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   check('Mixer: loading the scene brings the trim back', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB'`));
-  await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
+  await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click()`);
+  await mxMore('Scenes');
   await a.evaluate(`$('.mixer [aria-label="Delete Louder"]').click()`);
   check('Mixer: a deleted scene is gone', await a.until(`return !!$('.mixer .chips .empty') && JSON.parse(localStorage.scenes).length === 0`));
   // a blocked or full storage: the write throws, the page says so once and keeps working
@@ -1089,15 +1118,70 @@ try {
       (await a.evaluate(`return /\\/jam\\/blob\\//.test(window.__plays[0].src) && !window.__plays[0].loop && !$$('.file-card .file-status').some((s) => /Downloading/.test(s.textContent))`))
   );
   check('web player: the room serves a file in ranges (206 with Content-Range, Accept-Ranges)', await a.evaluate(`const au = $$('.file-card').find((c) => c.textContent.includes('idea.wav')).querySelector('audio'); const r = await fetch(au.src, { headers: { Range: 'bytes=10-19' } }); return r.status === 206 && /^bytes 10-19\\/8044$/.test(r.headers.get('Content-Range')) && r.headers.get('Accept-Ranges') === 'bytes' && (await r.arrayBuffer()).byteLength === 10`));
-  await b.evaluate(`const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(27e6)], 'long take.wav', { type: 'audio/wav' }));
+  // a direct file (over the room's limit) plays as it comes (#1125): the sender serves byte ranges over its data channel and the page's
+  // service worker hands them to <audio>; a sender from before ranges, or a page the worker doesn't control, downloads it whole first
+  const wavIn = `window.__wav = (n) => { const w = new Uint8Array(44 + n); const v = new DataView(w.buffer);
+    [...'RIFF'].forEach((c, i) => (w[i] = c.charCodeAt(0))); v.setUint32(4, 36 + n, true); [...'WAVEfmt '].forEach((c, i) => (w[8 + i] = c.charCodeAt(0)));
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+    [...'data'].forEach((c, i) => (w[36 + i] = c.charCodeAt(0))); v.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) w[44 + i] = 128 + ((i * 7 + Math.floor(i / 512)) % 41) - 20; return w; }`;
+  const sampleAt = (p) => 128 + (((p - 44) * 7 + Math.floor((p - 44) / 512)) % 41) - 20;
+  const sendWav = (name, n) => b.evaluate(`${wavIn}; const dt = new DataTransfer(); dt.items.add(new File([window.__wav(${n})], ${JSON.stringify(name)}, { type: 'audio/wav' }));
     const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
+  const audioOf = (name) => `$$('.file-card').find((c) => c.textContent.includes(${JSON.stringify(name)}))?.querySelector('audio')`;
+  const statusOf = (name) => `$$('.file-card').find((c) => c.textContent.includes(${JSON.stringify(name)}))?.querySelector('.file-status')?.textContent ?? ''`;
+  await sendWav('long take.wav', 40e6);
   check(
-    "web player: a direct file (over the room's limit) downloads first: Play calls play() in the tap on a silent loop, then plays the file",
+    "web player: a direct file (over the room's limit) streams: Play calls play() in the tap on a silent loop, then the element plays it through the service worker",
     (await a.until(`return !!$$('.file-card').find((c) => c.textContent.includes('long take.wav'))?.querySelector('.player button')`, 20000)) &&
       (await tap(a, 'long take.wav', '.player button')) >= 1 &&
       (await a.evaluate(`const p = window.__plays[0]; return p.src.startsWith('blob:') && p.loop`)) &&
-      (await a.until(`const au = $$('.file-card').find((c) => c.textContent.includes('long take.wav')).querySelector('audio'); return !au.loop && au.src.startsWith('blob:') && window.__plays.length >= 2`, 90000))
+      (await a.until(`const au = ${audioOf('long take.wav')}; return !au.loop && /\\/__pf\\/direct\\//.test(au.src) && window.__plays.length >= 2`, 30000))
   );
+  check(
+    'web player: it plays before it is all there (the clock moves while the card says it has loaded only part)',
+    await a.until(`const au = ${audioOf('long take.wav')}; return au.currentTime > 0.5 && /^Streaming, \\d+% loaded$/.test(${statusOf('long take.wav')})`, 20000),
+    await a.evaluate(`return ${statusOf('long take.wav')}`)
+  );
+  check(
+    'web player: the worker serves any range of it, byte for byte (206, Content-Range, the sender\'s bytes; past the end is 416)',
+    await a.evaluate(`const au = ${audioOf('long take.wav')}; const r = await fetch(au.src, { headers: { Range: 'bytes=27000000-27000015' } }); const got = new Uint8Array(await r.arrayBuffer());
+      const past = await fetch(au.src, { headers: { Range: 'bytes=40000044-' } });
+      return r.status === 206 && r.headers.get('Content-Range') === 'bytes 27000000-27000015/40000044' && got.length === 16 && got.every((x, i) => x === (${sampleAt.toString()})(27000000 + i)) && past.status === 416`)
+  );
+  check(
+    'web player: seek works: a jump near the end plays from there',
+    (await a.evaluate(`const au = ${audioOf('long take.wav')}; au.currentTime = 4900; return true`)) &&
+      (await a.until(`const au = ${audioOf('long take.wav')}; return !au.seeking && au.currentTime > 4900.5 && !au.paused`, 30000))
+  );
+  await a.evaluate(`${audioOf('long take.wav')}.pause()`);
+  await sleep(1500);
+  const loaded = await a.evaluate(`return ${statusOf('long take.wav')}`);
+  await sleep(2500);
+  check('web player: pause stops pulling (the card\'s loaded share holds still)', loaded === (await a.evaluate(`return ${statusOf('long take.wav')}`)) && /^Streaming/.test(loaded), loaded);
+  await a.evaluate(`${audioOf('long take.wav')}.play()`);
+  check('web player: play after a pause carries on from the same place', await a.until(`const au = ${audioOf('long take.wav')}; return !au.paused && au.currentTime > 4901`, 15000));
+  // a sender from before ranges (here: the friend's page hides the ask for them, so it sends the whole file) downloads first, as it did
+  await b.evaluate(`const d = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data'); window.__oldData = d;
+    Object.defineProperty(MessageEvent.prototype, 'data', { ...d, get() { const v = d.get.call(this); return typeof v === 'string' ? v.replace(/"ranged":true/g, '"ranged":false') : v; } })`);
+  await sendWav('older sender.wav', 27e6);
+  check(
+    'web player: a sender without ranges falls back to the whole download: the element plays a Blob after it',
+    (await a.until(`return !!$$('.file-card').find((c) => c.textContent.includes('older sender.wav'))?.querySelector('.player button')`, 20000)) &&
+      (await tap(a, 'older sender.wav', '.player button')) >= 1 &&
+      (await a.until(`const au = ${audioOf('older sender.wav')}; return !au.loop && au.src.startsWith('blob:') && au.currentTime > 0.3`, 60000))
+  );
+  await b.evaluate(`Object.defineProperty(MessageEvent.prototype, 'data', window.__oldData)`);
+  // a page the worker doesn't control can't stream: the whole download as well
+  await a.evaluate(`Object.defineProperty(navigator.serviceWorker, 'controller', { get: () => null, configurable: true })`);
+  await sendWav('no worker.wav', 27e6);
+  check(
+    'web player: a page the service worker does not control falls back to the whole download too',
+    (await a.until(`return !!$$('.file-card').find((c) => c.textContent.includes('no worker.wav'))?.querySelector('.player button')`, 20000)) &&
+      (await tap(a, 'no worker.wav', '.player button')) >= 1 &&
+      (await a.until(`const au = ${audioOf('no worker.wav')}; return !au.loop && au.src.startsWith('blob:') && au.currentTime > 0.3`, 60000))
+  );
+  await a.evaluate(`delete navigator.serviceWorker.controller`);
   await b.evaluate(`const bytes = new Uint8Array(2000); const dt = new DataTransfer(); dt.items.add(new File([bytes], 'clip.mp4', { type: 'video/mp4' }));
     const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
   check(

@@ -302,6 +302,8 @@ pub enum MixerCommand {
     Measured(Result<Option<u32>, String>),
     /// A song is open in the jam room (or none is): it holds the device open too, so the song plays.
     Jam(bool),
+    /// A jam take is under way (or ended): a Shared/exclusive switch waits for its end, so the take isn't cut.
+    Taking(bool),
     /// The engine's devices, for the device picker.
     Devices(Vec<AudioDevice>),
     /// Run the strips on this device (its id, as listed).
@@ -685,6 +687,8 @@ pub struct Mixer {
     device: Device,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
+    /// A jam take is under way, and a Shared switch came during it: the device reopens when it ends.
+    taking: (bool, bool),
     /// Frames per callback the device opens with. Saved under `buffer`.
     buffer: u32,
     /// The inputs (as listed) whose Windows device the user chose to run shared. Saved under `shared`.
@@ -778,6 +782,7 @@ impl Mixer {
             app_problems: Default::default(),
             sent: Sent::default(),
             held: (false, false, false),
+            taking: (false, false),
             buffer_note: None,
             idle: None,
             call_let_go: false,
@@ -1170,6 +1175,10 @@ impl Mixer {
                     "shared",
                     &serde_json::to_string(&self.shared_inputs).unwrap_or_default(),
                 );
+                if self.taking.0 {
+                    self.taking.1 = true;
+                    return vec![];
+                }
                 return self.reopen();
             }
             C::Dropouts => {
@@ -1229,6 +1238,7 @@ impl Mixer {
             | C::Closed
             | C::InCall(_)
             | C::Jam(_)
+            | C::Taking(_)
             | C::Measure
             | C::Retry
             | C::Sleep
@@ -1430,6 +1440,13 @@ impl Mixer {
                 self.held.2 = on;
                 self.reopen().into_iter().collect()
             }
+            C::Taking(on) => {
+                self.taking.0 = on;
+                if on || !std::mem::take(&mut self.taking.1) {
+                    return vec![];
+                }
+                self.reopen().into_iter().collect()
+            }
             C::Measure => {
                 let (Some(_), Some((lead, _))) = (&self.device.running, self.wanted()) else {
                     return vec![];
@@ -1478,9 +1495,21 @@ impl Mixer {
         }
     }
 
-    /// The strip whose input the device is, and how to open it.
+    /// The strip whose input the device is, and how to open it. With only app and cable strips, the system's output
+    /// alone (no inputs: the first of them shows it), which clocks them so they play and record (#1323).
     fn wanted(&self) -> Option<(usize, EngineOpen)> {
-        let lead = self.lead()?;
+        let Some(lead) = self.lead() else {
+            let first = self.strips.iter().position(|s| s.aux().is_some())?;
+            let open = EngineOpen {
+                label: String::new(),
+                others: Vec::new(),
+                shared: true,
+                inputs: 0,
+                outputs: 2,
+                buffer: self.buffer,
+            };
+            return Some((first, open));
+        };
         let label = |s: &Strip| s.input.label.clone().unwrap_or_default();
         let others = (self.strips.iter().enumerate())
             .filter(|&(i, s)| i != lead && s.aux().is_none())

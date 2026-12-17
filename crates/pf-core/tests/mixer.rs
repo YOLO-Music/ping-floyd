@@ -1408,6 +1408,44 @@ fn add_app_plays_an_app_in_an_aux_slot_and_its_slot_holds_while_others_come_and_
     assert_eq!(again.vm().strips[1].source, "Music");
 }
 
+/// #1323: with only app strips left, the device is the system's output alone (no inputs), so they still play and
+/// record; a device strip back takes it again.
+#[test]
+fn only_app_strips_open_the_output_alone() {
+    use pf_core::EngineOpen;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(C::AddApp("Spotify".into()), &st);
+    let voice = m.vm().strips[0].id;
+    let out = m.apply(C::Remove(voice), &st);
+    assert_eq!(
+        out.iter().find(|c| matches!(c, EngineChange::Open(_))),
+        Some(&EngineChange::Open(EngineOpen {
+            label: String::new(),
+            others: Vec::new(),
+            shared: true,
+            inputs: 0,
+            outputs: 2,
+            buffer: 128,
+        })),
+        "{out:?}"
+    );
+    assert!(!out.contains(&EngineChange::Close), "{out:?}");
+    let out = m.apply(
+        C::AddInput {
+            id: "Yeti".into(),
+            label: "Yeti".into(),
+            low_latency: false,
+        },
+        &st,
+    );
+    let Some(EngineChange::Open(o)) = out.iter().find(|c| matches!(c, EngineChange::Open(_))) else {
+        panic!("{out:?}")
+    };
+    assert_eq!((o.label.as_str(), o.inputs), ("Yeti", 2), "the mic's device again");
+}
+
 #[test]
 fn an_input_only_device_opens_without_outputs_and_friends_play_on_another() {
     let st = MemStorage::default();
@@ -1999,6 +2037,34 @@ fn use_shared_mode_is_kept_per_input_and_opens_the_device_shared_until_exclusive
 }
 
 #[test]
+fn a_shared_switch_during_a_jam_take_waits_for_its_end() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::AddInput {
+            id: "mic".into(),
+            label: "Focusrite".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    m.apply(C::Shown, &st);
+    m.apply(
+        C::Picked {
+            device: "Focusrite".into(),
+            path: "WASAPI exclusive".into(),
+            refused: None,
+        },
+        &st,
+    );
+    let opens = |out: &[EngineChange]| out.iter().filter(|c| matches!(c, EngineChange::Open(_))).count();
+    m.apply(C::Taking(true), &st);
+    assert_eq!(opens(&m.apply(C::Shared(true), &st)), 0, "held during the take");
+    assert_eq!(opens(&m.apply(C::Taking(false), &st)), 1, "reopened when it ends");
+    assert_eq!(opens(&m.apply(C::Taking(false), &st)), 0, "only once");
+}
+
+#[test]
 fn record_a_dry_copy_is_off_by_default_and_saved_as_todays_record_dry() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
@@ -2052,4 +2118,17 @@ fn taking_an_instrument_strips_last_amp_out_turns_its_hear_off() {
         on: false,
         first_output: 0
     }));
+}
+
+/// The starter of a play for everyone is put on Everyone like a joiner (the app sends `Together(true)` for both), and
+/// goes back to its earlier pick when the play ends.
+#[test]
+fn a_starter_of_a_play_for_everyone_follows_it_too() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    assert_eq!(m.vm().plays_for, PlaysFor::Me);
+    m.apply(C::Together(true), &st);
+    assert_eq!(m.vm().plays_for, PlaysFor::Everyone);
+    m.apply(C::Together(false), &st);
+    assert_eq!(m.vm().plays_for, PlaysFor::Me);
 }

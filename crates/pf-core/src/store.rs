@@ -708,6 +708,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Command::SetVoice(channel) => {
                 self.voice.clone_from(&channel);
                 self.send_voice();
+                let fx = self.jam.voice_asked(channel, self.clock.now_ms());
+                self.jam_effects(fx);
             }
             Command::SetMic { muted, deafened } => {
                 self.mic = Some((muted, deafened));
@@ -1873,6 +1875,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let linked = a.linked == Some(true);
         let error = a.error;
         self.room.drive_linked = linked;
+        self.jam.set_drive_linked(linked);
         self.room.drive = DriveVm {
             linked,
             email: a.email,

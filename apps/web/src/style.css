@@ -274,3 +274,10 @@ button.live-tag { padding: 0 5px; }
 .whats-new-rel h4 { padding: 4px 8px; margin: 0; }
 .notes { list-style: disc; padding: 0 8px 8px 28px; }
 .notes li { margin: 4px 0; }
+.mixer [aria-expanded='true'] { background: var(--accent); color: var(--on-accent, #fff); }
+.mixer .menu { display: grid; gap: 4px; background: var(--bg-2); border-radius: 10px; padding: 4px; }
+.mixer .menu button, .mixer .actions .chip { min-height: var(--tap); }
+.mixer .actions { flex-wrap: wrap; }
+.mixer .actions .chip { flex: 1 1 40%; border-radius: 22px; }
+.mixer .menu svg, .mixer .actions svg, .mixer .more svg { width: 16px; height: 16px; vertical-align: -3px; }
+.mixer .adjust { display: grid; gap: 8px; }
