@@ -103,7 +103,9 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 type OnText = Box<dyn Fn(&str, usize, &mut Window, &mut App)>;
-type OnMenu = Box<dyn Fn(Point<Pixels>, Option<(Range<usize>, String)>, &mut Window, &mut App)>;
+/// The word under a right-click, when there is one: its range and text.
+pub type Word = Option<(Range<usize>, String)>;
+type OnMenu = Box<dyn Fn(Point<Pixels>, Word, &mut Window, &mut App)>;
 
 /// What the last paint laid out: each hard line wrapped, where it starts in the text and on screen.
 struct Laid {
@@ -172,10 +174,7 @@ impl Editor {
 
     /// Calls `f` on a right-click with where it was and the word under it (no selection), for the edit menu.
     #[must_use]
-    pub fn on_menu(
-        mut self,
-        f: impl Fn(Point<Pixels>, Option<(Range<usize>, String)>, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_menu(mut self, f: impl Fn(Point<Pixels>, Word, &mut Window, &mut App) + 'static) -> Self {
         self.on_menu = Some(Box::new(f));
         self
     }

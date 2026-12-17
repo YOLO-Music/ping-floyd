@@ -103,7 +103,7 @@ impl Shell {
                     .child(n.clone()),
             );
         }
-        main = main.child(self.message.clone());
+        main = main.child(self.render_composer(cx));
 
         let mut side = div()
             .w(px(200.))

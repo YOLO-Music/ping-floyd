@@ -1,6 +1,7 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
 mod chat;
+mod composer;
 mod join;
 mod overlay;
 mod room;
@@ -23,7 +24,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::rooms::{Saved, address_error, is_room, room_url};
 use crate::update::{UpdateState, Updater};
-use crate::widgets::TextInput;
+use crate::widgets::{Editor, TextInput};
 use crate::write_bench_line;
 
 const TEXT: u32 = 0x00cd_d6f4;
@@ -190,7 +191,7 @@ pub struct Shell {
     reply: Option<Reply>,
     /// The message being edited, and its box.
     editing: Option<String>,
-    edit: Entity<TextInput>,
+    edit: Entity<Editor>,
     messages_focus: FocusHandle,
     /// How often we used each reaction (the tools bar shows the top three).
     react_use: BTreeMap<String, u32>,
@@ -201,7 +202,8 @@ pub struct Shell {
     name: Entity<TextInput>,
     address: Entity<TextInput>,
     password: Entity<TextInput>,
-    message: Entity<TextInput>,
+    message: Entity<Editor>,
+    composer: composer::Composer,
     focus: Option<Focus>,
     started: Instant,
     bench_log: Option<PathBuf>,
@@ -233,9 +235,7 @@ impl Shell {
                 .secret()
                 .on_submit(submit(t3, Self::join_typed))
         });
-        let t4 = this.clone();
-        let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(t4, Self::send_typed)));
-        let edit = cx.new(|cx| TextInput::new("Edit message", "", cx).on_submit(submit(this, Self::save_edit)));
+        let (message, edit) = composer::boxes(&this, cx);
         let saved = Saved::load(&w.settings);
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
@@ -331,6 +331,7 @@ impl Shell {
             address,
             password,
             message,
+            composer: composer::Composer::default(),
             focus: Some(Focus::Join),
             started: w.started,
             bench_log: w.bench_log,
@@ -550,11 +551,11 @@ impl Render for Shell {
         }
         if let Some(f) = self.focus.take() {
             let field = match f {
-                Focus::Message => &self.message,
-                Focus::Join if self.name.read(cx).text().is_empty() => &self.name,
-                Focus::Join => &self.address,
+                Focus::Message => self.message.focus_handle(cx),
+                Focus::Join if self.name.read(cx).text().is_empty() => self.name.focus_handle(cx),
+                Focus::Join => self.address.focus_handle(cx),
             };
-            window.focus(&field.focus_handle(cx), cx);
+            window.focus(&field, cx);
         }
         let body = match screen(&self.room.phase, self.entered) {
             Screen::Room => self.render_room(window, cx).into_any_element(),

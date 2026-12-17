@@ -84,9 +84,50 @@ pub fn emoji_pick<'a>(search: &str, room: &'a [Emoji]) -> Option<&'a Emoji> {
         .copied()
 }
 
+/// A picked GIF as the message it sends: its link with its size (`ww`, `hh`: friends reserve the room before it loads)
+/// and the search it came from (`gq`, its caption), as `URLSearchParams` writes them.
+pub fn gif_link(url: &str, w: Option<u32>, h: Option<u32>, q: &str) -> String {
+    let mut params = Vec::new();
+    if let (Some(w), Some(h)) = (w, h) {
+        params.push(format!("ww={w}&hh={h}"));
+    }
+    if !q.is_empty() {
+        let enc: String = q
+            .bytes()
+            .map(|b| match b {
+                b' ' => "+".to_string(),
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        params.push(format!("gq={enc}"));
+    }
+    if params.is_empty() {
+        return url.to_string();
+    }
+    let (base, hash) = url
+        .split_once('#')
+        .map_or((url, String::new()), |(b, h)| (b, format!("#{h}")));
+    let sep = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{sep}{}{hash}", params.join("&"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gif_link_carries_its_size_and_search() {
+        assert_eq!(
+            gif_link("https://static.klipy.com/ii/a.gif", Some(220), Some(124), "big cat!"),
+            "https://static.klipy.com/ii/a.gif?ww=220&hh=124&gq=big+cat%21"
+        );
+        assert_eq!(
+            gif_link("https://x.y/a.gif?k=1", None, None, "dog"),
+            "https://x.y/a.gif?k=1&gq=dog"
+        );
+        assert_eq!(gif_link("https://x.y/a.gif", None, Some(3), ""), "https://x.y/a.gif");
+    }
 
     #[test]
     fn at_suggests_everyone_and_people_by_their_start() {

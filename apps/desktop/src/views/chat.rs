@@ -15,7 +15,7 @@ use pf_core::{ChatVm, Command, Delivery, MessageVm, PollVm};
 use pf_proto::{Ms, MsgId, Reply, Src};
 
 use super::{ERROR, PANEL, Shell, time};
-use crate::widgets::{MenuItem, TextInput};
+use crate::widgets::{Editor, MenuItem};
 
 const MUTED: u32 = 0x00a6_adc8;
 const ACCENT: u32 = 0x0089_b4fa;
@@ -29,7 +29,7 @@ struct RowCtx {
     hovered: Option<String>,
     selected: Option<String>,
     editing: Option<String>,
-    edit: Entity<TextInput>,
+    edit: Entity<Editor>,
     top: Vec<String>,
     this: WeakEntity<Shell>,
 }
