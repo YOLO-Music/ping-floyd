@@ -420,7 +420,8 @@ impl Shell {
                     tracing::warn!("keeping the admin key: {e}");
                 }
             }
-            Event::Moved => {}
+            // shortcut: the jam room has no view yet, its events are dropped; PR B (#958) shows them
+            Event::Moved | Event::Jam(_) => {}
         }
         cx.notify();
     }
