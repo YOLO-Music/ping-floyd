@@ -131,6 +131,10 @@ impl Shell {
     fn set_account(&mut self, v: AccountVm, cx: &mut Context<Self>) {
         let waiting_now = v.discord_waiting && !self.acct.vm.discord_waiting;
         self.acct.vm = v;
+        // "Signed out." must not outlive the next sign-in
+        if self.acct.vm.signed_in.is_some() && self.info.as_deref() == Some("Signed out.") {
+            self.info = None;
+        }
         if waiting_now {
             self.acct.code.update(cx, |t, cx| t.set_text("", cx));
             self.focus = Some(Focus::Code);
