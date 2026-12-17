@@ -53,7 +53,11 @@ pub const LIM_EMOJI: Limit = lim(5, 10_000, "Slow down: too many emoji changes a
 pub const LIM_STATE: Limit = lim(30, 10_000, "Slow down: too many changes at once.");
 pub const LIM_OPEN: Limit = lim(10, 60_000, "too many");
 pub const LIM_SIGNAL: Limit = lim(1000, 10_000, "too many");
-pub const LIM_JOIN: Limit = lim(10, 60_000, "Too many joins from your address. Wait a minute, then try again.");
+pub const LIM_JOIN: Limit = lim(
+    10,
+    60_000,
+    "Too many joins from your address. Wait a minute, then try again.",
+);
 pub const LIM_SOUNDS: Limit = lim(10, 60_000, "Slow down a little: too many sound searches this minute.");
 pub const LIM_BOARD: Limit = lim(5, 10_000, "Slow down: too many soundboard changes at once.");
 pub const LIM_SOUND: Limit = lim(1, 2000, "Wait a moment between sounds.");
@@ -87,7 +91,10 @@ pub fn limited(times: &mut HashMap<String, Vec<u64>>, key: &str, l: Limit, now: 
         // shortcut: past LIMIT_KEYS live keys the stalest lose their count; fine while a room sees far fewer addresses.
         times.retain(|_, t| t.last().is_some_and(|&t| now.saturating_sub(t) < l.ms));
         if times.len() > LIMIT_KEYS {
-            let mut ages: Vec<(u64, String)> = times.iter().map(|(k, t)| (t.last().copied().unwrap_or(0), k.clone())).collect();
+            let mut ages: Vec<(u64, String)> = times
+                .iter()
+                .map(|(k, t)| (t.last().copied().unwrap_or(0), k.clone()))
+                .collect();
             ages.sort();
             for (_, k) in ages.into_iter().take(times.len() - LIMIT_KEYS * 4 / 5) {
                 times.remove(&k);
@@ -132,12 +139,20 @@ fn js_len(s: &str) -> usize {
 }
 
 fn jpeg_url(s: &str) -> bool {
-    s.strip_prefix("data:image/jpeg;base64,")
-        .is_some_and(|b| !b.is_empty() && b.trim_end_matches('=').bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/') && b.len() - b.trim_end_matches('=').len() < b.len())
+    s.strip_prefix("data:image/jpeg;base64,").is_some_and(|b| {
+        !b.is_empty()
+            && b.trim_end_matches('=')
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
+            && b.len() - b.trim_end_matches('=').len() < b.len()
+    })
 }
 fn gif_url(s: &str) -> bool {
-    s.strip_prefix("data:image/gif;base64,R0lGOD")
-        .is_some_and(|b| b.trim_end_matches('=').bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/'))
+    s.strip_prefix("data:image/gif;base64,R0lGOD").is_some_and(|b| {
+        b.trim_end_matches('=')
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
+    })
 }
 
 /// `preview(m)`: a picture's preview fields, or none.
@@ -168,13 +183,19 @@ pub fn avatar_of(pic: Option<&Value>) -> Option<Option<String>> {
     }
 }
 
-const NAME_COLORS: [&str; 12] = ["red", "orange", "gold", "lime", "green", "teal", "sky", "blue", "violet", "purple", "pink", "silver"];
+const NAME_COLORS: [&str; 12] = [
+    "red", "orange", "gold", "lime", "green", "teal", "sky", "blue", "violet", "purple", "pink", "silver",
+];
 const NAME_FONTS: [&str; 5] = ["serif", "mono", "rounded", "hand", "narrow"];
 
 pub fn profile_of(p: Option<&Value>) -> Option<Value> {
     let p = p?.as_object()?;
     let mut o = Obj::new();
-    if let Some(c) = p.get("color").and_then(Value::as_str).filter(|c| NAME_COLORS.contains(c)) {
+    if let Some(c) = p
+        .get("color")
+        .and_then(Value::as_str)
+        .filter(|c| NAME_COLORS.contains(c))
+    {
         o.insert("color".into(), c.into());
     }
     if let Some(c) = p.get("font").and_then(Value::as_str).filter(|c| NAME_FONTS.contains(c)) {
@@ -191,13 +212,20 @@ pub fn profile_of(p: Option<&Value>) -> Option<Value> {
 pub fn nonce_of(msg: &Value) -> Option<String> {
     msg.get("nonce")
         .and_then(Value::as_str)
-        .filter(|n| (1..=64).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))
+        .filter(|n| {
+            (1..=64).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        })
         .map(str::to_string)
 }
 
 pub fn is_chat(msg: &Value, channels: &[String]) -> bool {
-    msg.get("channel").and_then(Value::as_str).is_some_and(|c| channels.iter().any(|x| x == c))
-        && msg.get("text").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty())
+    msg.get("channel")
+        .and_then(Value::as_str)
+        .is_some_and(|c| channels.iter().any(|x| x == c))
+        && msg
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.trim().is_empty())
 }
 
 fn slice_chars(s: &str, n: usize) -> String {
@@ -271,9 +299,14 @@ pub fn reaction_ok(e: &str) -> bool {
     js_len(e) <= 32
         && !e.is_empty()
         && e.graphemes(true).count() == 1
-        && e.chars().all(|c| !c.is_ascii_alphabetic() && !c.is_whitespace() && !c.is_control() && c != '<' && c != '>' && c != '&')
-        && e.chars().any(|c| !c.is_ascii() || c.is_ascii_digit() || c == '#' || c == '*')
-        && !e.chars().any(|c| c.is_ascii_graphic() && !c.is_ascii_digit() && c != '#' && c != '*')
+        && e.chars().all(|c| {
+            !c.is_ascii_alphabetic() && !c.is_whitespace() && !c.is_control() && c != '<' && c != '>' && c != '&'
+        })
+        && e.chars()
+            .any(|c| !c.is_ascii() || c.is_ascii_digit() || c == '#' || c == '*')
+        && !e
+            .chars()
+            .any(|c| c.is_ascii_graphic() && !c.is_ascii_digit() && c != '#' && c != '*')
 }
 
 fn room_reaction(e: &str, custom: &[String]) -> bool {
@@ -282,46 +315,79 @@ fn room_reaction(e: &str, custom: &[String]) -> bool {
         && b.len() <= 34
         && b[0] == b':'
         && b[b.len() - 1] == b':'
-        && b[1..b.len() - 1].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+        && b[1..b.len() - 1]
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
         && custom.iter().any(|c| c == &e[1..e.len() - 1])
 }
 
 pub fn is_message_change(msg: &Value, channels: &[String]) -> bool {
-    matches!(msg.get("t").and_then(Value::as_str), Some("react" | "edit" | "delete" | "pin" | "vote"))
-        && msg.get("channel").and_then(Value::as_str).is_some_and(|c| channels.iter().any(|x| x == c))
+    matches!(
+        msg.get("t").and_then(Value::as_str),
+        Some("react" | "edit" | "delete" | "pin" | "vote")
+    ) && msg
+        .get("channel")
+        .and_then(Value::as_str)
+        .is_some_and(|c| channels.iter().any(|x| x == c))
         && ok_id(msg.get("id")).is_some()
 }
 
 /// What `messageChange` returns.
 pub enum Changed {
     Error(String),
-    Entry { entry: Value, freed: Vec<String>, trash: Option<String> },
+    Entry {
+        entry: Value,
+        freed: Vec<String>,
+        trash: Option<String>,
+    },
 }
 fn err(s: impl Into<String>) -> Changed {
     Changed::Error(s.into())
 }
 fn entry(v: Value) -> Changed {
-    Changed::Entry { entry: v, freed: vec![], trash: None }
+    Changed::Entry {
+        entry: v,
+        freed: vec![],
+        trash: None,
+    }
 }
 
-pub fn message_change(m: Option<&Value>, msg: &Value, me: &Who, pins: &dyn Fn() -> usize, custom: &[String], baby: Option<&Baby>) -> Changed {
+pub fn message_change(
+    m: Option<&Value>,
+    msg: &Value,
+    me: &Who,
+    pins: &dyn Fn() -> usize,
+    custom: &[String],
+    baby: Option<&Baby>,
+) -> Changed {
     let Some(m) = m.filter(|m| m.get("deleted").is_none() && m.get("channel") == msg.get("channel")) else {
         return err("That message is gone.");
     };
-    let Some(mo) = m.as_object() else { return err("That message is gone.") };
+    let Some(mo) = m.as_object() else {
+        return err("That message is gone.");
+    };
     let t = str_of(msg.get("t"));
     let now = now_ms();
     match t {
         "react" => {
             let emoji = str_of(msg.get("emoji"));
-            if !msg.get("emoji").is_some_and(Value::is_string) || !(reaction_ok(emoji) || room_reaction(emoji, custom)) {
+            if !msg.get("emoji").is_some_and(Value::is_string) || !(reaction_ok(emoji) || room_reaction(emoji, custom))
+            {
                 return err("Unknown reaction.");
             }
-            let mut reactions = mo.get("reactions").and_then(Value::as_object).cloned().unwrap_or_default();
+            let mut reactions = mo
+                .get("reactions")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
             if !reactions.contains_key(emoji) && reactions.len() >= REACTION_KINDS {
                 return err(format!("A message can have {REACTION_KINDS} different reactions."));
             }
-            let mut names: Vec<Value> = reactions.get(emoji).and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut names: Vec<Value> = reactions
+                .get(emoji)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             if let Some(i) = names.iter().position(|n| n.as_str() == Some(&me.name)) {
                 names.remove(i);
             } else {
@@ -340,8 +406,13 @@ pub fn message_change(m: Option<&Value>, msg: &Value, me: &Who, pins: &dyn Fn() 
             entry(Value::Object(e))
         }
         "vote" => {
-            let Some(p) = mo.get("poll").and_then(Value::as_object) else { return err("That isn't a poll.") };
-            if p.get("ends").and_then(Value::as_f64).is_some_and(|e| e > 0.0 && now as f64 > e) {
+            let Some(p) = mo.get("poll").and_then(Value::as_object) else {
+                return err("That isn't a poll.");
+            };
+            if p.get("ends")
+                .and_then(Value::as_f64)
+                .is_some_and(|e| e > 0.0 && now as f64 > e)
+            {
                 return err("That poll is closed.");
             }
             let count = p.get("options").and_then(Value::as_array).map_or(0, Vec::len);
@@ -396,10 +467,19 @@ pub fn message_change(m: Option<&Value>, msg: &Value, me: &Who, pins: &dyn Fn() 
             if !own_message(m, me) && !me.admin {
                 return err("You can only delete your own messages.");
             }
-            let blob = |k: &str| mo.get(k).and_then(|r| r.get("blob")).and_then(Value::as_str).map(str::to_string);
+            let blob = |k: &str| {
+                mo.get(k)
+                    .and_then(|r| r.get("blob"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
             let freed = blob("riff").or_else(|| blob("file")).into_iter().collect();
             let trash = mo.get("drive").and_then(Value::as_str).map(str::to_string);
-            Changed::Entry { entry: json!({"id": mo.get("id"), "channel": mo.get("channel"), "deleted": true}), freed, trash }
+            Changed::Entry {
+                entry: json!({"id": mo.get("id"), "channel": mo.get("channel"), "deleted": true}),
+                freed,
+                trash,
+            }
         }
         _ => {
             // pin
@@ -410,7 +490,9 @@ pub fn message_change(m: Option<&Value>, msg: &Value, me: &Who, pins: &dyn Fn() 
                 return entry(Value::Object(e));
             }
             if !mo.get("pinned").is_some_and(truthy) && pins() >= MAX_PINS {
-                return err(format!("A channel can have {MAX_PINS} pinned messages. Unpin one first."));
+                return err(format!(
+                    "A channel can have {MAX_PINS} pinned messages. Unpin one first."
+                ));
             }
             e.insert("pinned".into(), true.into());
             entry(Value::Object(e))
@@ -436,7 +518,9 @@ fn channel_name(s: Option<&Value>) -> Option<String> {
     // `\s+` -> '-' keeps leading/trailing runs of whitespace out already (trimmed), so this matches
     let mut cs = n.chars();
     let first = cs.next()?;
-    let ok = (first.is_ascii_lowercase() || first.is_ascii_digit()) && n.len() <= 24 && cs.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    let ok = (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && n.len() <= 24
+        && cs.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     ok.then_some(n)
 }
 
@@ -452,7 +536,9 @@ pub fn admin_error(me: &Who, msg: &Value, target: Option<&Target>) -> Option<Str
     }
     let d = str_of(msg.get("do"));
     if matches!(d, "kick" | "ban" | "admin" | "unadmin") {
-        let Some(t) = target else { return Some("They aren't in the room.".into()) };
+        let Some(t) = target else {
+            return Some("They aren't in the room.".into());
+        };
         if t.id == me.id && d != "unadmin" {
             return Some("You can't do that to yourself.".into());
         }
@@ -478,7 +564,11 @@ pub struct ChannelChange {
 pub fn channel_change(channels: &[String], msg: &Value) -> Result<ChannelChange, String> {
     let d = str_of(msg.get("do"));
     let voice = d.ends_with("voice");
-    let (tag, max, kind) = if voice { ("🔊 ", MAX_VOICE, "voice channel") } else { ("#", MAX_CHANNELS, "channel") };
+    let (tag, max, kind) = if voice {
+        ("🔊 ", MAX_VOICE, "voice channel")
+    } else {
+        ("#", MAX_CHANNELS, "channel")
+    };
     let Some(name) = channel_name(msg.get("name")) else {
         return Err("A channel name is letters, numbers, - or _, up to 24.".into());
     };
@@ -499,7 +589,10 @@ pub fn channel_change(channels: &[String], msg: &Value) -> Result<ChannelChange,
     if channels.len() == 1 {
         return Err(format!("A room needs at least one {kind}."));
     }
-    Ok(ChannelChange { channels: channels.iter().filter(|c| **c != name).cloned().collect(), name })
+    Ok(ChannelChange {
+        channels: channels.iter().filter(|c| **c != name).cloned().collect(),
+        name,
+    })
 }
 
 pub struct TopicChange {
@@ -519,13 +612,22 @@ pub fn topic_change(channels: &[String], topics: &Obj, msg: &Value) -> Result<To
     if !text.is_empty() {
         rest.insert(name.clone(), text.clone().into());
     }
-    Ok(TopicChange { name, text, topics: rest })
+    Ok(TopicChange {
+        name,
+        text,
+        topics: rest,
+    })
 }
 
 pub fn topics_of(channels: &[String], topics: Option<&Value>) -> Obj {
     topics
         .and_then(Value::as_object)
-        .map(|t| t.iter().filter(|(c, _)| channels.contains(c)).map(|(c, v)| (c.clone(), v.clone())).collect())
+        .map(|t| {
+            t.iter()
+                .filter(|(c, _)| channels.contains(c))
+                .map(|(c, v)| (c.clone(), v.clone()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -544,7 +646,10 @@ pub fn rename_error(me: &Who, name: &str, members: &[Named]) -> Option<String> {
     if name == me.name {
         return Some("That's already your name.".into());
     }
-    if members.iter().any(|m| m.id != me.id && m.name.to_lowercase() == name.to_lowercase()) {
+    if members
+        .iter()
+        .any(|m| m.id != me.id && m.name.to_lowercase() == name.to_lowercase())
+    {
         return Some(format!("Someone here is already called {name}."));
     }
     None
@@ -565,13 +670,23 @@ pub enum NameClash {
 pub fn join_name(name: &str, members: &[Seat<'_>], keys: &[String], ip: &str) -> Option<NameClash> {
     let m = members.iter().find(|x| x.name.to_lowercase() == name.to_lowercase())?;
     let mine = (!ip.is_empty() && m.ip == ip)
-        || m.by_key.into_iter().chain(m.by_keys.iter().map(String::as_str)).any(|k| keys.iter().any(|x| x == k));
-    Some(if mine { NameClash::Ghost(m.id) } else { NameClash::Error(format!("Someone here is already called {name}.")) })
+        || m.by_key
+            .into_iter()
+            .chain(m.by_keys.iter().map(String::as_str))
+            .any(|k| keys.iter().any(|x| x == k));
+    Some(if mine {
+        NameClash::Ghost(m.id)
+    } else {
+        NameClash::Error(format!("Someone here is already called {name}."))
+    })
 }
 
 /// A DM: `Some(entry)`, or `None` for nothing to send.
 pub fn dm_entry(msg: &Value, me: &Who, to: u32) -> Option<Obj> {
-    let text = msg.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty())?;
+    let text = msg
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())?;
     if to == me.id {
         return None;
     }
@@ -591,7 +706,9 @@ fn has_file_tag(t: &str) -> bool {
         let after = &rest[i + 6..];
         if let Some(j) = after.find(']')
             && j > 0
-            && after[..j].bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            && after[..j]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
         {
             return true;
         }
@@ -613,7 +730,11 @@ pub fn forward_entry(m: Option<&Value>, me: &Who, to: To<'_>) -> Result<Obj, Str
     if has_file_tag(text) {
         return Err("Files can't be forwarded.".into());
     }
-    let fwd = m.get("fwd").filter(|f| truthy(f)).cloned().unwrap_or_else(|| json!({"name": m.get("name"), "channel": m.get("channel"), "ts": m.get("ts")}));
+    let fwd = m
+        .get("fwd")
+        .filter(|f| truthy(f))
+        .cloned()
+        .unwrap_or_else(|| json!({"name": m.get("name"), "channel": m.get("channel"), "ts": m.get("ts")}));
     match to {
         To::Member(to) => {
             let mut e = dm_entry(&json!({"text": text}), me, to).ok_or("You can't forward to yourself.")?;
@@ -664,7 +785,11 @@ fn fit_channel(msgs: &[Value], budget: usize) -> Vec<Value> {
 
 /// `fitHistory`: a welcome's history within `WELCOME_MAX`.
 pub fn fit_history(history: Vec<(String, Vec<Value>)>) -> Vec<(String, Vec<Value>)> {
-    let mut sizes: Vec<(usize, usize)> = history.iter().enumerate().map(|(i, (_, m))| (i, js_len(&Value::Array(m.clone()).to_string()))).collect();
+    let mut sizes: Vec<(usize, usize)> = history
+        .iter()
+        .enumerate()
+        .map(|(i, (_, m))| (i, js_len(&Value::Array(m.clone()).to_string())))
+        .collect();
     sizes.sort_by_key(|s| s.1);
     let mut out: Vec<Option<Vec<Value>>> = vec![None; history.len()];
     let mut left = WELCOME_MAX as f64;
@@ -679,13 +804,25 @@ pub fn fit_history(history: Vec<(String, Vec<Value>)>) -> Vec<(String, Vec<Value
             left -= share;
         }
     }
-    history.into_iter().zip(out).map(|((c, m), o)| (c, o.unwrap_or(m))).collect()
+    history
+        .into_iter()
+        .zip(out)
+        .map(|((c, m), o)| (c, o.unwrap_or(m)))
+        .collect()
 }
 
 /// `historyFor`: shown history, and `mine` (ids of the member's own messages).
 pub fn history_for(history: Vec<(String, Vec<Value>)>, me: &Who) -> (Vec<(String, Vec<Value>)>, Vec<Value>) {
-    let mine: Vec<Value> = history.iter().flat_map(|(_, m)| m.iter()).filter(|m| own_message(m, me)).filter_map(|m| m.get("id").cloned()).collect();
-    let shown_h = history.into_iter().map(|(c, m)| (c, m.iter().map(shown).collect())).collect();
+    let mine: Vec<Value> = history
+        .iter()
+        .flat_map(|(_, m)| m.iter())
+        .filter(|m| own_message(m, me))
+        .filter_map(|m| m.get("id").cloned())
+        .collect();
+    let shown_h = history
+        .into_iter()
+        .map(|(c, m)| (c, m.iter().map(shown).collect()))
+        .collect();
     (fit_history(shown_h), mine)
 }
 
@@ -709,7 +846,11 @@ pub fn voice_of(msg: &Value, voice_channels: &[String], song_ids: &[String]) -> 
     }
     match msg.get("channel") {
         None => voice_channels.first().cloned().map(Some),
-        Some(Value::String(c)) if voice_channels.contains(c) || (is_jam_voice(c) && song_ids.iter().any(|s| s == &c[4..])) => Some(Some(c.clone())),
+        Some(Value::String(c))
+            if voice_channels.contains(c) || (is_jam_voice(c) && song_ids.iter().any(|s| s == &c[4..])) =>
+        {
+            Some(Some(c.clone()))
+        }
         _ => None,
     }
 }
@@ -746,9 +887,13 @@ pub fn together_of(msg: &Value, now: u64) -> Option<Obj> {
         let lp = msg.get("loop");
         let loop_ok = match lp {
             None => true,
-            Some(l) => matches!((within(l.get("from"), 1.0, 9999.0), within(l.get("to"), 1.0, 9999.0)), (Some(a), Some(b)) if b > a),
+            Some(l) => {
+                matches!((within(l.get("from"), 1.0, 9999.0), within(l.get("to"), 1.0, 9999.0)), (Some(a), Some(b)) if b > a)
+            }
         };
-        let song = msg.get("song").and_then(Value::as_str).filter(|s| (1..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))?;
+        let song = msg.get("song").and_then(Value::as_str).filter(|s| {
+            (1..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        })?;
         within(msg.get("from"), 0.0, 2f64.powi(40))?;
         at?;
         if !loop_ok {
@@ -779,7 +924,9 @@ pub fn click_back(c: Option<&Value>, now: u64, id: u32) -> Option<Obj> {
     }
     let mut out = together_of(&probe, now)?;
     out.get("bpm")?;
-    let at = within(c.get("at"), 0.0, now as f64 + 10_000.0).and_then(|_| c.get("at").cloned()).unwrap_or_else(|| now.into());
+    let at = within(c.get("at"), 0.0, now as f64 + 10_000.0)
+        .and_then(|_| c.get("at").cloned())
+        .unwrap_or_else(|| now.into());
     out.insert("at".into(), at);
     out.insert("id".into(), int_of(c.get("id")).map_or_else(|| id.into(), Value::from));
     Some(out)
@@ -788,7 +935,9 @@ pub fn click_back(c: Option<&Value>, now: u64, id: u32) -> Option<Obj> {
 /// `resumeOf`: `{id, secret}`, well-formed, or `None`.
 pub fn resume_of(r: Option<&Value>) -> Option<(u32, String)> {
     let r = r?.as_object()?;
-    let id = int_of(r.get("id")).filter(|i| *i > 0).and_then(|i| u32::try_from(i).ok())?;
+    let id = int_of(r.get("id"))
+        .filter(|i| *i > 0)
+        .and_then(|i| u32::try_from(i).ok())?;
     let s = r.get("secret")?.as_str().filter(|s| (16..=64).contains(&js_len(s)))?;
     Some((id, s.to_string()))
 }
@@ -799,7 +948,20 @@ pub fn mic_of(msg: &Value) -> Option<(bool, bool)> {
 }
 
 const PRESENCES: [&str; 3] = ["idle", "dnd", "invisible"];
-const DAW_NAMES: [&str; 12] = ["Reaper", "Ableton Live", "FL Studio", "Cubase", "Nuendo", "Studio One", "Bitwig Studio", "Logic Pro", "GarageBand", "Pro Tools", "Reason", "Ardour"];
+const DAW_NAMES: [&str; 12] = [
+    "Reaper",
+    "Ableton Live",
+    "FL Studio",
+    "Cubase",
+    "Nuendo",
+    "Studio One",
+    "Bitwig Studio",
+    "Logic Pro",
+    "GarageBand",
+    "Pro Tools",
+    "Reason",
+    "Ardour",
+];
 
 /// `statusOf`: only the valid parts.
 pub fn status_of(s: &Value) -> Obj {
@@ -815,10 +977,18 @@ pub fn status_of(s: &Value) -> Obj {
     if let Some(e) = s.get("emoji").and_then(Value::as_str).filter(|e| reaction_ok(e)) {
         o.insert("emoji".into(), e.into());
     }
-    if let Some(p) = s.get("presence").and_then(Value::as_str).filter(|p| PRESENCES.contains(p)) {
+    if let Some(p) = s
+        .get("presence")
+        .and_then(Value::as_str)
+        .filter(|p| PRESENCES.contains(p))
+    {
         o.insert("presence".into(), p.into());
     }
-    if let Some(a) = s.get("activity").and_then(Value::as_str).filter(|a| DAW_NAMES.contains(a)) {
+    if let Some(a) = s
+        .get("activity")
+        .and_then(Value::as_str)
+        .filter(|a| DAW_NAMES.contains(a))
+    {
         o.insert("activity".into(), a.into());
     }
     o
@@ -831,13 +1001,23 @@ pub enum Ring {
     Send { channel: String },
 }
 pub fn ring_of(msg: &Value, me_id: u32, me_voice: Option<&str>, to: Option<(u32, Option<&str>)>) -> Ring {
-    let Some(t) = int_of(msg.get("to")) else { return Ring::Ignore };
+    let Some(t) = int_of(msg.get("to")) else {
+        return Ring::Ignore;
+    };
     if t == i64::from(me_id) {
         return Ring::Ignore;
     }
-    let Some(v) = me_voice else { return Ring::Error("Join a voice channel first, then ring them.") };
-    let Some((_, to_voice)) = to else { return Ring::Error("They aren't in the room anymore.") };
-    if to_voice == Some(v) { Ring::Ignore } else { Ring::Send { channel: v.to_string() } }
+    let Some(v) = me_voice else {
+        return Ring::Error("Join a voice channel first, then ring them.");
+    };
+    let Some((_, to_voice)) = to else {
+        return Ring::Error("They aren't in the room anymore.");
+    };
+    if to_voice == Some(v) {
+        Ring::Ignore
+    } else {
+        Ring::Send { channel: v.to_string() }
+    }
 }
 
 /// Scheduled jams.
@@ -849,7 +1029,16 @@ const EVENTS_AHEAD_MS: f64 = 366.0 * 864e5;
 pub fn events_now(events: Option<&Value>, now: u64) -> Vec<Value> {
     events
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter(|e| e.get("when").and_then(Value::as_f64).is_some_and(|w| w > now as f64 - EVENTS_PAST_MS)).cloned().collect())
+        .map(|a| {
+            a.iter()
+                .filter(|e| {
+                    e.get("when")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|w| w > now as f64 - EVENTS_PAST_MS)
+                })
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -864,13 +1053,23 @@ pub struct EventOpts<'a> {
     pub admin: bool,
     pub voices: &'a [String],
 }
-pub fn event_change(events: Option<&Value>, msg: &Value, me: &Who, o: &EventOpts<'_>, now: u64) -> Result<Vec<Value>, String> {
+pub fn event_change(
+    events: Option<&Value>,
+    msg: &Value,
+    me: &Who,
+    o: &EventOpts<'_>,
+    now: u64,
+) -> Result<Vec<Value>, String> {
     let events = events_now(events, now);
     let d = str_of(msg.get("do"));
     if d == "add" {
         let raw = msg.get("title").and_then(Value::as_str).unwrap_or("");
         let title = plain_str(&raw.split_whitespace().collect::<Vec<_>>().join(" "), 80);
-        let when = msg.get("when").and_then(Value::as_f64).map(f64::round).unwrap_or(f64::NAN);
+        let when = msg
+            .get("when")
+            .and_then(Value::as_f64)
+            .map(f64::round)
+            .unwrap_or(f64::NAN);
         if title.is_empty() {
             return Err("Give the jam a title.".into());
         }
@@ -885,7 +1084,11 @@ pub fn event_change(events: Option<&Value>, msg: &Value, me: &Who, o: &EventOpts
         e.insert("id".into(), uuid::Uuid::new_v4().to_string()[..8].into());
         e.insert("title".into(), title.into());
         e.insert("when".into(), (when as i64).into());
-        if let Some(v) = msg.get("voice").and_then(Value::as_str).filter(|v| o.voices.iter().any(|x| x == v)) {
+        if let Some(v) = msg
+            .get("voice")
+            .and_then(Value::as_str)
+            .filter(|v| o.voices.iter().any(|x| x == v))
+        {
             e.insert("voice".into(), v.into());
         }
         e.insert("by".into(), me.name.clone().into());
@@ -893,10 +1096,18 @@ pub fn event_change(events: Option<&Value>, msg: &Value, me: &Who, o: &EventOpts
         e.insert("going".into(), json!([me.name]));
         let mut all = events;
         all.push(Value::Object(e));
-        all.sort_by(|a, b| a.get("when").and_then(Value::as_f64).partial_cmp(&b.get("when").and_then(Value::as_f64)).unwrap_or(std::cmp::Ordering::Equal));
+        all.sort_by(|a, b| {
+            a.get("when")
+                .and_then(Value::as_f64)
+                .partial_cmp(&b.get("when").and_then(Value::as_f64))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         return Ok(all);
     }
-    let Some(i) = events.iter().position(|x| x.get("id") == msg.get("id") && msg.get("id").is_some()) else {
+    let Some(i) = events
+        .iter()
+        .position(|x| x.get("id") == msg.get("id") && msg.get("id").is_some())
+    else {
         return Err("That scheduled jam is gone.".into());
     };
     if d == "rsvp"
@@ -932,7 +1143,11 @@ pub fn event_change(events: Option<&Value>, msg: &Value, me: &Who, o: &EventOpts
 /// `eventsFor`: `(events without byKey, mine ids)`.
 pub fn events_for(events: Option<&Value>, me: &Who) -> (Vec<Value>, Vec<Value>) {
     let now = events_now(events, now_ms());
-    let mine = now.iter().filter(|e| own_event(e, me)).filter_map(|e| e.get("id").cloned()).collect();
+    let mine = now
+        .iter()
+        .filter(|e| own_event(e, me))
+        .filter_map(|e| e.get("id").cloned())
+        .collect();
     (now.iter().map(shown).collect(), mine)
 }
 
@@ -944,7 +1159,11 @@ const EMOJI_PIC_MAX: usize = 8192;
 fn sound_url_ok(u: &str) -> bool {
     u.strip_prefix("https://www.myinstants.com/media/sounds/")
         .and_then(|r| r.strip_suffix(".mp3"))
-        .is_some_and(|f| (1..=200).contains(&f.len()) && f.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'%' | b'-')))
+        .is_some_and(|f| {
+            (1..=200).contains(&f.len())
+                && f.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'%' | b'-'))
+        })
 }
 
 pub fn sound_of(s: &Value) -> Option<Value> {
@@ -954,10 +1173,16 @@ pub fn sound_of(s: &Value) -> Option<Value> {
 }
 
 pub fn board_change(board: &[Value], msg: &Value) -> Result<Vec<Value>, String> {
-    let Some(sound) = sound_of(msg) else { return Err("That isn't a MyInstants sound.".into()) };
+    let Some(sound) = sound_of(msg) else {
+        return Err("That isn't a MyInstants sound.".into());
+    };
     let has = board.iter().any(|s| s.get("url") == sound.get("url"));
     match str_of(msg.get("do")) {
-        "remove" if has => Ok(board.iter().filter(|s| s.get("url") != sound.get("url")).cloned().collect()),
+        "remove" if has => Ok(board
+            .iter()
+            .filter(|s| s.get("url") != sound.get("url"))
+            .cloned()
+            .collect()),
         "remove" => Err("That sound isn't on the board.".into()),
         "add" if has => Err("It's already on the board.".into()),
         "add" if board.len() >= BOARD_MAX => Err(format!("The board holds {BOARD_MAX} sounds. Remove one first.")),
@@ -967,11 +1192,21 @@ pub fn board_change(board: &[Value], msg: &Value) -> Result<Vec<Value>, String> 
 }
 
 pub fn emoji_of(e: &Value) -> Option<Value> {
-    let name = e.get("name").and_then(Value::as_str).filter(|n| (2..=32).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'))?;
-    let pic = e.get("pic").and_then(Value::as_str).filter(|p| js_len(p) <= EMOJI_PIC_MAX)?;
-    let body = pic.strip_prefix("data:image/png;base64,iVBORw0KGgo").or_else(|| pic.strip_prefix("data:image/gif;base64,R0lGOD"))?;
+    let name = e.get("name").and_then(Value::as_str).filter(|n| {
+        (2..=32).contains(&n.len())
+            && n.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    })?;
+    let pic = e
+        .get("pic")
+        .and_then(Value::as_str)
+        .filter(|p| js_len(p) <= EMOJI_PIC_MAX)?;
+    let body = pic
+        .strip_prefix("data:image/png;base64,iVBORw0KGgo")
+        .or_else(|| pic.strip_prefix("data:image/gif;base64,R0lGOD"))?;
     let t = body.trim_end_matches('=');
-    (body.len() - t.len() <= 2 && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')).then(|| json!({"name": name, "pic": pic}))
+    (body.len() - t.len() <= 2 && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/'))
+        .then(|| json!({"name": name, "pic": pic}))
 }
 
 pub fn emoji_change(list: &[Value], msg: &Value, admin: bool) -> Result<Vec<Value>, String> {
@@ -979,12 +1214,20 @@ pub fn emoji_change(list: &[Value], msg: &Value, admin: bool) -> Result<Vec<Valu
         return Err("Only room admins can change the room emoji.".into());
     }
     let name = plain(msg.get("name"), 32);
-    let has = list.iter().any(|e| e.get("name").and_then(Value::as_str) == Some(&name));
+    let has = list
+        .iter()
+        .any(|e| e.get("name").and_then(Value::as_str) == Some(&name));
     match str_of(msg.get("do")) {
-        "remove" if has => Ok(list.iter().filter(|e| e.get("name").and_then(Value::as_str) != Some(&name)).cloned().collect()),
+        "remove" if has => Ok(list
+            .iter()
+            .filter(|e| e.get("name").and_then(Value::as_str) != Some(&name))
+            .cloned()
+            .collect()),
         "remove" => Err(format!("There's no :{name}:.")),
         "add" => {
-            let Some(e) = emoji_of(msg) else { return Err("A room emoji is a PNG or GIF up to 8 KB, named with 2–32 letters, numbers or _.".into()) };
+            let Some(e) = emoji_of(msg) else {
+                return Err("A room emoji is a PNG or GIF up to 8 KB, named with 2–32 letters, numbers or _.".into());
+            };
             if has {
                 return Err(format!(":{name}: already exists."));
             }
@@ -1000,7 +1243,9 @@ pub fn emoji_change(list: &[Value], msg: &Value, admin: bool) -> Result<Vec<Valu
 // ---------- reads (#744)
 const READS_MAX: usize = 100;
 pub fn reads_of(x: Option<&Value>, ok: &dyn Fn(&str) -> bool, now: u64) -> Vec<(String, i64)> {
-    let Some(o) = x.and_then(Value::as_object) else { return vec![] };
+    let Some(o) = x.and_then(Value::as_object) else {
+        return vec![];
+    };
     o.iter()
         .take(READS_MAX)
         .filter_map(|(c, ts)| {
@@ -1010,15 +1255,35 @@ pub fn reads_of(x: Option<&Value>, ok: &dyn Fn(&str) -> bool, now: u64) -> Vec<(
         .collect()
 }
 pub fn newer_reads(a: Option<&HashMap<String, i64>>, b: Vec<(String, i64)>) -> Vec<(String, i64)> {
-    b.into_iter().filter(|(c, ts)| *ts > a.and_then(|a| a.get(c)).copied().unwrap_or(0)).collect()
+    b.into_iter()
+        .filter(|(c, ts)| *ts > a.and_then(|a| a.get(c)).copied().unwrap_or(0))
+        .collect()
 }
 
 /// `searchHit`/`searchMatch` live in `text`.
 pub fn lite_of(l: Option<&Value>, channels: &[String]) -> Option<HashMap<String, f64>> {
     let l = l?.as_object()?;
     let since = l.get("since").and_then(Value::as_object);
-    Some(channels.iter().map(|c| (c.clone(), since.and_then(|s| s.get(c)).and_then(Value::as_f64).filter(|f| f.is_finite()).unwrap_or(0.0))).collect())
+    Some(
+        channels
+            .iter()
+            .map(|c| {
+                (
+                    c.clone(),
+                    since
+                        .and_then(|s| s.get(c))
+                        .and_then(Value::as_f64)
+                        .filter(|f| f.is_finite())
+                        .unwrap_or(0.0),
+                )
+            })
+            .collect(),
+    )
 }
 
-pub const LIM_ROOM_SEARCH: Limit = lim(60, 3_600_000, "This room has searched a lot this hour. Try again later.");
+pub const LIM_ROOM_SEARCH: Limit = lim(
+    60,
+    3_600_000,
+    "This room has searched a lot this hour. Try again later.",
+);
 pub const LIM_JAM_EDIT: Limit = lim(20, 10_000, "Slow down: too many jam changes at once.");

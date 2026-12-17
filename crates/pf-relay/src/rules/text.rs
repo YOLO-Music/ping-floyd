@@ -53,7 +53,10 @@ fn test(re: &Option<Regex>, s: &str) -> bool {
 }
 fn spans(re: &Option<Regex>, s: &str) -> Vec<(usize, usize)> {
     let Some(r) = re.as_ref() else { return Vec::new() };
-    r.find_iter(s).map_while(Result::ok).map(|m| (m.start(), m.end())).collect()
+    r.find_iter(s)
+        .map_while(Result::ok)
+        .map(|m| (m.start(), m.end()))
+        .collect()
 }
 fn slice(s: &str, a: usize, b: usize) -> &str {
     s.get(a..b).unwrap_or("")
@@ -92,7 +95,8 @@ fn truthy(v: Option<&Value>) -> bool {
 /// beth.ts `BETH` (flag `i`), `\b` as an ASCII word boundary.
 pub const BETH: &str = r"(?<![0-9A-Za-z_])beth(?:['’]?s|\s+i[sz]|\s*=)?(?:\s+(?:so+|very|totally|super|really|hella|mega|extremely))*\s*(?<=[\s=])ga+y+(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])ga+y+\s+beth(?![0-9A-Za-z_])";
 /// beth.ts `CHOCO` (flag `i`): "chocolate milk" and baby talk's "choccy miwkies".
-pub const CHOCO: &str = r"(?<![0-9A-Za-z_])choco(?:late)?[\s-]*milk(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])choccy[\s-]*miwkies(?![0-9A-Za-z_])";
+pub const CHOCO: &str =
+    r"(?<![0-9A-Za-z_])choco(?:late)?[\s-]*milk(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])choccy[\s-]*miwkies(?![0-9A-Za-z_])";
 
 /// NFKC for [`ee_norm`]: full-width ASCII and the ideographic space only (see the module note).
 fn nfkc(s: &str) -> String {
@@ -108,7 +112,11 @@ re!(NOT_LN, r"[^\p{L}\p{N}]+");
 
 /// beth.ts `eeNorm`: lower case, no apostrophes, anything but letters and digits a single space, trimmed.
 pub fn ee_norm(s: &str) -> String {
-    let lower: String = nfkc(s).to_lowercase().chars().filter(|c| *c != '\'' && *c != '’').collect();
+    let lower: String = nfkc(s)
+        .to_lowercase()
+        .chars()
+        .filter(|c| *c != '\'' && *c != '’')
+        .collect();
     let spaced = match NOT_LN.as_ref() {
         Some(r) => r.replace_all(&lower, " ").into_owned(),
         None => lower,
@@ -146,7 +154,14 @@ pub fn ee_change(list: &[String], msg: &Value) -> Result<(Vec<String>, String), 
     }
     let has = list.contains(&p);
     if op == Some("remove") {
-        return if has { Ok((list.iter().filter(|x| **x != p).cloned().collect(), format!("Removed \"{p}\"."))) } else { Err(format!("\"{p}\" isn't on the list.")) };
+        return if has {
+            Ok((
+                list.iter().filter(|x| **x != p).cloned().collect(),
+                format!("Removed \"{p}\"."),
+            ))
+        } else {
+            Err(format!("\"{p}\" isn't on the list."))
+        };
     }
     if has {
         return Err(format!("\"{p}\" is already on the list."));
@@ -161,7 +176,9 @@ pub fn ee_change(list: &[String], msg: &Value) -> Result<(Vec<String>, String), 
 
 /// rules.ts `eeOf`: a stored list's phrases as `ee_change` keeps them, junk dropped.
 pub fn ee_of(list: Option<&Value>) -> Vec<String> {
-    let Some(a) = list.and_then(Value::as_array) else { return Vec::new() };
+    let Some(a) = list.and_then(Value::as_array) else {
+        return Vec::new();
+    };
     a.iter()
         .filter_map(Value::as_str)
         .filter(|p| (2..=60).contains(&js_len(p)) && ee_norm(p) == *p)
@@ -216,8 +233,22 @@ pub static MAGIC: LazyLock<Vec<MagicBuiltin>> = LazyLock::new(|| {
     MAGIC_DEFS
         .iter()
         .map(|(id, words)| {
-            let alts: Vec<String> = words.iter().map(|w| format!("{}(?:e?s)?", w.split(' ').map(escape).collect::<Vec<_>>().join(r"[\s-]*"))).collect();
-            MagicBuiltin { id, re: build(&format!(r"(?i)(?<![\p{{L}}\p{{N}}])(?:{})(?![\p{{L}}\p{{N}}])", alts.join("|"))) }
+            let alts: Vec<String> = words
+                .iter()
+                .map(|w| {
+                    format!(
+                        "{}(?:e?s)?",
+                        w.split(' ').map(escape).collect::<Vec<_>>().join(r"[\s-]*")
+                    )
+                })
+                .collect();
+            MagicBuiltin {
+                id,
+                re: build(&format!(
+                    r"(?i)(?<![\p{{L}}\p{{N}}])(?:{})(?![\p{{L}}\p{{N}}])",
+                    alts.join("|")
+                )),
+            }
         })
         .collect()
 });
@@ -293,22 +324,42 @@ pub fn magic_word_of(c: &Value, on_override: Option<bool>) -> Option<MagicWord> 
         _ => String::new(),
     };
     let emoji: Vec<String> = match o.get("emoji").and_then(Value::as_array) {
-        Some(a) if a.len() <= 3 && a.iter().all(|e| e.as_str().is_some_and(reaction_ok)) => unique(a.iter().filter_map(|e| e.as_str().map(str::to_string))),
+        Some(a) if a.len() <= 3 && a.iter().all(|e| e.as_str().is_some_and(reaction_ok)) => {
+            unique(a.iter().filter_map(|e| e.as_str().map(str::to_string)))
+        }
         _ => Vec::new(),
     };
-    let style = o.get("style").and_then(Value::as_str).filter(|s| MAGIC_STYLES.iter().any(|(k, ..)| k == s));
+    let style = o
+        .get("style")
+        .and_then(Value::as_str)
+        .filter(|s| MAGIC_STYLES.iter().any(|(k, ..)| k == s));
     let style = style?;
     if js_len(&squeeze(&word)) < 2 || js_len(&word) > 40 || emoji.is_empty() {
         return None;
     }
-    let sound = o.get("sound").and_then(Value::as_str).filter(|s| MAGIC_SOUNDS.iter().any(|(k, ..)| k == s)).unwrap_or("");
-    Some(MagicWord { word, style: style.to_string(), emoji, sound: sound.to_string(), on: on_override.unwrap_or_else(|| o.get("on") != Some(&Value::Bool(false))) })
+    let sound = o
+        .get("sound")
+        .and_then(Value::as_str)
+        .filter(|s| MAGIC_SOUNDS.iter().any(|(k, ..)| k == s))
+        .unwrap_or("");
+    Some(MagicWord {
+        word,
+        style: style.to_string(),
+        emoji,
+        sound: sound.to_string(),
+        on: on_override.unwrap_or_else(|| o.get("on") != Some(&Value::Bool(false))),
+    })
 }
 
 /// rules.ts `magicOf`: a stored value (or `null`) as `magic_change` keeps it, junk dropped.
 pub fn magic_parse(v: &Value) -> Magic {
     let off = match v.get("off").and_then(Value::as_array) {
-        Some(a) => unique(a.iter().filter_map(Value::as_str).filter(|id| magic_ids().any(|m| m == *id)).map(str::to_string)),
+        Some(a) => unique(
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter(|id| magic_ids().any(|m| m == *id))
+                .map(str::to_string),
+        ),
         None => Vec::new(),
     };
     let mut custom: Vec<MagicWord> = Vec::new();
@@ -333,44 +384,102 @@ pub fn magic_apply(cur: &Magic, msg: &Value) -> Result<Magic, String> {
         cur.custom.iter().position(|c| c.word == n)
     };
     let op = msg.get("op").and_then(Value::as_str);
-    let id = msg.get("id").and_then(Value::as_str).filter(|id| magic_ids().any(|m| m == *id));
+    let id = msg
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| magic_ids().any(|m| m == *id));
     if op == Some("all") {
-        let off = if on { Vec::new() } else { magic_ids().map(str::to_string).collect() };
-        return Ok(Magic { off, custom: cur.custom.iter().map(|c| MagicWord { on, ..c.clone() }).collect() });
+        let off = if on {
+            Vec::new()
+        } else {
+            magic_ids().map(str::to_string).collect()
+        };
+        return Ok(Magic {
+            off,
+            custom: cur.custom.iter().map(|c| MagicWord { on, ..c.clone() }).collect(),
+        });
     }
     if let (Some("toggle"), Some(id)) = (op, id) {
-        let off = if on { cur.off.iter().filter(|x| *x != id).cloned().collect() } else { unique(cur.off.iter().cloned().chain([id.to_string()])) };
-        return Ok(Magic { off, custom: cur.custom.clone() });
+        let off = if on {
+            cur.off.iter().filter(|x| *x != id).cloned().collect()
+        } else {
+            unique(cur.off.iter().cloned().chain([id.to_string()]))
+        };
+        return Ok(Magic {
+            off,
+            custom: cur.custom.clone(),
+        });
     }
     if op == Some("toggle") || op == Some("remove") {
-        let Some(at) = named(msg.get("word")) else { return Err("That magic word is gone.".into()) };
-        let custom = if op == Some("remove") {
-            cur.custom.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, c)| c.clone()).collect()
-        } else {
-            cur.custom.iter().enumerate().map(|(i, c)| if i == at { MagicWord { on, ..c.clone() } } else { c.clone() }).collect()
+        let Some(at) = named(msg.get("word")) else {
+            return Err("That magic word is gone.".into());
         };
-        return Ok(Magic { off: cur.off.clone(), custom });
+        let custom = if op == Some("remove") {
+            cur.custom
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != at)
+                .map(|(_, c)| c.clone())
+                .collect()
+        } else {
+            cur.custom
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i == at {
+                        MagicWord { on, ..c.clone() }
+                    } else {
+                        c.clone()
+                    }
+                })
+                .collect()
+        };
+        return Ok(Magic {
+            off: cur.off.clone(),
+            custom,
+        });
     }
     if op != Some("save") {
         return Err("Unknown magic word change.".into());
     }
-    let Some(w) = magic_word_of(msg, Some(true)) else { return Err("A magic word is 2–40 letters, numbers and spaces, with a style and one to three emoji.".into()) };
+    let Some(w) = magic_word_of(msg, Some(true)) else {
+        return Err("A magic word is 2–40 letters, numbers and spaces, with a style and one to three emoji.".into());
+    };
     let was = msg.get("was");
     let old = if was.is_none() { None } else { named(was) };
     if was.is_some() && old.is_none() {
         return Err("That magic word is gone.".into());
     }
-    if cur.custom.iter().enumerate().any(|(i, c)| c.word == w.word && Some(i) != old) {
+    if cur
+        .custom
+        .iter()
+        .enumerate()
+        .any(|(i, c)| c.word == w.word && Some(i) != old)
+    {
         return Err(format!("\"{}\" is already a magic word.", w.word));
     }
     if old.is_none() && cur.custom.len() >= MAGIC_MAX {
         return Err(format!("A room can have {MAGIC_MAX} magic words. Delete one first."));
     }
     let custom = match old {
-        Some(at) => cur.custom.iter().enumerate().map(|(i, c)| if i == at { MagicWord { on: c.on, ..w.clone() } } else { c.clone() }).collect(),
+        Some(at) => cur
+            .custom
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if i == at {
+                    MagicWord { on: c.on, ..w.clone() }
+                } else {
+                    c.clone()
+                }
+            })
+            .collect(),
         None => cur.custom.iter().cloned().chain([w]).collect(),
     };
-    Ok(Magic { off: cur.off.clone(), custom })
+    Ok(Magic {
+        off: cur.off.clone(),
+        custom,
+    })
 }
 
 /// rules.ts `magicFx`: the markers a new chat message (as typed) sets off, at most 3, the room's own words first:
@@ -380,7 +489,11 @@ pub fn magic_markers(text: &str, magic: &Magic) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     if magic.custom.iter().any(|c| c.on) {
         let t = format!(" {} ", squeeze(&ee_norm(text)));
-        for c in magic.custom.iter().filter(|c| c.on && t.contains(&format!(" {} ", squeeze(&c.word)))) {
+        for c in magic
+            .custom
+            .iter()
+            .filter(|c| c.on && t.contains(&format!(" {} ", squeeze(&c.word))))
+        {
             let mut m = Map::new();
             m.insert("style".into(), json!(c.style));
             m.insert("emoji".into(), json!(c.emoji));
@@ -409,7 +522,8 @@ pub fn magic_change(cur: &Value, msg: &Value) -> Result<Value, String> {
 }
 /// rules.ts `magicFx`: the markers (≤ 3) a new chat message's text sets off; none unless `text` is a string.
 pub fn magic_fx(text: Option<&Value>, magic: &Value) -> Vec<Value> {
-    text.and_then(Value::as_str).map_or_else(Vec::new, |t| magic_markers(t, &magic_parse(magic)))
+    text.and_then(Value::as_str)
+        .map_or_else(Vec::new, |t| magic_markers(t, &magic_parse(magic)))
 }
 
 // ---------- search
@@ -466,17 +580,35 @@ pub fn search_spec(msg: &Value) -> Option<Value> {
 }
 fn spec_of_msg(msg: &Value) -> Option<SearchSpec> {
     let q = search_query(msg.get("q")).unwrap_or_default();
-    let name = |k: &str, n: usize| msg.get(k).and_then(Value::as_str).filter(|v| !js_trim(v).is_empty() && js_len(v) <= n).map(|v| js_trim(v).to_string());
-    let ts = |k: &str| msg.get(k).and_then(Value::as_f64).filter(|v| (0.0..8.64e15).contains(v)).map(|v| v.floor() as i64);
+    let name = |k: &str, n: usize| {
+        msg.get(k)
+            .and_then(Value::as_str)
+            .filter(|v| !js_trim(v).is_empty() && js_len(v) <= n)
+            .map(|v| js_trim(v).to_string())
+    };
+    let ts = |k: &str| {
+        msg.get(k)
+            .and_then(Value::as_f64)
+            .filter(|v| (0.0..8.64e15).contains(v))
+            .map(|v| v.floor() as i64)
+    };
     let spec = SearchSpec {
         q,
         from: name("from", 40),
         in_channel: name("in", 50),
-        has: msg.get("has").and_then(Value::as_str).filter(|h| SEARCH_HAS.contains(h)).map(str::to_string),
+        has: msg
+            .get("has")
+            .and_then(Value::as_str)
+            .filter(|h| SEARCH_HAS.contains(h))
+            .map(str::to_string),
         before: ts("before"),
         after: ts("after"),
     };
-    let any = spec.from.is_some() || spec.in_channel.is_some() || spec.has.is_some() || spec.before.is_some() || spec.after.is_some();
+    let any = spec.from.is_some()
+        || spec.in_channel.is_some()
+        || spec.has.is_some()
+        || spec.before.is_some()
+        || spec.after.is_some();
     (!spec.q.is_empty() || any).then_some(spec)
 }
 
@@ -487,21 +619,39 @@ re!(IMAGE_EXT, r"(?i)\.(?:png|jpe?g|gif|webp|avif)");
 pub fn search_match(spec: &Value, e: &Value) -> bool {
     let n = |k: &str| spec.get(k).and_then(Value::as_str).map(str::to_string);
     let t = |k: &str| spec.get(k).and_then(Value::as_i64);
-    let s = SearchSpec { q: n("q").unwrap_or_default(), from: n("from"), in_channel: n("in"), has: n("has"), before: t("before"), after: t("after") };
+    let s = SearchSpec {
+        q: n("q").unwrap_or_default(),
+        from: n("from"),
+        in_channel: n("in"),
+        has: n("has"),
+        before: t("before"),
+        after: t("after"),
+    };
     spec_match(&s, e)
 }
 fn spec_match(s: &SearchSpec, e: &Value) -> bool {
     if truthy(e.get("deleted")) {
         return false;
     }
-    let Some(text) = e.get("text").and_then(Value::as_str) else { return false };
+    let Some(text) = e.get("text").and_then(Value::as_str) else {
+        return false;
+    };
     let ts = e.get("ts").and_then(Value::as_f64);
-    let same = |want: &Option<String>, have: Option<&Value>| want.as_ref().is_none_or(|w| have.and_then(Value::as_str).is_some_and(|h| h.to_lowercase() == w.to_lowercase()));
+    let same = |want: &Option<String>, have: Option<&Value>| {
+        want.as_ref().is_none_or(|w| {
+            have.and_then(Value::as_str)
+                .is_some_and(|h| h.to_lowercase() == w.to_lowercase())
+        })
+    };
     (s.q.is_empty() || text.to_lowercase().contains(&s.q.to_lowercase()))
         && same(&s.from, e.get("name"))
         && same(&s.in_channel, e.get("channel"))
-        && s.before.filter(|b| *b != 0).is_none_or(|b| ts.is_some_and(|t| t < b as f64))
-        && s.after.filter(|a| *a != 0).is_none_or(|a| ts.is_some_and(|t| t > a as f64))
+        && s.before
+            .filter(|b| *b != 0)
+            .is_none_or(|b| ts.is_some_and(|t| t < b as f64))
+        && s.after
+            .filter(|a| *a != 0)
+            .is_none_or(|a| ts.is_some_and(|t| t > a as f64))
         && match s.has.as_deref() {
             None => true,
             Some("link") => test(&LINK, text),
@@ -557,25 +707,42 @@ fn jam_num(v: Option<&Value>, lo: f64, hi: f64) -> Option<f64> {
 /// rules.ts `pollOf`: what the app sends `{ question, options, hours? }` as a [`Poll`], or `None` when it isn't a poll.
 /// `text` is the message's own text (the question when none is given); `now_ms` is `Date.now()`.
 pub fn poll_of(p: Option<&Value>, text: Option<&Value>) -> Option<Value> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
     poll_build(p?, text, now).map(|p| p.to_json())
 }
 fn poll_build(p: &Value, text: Option<&Value>, now_ms: i64) -> Option<Poll> {
     let opts = p.get("options")?.as_array()?;
     let question = plain(p.get("question").filter(|q| !q.is_null()).or(text), POLL_QUESTION_MAX);
-    let options: Vec<String> = opts.iter().take(POLL_OPTIONS).map(|o| plain(Some(o), POLL_OPTION_MAX)).collect();
+    let options: Vec<String> = opts
+        .iter()
+        .take(POLL_OPTIONS)
+        .map(|o| plain(Some(o), POLL_OPTION_MAX))
+        .collect();
     if question.is_empty() || options.len() < 2 || options.iter().any(String::is_empty) {
         return None;
     }
     let hours = jam_num(p.get("hours"), 0.0, POLL_MAX_HOURS).unwrap_or(0.0);
     #[allow(clippy::cast_possible_truncation)]
     let ends = (hours > 0.0).then(|| now_ms + (hours * 3_600_000.0).round() as i64);
-    Some(Poll { question, options, ends })
+    Some(Poll {
+        question,
+        options,
+        ends,
+    })
 }
 
 /// rules.ts `pollText`: what older apps show for a poll.
 pub fn poll_text(p: &Value) -> String {
-    let lines: Vec<String> = p.get("options").and_then(Value::as_array).into_iter().flatten().enumerate().map(|(i, o)| format!("{}. {}", i + 1, o.as_str().unwrap_or(""))).collect();
+    let lines: Vec<String> = p
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, o)| format!("{}. {}", i + 1, o.as_str().unwrap_or("")))
+        .collect();
     format!("📊 {}\n{}", str_of(p.get("question")), lines.join("\n"))
 }
 
@@ -589,7 +756,14 @@ pub fn baby_seed() -> u64 {
 pub fn baby_seed_of(v: Option<&Value>) -> u64 {
     match v {
         Some(Value::Bool(true)) => 1,
-        Some(Value::Number(n)) => n.as_u64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && *f > 0.0 && *f < 9e15).map(|f| f as u64)).unwrap_or(0),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.fract() == 0.0 && *f > 0.0 && *f < 9e15)
+                    .map(|f| f as u64)
+            })
+            .unwrap_or(0),
         _ => 0,
     }
 }
@@ -605,7 +779,10 @@ re!(LETTERS, r"\p{L}+");
 re!(LOWER, r"\p{Ll}");
 re!(UPPER_START, r"^\p{Lu}");
 re!(FILE_TAG_END, r"\[file:[0-9A-Za-z_-]+\]\s*$");
-re!(WORD, r"(?i)thank you(?!\p{L})|(?<![0-9A-Za-z_])I(?: am|['’]m)(?!\p{L})|\p{L}+");
+re!(
+    WORD,
+    r"(?i)thank you(?!\p{L})|(?<![0-9A-Za-z_])I(?: am|['’]m)(?!\p{L})|\p{L}+"
+);
 re!(WORD_PHRASE, r"(?i)^(?:thank you|i(?: am|['’]m))$");
 re!(STUTTER, r"(?i)^[bcdgkmnpst]\p{L}{3}");
 re!(MY_NEXT, r"(?i)^\s+(?!(?:little|widdle)(?!\p{L}))\p{L}");
@@ -614,7 +791,14 @@ re!(SENTENCE_LAST, r"(\p{L})([.!?]+(?=\s|$)|$)");
 re!(TAIL_END, r"([.!?]*)(\s*)$");
 re!(
     BABY_AGAIN,
-    &format!(r"(?i){}|\s(?:uwu|owo|>w<|🍼|👶|🧸)(?=[.!?]*(?:\s|$))", BABY_SAYS.iter().map(|s| s.replace('*', r"\*")).collect::<Vec<_>>().join("|"))
+    &format!(
+        r"(?i){}|\s(?:uwu|owo|>w<|🍼|👶|🧸)(?=[.!?]*(?:\s|$))",
+        BABY_SAYS
+            .iter()
+            .map(|s| s.replace('*', r"\*"))
+            .collect::<Vec<_>>()
+            .join("|")
+    )
 );
 
 /// Words a baby says instead (one of them, by the seed); each counts toward the third of a message's words.
@@ -672,9 +856,28 @@ const BABY_SWAPS: &[(&str, &[&str])] = &[
     ("nothing", &["nuffin"]),
 ];
 /// How a baby says these: free, like r/l → w.
-const BABY_SOUNDS: &[(&str, &str)] =
-    &[("the", "da"), ("this", "dis"), ("that", "dat"), ("these", "dese"), ("those", "dose"), ("with", "wif"), ("think", "fink"), ("thing", "fing"), ("things", "fings"), ("mouth", "mouf")];
-const BABY_SAYS: [&str; 8] = ["*giggles*", "*hic*", "*sucks thumb*", "*dwools*", "goo goo ga ga", "*bwows waspbewwy*", "waaah", "*cwaps hands*"];
+const BABY_SOUNDS: &[(&str, &str)] = &[
+    ("the", "da"),
+    ("this", "dis"),
+    ("that", "dat"),
+    ("these", "dese"),
+    ("those", "dose"),
+    ("with", "wif"),
+    ("think", "fink"),
+    ("thing", "fing"),
+    ("things", "fings"),
+    ("mouth", "mouf"),
+];
+const BABY_SAYS: [&str; 8] = [
+    "*giggles*",
+    "*hic*",
+    "*sucks thumb*",
+    "*dwools*",
+    "goo goo ga ga",
+    "*bwows waspbewwy*",
+    "waaah",
+    "*cwaps hands*",
+];
 const BABY_TAILS: [&str; 7] = [" uwu", " owo", " >w<", " 🍼", " 👶", " 🧸", ""];
 
 fn swap_of(lw: &str) -> Option<&'static [&'static str]> {
@@ -690,7 +893,12 @@ static BABY_DONE: LazyLock<HashSet<String>> = LazyLock::new(|| {
     vals.extend(BABY_SAYS);
     vals.push("fank yew me is choccy miwkies");
     vals.iter()
-        .flat_map(|v| spans(&LETTERS, v).into_iter().map(|(a, b)| slice(v, a, b).to_string()).collect::<Vec<_>>())
+        .flat_map(|v| {
+            spans(&LETTERS, v)
+                .into_iter()
+                .map(|(a, b)| slice(v, a, b).to_string())
+                .collect::<Vec<_>>()
+        })
         .filter(|x| swap_of(x).is_none() && sound_of(x).is_none())
         .collect()
 });
@@ -701,7 +909,8 @@ fn baby_mix(h: u32, k: u32) -> u32 {
     h ^ (h >> 16)
 }
 fn baby_hash(s: &str) -> u32 {
-    s.chars().fold(2_166_136_261_u32, |h, c| (h ^ u32::from(c)).wrapping_mul(16_777_619))
+    s.chars()
+        .fold(2_166_136_261_u32, |h, c| (h ^ u32::from(c)).wrapping_mul(16_777_619))
 }
 
 /// Matches the case of `w` onto baby word `out`.
@@ -710,7 +919,8 @@ fn fit(w: &str, out: &str, caps: bool) -> String {
         out.to_uppercase()
     } else if test(&UPPER_START, w) {
         let mut cs = out.chars();
-        cs.next().map_or_else(String::new, |f| f.to_uppercase().chain(cs).collect())
+        cs.next()
+            .map_or_else(String::new, |f| f.to_uppercase().chain(cs).collect())
     } else {
         out.to_string()
     }
@@ -729,7 +939,17 @@ fn sound(w: &str, caps: bool) -> String {
         cs[0] = if cs[0] == 'T' { 'D' } else { 'd' };
         cs.remove(1);
     }
-    cs.into_iter().map(|c| if matches!(c, 'r' | 'l') { 'w' } else if matches!(c, 'R' | 'L') { 'W' } else { c }).collect()
+    cs.into_iter()
+        .map(|c| {
+            if matches!(c, 'r' | 'l') {
+                'w'
+            } else if matches!(c, 'R' | 'L') {
+                'W'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 fn sound_words(s: &str, caps: bool) -> String {
     let mut out = String::new();
@@ -757,9 +977,23 @@ struct Baby {
 impl Baby {
     fn deco(&self, k: u32) -> (String, String) {
         let say = self.says.get(&k).copied().unwrap_or("");
-        let tail = if self.plain_only { "" } else { BABY_TAILS[(baby_mix(self.h, 200u32.wrapping_add(k)) as usize) % BABY_TAILS.len()] };
-        let tail = if self.caps { tail.to_uppercase() } else { tail.to_string() };
-        let say = if say.is_empty() { String::new() } else if self.caps { format!(" {}", say.to_uppercase()) } else { format!(" {say}") };
+        let tail = if self.plain_only {
+            ""
+        } else {
+            BABY_TAILS[(baby_mix(self.h, 200u32.wrapping_add(k)) as usize) % BABY_TAILS.len()]
+        };
+        let tail = if self.caps {
+            tail.to_uppercase()
+        } else {
+            tail.to_string()
+        };
+        let say = if say.is_empty() {
+            String::new()
+        } else if self.caps {
+            format!(" {}", say.to_uppercase())
+        } else {
+            format!(" {say}")
+        };
         (tail, say)
     }
     fn talk(&mut self, s: &str, last: bool) -> String {
@@ -783,7 +1017,9 @@ impl Baby {
         let mut at = 0;
         for c in r.captures_iter(&words) {
             let Ok(c) = c else { break };
-            let (Some(m0), Some(l)) = (c.get(0), c.get(1)) else { continue };
+            let (Some(m0), Some(l)) = (c.get(0), c.get(1)) else {
+                continue;
+            };
             let p = c.get(2).map_or("", |m| m.as_str());
             let (tail, say) = self.deco(self.end);
             self.end += 1;
@@ -805,7 +1041,16 @@ fn candidate(w: &str, i: usize, s: &str, k: u32, b: &Baby, i_seen: &mut u32, min
     let lw = w.to_lowercase();
     let caps = b.caps;
     if test(&WORD_PHRASE, w) {
-        return Some((0, if lw.starts_with("thank") { fit(w, "fank yew", caps) } else if caps { "ME IS".into() } else { "me is".into() }));
+        return Some((
+            0,
+            if lw.starts_with("thank") {
+                fit(w, "fank yew", caps)
+            } else if caps {
+                "ME IS".into()
+            } else {
+                "me is".into()
+            },
+        ));
     }
     let bytes = s.as_bytes();
     if BABY_DONE.contains(&lw) || (i > 0 && bytes.get(i - 1) == Some(&b'-')) || bytes.get(i + w.len()) == Some(&b'-') {
@@ -844,9 +1089,21 @@ pub fn baby_talk(text: &str, names: &[String], ee: &[String]) -> String {
 fn baby_talk_inner(text: &str, names: &[String], ee: &[String], light: bool) -> String {
     let mut sorted: Vec<&String> = names.iter().collect();
     sorted.sort_by_key(|n| std::cmp::Reverse(js_len(n)));
-    let mut extra: Vec<String> = sorted.iter().map(|n| format!("@{}(?![0-9A-Za-z_])", escape(n))).collect();
+    let mut extra: Vec<String> = sorted
+        .iter()
+        .map(|n| format!("@{}(?![0-9A-Za-z_])", escape(n)))
+        .collect();
     for p in ee.iter().filter(|p| js_len(&squeeze(p)) > 1) {
-        let parts: String = squeeze(p).chars().map(|c| if c == ' ' { r"[^\p{L}\p{N}]+".to_string() } else { format!("{}+['’]?", escape(&c.to_string())) }).collect();
+        let parts: String = squeeze(p)
+            .chars()
+            .map(|c| {
+                if c == ' ' {
+                    r"[^\p{L}\p{N}]+".to_string()
+                } else {
+                    format!("{}+['’]?", escape(&c.to_string()))
+                }
+            })
+            .collect();
         extra.push(format!(r"(?<![\p{{L}}\p{{N}}]){parts}(?![\p{{L}}\p{{N}}])"));
     }
     let dynamic;
@@ -869,13 +1126,31 @@ fn baby_talk_inner(text: &str, names: &[String], ee: &[String], light: bool) -> 
     let last_gap = gaps.last().copied().unwrap_or("");
     let joined = gaps.join(" ");
     let nwords = spans(&LETTERS, &joined).len();
-    let letters: String = spans(&LETTERS, &joined).iter().map(|(a, b)| slice(&joined, *a, *b)).collect();
+    let letters: String = spans(&LETTERS, &joined)
+        .iter()
+        .map(|(a, b)| slice(&joined, *a, *b))
+        .collect();
     let caps = js_len(&letters) >= 3 && !test(&LOWER, &letters);
     let plain_only = light || test(&BABY_AGAIN, text);
     let h = baby_hash(text);
-    let tail_end = !plain_only && !kept.is_empty() && nwords > 0 && !test(&LETTER, last_gap) && !test(&FILE_TAG_END, text);
+    let tail_end =
+        !plain_only && !kept.is_empty() && nwords > 0 && !test(&LETTER, last_gap) && !test(&FILE_TAG_END, text);
     let count = |re: &Option<Regex>, s: &str| spans(re, s).len() as u32;
-    let ends = gaps.iter().enumerate().map(|(i, g)| count(if i == gaps.len() - 1 { &SENTENCE_LAST } else { &SENTENCE_MID }, g)).sum::<u32>() + u32::from(tail_end);
+    let ends = gaps
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            count(
+                if i == gaps.len() - 1 {
+                    &SENTENCE_LAST
+                } else {
+                    &SENTENCE_MID
+                },
+                g,
+            )
+        })
+        .sum::<u32>()
+        + u32::from(tail_end);
     let mut says: HashMap<u32, &'static str> = HashMap::new();
     if !plain_only && ends > 0 {
         let a = baby_mix(h, 1) % ends;
@@ -883,10 +1158,22 @@ fn baby_talk_inner(text: &str, names: &[String], ee: &[String], light: bool) -> 
         says.insert(a, BABY_SAYS[say]);
         if ends > 1 && baby_mix(h, 3) % 2 == 1 {
             let at2 = (a + 1 + baby_mix(h, 4) % (ends - 1)) % ends;
-            says.insert(at2, BABY_SAYS[(say + 1 + (baby_mix(h, 5) as usize) % (BABY_SAYS.len() - 1)) % BABY_SAYS.len()]);
+            says.insert(
+                at2,
+                BABY_SAYS[(say + 1 + (baby_mix(h, 5) as usize) % (BABY_SAYS.len() - 1)) % BABY_SAYS.len()],
+            );
         }
     }
-    let mut b = Baby { h, caps, plain_only, says, outs: HashMap::new(), chosen: HashSet::new(), wi: 0, end: 0 };
+    let mut b = Baby {
+        h,
+        caps,
+        plain_only,
+        says,
+        outs: HashMap::new(),
+        chosen: HashSet::new(),
+        wi: 0,
+        end: 0,
+    };
     // the words that could change, and how; then at most a third of the message's words do: swaps first, spread by the seed
     let mut pris: Vec<(u8, u32, u32)> = Vec::new();
     let (mut i_seen, mut mine, mut k) = (0u32, false, 0u32);
@@ -931,7 +1218,11 @@ fn baby_talk_inner(text: &str, names: &[String], ee: &[String], light: bool) -> 
     if caps && !plain_only && ends > 0 && !out.ends_with("WAAAH") {
         out.push_str(" WAAAH");
     }
-    if !light && js_len(&out) > TEXT_MAX { baby_talk_inner(text, names, ee, true) } else { out }
+    if !light && js_len(&out) > TEXT_MAX {
+        baby_talk_inner(text, names, ee, true)
+    } else {
+        out
+    }
 }
 
 /// `BABY_KEEP`'s pattern text (for the dynamic pattern with a room's names and phrases in front).
@@ -953,11 +1244,23 @@ mod tests {
     #[test]
     fn regexes_build() {
         assert!(BABY_KEEP.is_some() && WORD.is_some() && BABY_AGAIN.is_some());
-        assert!(SENTENCE_LAST.is_some() && SENTENCE_MID.is_some() && TAIL_END.is_some() && MY_NEXT.is_some() && STUTTER.is_some());
+        assert!(
+            SENTENCE_LAST.is_some()
+                && SENTENCE_MID.is_some()
+                && TAIL_END.is_some()
+                && MY_NEXT.is_some()
+                && STUTTER.is_some()
+        );
         assert!(MAGIC.iter().all(|m| m.re.is_some()));
         let beth = build(&format!("(?i){BETH}"));
         let choco = build(&format!("(?i){CHOCO}"));
-        for t in ["beths so gay lol", "beth is gay", "beth = gay", "gay beth", "BETH'S SO SO GAYYY"] {
+        for t in [
+            "beths so gay lol",
+            "beth is gay",
+            "beth = gay",
+            "gay beth",
+            "BETH'S SO SO GAYYY",
+        ] {
             assert!(test(&beth, t), "{t}");
         }
         for t in ["beth", "gay", "bethany is gay", "xbeth is gay"] {
@@ -976,20 +1279,59 @@ mod tests {
         assert_eq!(squeeze("aaa bbb\n\n"), "a b\n\n");
         assert_eq!(squeeze("rrockn rolll"), "rockn rol");
         let msg = |op: &str, phrase: Value| json!({ "op": op, "phrase": phrase });
-        for phrase in [json!("a"), json!("aa"), json!("OOO!"), json!("!!"), json!(" x "), json!("x".repeat(61)), json!("x".repeat(201)), json!(5), Value::Null, json!({ "toString": 1 }), json!(["ab"])] {
-            assert_eq!(ee_change(&[], &msg("add", phrase)).unwrap_err(), "A phrase is 2–60 letters, numbers and spaces.");
+        for phrase in [
+            json!("a"),
+            json!("aa"),
+            json!("OOO!"),
+            json!("!!"),
+            json!(" x "),
+            json!("x".repeat(61)),
+            json!("x".repeat(201)),
+            json!(5),
+            Value::Null,
+            json!({ "toString": 1 }),
+            json!(["ab"]),
+        ] {
+            assert_eq!(
+                ee_change(&[], &msg("add", phrase)).unwrap_err(),
+                "A phrase is 2–60 letters, numbers and spaces."
+            );
         }
         for op in [json!(null), json!("list"), json!("ADD"), json!({})] {
-            assert_eq!(ee_change(&[], &json!({ "op": op, "phrase": "hello" })).unwrap_err(), "Unknown command.");
+            assert_eq!(
+                ee_change(&[], &json!({ "op": op, "phrase": "hello" })).unwrap_err(),
+                "Unknown command."
+            );
         }
-        assert_eq!(ee_change(&[], &msg("add", json!("Hi  There"))), Ok((vec!["hi there".into()], "Added \"hi there\".".into())));
+        assert_eq!(
+            ee_change(&[], &msg("add", json!("Hi  There"))),
+            Ok((vec!["hi there".into()], "Added \"hi there\".".into()))
+        );
         let list = vec!["hi there".to_string()];
-        assert!(ee_change(&list, &msg("add", json!("HI THERE"))).unwrap_err().contains("already"));
-        assert_eq!(ee_change(&list, &msg("remove", json!("hi, there"))).map(|r| r.0), Ok(vec![]));
-        assert!(ee_change(&[], &msg("remove", json!("hi there"))).unwrap_err().contains("isn't on the list"));
+        assert!(
+            ee_change(&list, &msg("add", json!("HI THERE")))
+                .unwrap_err()
+                .contains("already")
+        );
+        assert_eq!(
+            ee_change(&list, &msg("remove", json!("hi, there"))).map(|r| r.0),
+            Ok(vec![])
+        );
+        assert!(
+            ee_change(&[], &msg("remove", json!("hi there")))
+                .unwrap_err()
+                .contains("isn't on the list")
+        );
         let full: Vec<String> = (0..EE_MAX).map(|i| format!("p{i}")).collect();
-        assert!(ee_change(&full, &msg("add", json!("one more"))).unwrap_err().contains("20 phrases"));
-        assert_eq!(ee_of(Some(&json!(["ok", "NOT NORMAL", "x", 7, null, "fine one"]))), vec!["ok", "fine one"]);
+        assert!(
+            ee_change(&full, &msg("add", json!("one more")))
+                .unwrap_err()
+                .contains("20 phrases")
+        );
+        assert_eq!(
+            ee_of(Some(&json!(["ok", "NOT NORMAL", "x", 7, null, "fine one"]))),
+            vec!["ok", "fine one"]
+        );
         assert!(ee_of(Some(&json!({ "length": 3 }))).is_empty());
     }
 
@@ -998,27 +1340,90 @@ mod tests {
         let save = |m: &Magic, v: Value| magic_apply(m, &v);
         let zap = json!({ "op": "save", "word": "Zap!", "style": "flash", "emoji": ["⚡", "⚡"], "sound": "pop" });
         let m = save(&Magic::default(), zap.clone()).unwrap();
-        assert_eq!(m.custom, vec![MagicWord { word: "zap".into(), style: "flash".into(), emoji: vec!["⚡".into()], sound: "pop".into(), on: true }]);
+        assert_eq!(
+            m.custom,
+            vec![MagicWord {
+                word: "zap".into(),
+                style: "flash".into(),
+                emoji: vec!["⚡".into()],
+                sound: "pop".into(),
+                on: true
+            }]
+        );
         assert!(save(&m, zap.clone()).unwrap_err().contains("already a magic word"));
-        assert!(save(&m, json!({ "op": "save", "word": "x", "style": "flash", "emoji": ["⚡"] })).unwrap_err().contains("2–40"));
-        assert!(save(&m, json!({ "op": "save", "word": "zip", "style": "nope", "emoji": ["⚡"] })).is_err());
-        assert!(save(&m, json!({ "op": "save", "word": "zip", "style": "rain", "emoji": ["a"] })).is_err());
-        assert_eq!(save(&m, json!({ "op": "save", "was": "gone", "word": "zip", "style": "rain", "emoji": ["💧"] })).unwrap_err(), "That magic word is gone.");
-        let m2 = save(&m, json!({ "op": "save", "was": "ZAP", "word": "zip", "style": "rain", "emoji": ["💧"] })).unwrap();
+        assert!(
+            save(
+                &m,
+                json!({ "op": "save", "word": "x", "style": "flash", "emoji": ["⚡"] })
+            )
+            .unwrap_err()
+            .contains("2–40")
+        );
+        assert!(
+            save(
+                &m,
+                json!({ "op": "save", "word": "zip", "style": "nope", "emoji": ["⚡"] })
+            )
+            .is_err()
+        );
+        assert!(
+            save(
+                &m,
+                json!({ "op": "save", "word": "zip", "style": "rain", "emoji": ["a"] })
+            )
+            .is_err()
+        );
+        assert_eq!(
+            save(
+                &m,
+                json!({ "op": "save", "was": "gone", "word": "zip", "style": "rain", "emoji": ["💧"] })
+            )
+            .unwrap_err(),
+            "That magic word is gone."
+        );
+        let m2 = save(
+            &m,
+            json!({ "op": "save", "was": "ZAP", "word": "zip", "style": "rain", "emoji": ["💧"] }),
+        )
+        .unwrap();
         assert_eq!(m2.custom.len(), 1);
         assert_eq!(m2.custom[0].word, "zip");
         let off = magic_apply(&m2, &json!({ "op": "toggle", "id": "rain", "on": false })).unwrap();
         assert_eq!(off.off, vec!["rain"]);
-        assert!(magic_apply(&off, &json!({ "op": "toggle", "id": "rain", "on": true })).unwrap().off.is_empty());
+        assert!(
+            magic_apply(&off, &json!({ "op": "toggle", "id": "rain", "on": true }))
+                .unwrap()
+                .off
+                .is_empty()
+        );
         let t = magic_apply(&m2, &json!({ "op": "toggle", "word": "zip", "on": false })).unwrap();
         assert!(!t.custom[0].on);
-        assert_eq!(magic_apply(&t, &json!({ "op": "all", "on": true })).unwrap().custom[0].on, true);
-        assert_eq!(magic_apply(&t, &json!({ "op": "all", "on": false })).unwrap().off.len(), MAGIC_DEFS.len());
-        assert!(magic_apply(&t, &json!({ "op": "remove", "word": "zip" })).unwrap().custom.is_empty());
-        assert_eq!(magic_apply(&t, &json!({ "op": "remove", "word": "nope" })).unwrap_err(), "That magic word is gone.");
-        assert_eq!(magic_apply(&t, &json!({ "op": "bogus" })).unwrap_err(), "Unknown magic word change.");
+        assert_eq!(
+            magic_apply(&t, &json!({ "op": "all", "on": true })).unwrap().custom[0].on,
+            true
+        );
+        assert_eq!(
+            magic_apply(&t, &json!({ "op": "all", "on": false })).unwrap().off.len(),
+            MAGIC_DEFS.len()
+        );
+        assert!(
+            magic_apply(&t, &json!({ "op": "remove", "word": "zip" }))
+                .unwrap()
+                .custom
+                .is_empty()
+        );
+        assert_eq!(
+            magic_apply(&t, &json!({ "op": "remove", "word": "nope" })).unwrap_err(),
+            "That magic word is gone."
+        );
+        assert_eq!(
+            magic_apply(&t, &json!({ "op": "bogus" })).unwrap_err(),
+            "Unknown magic word change."
+        );
         assert_eq!(magic_parse(&Value::Null), Magic::default());
-        let junk = magic_parse(&json!({ "off": ["rain", "rain", "nope", 5], "custom": [{ "word": "zap", "style": "flash", "emoji": ["⚡"], "on": false }, { "word": "zap", "style": "rain", "emoji": ["💧"] }, 7] }));
+        let junk = magic_parse(
+            &json!({ "off": ["rain", "rain", "nope", 5], "custom": [{ "word": "zap", "style": "flash", "emoji": ["⚡"], "on": false }, { "word": "zap", "style": "rain", "emoji": ["💧"] }, 7] }),
+        );
         assert_eq!(junk.off, vec!["rain"]);
         assert_eq!(junk.custom.len(), 1);
         assert!(!junk.custom[0].on);
@@ -1028,16 +1433,39 @@ mod tests {
 
     #[test]
     fn magic_effects() {
-        let custom = magic_parse(&json!({ "custom": [{ "word": "zap", "style": "flash", "emoji": ["⚡"], "sound": "pop", "on": true }] }));
+        let custom = magic_parse(
+            &json!({ "custom": [{ "word": "zap", "style": "flash", "emoji": ["⚡"], "sound": "pop", "on": true }] }),
+        );
         let ids = |t: &str, m: &Magic| magic_markers(t, m).iter().map(Value::to_string).collect::<Vec<_>>();
         let zap = r#"{"emoji":["⚡"],"sound":"pop","style":"flash"}"#;
-        assert_eq!(ids("rain and pizza! zap", &custom), vec![zap.to_string(), r#"{"id":"rain"}"#.into(), r#"{"id":"pizza"}"#.into()]);
-        assert_eq!(ids("Happy Birthday icecream", &custom), vec![r#"{"id":"birthday"}"#, r#"{"id":"icecream"}"#]);
+        assert_eq!(
+            ids("rain and pizza! zap", &custom),
+            vec![zap.to_string(), r#"{"id":"rain"}"#.into(), r#"{"id":"pizza"}"#.into()]
+        );
+        assert_eq!(
+            ids("Happy Birthday icecream", &custom),
+            vec![r#"{"id":"birthday"}"#, r#"{"id":"icecream"}"#]
+        );
         assert_eq!(ids("ZAAAP lit fire", &custom), vec![zap, r#"{"id":"fire"}"#]);
         assert_eq!(ids("🔥🔥 gg ggs", &custom), vec![r#"{"id":"fire"}"#, r#"{"id":"gg"}"#]);
-        assert_eq!(ids("ice-cream cats", &custom), vec![r#"{"id":"icecream"}"#, r#"{"id":"cat"}"#]);
-        assert_eq!(ids("rainbow, snowing, storms, boo", &custom), vec![r#"{"id":"storm"}"#, r#"{"id":"snow"}"#, r#"{"id":"rainbow"}"#]);
-        assert!(ids("raining pizza", &Magic { off: vec!["rain".into(), "pizza".into()], custom: vec![] }).is_empty());
+        assert_eq!(
+            ids("ice-cream cats", &custom),
+            vec![r#"{"id":"icecream"}"#, r#"{"id":"cat"}"#]
+        );
+        assert_eq!(
+            ids("rainbow, snowing, storms, boo", &custom),
+            vec![r#"{"id":"storm"}"#, r#"{"id":"snow"}"#, r#"{"id":"rainbow"}"#]
+        );
+        assert!(
+            ids(
+                "raining pizza",
+                &Magic {
+                    off: vec!["rain".into(), "pizza".into()],
+                    custom: vec![]
+                }
+            )
+            .is_empty()
+        );
         assert!(ids("training grains", &custom).is_empty());
         assert!(ids("", &custom).is_empty());
         assert!(magic_markers(&"rain ".repeat(5000), &custom).len() <= 3);
@@ -1047,32 +1475,70 @@ mod tests {
     fn search() {
         assert_eq!(search_spec(&json!({ "t": "search", "q": "x" })), None);
         assert_eq!(search_spec(&json!({ "t": "search", "q": "", "from": "  " })), None);
-        assert_eq!(search_spec(&json!({ "q": " hi ", "from": "a", "in": 3, "has": "cat", "before": "x", "after": -1 })), Some(json!({ "q": "hi", "from": "a" })));
-        assert_eq!(search_spec(&json!({ "has": "riff", "before": 5.7 })), Some(json!({ "q": "", "has": "riff", "before": 5 })));
+        assert_eq!(
+            search_spec(&json!({ "q": " hi ", "from": "a", "in": 3, "has": "cat", "before": "x", "after": -1 })),
+            Some(json!({ "q": "hi", "from": "a" }))
+        );
+        assert_eq!(
+            search_spec(&json!({ "has": "riff", "before": 5.7 })),
+            Some(json!({ "q": "", "has": "riff", "before": 5 }))
+        );
         assert_eq!(search_spec(&json!({ "from": "x".repeat(41) })), None);
         assert_eq!(search_spec(&Value::Null), None);
         let e = json!({ "name": "Alex", "channel": "gear", "text": "see https://y.be/x", "ts": 100 });
-        let s = search_spec(&json!({ "from": "alex", "in": "gear", "has": "link", "after": 99, "before": 101 })).unwrap();
+        let s =
+            search_spec(&json!({ "from": "alex", "in": "gear", "has": "link", "after": 99, "before": 101 })).unwrap();
         assert!(search_match(&s, &e));
         assert!(!search_match(&search_spec(&json!({ "has": "file" })).unwrap(), &e));
         assert!(!search_match(&search_spec(&json!({ "before": 100 })).unwrap(), &e));
-        assert!(!search_match(&search_spec(&json!({ "q": "SEE" })).unwrap(), &json!({ "text": "see", "channel": 1, "deleted": true })));
+        assert!(!search_match(
+            &search_spec(&json!({ "q": "SEE" })).unwrap(),
+            &json!({ "text": "see", "channel": 1, "deleted": true })
+        ));
         assert!(search_match(&search_spec(&json!({ "q": "SEE" })).unwrap(), &e));
-        assert!(search_match(&search_spec(&json!({ "has": "image" })).unwrap(), &json!({ "text": "a.PNG", "channel": "c" })));
-        assert!(!search_match(&search_spec(&json!({ "q": "xx" })).unwrap(), &json!({ "text": 5 })));
-        assert_eq!(search_hit(&json!({ "channel": "c", "text": "t", "image": "data", "ts": 1 })), json!({ "channel": "c", "text": "t", "ts": 1 }));
+        assert!(search_match(
+            &search_spec(&json!({ "has": "image" })).unwrap(),
+            &json!({ "text": "a.PNG", "channel": "c" })
+        ));
+        assert!(!search_match(
+            &search_spec(&json!({ "q": "xx" })).unwrap(),
+            &json!({ "text": 5 })
+        ));
+        assert_eq!(
+            search_hit(&json!({ "channel": "c", "text": "t", "image": "data", "ts": 1 })),
+            json!({ "channel": "c", "text": "t", "ts": 1 })
+        );
     }
 
     #[test]
     fn polls() {
         let now = 1_000_000;
-        assert_eq!(poll_build(&json!({ "options": ["a", "b"] }), Some(&json!("")), now), None);
-        assert_eq!(poll_build(&json!({ "question": "q", "options": ["a", " "] }), None, now), None);
-        assert_eq!(poll_build(&json!({ "question": "q", "options": "ab" }), None, now), None);
+        assert_eq!(
+            poll_build(&json!({ "options": ["a", "b"] }), Some(&json!("")), now),
+            None
+        );
+        assert_eq!(
+            poll_build(&json!({ "question": "q", "options": ["a", " "] }), None, now),
+            None
+        );
+        assert_eq!(
+            poll_build(&json!({ "question": "q", "options": "ab" }), None, now),
+            None
+        );
         assert_eq!(poll_build(&json!("junk"), None, now), None);
-        let p = poll_build(&json!({ "question": "q", "options": ["a", "b"], "hours": 99999 }), None, now).unwrap();
+        let p = poll_build(
+            &json!({ "question": "q", "options": ["a", "b"], "hours": 99999 }),
+            None,
+            now,
+        )
+        .unwrap();
         assert_eq!(p.ends, Some(now + 168 * 3_600_000));
-        let p = poll_build(&json!({ "options": ["red", "blue"], "hours": 0.5 }), Some(&json!("really?")), now).unwrap();
+        let p = poll_build(
+            &json!({ "options": ["red", "blue"], "hours": 0.5 }),
+            Some(&json!("really?")),
+            now,
+        )
+        .unwrap();
         assert_eq!((p.question.as_str(), p.ends), ("really?", Some(now + 1_800_000)));
         assert_eq!(poll_text(&p.to_json()), "📊 really?\n1. red\n2. blue");
         assert_eq!(p.to_json()["votes"], json!({}));
@@ -1082,33 +1548,91 @@ mod tests {
     fn baby_gold() {
         // expected strings are what shared/rules.ts babyTalk gives
         let gold = [
-            ("Hello there friend. Can you bring the snack. Do not forget my bottle. The cat is sleeping now. Time for a nap. Good night all.", "Hewwo dewe fwiend owo. Can you-wou bwing da snackie. Do not fowget my widdle ba-ba. Da kitty is sweeping now owo. Time fow a nap owo. *dwools* Goodie-goodie night aww owo."),
-            ("My dog is scared of the blanket. Thank you! I think the drums are too loud.", "My puppers is scawed of da bankie 🧸. *bwows waspbewwy* Fank yew owo! I fink da bang-bangs awe too woud 🍼."),
+            (
+                "Hello there friend. Can you bring the snack. Do not forget my bottle. The cat is sleeping now. Time for a nap. Good night all.",
+                "Hewwo dewe fwiend owo. Can you-wou bwing da snackie. Do not fowget my widdle ba-ba. Da kitty is sweeping now owo. Time fow a nap owo. *dwools* Goodie-goodie night aww owo.",
+            ),
+            (
+                "My dog is scared of the blanket. Thank you! I think the drums are too loud.",
+                "My puppers is scawed of da bankie 🧸. *bwows waspbewwy* Fank yew owo! I fink da bang-bangs awe too woud 🍼.",
+            ),
             ("really, Sooo  COOL!! right", "weawwy, Sooo  COOW!! *cwaps hands* wight"),
-            ("I WANT CHOCOLATE MILK NOW", "I WANT CHOCCY MIWKIES NOW 👶 *BWOWS WASPBEWWY* WAAAH"),
-            ("i really want chocolate milk", "me weawwy want choccy miwkies *cwaps hands*"),
-            ("more Choco-Milk please", "mowe Choccy miwkies pwease-pwease 👶 *cwaps hands*"),
+            (
+                "I WANT CHOCOLATE MILK NOW",
+                "I WANT CHOCCY MIWKIES NOW 👶 *BWOWS WASPBEWWY* WAAAH",
+            ),
+            (
+                "i really want chocolate milk",
+                "me weawwy want choccy miwkies *cwaps hands*",
+            ),
+            (
+                "more Choco-Milk please",
+                "mowe Choccy miwkies pwease-pwease 👶 *cwaps hands*",
+            ),
             ("beths so gay lol", "beths so gay wow uwu *hic*"),
-            ("look `real code` and ```js\nreal()\n``` at https://example.com/really for @Larry in #general :real_one: ||", "wook `real code` and ```js\nreal()\n``` at https://example.com/really fow @Larry in #general :real_one: || 👶 goo goo ga ga"),
-            ("my real song\n📎 real.wav (2 MB)\n[file:abcdef12-3456]", "my weaw songy-wongy\n📎 real.wav (2 MB)\n[file:abcdef12-3456]"),
-            ("maybe the baby needs some cookies now 3", "maybe da baby needs some cookies now 3"),
-            ("héllo wörld, I love this! I am here. Привет мир 😀 שלום עולם", "héwwo wöwwd, me wuv dis 🧸! *sucks thumb* me is hewe >w<. Привет мир 😀 שלום עולם 🍼 waaah"),
-            ("check https://example.com/x", "check https://example.com/x uwu *bwows waspbewwy*"),
-            ("Hello you, the little cute food! Time to sleep. really", "Hewwo you-wou, da widdle cute food uwu! Time to sleepy-weepy owo. weawwy uwu waaah"),
-            ("I like my guitar. I think I need I a mixer and I record", "I wike my geetaw >w<. *dwools* I fink I need me a mixy-wixy and I wecowd 🧸 *sucks thumb*"),
-            ("the quick brown fox jumps over the lazy dog. 12345 ...", "da quick bwown fox jumps ovew da wazy puppers 👶. *giggles* 12345 ..."),
+            (
+                "look `real code` and ```js\nreal()\n``` at https://example.com/really for @Larry in #general :real_one: ||",
+                "wook `real code` and ```js\nreal()\n``` at https://example.com/really fow @Larry in #general :real_one: || 👶 goo goo ga ga",
+            ),
+            (
+                "my real song\n📎 real.wav (2 MB)\n[file:abcdef12-3456]",
+                "my weaw songy-wongy\n📎 real.wav (2 MB)\n[file:abcdef12-3456]",
+            ),
+            (
+                "maybe the baby needs some cookies now 3",
+                "maybe da baby needs some cookies now 3",
+            ),
+            (
+                "héllo wörld, I love this! I am here. Привет мир 😀 שלום עולם",
+                "héwwo wöwwd, me wuv dis 🧸! *sucks thumb* me is hewe >w<. Привет мир 😀 שלום עולם 🍼 waaah",
+            ),
+            (
+                "check https://example.com/x",
+                "check https://example.com/x uwu *bwows waspbewwy*",
+            ),
+            (
+                "Hello you, the little cute food! Time to sleep. really",
+                "Hewwo you-wou, da widdle cute food uwu! Time to sleepy-weepy owo. weawwy uwu waaah",
+            ),
+            (
+                "I like my guitar. I think I need I a mixer and I record",
+                "I wike my geetaw >w<. *dwools* I fink I need me a mixy-wixy and I wecowd 🧸 *sucks thumb*",
+            ),
+            (
+                "the quick brown fox jumps over the lazy dog. 12345 ...",
+                "da quick bwown fox jumps ovew da wazy puppers 👶. *giggles* 12345 ...",
+            ),
             ("", ""),
             ("😀 🍼 123", "😀 🍼 123"),
             ("Thanks for the three rolls", "Fankies fow da dwee wowws owo waaah"),
         ];
         for (i, o) in gold {
             assert_eq!(bt(i), o, "{i}");
-            if ["Hello there friend.", "My dog is scared", "I WANT CHOCOLATE", "look `real code`", "Hello you, the little"].iter().any(|p| i.starts_with(p)) {
+            if [
+                "Hello there friend.",
+                "My dog is scared",
+                "I WANT CHOCOLATE",
+                "look `real code`",
+                "Hello you, the little",
+            ]
+            .iter()
+            .any(|p| i.starts_with(p))
+            {
                 assert_eq!(bt(&bt(i)), bt(i), "idempotent: {i}");
             }
         }
-        assert_eq!(baby_talk("really, Sooo  COOL!! right", &["Mary Lou".into()], &["so cool".into(), String::new()]), "weawwy, Sooo  COOL!! wight *cwaps hands*");
-        assert_eq!(baby_talk("hey @Mary Lou, really", &["Mary Lou".into(), "al".into()], &[]), "hewwo @Mary Lou, weawwy 🧸 *giggles*");
+        assert_eq!(
+            baby_talk(
+                "really, Sooo  COOL!! right",
+                &["Mary Lou".into()],
+                &["so cool".into(), String::new()]
+            ),
+            "weawwy, Sooo  COOL!! wight *cwaps hands*"
+        );
+        assert_eq!(
+            baby_talk("hey @Mary Lou, really", &["Mary Lou".into(), "al".into()], &[]),
+            "hewwo @Mary Lou, weawwy 🧸 *giggles*"
+        );
         assert_eq!(bt("||really||"), "||weawwy||");
     }
 
@@ -1118,12 +1642,34 @@ mod tests {
         assert!(bt("I am").starts_with("me is") && bt("I'm").starts_with("me is"));
         assert!(bt("my hat is here").starts_with("my widdle hat is hewe"));
         // never over the length cap, whatever the message
-        for t in ["you ".repeat(1000), "Hello my little friend! ".repeat(166), format!("{} hi you", "x".repeat(3990)), "chocomilk ".repeat(400)] {
+        for t in [
+            "you ".repeat(1000),
+            "Hello my little friend! ".repeat(166),
+            format!("{} hi you", "x".repeat(3990)),
+            "chocomilk ".repeat(400),
+        ] {
             let capped = cap_utf16(&t, TEXT_MAX);
             assert!(js_len(&bt(capped)) <= TEXT_MAX);
         }
         // odd input: no panic, converting again changes nothing
-        for t in ["שלום עולם", "😀😀😀", "a\u{0}b\r\n", "\u{202e}rtl", "```", "``` unterminated", "@", "[file:", "THE END!!!", "I", "... !!", " ", "ǅ", "ß ẞ İ", "x".repeat(5000).as_str(), "a. ".repeat(2000).as_str()] {
+        for t in [
+            "שלום עולם",
+            "😀😀😀",
+            "a\u{0}b\r\n",
+            "\u{202e}rtl",
+            "```",
+            "``` unterminated",
+            "@",
+            "[file:",
+            "THE END!!!",
+            "I",
+            "... !!",
+            " ",
+            "ǅ",
+            "ß ẞ İ",
+            "x".repeat(5000).as_str(),
+            "a. ".repeat(2000).as_str(),
+        ] {
             let once = bt(t);
             assert_eq!(bt(&once), once, "{t:?}");
         }

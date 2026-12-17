@@ -64,7 +64,13 @@ pub fn parse_sounds(html: &str, base: &str) -> Vec<Value> {
             let r = r.find('>').map_or("", |g| &r[g + 1..]);
             r.find('<').map_or("", |l| &r[..l])
         });
-        let name: String = decode(title).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
+        let name: String = decode(title)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(40)
+            .collect();
         let name = plain_str(&name, 40);
         let url = format!("{base}{path}");
         if let Some(s) = sound_of(&json!({"name": name, "url": url}))
@@ -94,7 +100,11 @@ fn encode(q: &str) -> String {
 /// Search (`q` empty is the US top list). `MYINSTANTS` points tests at a fake.
 pub async fn search(q: &str) -> Result<Vec<Value>, String> {
     let base = std::env::var("MYINSTANTS").unwrap_or_else(|_| MYINSTANTS.to_string());
-    let url = if q.is_empty() { format!("{base}/en/index/us/") } else { format!("{base}/en/search/?name={}", encode(q)) };
+    let url = if q.is_empty() {
+        format!("{base}/en/index/us/")
+    } else {
+        format!("{base}/en/search/?name={}", encode(q))
+    };
     let b = base.clone();
     tokio::task::spawn_blocking(move || {
         let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).build().into();
@@ -127,6 +137,9 @@ mod tests {
         let html = r#"<div class="instant" onclick="play('/media/sounds/bruh.mp3', 1)"><a class="instant-link x" href="/a">Bruh &amp; co &#39;</a></div>
         <div class="instant" onclick="play('/evil/x.js')"><a class="instant-link" href="/">Bad</a></div>"#;
         let r = parse_sounds(html, MYINSTANTS);
-        assert_eq!(r, vec![json!({"name": "Bruh & co '", "url": "https://www.myinstants.com/media/sounds/bruh.mp3"})]);
+        assert_eq!(
+            r,
+            vec![json!({"name": "Bruh & co '", "url": "https://www.myinstants.com/media/sounds/bruh.mp3"})]
+        );
     }
 }

@@ -86,10 +86,20 @@ struct Member {
 
 impl Member {
     fn who(&self) -> Who {
-        Who { id: self.id, name: self.name.clone(), by_key: self.by_key.clone(), by_keys: self.by_keys.clone(), admin: self.admin }
+        Who {
+            id: self.id,
+            name: self.name.clone(),
+            by_key: self.by_key.clone(),
+            by_keys: self.by_keys.clone(),
+            admin: self.admin,
+        }
     }
     fn jam_member(&self) -> jam::JamMember {
-        jam::JamMember { id: self.id, name: self.name.clone(), jam_lock: self.jam_lock.clone() }
+        jam::JamMember {
+            id: self.id,
+            name: self.name.clone(),
+            jam_lock: self.jam_lock.clone(),
+        }
     }
     fn text(&self, s: Option<String>) {
         if let Some(s) = s {
@@ -186,9 +196,19 @@ impl Room {
                 self.voice_channels = v;
             }
         }
-        self.board = take(l, "!board").and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(sound_of).collect();
+        self.board = take(l, "!board")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(sound_of)
+            .collect();
         let topics = take(l, "!topics");
-        self.emoji = take(l, "!emoji").and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(emoji_of).collect();
+        self.emoji = take(l, "!emoji")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(emoji_of)
+            .collect();
         self.jams = take(l, "!jam")
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
@@ -210,15 +230,28 @@ impl Room {
         }
         // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel
         l.retain(|k, v| !k.starts_with('!') && v.is_array());
-        self.history = l.iter().map(|(k, v)| (k.clone(), v.as_array().cloned().unwrap_or_default())).collect();
+        self.history = l
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_array().cloned().unwrap_or_default()))
+            .collect();
         if self.history.is_empty() {
             self.history = CHANNELS.iter().map(|c| ((*c).to_string(), vec![])).collect();
         }
         let chans = self.texts();
         self.topics = topics_of(&chans, topics.as_ref());
         let stored: Vec<&Value> = self.history.iter().flat_map(|(_, m)| m.iter()).collect();
-        self.next_id = 1 + stored.iter().filter_map(|m| int_of(m.get("from"))).max().unwrap_or(0).max(0) as u32;
-        self.next_msg = 1 + stored.iter().filter_map(|m| int_of(m.get("id"))).max().unwrap_or(0).max(0);
+        self.next_id = 1 + stored
+            .iter()
+            .filter_map(|m| int_of(m.get("from")))
+            .max()
+            .unwrap_or(0)
+            .max(0) as u32;
+        self.next_msg = 1 + stored
+            .iter()
+            .filter_map(|m| int_of(m.get("id")))
+            .max()
+            .unwrap_or(0)
+            .max(0);
     }
 
     /// The whole state in chat.json's shape.
@@ -245,10 +278,17 @@ impl Room {
 
     // ---------- plumbing
     fn texts(&self) -> Vec<String> {
-        self.history.iter().filter(|(c, _)| !is_jam_voice(c)).map(|(c, _)| c.clone()).collect()
+        self.history
+            .iter()
+            .filter(|(c, _)| !is_jam_voice(c))
+            .map(|(c, _)| c.clone())
+            .collect()
     }
     fn song_ids(&self) -> Vec<String> {
-        self.jams.iter().filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string)).collect()
+        self.jams
+            .iter()
+            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect()
     }
     fn chats(&self, c: &str) -> Vec<String> {
         chat_channels(&self.texts(), c, &self.song_ids())
@@ -290,11 +330,21 @@ impl Room {
     }
     /// A ration the host's own app (loopback admin) is exempt from.
     fn limit(&mut self, kind: &'static str, id: u32, l: Limit, key: Option<&str>) -> Option<&'static str> {
-        let (exempt, ip) = self.members.get(&id).map_or((true, String::new()), |m| (m.admin && loopback(&m.ip), m.ip.clone()));
-        if exempt { None } else { self.ration(kind, key.unwrap_or(&ip), l) }
+        let (exempt, ip) = self
+            .members
+            .get(&id)
+            .map_or((true, String::new()), |m| (m.admin && loopback(&m.ip), m.ip.clone()));
+        if exempt {
+            None
+        } else {
+            self.ration(kind, key.unwrap_or(&ip), l)
+        }
     }
     fn baby(&self) -> Option<Baby> {
-        (self.babytalk != 0).then(|| Baby { names: self.members.values().map(|m| m.name.clone()).collect(), ee: self.ee.clone() })
+        (self.babytalk != 0).then(|| Baby {
+            names: self.members.values().map(|m| m.name.clone()).collect(),
+            ee: self.ee.clone(),
+        })
     }
 
     fn roster_json(&self) -> Value {
@@ -354,7 +404,18 @@ impl Room {
             return;
         }
         let now = now_ms();
-        self.conns.insert(conn, Conn { ip, host, opened: now, seen: now, joined: false, member: None, tx });
+        self.conns.insert(
+            conn,
+            Conn {
+                ip,
+                host,
+                opened: now,
+                seen: now,
+                joined: false,
+                member: None,
+                tx,
+            },
+        );
     }
 
     pub fn close_conn(&mut self, conn: u64) {
@@ -407,7 +468,9 @@ impl Room {
             let _ = c.tx.send(Out::Text("pong".into()));
             return;
         }
-        let Ok(msg) = serde_json::from_str::<Value>(raw) else { return };
+        let Ok(msg) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
         if !msg.is_object() {
             return;
         }
@@ -442,7 +505,9 @@ impl Room {
         if str_of(msg.get("t")) != "join" {
             return;
         }
-        let Some(ip) = self.conns.get(&conn).map(|c| c.ip.clone()) else { return };
+        let Some(ip) = self.conns.get(&conn).map(|c| c.ip.clone()) else {
+            return;
+        };
         let now = now_ms();
         let fail = self.fails.get(&ip).copied().unwrap_or((0, 0));
         let error = |s: &str| json!({"t": "error", "msg": s});
@@ -465,14 +530,26 @@ impl Room {
         let given = msg.get("password").and_then(Value::as_str).unwrap_or("");
         if !self.open && !bool::from(hash(given).ct_eq(&hash(&self.password))) {
             let n = fail.0 + 1;
-            self.fails.insert(ip, if n >= LOCKOUT_TRIES { (0, now + LOCKOUT_MS) } else { (n, fail.1) });
+            self.fails.insert(
+                ip,
+                if n >= LOCKOUT_TRIES {
+                    (0, now + LOCKOUT_MS)
+                } else {
+                    (n, fail.1)
+                },
+            );
             return self.close_out(conn, &error("Wrong password"));
         }
         self.fails.remove(&ip);
         let owner = jam::owner_key_of(msg.get("ownerKey"));
         let by_key = owner.as_deref().map(hex);
-        let by_keys: Vec<String> = jam::owner_keys_of(msg.get("ownerKeysOld")).iter().map(|k| hex(k)).collect();
-        let who = owner.as_deref().map(|k| format!("g:{}", &hex(&format!("who:{}:{k}", self.host_header(conn)))[..16]));
+        let by_keys: Vec<String> = jam::owner_keys_of(msg.get("ownerKeysOld"))
+            .iter()
+            .map(|k| hex(k))
+            .collect();
+        let who = owner
+            .as_deref()
+            .map(|k| format!("g:{}", &hex(&format!("who:{}:{k}", self.host_header(conn)))[..16]));
         let name = {
             let n = name_from(msg.get("name"));
             if n.is_empty() { "anon".to_string() } else { n }
@@ -483,7 +560,13 @@ impl Room {
                 .members
                 .values()
                 .filter(|m| lite.is_none() || m.lite)
-                .map(|m| Seat { id: m.id, name: &m.name, ip: &m.ip, by_key: m.by_key.as_deref(), by_keys: &m.by_keys })
+                .map(|m| Seat {
+                    id: m.id,
+                    name: &m.name,
+                    ip: &m.ip,
+                    by_key: m.by_key.as_deref(),
+                    by_keys: &m.by_keys,
+                })
                 .collect();
             match join_name(&name, &seats, &keys, &ip) {
                 Some(NameClash::Error(e)) => return self.close_out(conn, &error(&e)),
@@ -548,7 +631,18 @@ impl Room {
 
     /// A seamless reconnect's member as it was; its old socket leaves quietly.
     #[allow(clippy::type_complexity)]
-    fn resumed(&mut self, id: u32) -> (u32, Option<String>, Option<Value>, Option<Value>, bool, Option<(bool, bool)>, Option<jam::JamLock>) {
+    fn resumed(
+        &mut self,
+        id: u32,
+    ) -> (
+        u32,
+        Option<String>,
+        Option<Value>,
+        Option<Value>,
+        bool,
+        Option<(bool, bool)>,
+        Option<jam::JamLock>,
+    ) {
         let old = self.members.remove(&id);
         if let Some(o) = &old {
             let _ = o.tx.send(Out::Close);
@@ -582,7 +676,14 @@ impl Room {
                 .iter()
                 .map(|c| {
                     let since = lite.get(c).copied().unwrap_or(0.0);
-                    let mut v: Vec<Value> = self.hist(c).iter().filter(|m| m.get("deleted").is_none() && m.get("ts").and_then(Value::as_f64).is_some_and(|t| t > since)).cloned().collect();
+                    let mut v: Vec<Value> = self
+                        .hist(c)
+                        .iter()
+                        .filter(|m| {
+                            m.get("deleted").is_none() && m.get("ts").and_then(Value::as_f64).is_some_and(|t| t > since)
+                        })
+                        .cloned()
+                        .collect();
                     if v.len() > LITE_SEND {
                         v.drain(..v.len() - LITE_SEND);
                     }
@@ -591,7 +692,14 @@ impl Room {
                 .collect();
             let latest: chat::Obj = channels
                 .iter()
-                .filter_map(|c| self.hist(c).iter().rev().find(|m| m.get("deleted").is_none()).and_then(|m| m.get("ts")).map(|t| (c.clone(), t.clone())))
+                .filter_map(|c| {
+                    self.hist(c)
+                        .iter()
+                        .rev()
+                        .find(|m| m.get("deleted").is_none())
+                        .and_then(|m| m.get("ts"))
+                        .map(|t| (c.clone(), t.clone()))
+                })
                 .collect();
             let (history, mine) = history_for(after, &who);
             let mut w = json!({"t": "welcome", "v": 2, "id": id, "lite": true, "channels": channels, "voiceChannels": self.voice_channels,
@@ -607,13 +715,26 @@ impl Room {
         let last: Vec<(String, Vec<Value>)> = channels
             .iter()
             .map(|c| {
-                let h: Vec<Value> = self.hist(c).iter().filter(|m| m.get("deleted").is_none()).cloned().collect();
+                let h: Vec<Value> = self
+                    .hist(c)
+                    .iter()
+                    .filter(|m| m.get("deleted").is_none())
+                    .cloned()
+                    .collect();
                 (c.clone(), h[h.len().saturating_sub(SEND)..].to_vec())
             })
             .collect();
         let (history, mine) = history_for(last, &who);
-        let pics: chat::Obj = self.members.values().filter_map(|m| m.pic.as_ref().map(|p| (m.id.to_string(), p.clone().into()))).collect();
-        let profiles: chat::Obj = self.members.values().filter_map(|m| m.profile.as_ref().map(|p| (m.id.to_string(), p.clone()))).collect();
+        let pics: chat::Obj = self
+            .members
+            .values()
+            .filter_map(|m| m.pic.as_ref().map(|p| (m.id.to_string(), p.clone().into())))
+            .collect();
+        let profiles: chat::Obj = self
+            .members
+            .values()
+            .filter_map(|m| m.profile.as_ref().map(|p| (m.id.to_string(), p.clone())))
+            .collect();
         let mut w = json!({"t": "welcome", "v": 2, "id": id, "channels": channels, "topics": topics_of(&channels, Some(&Value::Object(self.topics.clone()))),
             "voiceChannels": self.voice_channels, "history": history_obj(history), "mine": mine, "pics": pics, "profiles": profiles,
             "board": self.board, "emoji": self.emoji, "jams": jam::jam_list(&self.jams)});
@@ -644,7 +765,9 @@ impl Room {
     }
 
     fn send_reads(&self, id: u32) {
-        let Some(who) = self.members.get(&id).and_then(|m| m.who.clone()) else { return };
+        let Some(who) = self.members.get(&id).and_then(|m| m.who.clone()) else {
+            return;
+        };
         if let Some(r) = self.reads.get(&who).filter(|r| !r.is_empty()) {
             self.send(id, &json!({"t": "read", "reads": r}));
         }
@@ -710,7 +833,9 @@ impl Room {
             return;
         }
         // relayed to any member, as host.ts does (the receiving app only takes a call from a member of its voice channel)
-        let Some(to) = int_of(msg.get("to")).and_then(|t| u32::try_from(t).ok()) else { return };
+        let Some(to) = int_of(msg.get("to")).and_then(|t| u32::try_from(t).ok()) else {
+            return;
+        };
         if self.me(id).is_none() || self.me(to).is_none() {
             return;
         }
@@ -734,15 +859,26 @@ impl Room {
 
     fn ring(&mut self, id: u32, msg: &Value) {
         let Some(me) = self.me(id) else { return };
-        let to = int_of(msg.get("to")).and_then(|t| u32::try_from(t).ok()).and_then(|t| self.me(t)).map(|m| (m.id, m.voice.clone()));
+        let to = int_of(msg.get("to"))
+            .and_then(|t| u32::try_from(t).ok())
+            .and_then(|t| self.me(t))
+            .map(|m| (m.id, m.voice.clone()));
         let my_voice = me.voice.clone();
-        match ring_of(msg, id, my_voice.as_deref(), to.as_ref().map(|(i, v)| (*i, v.as_deref()))) {
+        match ring_of(
+            msg,
+            id,
+            my_voice.as_deref(),
+            to.as_ref().map(|(i, v)| (*i, v.as_deref())),
+        ) {
             Ring::Ignore => {}
             Ring::Error(e) => self.notice(id, e, None),
             Ring::Send { channel } => {
                 let Some((to, _)) = to else { return };
                 let ip = self.me(id).map(|m| m.ip.clone()).unwrap_or_default();
-                if let Some(e) = self.ration("rings", &ip, LIM_RINGS).or_else(|| self.ration("ring", &format!("{ip}>{to}"), LIM_RING)) {
+                if let Some(e) = self
+                    .ration("rings", &ip, LIM_RINGS)
+                    .or_else(|| self.ration("ring", &format!("{ip}>{to}"), LIM_RING))
+                {
                     return self.notice(id, e, None);
                 }
                 self.send(to, &json!({"t": "ring", "from": id, "channel": channel}));
@@ -754,7 +890,9 @@ impl Room {
         let Some(me) = self.me(id) else { return };
         let Some(voice) = me.voice.clone() else { return };
         let ip = me.ip.clone();
-        let Some(mut out) = together_of(msg, now_ms()) else { return };
+        let Some(mut out) = together_of(msg, now_ms()) else {
+            return;
+        };
         if let Some(e) = self.ration("together", &ip, LIM_TOGETHER) {
             return self.notice(id, e, None);
         }
@@ -767,9 +905,20 @@ impl Room {
         }
         out.insert("id".into(), id.into());
         let relay = Value::Object(out.clone());
-        let keep = if t == "click" { Some("click") } else if is_jam_voice(&voice) { Some("play") } else { None };
+        let keep = if t == "click" {
+            Some("click")
+        } else if is_jam_voice(&voice) {
+            Some("play")
+        } else {
+            None
+        };
         let has_state = out.get("bpm").is_some() || out.get("song").is_some();
-        let ids: Vec<u32> = self.members.values().filter(|m| m.voice.as_deref() == Some(&voice)).map(|m| m.id).collect();
+        let ids: Vec<u32> = self
+            .members
+            .values()
+            .filter(|m| m.voice.as_deref() == Some(&voice))
+            .map(|m| m.id)
+            .collect();
         for m in ids {
             if let (Some(k), Some(mm)) = (keep, self.members.get_mut(&m)) {
                 let v = has_state.then(|| relay.clone());
@@ -796,7 +945,9 @@ impl Room {
     }
 
     fn clip(&mut self, id: u32, msg: &Value) {
-        let Some(on) = msg.get("on").and_then(Value::as_bool) else { return };
+        let Some(on) = msg.get("on").and_then(Value::as_bool) else {
+            return;
+        };
         let Some(me) = self.me(id) else { return };
         let Some(voice) = me.voice.clone() else { return };
         if me.clip == on {
@@ -811,7 +962,11 @@ impl Room {
         }
         self.push_roster(None);
         if on {
-            for m in self.members.values().filter(|m| m.id != id && m.voice.as_deref() == Some(&voice)) {
+            for m in self
+                .members
+                .values()
+                .filter(|m| m.id != id && m.voice.as_deref() == Some(&voice))
+            {
                 self.notice(m.id, &clip_notice(&name), None);
             }
         }
@@ -835,9 +990,17 @@ impl Room {
     fn rename(&mut self, id: u32, msg: &Value) {
         let name = name_from(msg.get("name"));
         let Some(me) = self.who_of(id) else { return };
-        let named: Vec<Named> = self.members.values().map(|m| Named { id: m.id, name: m.name.clone() }).collect();
+        let named: Vec<Named> = self
+            .members
+            .values()
+            .map(|m| Named {
+                id: m.id,
+                name: m.name.clone(),
+            })
+            .collect();
         let ip = self.me(id).map(|m| m.ip.clone()).unwrap_or_default();
-        let error = rename_error(&me, &name, &named).or_else(|| self.ration("rename", &ip, LIM_RENAME).map(str::to_string));
+        let error =
+            rename_error(&me, &name, &named).or_else(|| self.ration("rename", &ip, LIM_RENAME).map(str::to_string));
         if let Some(e) = error {
             return self.notice(id, &e, None);
         }
@@ -857,7 +1020,12 @@ impl Room {
         let q = plain(msg.get("q"), 50).to_lowercase();
         let ip = self.me(id).map(|m| m.ip.clone()).unwrap_or_default();
         let exempt = self.me(id).is_some_and(|m| m.admin && loopback(&m.ip));
-        let error = if exempt { None } else { self.ration("search:sounds", &ip, LIM_SOUNDS).or_else(|| self.ration("roomSearch", "sounds", LIM_ROOM_SEARCH)) };
+        let error = if exempt {
+            None
+        } else {
+            self.ration("search:sounds", &ip, LIM_SOUNDS)
+                .or_else(|| self.ration("roomSearch", "sounds", LIM_ROOM_SEARCH))
+        };
         match error {
             Some(e) => self.send(id, &json!({"t": "sounds", "q": q, "error": e})),
             None => self.pending_sounds.push((id, q)),
@@ -879,10 +1047,14 @@ impl Room {
 
     fn dm(&mut self, id: u32, msg: &Value) {
         let Some(me) = self.who_of(id) else { return };
-        let to_id = int_of(msg.get("to")).and_then(|t| u32::try_from(t).ok()).filter(|t| self.members.contains_key(t));
+        let to_id = int_of(msg.get("to"))
+            .and_then(|t| u32::try_from(t).ok())
+            .filter(|t| self.members.contains_key(t));
         let nonce = nonce_of(msg);
         let n = nonce.as_deref();
-        let Some(to) = to_id else { return self.notice(id, "They aren't in the room anymore.", n) };
+        let Some(to) = to_id else {
+            return self.notice(id, "They aren't in the room anymore.", n);
+        };
         let ip = self.me(id).map(|m| m.ip.clone()).unwrap_or_default();
         let entry = if let Some(src) = msg.get("src").filter(|s| truthy(s)) {
             if let Some(e) = self.ration("dm", &ip, LIM_MESSAGE) {
@@ -904,7 +1076,9 @@ impl Room {
         let Some(entry) = entry else { return };
         for m in [to, id] {
             let mut v = json!({"t": "dm", "msg": entry});
-            if m == id && let Some(n) = n {
+            if m == id
+                && let Some(n) = n
+            {
                 v["nonce"] = n.into();
             }
             self.send(m, &v);
@@ -924,32 +1098,65 @@ impl Room {
     fn sound(&mut self, id: u32, msg: &Value) {
         let Some(me) = self.me(id) else { return };
         let Some(voice) = me.voice.clone() else { return };
-        let Some(sound) = self.board.iter().find(|s| s.get("url") == msg.get("url") && msg.get("url").is_some()).cloned() else { return };
+        let Some(sound) = self
+            .board
+            .iter()
+            .find(|s| s.get("url") == msg.get("url") && msg.get("url").is_some())
+            .cloned()
+        else {
+            return;
+        };
         let ip = me.ip.clone();
         if let Some(e) = self.ration("sound", &ip, LIM_SOUND) {
             return self.notice(id, e, None);
         }
-        let ids: Vec<u32> = self.members.values().filter(|m| m.voice.as_deref() == Some(&voice)).map(|m| m.id).collect();
+        let ids: Vec<u32> = self
+            .members
+            .values()
+            .filter(|m| m.voice.as_deref() == Some(&voice))
+            .map(|m| m.id)
+            .collect();
         for m in ids {
-            self.send(m, &json!({"t": "sound", "from": id, "name": sound.get("name"), "url": sound.get("url")}));
+            self.send(
+                m,
+                &json!({"t": "sound", "from": id, "name": sound.get("name"), "url": sound.get("url")}),
+            );
         }
     }
 
     fn voice(&mut self, id: u32, msg: &Value) {
         let c = str_of(msg.get("channel"));
-        let song: Vec<String> = if is_jam_voice(c) && self.chats(c).iter().any(|x| x == c) { vec![c[4..].to_string()] } else { vec![] };
-        let Some(voice) = voice_of(msg, &self.voice_channels, &song) else { return };
+        let song: Vec<String> = if is_jam_voice(c) && self.chats(c).iter().any(|x| x == c) {
+            vec![c[4..].to_string()]
+        } else {
+            vec![]
+        };
+        let Some(voice) = voice_of(msg, &self.voice_channels, &song) else {
+            return;
+        };
         if let Some(e) = self.limit("state", id, LIM_STATE, None) {
             return self.notice(id, e, None);
         }
         let Some(me) = self.me(id) else { return };
         let was = me.voice.clone();
-        let there: Vec<&Member> = voice.as_ref().map_or(vec![], |v| self.members.values().filter(|m| m.id != id && m.voice.as_ref() == Some(v)).collect());
+        let there: Vec<&Member> = voice.as_ref().map_or(vec![], |v| {
+            self.members
+                .values()
+                .filter(|m| m.id != id && m.voice.as_ref() == Some(v))
+                .collect()
+        });
         let click = there.iter().find_map(|m| m.click.clone()).or_else(|| {
-            if voice.is_some() && there.is_empty() { click_back(msg.get("click"), now_ms(), id).map(Value::Object) } else { None }
+            if voice.is_some() && there.is_empty() {
+                click_back(msg.get("click"), now_ms(), id).map(Value::Object)
+            } else {
+                None
+            }
         });
         let play = if voice.as_deref().is_some_and(is_jam_voice) {
-            there.iter().find_map(|m| m.play.clone()).or_else(|| if was == voice { me.play.clone() } else { None })
+            there
+                .iter()
+                .find_map(|m| m.play.clone())
+                .or_else(|| if was == voice { me.play.clone() } else { None })
         } else {
             None
         };
@@ -966,9 +1173,17 @@ impl Room {
         if let Some(p) = play {
             self.send(id, &p);
         }
-        let moved = voice.as_ref().and(self.me(id)).and_then(|m| m.who.clone()).filter(|w| w.starts_with("a:")).and_then(|w| {
-            self.members.values().find(|m| m.id != id && m.who.as_deref() == Some(&w) && m.voice.is_some()).map(|m| m.id)
-        });
+        let moved = voice
+            .as_ref()
+            .and(self.me(id))
+            .and_then(|m| m.who.clone())
+            .filter(|w| w.starts_with("a:"))
+            .and_then(|w| {
+                self.members
+                    .values()
+                    .find(|m| m.id != id && m.who.as_deref() == Some(&w) && m.voice.is_some())
+                    .map(|m| m.id)
+            });
         if let Some(o) = moved {
             if let Some(m) = self.members.get_mut(&o) {
                 m.voice = None;
@@ -994,7 +1209,9 @@ impl Room {
     }
 
     fn profile(&mut self, id: u32, msg: &Value) {
-        let Some(profile) = profile_of(msg.get("profile")) else { return };
+        let Some(profile) = profile_of(msg.get("profile")) else {
+            return;
+        };
         let profiled = self.me(id).is_some_and(|m| m.profiled);
         if self.limit("profile", id, LIM_PROFILE, None).is_some() && profiled {
             return;
@@ -1039,7 +1256,16 @@ impl Room {
         let Some(me) = self.who_of(id) else { return };
         let change = match self.limit("event", id, LIM_EVENT, None) {
             Some(e) => Err(e.to_string()),
-            None => event_change(Some(&Value::Array(self.events.clone())), msg, &me, &EventOpts { admin: me.admin, voices: &self.voice_channels }, now_ms()),
+            None => event_change(
+                Some(&Value::Array(self.events.clone())),
+                msg,
+                &me,
+                &EventOpts {
+                    admin: me.admin,
+                    voices: &self.voice_channels,
+                },
+                now_ms(),
+            ),
         };
         match change {
             Err(e) => self.notice(id, &e, None),
@@ -1069,7 +1295,11 @@ impl Room {
         let mut kept = Vec::with_capacity(n.min(KEEP + 1));
         let mut trimmed = vec![];
         for (i, m) in std::mem::take(h).into_iter().enumerate() {
-            if i + KEEP >= n || m.get("pinned").is_some_and(truthy) { kept.push(m) } else { trimmed.push(m) }
+            if i + KEEP >= n || m.get("pinned").is_some_and(truthy) {
+                kept.push(m);
+            } else {
+                trimmed.push(m);
+            }
         }
         // the newest PIC_KEEP pictures' previews kept
         let mut pics = 0;
@@ -1146,13 +1376,27 @@ impl Room {
         if let Some(e) = self.limit("change", id, LIM_CHANGE, None) {
             return self.notice(id, e, None);
         }
-        let custom: Vec<String> =
-            if str_of(msg.get("emoji")).starts_with(':') { self.emoji.iter().filter_map(|e| e.get("name").and_then(Value::as_str).map(str::to_string)).collect() } else { vec![] };
+        let custom: Vec<String> = if str_of(msg.get("emoji")).starts_with(':') {
+            self.emoji
+                .iter()
+                .filter_map(|e| e.get("name").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        } else {
+            vec![]
+        };
         let channel = str_of(msg.get("channel")).to_string();
         let mid = int_of(msg.get("id"));
         let stored = self.hist(&channel).iter().find(|m| int_of(m.get("id")) == mid).cloned();
-        let pins = self.hist(&channel).iter().filter(|m| m.get("pinned").is_some_and(truthy)).count();
-        let baby = if str_of(msg.get("t")) == "edit" { self.baby() } else { None };
+        let pins = self
+            .hist(&channel)
+            .iter()
+            .filter(|m| m.get("pinned").is_some_and(truthy))
+            .count();
+        let baby = if str_of(msg.get("t")) == "edit" {
+            self.baby()
+        } else {
+            None
+        };
         match message_change(stored.as_ref(), msg, &me, &|| pins, &custom, baby.as_ref()) {
             Changed::Error(e) => self.notice(id, &e, None),
             Changed::Entry { entry, freed, .. } => {
@@ -1198,8 +1442,18 @@ impl Room {
         if !exempt && let Some(e) = self.ration("search:chat", &ip, LIM_SEARCH) {
             return self.send(id, &json!({"t": "search", "q": q, "error": e}));
         }
-        let mut hits: Vec<&Value> = self.history.iter().flat_map(|(_, m)| m.iter()).filter(|e| text::search_match(&spec, e)).collect();
-        hits.sort_by(|a, b| b.get("ts").and_then(Value::as_f64).partial_cmp(&a.get("ts").and_then(Value::as_f64)).unwrap_or(std::cmp::Ordering::Equal));
+        let mut hits: Vec<&Value> = self
+            .history
+            .iter()
+            .flat_map(|(_, m)| m.iter())
+            .filter(|e| text::search_match(&spec, e))
+            .collect();
+        hits.sort_by(|a, b| {
+            b.get("ts")
+                .and_then(Value::as_f64)
+                .partial_cmp(&a.get("ts").and_then(Value::as_f64))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let results: Vec<Value> = hits.into_iter().take(text::SEARCH_MAX).map(text::search_hit).collect();
         self.send(id, &json!({"t": "search", "q": q, "results": results}));
     }
@@ -1213,7 +1467,10 @@ impl Room {
         let channels = self.texts();
         let live: Vec<String> = self.history.iter().map(|(c, _)| c.clone()).collect();
         let songs = self.song_ids();
-        let ok = |c: &str| channels.iter().any(|x| x == c) || (is_jam_voice(c) && songs.iter().any(|s| s == &c[4..]) && live.iter().any(|x| x == c));
+        let ok = |c: &str| {
+            channels.iter().any(|x| x == c)
+                || (is_jam_voice(c) && songs.iter().any(|s| s == &c[4..]) && live.iter().any(|x| x == c))
+        };
         let got = newer_reads(self.reads.get(&who), reads_of(msg.get("reads"), &ok, now_ms()));
         if got.is_empty() {
             return;
@@ -1223,7 +1480,11 @@ impl Room {
             entry.insert(c.clone(), *ts);
         }
         let got: chat::Obj = got.into_iter().map(|(c, t)| (c, t.into())).collect();
-        for m in self.members.values().filter(|m| m.id != id && m.who.as_deref() == Some(&who)) {
+        for m in self
+            .members
+            .values()
+            .filter(|m| m.id != id && m.who.as_deref() == Some(&who))
+        {
             self.send(m.id, &json!({"t": "read", "reads": got}));
         }
     }
@@ -1232,7 +1493,23 @@ impl Room {
     fn admin(&mut self, id: u32, msg: &Value) {
         let Some(me) = self.who_of(id) else { return };
         let d = str_of(msg.get("do")).to_string();
-        let known = ["kick", "ban", "unban", "admin", "unadmin", "newchannel", "deletechannel", "deleteroom", "topic", "newvoice", "deletevoice", "open", "ee", "magic", "babytalk"];
+        let known = [
+            "kick",
+            "ban",
+            "unban",
+            "admin",
+            "unadmin",
+            "newchannel",
+            "deletechannel",
+            "deleteroom",
+            "topic",
+            "newvoice",
+            "deletevoice",
+            "open",
+            "ee",
+            "magic",
+            "babytalk",
+        ];
         if !known.contains(&d.as_str()) {
             // the server's own: access, invites, revoke, revokeall, password, claim
             if !me.admin {
@@ -1246,12 +1523,20 @@ impl Room {
             };
             return self.notice(id, text, None);
         }
-        let them = int_of(msg.get("id")).and_then(|t| u32::try_from(t).ok()).and_then(|t| self.me(t)).map(|m| Target { id: m.id, admin: m.admin });
+        let them = int_of(msg.get("id"))
+            .and_then(|t| u32::try_from(t).ok())
+            .and_then(|t| self.me(t))
+            .map(|m| Target {
+                id: m.id,
+                admin: m.admin,
+            });
         let same_ip = || {
             let t = them.as_ref().and_then(|t| self.me(t.id));
             t.zip(self.me(id)).is_some_and(|(t, m)| t.ip == m.ip)
         };
-        let error = admin_error(&me, msg, them.as_ref()).or_else(|| (d == "ban" && same_ip()).then(|| "They share your internet connection: kick them instead.".to_string()));
+        let error = admin_error(&me, msg, them.as_ref()).or_else(|| {
+            (d == "ban" && same_ip()).then(|| "They share your internet connection: kick them instead.".to_string())
+        });
         if let Some(e) = error {
             return self.notice(id, &e, None);
         }
@@ -1267,7 +1552,10 @@ impl Room {
                 let name = self.me(t).map(|m| m.name.clone()).unwrap_or_default();
                 self.remove(t, &format!("{} removed you from the room.", me.name));
                 self.push_roster(Some(t));
-                all_notice(self, format!("{} {} {name}.", me.name, if d == "ban" { "banned" } else { "removed" }));
+                all_notice(
+                    self,
+                    format!("{} {} {name}.", me.name, if d == "ban" { "banned" } else { "removed" }),
+                );
             }
             "unban" => {
                 self.bans.clear();
@@ -1281,7 +1569,13 @@ impl Room {
                 }
                 self.push_roster(None);
                 let name = self.me(t).map(|m| m.name.clone()).unwrap_or_default();
-                all_notice(self, format!("{name} {}.", if on { "is now an admin" } else { "is no longer an admin" }));
+                all_notice(
+                    self,
+                    format!(
+                        "{name} {}.",
+                        if on { "is now an admin" } else { "is no longer an admin" }
+                    ),
+                );
             }
             "newchannel" | "deletechannel" => self.text_channel(id, &me, msg),
             "newvoice" | "deletevoice" => self.voice_channel(id, &me, msg),
@@ -1297,7 +1591,15 @@ impl Room {
                     Ok(c) => {
                         self.topics = c.topics;
                         self.all(&json!({"t": "channels", "channels": channels, "topics": self.topics}));
-                        all_notice(self, format!("{} {} the topic of #{}.", me.name, if c.text.is_empty() { "cleared" } else { "set" }, c.name));
+                        all_notice(
+                            self,
+                            format!(
+                                "{} {} the topic of #{}.",
+                                me.name,
+                                if c.text.is_empty() { "cleared" } else { "set" },
+                                c.name
+                            ),
+                        );
                     }
                 }
             }
@@ -1343,7 +1645,11 @@ impl Room {
                 if let Some(e) = self.limit("babytalk", id, LIM_BABYTALK, None) {
                     return self.notice(id, e, None);
                 }
-                let seed = if msg.get("on").and_then(Value::as_bool) == Some(true) { text::baby_seed() } else { 0 };
+                let seed = if msg.get("on").and_then(Value::as_bool) == Some(true) {
+                    text::baby_seed()
+                } else {
+                    0
+                };
                 self.babytalk = seed;
                 let mut v = json!({"t": "babytalk", "on": seed != 0});
                 if seed != 0 {
@@ -1380,7 +1686,11 @@ impl Room {
             self.free_riffs(&msgs);
         }
         let songs: Vec<(String, Vec<Value>)> = self.history.iter().filter(|(k, _)| is_jam_voice(k)).cloned().collect();
-        let mut next: Vec<(String, Vec<Value>)> = c.channels.iter().map(|ch| (ch.clone(), self.hist(ch).to_vec())).collect();
+        let mut next: Vec<(String, Vec<Value>)> = c
+            .channels
+            .iter()
+            .map(|ch| (ch.clone(), self.hist(ch).to_vec()))
+            .collect();
         next.extend(songs);
         self.history = next;
         if let Some(g) = &gone {
@@ -1396,7 +1706,11 @@ impl Room {
             Ok(c) => c,
         };
         self.voice_channels.clone_from(&c.channels);
-        for m in self.members.values_mut().filter(|m| m.voice.as_deref() == Some(&c.name)) {
+        for m in self
+            .members
+            .values_mut()
+            .filter(|m| m.voice.as_deref() == Some(&c.name))
+        {
             out_of_voice(m);
         }
         self.all(&json!({"t": "voiceChannels", "voiceChannels": c.channels}));
@@ -1476,7 +1790,13 @@ impl Room {
     }
     /// Blobs freed once no other message lists them (a forward still does).
     fn free_blobs(&mut self, blobs: &[String]) {
-        let listed: Vec<Value> = jam::riffs_in(&self.history.iter().flat_map(|(_, m)| m.iter().cloned()).collect::<Vec<_>>());
+        let listed: Vec<Value> = jam::riffs_in(
+            &self
+                .history
+                .iter()
+                .flat_map(|(_, m)| m.iter().cloned())
+                .collect::<Vec<_>>(),
+        );
         for b in blobs {
             if !listed.iter().any(|r| r.get("blob").and_then(Value::as_str) == Some(b)) {
                 self.unlinks.push(b.clone());
@@ -1484,7 +1804,15 @@ impl Room {
         }
     }
     fn free_riffs(&mut self, msgs: &[Value]) {
-        let blobs: Vec<String> = msgs.iter().filter_map(|m| m.get("riff").and_then(|r| r.get("blob")).and_then(Value::as_str).map(str::to_string)).collect();
+        let blobs: Vec<String> = msgs
+            .iter()
+            .filter_map(|m| {
+                m.get("riff")
+                    .and_then(|r| r.get("blob"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
         self.free_blobs(&blobs);
     }
 }

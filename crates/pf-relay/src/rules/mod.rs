@@ -51,7 +51,13 @@ pub fn plain(v: Option<&Value>, max: usize) -> String {
 pub fn plain_str(s: &str, max: usize) -> String {
     let spaced: String = s.chars().map(|c| if cleaned(c) { ' ' } else { c }).collect();
     let collapsed = collapse_cleaned(s, &spaced);
-    collapsed.trim().chars().take(max).collect::<String>().trim().to_string()
+    collapsed
+        .trim()
+        .chars()
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 // JS replaces each run `[\p{Cc}…]+` with ONE space: runs of cleaned characters collapse.

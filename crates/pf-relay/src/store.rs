@@ -23,7 +23,9 @@ impl std::fmt::Display for Busy {
 impl std::error::Error for Busy {}
 
 fn now_ms() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
 }
 
 fn sibling(path: &Path, ext: &str) -> PathBuf {
@@ -79,7 +81,9 @@ impl Saver {
         let p = path.clone();
         let task = tokio::spawn(async move {
             while rx.changed().await.is_ok() {
-                let Some(text) = rx.borrow_and_update().clone() else { continue };
+                let Some(text) = rx.borrow_and_update().clone() else {
+                    continue;
+                };
                 let p = p.clone();
                 // one write at a time; whatever arrived meanwhile is the next one
                 let done = tokio::task::spawn_blocking(move || write_now(&p, &text)).await;
