@@ -391,7 +391,11 @@ pub(super) fn initial_of(name: &str) -> String {
 
 fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
     // a friend's delay only means something when we share a call
-    let link = (with_me && !p.is_me).then(|| feed.links.get(&p.id)).flatten();
+    // a call still connecting has no numbers worth showing
+    let link = (with_me && !p.is_me)
+        .then(|| feed.links.get(&p.id))
+        .flatten()
+        .filter(|l| l.connected);
     let (muted, deafened) = mic_of(p, feed);
     TileVm {
         id: p.id.clone(),
@@ -400,7 +404,7 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         initial: initial_of(&p.name),
         color: color_of(&p.name),
         speaking: feed.speaking.contains(&p.id),
-        connecting: with_me && !p.is_me && !link.is_some_and(|l| l.connected),
+        connecting: with_me && !p.is_me && link.is_none(),
         mic: Mic::of(muted, deafened),
         muted_for_me: !p.is_me && p.ears.muted,
         clip: p.clip,
@@ -591,6 +595,13 @@ pub(super) mod tests {
         let s = call_screen(&roster(), &feed).unwrap();
         assert!(s.tiles[1].connecting && !s.tiles[0].connecting);
         assert_eq!(s.status.text(), "Connecting…");
+        let waiting = Link {
+            connected: false,
+            ..GOOD
+        };
+        feed.links.insert(MemberId(2), waiting);
+        let s = call_screen(&roster(), &feed).unwrap();
+        assert!(s.tiles[1].connecting && s.tiles[1].delay.is_none() && s.tiles[1].bars.is_none());
         feed.links.insert(MemberId(2), GOOD);
         let s = call_screen(&roster(), &feed).unwrap();
         assert!(!s.tiles[1].connecting);

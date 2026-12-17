@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use pf_proto::{ClientMsg, MemberId, ServerMsg, SessionDescription, Signal};
-use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Mode, Output, TrackKind, ring};
+use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Link, Mode, Output, Path, TrackKind, ring};
 use rtrb::{Producer, RingBuffer};
 
 /// Pushes `hz` into the ring 10 ms at a time, in real time, like the engine's callback would.
@@ -153,6 +153,7 @@ enum Seen {
     Signal(Signal),
     Connected,
     Track(TrackKind),
+    Stats(Link),
 }
 
 /// The room's relay: what `out`'s side sends `to` the other arrives at `other` `from` it. While `open` is off it
@@ -177,6 +178,7 @@ fn relay(
                         Output::Send(ClientMsg::Signal { data, .. }) => Some(Seen::Signal(data.clone())),
                         Output::Connected(_) => Some(Seen::Connected),
                         Output::Track { kind, .. } => Some(Seen::Track(*kind)),
+                        Output::Stats { link, .. } => Some(Seen::Stats(*link)),
                         _ => None,
                     };
                     if let (Some(seen), Some(copy)) = (&seen, copy) {
@@ -300,6 +302,13 @@ fn an_offer_collision_rolls_back_the_polite_side() {
     b.send(Input::Members(vec![MemberId(1)])).unwrap();
     next(&a_seen, 20, "a connected", |s| matches!(s, Seen::Connected));
     next(&b_seen, 20, "b connected", |s| matches!(s, Seen::Connected));
+    // the real report fills what the link needs: a loopback call is host to host
+    next(
+        &a_seen,
+        5,
+        "a's link",
+        |s| matches!(s, Seen::Stats(l) if l.connected && l.path == Some(Path::DirectHost)),
+    );
 
     open.store(false, Ordering::Relaxed); // hold both offers so each lands while the other's is out
     for side in [&a, &b] {
