@@ -1,9 +1,10 @@
 //! The app's side: starts `pf-engine`, keeps the state it was sent (the app is the source of truth, plus the
 //! plug-in states the engine reports), and supervises it (ADR-024): on a crash or a hang it restarts it and
 //! sends that state again, gives up after more than 3 in a minute (as `native-host.ts` does with pf-host), and
-//! bypasses a plug-in that was running or loading at two crashes in a minute. A device that goes (unplugged, a
-//! driver reset) is opened again with no strike. Audio and meters come through shared memory; the engine's
-//! events come on a pipe of their own, and its stdout and stderr (plug-ins print) go to a capped log.
+//! bypasses a plug-in that was running or loading at two crashes in a minute. A device that goes (unplugged,
+//! its rate moved) stays closed until the app opens it again; a restart doesn't reopen it. Audio and meters come
+//! through shared memory; the engine's events come on a pipe of their own, and its stdout and stderr (plug-ins
+//! print) go to a capped log.
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -21,7 +22,7 @@ use pf_plugins::PluginState;
 use crate::Error;
 use crate::host::set_state;
 use crate::os::{self, Job, Mapping};
-use crate::wire::{self, DeviceSpec, EngineEvent, LIVE_PLUGINS, LivePlugins, MAX_MESSAGE, Request, StripSpec};
+use crate::wire::{self, EngineEvent, LIVE_PLUGINS, LivePlugins, MAX_MESSAGE, Request, StripSpec};
 
 /// Crashes this close together count toward giving up and toward blaming a plug-in.
 const WINDOW: Duration = Duration::from_secs(60);
@@ -38,10 +39,6 @@ const POLL: Duration = Duration::from_millis(20);
 const HANG: Duration = Duration::from_secs(2);
 /// The same while it loads a plug-in (an amp sim takes seconds), opens a device or starts up.
 const SLOW_HANG: Duration = Duration::from_secs(20);
-/// After a device goes: the first try to open it again, then one every [`REOPEN_EVERY`], [`REOPEN_TRIES`] in all.
-const REOPEN_DELAY: Duration = Duration::from_millis(500);
-const REOPEN_EVERY: Duration = Duration::from_secs(2);
-const REOPEN_TRIES: u32 = 15;
 /// The engine's stdout and stderr kept in `engine.log`, per app run.
 const LOG_MAX: u64 = 1 << 20;
 /// The file naming the shared block in use, so the next start can remove one a crashed app left (Mac).
@@ -87,9 +84,11 @@ pub enum Notice {
 /// What the engine has been told, sent again in full after a restart.
 #[derive(Clone, Debug, Default)]
 struct State {
-    device: Option<DeviceSpec>,
+    /// The open asked last (`Open` or `OpenInput`); `None` once closed or gone.
+    device: Option<Request>,
     strips: Vec<StripSpec>,
     monitor: Option<(bool, usize)>,
+    protect: Option<bool>,
 }
 
 struct Inner {
@@ -103,9 +102,6 @@ struct Inner {
     revive: bool,
     /// The events pipe fell out of step: the engine is restarted.
     broken: bool,
-    /// The device went: when to try opening it again, and how many tries so far (0: not reopening).
-    reopen_at: Option<Instant>,
-    reopen_tries: u32,
 }
 
 /// The running engine, from the app's side.
@@ -158,8 +154,6 @@ impl Client {
             quitting: false,
             revive: false,
             broken: false,
-            reopen_at: None,
-            reopen_tries: 0,
         }));
         let (tx, rx) = mpsc::channel();
         let supervisor = {
@@ -209,10 +203,8 @@ impl Client {
             return self.refuse(request, reason);
         }
         g.state.apply(request);
-        if matches!(request, Request::Open { .. }) {
+        if matches!(request, Request::Open { .. } | Request::OpenInput { .. }) {
             g.revive = true;
-            g.reopen_tries = 0;
-            g.reopen_at = None;
         }
         if let Some(stdin) = &mut g.stdin {
             let _ = wire::write_body(stdin, &body); // a dead pipe: the restart sends the state
@@ -264,6 +256,12 @@ impl Client {
     /// The monitor's peak since the last read.
     pub fn monitor_peak(&self) -> f32 {
         self.shared.meters.monitor_peak()
+    }
+
+    /// Protect's largest gain reduction on the tracks to friends since the last read, dB (≤ 0): the master
+    /// meter's amber bar.
+    pub fn protect_reduction_db(&self) -> f32 {
+        self.shared.meters.protect_reduction_db()
     }
 
     /// Frames of call audio dropped because nobody read the call bus in time.
@@ -346,7 +344,8 @@ impl State {
 
     fn apply(&mut self, request: &Request) {
         match request {
-            Request::Open { device } => self.device = Some(device.clone()),
+            Request::Open { .. } | Request::OpenInput { .. } => self.device = Some(request.clone()),
+            Request::Close => self.device = None,
             Request::Strips { strips } => self.strips.clone_from(strips),
             Request::Mix { strip, mix } => {
                 if let Some(s) = self.strips.get_mut(*strip) {
@@ -354,6 +353,12 @@ impl State {
                 }
             }
             Request::Monitor { on, first_output } => self.monitor = Some((*on, *first_output)),
+            Request::Protect { on } => self.protect = Some(*on),
+            Request::Gate { strip, gate } => {
+                if let Some(s) = self.strips.get_mut(*strip) {
+                    s.gate = Some(*gate);
+                }
+            }
             Request::Place { strip, slot, insert } => {
                 if let Some(s) = self.strips.get_mut(*strip).filter(|_| *slot < pf_audio::SLOTS) {
                     if s.slots.len() <= *slot {
@@ -409,9 +414,10 @@ impl State {
         if let Some((on, first_output)) = self.monitor {
             all.push(Request::Monitor { on, first_output });
         }
-        if let Some(device) = &self.device {
-            all.push(Request::Open { device: device.clone() });
+        if let Some(on) = self.protect {
+            all.push(Request::Protect { on });
         }
+        all.extend(self.device.clone());
         all
     }
 
@@ -543,8 +549,6 @@ impl Supervisor {
                 g.stdin = stdin;
                 g.pid = Some(child.id());
                 g.broken = false;
-                g.reopen_at = None;
-                g.reopen_tries = 0;
             }
             if restarted {
                 let _ = self.notices.send(Notice::Restarted);
@@ -588,7 +592,7 @@ impl Supervisor {
         }
     }
 
-    /// Waits for the process to end, killing it if it hangs; sends the device's reopening when it's due.
+    /// Waits for the process to end, killing it if it hangs.
     fn watch(&self, child: &mut Child) -> End {
         let shared = &self.shared;
         let mut quit_at = None;
@@ -600,17 +604,9 @@ impl Supervisor {
                 return if quit_at.is_some() { End::Quit } else { End::Exited };
             }
             let broken = {
-                let mut g = lock(&self.inner);
+                let g = lock(&self.inner);
                 if quit_at.is_none() && g.quitting {
                     quit_at = Some(Instant::now());
-                }
-                if g.reopen_at.is_some_and(|t| Instant::now() >= t) {
-                    g.reopen_at = None;
-                    if let Some(device) = g.state.device.clone()
-                        && let Some(stdin) = &mut g.stdin
-                    {
-                        let _ = wire::write(stdin, &Request::Open { device });
-                    }
                 }
                 g.broken
             };
@@ -747,22 +743,7 @@ fn read_events(events: std::io::PipeReader, inner: &Mutex<Inner>, notices: &Send
                         });
                     }
                 }
-                EngineEvent::Ended { .. } => {
-                    g.reopen_tries = 1;
-                    g.reopen_at = Some(Instant::now() + REOPEN_DELAY);
-                }
-                EngineEvent::Opened { .. } => {
-                    g.reopen_tries = 0;
-                    g.reopen_at = None;
-                }
-                EngineEvent::Failed { what, .. } if what == "open" && g.reopen_tries > 0 => {
-                    if g.reopen_tries < REOPEN_TRIES {
-                        g.reopen_tries += 1;
-                        g.reopen_at = Some(Instant::now() + REOPEN_EVERY);
-                    } else {
-                        g.reopen_tries = 0;
-                    }
-                }
+                EngineEvent::Ended { .. } => g.state.device = None, // until the app picks it again
                 _ => {}
             }
         }
@@ -789,6 +770,7 @@ mod tests {
             mix: MixSpec::default(),
             slots: Vec::new(),
             instrument: false,
+            gate: None,
         }
     }
 
@@ -904,8 +886,6 @@ mod tests {
                 quitting: false,
                 revive: false,
                 broken: false,
-                reopen_at: None,
-                reopen_tries: 0,
             })),
             shared: Arc::clone(&shared),
             notices: tx,
@@ -947,8 +927,6 @@ mod tests {
                 quitting: false,
                 revive: false,
                 broken: false,
-                reopen_at: None,
-                reopen_tries: 0,
             })),
             shared: Arc::clone(&shared),
             notices: tx,

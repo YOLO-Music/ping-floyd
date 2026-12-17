@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use pf_proto::{AdminReq, MemberId, MsgId, Presence, Profile, Reply, Search, Src};
 
 /// A room server's WebSocket address, e.g. `wss://ping.shittydev.com/room/jam` or `ws://127.0.0.1:8787/room/x`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct RoomUrl(pub String);
 
 /// Everything `{t:'join'}` needs. `lite` (a room the app isn't showing) holds each channel's `since`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct JoinRequest {
     pub url: RoomUrl,
     pub name: String,
@@ -24,7 +28,8 @@ pub struct JoinRequest {
 }
 
 /// What the UI asks of the core (ADR-026). It never changes state any other way.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "c", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
     /// Join a room (replacing any current one).
     Join(Box<JoinRequest>),
@@ -169,4 +174,6 @@ pub enum Command {
     SetProfile(Profile),
     /// An admin request (or `/claim`, `/ee`): the room checks we may, and answers with a notice.
     Admin(AdminReq),
+    /// The jam room (jam-next.md).
+    Jam(crate::jam::state::JamCmd),
 }

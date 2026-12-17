@@ -5,6 +5,9 @@
 pub mod text_field;
 
 pub mod editor;
+pub mod fader;
+
+pub mod a11y;
 mod list;
 mod menu;
 mod slider;

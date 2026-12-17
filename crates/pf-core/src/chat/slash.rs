@@ -101,9 +101,15 @@ pub enum Outcome {
     /// Not a command: send it as chat (`/r/music`, a path).
     Chat,
     /// Send these to the `Store`.
-    Run(Command),
+    Run(Box<Command>),
     /// Say this in the chat (never sent to the room).
     Say(String),
+}
+
+impl Outcome {
+    fn run(c: Command) -> Self {
+        Self::Run(Box::new(c))
+    }
 }
 
 fn mine(c: &Slash, here: &Here) -> bool {
@@ -129,7 +135,7 @@ pub fn run(text: &str, here: &Here) -> Outcome {
         if op.is_empty() {
             return Outcome::Say("Type /ee add <phrase> or /ee remove <phrase>".into());
         }
-        return Outcome::Run(Command::Admin(AdminReq::Ee {
+        return Outcome::run(Command::Admin(AdminReq::Ee {
             op: op.to_lowercase(),
             phrase: phrase.trim().to_owned(),
         }));
@@ -140,7 +146,7 @@ pub fn run(text: &str, here: &Here) -> Outcome {
         }
         return Outcome::Say(format!("Unknown command: /{word}"));
     };
-    let req = |r| Outcome::Run(Command::Admin(r));
+    let req = |r| Outcome::run(Command::Admin(r));
     match cmd.name {
         "poll" => poll(arg, here.channel),
         "babytalk" => match arg.to_lowercase().as_str() {
@@ -175,7 +181,7 @@ pub fn run(text: &str, here: &Here) -> Outcome {
                 _ => AdminReq::Unadmin { id },
             })
         }
-        "nick" => Outcome::Run(Command::Rename(arg.to_owned())),
+        "nick" => Outcome::run(Command::Rename(arg.to_owned())),
         "password" => req(AdminReq::Password {
             password: arg.to_owned(),
         }),
@@ -210,7 +216,7 @@ fn poll(arg: &str, channel: Option<&str>) -> Outcome {
     if question.is_empty() || !(2..=10).contains(&options.len()) || options.iter().any(String::is_empty) {
         return Outcome::Say("Type /poll [2h] Question | option | option (2 to 10 options).".into());
     }
-    Outcome::Run(Command::SendPoll {
+    Outcome::run(Command::SendPoll {
         channel: channel.to_owned(),
         question,
         options,
@@ -284,7 +290,7 @@ mod tests {
         assert_eq!(run("/frob", &here(true)), Outcome::Say("Unknown command: /frob".into()));
         assert_eq!(
             run("/kick bob", &here(true)),
-            Outcome::Run(Command::Admin(AdminReq::Kick { id: MemberId(2) }))
+            Outcome::run(Command::Admin(AdminReq::Kick { id: MemberId(2) }))
         );
         assert_eq!(
             run("/kick zed", &here(true)),
@@ -293,41 +299,47 @@ mod tests {
         assert_eq!(run("/kick", &here(true)), Outcome::Say("Type /kick <person>".into()));
         assert_eq!(
             run("/topic Riffs only", &here(true)),
-            Outcome::Run(Command::Admin(AdminReq::Topic {
+            Outcome::run(Command::Admin(AdminReq::Topic {
                 name: "general".into(),
                 text: "Riffs only".into()
             }))
         );
         assert_eq!(
             run("/topic", &here(true)),
-            Outcome::Run(Command::Admin(AdminReq::Topic {
+            Outcome::run(Command::Admin(AdminReq::Topic {
                 name: "general".into(),
                 text: String::new()
             }))
         );
         assert_eq!(
             run("/nick Zed", &here(false)),
-            Outcome::Run(Command::Rename("Zed".into()))
+            Outcome::run(Command::Rename("Zed".into()))
         );
         assert_eq!(
             run("/babytalk", &here(true)),
-            Outcome::Run(Command::Admin(AdminReq::Babytalk { on: true }))
+            Outcome::run(Command::Admin(AdminReq::Babytalk { on: true }))
         );
     }
 
     #[test]
     fn polls_take_a_duration_and_two_to_ten_options() {
-        let Outcome::Run(Command::SendPoll {
+        let Outcome::Run(c) = run("/poll 2h Which? | A | B", &here(false)) else {
+            panic!("a poll")
+        };
+        let Command::SendPoll {
             question,
             options,
             hours,
             ..
-        }) = run("/poll 2h Which? | A | B", &here(false))
+        } = *c
         else {
             panic!("a poll")
         };
         assert_eq!((question.as_str(), options.len(), hours), ("Which?", 2, Some(2.0)));
-        let Outcome::Run(Command::SendPoll { hours, .. }) = run("/poll 3d Q | A | B", &here(false)) else {
+        let Outcome::Run(c) = run("/poll 3d Q | A | B", &here(false)) else {
+            panic!("a poll")
+        };
+        let Command::SendPoll { hours, .. } = *c else {
             panic!("a poll")
         };
         assert_eq!(hours, Some(72.0));

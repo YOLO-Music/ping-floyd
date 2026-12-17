@@ -1,8 +1,10 @@
 //! A channel strip (ADR-030): input → trim → 15 insert slots → fader → pan, then Send (the call) and Listen
 //! (the monitor), Solo and Mute.
 
+use pf_dsp::{Fx, Gate, GateParams};
+
 use crate::meter::{StripMeter, Window};
-use crate::{Insert, Planar};
+use crate::{Insert, Planar, SampleRate};
 
 /// Insert slots per strip, Logic's count.
 pub const SLOTS: usize = 15;
@@ -177,6 +179,8 @@ pub struct Strip {
     pub(crate) carry: Option<StripIndex>,
     /// Sent on the instrument track instead of the call bus.
     pub(crate) instrument: bool,
+    /// A mic strip's noise gate, after the trim and before the slots (today's place for it).
+    gate: Option<Fx<Gate>>,
     run: Running,
 }
 
@@ -208,6 +212,7 @@ impl Strip {
             mix,
             carry: None,
             instrument: false,
+            gate: None,
             run,
         }
     }
@@ -218,6 +223,21 @@ impl Strip {
     pub fn on_instrument_track(mut self) -> Self {
         self.instrument = true;
         self
+    }
+
+    /// Gives a mic strip its noise gate, after the trim and before the slots (it never takes one of the 15). Its
+    /// threshold moves live through `params`; off it crossfades out over 5 ms ([`crate::Command::Gate`]).
+    #[must_use]
+    pub fn with_gate(mut self, params: GateParams, on: bool) -> Self {
+        let gate = Gate::new(SampleRate::ENGINE.0 as f32, params);
+        self.gate = Some(if on { Fx::new(gate) } else { Fx::bypassed(gate) });
+        self
+    }
+
+    pub(crate) fn gate_on(&mut self, on: bool) {
+        if let Some(g) = &mut self.gate {
+            g.set_bypass(!on);
+        }
     }
 
     /// Puts a ready insert in `slot`, its bypass already set (past slot 14 it's dropped here, off the audio
@@ -240,6 +260,13 @@ impl Strip {
 
     pub(crate) fn take_running(&mut self, from: &mut Self) {
         std::mem::swap(&mut self.run, &mut from.run);
+        // the gate goes on as it was (open mid-word stays open), taking the new layout's on or off; its threshold
+        // is the carried one's, as the engine keeps a strip's `GateParams` while the strip lives
+        if let (Some(new), Some(old)) = (&mut self.gate, &mut from.gate) {
+            let on = !new.is_bypassed();
+            std::mem::swap(new, old);
+            new.set_bypass(!on);
+        }
     }
 
     /// Reads the chain's latency (each insert's cached value; bypassed ones still delay) for the compensation;
@@ -332,6 +359,10 @@ impl Strip {
             apply(trim, r);
         }
         guard(audio, GUARD);
+        if let Some(gate) = &mut self.gate {
+            let (l, r) = audio.split_at_mut(frames);
+            gate.process(l, Some(r));
+        }
         // Every insert runs, bypassed ones too (soft bypass), and the guard follows each, so one plug-in's NaN
         // never reaches the next one's state.
         for insert in run.slots.iter_mut().flatten() {
