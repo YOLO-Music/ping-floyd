@@ -5,7 +5,7 @@
   // needs pf-core's Calls trait on the web (#978), and the iPhone speaker path with it.
   import { tick } from 'svelte';
   import { core, send, myVoice } from './core.svelte.js';
-  import { ui } from './page.svelte.js';
+  import { ui, joinVoice } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
 
@@ -19,10 +19,6 @@
     tick().then(() => document.querySelector(`.voice-card.picked .join-voice`)?.focus());
   });
 
-  function joinVoice(c) {
-    send('setVoice', c);
-    ui.preview = '';
-  }
 </script>
 
 {#if here}
