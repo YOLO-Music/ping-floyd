@@ -185,12 +185,20 @@ impl ExportPopover {
                 }
             })
             .ok();
+            // the result stays up a while (Show in folder), then the popover closes as today's does
+            cx.background_executor().timer(std::time::Duration::from_secs(8)).await;
+            this.update(cx, |p, cx| {
+                if matches!(p.status, Status::Saved { .. }) {
+                    p.dismiss(cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
 
     /// The line under the controls: progress, the result with Show in folder, or what went wrong.
-    fn status_line(&self) -> Option<gpui::Stateful<gpui::Div>> {
+    fn status_line(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         match &self.status {
             Status::Idle => None,
             Status::Busy(t) => Some(div().id("export-status").role(Role::Status).child(t.clone())),
@@ -218,11 +226,12 @@ impl ExportPopover {
                                 .tab_stop(true)
                                 .text_color(rgb(pal().accent))
                                 .child("Show in folder")
-                                .on_click(move |_, _, cx| {
+                                .on_click(cx.listener(move |s, _, _, cx| {
                                     if !crate::platform::TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
                                         cx.reveal_path(&last);
                                     }
-                                }),
+                                    s.dismiss(cx); // today's popover closes once it is done
+                                })),
                         ),
                 )
             }
@@ -376,7 +385,7 @@ impl Render for ExportPopover {
             .px_2()
             .child(crate::widgets::icon("x", 14., gpui::rgb(pal().muted)))
             .on_click(cx.listener(|p, _, _, cx| p.dismiss(cx)));
-        let status = self.status_line();
+        let status = self.status_line(cx);
         div()
             .id("export-pop")
             .track_focus(&self.focus)
