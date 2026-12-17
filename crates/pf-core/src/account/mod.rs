@@ -25,8 +25,8 @@ use sync::Stamps;
 
 /// Every 2 s a scan stamps what changed; what waited goes up at the next one.
 const TICK: Duration = Duration::from_secs(2);
-/// A send that failed waits this long.
-const RETRY_MS: u64 = 30_000;
+/// A send that failed waits this many ticks (30 s).
+const RETRY_TICKS: u32 = 15;
 /// The launch's sync: past this the app joins anyway and nothing is applied (the next launch brings it).
 const LAUNCH: Duration = Duration::from_secs(5);
 /// A join waits this long for an identity, then goes on as a guest.
@@ -196,7 +196,7 @@ pub fn spawn_account<H: Http, St: Storage, C: Clock>(
 ) -> (
     AccountCore,
     AccountIdentity<H, St, C>,
-    impl Future<Output = ()> + MaybeSend,
+    impl Future<Output = ()> + MaybeSend + use<H, St, C>,
 ) {
     let base = format!("{}/account", server.trim_end_matches('/').replacen("ws", "http", 1));
     let api = Api {
@@ -225,7 +225,7 @@ pub fn spawn_account<H: Http, St: Storage, C: Clock>(
         vm: AccountVm::default(),
         vm_tx,
         events: events_tx,
-        wait_until: 0,
+        wait: 0,
         flow: None,
         timer,
     };
@@ -290,8 +290,8 @@ struct Account<H, St, C> {
     vm_tx: watch::Sender<AccountVm>,
     events: mpsc::UnboundedSender<AccountEvent>,
     stamps: Stamps,
-    /// A failed send: nothing goes up before this (ms).
-    wait_until: u64,
+    /// Ticks to wait after a failed send before trying again.
+    wait: u32,
     /// A Discord sign-in waiting for its code.
     flow: Option<String>,
     timer: Sleep,
@@ -390,7 +390,9 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             return;
         }
         let waited = self.stamps.values().any(|s| s.up);
-        if waited && self.clock.now_ms() >= self.wait_until {
+        if self.wait > 0 {
+            self.wait -= 1;
+        } else if waited {
             self.push().await;
         }
         if sync::scan(&self.api.st, &mut self.stamps, self.clock.now_ms()) {

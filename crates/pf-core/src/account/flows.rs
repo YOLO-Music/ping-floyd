@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::api::{self, Fail};
 use super::sync::{self, Doc};
-use super::{AccessVm, Account, AccountCommand, AccountEvent, DeviceVm, RETRY_MS, SignedInVm, seal};
+use super::{AccessVm, Account, AccountCommand, AccountEvent, DeviceVm, RETRY_TICKS, SignedInVm, seal};
 use crate::{Clock, Http, Storage};
 
 /// The web polls a Discord sign-in this often, for 10 minutes at most.
@@ -147,7 +147,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             self.save_stamps();
             Some(out.settings)
         } else {
-            self.wait_until = self.clock.now_ms() + RETRY_MS;
+            self.wait = RETRY_TICKS;
             None
         }
     }

@@ -55,7 +55,7 @@ const kind = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v
 const types = ({ status, cors, setCookie, ...body }) =>
   Object.fromEntries(Object.entries(body).map(([k, v]) => [k, kind(v) === 'object' ? Object.fromEntries(Object.entries(v).map(([k2, v2]) => [k2, kind(v2)])) : kind(v)]));
 
-test('pf-proto fixtures: the account answers have the fixtures\' fields', async () => {
+test("pf-proto fixtures: the account answers have the fixtures' fields", async () => {
   const ip = '10.0.8.1';
   const [signup] = fixture('http', 'signup-req');
   const up = await call('signup', signup, ip);

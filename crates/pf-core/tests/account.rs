@@ -168,10 +168,9 @@ async fn a_first_sign_in_asks_before_this_devices_rooms_go_up_and_no_keeps_them_
     let skip: Vec<String> = serde_json::from_str(&st.get("syncSkip").unwrap()).unwrap();
     assert_eq!(skip, ["rooms", "adminKey:wss://x/room/mine"]);
     let all = sent.lock().unwrap().iter().map(Value::to_string).collect::<String>();
-    assert!(
-        all.contains(r#""name":{"t""#),
-        "this device's own settings go up: {all}"
-    );
+    // compare values, not text: key order differs where serde_json's preserve_order is on (the Windows build)
+    let name_up = sent.lock().unwrap().iter().any(|b| b["set"]["name"]["v"] == "sam");
+    assert!(name_up, "this device's own settings go up: {all}");
     assert!(
         !all.contains("mine") && !all.contains("secret"),
         "kept on this device: {all}"
@@ -500,4 +499,92 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
         }
     }
     assert_eq!(voice, [json!(true), json!(false)], "joined, then out of voice here");
+}
+
+#[tokio::test(start_paused = true)]
+async fn sync_is_busy_the_change_waits_and_goes_up_later() {
+    let st = signed_in("pw pw pw pw");
+    let tries = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let log = tries.clone();
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        match w.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+            "settings" if b.get("set").is_some() => {
+                let mut l = log.lock().unwrap();
+                l.push(b);
+                if l.len() == 1 {
+                    status(429, json!({"error": "Sync is busy today. Try again tomorrow."}))
+                } else {
+                    ok(json!({"settings": {}, "ksalt": SALT}))
+                }
+            }
+            "settings" => ok(json!({"settings": {}, "ksalt": SALT})),
+            _ => None,
+        }
+    });
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    st.set("theme", "light");
+    for _ in 0..40 {
+        if tries.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let tries = tries.lock().unwrap();
+    assert_eq!(tries.len(), 2, "refused once, then sent again");
+    assert_eq!(tries[0]["set"]["theme"], tries[1]["set"]["theme"]);
+    assert_eq!(tries[1]["set"]["theme"]["v"], "light");
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_access_lists_adds_and_removes_names() {
+    let st = signed_in("pw pw pw pw");
+    let http = FakeHttp::new(|url, body| {
+        let (w, b) = what(url, body);
+        match w.as_str() {
+            "refresh" => ok(json!({"user": "dev.one", "device": "d", "discord": true})),
+            "settings" => ok(json!({"settings": {}, "ksalt": SALT})),
+            "devices" => ok(
+                json!({"devices": [{"id": "d", "label": "Mac app", "created": 1, "last": 2, "current": true}],
+                "pass": true, "discord": true, "access": {"builtIn": ["dev.one"], "added": []}}),
+            ),
+            "access" if b["add"] == "devthree" => {
+                ok(json!({"builtIn": ["dev.one"], "added": [{"name": "devthree", "by": "dev.one", "at": 3}]}))
+            }
+            "access" => status(400, json!({"error": "Built-in names can't be removed in the app."})),
+            _ => None,
+        }
+    });
+    let mut core = start(http, st);
+    until(&mut core.vm, |v| v.ready).await;
+    core.commands.send(AccountCommand::Devices).unwrap();
+    let vm = until(&mut core.vm, |v| {
+        v.signed_in.as_ref().is_some_and(|s| s.access.is_some())
+    })
+    .await;
+    let me = vm.signed_in.unwrap();
+    assert_eq!(me.devices[0].label, "Mac app");
+    assert!(me.devices[0].current);
+    core.commands
+        .send(AccountCommand::AccessAdd("devthree".into()))
+        .unwrap();
+    let vm = until(&mut core.vm, |v| {
+        v.signed_in
+            .as_ref()
+            .and_then(|s| s.access.as_ref())
+            .is_some_and(|a| !a.added.is_empty())
+    })
+    .await;
+    let access = vm.signed_in.unwrap().access.unwrap();
+    assert_eq!(access.added, [("devthree".to_owned(), Some("dev.one".to_owned()))]);
+    while core.events.try_recv().is_ok() {}
+    core.commands
+        .send(AccountCommand::AccessRemove("dev.one".into()))
+        .unwrap();
+    assert_eq!(
+        next_event(&mut core).await,
+        AccountEvent::Error("Built-in names can't be removed in the app.".into())
+    );
 }

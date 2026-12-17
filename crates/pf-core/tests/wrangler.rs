@@ -18,7 +18,15 @@ struct Wrangler(Child, u16);
 
 impl Wrangler {
     fn start() -> Self {
+        Self::start_with(|_| Vec::new())
+    }
+
+    /// With more arguments, which may need the port.
+    fn start_with(more: impl FnOnce(u16) -> Vec<String>) -> Self {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let more = more(port);
+        // its own inspector port too: two at once (or another wrangler here) would both want 9229
+        let inspector = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let server = concat!(env!("CARGO_MANIFEST_DIR"), "/../../server");
         let state = std::env::temp_dir().join(format!("pf-core-wrangler-{port}"));
         let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
@@ -35,6 +43,8 @@ impl Wrangler {
                 "--persist-to",
             ])
             .arg(state)
+            .args(["--inspector-port".to_owned(), inspector.to_string()])
+            .args(more)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -242,4 +252,351 @@ async fn two_headless_clients_chat_see_each_other_and_resume() {
     })
     .await;
     assert!(!matches!(d.events.try_recv(), Ok(Event::SessionReset)));
+}
+
+/// scripts/fake-discord.js on its own port (Discord's OAuth needs real credentials; this is today's e2e fake).
+struct FakeDiscord(Child, String);
+
+impl FakeDiscord {
+    fn start() -> Self {
+        use std::io::{BufRead, BufReader};
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fake-discord.js");
+        let mut child = Proc::new("node")
+            .args(["-e", &format!("require({script:?})().then((d) => console.log(d.url))")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut url = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut url)
+            .unwrap();
+        Self(child, url.trim().to_owned())
+    }
+}
+
+impl Drop for FakeDiscord {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+mod accounts {
+    use pf_core::testing::MemStorage;
+    use pf_core::{
+        AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, Storage, UreqHttp, spawn_account,
+        spawn_with,
+    };
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    type Id = AccountIdentity<UreqHttp, MemStorage, TokioClock>;
+
+    fn device(port: u16, label: &str, st: &MemStorage) -> (AccountCore, Id) {
+        let (core, id, task) = spawn_account(
+            &format!("ws://127.0.0.1:{port}"),
+            label,
+            UreqHttp::default(),
+            st.clone(),
+            TokioClock,
+        );
+        tokio::spawn(task);
+        (core, id)
+    }
+
+    async fn vm_until(rx: &mut watch::Receiver<AccountVm>, f: impl FnMut(&AccountVm) -> bool) -> AccountVm {
+        until(rx, f).await
+    }
+
+    async fn event(core: &mut AccountCore) -> AccountEvent {
+        tokio::time::timeout(Duration::from_secs(60), core.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The next event that isn't a toast or a settings reload.
+    async fn ask_or_end(core: &mut AccountCore) -> AccountEvent {
+        loop {
+            match event(core).await {
+                AccountEvent::Toast(_) | AccountEvent::SettingsChanged => {}
+                e => return e,
+            }
+        }
+    }
+
+    fn agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+            .into()
+    }
+
+    fn post(port: u16, what: &str, body: &Value) -> Value {
+        let mut r = agent()
+            .post(format!("http://127.0.0.1:{port}/account/{what}"))
+            .content_type("text/plain")
+            .send(body.to_string())
+            .unwrap();
+        serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap()
+    }
+
+    /// What the account server stored (the `peek` that `ACCOUNTS_TEST` turns on), as text.
+    fn stored(port: u16, user: &str) -> String {
+        post(port, "peek", &json!({ "user": user }))["settings"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// The browser's part of a desktop Discord sign-in: approve at the fake, the callback, then the code its page shows.
+    fn browser_code(url: &str) -> String {
+        let a = agent();
+        let to =
+            |r: &ureq::http::Response<ureq::Body>| r.headers().get("location").unwrap().to_str().unwrap().to_owned();
+        let callback = to(&a.get(url).call().unwrap());
+        let cb = a.get(&callback).call().unwrap();
+        let done = to(&cb);
+        let cookie = cb.headers().get("set-cookie").unwrap().to_str().unwrap();
+        let cookie = cookie.split(';').next().unwrap().to_owned();
+        let origin = callback.split("/auth/").next().unwrap();
+        let mut page = a
+            .get(format!("{origin}{done}"))
+            .header("Cookie", cookie)
+            .call()
+            .unwrap();
+        let text = page.body_mut().read_to_string().unwrap();
+        let at = text.find("pingfloyd://discord?proof=").unwrap() + "pingfloyd://discord?proof=".len();
+        text[at..at + 6].to_owned()
+    }
+
+    async fn discord(core: &mut AccountCore, link: bool) {
+        core.commands
+            .send(AccountCommand::DiscordStart { link, web: false })
+            .unwrap();
+        let AccountEvent::OpenDiscord { url, .. } = event(core).await else {
+            panic!("no Discord page")
+        };
+        let proof = tokio::task::spawn_blocking(move || browser_code(&url)).await.unwrap();
+        core.commands.send(AccountCommand::DiscordCode(proof)).unwrap();
+    }
+
+    fn room_client(id: Id) -> Core {
+        let (core, task) = spawn_with(WsSocket, TokioClock, id);
+        tokio::spawn(task);
+        core
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs wrangler dev (cd server && npm ci) and node"]
+    #[allow(clippy::too_many_lines)] // one story, as the web e2e tells it
+    async fn accounts_sync_sealed_secrets_discord_and_one_person() {
+        let dc = FakeDiscord::start();
+        let w = Wrangler::start_with(|port| {
+            // identities name the origin the app dialled, not wrangler.toml's route (as the web e2e's private group)
+            let mut args = vec!["--infer-origin-from-routes=false".to_owned()];
+            let vars = [
+                "ACCOUNTS_TEST:1".into(),
+                "ACCOUNT_CALLS:1000".into(),
+                "DISCORD_CLIENT_ID:dcid".into(),
+                "DISCORD_CLIENT_SECRET:dsecret".into(),
+                format!("DISCORD_AUTH:{}/oauth2/authorize", dc.1),
+                format!("DISCORD_API:{}/api", dc.1),
+                format!("DISCORD_REDIRECT:http://127.0.0.1:{port}/auth/discord"),
+            ];
+            for v in vars {
+                args.extend(["--var".to_owned(), v]);
+            }
+            args
+        });
+        let port = w.1;
+        let user = format!(
+            "pf{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() % 1_000_000_000
+        );
+        let pw = "correct horse battery";
+
+        // A signs up: its settings go up, the secrets only as ciphertext
+        let a_st = MemStorage::default();
+        a_st.set("name", "ann");
+        a_st.set("theme", "dark");
+        a_st.set(
+            "rooms",
+            r#"[{"address":"ws://x/room/a","password":"secret-pw-a","t":5}]"#,
+        );
+        a_st.set("adminKey:ws://x/room/a", "admin-secret-a");
+        a_st.set("ownerKey", "jam-key-a");
+        let (mut a, a_id) = device(port, "Test A", &a_st);
+        vm_until(&mut a.vm, |v| v.ready && v.discord_on).await;
+        a.commands
+            .send(AccountCommand::SignUp {
+                user: user.clone(),
+                password: pw.into(),
+            })
+            .unwrap();
+        let AccountEvent::Recovery(recovery) = ask_or_end(&mut a).await else {
+            panic!("no recovery code")
+        };
+        let doc = stored(port, &user);
+        for secret in ["secret-pw-a", "admin-secret-a", "jam-key-a"] {
+            assert!(!doc.contains(secret), "{secret} in plain text: {doc}");
+        }
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        assert_eq!(doc["name"]["v"], "ann");
+        assert!(doc["rooms"]["v"].as_str().unwrap().starts_with(r#"{"enc":"v1""#));
+
+        // B signs in: asked about its rooms, then the account's settings, its rooms united, the jam key replaced
+        let b_st = MemStorage::default();
+        b_st.set(
+            "rooms",
+            r#"[{"address":"ws://x/room/b","password":"secret-pw-b","t":6}]"#,
+        );
+        b_st.set("ownerKey", "jam-key-b");
+        let (mut b, b_id) = device(port, "Test B", &b_st);
+        vm_until(&mut b.vm, |v| v.ready).await;
+        b.commands
+            .send(AccountCommand::SignIn {
+                user: user.clone(),
+                password: pw.into(),
+            })
+            .unwrap();
+        assert_eq!(ask_or_end(&mut b).await, AccountEvent::AskAddRooms);
+        b.commands.send(AccountCommand::AddRooms(true)).unwrap();
+        vm_until(&mut b.vm, |v| {
+            v.signed_in.as_ref().is_some_and(|s| s.pass == Some(true))
+        })
+        .await;
+        assert_eq!(b_st.get("name").as_deref(), Some("ann"));
+        assert_eq!(b_st.get("adminKey:ws://x/room/a").as_deref(), Some("admin-secret-a"));
+        assert_eq!(b_st.get("ownerKey").as_deref(), Some("jam-key-a"));
+        assert_eq!(b_st.get("ownerKeysOld").as_deref(), Some(r#"["jam-key-b"]"#));
+        let rooms = b_st.get("rooms").unwrap();
+        assert!(
+            rooms.contains("secret-pw-a") && rooms.contains("secret-pw-b"),
+            "{rooms}"
+        );
+
+        // an older app (no enc) can't wipe or downgrade the sealed rooms
+        let token = b_st.get("account").unwrap();
+        let old = post(
+            port,
+            "settings",
+            &json!({"token": token, "set": {"rooms": {"v": "[]", "t": 9_999_999_999_999_u64}}}),
+        );
+        assert!(old["skipped"].as_array().unwrap().contains(&json!("rooms")), "{old}");
+        assert!(old["settings"].get("rooms").is_none(), "no ciphertext to an older app");
+        let doc: Value = serde_json::from_str(&stored(port, &user)).unwrap();
+        assert!(doc["rooms"]["v"].as_str().unwrap().starts_with(r#"{"enc":"v1""#));
+
+        // one account is one person: both devices in a room are one row; voice on B moves A out
+        let room = format!(
+            "acct{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+        );
+        let mut ra = room_client(a_id);
+        let mut rb = room_client(b_id);
+        join(&ra, port, &room, "ann", "pw", false);
+        until(&mut ra.room, |r| r.phase == Phase::Joined).await;
+        join(&rb, port, &room, "ann", "pw", false);
+        until(&mut rb.room, |r| r.phase == Phase::Joined).await;
+        let p = until(&mut ra.people, |p| p.members.iter().any(|m| m.devices.len() == 2)).await;
+        assert_eq!(p.members.len(), 1, "{p:?}");
+        assert_eq!(p.members[0].devices, ["Test A", "Test B"]);
+        let voice = until(&mut ra.room, |r| !r.voice_channels.is_empty())
+            .await
+            .voice_channels[0]
+            .clone();
+        ra.commands.send(Command::SetVoice(Some(voice.clone()))).unwrap();
+        until(&mut ra.people, |p| p.members[0].voice != pf_proto::Voice::Out).await;
+        rb.commands.send(Command::SetVoice(Some(voice))).unwrap();
+        loop {
+            let e = tokio::time::timeout(Duration::from_secs(20), ra.events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if e == Event::Moved {
+                break;
+            }
+        }
+
+        // A links Discord; C signs in with it: keyless, its own rooms stay here, then the password opens the account's
+        discord(&mut a, true).await;
+        assert_eq!(
+            event(&mut a).await,
+            AccountEvent::Toast("Discord linked: Nelly.Nel".into())
+        );
+        let c_st = MemStorage::default();
+        c_st.set(
+            "rooms",
+            r#"[{"address":"ws://x/room/c","password":"secret-pw-c","t":7}]"#,
+        );
+        let (mut c, _) = device(port, "Test C", &c_st);
+        vm_until(&mut c.vm, |v| v.ready && v.discord_on).await;
+        discord(&mut c, false).await;
+        let me = vm_until(&mut c.vm, |v| v.signed_in.as_ref().is_some_and(|s| s.pass.is_some())).await;
+        assert!(me.signed_in.unwrap().keyless);
+        tokio::time::sleep(Duration::from_secs(5)).await; // a few sync ticks
+        assert!(!stored(port, &user).contains("secret-pw-c"));
+        assert!(
+            !c_st.get("rooms").unwrap().contains("secret-pw-a"),
+            "nothing opened without the key"
+        );
+        c.commands.send(AccountCommand::Unlock(pw.into())).unwrap();
+        vm_until(&mut c.vm, |v| v.signed_in.as_ref().is_some_and(|s| !s.keyless)).await;
+        until_stored(&c_st, "rooms", "secret-pw-a").await;
+
+        // a password change signs the others out at once
+        a.commands
+            .send(AccountCommand::ChangePassword {
+                current: pw.into(),
+                next: "a whole new password".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            event(&mut a).await,
+            AccountEvent::Toast("Password saved. Your other devices are signed out.".into())
+        );
+        b.commands.send(AccountCommand::Devices).unwrap();
+        vm_until(&mut b.vm, |v| v.signed_in.is_none()).await;
+        assert_eq!(b_st.get("account"), None);
+
+        // A signs out and removes what the account holds
+        a.commands.send(AccountCommand::SignOut { everywhere: false }).unwrap();
+        assert!(matches!(
+            ask_or_end(&mut a).await,
+            AccountEvent::AskRemoveSecrets { .. }
+        ));
+        a.commands.send(AccountCommand::RemoveSecrets(true)).unwrap();
+        assert_eq!(ask_or_end(&mut a).await, AccountEvent::SignedOut);
+        assert_eq!(a_st.get("ownerKey"), None);
+        assert_eq!(a_st.get("name").as_deref(), Some("ann"));
+
+        // Forgot your password?: the recovery code signs in with a new password and shows a fresh code
+        a.commands
+            .send(AccountCommand::Recover {
+                user: user.clone(),
+                code: recovery.clone(),
+                password: "recovered password".into(),
+            })
+            .unwrap();
+        let AccountEvent::Recovery(fresh) = ask_or_end(&mut a).await else {
+            panic!("no fresh code")
+        };
+        assert_ne!(fresh, recovery);
+        vm_until(&mut a.vm, |v| v.signed_in.as_ref().is_some_and(|s| s.user == user)).await;
+    }
+
+    async fn until_stored(st: &MemStorage, k: &str, has: &str) {
+        for _ in 0..100 {
+            if st.get(k).is_some_and(|v| v.contains(has)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        panic!("{k} never had {has}: {:?}", st.get(k));
+    }
 }
