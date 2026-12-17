@@ -5319,6 +5319,58 @@ const siteUp = async (site = SITE) => {
         Object.entries(fr).every(([k, x]) => x.friends === (k === 'resized' ? `${x.inputs},true` : `${x.inputs},true,true`) && x.reopened === x.friends),
         JSON.stringify(fr)
       );
+      // #891: every zone stays inside its strip (no child's right edge past the strip's), with a long device name and a long
+      // input name, at 1280 and 1920 (Low latency's ? and DRY need pf-host and the desktop: the PR's shots); the jam Console's strips (an audio track, a MIDI track and
+      // a friend's; web has no Mix, so its rows are made as the Console makes them) the mixer's width, M S R in the same
+      // three cells (an empty one for no R), and a cut name's hover tip whole inside the window at its right edge
+      const OVER = `const box = (e) => e.getBoundingClientRect(), over = (strips) => strips.flatMap((s) => [...s.querySelectorAll('*')].filter((c) => c.checkVisibility() && box(c).width > 0 && box(c).right > box(s).right + 0.5)
+        .map((c) => (s.ariaLabel || '') + ': ' + (c.ariaLabel || c.className || c.tagName) + ' +' + Math.round(box(c).right - box(s).right)));`;
+      const inside = {};
+      for (const [w, h] of [
+        [1280, 800],
+        [1920, 1080]
+      ]) {
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        inside[w] = await B.run(`${OVER} await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false, name: 'Backing vocals, left mic' }));
+          $('mixer-btn').click(); await wait(600); window.was891 = state.devices; state.devices = state.devices.map((d) => (d.kind === 'audioinput' ? { kind: d.kind, deviceId: d.deviceId, groupId: d.groupId, label: 'SteelSeries Sonar - Microphone (very long) ' + d.label } : d)); renderMixer(); await wait(200); // after the mixer's own device refresh
+          const ss = [...$('strips').querySelectorAll(':scope > .strip.cs')];
+          return { mixer: over([...ss, $('mixer').querySelector('.master')]), width: [...new Set(ss.map((s) => Math.round(box(s).width)))].join(), n: ss.length, device: ss[0]?.querySelector('.tape')?.title }`);
+        await shot(B, `web-5n-strips-inside-mixer-${w}.png`);
+        Object.assign(
+          inside[w],
+          await B.run(`${OVER} $('mixer').close(); await changeInputs(() => rtc.inputs.splice(1)); state.devices = was891;
+          const track = (id, name, by, more = {}) => ({ id, name, by, gain: 1, pan: 0, stereo: true, mute: false, clips: [], ...more }), me = nameOf(state.me);
+          const song = { id: 's891', name: 'Console', bpm: 100, beats: 4, by: me, ts: 0, changed: 1, next: 99, tracks: [track('t1', 'My guitar', me), track('t2', 'Synth pad with a long name', me, { sound: { kind: 'keys' } }),
+            track('t3', "ann's very long track name here", 'ann'), ...Array.from({ length: 20 }, (_, k) => track('x' + k, 'Another track number ' + k, 'ann'))] };
+          await openSong('s891', song); jam.console = true; $('jam-dialog').classList.add('console', 'mixing');
+          $('jam-rows').replaceChildren(...song.tracks.map((t, i) => trackRow(t, i, t.by !== me, ''))); await wait(300);
+          const js = [...$('jam-rows').querySelectorAll(':scope > .strip.jam-strip')], cells = (s) => [...s.querySelector('.lamps').children].map((c) => Math.round(box(c).left - box(s).left) + ':' + Math.round(box(c).width)).join(' ');
+          const r = { jam: over(js), jamWidth: [...new Set(js.map((s) => Math.round(box(s).width)))].join(), cells: [...new Set(js.map(cells))].join(' | '), lampTops: new Set(js.map((s) => Math.round(box(s.querySelector('.lamps')).top))).size };
+          $('jam-tracks').scrollLeft = 1e6; await wait(100);
+          const name = js.filter((s) => box(s).right <= innerWidth).at(-1).querySelector('.strip-name'); name.dispatchEvent(new PointerEvent('pointerenter')); await wait(600);
+          const tip = document.querySelector('.ui-hover-tip'); r.tip = !!tip?.matches(':popover-open') && box(tip).left >= 0 && box(tip).right <= innerWidth && tip.textContent.startsWith(name.textContent) && /Made by ann/.test(tip.textContent); return r`)
+        );
+        await shot(B, `web-5n-strips-inside-jam-${w}.png`);
+        await B.run(`document.querySelector('.ui-hover-tip')?.hidePopover(); jam.console = false; $('jam-dialog').classList.remove('console', 'mixing'); closeSong()`);
+      }
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      check(
+        "strips (#891) at 1280 and 1920: nothing runs out of a mixer strip (a long device name is cut, the whole in its tooltip) nor To call; the jam Console's strips are the mixer's width, nothing runs out, M S R in the same three cells on every track (an empty one without R), a cut name's tip whole inside the window",
+        Object.values(inside).every(
+          (x) =>
+            !x.mixer.length &&
+            x.width === '84' &&
+            x.n === 2 &&
+            /^SteelSeries Sonar - Microphone \(very long\)/.test(x.device) &&
+            !x.jam.length &&
+            x.jamWidth === x.width &&
+            !x.cells.includes('|') &&
+            x.cells.split(' ').length === 3 &&
+            x.lampTops === 1 &&
+            x.tip
+        ),
+        JSON.stringify(inside)
+      );
       if (SHOTS) {
         // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
