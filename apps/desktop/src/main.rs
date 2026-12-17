@@ -10,6 +10,8 @@ use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use pf_core::{TokioClock, WsSocket};
 use pf_desktop::call;
+use pf_desktop::mixer::engine::Engine;
+use pf_desktop::mixer::{FileStorage, MixerWiring};
 use pf_desktop::rooms::DEFAULT_SERVER;
 use pf_desktop::update::velopack::VelopackUpdater;
 use pf_desktop::update::{FakeUpdater, Updater};
@@ -31,11 +33,38 @@ fn init_logging(settings: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The mixer: its own task (pf-core), and the app's one engine fed from it on a plain thread (a pipe write may block).
+fn start_mixer(runtime: &tokio::runtime::Runtime, settings: &Path, mute_audio: bool) -> MixerWiring {
+    let (mixer, mixer_task) = pf_core::spawn_mixer(FileStorage::open(settings.join("mixer.json")));
+    runtime.spawn(mixer_task);
+    let engine = Arc::new(Engine::default());
+    let (feed, mut changes) = (engine.clone(), mixer.engine);
+    std::thread::spawn(move || {
+        while let Some(c) = changes.blocking_recv() {
+            feed.apply(&c);
+        }
+    });
+    MixerWiring {
+        commands: mixer.commands,
+        vm: mixer.vm,
+        engine,
+        state_dir: settings.join("engine"),
+        // --mute-audio: never start the engine, so no device opens and nothing plays
+        mute_audio,
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     // Velopack's install/update hooks run (and may exit) first: their arguments aren't ours to parse. No auto-apply:
     // a downloaded package installs only through Restart to update, after the updater's signature check.
     velopack::VelopackApp::build().set_auto_apply_on_startup(false).run();
+    // the plug-in scan's child: load one bundle, list what it offers, exit (pf_plugins::scan_bundle runs it)
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|a| a == pf_desktop::mixer::engine::SCAN_ARG) {
+        let bundle = raw.next().context("no bundle to scan")?;
+        return pf_plugins::scan_child(Path::new(&bundle), &mut std::io::stdout().lock()).map_err(|e| anyhow!(e));
+    }
     let args = Args::parse(std::env::args().skip(1)).map_err(|e| anyhow!(e))?;
     let base = settings_base().context("no settings folder")?;
     let settings = prepare_settings(&base).context("creating the settings folder")?;
@@ -49,6 +78,7 @@ fn main() -> anyhow::Result<()> {
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
     // --mute-audio (test copies): the engine runs on its null device, so nothing ever plays out loud
+    // shortcut: calls start their own engine beside the mixer's (two engines); unify on one (see the follow-up issue)
     let call = match call::start_engine(call::engine_exe(), &settings.join("engine"), args.mute_audio) {
         Ok(engine) => Some(call::spawn(
             runtime.handle(),
@@ -62,6 +92,7 @@ fn main() -> anyhow::Result<()> {
             None
         }
     };
+    let mixer = start_mixer(&runtime, &settings, args.mute_audio);
     let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
     let (share, share_task) = pf_core::spawn_share(capture);
     runtime.spawn(share_task);
@@ -102,12 +133,16 @@ fn main() -> anyhow::Result<()> {
             .detach();
             Box::new(updater)
         };
+        if args.open_mixer {
+            pf_desktop::mixer::open(mixer.clone(), cx).detach();
+        }
         let wiring = Wiring {
             updater,
             commands: core.commands,
             room: core.room,
             chat: core.chat,
             people: core.people,
+            mixer,
             events: core.events,
             call,
             share,

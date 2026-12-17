@@ -4420,6 +4420,7 @@ version = "0.0.0"
 dependencies = [
  "accesskit",
  "anyhow",
+ "base64 0.22.1",
  "gpui",
  "gpui_platform",
  "jiff",
@@ -4427,6 +4428,7 @@ dependencies = [
  "pf-core",
  "pf-engine",
  "pf-files",
+ "pf-plugins",
  "pf-proto",
  "pf-rtc",
  "rubato",
