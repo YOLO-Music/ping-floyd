@@ -10,8 +10,7 @@ use super::js::{get, list, nan, num, or0, same, str_of, truthy};
 use super::pass::{Played, playable};
 use pf_files::{Depth, MixClip, MixTrack, RATE, clamp, dither, encode_mp3, mixdown, wav_bytes};
 
-/// An Export's cap (main's `MAX`): 30 minutes.
-pub const MAX: u64 = RATE as u64 * 60 * 30;
+pub use pf_files::MAX;
 
 /// An Export's file format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

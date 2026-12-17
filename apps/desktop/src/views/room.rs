@@ -113,6 +113,7 @@ impl Shell {
             .children(self.render_dm_rows(cx))
             .child(div().flex_1().min_h(px(0.)).child(self.render_members(cx)))
             .child(self.render_me_row(cx))
+            .child(button("mixer", "Mixer").on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx))))
             .child(self.render_share_buttons(cx))
             .child(self.render_voice_list(cx))
             .child(leave);

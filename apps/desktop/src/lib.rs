@@ -2,8 +2,10 @@
 pub mod capture;
 pub mod daw;
 pub mod idle;
+pub mod jam_export;
 pub mod keys;
 pub mod me;
+pub mod mixer;
 pub mod rooms;
 pub mod theme;
 pub mod update;
@@ -19,6 +21,7 @@ pub const APP_NAME: &str = "Ping Floyd Next";
 pub const APP_ID: &str = "app.pingfloyd.next";
 
 /// Command-line flags.
+#[allow(clippy::struct_excessive_bools)] // independent on/off flags, as on the command line
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
     /// Never open an audio device or play sound (test copies).
@@ -31,6 +34,8 @@ pub struct Args {
     pub server: Option<String>,
     /// Start the fake updater in this state (`idle`, `checking`, `uptodate`, `downloading`, `ready`, `failed`), for UI tests.
     pub fake_update: Option<String>,
+    /// Open the mixer's window at start too, for UI tests and screenshots (no room needed).
+    pub open_mixer: bool,
     /// Share made-up screens, windows and cameras that draw test pictures (UI tests, and where pf-capture has no backend).
     pub fake_capture: bool,
 }
@@ -46,6 +51,7 @@ impl Args {
                 "--mute-audio" => out.mute_audio = true,
                 "--fake-capture" => out.fake_capture = true,
                 "--exit-after-first-frame" => out.exit_after_first_frame = true,
+                "--open-mixer" => out.open_mixer = true,
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
                 "--server" => out.server = Some(it.next().ok_or("--server needs an address")?),
                 "--fake-update" => out.fake_update = Some(it.next().ok_or("--fake-update needs a state")?),
@@ -107,7 +113,7 @@ mod tests {
 
     #[test]
     fn parses_flags() {
-        let a = Args::parse(["--mute-audio", "--bench-log", "b.txt"].map(String::from)).unwrap();
+        let a = Args::parse(["--mute-audio", "--bench-log", "b.txt", "--open-mixer"].map(String::from)).unwrap();
         assert_eq!(
             a,
             Args {
@@ -116,6 +122,7 @@ mod tests {
                 bench_log: Some("b.txt".into()),
                 server: None,
                 fake_update: None,
+                open_mixer: true,
                 fake_capture: false,
             }
         );
@@ -130,6 +137,7 @@ mod tests {
                 bench_log: None,
                 server: None,
                 fake_update: None,
+                open_mixer: false,
                 fake_capture: false,
             }
         );
