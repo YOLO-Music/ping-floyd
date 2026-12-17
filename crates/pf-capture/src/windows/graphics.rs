@@ -1,6 +1,8 @@
 //! Screens and windows through Windows.Graphics.Capture.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use ::windows::Foundation::TypedEventHandler;
@@ -9,9 +11,9 @@ use ::windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use ::windows::Graphics::DirectX::DirectXPixelFormat;
 use ::windows::Graphics::SizeInt32;
 use ::windows::Win32::Foundation::{HWND, LPARAM, RECT};
-use ::windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use ::windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 use ::windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use ::windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+use ::windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
 use ::windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use ::windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -19,13 +21,13 @@ use ::windows::Win32::System::Threading::{
 use ::windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use ::windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
 };
-use ::windows::core::{BOOL, Interface, PWSTR, factory};
+use ::windows::core::{BOOL, Interface, PWSTR, Ref, factory};
 
-use super::com;
 use super::convert::Converter;
+use super::mta;
 use crate::video::{FrameInfo, FrameSink, frame_channel};
 use crate::{CaptureError, Fps, PixelFormat, Res, Running, Source, SourceId, SourceKind, VideoStream};
 
@@ -48,16 +50,22 @@ pub(crate) fn list_sources() -> Result<Vec<Source>, CaptureError> {
         thumbnail: None,
     });
     let ours = own_pid();
-    let windows = windows
-        .into_iter()
-        .filter(|&w| shareable(w) && window_pid(w) != ours)
-        .map(|w| Source {
+    let windows = windows.into_iter().filter_map(|w| {
+        let pid = window_pid(w);
+        // ours first, before any call that could message our own (maybe waiting) UI thread
+        if pid == ours || !shareable(w) {
+            return None;
+        }
+        // GetWindowText reads another process's caption without messaging it, so a hung app can't stall us
+        let title = window_title(w);
+        (!title.is_empty()).then(|| Source {
             id: SourceId(format!("window:{}", w.0 as isize)),
             kind: SourceKind::Window,
-            title: window_title(w),
-            app: app_name(window_pid(w)),
+            title,
+            app: app_name(pid),
             thumbnail: None,
-        });
+        })
+    });
     Ok(screens.chain(windows).collect())
 }
 
@@ -73,13 +81,12 @@ unsafe extern "system" fn push_window(window: HWND, list: LPARAM) -> BOOL {
     true.into()
 }
 
-/// A top-level window someone would pick: visible, titled, not a tool window, popup or the desktop.
+/// A top-level window someone would pick: visible, not a tool window, popup or the desktop (its title is checked apart).
 fn shareable(w: HWND) -> bool {
     let mut cloaked = 0u32;
     // SAFETY: w came from EnumWindows; the out-pointers are valid for their sizes.
     unsafe {
         IsWindowVisible(w).as_bool()
-            && GetWindowTextLengthW(w) > 0
             && GetWindow(w, GW_OWNER).is_err()
             && w != GetShellWindow()
             && (GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0) == 0
@@ -143,33 +150,45 @@ pub(super) fn target(id: &SourceId) -> Result<Target, CaptureError> {
         "window" => {
             let w = HWND(handle as _);
             // SAFETY: IsWindow accepts any value.
-            if unsafe { IsWindow(Some(w)) }.as_bool() {
+            // a gone window's handle may now be one of ours: never captured, as if gone
+            if unsafe { IsWindow(Some(w)) }.as_bool() && window_pid(w) != own_pid() {
                 Ok(Target::Window(w))
             } else {
                 Err(CaptureError::NotFound)
             }
         }
-        "screen" => Ok(Target::Screen(HMONITOR(handle as _))),
+        "screen" => {
+            let m = HMONITOR(handle as _);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: GetMonitorInfoW accepts any value; info is a valid MONITORINFO with its size set.
+            if unsafe { GetMonitorInfoW(m, &raw mut info) }.as_bool() {
+                Ok(Target::Screen(m))
+            } else {
+                Err(CaptureError::NotFound) // unplugged
+            }
+        }
         _ => Err(CaptureError::NotFound),
     }
 }
 
 pub(crate) fn start_video(source: &Source, res: Res, fps: Fps) -> Result<VideoStream, CaptureError> {
-    com();
+    mta();
     if !::windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()? {
         return Err(CaptureError::Unsupported(
             "Windows.Graphics.Capture needs Windows 10 1903 or later",
         ));
     }
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-    // SAFETY: the handle was checked to exist (a window) or came from EnumDisplayMonitors (a screen).
+    // SAFETY: the handle was checked to exist, a window or a screen.
     let item: GraphicsCaptureItem = unsafe {
         match target(&source.id)? {
             Target::Window(w) => interop.CreateForWindow(w),
             Target::Screen(m) => interop.CreateForMonitor(m),
         }
-    }
-    .map_err(|_| CaptureError::NotFound)?;
+    }?;
     let converter = Converter::new(res, fps)?;
     let device: IDirect3DDevice = converter.winrt_device()?;
     let size = item.Size()?;
@@ -189,24 +208,50 @@ pub(crate) fn start_video(source: &Source, res: Res, fps: Fps) -> Result<VideoSt
         converter,
         device,
         size,
-        sink,
+        sink: Some(sink),
         gap: frame_gap(fps),
         last: None,
     }));
+    let arrived = state.clone();
     pool.FrameArrived(&TypedEventHandler::new(
-        move |pool: ::windows::core::Ref<Direct3D11CaptureFramePool>, _| {
+        move |pool: Ref<Direct3D11CaptureFramePool>, _| {
             if let Some(pool) = pool.as_ref() {
-                state.lock().unwrap_or_else(PoisonError::into_inner).on_frame(pool)?;
+                arrived.lock().unwrap_or_else(PoisonError::into_inner).on_frame(pool)?;
             }
             Ok(())
         },
     ))?;
     session.StartCapture()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let watch = watch(source.id.clone(), Arc::downgrade(&state), stop.clone())?;
     let running = Running::new(move || {
+        stop.store(true, Ordering::Relaxed);
+        watch.thread().unpark();
+        let _ = watch.join();
         let _ = session.Close();
         let _ = pool.Close();
     });
     Ok(VideoStream { frames, running })
+}
+
+/// Ends the share when its window closes or its screen goes: drops the sink, so `frames` disconnects instead of
+/// freezing on the last frame. (The item's Closed event never came in testing, for a closed or a killed window.)
+/// Runs until the share stops (unparked) or the source goes.
+fn watch(id: SourceId, state: Weak<Mutex<State>>, stop: Arc<AtomicBool>) -> Result<JoinHandle<()>, CaptureError> {
+    thread::Builder::new()
+        .name("pf-capture share watch".into())
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                thread::park_timeout(Duration::from_millis(250));
+                if target(&id).is_err() {
+                    if let Some(state) = state.upgrade() {
+                        state.lock().unwrap_or_else(PoisonError::into_inner).sink = None;
+                    }
+                    return;
+                }
+            }
+        })
+        .map_err(|e| CaptureError::Os(e.to_string()))
 }
 
 /// The least time between sent frames: a little under 1/fps, so a source at exactly fps isn't halved by jitter.
@@ -222,7 +267,8 @@ struct State {
     converter: Converter,
     device: IDirect3DDevice,
     size: SizeInt32,
-    sink: FrameSink,
+    /// `None` once the window closed or the screen went.
+    sink: Option<FrameSink>,
     gap: Duration,
     last: Option<Instant>,
 }
@@ -230,6 +276,9 @@ struct State {
 impl State {
     fn on_frame(&mut self, pool: &Direct3D11CaptureFramePool) -> ::windows::core::Result<()> {
         let frame = pool.TryGetNextFrame()?;
+        let Some(sink) = self.sink.as_mut() else {
+            return Ok(());
+        };
         let size = frame.ContentSize()?;
         if size != self.size {
             // the window was resized: new buffers at the new size, frames from the next one on
@@ -252,11 +301,14 @@ impl State {
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
         // SAFETY: the surface is a D3D11 texture; it lives until `frame` drops at the end of this call.
         let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: a live texture; desc is a valid out-pointer.
+        unsafe { texture.GetDesc(&raw mut desc) };
+        // a frame queued before a Recreate has the new content size on an old, smaller surface: never read past it
         let (w, h) = (
-            u32::try_from(size.Width).unwrap_or(0),
-            u32::try_from(size.Height).unwrap_or(0),
+            u32::try_from(size.Width).unwrap_or(0).min(desc.Width),
+            u32::try_from(size.Height).unwrap_or(0).min(desc.Height),
         );
-        let sink = &mut self.sink;
         self.converter.convert(&texture, w, h, |out_w, out_h, copy| {
             let info = FrameInfo {
                 format: PixelFormat::Nv12,
