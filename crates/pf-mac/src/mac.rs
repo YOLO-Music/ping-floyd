@@ -115,6 +115,17 @@ pub fn launched_at_login() -> bool {
     }
 }
 
+/// Milliseconds since the last key or pointer input anywhere on the computer (auto idle looks past our window, as
+/// today's `powerMonitor.getSystemIdleTime`).
+pub fn idle_ms() -> Option<u64> {
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+    // kCGAnyInputEventType is ~0
+    let s =
+        CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType(u32::MAX));
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a finite, non-negative number of seconds
+    (s.is_finite() && s >= 0.).then_some((s * 1000.) as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +136,7 @@ mod tests {
         let _ = (media_access(false), media_access(true), screen_access());
         let _ = login_item();
         assert!(!launched_at_login()); // a test isn't a login item
+        assert!(idle_ms().is_some(), "the computer gives an idle time");
         set_dock_badge("1"); // off the main thread: does nothing
         set_dock_badge("");
         close_key_window();

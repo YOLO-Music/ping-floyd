@@ -18,9 +18,8 @@ pf-plugins = { path = "../../crates/pf-plugins" }
 pf-mac = { path = "../../crates/pf-mac" }
 pf-proto = { path = "../../crates/pf-proto" }
 pf-rtc = { path = "../../crates/pf-rtc" }
-# the jam room's Export: the decoder and writers; rubato brings imports to 48 kHz
+# the jam room's Export: the decoder and writers
 pf-files = { path = "../../crates/pf-files" }
-rubato = "5.1.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
@@ -35,6 +34,9 @@ unicode-segmentation = "1"
 velopack = { version = "=1.3.39-g8d2844f", features = ["public-utils"] }
 # compares the versions Velopack reports (its own semver::Version)
 semver = "1"
+# people (#998): profile pictures cropped to 128 px (gpui's own image build), the open DAW from the process list
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 
 [lints]
 workspace = true
