@@ -3,11 +3,12 @@
 
 use std::sync::Arc;
 
+use pf_dsp::{Fx, Protect, ProtectParams, soft_clip};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::meter::{Hold, MAX_STRIPS, Meters};
 use crate::strip::{GUARD, MAX_BLOCK, MAX_COMPENSATION, guard, peak};
-use crate::{AudioCallback, Insert, Mix, Planar, SlotOrder, SlotRef, Strip, StripIndex};
+use crate::{AudioCallback, Insert, Mix, Planar, SampleRate, SlotOrder, SlotRef, Strip, StripIndex};
 
 const COMMANDS: usize = 256;
 const EVENTS: usize = 256;
@@ -93,6 +94,19 @@ pub enum Command {
     },
     /// A chain edit.
     Edit(Edit),
+    /// Protect from clipping on both call buses (on by default): off crossfades it out over 5 ms.
+    Protect {
+        /// On.
+        on: bool,
+    },
+    /// A mic strip's noise gate (one made with [`Strip::with_gate`]) on or off; its threshold moves through the
+    /// `GateParams` given there.
+    Gate {
+        /// The strip.
+        strip: StripIndex,
+        /// On.
+        on: bool,
+    },
 }
 
 /// What the engine tells the core.
@@ -132,6 +146,9 @@ pub struct Engine {
     monitor_bus: [f32; 2 * MAX_BLOCK],
     call_bus: [f32; 2 * MAX_BLOCK],
     instrument_bus: [f32; 2 * MAX_BLOCK],
+    /// Protect on each call bus, as today's `makeBus` (one `ProtectParams`: the master shows the larger reduction).
+    call_protect: Fx<Protect>,
+    instrument_protect: Fx<Protect>,
 }
 
 /// The core's side of the engine, on a normal thread.
@@ -142,6 +159,7 @@ pub struct Controller {
     call: Consumer<f32>,
     instrument: Consumer<f32>,
     meters: Arc<Meters>,
+    protect: ProtectParams,
 }
 
 impl Engine {
@@ -154,6 +172,8 @@ impl Engine {
         let (call, call_out) = RingBuffer::new(2 * CALL_FRAMES);
         let (instrument, instrument_out) = RingBuffer::new(2 * CALL_FRAMES);
         let meters = Arc::new(Meters::default());
+        let protect = ProtectParams::default();
+        let rate = SampleRate::ENGINE.0 as f32;
         let engine = Self {
             graph: Box::default(),
             commands,
@@ -171,6 +191,8 @@ impl Engine {
             monitor_bus: [0.0; 2 * MAX_BLOCK],
             call_bus: [0.0; 2 * MAX_BLOCK],
             instrument_bus: [0.0; 2 * MAX_BLOCK],
+            call_protect: Fx::new(Protect::new(rate, protect.clone())),
+            instrument_protect: Fx::new(Protect::new(rate, protect.clone())),
         };
         let controller = Controller {
             commands: commands_in,
@@ -179,6 +201,7 @@ impl Engine {
             call: call_out,
             instrument: instrument_out,
             meters,
+            protect,
         };
         (engine, controller)
     }
@@ -202,6 +225,15 @@ impl Engine {
                     self.first_output = first_output;
                 }
                 Command::Edit(edit) => self.begin(edit),
+                Command::Protect { on } => {
+                    self.call_protect.set_bypass(!on);
+                    self.instrument_protect.set_bypass(!on);
+                }
+                Command::Gate { strip, on } => {
+                    if let Some(s) = self.graph.strips.get_mut(strip.0) {
+                        s.gate_on(on);
+                    }
+                }
             }
         }
     }
@@ -311,6 +343,8 @@ impl Engine {
         }
 
         guard(instrument, GUARD);
+        let instrument_peak = peak(instrument);
+        finish(&mut self.instrument_protect, instrument, frames);
         // Nobody may read it (no strip on it, or a core without the track): a full ring drops quietly.
         if self.instrument.slots() >= instrument.len() {
             let (l, r) = instrument.split_at(frames);
@@ -320,6 +354,8 @@ impl Engine {
             }
         }
         guard(call, GUARD);
+        let call_peak = peak(call);
+        finish(&mut self.call_protect, call, frames);
         if self.call.slots() >= call.len() {
             let (l, r) = call.split_at(frames);
             for (a, b) in l.iter().zip(r) {
@@ -338,9 +374,9 @@ impl Engine {
         }
         guard(monitor, 1.0); // the clamp: the monitor is the only output a speaker hears
         let (call_meter, monitor_meter) = self.meters.bus_peaks();
-        // To call's meter: the louder of the two tracks friends get.
+        // To call's meter: the louder of the two tracks friends get, before Protect, so an over still shows
         self.call_peak
-            .update(peak(call).max(peak(instrument)), frames, call_meter);
+            .update(call_peak.max(instrument_peak), frames, call_meter);
         self.monitor_peak.update(peak(monitor), frames, monitor_meter);
         let (ml, mr) = monitor.split_at(frames);
         for ch in 0..output.channels() {
@@ -353,6 +389,15 @@ impl Engine {
                 _ => out.fill(0.0),
             }
         }
+    }
+}
+
+/// A call bus's last stages, as today's `makeBus`: Protect, then the soft clip WebRTC's 16 bits need (pf-dsp).
+fn finish(protect: &mut Fx<Protect>, bus: &mut [f32], frames: usize) {
+    let (l, r) = bus.split_at_mut(frames);
+    protect.process(l, Some(r));
+    for x in bus {
+        *x = soft_clip(*x);
     }
 }
 
@@ -391,6 +436,12 @@ impl Controller {
     /// Drops what the audio thread let go of (old graphs, replaced inserts). Call it from a normal thread.
     pub fn collect_garbage(&mut self) {
         while self.garbage.pop().is_ok() {}
+    }
+
+    /// Protect's largest gain reduction on either call bus since the last call, in dB (≤ 0), for the master
+    /// meter's amber bar. One reader: taking it starts it over.
+    pub fn take_protect_reduction_db(&self) -> f32 {
+        self.protect.take_gain_reduction_db()
     }
 
     /// The meters, for the 30 Hz feed.
