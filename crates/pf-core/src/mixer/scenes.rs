@@ -74,7 +74,7 @@ fn name_of(x: &Json) -> String {
 }
 
 /// A version 4 uuid, as `crypto.randomUUID()`.
-fn uuid() -> String {
+pub(crate) fn uuid() -> String {
     let k = new_key();
     format!(
         "{}-{}-4{}-a{}-{}",

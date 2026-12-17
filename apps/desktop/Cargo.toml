@@ -47,7 +47,7 @@ semver = "1"
 # chat pictures from https links, fetched off the UI thread (src/images.rs); already in the tree through pf-core
 ureq = "3"
 # people (#998): profile pictures cropped to 128 px (gpui's own image build), the open DAW from the process list
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 
 [lints]
