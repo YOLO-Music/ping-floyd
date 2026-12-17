@@ -1,11 +1,16 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
+pub mod call_model;
+pub mod call_view;
 mod chat;
 mod join;
 mod overlay;
 mod rich;
 mod room;
 mod saved;
+mod share;
+mod shortcuts;
+pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod time;
 mod viewer;
 
@@ -28,9 +33,7 @@ use crate::update::{UpdateState, Updater};
 use crate::widgets::TextInput;
 use crate::write_bench_line;
 
-const TEXT: u32 = 0x00cd_d6f4;
-const PANEL: u32 = 0x0031_3244;
-const ERROR: u32 = 0x00f3_8ba8;
+use crate::theme::{ACCENT, BG, ERROR, ON_ACCENT, PANEL, TEXT};
 
 /// What start-up hands the shell.
 pub struct Wiring {
@@ -44,6 +47,10 @@ pub struct Wiring {
     pub people: watch::Receiver<PeopleVm>,
     /// One-off things (toasts).
     pub events: mpsc::UnboundedReceiver<Event>,
+    /// Screen share and camera.
+    pub share: pf_core::ShareCore,
+    /// Their previews.
+    pub previews: crate::capture::Previews,
     /// The update flow (the Velopack one, or the fake).
     pub updater: Box<dyn Updater>,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
@@ -108,6 +115,11 @@ fn retry_text(attempt: u32) -> String {
     format!("Could not connect. Trying again in {wait} s…")
 }
 
+/// Whether the roster has us in a voice channel.
+fn in_voice(p: &PeopleVm) -> bool {
+    p.members.iter().any(|m| m.is_me && m.voice != pf_proto::Voice::Out)
+}
+
 /// The join request for what was typed (or saved): a launch join retries, and a room we are admin of gets its key.
 fn join_request(server: &str, saved: &Saved, name: &str, address: &str, password: &str, retry: bool) -> JoinRequest {
     let url = room_url(server, address);
@@ -144,17 +156,19 @@ pub fn bind_keys(cx: &mut App) {
 
 /// A labelled button a screen reader can find and press.
 fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true)
-        .px_3()
-        .py_1()
-        .bg(rgb(0x0089_b4fa))
-        .text_color(rgb(0x001e_1e2e))
-        .child(label)
+    crate::widgets::a11y::focus_ring(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .focusable()
+            .tab_stop(true)
+            .px_3()
+            .py_1()
+            .bg(rgb(ACCENT))
+            .text_color(rgb(ON_ACCENT)),
+    )
+    .child(label)
 }
 
 /// The window's one view.
@@ -165,6 +179,8 @@ pub struct Shell {
     room: RoomVm,
     chat: Rc<ChatVm>,
     people: PeopleVm,
+    share: share::ShareView,
+    voice_ui: call_view::VoiceUi,
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
     current: Option<String>,
@@ -197,9 +213,8 @@ pub struct Shell {
     /// How often we used each reaction (the tools bar shows the top three).
     react_use: BTreeMap<String, u32>,
     saved_msgs: Vec<saved::SavedMsg>,
-    settings: PathBuf,
     menu: Option<overlay::OpenMenu>,
-    dialog: Option<overlay::Dialog>,
+    modal: Option<overlay::Modal>,
     name: Entity<TextInput>,
     address: Entity<TextInput>,
     password: Entity<TextInput>,
@@ -209,6 +224,12 @@ pub struct Shell {
     focus: Option<Focus>,
     started: Instant,
     bench_log: Option<PathBuf>,
+    keys: crate::keys::Keys,
+    settings: PathBuf,
+    switcher: Option<shortcuts::Switcher>,
+    shortcuts: Option<shortcuts::Shortcuts>,
+    dialog: crate::widgets::a11y::FocusRule,
+    announcer: crate::widgets::a11y::Announcer,
     exit_after_first_frame: bool,
 }
 
@@ -300,6 +321,7 @@ impl Shell {
         })
         .detach();
 
+        let share = share::ShareView::start(w.share, w.previews, cx);
         let mut shell = Self {
             commands: w.commands,
             server: w.server,
@@ -307,6 +329,8 @@ impl Shell {
             room: RoomVm::default(),
             chat: Rc::default(),
             people: PeopleVm::default(),
+            share,
+            voice_ui: call_view::VoiceUi::default(),
             joining: None,
             current: None,
             current_url: None,
@@ -330,9 +354,8 @@ impl Shell {
             messages_focus: cx.focus_handle(),
             react_use: Self::load_react_use(&w.settings),
             saved_msgs: Self::load_saved(&w.settings),
-            settings: w.settings.clone(),
             menu: None,
-            dialog: None,
+            modal: None,
             name,
             address,
             password,
@@ -341,6 +364,12 @@ impl Shell {
             focus: Some(Focus::Join),
             started: w.started,
             bench_log: w.bench_log,
+            keys: crate::keys::Keys::load(&w.settings),
+            settings: w.settings.clone(),
+            switcher: None,
+            shortcuts: None,
+            dialog: crate::widgets::a11y::FocusRule::new(cx),
+            announcer: crate::widgets::a11y::Announcer::default(),
             exit_after_first_frame: w.exit_after_first_frame,
         };
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
@@ -380,6 +409,7 @@ impl Shell {
             tracing::warn!("forgetting the deleted room: {e}");
         }
         if matches!(v.phase, Phase::Idle | Phase::Failed(_) | Phase::Removed(_)) {
+            self.left_voice();
             self.joining = None;
             self.current = None;
             self.entered = false;
@@ -422,13 +452,19 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        if in_voice(&self.people) && !in_voice(&v) {
+            self.left_voice();
+        }
         self.people = v;
         cx.notify();
     }
 
     fn event(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
-            Event::Notice(s) => self.notice = Some(s),
+            Event::Notice(s) => {
+                self.announcer.say(&s);
+                self.notice = Some(s);
+            }
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
             // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
             Event::Key(k) => {
@@ -438,7 +474,8 @@ impl Shell {
                     tracing::warn!("keeping the admin key: {e}");
                 }
             }
-            Event::Moved => {}
+            // shortcut: the jam room has no view yet, its events are dropped; PR B (#958) shows them
+            Event::Moved | Event::Jam(_) => {}
         }
         cx.notify();
     }
@@ -515,7 +552,7 @@ impl Shell {
             pf_core::chat::slash::Outcome::Chat => {}
             pf_core::chat::slash::Outcome::Run(c) => {
                 self.notice = None;
-                self.send_command(c);
+                self.send_command(*c);
                 self.message.update(cx, |t, cx| t.set_text("", cx));
                 cx.notify();
                 return;
@@ -563,21 +600,26 @@ impl Render for Shell {
             };
             window.focus(&field.focus_handle(cx), cx);
         }
+        self.settle_dialog_focus(window, cx);
+        let dialog = self.render_dialog(cx);
         let body = match screen(&self.room.phase, self.entered) {
             Screen::Room => self.render_room(window, cx).into_any_element(),
             Screen::Join => self.render_join(cx).into_any_element(),
         };
         let overlays = self.render_overlays(window, cx);
         let viewer = rich::viewer_overlay(&self.rich.clone(), window, cx);
-        div()
+        let root = div()
             .size_full()
             .relative()
-            .bg(rgb(0x001e_1e2e))
+            .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(14.))
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
-            .child(body)
+            .child(body);
+        Self::on_shortcut_actions(root, cx)
+            .child(self.announcer.element())
+            .children(dialog)
             .children(overlays)
             .children(viewer)
     }

@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use pf_audio::{AudioCallback, Planar, StreamConfig};
-#[cfg(feature = "asio")]
 use pf_audio::{BufferSize, SampleRate};
 
 use super::{Wasapi, WasapiMode};
@@ -135,7 +134,6 @@ fn exclusive_loop() {
     run(&backend, &pick(&backend, &name));
 }
 
-#[cfg(feature = "asio")]
 #[test]
 #[ignore = "needs a virtual ASIO driver (Voicemeeter Virtual ASIO here)"]
 fn asio_loop() {

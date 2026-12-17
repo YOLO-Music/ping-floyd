@@ -7,6 +7,7 @@ mod denormals;
 mod error;
 #[cfg(target_os = "macos")]
 pub mod mac;
+pub mod policy;
 #[cfg(windows)]
 pub mod windows;
 

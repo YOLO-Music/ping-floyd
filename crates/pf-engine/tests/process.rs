@@ -29,6 +29,7 @@ fn strip(slots: Vec<Option<SlotSpec>>) -> StripSpec {
         mix: MixSpec::default(),
         slots,
         instrument: false,
+        gate: None,
     }
 }
 
@@ -721,4 +722,119 @@ fn an_engine_goes_with_its_app() {
         assert!(Instant::now() < end, "the engine outlived its app");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+// ---- the mixer's asks (#979, #996) ----
+
+/// The call bus's loudest sample once whatever came before has played out.
+fn settled_peak(reader: &mut CallReader) -> f32 {
+    let _ = call_peak(reader, Duration::from_millis(450)); // the gate's hold and release
+    call_peak(reader, Duration::from_millis(300))
+}
+
+fn gate(strip: usize, on: bool, threshold_db: f32) -> Request {
+    Request::Gate {
+        strip,
+        gate: pf_engine::GateSpec { on, threshold_db },
+    }
+}
+
+/// A mic strip's gate: a strip given one live (no `Strips`), closed by a threshold over the tone, opened by one
+/// under it, and passing everything when off, each live.
+#[test]
+fn a_strips_gate_follows_its_threshold_live() {
+    let (client, notices, mut reader) = start("gate", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    assert!((settled_peak(&mut reader) - TONE).abs() < 0.01, "no gate yet");
+    client.send(&gate(0, true, 0.0)); // the tone is at −12 dBFS
+    assert!(settled_peak(&mut reader) < 0.01, "closed");
+    client.send(&gate(0, true, -100.0));
+    assert!((settled_peak(&mut reader) - TONE).abs() < 0.01, "open");
+    client.send(&gate(0, false, 0.0));
+    assert!((settled_peak(&mut reader) - TONE).abs() < 0.01, "off passes it");
+    client.send(&gate(0, true, 0.0));
+    assert!(settled_peak(&mut reader) < 0.01, "closed again");
+
+    // a restart brings the gate back from the client's state
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    assert!(settled_peak(&mut reader) < 0.01, "closed after a restart");
+}
+
+/// Protect: a strip trimmed 24 dB over full scale shows its gain reduction in the meters; turned off, none.
+#[test]
+fn protect_reports_its_gain_reduction_and_turns_off() {
+    let (client, notices, _reader) = start("protect", &[]);
+    let mut hot = strip(vec![]);
+    hot.mix.trim_db = 24.0;
+    client.send(&Request::Strips { strips: vec![hot] });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    std::thread::sleep(Duration::from_millis(300));
+    let reduction = client.protect_reduction_db();
+    assert!(reduction < -6.0, "reduction {reduction} dB");
+    client.send(&Request::Protect { on: false });
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = client.protect_reduction_db();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(client.protect_reduction_db(), 0.0, "off: nothing turned down");
+    client.send(&Request::Protect { on: true });
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = client.protect_reduction_db();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(client.protect_reduction_db() < -6.0, "on again");
+}
+
+// ---- ASIO's follow-ups (#1008) ----
+
+/// A device whose driver changes its sample rate (ASIO's control panel) is reopened at the app's, with no
+/// restart of the engine.
+#[test]
+fn a_sample_rate_change_reopens_the_device_without_restarting_the_engine() {
+    let (client, notices, mut reader) = start("rate", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-rate-once");
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let pid = client.engine_pid();
+    let seen = wait_for(
+        &notices,
+        Duration::from_secs(5),
+        |n| matches!(n, Notice::Engine(EngineEvent::Ended { reason }) if reason.contains("sample rate")),
+    );
+    assert!(!seen.contains(&Notice::Restarting), "{seen:?}");
+    wait_for(&notices, Duration::from_secs(5), opened);
+    assert_eq!(client.engine_pid(), pid, "the same engine");
+    assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
+}
+
+/// A driver that can't be listed while it's open (ASIO loads every driver to list) still answers `Devices`:
+/// the engine listed before it opened.
+#[test]
+fn devices_listed_while_a_busy_driver_is_open_come_from_the_list_made_before_it_opened() {
+    let (client, notices, _reader) = start("busy", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-lists-busy");
+    wait_for(&notices, Duration::from_secs(10), opened);
+    client.send(&Request::Devices {
+        backend: BackendKind::Null,
+    });
+    let seen = wait_for(&notices, Duration::from_secs(5), |n| {
+        matches!(
+            n,
+            Notice::Engine(EngineEvent::Devices { .. } | EngineEvent::Failed { .. })
+        )
+    });
+    let Some(Notice::Engine(EngineEvent::Devices { devices, .. })) = seen.last() else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(devices.first().map(|d| d.id.as_str()), Some("null"));
 }

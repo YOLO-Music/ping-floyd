@@ -253,7 +253,7 @@ impl Shell {
     }
 
     fn ask_delete(&mut self, channel: String, id: MsgId, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_dialog(
+        self.open_modal(
             "Delete this message?",
             move |_, _, cx| {
                 let (channel, id) = (channel.clone(), id.clone());
@@ -261,14 +261,14 @@ impl Shell {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_dialog(w, cx))))
+                    .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
                     .child(super::button("delete", "Delete").bg(rgb(ERROR)).on_click(cx.listener(
                         move |s, _, w, cx| {
                             s.send_command(Command::Delete {
                                 channel: channel.clone(),
                                 id: id.clone(),
                             });
-                            s.close_dialog(w, cx);
+                            s.close_modal(w, cx);
                         },
                     )))
                     .into_any_element()
@@ -279,7 +279,7 @@ impl Shell {
     }
 
     fn forward_dialog(&mut self, src: Src, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_dialog(
+        self.open_modal(
             "Forward to",
             move |s, _, cx| {
                 let mut col = div().flex().flex_col().gap_1();
@@ -291,7 +291,7 @@ impl Shell {
                                 channel: channel.clone(),
                                 src: src.clone(),
                             });
-                            s.close_dialog(w, cx);
+                            s.close_modal(w, cx);
                         },
                     )));
                 }
@@ -303,7 +303,7 @@ impl Shell {
                                 to: to.clone(),
                                 src: src.clone(),
                             });
-                            s.close_dialog(w, cx);
+                            s.close_modal(w, cx);
                         },
                     )));
                 }
@@ -320,7 +320,7 @@ impl Shell {
         self.send_command(Command::Pins {
             channel: channel.clone(),
         });
-        self.open_dialog(
+        self.open_modal(
             format!("Pinned in #{channel}"),
             move |s, _, cx| {
                 let pins = s
@@ -341,7 +341,7 @@ impl Shell {
                     col = col.child(
                         pick_row(("pin", i), format!("{}: {}", p.name, tools::quote_text(&p.text))).on_click(
                             cx.listener(move |s, _, w, cx| {
-                                s.close_dialog(w, cx);
+                                s.close_modal(w, cx);
                                 if let Some(id) = &id {
                                     s.jump_to(id, cx);
                                 }
@@ -403,7 +403,12 @@ impl Shell {
             top: tools::top_reactions(&self.react_use),
             this: cx.weak_entity(),
             rich: self.rich.clone(),
-            me: self.people.members.iter().find(|p| p.is_me).map(|p| p.name.clone()).unwrap_or_default(),
+            me: self
+                .people
+                .members
+                .iter()
+                .find(|p| p.is_me)
+                .map_or_else(String::new, |p| p.name.clone()),
             names: self.people.members.iter().map(|p| p.name.clone()).collect(),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
@@ -842,12 +847,14 @@ fn message_row(
 }
 
 /// The message's text: dimmed while pending.
-// shortcut: plain text until the markdown renderer lands (rich.rs, #998 format stream).
 fn body(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> AnyElement {
     let names: Vec<&str> = ctx.names.iter().map(String::as_str).collect();
     let bc = super::rich::BodyCtx {
         previews: &ctx.chat.previews,
-        names: pf_core::chat::Names { me: &ctx.me, members: &names },
+        names: pf_core::chat::Names {
+            me: &ctx.me,
+            members: &names,
+        },
     };
     let b = super::rich::message_body(m, &bc, &ctx.rich, cx);
     if m.delivery == Delivery::Pending {
