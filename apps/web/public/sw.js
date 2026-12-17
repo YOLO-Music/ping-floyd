@@ -27,6 +27,7 @@ self.addEventListener('notificationclick', (e) => {
 // channel (core.svelte.js directUrl). Nothing is kept here: a worker is stopped when idle, so the size and type ride in
 // the URL, and the bytes are asked a window at a time as the player reads (a paused player stops reading, so stops pulling).
 const WINDOW = 1 << 20;
+const MOST = 8 << 20; // one response covers this much: the player asks again for more, so a long pause never leaves a stream open here
 const ASK_MS = 60000;
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
@@ -37,7 +38,7 @@ async function direct(e, u) {
   const id = u.pathname.slice('/__pf/direct/'.length);
   const size = Number(u.searchParams.get('size'));
   const type = /^(audio|video)\/[\w.+-]+$/.test(u.searchParams.get('type') ?? '') ? u.searchParams.get('type') : 'application/octet-stream';
-  const client = (e.clientId && (await clients.get(e.clientId))) || (await clients.matchAll({ type: 'window' }))[0];
+  const client = e.clientId && (await clients.get(e.clientId));
   if (!client || !(size > 0)) return new Response('', { status: 404 });
   const range = /^bytes=(\d*)-(\d*)$/.exec(e.request.headers.get('Range') ?? '');
   let start = 0;
@@ -49,6 +50,7 @@ async function direct(e, u) {
       start = Number(a);
       if (b !== '') last = Math.min(Number(b), last);
     }
+    last = Math.min(last, start + MOST - 1);
     if ((a === '' && b === '') || start > last) return new Response('', { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
   }
   let at = start;

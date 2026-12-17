@@ -35,7 +35,7 @@ const SERVE_WAIT: Duration = Duration::from_secs(30);
 /// The sender reads the file this much at a time.
 const READ: f64 = 1_048_576.0;
 /// A sender whose asker has pulled nothing this long closes the connection (the asker then opens a new one).
-const RANGE_IDLE: Duration = Duration::from_secs(120);
+const RANGE_IDLE: Duration = Duration::from_secs(30);
 /// What arrives is folded into one Blob every this many bytes: a browser keeps a big Blob off its JS heap.
 const FOLD: u64 = 64 << 20;
 
@@ -835,6 +835,12 @@ impl Direct {
         let want = end - start;
         if l.dc.ready_state() != web_sys::RtcDataChannelState::Open {
             return Err(Failure::Lost);
+        }
+        // what came while idle: pings are stale (echoed now, the sender would read the wait as a queue), a close ends this session
+        while let Ok(e) = l.c.events.try_recv() {
+            if matches!(e, Ev::Closed | Ev::Failed) {
+                return Err(Failure::Lost);
+            }
         }
         l.dc.send_with_str(&range_text(start, end)).map_err(|_| Failure::Lost)?;
         let out = js_sys::Uint8Array::new_with_length(want as u32);
