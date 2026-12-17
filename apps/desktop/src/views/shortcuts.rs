@@ -2,12 +2,13 @@
 //! (Ctrl/⌘ + /) where the global hotkeys and push-to-talk are set. Today's `renderer/shortcuts.ts`.
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, rgb,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
+    rgb,
 };
 
 use super::{Shell, pal};
 use crate::keys::{HOTKEYS, Mods, chord_of, combo_text, rank, step_channel};
-use crate::widgets::{TextInput, list_picking};
+use crate::widgets::TextInput;
 
 #[allow(missing_docs)] // the macro writes the types
 mod acts {
@@ -336,25 +337,57 @@ impl Shell {
             .collect();
         let s = self.switcher.as_ref()?;
         let (input, pick) = (s.input.clone(), s.pick.min(found.len().saturating_sub(1)));
-        let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
-        let results = list_picking(
-            "switcher-results",
-            "Results",
-            &labels,
-            (!found.is_empty()).then_some(pick),
-            move |i, _, cx| {
-                t1.update(cx, |s, cx| {
-                    if let Some(sw) = &mut s.switcher {
-                        sw.pick = i;
-                    }
-                    cx.notify();
-                })
-                .ok();
-            },
-            Some(move |_, _: &mut Window, cx: &mut App| {
-                t2.update(cx, Self::go_picked).ok();
-            }),
-        );
+        let t1 = cx.weak_entity();
+        // today's rows: a hash or link icon, the name in bold, its kind muted at the right
+        let results = div()
+            .id("switcher-results")
+            .role(Role::ListBox)
+            .aria_label("Results")
+            .flex()
+            .flex_col()
+            .children(found.iter().enumerate().map(|(i, f)| {
+                let (on, t1) = (i == pick, t1.clone());
+                let p = pal();
+                div()
+                    .id(("switcher-row", i))
+                    .role(Role::ListBoxOption)
+                    .aria_label(labels[i].clone())
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(found.len())
+                    .aria_selected(on)
+                    .px_2()
+                    .h(gpui::rems(32. / 16.))
+                    .gap_2()
+                    .flex()
+                    .items_center()
+                    .rounded(gpui::rems(6. / 16.))
+                    .when(on, |d| d.bg(rgb(p.row)))
+                    .child(crate::widgets::icon(
+                        if matches!(f.place, Place::Room(_)) {
+                            "link"
+                        } else {
+                            "hash"
+                        },
+                        16.,
+                        rgb(p.muted),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(f.label.clone()),
+                    )
+                    .child(div().text_color(rgb(p.muted)).child(f.kind))
+                    .on_click(move |_, _, cx| {
+                        t1.update(cx, |s, cx| {
+                            if let Some(sw) = &mut s.switcher {
+                                sw.pick = i;
+                            }
+                            s.go_picked(cx);
+                        })
+                        .ok();
+                    })
+            }));
         Some(
             div()
                 .id("switcher")
@@ -368,6 +401,8 @@ impl Shell {
                 .flex_col()
                 .gap_1()
                 .p_2()
+                .rounded(gpui::rems(12. / 16.))
+                .shadow_lg()
                 .bg(rgb(pal().panel))
                 .child(input)
                 .child(results)
