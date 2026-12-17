@@ -22,6 +22,7 @@ const UP_TO_DATE_FOR: Duration = Duration::from_secs(4);
 /// A download that gets no new bytes for this long is given up.
 const STALL: Duration = Duration::from_mins(1);
 const STALLED: &str = "The download stopped making progress. Check your internet connection and try again.";
+const STUCK: &str = "The last download is still stuck. Restart Ping Floyd Next to try again.";
 #[cfg(target_os = "macos")]
 const NOT_SIGNED: &str = "This update isn't signed by Ping Floyd, so it wasn't installed.";
 #[cfg(target_os = "macos")]
@@ -43,6 +44,8 @@ struct Inner {
     busy: AtomicBool,
     /// [`STALL`], shorter in tests.
     stall: Duration,
+    /// A given-up download that hasn't ended yet: it holds Velopack's lock, so checking again can't work until it does.
+    stuck: Arc<AtomicBool>,
     ready: Mutex<Option<VelopackAsset>>,
     state: Mutex<(UpdateState, Vec<Listener>)>,
 }
@@ -126,6 +129,7 @@ impl Inner {
             requirement,
             busy: AtomicBool::new(false),
             stall: STALL,
+            stuck: Arc::new(AtomicBool::new(false)),
             ready: Mutex::new(None),
             state: Mutex::new((UpdateState::Idle, Vec::new())),
         }
@@ -174,6 +178,9 @@ impl Inner {
             Ok(app) => app,
             Err(why) => return failed(why),
         };
+        if self.stuck.load(Ordering::SeqCst) {
+            return failed(STUCK);
+        }
         self.emit(UpdateState::Checking);
         let update = match manager.check_for_updates() {
             Ok(UpdateCheck::UpdateAvailable(update)) => update,
@@ -216,14 +223,18 @@ impl Inner {
         let (done_tx, done) = mpsc::channel();
         let (manager, update) = (manager.clone(), update.clone());
         // shortcut: Velopack's download can't be cancelled, so a stalled one is left to end on its own (it holds
-        // Velopack's lock until then, so a new check reports that instead of downloading twice)
+        // Velopack's lock until then: `stuck` says so instead of a lock error)
+        let stuck = self.stuck.clone();
+        let deltas = !update.DeltasToTarget.is_empty();
         std::thread::spawn(move || {
             let _ = done_tx.send(manager.download_updates(&update, Some(progress)));
+            stuck.store(false, Ordering::SeqCst);
         });
-        let (mut size, mut moved) = (0, Instant::now());
+        let (mut size, mut moved, mut last) = (0, Instant::now(), 0);
         loop {
             let finished = done.recv_timeout(Duration::from_millis(250));
             for p in percents.try_iter() {
+                (moved, last) = (Instant::now(), p); // progress counts too: a delta download fills its own .partial
                 self.emit(UpdateState::Downloading {
                     percent: p.clamp(0, 100) as u8,
                 });
@@ -237,8 +248,10 @@ impl Inner {
                     let now = std::fs::metadata(partial).map_or(0, |m| m.len());
                     if now != size {
                         (size, moved) = (now, Instant::now());
-                    } else if moved.elapsed() >= self.stall {
+                    } else if moved.elapsed() >= self.stall && !(deltas && last >= 70) {
+                        // (from 70 % on, a delta update is patching locally: no bytes arrive, nothing is stuck)
                         tracing::warn!("update: no new bytes for {:?}, giving up", self.stall);
+                        self.stuck.store(true, Ordering::SeqCst);
                         return Err(None);
                     }
                 }
@@ -333,9 +346,6 @@ fn requirement(app: &Path) -> Result<Option<String>, String> {
 /// Why this copy can't replace itself (today's `whyNot`): Velopack swaps the bundle inside its folder.
 #[cfg(target_os = "macos")]
 fn why_not(app: &Path) -> Option<&'static str> {
-    if app.extension().is_none_or(|e| e != "app") {
-        return Some("Ping Floyd Next isn't running from its app, so it can't update itself.");
-    }
     if app.to_string_lossy().contains("/AppTranslocation/") {
         return Some("Move Ping Floyd Next to your Applications folder to update it in the app.");
     }
@@ -397,7 +407,7 @@ fn failed_download(reason: &str, version: &str) -> UpdateState {
 }
 
 /// The release page for `version`, built from our repo and the `next-v` tag, never a URL from the feed's text. A
-/// version that isn't plain semver characters gets the latest release instead.
+/// version that isn't plain semver characters gets the releases page instead.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn download_page(version: &str) -> String {
     const RELEASES: &str = "https://github.com/YOLO-Music/ping-floyd/releases";
@@ -408,7 +418,7 @@ fn download_page(version: &str) -> String {
     {
         format!("{RELEASES}/tag/next-v{version}")
     } else {
-        format!("{RELEASES}/latest")
+        RELEASES.to_owned() // not /latest: that skips pre-releases, and every next-v release is one
     }
 }
 
@@ -772,6 +782,11 @@ mod tests {
         let rx = watch(&updater);
         updater.check();
         assert_eq!(reason_of(until_done(&rx).last().unwrap()), STALLED);
+        while updater.0.busy.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        updater.check(); // the stuck download still holds Velopack's lock: say restart, not a lock error
+        assert_eq!(reason_of(until_done(&rx).last().unwrap()), STUCK);
     }
 
     #[test]
@@ -789,7 +804,7 @@ mod tests {
             "0.2.3?x=https://evil.example",
             "0.2 3",
         ] {
-            assert_eq!(download_page(odd), format!("{page}/latest"), "{odd}");
+            assert_eq!(download_page(odd), page, "{odd}");
         }
     }
 
@@ -821,7 +836,6 @@ mod tests {
     fn why_a_copy_cant_replace_itself() {
         let installed = Installed::new("why");
         assert_eq!(why_not(&installed.0), None);
-        assert!(why_not(&installed.0.join("current")).is_some(), "not an .app");
         let moved = Path::new("/private/var/folders/x/T/AppTranslocation/ABC/d/Ping Floyd Next.app");
         assert!(why_not(moved).unwrap().contains("Applications"));
     }

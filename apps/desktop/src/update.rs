@@ -87,7 +87,7 @@ impl FakeUpdater {
             },
             "cantupdate" => UpdateState::Failed {
                 reason: "Move Ping Floyd Next to your Applications folder to update it in the app.".into(),
-                download: Some("https://github.com/YOLO-Music/ping-floyd/releases/latest".into()),
+                download: Some("https://github.com/YOLO-Music/ping-floyd/releases".into()),
             },
             _ => return None,
         })
