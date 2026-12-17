@@ -126,6 +126,7 @@ fn main() -> anyhow::Result<()> {
             room: core.room,
             chat: core.chat,
             people: core.people,
+            jam: core.jam,
             mixer,
             events: core.events,
             share,
