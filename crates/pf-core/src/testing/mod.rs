@@ -50,6 +50,7 @@ pub struct ServerEnd {
 pub struct FakeNet {
     accepted: mpsc::UnboundedReceiver<ServerEnd>,
     fail: Arc<Mutex<u32>>,
+    hang: Arc<Mutex<u32>>,
 }
 
 impl FakeNet {
@@ -61,6 +62,13 @@ impl FakeNet {
     /// A connection the client already opened, if any (does not wait).
     pub fn accept_now(&mut self) -> Option<ServerEnd> {
         self.accepted.try_recv().ok()
+    }
+
+    /// Makes the next `n` connections never open (a half-open network).
+    pub fn hang_next(&self, n: u32) {
+        if let Ok(mut h) = self.hang.lock() {
+            *h = n;
+        }
     }
 
     /// Refuses the next `n` connections.
@@ -76,6 +84,7 @@ impl FakeNet {
 pub struct FakeSocket {
     accepted: mpsc::UnboundedSender<ServerEnd>,
     fail: Arc<Mutex<u32>>,
+    hang: Arc<Mutex<u32>>,
 }
 
 impl FakeSocket {
@@ -83,18 +92,29 @@ impl FakeSocket {
     pub fn new() -> (Self, FakeNet) {
         let (accepted, rx) = mpsc::unbounded_channel();
         let fail = Arc::new(Mutex::new(0));
+        let hang = Arc::new(Mutex::new(0));
         (
             Self {
                 accepted,
                 fail: fail.clone(),
+                hang: hang.clone(),
             },
-            FakeNet { accepted: rx, fail },
+            FakeNet {
+                accepted: rx,
+                fail,
+                hang,
+            },
         )
     }
 }
 
 impl Socket for FakeSocket {
     fn connect(&self, url: String) -> impl Future<Output = Result<Conn, Error>> + MaybeSend + use<> {
+        let hung = self.hang.lock().is_ok_and(|mut h| {
+            let r = *h > 0;
+            *h = h.saturating_sub(1);
+            r
+        });
         let refused = self.fail.lock().is_ok_and(|mut f| {
             let r = *f > 0;
             *f = f.saturating_sub(1);
@@ -102,7 +122,7 @@ impl Socket for FakeSocket {
         });
         let (tx, from_client) = mpsc::unbounded_channel();
         let (to_client, rx) = mpsc::unbounded_channel();
-        if !refused {
+        if !refused && !hung {
             let _ = self.accepted.send(ServerEnd {
                 url,
                 from_client,
@@ -110,6 +130,9 @@ impl Socket for FakeSocket {
             });
         }
         async move {
+            if hung {
+                std::future::pending::<()>().await;
+            }
             if refused {
                 Err(Error::Connect("refused".into()))
             } else {
