@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use pf_proto::{
-    ErrorCode, FileRef, Fwd, GifResult, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply, SearchHit, Voice,
+    ErrorCode, FileRef, Fwd, GifResult, Grant, Invites, LinkPreview, MemberId, Ms, MsgId, Presence, Profile, Reply,
+    SearchHit, Voice,
 };
 
 use crate::call::{CallVm, Ears};
@@ -59,6 +60,12 @@ pub struct RoomVm {
     /// A lite session: history and roster only.
     pub lite: bool,
     pub open: bool,
+    /// Babytalk is on.
+    pub babytalk: bool,
+    /// Who has remembered access (admins ask with `AdminReq::Access`).
+    pub grants: Vec<Grant>,
+    /// Who may invite, once the room has said.
+    pub invites: Option<Invites>,
     pub voice_channels: Vec<String>,
     /// The admin key the room gave us (keep it, join with it next time).
     pub key: Option<String>,

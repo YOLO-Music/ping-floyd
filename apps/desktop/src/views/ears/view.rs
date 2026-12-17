@@ -90,7 +90,12 @@ fn fader_row(
         lamp(
             SharedString::from(format!("{id}-mute")),
             if key == "card" { "Mute for me" } else { "Mute" },
-            f.mute_label.clone(),
+            // the name holds the words it shows (WCAG 2.5.3)
+            if key == "card" {
+                format!("Mute {n2} for me")
+            } else {
+                f.mute_label.clone()
+            },
             Some(f.muted),
         ),
         move |w, cx| {

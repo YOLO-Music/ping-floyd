@@ -73,7 +73,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Reads a JSON file. A file that is missing is the default. One that won't parse is set aside as `<file>.bad-<ms>`
 /// (never overwritten by the next save) and the default is used.
-fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     let Ok(text) = fs::read_to_string(path) else {
         return T::default();
     };
