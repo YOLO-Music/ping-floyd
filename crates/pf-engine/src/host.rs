@@ -385,9 +385,11 @@ impl Host {
             }
             Err(e) => return Err(e.to_string()),
         };
+        let default = default_output(kind);
         let devices: Vec<DeviceEntry> = listed
             .into_iter()
             .map(|d| DeviceEntry {
+                default_output: default.as_deref() == Some(d.id.0.as_str()),
                 id: d.id.0,
                 name: d.name,
                 inputs: d.inputs,
@@ -1417,6 +1419,16 @@ fn buffer(frames: u32) -> Result<BufferSize, String> {
         256 => Ok(BufferSize::F256),
         _ => Err(format!("a buffer of {frames} frames")),
     }
+}
+
+/// The system's default output device's id on Core Audio; `None` elsewhere (the Windows hook is #979's to add).
+fn default_output(kind: BackendKind) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if kind == BackendKind::CoreAudio {
+        return pf_audio_io::mac::default_output().ok().flatten().map(|d| d.0);
+    }
+    let _ = kind;
+    None
 }
 
 pub(crate) fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {

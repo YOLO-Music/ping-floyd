@@ -252,6 +252,7 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
                     name: d.name,
                     inputs: d.inputs,
                     outputs: d.outputs,
+                    default_output: d.default_output,
                 })
                 .collect(),
         )),
@@ -295,6 +296,23 @@ pub struct Engine {
     /// Held while a scan runs: a Rescan during the first scan waits for it rather than scanning beside it.
     scanning: Mutex<()>,
     mute_audio: bool,
+    /// Re-lists the devices when the system's default output changes (kept for the app's life).
+    #[cfg(target_os = "macos")]
+    _default_output: Option<pf_engine::DefaultOutputWatch>,
+}
+
+/// Friends follow the Mac's default output: on a change, the engine lists its devices again (a test copy touches
+/// no system device).
+#[cfg(target_os = "macos")]
+fn watch_default_output(client: Option<&Arc<Client>>) -> Option<pf_engine::DefaultOutputWatch> {
+    let client = Arc::clone(client?);
+    pf_engine::watch_default_output(move || {
+        client.send(&Request::Devices {
+            backend: BackendKind::CoreAudio,
+        });
+    })
+    .inspect_err(|e| tracing::warn!("not following the default output: {e}"))
+    .ok()
 }
 
 impl Engine {
@@ -324,10 +342,12 @@ impl Engine {
             }
         };
         let engine = Self {
-            client,
+            client: client.clone(),
             found: Mutex::default(),
             scanning: Mutex::default(),
             mute_audio,
+            #[cfg(target_os = "macos")]
+            _default_output: watch_default_output(client.as_ref().filter(|_| !mute_audio)),
         };
         (engine, taps)
     }
@@ -611,6 +631,7 @@ mod tests {
                 sample_rates: vec![48_000],
                 buffer_sizes: vec![128],
                 input_names: vec!["Mic".into(), "Loopback L".into(), "Loopback R".into()],
+                default_output: true,
             }],
         });
         assert_eq!(
@@ -621,6 +642,7 @@ mod tests {
                 inputs: 2,
                 outputs: 2,
                 loopback: Some(1),
+                default_output: true,
             }]))
         );
         let trip = Notice::Engine(EngineEvent::RoundTrip { frames: Some(300) });

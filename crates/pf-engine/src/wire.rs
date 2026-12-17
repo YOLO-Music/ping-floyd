@@ -494,6 +494,9 @@ pub struct DeviceEntry {
     /// the name): [`loopback_pair`] finds an interface's Loopback in them.
     #[serde(default)]
     pub input_names: Vec<String>,
+    /// The system's default output device (Core Audio; Windows audio has no word for it yet).
+    #[serde(default)]
+    pub default_output: bool,
 }
 
 /// The first input of a device's Loopback pair by its inputs' names (an interface's "Loopback 1" and "Loopback 2",

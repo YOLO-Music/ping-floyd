@@ -3,6 +3,7 @@
 //! It never changes a system default or a device's nominal rate; its only write to the device is
 //! the IO buffer size, which lasts while this process runs.
 
+mod default_output;
 mod stream;
 mod workgroup;
 
@@ -22,6 +23,7 @@ use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioValueRange};
 use objc2_core_foundation::{CFRetained, CFString};
 use pf_audio::{AudioCallback, BufferSize, SampleRate, StreamConfig};
 
+pub use default_output::{DefaultOutputWatch, default_output, watch_default_output};
 pub use workgroup::Workgroup;
 
 use crate::{Backend, DeviceId, DeviceInfo, Error, Stream};
