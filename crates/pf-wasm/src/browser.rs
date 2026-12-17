@@ -242,6 +242,7 @@ impl App {
         let notify = crate::notify::Host::spawn(core.chat.clone(), on_update.clone());
         let room = core.room.clone(); // the files' too: in voice, transfers pace themselves
         watch!(core.room, "room");
+        watch!(core.jam, "jam");
         watch!(core.chat, "chat");
         watch!(core.people, "people");
         watch!(account.vm, "account");
