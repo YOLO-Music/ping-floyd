@@ -475,14 +475,18 @@ pub(super) struct VoiceUi {
     ring_pop: Option<Entity<RingPop>>,
     /// The Add voice channel dialog's name field.
     voice_name: Option<Entity<TextInput>>,
-    /// Where cues go: the engine's `call::Cues`; `None` plays nothing (tests, and without an engine).
-    pub(super) cue_out: Option<Box<dyn FnMut(Cue)>>,
+    /// Where cues and the chat's sounds go (mono at 48 kHz): the engine's `call::Cues`; `None` plays nothing (tests, and
+    /// without an engine).
+    pub(super) cue_out: Option<SoundOut>,
 }
+
+/// Plays mono samples at 48 kHz once.
+pub(super) type SoundOut = Box<dyn Fn(&[f32])>;
 
 impl VoiceUi {
     fn cue(&mut self, cue: Option<Cue>) {
-        if let (Some(c), Some(out)) = (cue, self.cue_out.as_mut()) {
-            out(c);
+        if let (Some(c), Some(out)) = (cue, &self.cue_out) {
+            out(&super::call_model::cues::sound(c, super::sounds::RATE));
         }
     }
 }

@@ -23,6 +23,7 @@ mod notify;
 mod people;
 mod profile;
 mod rich;
+mod sounds;
 mod time;
 mod viewer;
 
@@ -461,14 +462,14 @@ impl Shell {
             }
         })
         .detach();
-        let mut cue_out: Option<Box<dyn FnMut(call_model::cues::Cue)>> = None;
+        let mut cue_out: Option<call_view::SoundOut> = None;
         if let Some(crate::call::CallView {
             mut speaking,
             mut links,
             cues,
         }) = w.call
         {
-            cue_out = Some(Box::new(move |c| cues.play(&call_model::cues::sound(c, 48_000))));
+            cue_out = Some(Box::new(move |s| cues.play(s)));
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
@@ -697,9 +698,13 @@ impl Shell {
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
             Event::Moved | Event::Sound { .. } => {}
-            Event::Effects(e) => self.notify_ui.fx.play(&e),
+            Event::Effects(e) => {
+                let sounds = self.notify_ui.fx.play(&e);
+                self.fx_sounds(&sounds);
+            }
             Event::Babytalk(on) => {
-                self.notify_ui.fx.baby(on);
+                let sound = self.notify_ui.fx.baby(on);
+                self.fx_sounds(&[sound]);
                 self.announcer
                     .say(if on { "Baby talk is on." } else { "Baby talk is over." });
             }
