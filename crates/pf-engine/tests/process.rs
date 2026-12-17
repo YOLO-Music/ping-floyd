@@ -5,8 +5,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use pf_engine::{
-    BackendKind, CallReader, Client, Config, DeviceSpec, EngineEvent, InputPick, InputSpec, InsertSpec, JamPiece,
-    JamTrack, MixSpec, Notice, Request, SlotSpec, StripSpec,
+    BackendKind, CallReader, Client, Config, DeviceSpec, EngineEvent, InputPick, InputSpec, InsertSpec, JamArmTake,
+    JamPiece, JamTakeDone, JamTrack, MixSpec, Notice, Request, SlotSpec, StripSpec,
 };
 
 /// The null device's tone on input 1 is 0.25 (−12 dBFS); through a strip at 0 dB it reaches the call bus as is.
@@ -1021,7 +1021,7 @@ fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops(
     jam.send(&Request::JamLoop {
         span: Some((0.0, 24_000.0)),
     });
-    jam.send(&Request::JamPlay { from: 0.0 });
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
     // the song's 0.5 reaches the pair (what it played) once the loader has decoded it
     let (mut buf, mut peak, end) = (vec![0.0; 4_096], 0.0_f32, Instant::now() + Duration::from_secs(5));
     while peak < 0.4 && Instant::now() < end {
@@ -1041,4 +1041,119 @@ fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops(
     assert!(!playing && stopped > 96_000.0, "{stopped}");
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(jam.position().0, stopped, "stopped, it stays");
+}
+
+/// A take on the null loopback (the song's output back on input 1 a block later) of a song with a click at
+/// 0.5 s: placed by its `.done` as the app places it (the playhead at its first frame, less its latency, with the
+/// block's round trip as the user's recording offset), the click lands on 0.5 s within a few frames, at 48 kHz and
+/// on a device held at 44.1 kHz (converted: the song keeps its speed and the take its place).
+#[test]
+#[allow(clippy::too_many_lines, reason = "one take per device, read top to bottom")]
+fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
+    const CLICK: usize = 24_000;
+    let dir = state_dir("take");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("click.wav");
+    let mut song = vec![0.0_f32; 96_000];
+    song[CLICK] = 0.9;
+    std::fs::write(
+        &wav,
+        pf_files::wav_bytes(&[song], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+    )
+    .unwrap();
+    let (client, notices, _call) = start("take", &[]);
+    let jam = client.jam();
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    jam.send(&Request::JamSong {
+        tracks: vec![JamTrack {
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            pieces: vec![JamPiece {
+                path: wav,
+                start: 0.0,
+                at: 0.0,
+                len: 96_000.0,
+                gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+            }],
+        }],
+    });
+    for (id, rate) in [("null-loopback", 48_000.0), ("null-loopback-44k", 44_100.0)] {
+        open(&client, id);
+        let seen = wait_for(&notices, Duration::from_secs(10), opened);
+        if rate < 48_000.0 {
+            assert!(
+                seen.iter()
+                    .any(|n| matches!(n, Notice::Engine(EngineEvent::Picked { path, .. })
+                    if path.ends_with("44.1 kHz (converted to 48)"))),
+                "{seen:?}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(300)); // the song decoded
+        let take = dir.join(format!("{id}.flac"));
+        let _ = std::fs::remove_file(&take);
+        let round_trip = 128.0 * 48_000.0 / rate; // the loopback's block, as Measure finds it
+        jam.send(&Request::JamArm {
+            takes: vec![JamArmTake {
+                strip: 0,
+                path: take.clone(),
+            }],
+            adjust: round_trip,
+        });
+        jam.send(&Request::JamRecord { on: true });
+        jam.send(&Request::JamPlay {
+            from: 4_800.0,
+            lead: 2_400.0,
+        });
+        let end = Instant::now() + Duration::from_secs(5);
+        while jam.position().0 < 40_000.0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        jam.send(&Request::JamStop);
+        let done = take.with_extension("flac.done");
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done.exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let d: JamTakeDone = serde_json::from_slice(&std::fs::read(&done).unwrap()).unwrap();
+        assert_eq!(
+            (d.at, d.head, d.dropped, d.error.as_deref()),
+            (4_800, 2_400, 0, None),
+            "{d:?}"
+        );
+        let audio = pf_files::decode(std::fs::read(&take).unwrap(), Some("flac")).unwrap();
+        assert_eq!(
+            (audio.channels, audio.samples.len() as u64),
+            (1, d.frames),
+            "a mono strip, every frame"
+        );
+        let k = audio
+            .samples
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(i, _)| i as f64)
+            .unwrap();
+        let landed = d.at as f64 + (k - d.head as f64) - d.latency;
+        assert!(
+            (landed - CLICK as f64).abs() <= 3.0,
+            "{id}: the click landed at {landed} ({d:?})"
+        );
+        // its speed: the next second of song time took a second of the device's clock
+        let (from, t0) = (jam.position().0, Instant::now());
+        jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+        std::thread::sleep(Duration::from_millis(1_000));
+        let moved = jam.position().0 - from.min(0.0);
+        let secs = t0.elapsed().as_secs_f64();
+        assert!(
+            (moved / 48_000.0 - secs).abs() < 0.15,
+            "{id}: {moved} samples in {secs} s"
+        );
+        jam.send(&Request::JamStop);
+    }
 }

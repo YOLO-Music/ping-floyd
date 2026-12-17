@@ -28,13 +28,14 @@ use pf_plugins::{ClassId, Module, Plugin, PluginState};
 
 use crate::Error;
 use crate::callback::{Callback, IDLE, NONE_BACK, Probe};
+use crate::convert::{self, Converted};
 use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
 use crate::jam;
 use crate::null::Null;
 use crate::os::{self, Mapping};
 use crate::wire::{
-    self, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InsertSpec, LIVE_PLUGINS, LivePlugin,
-    LivePlugins, Request, SlotSpec, StripSpec,
+    self, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, LIVE_PLUGINS,
+    LivePlugin, LivePlugins, Request, SlotSpec, StripSpec,
 };
 
 /// How often the main thread drops garbage, copies meters and pumps editor windows when no request comes.
@@ -240,7 +241,9 @@ impl Host {
                     | Request::JamPlay { .. }
                     | Request::JamStop
                     | Request::JamSeek { .. }
-                    | Request::JamLoop { .. },
+                    | Request::JamLoop { .. }
+                    | Request::JamClick { .. }
+                    | Request::JamRecord { .. },
                 )
                 | Err(_) => true,
                 Ok(Request::Gate { strip, .. }) => self.gates.get(*strip).is_some_and(Option::is_some),
@@ -309,7 +312,14 @@ impl Host {
             | Request::JamPlay { .. }
             | Request::JamStop
             | Request::JamSeek { .. }
-            | Request::JamLoop { .. } => self.jam.request(request),
+            | Request::JamLoop { .. }
+            | Request::JamClick { .. }
+            | Request::JamRecord { .. } => self.jam.request(request),
+            Request::JamArm { takes, adjust } => {
+                let strips = &self.strips;
+                let mono = |i: usize| strips.get(i).is_some_and(|s| matches!(s.input, InputSpec::Mono(_)));
+                self.jam.arm(takes, adjust, mono);
+            }
         }
     }
 
@@ -381,13 +391,15 @@ impl Host {
         };
         let id = DeviceId(device.id.clone());
         self.run_on(device.id.clone(), api, |make| {
-            let stream = b.open(&id, config, make()).map_err(|e| e.to_string())?;
-            Ok(Opened {
-                stream,
-                path: b.name(),
-                config,
-                refused: None,
+            at_48k(config, make, |config, make| {
+                Ok(Opened {
+                    stream: b.open(&id, config, make())?,
+                    path: b.name(),
+                    config,
+                    refused: None,
+                })
             })
+            .map_err(|e| e.to_string())
         });
     }
 
@@ -442,19 +454,21 @@ impl Host {
                     &mics,
                     &input.friends_output,
                 );
-                return pf_audio_io::windows::open_windows_audio(&device.id, config, shared, make)
-                    .map_err(|e| policy::open_failed(&name, api, &e));
+                return at_48k(config, make, |config, make| {
+                    pf_audio_io::windows::open_windows_audio(&device.id, config, shared, make)
+                })
+                .map_err(|e| policy::open_failed(&name, api, &e));
             }
             let b = backend(kind)?;
-            let stream = b
-                .open(&device.id, config, make())
-                .map_err(|e| policy::open_failed(&name, api, &e))?;
-            Ok(Opened {
-                stream,
-                path: b.name(),
-                config,
-                refused: None,
+            at_48k(config, make, |config, make| {
+                Ok(Opened {
+                    stream: b.open(&device.id, config, make())?,
+                    path: b.name(),
+                    config,
+                    refused: None,
+                })
             })
+            .map_err(|e| policy::open_failed(&name, api, &e))
         });
     }
 
@@ -469,12 +483,12 @@ impl Host {
         let mut controller = None;
         let mut jam_ends = None;
         let opened = {
-            let (shared, first_output, probe) = (&self.shared, &self.first_output, &self.probe);
+            let (shared, first_output, probe, jam) = (&self.shared, &self.first_output, &self.probe, &self.jam);
             let mut make = || -> Box<dyn AudioCallback> {
                 let (engine, mut c) = Engine::new();
                 let outs = [c.take_call_out(), c.take_instrument_out()];
                 controller = Some(c);
-                let (ends, player) = jam::player();
+                let (ends, player) = jam.player();
                 jam_ends = Some(ends);
                 Box::new(
                     Callback::new(
@@ -502,6 +516,19 @@ impl Host {
         match (opened, controller) {
             (Ok(opened), Some(controller)) => {
                 let reported_latency_frames = opened.stream.reported_latency_frames();
+                let rate = opened.config.sample_rate.0.max(1);
+                // the driver's input + output, at 48 kHz; taken as half each way (it reports only the sum)
+                let reported = reported_latency_frames.map_or(0.0, |f| f64::from(f) * 48_000.0 / f64::from(rate));
+                let (conv_in, conv_out) = convert::delays(opened.config);
+                let latency = jam::Latency {
+                    take: reported + (conv_in + conv_out) as f64,
+                    output: (reported / 2.0) as u64 + conv_out,
+                };
+                let path = if opened.config.sample_rate == SampleRate::ENGINE {
+                    opened.path.to_owned()
+                } else {
+                    format!("{} · {} kHz (converted to 48)", opened.path, f64::from(rate) / 1000.0)
+                };
                 self.run = Some(Running {
                     controller,
                     stream: opened.stream,
@@ -510,7 +537,7 @@ impl Host {
                 });
                 self.emit(&EngineEvent::Picked {
                     device: name,
-                    path: opened.path.to_owned(),
+                    path,
                     refused: opened.refused,
                 });
                 self.emit(&EngineEvent::Opened {
@@ -521,7 +548,7 @@ impl Host {
                 self.send(Command::Monitor { on, first_output });
                 self.send(Command::Protect { on: self.protect });
                 if let Some(ends) = jam_ends {
-                    self.jam.opened(ends, self.shared.jam_pos.load(Relaxed));
+                    self.jam.opened(ends, self.shared.jam_pos.load(Relaxed), latency);
                 }
             }
             (Ok(_), None) => self.fail("open", None, "the backend opened without a callback".into()),
@@ -920,7 +947,10 @@ impl Host {
             run.controller.collect_garbage();
             while let Some(event) = run.controller.event() {
                 match event {
-                    Event::Latency { strip, frames } => events.push(EngineEvent::Latency { strip: strip.0, frames }),
+                    Event::Latency { strip, frames } => {
+                        self.jam.chain(strip.0, frames);
+                        events.push(EngineEvent::Latency { strip: strip.0, frames });
+                    }
                 }
             }
             let meters = run.controller.meters();
@@ -1260,6 +1290,31 @@ fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {
         BackendKind::CoreAudio => Ok(Box::new(pf_audio_io::mac::CoreAudio)),
         #[allow(unreachable_patterns)] // every kind has an arm on some OS
         _ => Err(format!("{kind:?} isn't on this computer")),
+    }
+}
+
+/// Opens at 48 kHz; a device running at another rate now (a driver held there, a 96 kHz interface) opens at its
+/// own, the engine converted at its edge (#1078).
+fn at_48k(
+    config: StreamConfig,
+    make: &mut dyn FnMut() -> Box<dyn AudioCallback>,
+    open: impl Fn(StreamConfig, &mut dyn FnMut() -> Box<dyn AudioCallback>) -> Result<Opened, pf_audio_io::Error>,
+) -> Result<Opened, pf_audio_io::Error> {
+    match open(config, make) {
+        Err(pf_audio_io::Error::Rate(Some(hz))) if (8_000..=384_000).contains(&hz) && hz != SampleRate::ENGINE.0 => {
+            let at = StreamConfig {
+                sample_rate: SampleRate(hz),
+                ..config
+            };
+            let mut converted = || -> Box<dyn AudioCallback> {
+                match Converted::new(make(), at) {
+                    Ok(c) => Box::new(c),
+                    Err(inner) => inner, // the rates checked above always convert
+                }
+            };
+            open(at, &mut converted)
+        }
+        other => other,
     }
 }
 
