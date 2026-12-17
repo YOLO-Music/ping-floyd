@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use pf_proto::{ClientMsg, MemberId, ServerMsg, SessionDescription, Signal};
-use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Link, Mode, Output, Path, TrackKind, ring};
+use pf_rtc::{CHANNELS, Calls, Config, FRAME, Incoming, Input, Link, Mode, Output, Path, TARGET, TrackKind, ring};
 use rtrb::{Producer, RingBuffer};
 
 /// Pushes `hz` into the ring 10 ms at a time, in real time, like the engine's callback would.
@@ -46,15 +46,17 @@ fn level(x: &[f32], hz: f32) -> f32 {
     2.0 * (s1 * s1 + s2 * s2 - k * s1 * s2).max(0.0).sqrt() / n
 }
 
-/// Pulls 2 s from a received track at 48 kHz by the clock, 128 frames at a time, as the engine's callback would.
+/// Takes 2 s of what a received track has delivered, as it arrives. Not by the clock: under load WebRTC's
+/// frames come late, and a clocked reader with ~15 ms in hand plays that lateness as silence (#1109).
 fn listen(incoming: &mut Incoming) -> Vec<f32> {
     let mut all = Vec::new();
-    let mut block = [0f32; 128 * CHANNELS];
-    let start = Instant::now();
-    while all.len() < 96_000 * CHANNELS {
-        std::thread::sleep(Duration::from_millis(2));
-        let due = (start.elapsed().as_secs_f64() * 48_000.0) as usize * CHANNELS;
-        while all.len() + block.len() <= due {
+    let end = Instant::now() + Duration::from_secs(20);
+    while all.len() < 96_000 * CHANNELS && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+        // `read` plays only from a primed ring: waiting for the prime, it never pads with silence
+        let frames = incoming.frames();
+        if frames >= TARGET {
+            let mut block = vec![0f32; frames * CHANNELS];
             incoming.read(&mut block);
             all.extend_from_slice(&block);
         }
@@ -120,8 +122,10 @@ fn next_calls_next_both_ways_with_an_instrument_track() {
     let (b, b_out) = side(2, 880.0, &stop, tracks_tx);
     let (a, b) = (Arc::new(a), Arc::new(b));
     let open = Arc::new(AtomicBool::new(true));
-    relay(&runtime, a_out, 1, Some(Arc::clone(&b)), &open, None);
-    relay(&runtime, b_out, 2, Some(Arc::clone(&a)), &open, None);
+    let relays = vec![
+        relay(&runtime, a_out, 1, Some(Arc::clone(&b)), (&open, &stop), None),
+        relay(&runtime, b_out, 2, Some(Arc::clone(&a)), (&open, &stop), None),
+    ];
     a.send(Input::Members(vec![MemberId(2)])).unwrap();
     b.send(Input::Members(vec![MemberId(1)])).unwrap();
     let (instrument, instrument_bus) = RingBuffer::new(FRAME * CHANNELS * 10);
@@ -153,7 +157,7 @@ fn next_calls_next_both_ways_with_an_instrument_track() {
             "{at} heard {want} Hz at {yes:.3} and {not} Hz at {no:.3}"
         );
     }
-    stop.store(true, Ordering::Relaxed);
+    hang_up(&runtime, &stop, relays, vec![a, b]);
 }
 
 /// What a side did, for the tests that watch its signalling.
@@ -166,20 +170,21 @@ enum Seen {
 }
 
 /// The room's relay: what `out`'s side sends `to` the other arrives at `other` `from` it. While `open` is off it
-/// holds what comes, in order, and lets it all through once it's on again. `seen` gets a copy of everything.
+/// holds what comes, in order, and lets it all through once it's on again. `seen` gets a copy of everything. It
+/// ends with `stop`, letting go of `other` so the test can hang up.
 fn relay(
     runtime: &tokio::runtime::Runtime,
     mut out: tokio::sync::mpsc::UnboundedReceiver<Output>,
     me: u32,
     other: Option<Arc<Calls>>,
-    open: &Arc<AtomicBool>,
+    (open, stop): (&Arc<AtomicBool>, &Arc<AtomicBool>),
     seen: Option<mpsc::Sender<Seen>>,
-) {
-    let open = Arc::clone(open);
+) -> tokio::task::JoinHandle<()> {
+    let (open, stop) = (Arc::clone(open), Arc::clone(stop));
     runtime.spawn(async move {
         let mut held = Vec::new();
         let mut tick = tokio::time::interval(Duration::from_millis(10));
-        loop {
+        while !stop.load(Ordering::Relaxed) {
             tokio::select! {
                 o = out.recv() => {
                     let Some(o) = o else { break };
@@ -210,6 +215,27 @@ fn relay(
                 }
             }
         }
+    })
+}
+
+/// Ends a test as the app ends its calls: the tones and relays stop, then each `Calls` closes and waits until its
+/// peers, call thread and factory are gone. Only dropped, the runtime's end cancelled the calls tasks mid-teardown
+/// (the relays held each side, so nothing else ended them), and the next test's factory came up beside the old one:
+/// a segfault every few dozen runs (#1109).
+fn hang_up(
+    runtime: &tokio::runtime::Runtime,
+    stop: &AtomicBool,
+    relays: Vec<tokio::task::JoinHandle<()>>,
+    calls: Vec<Arc<Calls>>,
+) {
+    stop.store(true, Ordering::Relaxed);
+    runtime.block_on(async {
+        for r in relays {
+            r.await.unwrap();
+        }
+        for c in calls {
+            Arc::into_inner(c).expect("only the test holds it").close().await;
+        }
     });
 }
 
@@ -239,14 +265,14 @@ fn the_starter_rebuilds_a_call_that_never_connects() {
     let (tracks, _) = mpsc::channel();
     let (a, a_out) = side(1, 440.0, &stop, tracks);
     let (seen_tx, seen) = mpsc::channel();
-    relay(
+    let relays = vec![relay(
         &runtime,
         a_out,
         1,
         None,
-        &Arc::new(AtomicBool::new(true)),
+        (&Arc::new(AtomicBool::new(true)), &stop),
         Some(seen_tx),
-    );
+    )];
     a.send(Input::Members(vec![MemberId(2)])).unwrap();
     let first = next(&seen, 5, "first offer", offer);
     let reset = next(&seen, 15, "reset", |s| {
@@ -258,7 +284,7 @@ fn the_starter_rebuilds_a_call_that_never_connects() {
         reset - first
     );
     next(&seen, 5, "the rebuilt call's offer", offer);
-    stop.store(true, Ordering::Relaxed);
+    hang_up(&runtime, &stop, relays, vec![Arc::new(a)]);
 }
 
 /// Only an offer from a member of our voice channel opens our end; a stray answer does nothing.
@@ -271,11 +297,13 @@ fn a_non_member_offer_and_a_stray_answer_are_refused() {
     let (tracks, _) = mpsc::channel();
     let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
     let (b, b_out) = side(2, 880.0, &stop, tracks);
-    let b = Arc::new(b);
+    let (a, b) = (Arc::new(a), Arc::new(b));
     let (seen_tx, seen) = mpsc::channel();
     let open = Arc::new(AtomicBool::new(true));
-    relay(&runtime, a_out, 1, Some(Arc::clone(&b)), &open, None);
-    relay(&runtime, b_out, 2, None, &open, Some(seen_tx));
+    let relays = vec![
+        relay(&runtime, a_out, 1, Some(Arc::clone(&b)), (&open, &stop), None),
+        relay(&runtime, b_out, 2, None, (&open, &stop), Some(seen_tx)),
+    ];
     b.send(Input::Members(vec![])).unwrap(); // b isn't in a's voice channel
     b.send(Input::Server(ServerMsg::Signal {
         from: MemberId(1),
@@ -290,7 +318,7 @@ fn a_non_member_offer_and_a_stray_answer_are_refused() {
     a.send(Input::Members(vec![MemberId(2)])).unwrap();
     let said: Vec<Seen> = std::iter::from_fn(|| seen.recv_timeout(Duration::from_secs(3)).ok()).collect();
     assert!(said.is_empty(), "b answered: {said:?}");
-    stop.store(true, Ordering::Relaxed);
+    hang_up(&runtime, &stop, relays, vec![a, b]);
 }
 
 /// Both sides add their instrument track at once, so both offer at once: the polite side (the higher id) rolls
@@ -308,8 +336,24 @@ fn an_offer_collision_rolls_back_the_polite_side() {
     let (a_seen_tx, a_seen) = mpsc::channel();
     let (b_seen_tx, b_seen) = mpsc::channel();
     let open = Arc::new(AtomicBool::new(true));
-    relay(&runtime, a_out, 1, Some(Arc::clone(&b)), &open, Some(a_seen_tx));
-    relay(&runtime, b_out, 2, Some(Arc::clone(&a)), &open, Some(b_seen_tx));
+    let relays = vec![
+        relay(
+            &runtime,
+            a_out,
+            1,
+            Some(Arc::clone(&b)),
+            (&open, &stop),
+            Some(a_seen_tx),
+        ),
+        relay(
+            &runtime,
+            b_out,
+            2,
+            Some(Arc::clone(&a)),
+            (&open, &stop),
+            Some(b_seen_tx),
+        ),
+    ];
     a.send(Input::Members(vec![MemberId(2)])).unwrap();
     b.send(Input::Members(vec![MemberId(1)])).unwrap();
     next(&a_seen, 20, "a connected", |s| matches!(s, Seen::Connected));
@@ -334,5 +378,5 @@ fn an_offer_collision_rolls_back_the_polite_side() {
     let instrument = |s: &Seen| matches!(s, Seen::Track(TrackKind::Instrument));
     next(&a_seen, 20, "b's instrument at a", instrument);
     next(&b_seen, 20, "a's instrument at b", instrument);
-    stop.store(true, Ordering::Relaxed);
+    hang_up(&runtime, &stop, relays, vec![a, b]);
 }

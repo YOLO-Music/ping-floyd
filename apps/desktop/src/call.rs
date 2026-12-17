@@ -164,6 +164,13 @@ impl Taps {
             speakers,
         }
     }
+
+    /// Voice mode's echo cancelling on the null device too, its calls still on loopback: for tests.
+    #[must_use]
+    pub fn cancelling(mut self, client: &mut Client) -> Self {
+        self.reference = client.played_reader();
+        self
+    }
 }
 
 /// What the UI reads of the calls.
