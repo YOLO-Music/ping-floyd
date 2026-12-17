@@ -7,11 +7,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 kc=$tmp/test.keychain-db kcpw=$(openssl rand -hex 16) server='' fails=0
-searchlist=$(security list-keychains -d user | tr -d '"')
+searchlist=() # one keychain path per line, quotes stripped: paths can have spaces
+while IFS= read -r line; do line=${line#*\"}; searchlist+=("${line%\"}"); done < <(security list-keychains -d user)
 cleanup() {
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
-  # shellcheck disable=SC2086 # one keychain path per word
-  security list-keychains -d user -s $searchlist
+  security list-keychains -d user -s "${searchlist[@]}"
   security delete-keychain "$kc" 2>/dev/null || true
   rm -rf "$tmp"
 }
@@ -35,7 +35,7 @@ release() { # folder identity -> a release folder with the app signed by identit
   local app="$tmp/build/$1/Ping Floyd Next.app"
   mkdir -p "$app/Contents/MacOS" "$tmp/www/$1"
   sed 's/VERSION/0.0.1/g' "$here/mac/Info.plist" >"$app/Contents/Info.plist"
-  cp /usr/bin/true "$app/Contents/MacOS/pf-desktop"
+  cp /bin/sleep "$app/Contents/MacOS/pf-desktop" # a stand-in that can stay open
   codesign -f -s "$2" --keychain "$kc" "$app" 2>/dev/null
   ditto -c -k --keepParent "$app" "$tmp/www/$1/PingFloydNext-osx-Portable.zip"
   (cd "$tmp/www/$1" && shasum -a 256 -- * >SHA256SUMS-osx.txt)
@@ -74,6 +74,12 @@ done
 install other "$tmp/Apps"
 check "a refused update leaves the installed app alone" \
   '[ $status = 1 ] && codesign --verify -R="certificate leaf = H\"$ours\"" "$tmp/Apps/$app" && [ "$(ls -A "$tmp/Apps")" = "$app" ]'
+"$tmp/Apps/$app/Contents/MacOS/pf-desktop" 30 &
+running=$!
+disown
+install good "$tmp/Apps"
+kill "$running"
+check "an open Next isn't replaced" '[ $status = 1 ] && grep -q "is open. Quit it" <<<"$out" && [ "$(ls -A "$tmp/Apps")" = "$app" ]'
 install missing "$tmp/Refused"
 check "a missing release fails in plain words" '[ $status = 1 ] && grep -q "not installed: couldn.t download" <<<"$out"'
 

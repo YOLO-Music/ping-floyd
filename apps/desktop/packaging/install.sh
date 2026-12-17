@@ -13,7 +13,7 @@ main() {
   local repo=YOLO-Music/ping-floyd name="Ping Floyd Next.app" zip=PingFloydNext-osx-Portable.zip sums=SHA256SUMS-osx.txt
   # The "Ping Floyd Signing" certificate's SHA-1 (.claude/notes/release.md, Mac signing): never an identifier alone
   local req="identifier \"app.pingfloyd.next\" and certificate leaf = H\"${PF_NEXT_CERT:-E3F242593AE31005D8A0F210F215C3E2E82AD404}\""
-  local base=${PF_NEXT_BASE:-} proto='=https' tag='' app dest want have
+  local base=${PF_NEXT_BASE:-} proto='=https' tag='' app dest want have keep
   [ "$(uname -s)" = Darwin ] || fail "this installer is for macOS. On Windows, see apps/desktop/README.md."
   [ "$(id -u)" != 0 ] || fail "run it without sudo: it installs for you, and Next has to update itself."
 
@@ -50,15 +50,20 @@ main() {
     if [ -w /Applications ]; then dest=/Applications; else dest=$HOME/Applications; fi
   fi
   mkdir -p "$dest" || fail "couldn't make $dest."
+  # macOS lets a running app be moved, and the old copy is deleted below: never from under a call
+  if pgrep -f "$dest/$name/Contents/MacOS/" >/dev/null; then fail "Ping Floyd Next is open. Quit it and run this again."; fi
   # Staged beside the target, so the swap is two renames on one volume and a failure leaves the old app (or nothing)
   stage=$(mktemp -d "$dest/.pf-next-install.XXXXXX") || fail "can't write to $dest."
   ditto "$app" "$stage/$name" || fail "couldn't copy the app into $dest."
   verify "$stage/$name" "$req"
   if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
-    mv "$dest/$name" "$stage/old.app" || fail "couldn't replace $dest/$name: is it open? Quit it and try again."
+    mv "$dest/$name" "$stage/old.app" || fail "couldn't replace $dest/$name: check who owns it."
   fi
   if ! mv "$stage/$name" "$dest/$name"; then
-    [ ! -e "$stage/old.app" ] || mv "$stage/old.app" "$dest/$name"
+    if [ -e "$stage/old.app" ] && ! mv "$stage/old.app" "$dest/$name"; then
+      keep=$stage stage='' # the trap must not delete the only copy
+      fail "couldn't move the app into $dest, nor put the old one back: it's at $keep/old.app."
+    fi
     fail "couldn't move the app into $dest."
   fi
   echo "Installed Ping Floyd Next${tag:+ ${tag#next-v}} in $dest. Open it from there: it updates itself from now on."

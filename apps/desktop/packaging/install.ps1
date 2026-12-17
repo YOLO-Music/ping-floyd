@@ -20,7 +20,7 @@
     # Newest first; drafts are hidden. shortcut: only the 100 newest releases, fine while Next ships often; #888's own feed when not
     try { $releases = Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=100" -UseBasicParsing }
     catch { Fail "couldn't reach GitHub ($($_.Exception.Message)). Check your internet and try again." }
-    $tag = $releases | Where-Object { $_.tag_name -like 'next-v*' } | Select-Object -First 1 -ExpandProperty tag_name
+    $tag = $releases | Where-Object { $_.tag_name -match '^next-v[0-9][0-9.]*$' } | Select-Object -First 1 -ExpandProperty tag_name
     if (-not $tag) { Fail "couldn't find a Ping Floyd Next release on GitHub." }
     $base = "https://github.com/$repo/releases/download/$tag"
   }
@@ -44,7 +44,10 @@
 
     Write-Host 'Installing...'
     # Velopack's Setup installs per user into %LocalAppData%\PingFloydNext and cleans up after itself if it fails
-    $p = Start-Process "$work\$setup" -ArgumentList '--silent' -Wait -PassThru
+    # WaitForExit, not -Wait: -Wait would also wait for anything Setup starts, such as the app
+    $p = Start-Process "$work\$setup" -ArgumentList '--silent' -PassThru
+    $null = $p.Handle # without it, 5.1 can lose the exit code
+    $p.WaitForExit()
     if ($p.ExitCode -ne 0) { Fail "the installer stopped with code $($p.ExitCode). Run it again; if it keeps failing, tell us." }
     Write-Host 'Installed Ping Floyd Next. Open it from the Start menu: it updates itself from now on.'
   }

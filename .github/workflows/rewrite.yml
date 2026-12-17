@@ -128,6 +128,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # install.sh (#964) end to end against fake local releases: installs ours, refuses tampered and wrongly signed
+      - run: bash apps/desktop/packaging/install-test.sh
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -173,6 +175,23 @@ jobs:
             --mainExe pf-desktop.exe --packDir target/pkg-win/bin --outputDir target/pkg-win/releases
           # SHA256SUMS-win.txt, which install.ps1 checks (#964); the glob expands before the redirect makes the list
           cd target/pkg-win/releases && sha256sum -- * > SHA256SUMS-win.txt
+      # install.ps1 (#964) in Windows PowerShell 5.1 against a local copy of this release: installs, then refuses a tampered Setup
+      - shell: powershell
+        run: |
+          $feed = "$env:RUNNER_TEMP\feed"
+          Copy-Item target\pkg-win\releases $feed -Recurse
+          $server = Start-Process python -ArgumentList '-m', 'http.server', '8964', '--bind', '127.0.0.1', '--directory', $feed -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep 3
+            $env:PF_NEXT_BASE = 'http://127.0.0.1:8964'
+            $script = Get-Content -Raw apps\desktop\packaging\install.ps1
+            Invoke-Expression $script
+            if (-not (Test-Path "$env:LOCALAPPDATA\PingFloydNext\current\pf-desktop.exe")) { throw 'install.ps1 installed nothing' }
+            Add-Content "$feed\PingFloydNext-win-Setup.exe" 'tampered'
+            $refused = $false
+            try { Invoke-Expression $script } catch { if ("$_" -like '*was not installed*checksum*') { $refused = $true; "refused: $_" } else { throw } }
+            if (-not $refused) { throw 'install.ps1 ran a tampered Setup' }
+          } finally { Stop-Process $server.Id -ErrorAction SilentlyContinue }
       - uses: actions/upload-artifact@v4
         with:
           name: next-windows
