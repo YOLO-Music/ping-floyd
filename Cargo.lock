@@ -3944,10 +3944,12 @@ version = "0.0.0"
 dependencies = [
  "futures-util",
  "pf-proto",
+ "rustls",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
