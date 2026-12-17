@@ -28,8 +28,8 @@ pub(crate) struct Send {
     pub(crate) reference: Option<Box<dyn Source>>,
     /// On in voice mode: echo cancelling on the voice track.
     pub(crate) aec: Arc<AtomicBool>,
-    /// The guitar bus and its source, once there is one.
-    pub(crate) guitar: Receiver<(Box<dyn Source>, NativeAudioSource)>,
+    /// The instrument bus and its source, once there is one.
+    pub(crate) instrument: Receiver<(Box<dyn Source>, NativeAudioSource)>,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) runtime: Handle,
 }
@@ -43,7 +43,7 @@ pub(crate) fn spawn(send: Send) -> std::io::Result<JoinHandle<()>> {
 fn run(mut s: Send) {
     // made here: the APM isn't Send
     let mut aec = Aec::new(s.reference.take());
-    let mut guitar = None;
+    let mut instrument = None;
     let mut frame = [0i16; SAMPLES];
     let mut next = Instant::now();
     while !s.stop.load(Ordering::Relaxed) {
@@ -53,15 +53,16 @@ fn run(mut s: Send) {
             None if next.elapsed() > 10 * TICK => next = Instant::now(), // slept through a stall: don't race to catch up
             None => {}
         }
-        if let Ok(g) = s.guitar.try_recv() {
-            guitar = Some(g);
+        if let Ok(g) = s.instrument.try_recv() {
+            instrument = Some(g);
         }
         let on = s.aec.load(Ordering::Relaxed);
+        aec.render(on);
         while pop_frame(&mut *s.voice, &mut frame) {
             aec.process(&mut frame, on);
             capture(&s.runtime, &s.voice_source, &frame);
         }
-        if let Some((ring, source)) = guitar.as_mut() {
+        if let Some((ring, source)) = instrument.as_mut() {
             while pop_frame(&mut **ring, &mut frame) {
                 capture(&s.runtime, source, &frame);
             }

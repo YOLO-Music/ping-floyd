@@ -25,20 +25,25 @@ impl Aec {
         }
     }
 
-    /// Cancels our output's echo from one 10 ms frame of what we send. Off (music mode) it only keeps the
-    /// reference ring drained, so turning it on starts from what plays now.
-    pub(crate) fn process(&mut self, near: &mut [i16; SAMPLES], on: bool) {
-        let far = self
-            .reference
-            .as_mut()
-            .is_some_and(|r| pop_frame(&mut **r, &mut self.far));
-        if !on {
+    /// Takes in everything the engine played since the last tick, whether or not a voice frame came, so a
+    /// start-up backlog or a starved voice bus never leaves the reference running ahead (AEC3's delay range is
+    /// limited). Off (music mode) it only drains, so turning it on starts from what plays now.
+    pub(crate) fn render(&mut self, on: bool) {
+        let Some(reference) = self.reference.as_mut() else {
             return;
+        };
+        while pop_frame(&mut **reference, &mut self.far) {
+            if on {
+                let _ = self.apm.process_reverse_stream(&mut self.far, RATE, STEREO);
+            }
         }
-        if far {
-            let _ = self.apm.process_reverse_stream(&mut self.far, RATE, STEREO);
+    }
+
+    /// Cancels our output's echo from one 10 ms frame of what we send.
+    pub(crate) fn process(&mut self, near: &mut [i16; SAMPLES], on: bool) {
+        if on {
+            let _ = self.apm.process_stream(near, RATE, STEREO);
         }
-        let _ = self.apm.process_stream(near, RATE, STEREO);
     }
 }
 
@@ -77,6 +82,7 @@ mod tests {
                 f.fill(to_i16(played[j] * 0.5));
             }
             let raw = energy(&near);
+            aec.render(true);
             aec.process(&mut near, true);
             if (300..600).contains(&i) {
                 before += raw;
@@ -95,8 +101,22 @@ mod tests {
             push.push(0.5).unwrap();
         }
         let mut near = [123i16; SAMPLES];
+        aec.render(false);
         aec.process(&mut near, false);
         assert!(near.iter().all(|&s| s == 123));
         assert_eq!(push.slots(), SAMPLES * 2);
+    }
+
+    /// The #951 review: a backlog of what played, with no voice frame at all, is drained every tick, not one
+    /// reference frame per voice frame (which made it a lasting lead).
+    #[test]
+    fn the_reference_drains_without_voice_frames() {
+        let (mut push, reference) = rtrb::RingBuffer::new(SAMPLES * 8);
+        let mut aec = Aec::new(Some(Box::new(reference)));
+        for _ in 0..SAMPLES * 6 {
+            push.push(0.25).unwrap();
+        }
+        aec.render(true);
+        assert_eq!(push.slots(), SAMPLES * 8);
     }
 }

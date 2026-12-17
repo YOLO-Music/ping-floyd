@@ -55,6 +55,8 @@ impl Shell {
         );
         let people_list = list("people", "People", &people, None, |_, _, _| {});
 
+        let voice = self.render_voice_bar(cx);
+        let grid = self.render_call_grid();
         let t = this.clone();
         let leave = button("leave", "Leave this room").on_click(move |_, _, cx| {
             t.update(cx, |s, cx| {
@@ -97,6 +99,7 @@ impl Shell {
             .gap_1()
             .p_2()
             .child(header)
+            .children(grid)
             .children(self.render_stage(cx))
             .child(div().flex_1().min_h(px(0.)).child(messages));
         if let Some(n) = &self.notice {
@@ -122,6 +125,7 @@ impl Shell {
             .child(channel_list)
             .child("People")
             .child(people_list)
+            .child(voice)
             .child(button("mixer", "Mixer").on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx))))
             .child(self.render_share_buttons(cx))
             .child(self.render_voice_list(cx))

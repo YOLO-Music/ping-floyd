@@ -3,7 +3,7 @@
 /// Edits an SDP so Opus runs stereo at a constant rate (up to 510 kbps) in 10 ms packets.
 ///
 /// Goes on both descriptions: the remote one tells our encoder what to send, our own tells a Chromium
-/// listener to decode stereo. Every Opus `a=fmtp` line gets the same params: the voice and guitar
+/// listener to decode stereo. Every Opus `a=fmtp` line gets the same params: the voice and instrument
 /// tracks are bundled, and a mismatch fails negotiation ("BUNDLE codec collision").
 #[must_use]
 pub fn munge_opus(sdp: &str) -> String {

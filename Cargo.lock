@@ -4432,6 +4432,7 @@ dependencies = [
  "pf-mac",
  "pf-plugins",
  "pf-proto",
+ "pf-rtc",
  "rubato",
  "semver",
  "serde",
@@ -4565,6 +4566,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+ "webrtc-sys",
 ]
 
 [[package]]

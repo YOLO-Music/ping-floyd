@@ -11,6 +11,7 @@ use pf_proto::MemberId;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
+use super::TrackKind;
 use crate::Error;
 use crate::sdp::munge_opus;
 
@@ -38,9 +39,11 @@ pub(crate) struct Peer {
     pub(crate) ignore_offer: bool,
     pub(crate) connected: bool,
     pub(crate) voice: Option<RtpSender>,
-    pub(crate) guitar: Option<RtpSender>,
+    pub(crate) instrument: Option<RtpSender>,
     /// The tasks pumping its received tracks into the engine's rings.
     pub(crate) receiving: Vec<JoinHandle<()>>,
+    /// The kinds of track received so far: one of each is taken.
+    pub(crate) kinds: Vec<TrackKind>,
 }
 
 impl Peer {
@@ -74,8 +77,9 @@ impl Peer {
             ignore_offer: false,
             connected: false,
             voice: None,
-            guitar: None,
+            instrument: None,
             receiving: Vec::new(),
+            kinds: Vec::new(),
         })
     }
 

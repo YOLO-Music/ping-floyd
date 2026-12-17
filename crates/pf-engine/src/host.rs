@@ -136,7 +136,10 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     // Ours from now: what a dead engine left in the rings goes, and friends' backlog isn't played late.
     shared.call.reset_writer();
     shared.instrument.reset_writer();
-    shared.friends.reset_reader();
+    shared.played.reset_writer();
+    for f in &shared.friends {
+        f.ring.reset_reader();
+    }
 
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()

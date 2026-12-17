@@ -11,6 +11,7 @@ mod room;
 mod saved;
 mod share;
 mod shortcuts;
+mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod time;
 
@@ -52,6 +53,8 @@ pub struct Wiring {
     pub jam: watch::Receiver<JamVm>,
     /// One-off things (toasts).
     pub events: mpsc::UnboundedReceiver<Event>,
+    /// The calls' own state (who is talking); `None` when the audio engine didn't start.
+    pub call: Option<crate::call::CallView>,
     /// The mixer's task and the app's engine.
     pub mixer: MixerWiring,
     /// Screen share and camera.
@@ -194,6 +197,8 @@ pub struct Shell {
     room: RoomVm,
     chat: Rc<ChatVm>,
     people: PeopleVm,
+    /// Who is talking now, from the calls.
+    speaking: std::collections::BTreeSet<pf_proto::MemberId>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
     joining: Option<Joining>,
@@ -338,6 +343,17 @@ impl Shell {
             }
         })
         .detach();
+        if let Some(mut speaking) = w.call.map(|c| c.speaking) {
+            cx.spawn(async move |this, cx| {
+                while speaking.changed().await.is_ok() {
+                    let v = speaking.borrow_and_update().clone();
+                    if this.update(cx, |s, cx| s.set_speaking(v, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             while let Some(e) = events.recv().await {
                 if this.update(cx, |s, cx| s.event(e, cx)).is_err() {
@@ -355,6 +371,7 @@ impl Shell {
             room: RoomVm::default(),
             chat: Rc::default(),
             people: PeopleVm::default(),
+            speaking: std::collections::BTreeSet::new(),
             share,
             voice_ui: call_view::VoiceUi::default(),
             joining: None,

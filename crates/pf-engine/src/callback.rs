@@ -12,13 +12,7 @@ use pf_audio::{AudioCallback, Engine, Planar};
 use rtrb::Consumer;
 
 use crate::os::Mapping;
-use crate::shm::Ring;
-
-/// Friends' audio queued past this (100 ms, interleaved stereo) is a backlog: the app fell behind or an engine
-/// restarted under it.
-const FRIENDS_MAX: usize = 2 * 4_800;
-/// What's kept of a backlog: 20 ms, the call's jitter target.
-const FRIENDS_KEEP: usize = 2 * 960;
+use crate::shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, Ring, STALL_FRAMES};
 
 /// The round trip's impulse: one sample at −6 dBFS.
 const IMPULSE: f32 = 0.5;
@@ -67,6 +61,8 @@ pub(crate) struct Callback {
     shared: Arc<Mapping>,
     /// The monitor pair's first output, which friends' audio joins.
     first_output: Arc<AtomicUsize>,
+    /// Per friend slot: playing, or waiting for its ring to fill again.
+    primed: [bool; FRIENDS],
     probe: Arc<Probe>,
     /// Frames since the device opened: the round trip's clock.
     clock: u64,
@@ -88,6 +84,7 @@ impl Callback {
             instrument,
             shared,
             first_output,
+            primed: [false; FRIENDS],
             probe,
             clock: 0,
             sent: None,
@@ -112,21 +109,45 @@ impl AudioCallback for Callback {
         forward(&mut self.call, &self.shared.call);
         forward(&mut self.instrument, &self.shared.instrument);
 
-        // Friends' audio onto the monitor pair, clamped like the monitor itself.
-        let friends = &self.shared.friends;
-        if friends.available() > FRIENDS_MAX {
-            friends.skip_to(FRIENDS_KEEP);
-        }
+        // Friends' audio onto the monitor pair, each track at its gain, clamped like the monitor itself.
         let first = self.first_output.load(Relaxed);
         let mut pair = output.channels_mut().skip(first);
         let (mut l, mut r) = (pair.next(), pair.next());
         let frames = l.as_ref().map_or(0, |c| c.len());
-        friends.pop_with(2 * frames, |i, s| {
-            let side = if i % 2 == 0 { &mut l } else { &mut r };
-            if let Some(x) = side.as_mut().and_then(|c| c.get_mut(i / 2)) {
-                *x = (*x + s).clamp(-1.0, 1.0);
-            }
-        });
+        for (friend, primed) in self.shared.friends.iter().zip(&mut self.primed) {
+            let gain = f32::from_bits(friend.gain.load(Relaxed));
+            let mut peak = 0f32;
+            play(&friend.ring, primed, 2 * frames, |i, s| {
+                peak = peak.max(s.abs());
+                let side = if i % 2 == 0 { &mut l } else { &mut r };
+                if let Some(x) = side.as_mut().and_then(|c| c.get_mut(i / 2)) {
+                    *x = (*x + gain * s).clamp(-1.0, 1.0);
+                }
+            });
+            friend.peak.fetch_max(peak.to_bits(), Relaxed);
+        }
+
+        // What the pair played, for voice mode's echo cancelling; nobody reading it just fills it (dropped).
+        if let (Some(l), Some(r)) = (&l, &r) {
+            self.shared
+                .played
+                .push_with(2 * frames, |i| if i % 2 == 0 { l[i / 2] } else { r[i / 2] });
+        }
+    }
+}
+
+/// Reads one friend's ring as pf-rtc's `Incoming::read` does: nothing until it holds [`PRIME_FRAMES`], then up
+/// to `n` samples; running dry waits for [`PRIME_FRAMES`] again, so one late frame doesn't crackle on and off.
+fn play(ring: &Ring<FRIEND_RING>, primed: &mut bool, n: usize, f: impl FnMut(usize, f32)) {
+    if ring.available() > 2 * STALL_FRAMES {
+        ring.skip_to(2 * PRIME_FRAMES); // missed callbacks, or an engine restarted under it: don't stay late
+    }
+    *primed |= ring.available() >= 2 * PRIME_FRAMES;
+    if !*primed {
+        return;
+    }
+    if ring.pop_with(n, f) < n {
+        *primed = false;
     }
 }
 
@@ -166,11 +187,16 @@ mod tests {
     use assert_no_alloc::assert_no_alloc;
     use pf_audio::{AudioCallback, Command, Engine, Graph, InputRoute, Insert, Mix, Planar, Strip};
 
-    use super::{Callback, FRIENDS_KEEP, FRIENDS_MAX, IDLE, NONE_BACK, Probe};
+    use super::{Callback, IDLE, NONE_BACK, Probe};
     use crate::insert::Marked;
     use crate::os::Mapping;
+    use crate::shm::PRIME_FRAMES;
 
     const N: usize = 128;
+
+    fn stereo(frames: usize, l: f32, r: f32) -> Vec<f32> {
+        (0..2 * frames).map(|i| if i % 2 == 0 { l } else { r }).collect()
+    }
 
     /// Halves the signal, and checks the crash marker names it while it runs.
     struct Half(Arc<Mapping>);
@@ -210,18 +236,28 @@ mod tests {
         let guitar = Strip::new(InputRoute::Mono(1), Mix::default()).on_instrument_track();
         let graph = Graph::try_new(vec![voice, guitar]).unwrap();
         assert!(controller.send(Command::Graph(Box::new(graph))).is_ok());
-        let friends: Vec<f32> = (0..2 * N).map(|i| if i % 2 == 0 { 0.25 } else { -0.5 }).collect();
+        let (voice, theirs) = (&shared.friends[0], &shared.friends[5]);
+        voice.gain.store(1f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        theirs
+            .gain
+            .store(0.5f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        // their voice is primed from the start; their instrument holds less than the prime, so it waits
+        assert!(voice.ring.push(&stereo(PRIME_FRAMES, 0.25, -0.5)));
+        assert!(theirs.ring.push(&stereo(PRIME_FRAMES - 1, 0.5, 0.5)));
 
         let mut input = [vec![0.5_f32; N], vec![0.4_f32; N]].concat();
         let mut output = vec![0.0_f32; 2 * N];
-        for _ in 0..4 {
-            assert!(shared.friends.push(&friends));
+        let mut block = |cb: &mut Callback, output: &mut Vec<f32>| {
             output.fill(0.0);
             assert_no_alloc(|| {
                 let input = Planar::try_new(&mut input, N).unwrap();
-                let mut output = Planar::try_new(&mut output, N).unwrap();
+                let mut output = Planar::try_new(output, N).unwrap();
                 cb.process(&input, &mut output);
             });
+        };
+        for _ in 0..4 {
+            assert!(voice.ring.push(&stereo(N, 0.25, -0.5)));
+            block(&mut cb, &mut output);
         }
         controller.collect_garbage();
         assert_eq!(
@@ -246,31 +282,44 @@ mod tests {
             "{:?}",
             &instrument[2 * N..2 * N + 4]
         );
-        // the monitor is off, so the output pair is friends' audio alone, left and right
+        // the monitor is off, so the output pair is the voice alone, left and right; the played ring has it too
         assert!(output[..N].iter().all(|&s| s == 0.25));
         assert!(output[N..].iter().all(|&s| s == -0.5));
-        assert_eq!(shared.friends.available(), 0);
-    }
-
-    #[test]
-    fn a_friends_backlog_is_dropped_down_to_the_jitter_target() {
-        let (_, shared) = crate::os::create_fresh().unwrap();
-        let shared = Arc::new(shared);
-        let (engine, mut controller) = Engine::new();
-        let outs = [controller.take_call_out(), controller.take_instrument_out()];
-        let mut cb = Callback::new(
-            engine,
-            outs,
-            Arc::clone(&shared),
-            Arc::new(AtomicUsize::new(0)),
-            Arc::default(),
+        let mut played = vec![0.0; 2 * N];
+        assert_eq!(shared.played.available(), 4 * 2 * N);
+        shared.played.pop_with(3 * 2 * N, |_, _| {});
+        shared.played.pop(&mut played);
+        assert_eq!(&played[..4], &[0.25, -0.5, 0.25, -0.5]);
+        assert_eq!(
+            f32::from_bits(voice.peak.swap(0, std::sync::atomic::Ordering::Relaxed)),
+            0.5
         );
-        assert!(shared.friends.push(&vec![0.1; FRIENDS_MAX + 2 * N + 64]));
-        let (mut input, mut output) = (vec![0.0_f32; 2 * N], vec![0.0_f32; 2 * N]);
-        let input = Planar::try_new(&mut input, N).unwrap();
-        let mut output = Planar::try_new(&mut output, N).unwrap();
-        assert_no_alloc(|| cb.process(&input, &mut output));
-        assert_eq!(shared.friends.available(), FRIENDS_KEEP - 2 * N);
+        assert_eq!(theirs.ring.available(), 2 * (PRIME_FRAMES - 1));
+
+        // one frame more primes their instrument: it plays at its half gain beside the voice
+        assert!(theirs.ring.push(&stereo(1, 0.5, 0.5)));
+        block(&mut cb, &mut output);
+        assert!(output[..N].iter().all(|&s| s == 0.25 + 0.25));
+        // the voice runs dry inside a block: the rest is silence, and a frame alone doesn't restart it
+        theirs.gain.store(0, std::sync::atomic::Ordering::Relaxed);
+        while voice.ring.available() >= 2 * N {
+            block(&mut cb, &mut output);
+        }
+        let left = voice.ring.available() / 2;
+        assert!(left > 0);
+        block(&mut cb, &mut output);
+        assert_eq!(output[left - 1], 0.25);
+        assert!(output[left..N].iter().all(|&s| s == 0.0));
+        assert!(voice.ring.push(&stereo(1, 0.25, -0.5)));
+        block(&mut cb, &mut output);
+        assert!(output.iter().all(|&s| s == 0.0));
+        assert_eq!(voice.ring.available(), 2);
+
+        // a stall's backlog is skipped back to the prime at once, then played on
+        assert!(voice.ring.push(&stereo(crate::shm::STALL_FRAMES + 100, 0.25, -0.5)));
+        block(&mut cb, &mut output);
+        assert_eq!(voice.ring.available(), 2 * (PRIME_FRAMES - N));
+        assert!(output[..N].iter().all(|&s| s == 0.25));
     }
 
     /// Runs `blocks` blocks with output 0 fed back to input 1 `delay` frames later; the probe's answer.
