@@ -1425,7 +1425,11 @@ fn buffer(frames: u32) -> Result<BufferSize, String> {
 fn default_output(kind: BackendKind) -> Option<String> {
     #[cfg(target_os = "macos")]
     if kind == BackendKind::CoreAudio {
-        return pf_audio_io::mac::default_output().ok().flatten().map(|d| d.0);
+        return pf_audio_io::mac::default_output()
+            .inspect_err(|e| eprintln!("pf-engine: the default output isn't known: {e}"))
+            .ok()
+            .flatten()
+            .map(|d| d.0);
     }
     let _ = kind;
     None

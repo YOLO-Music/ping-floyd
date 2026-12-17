@@ -87,10 +87,11 @@ impl Drop for DefaultOutputWatch {
             kAudioHardwarePropertyDefaultOutputDevice,
             kAudioObjectPropertyScopeGlobal,
         );
-        // SAFETY: same address, proc and data as the add; after the remove returns nothing calls the callback.
+        // SAFETY: same address, proc and data as the add.
         unsafe {
             AudioObjectRemovePropertyListener(SYSTEM, NonNull::from(&address), Some(on_change), self.callback.cast());
-            drop(Box::from_raw(self.callback));
         }
+        // shortcut: the callback box is leaked, since Core Audio doesn't promise a running callback has finished
+        // when the remove returns; one small box per watch (one per app run), free it with a barrier if watches multiply.
     }
 }
