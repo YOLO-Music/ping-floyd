@@ -1131,7 +1131,8 @@ pub fn event_change(
             return Err("Give the jam a title.".into());
         }
         let nowf = now as f64;
-        if !(when >= nowf - 60_000.0 && when <= nowf + EVENTS_AHEAD_MS) {
+        let same = events[i].get("when").and_then(Value::as_f64) == Some(when);
+        if !(same || when >= nowf - 60_000.0 && when <= nowf + EVENTS_AHEAD_MS) {
             return Err("Pick a time in the coming year.".into());
         }
         let mut e = events[i].clone();

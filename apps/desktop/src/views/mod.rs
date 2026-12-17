@@ -726,6 +726,7 @@ impl Shell {
             }
             Event::Ring { from, channel } => self.rang(from, channel, cx),
             Event::Reminder(r) => self.reminded(&r.text, cx),
+            Event::JamAlert(a) => self.jam_alert(&a),
             // the jam room's file transfers and engine commands: its view runs them
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
             Event::Sound { url, .. } => self.board_play(url, cx),

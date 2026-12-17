@@ -155,6 +155,14 @@ impl Shell {
         n.deafened = self.room.call.deafened;
     }
 
+    /// Jam activity while away (#1169): a desktop notification when the `Notifier` lets it through.
+    pub(super) fn jam_alert(&mut self, a: &pf_core::jam::alerts::JamAlert) {
+        self.notify_view();
+        if let Some(t) = self.notify_ui.core.jam(a, now_ms()) {
+            os::show(&t.title, &t.body, &self.notify_ui.clicks, t.target);
+        }
+    }
+
     /// The chat changed: count it, and alert for what's new.
     pub(super) fn notify_chat(&mut self, cx: &mut Context<Self>) {
         self.notify_view();
@@ -229,6 +237,10 @@ impl Shell {
                 self.open_dm(with, cx);
             }
             Target::Schedule => self.events_ui.want = true,
+            Target::Song(id) => {
+                self.pane = super::Pane::Jam;
+                self.send_command(Command::Jam(pf_core::jam::state::JamCmd::Open(id.clone())));
+            }
         }
         self.show_main(cx); // from the tray too
         cx.notify();
@@ -685,8 +697,8 @@ impl Shell {
                     .text_color(rgb(pal().muted))
                     .child("No notifications, sounds or flashes; the badge stays."),
             );
-        // shortcut: the join and soundboard switches and the jam ones are stored (today's keys, synced) but nothing reads
-        // them until the voice cues' rules, the desktop soundboard and the jam notifications take them
+        // shortcut: the join and soundboard switches are stored (today's keys, synced) but nothing reads them until the
+        // voice cues' rules and the desktop soundboard take them
         for (i, &sw) in Switch::ALL.iter().enumerate() {
             let head = match sw {
                 Switch::MessageSound => Some("Sounds"),
