@@ -48,5 +48,5 @@ pub use share::{
 pub use store::{Core, spawn, spawn_with, spawn_with_reads};
 pub use vm::{
     ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
-    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, RoomVm, SearchVm,
+    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, RoomVm, SearchVm, SoundsVm,
 };
