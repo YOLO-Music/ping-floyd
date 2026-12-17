@@ -22,6 +22,8 @@ use crate::jam::vm::{MovingVm, TransferVm};
 
 /// A take shorter than this (samples at 48 kHz: 0.1 s) was stopped during the count-in.
 const TAKE_MIN: f64 = 4_800.0;
+/// Seconds a piece after a reopen waits for the room to show the track the take before it landed on.
+const JOIN_WAITS: u32 = 5;
 
 /// The outbox entry on its way: asked for a ticket (`ticket` none), its bytes going (some), or a Drive file being
 /// confirmed to the room (`confirming`).
@@ -295,7 +297,15 @@ impl JamState {
                 m.insert("dry".into(), json!({ "key": d }));
             }
         }
-        let payload = json!({ "take": s.id, "song": s.song, "ext": s.ext, "path": path.to_string_lossy(), "msg": msg });
+        let mut payload =
+            json!({ "take": s.id, "song": s.song, "ext": s.ext, "path": path.to_string_lossy(), "msg": msg });
+        // a piece after a reopen goes on the new track the take before it made (`join_track`)
+        if let Some(j) = s.join.as_ref().filter(|_| s.track.is_null() && !s.offline) {
+            payload["join"] = json!(j);
+            if let Some(b) = self.joined.get(j) {
+                payload["joinBlob"] = json!(b);
+            }
+        }
         let r = self.db.0.as_ref().map(|d| d.push_out(&s.room, "take", &payload, 0));
         self.db_ok(r);
     }
@@ -386,13 +396,20 @@ impl JamState {
             .iter()
             .filter(|r| r.room == self.room && !self.stuck.contains_key(&r.id));
         self.retry_at = mine.clone().filter(|r| r.next_at > now).map(|r| r.next_at).min();
-        let Some(r) = mine.into_iter().find(|r| r.next_at <= now) else {
+        let ready: Vec<_> = mine.filter(|r| r.next_at <= now).collect();
+        let Some((r, track)) = ready
+            .into_iter()
+            .find_map(|r| self.join_track(r, &rows, now).map(|t| (r, t)))
+        else {
             return;
         };
         self.req = self.req.wrapping_add(1).max(1);
         let mut f = json!({ "t": "jam", "do": "upload", "song": r.payload["song"], "req": self.req });
         if let (Some(f), Some(m)) = (f.as_object_mut(), r.payload["msg"].as_object()) {
             f.extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));
+            if let Some(t) = track {
+                f.insert("track".into(), t);
+            }
         }
         fx.send.push(f);
         self.up = Some(Up {
@@ -534,10 +551,74 @@ impl JamState {
             }
             if let Some(take) = str_of(&r.payload, "take") {
                 disk::drop_sidecar(&dir, take);
+                self.joined.insert(take.to_owned(), blob.to_owned());
             }
         }
         let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
         self.db_ok(d);
+        self.keep_joins();
+    }
+
+    /// Pieces waiting on a take that landed keep its blob in their rows: a relaunch still finds its track.
+    fn keep_joins(&mut self) {
+        let Some(Ok(rows)) = self.db.0.as_ref().map(JamDb::outbox) else {
+            return;
+        };
+        for mut r in rows {
+            let blob = str_of(&r.payload, "join").and_then(|j| self.joined.get(j)).cloned();
+            if let Some(b) = blob.filter(|_| str_of(&r.payload, "joinBlob").is_none()) {
+                r.payload["joinBlob"] = json!(b);
+                let d = self.db.0.as_ref().map(|d| {
+                    d.drop_out(r.id)
+                        .and_then(|()| d.push_out(&r.room, &r.kind, &r.payload, r.next_at).map(drop))
+                });
+                self.db_ok(d);
+            }
+        }
+    }
+
+    /// Where a piece after a reopen goes (`join`: the take before it, onto a new track): that take's track once the
+    /// room shows it. `None`: wait (that take is still on its way, or the room hasn't shown it yet); `Some(None)`: a
+    /// new track of its own (that take never landed, or its track is gone).
+    #[allow(clippy::option_option)] // three answers: wait, a new track, or that one
+    fn join_track(
+        &mut self,
+        r: &crate::jam::db::OutRow,
+        rows: &[crate::jam::db::OutRow],
+        now: u64,
+    ) -> Option<Option<Value>> {
+        let Some(join) = str_of(&r.payload, "join").filter(|_| get(&r.payload["msg"], "track").is_none()) else {
+            return Some(None);
+        };
+        if rows
+            .iter()
+            .any(|o| str_of(&o.payload, "take") == Some(join) && !self.stuck.contains_key(&o.id))
+        {
+            return None;
+        }
+        let blob = str_of(&r.payload, "joinBlob").or_else(|| self.joined.get(join).map(String::as_str))?;
+        let song = (self.open.as_ref())
+            .filter(|o| Some(o.id.as_str()) == str_of(&r.payload, "song"))
+            .and_then(|o| o.shown.clone());
+        let track = song.and_then(|s| {
+            list(&s, "tracks")
+                .iter()
+                .find(|t| {
+                    list(t, "clips")
+                        .iter()
+                        .any(|c| files_of(c).iter().any(|f| f.blob == blob))
+                })
+                .and_then(|t| get(t, "id").cloned())
+        });
+        if track.is_none() && r.tries < JOIN_WAITS {
+            // the room's song with it comes a moment after the upload's answer
+            let at = now + 1_000;
+            let d = self.db.0.as_ref().map(|d| d.retry_out(r.id, r.tries + 1, at));
+            self.db_ok(d);
+            self.retry_at = Some(self.retry_at.map_or(at, |t| t.min(at)));
+            return None;
+        }
+        Some(track)
     }
 
     /// A refusal or a failed send: later (the network, the room's rations), on a new track (its track is gone), or

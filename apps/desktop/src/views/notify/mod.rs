@@ -142,11 +142,15 @@ impl Shell {
     }
 
     /// Where the user looks now, and Do Not Disturb and Deafen, for the next feed.
-    pub(super) fn notify_view(&mut self) {
+    pub(super) fn notify_view(&mut self, cx: &gpui::App) {
         let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        // the song chat beside the tracks counts as read while it is open
+        let song = (self.pane == super::Pane::Jam)
+            .then(|| self.jam.read(cx).song_chat_open())
+            .flatten();
         let view = View {
             away: self.notify_ui.core.view.away,
-            channel: channel.filter(|_| self.channel_shown()),
+            channel: song.or_else(|| channel.filter(|_| self.channel_shown())),
             dm: self.people_ui.dm.clone().filter(|_| self.chat_shown()),
         };
         let n = &mut self.notify_ui.core;
@@ -156,8 +160,8 @@ impl Shell {
     }
 
     /// Jam activity while away (#1169): a desktop notification when the `Notifier` lets it through.
-    pub(super) fn jam_alert(&mut self, a: &pf_core::jam::alerts::JamAlert) {
-        self.notify_view();
+    pub(super) fn jam_alert(&mut self, a: &pf_core::jam::alerts::JamAlert, cx: &gpui::App) {
+        self.notify_view(cx);
         if let Some(t) = self.notify_ui.core.jam(a, now_ms()) {
             os::show(&t.title, &t.body, &self.notify_ui.clicks, t.target);
         }
@@ -165,7 +169,7 @@ impl Shell {
 
     /// The chat changed: count it, and alert for what's new.
     pub(super) fn notify_chat(&mut self, cx: &mut Context<Self>) {
-        self.notify_view();
+        self.notify_view(cx);
         let url = self.here_url().unwrap_or_default();
         let a = self.notify_ui.core.feed(&url, &self.chat, now_ms());
         if a.sound {
@@ -616,6 +620,52 @@ impl Shell {
                         )),
                     );
                 col.into_any_element()
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The song's bell (the jam room's chat and notes panels): its level and mute, as a channel's (#1194).
+    pub(super) fn song_bell(&mut self, cx: &mut Context<Self>) {
+        let Some(h) = self.notify_ui.window else { return };
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            drop(h.update(cx, |_, w, cx| {
+                this.update(cx, |s, cx| s.song_bell_dialog(w, cx)).ok();
+            }));
+        });
+    }
+
+    fn song_bell_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, name)) = self.jam.read(cx).song_label() else {
+            return;
+        };
+        let channel = format!("jam:{id}");
+        self.open_modal(
+            format!("Notifications for ♫ {name}"),
+            move |s, _, cx| {
+                let url = s.here_url().unwrap_or_default();
+                let n = &s.notify_ui.core;
+                let own = n.muted(&url, Some(&channel), now_ms());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(rgb(pal().muted))
+                            .child("The song's chat and its notes."),
+                    )
+                    .child(Self::levels_row(
+                        "song",
+                        &url,
+                        Some(&channel),
+                        n.level_of(&url, &channel),
+                        cx,
+                    ))
+                    .child(Self::mutes_row("song-mute", &url, Some(&channel), own, cx))
+                    .into_any_element()
             },
             window,
             cx,

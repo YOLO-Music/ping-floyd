@@ -115,7 +115,19 @@ impl JamView {
                     Some((a, b)) => (a, (b - a).max(0.0)),
                     None => (self.now(), 0.0),
                 };
-                let mut op = json!({ "do": "comment", "at": at.max(0.0).round(), "text": text });
+                let at = at.max(0.0).round();
+                let mut op = json!({ "do": "comment", "at": at, "text": text });
+                // one selected region: the note belongs to it, and travels with it (its `at` counts from the start)
+                if let Some((track, clip, start, length)) = self.anchor() {
+                    let at = if (start..start + length).contains(&at) {
+                        at
+                    } else {
+                        start
+                    };
+                    op["track"] = track;
+                    op["clip"] = clip;
+                    op["at"] = json!((at - start).round());
+                }
                 if len > 0.0 {
                     op["len"] = json!(len.round());
                 }
@@ -130,6 +142,14 @@ impl JamView {
         let input = self.nt.input.clone();
         cx.defer(move |cx| input.update(cx, |t, cx| t.set_text("", cx)));
         cx.notify();
+    }
+
+    /// The one selected region a new note is anchored to: its track and region ids, start and length.
+    fn anchor(&self) -> Option<(Value, Value, f64, f64)> {
+        let s = self.song.as_ref()?;
+        let picked = super::model::picked(s, &self.sel);
+        let [(t, c)] = picked.as_slice() else { return None };
+        Some((t.id.clone(), c.id.clone(), c.start, c.length))
     }
 
     /// A marker at the playhead's nearest beat, named "Marker N" (rename it in the Notes panel).
@@ -354,7 +374,7 @@ impl JamView {
             list = list.child(div().p_2().text_color(rgb(pal().muted)).child("No notes here yet."));
         }
         let what = match &self.nt.mode {
-            Mode::New => None,
+            Mode::New => self.anchor().map(|_| "On the selected region"),
             Mode::Reply(_) => Some("Replying to a note"),
             Mode::Edit(_) => Some("Editing your note"),
             Mode::Rename(_) => Some("Naming the marker"),
@@ -380,8 +400,10 @@ impl JamView {
                     .h(u(34.))
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Notes"))
                     .child(
-                        ibtn("jam-notes-x", "x", "Close the notes", false, LIT)
-                            .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx))),
+                        div().flex().child(Self::bell_button(cx)).child(
+                            ibtn("jam-notes-x", "x", "Close the notes", false, LIT)
+                                .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx))),
+                        ),
                     ),
             )
             .child(bar)
@@ -478,7 +500,7 @@ impl JamView {
                     .aria_label(SharedString::from(format!("Marker {}, bar {}", m.name, bar_of(s, at))))
                     .absolute()
                     .left(u(x))
-                    .top(u(RULER_H - MARK_H))
+                    .top(u(RULER_H - MARK_H + 5.)) // its row's middle, clear of the time above
                     .h(u(14.))
                     .px_1()
                     .text_size(u(10.))

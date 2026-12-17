@@ -5,6 +5,7 @@
   import Join from './Join.svelte';
   import Room from './Room.svelte';
   import Notify from './Notify.svelte';
+  import Account from './Account.svelte';
   import { restoreMe } from './me.js';
 
   const phase = $derived(core.room.phase.kind);
@@ -96,6 +97,7 @@
   <button class="web-update" onclick={reloadForUpdate}>New version. Tap to reload</button>
 {/if}
 <Notify />
+<Account />
 {#if core.notice}
   <div class="toast" role="status">{core.notice}</div>
 {/if}

@@ -12,7 +12,9 @@
   import Icon from './Icon.svelte';
   import { ui, joinVoice } from './page.svelte.js';
   import { longpress } from './longpress.js';
+  import { copyLink } from './clip.js';
   import Sheet from './Sheet.svelte';
+  import Icon from './Icon.svelte';
 
   const here = $derived(myVoice());
   const inChannel = (c) => core.people.members.filter((m) => m.voice === c);
@@ -107,6 +109,7 @@
       {:else}
         <button onclick={() => (joinVoice(menu), (menu = null))}>Join {menu}</button>
       {/if}
+      <button onclick={() => copyLink(menu)}><Icon name="link" /> Copy link</button>
     </div>
   </Sheet>
 {/if}

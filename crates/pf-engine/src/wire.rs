@@ -68,6 +68,11 @@ pub enum Request {
         /// On.
         on: bool,
     },
+    /// A lone plain mic goes to friends as it is: no Protect, no soft clip on the voice track (off by default).
+    Direct {
+        /// On.
+        on: bool,
+    },
     /// The monitor master and the output pair it plays on (friends' audio plays there too).
     Monitor {
         /// Monitor on.

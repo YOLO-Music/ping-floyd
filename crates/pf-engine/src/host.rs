@@ -89,6 +89,7 @@ struct Running {
 const ROUND_TRIPS: &str = "round-trips.json";
 
 /// The engine process's state, owned by its main thread.
+#[allow(clippy::struct_excessive_bools)] // independent settings it keeps for a reopen
 struct Host {
     shared: Arc<Mapping>,
     state_dir: PathBuf,
@@ -112,6 +113,8 @@ struct Host {
     gates: Vec<Option<GateParams>>,
     /// Protect from clipping on the tracks to friends.
     protect: bool,
+    /// The voice track goes out as it is (a lone plain mic).
+    direct: bool,
     /// Each device API's last list: an ASIO driver can't be listed while one is open (listing loads them all).
     listed: Vec<(BackendKind, Vec<DeviceEntry>)>,
     /// The round trip's probe, shared with each callback (#934), and whether an answer is awaited.
@@ -214,6 +217,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         next_id: 1,
         gates: Vec::new(),
         protect: true,
+        direct: false,
         listed: Vec::new(),
         opening: None,
         probe: Arc::default(),
@@ -273,6 +277,7 @@ impl Host {
                     Request::Mix { .. }
                     | Request::Monitor { .. }
                     | Request::Protect { .. }
+                    | Request::Direct { .. }
                     | Request::JamSong { .. }
                     | Request::JamPlay { .. }
                     | Request::JamPlayAt { .. }
@@ -338,6 +343,10 @@ impl Host {
             Request::Protect { on } => {
                 self.protect = on;
                 self.send(Command::Protect { on });
+            }
+            Request::Direct { on } => {
+                self.direct = on;
+                self.send(Command::Direct { on });
             }
             Request::Monitor { on, first_output } => {
                 self.monitor = (on, first_output);
@@ -662,6 +671,7 @@ impl Host {
                 }
                 self.start_output(); // and the monitor, on whichever pair
                 self.send(Command::Protect { on: self.protect });
+                self.send(Command::Direct { on: self.direct });
                 if let Some(ends) = jam_ends {
                     self.jam.opened(ends, self.shared.jam_pos.load(Relaxed), latency);
                 }
@@ -678,6 +688,8 @@ impl Host {
         self.sides = [const { None }; AUX];
         self.out_side = None;
         self.jam.closed();
+        // nothing plays now: the app reads a stopped song until a device runs it again (#1245)
+        self.shared.jam_playing.store(0, Relaxed);
         self.probe.ask.store(0, Relaxed);
         if std::mem::take(&mut self.measuring) {
             self.fail("measure", None, "the device closed".into());
