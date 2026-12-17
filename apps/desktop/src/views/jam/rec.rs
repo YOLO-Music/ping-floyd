@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, IntoElement, StatefulInteractiveElement, Styled, Window, prelude::*, rgb};
+use gpui::{Context, IntoElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, rgb};
 use pf_core::jam::files::take_file;
 use pf_core::jam::pass::Span;
 use pf_core::jam::record::{self, Transport};
@@ -17,7 +17,7 @@ use pf_engine::{JamArmTake, JamTakeDone};
 use serde_json::Value;
 
 use super::model::Track;
-use super::{INK as BG, JamView, btn, lamp};
+use super::{INK as BG, JamView, btn, ibtn};
 use crate::widgets::MenuItem;
 
 const REC: u32 = 0x00f3_8ba8;
@@ -334,22 +334,27 @@ impl JamView {
         going
     }
 
-    /// The bar's record controls: Record, Click, Count-in, Punch, then an R per mixer strip (onto a new track).
+    /// The bar's record controls, in order: Record, Click, Count-in, Punch, then one arm per mixer strip.
+    #[allow(clippy::too_many_lines)] // the bar's record controls, one after another
     pub(super) fn render_rec(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let (label, tip) = match self.rec.phase {
-            Phase::Idle => ("● Record", "Record the armed inputs (R)"),
-            Phase::Locking(_) => ("● Waiting…", "Waiting for the room's record lock: click to give up"),
-            Phase::Recording { .. } => ("■ Recording", "Stop recording (R or Space)"),
-            Phase::Stopping { .. } => ("● Saving…", "Saving the take"),
+        let tip = match self.rec.phase {
+            Phase::Idle => "Record the armed inputs (R)",
+            Phase::Locking(_) => "Waiting for the room's record lock: click to give up",
+            Phase::Recording { .. } => "Stop recording (R or Space)",
+            Phase::Stopping { .. } => "Saving the take",
         };
         let on = self.rec.busy();
         let mut out = vec![
-            btn("jam-rec", label, tip)
+            ibtn("jam-rec", "circle", tip, on, REC)
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                .when(on, |d| d.bg(rgb(REC)).text_color(rgb(BG)))
                 .on_click(cx.listener(|s, _, _, cx| s.record(cx)))
                 .into_any_element(),
-            lamp("jam-click", "Click", "The metronome", self.rec.click, REC)
+            ibtn("jam-click", "audio-lines", "The metronome", self.rec.click, REC)
+                .aria_toggled(if self.rec.click {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.rec.click = !s.rec.click;
                     s.rec_save();
@@ -357,28 +362,46 @@ impl JamView {
                 }))
                 .into_any_element(),
         ];
-        let count = match self.rec.count_in {
-            0 => "Count-in off",
-            1 => "Count-in 1 bar",
-            _ => "Count-in 2 bars",
-        };
+        let n = self.rec.count_in;
         out.push(
-            btn("jam-count-in", count, "Bars counted in before a take (none, 1, 2)")
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.rec.count_in = (s.rec.count_in + 1) % 3;
-                    s.rec_save();
-                    cx.notify();
-                }))
-                .into_any_element(),
+            ibtn(
+                "jam-count-in",
+                "timer",
+                "Bars counted in before a take (none, 1, 2)",
+                n > 0,
+                REC,
+            )
+            .relative()
+            .when(n > 0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right(gpui::px(1.))
+                        .bottom(gpui::px(0.))
+                        .text_size(gpui::px(9.))
+                        .child(n.to_string()),
+                )
+            })
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.rec.count_in = (s.rec.count_in + 1) % 3;
+                s.rec_save();
+                cx.notify();
+            }))
+            .into_any_element(),
         );
         out.push(
-            lamp(
+            ibtn(
                 "jam-punch",
-                "Punch",
+                "arrow-right-to-line",
                 "Punch: record only inside the red punch brace under the cycle's, after a bar of pre-roll",
                 self.rec.punch,
                 REC,
             )
+            .aria_toggled(if self.rec.punch {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
             .on_click(cx.listener(|s, _, _, cx| {
                 s.rec.punch = !s.rec.punch;
                 s.punch_default();
