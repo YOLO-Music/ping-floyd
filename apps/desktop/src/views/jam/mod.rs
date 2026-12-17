@@ -2212,9 +2212,10 @@ impl JamView {
                 .items_center()
                 .gap(u(8.))
                 .px_2()
-                .h(u(54.))
+                .py(u(2.))
+                .min_h(u(54.))
+                .flex_wrap() // a narrow window or a big zoom wraps the controls, never clips them
                 .flex_none()
-                .overflow_hidden()
         };
         let mut row = strip()
             .bg(rgb(pal().panel))
@@ -2248,7 +2249,7 @@ impl JamView {
             })
             .child(transport);
         // the second row: what doesn't fit beside the display (the room's together lamps, the arms, and when narrow the click and zoom)
-        let mut sub = strip().h(u(38.)).border_t_1().border_color(rgb(line()));
+        let mut sub = strip().min_h(u(38.)).border_t_1().border_color(rgb(line()));
         if mid {
             row = row.child(click_well);
         } else {
@@ -2891,7 +2892,11 @@ pub(super) fn u(v: f32) -> Pixels {
 
 /// Real pixels back to design pixels (what the model's geometry and hit tests speak).
 fn un(p: Pixels) -> f32 {
-    f32::from(p) / scale()
+    un_at(p, scale())
+}
+
+fn un_at(p: Pixels, scale: f32) -> f32 {
+    f32::from(p) / scale
 }
 
 impl Area {
@@ -3524,6 +3529,16 @@ mod tests {
 #[cfg(test)]
 mod reorder_tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_maps_to_the_tracks_at_any_zoom() {
+        for z in [1.0f32, 1.5, 1.75, 2.0] {
+            // 30 design px under the ruler, scrolled 10: window pixels are the design ones times the zoom
+            let (origin, y0) = (px(200.), 10.);
+            let y = origin + px((RULER_H + 30.) * z);
+            assert!((un_at(y - origin, z) - RULER_H + y0 - 40.).abs() < 1e-3, "zoom {z}");
+        }
+    }
 
     #[test]
     fn a_lifted_header_lands_after_the_rows_whose_middle_it_passed() {
