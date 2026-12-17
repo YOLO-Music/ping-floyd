@@ -126,6 +126,7 @@ impl Palette {
             Theme::Contrast => (0x000000, 0x0a0a0a, 0x262626, 0xffffff, 0xffff66, 0x000000, 0xff8a8a),
             Theme::Blurple => (0x2b2d5b, 0x3a3d7a, 0x4a4e94, 0xeef0ff, 0x8f9bff, 0x1a1c3d, 0xffb3c1),
         };
+        let deep = mix(panel, 0x00_0000, 0.3);
         Self {
             bg,
             panel,
@@ -135,9 +136,9 @@ impl Palette {
             on_accent,
             link: accent,
             error,
-            deep: mix(panel, 0x00_0000, 0.3),
+            deep,
             input: mix(bg, row, 0.5),
-            muted: [bg, panel, row]
+            muted: [bg, panel, row, deep]
                 .into_iter()
                 .fold(mix(text, bg, 0.35), |c, on| reach_contrast(c, on, 4.5, text)),
             focus: [bg, panel, row]
@@ -166,11 +167,18 @@ impl Palette {
 
 /// `a` moved `k` (0..1) of the way to `b`.
 #[allow(clippy::many_single_char_names)]
-fn mix(a: u32, b: u32, k: f64) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, k: f64) -> u32 {
     let (x, y) = (channels(a), channels(b));
     (0..3).fold(0u32, |acc, n| {
         (acc << 8) | ((x[n] + (y[n] - x[n]) * k).round() as u32).min(255)
     })
+}
+
+/// `bg` pushed `k` of the way away from `text` (to black under light text, white under dark): a button's hover and
+/// pressed tints, which keep its text readable.
+#[must_use]
+pub fn away_from(bg: u32, text: u32, k: f64) -> u32 {
+    mix(bg, if luminance(text) > 0.5 { 0x00_0000 } else { 0xff_ffff }, k)
 }
 
 fn channels(c: u32) -> [f64; 3] {
@@ -304,9 +312,11 @@ mod tests {
             assert!(contrast(p.text, p.bg) >= 7.0, "{t:?} text");
             assert!(contrast(p.on_accent, p.accent) >= 4.5, "{t:?} button");
             assert!(contrast(p.error, p.bg) >= 4.5, "{t:?} error");
-            for on in [p.bg, p.panel, p.row] {
+            for on in [p.bg, p.panel, p.row, p.input, p.deep] {
                 assert!(contrast(p.muted, on) >= 4.5, "{t:?} muted on {on:06x}");
-                assert!(contrast(p.focus, on) >= 3.0, "{t:?} focus on {on:06x}");
+                if on != p.input && on != p.deep {
+                    assert!(contrast(p.focus, on) >= 3.0, "{t:?} focus on {on:06x}");
+                }
                 assert!(contrast(p.text, on) >= 4.5, "{t:?} text on {on:06x}");
             }
             assert!(
