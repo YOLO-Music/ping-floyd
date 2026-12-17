@@ -235,18 +235,49 @@ impl MixerWindow {
                             .text_color(rgb(pal().text))
                             .child("Direct"),
                     )
-                }),
+                })
+                // DRY (today's #639): lit while its jam takes also keep a dry copy; one click toggles it
+                .children(s.record_dry.map(|on| {
+                    div()
+                        .id(("dry", id.0))
+                        .role(Role::Switch)
+                        .aria_label(format!(
+                            "Input {n} dry copy: jam takes also record the input before the rack, to re-amp later"
+                        ))
+                        .aria_toggled(if on {
+                            accesskit::Toggled::True
+                        } else {
+                            accesskit::Toggled::False
+                        })
+                        .focusable()
+                        .tab_stop(true)
+                        .px_1()
+                        .rounded(px(4.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .bg(if on {
+                            look::tint(LIT, 0.35)
+                        } else {
+                            rgb(pal().row).into()
+                        })
+                        .text_color(rgb(if on { pal().text } else { pal().muted }))
+                        .child("DRY")
+                        .on_click(sends(this, C::RecordDry { strip: id, on: !on }))
+                })),
         );
 
-        // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings
+        // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings; Trim
+        // goes red saying Clipping while the interface clips before it (its popover says what to turn down)
+        let clip = self.clipping(id, Instant::now());
+        let trim = if clip { "Clipping" } else { s.trim_text.as_str() };
         let mut well = div().flex().gap(px(2.)).child(
             set_slot(
                 ("trim", id.0),
-                format!("Input {n} trim: {}", s.trim_text),
+                format!("Input {n} trim: {trim}"),
                 "Trim",
                 s.trim_db.abs() > 0.0,
-                &s.trim_text,
+                trim,
             )
+            .when(clip, |d| d.bg(look::tint(RED, 0.35)))
             .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
         );
         if let Some(g) = &s.gate {
@@ -703,6 +734,16 @@ impl MixerWindow {
         }
         p = p.child(colors);
         let t = this.clone();
+        if self.clipping(id, Instant::now()) {
+            p = p.child(
+                div()
+                    .id(("clip-say", id.0))
+                    .role(Role::Alert)
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(look::ink(RED)))
+                    .child(super::CLIP_SAY),
+            );
+        }
         p = p
             .child(
                 div()
