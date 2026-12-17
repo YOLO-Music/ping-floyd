@@ -22,6 +22,17 @@ const THROW: f32 = 120.0;
 const SNAP: f64 = 0.03;
 
 /// Where the arc ends for `v` in -1..1: screen angle, clockwise from the +x axis. The centre is straight up (270).
+/// Knob tracks kept: one per knob on screen, with room to spare.
+const TRACKS_KEPT: usize = 32;
+
+/// A built track arc by the knob's centre and size (a GPUI path can't be moved once built).
+type Track = ((gpui::Point<gpui::Pixels>, gpui::Pixels), gpui::Path);
+
+thread_local! {
+    static TRACKS: std::cell::RefCell<Vec<Track>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn angle(v: f64) -> f32 {
     (270.0 + 135.0 * v.clamp(-1.0, 1.0) as f32) * PI / 180.0
 }
@@ -165,20 +176,35 @@ pub fn knob(
                     let c = b.center();
                     let r = f32::from(b.size.width) / 2.0 - 1.5;
                     let at = |a: f32, r: f32| point(c.x + px(r * a.cos()), c.y + px(r * a.sin()));
-                    let mut stroke = |from: f32, to: f32, w: f32, color: gpui::Hsla| {
+                    let arc = |from: f32, to: f32| {
                         let n = (((to - from).abs() * 12.0).ceil() as u32).max(1);
-                        let mut p = PathBuilder::stroke(px(w));
+                        let mut p = PathBuilder::stroke(px(2.5));
                         p.move_to(at(from, r));
                         for i in 1..=n {
                             p.line_to(at(from + (to - from) * i as f32 / n as f32, r));
                         }
-                        if let Ok(p) = p.build() {
-                            window.paint_path(p, color);
-                        }
+                        p.build().ok()
                     };
-                    stroke(angle(-1.0), angle(1.0), 2.5, look::tint(track, 1.0));
-                    if value.abs() > 0.005 {
-                        stroke(angle(0.0), angle(value), 2.5, look::tint(ring, 1.0));
+                    // the track only changes when the knob moves on screen: kept by where it sits
+                    let key = (c, b.size.width);
+                    let track_path = TRACKS.with_borrow_mut(|cache| {
+                        if let Some((_, p)) = cache.iter().find(|(k, _)| *k == key) {
+                            return Some(p.clone());
+                        }
+                        let p = arc(angle(-1.0), angle(1.0))?;
+                        if cache.len() >= TRACKS_KEPT {
+                            cache.remove(0);
+                        }
+                        cache.push((key, p.clone()));
+                        Some(p)
+                    });
+                    if let Some(p) = track_path {
+                        window.paint_path(p, look::tint(track, 1.0));
+                    }
+                    if value.abs() > 0.005
+                        && let Some(p) = arc(angle(0.0), angle(value))
+                    {
+                        window.paint_path(p, look::tint(ring, 1.0));
                     }
                 },
             )

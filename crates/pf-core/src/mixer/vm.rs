@@ -279,7 +279,10 @@ impl Mixer {
             },
             can_add: count < super::MAX_STRIPS,
             cable_links: self.devices.is_some()
-                && !self.listed().iter().any(|d| super::device::is_cable(&d.name))
+                && !self
+                    .listed()
+                    .iter()
+                    .any(|d| d.inputs > 0 && super::device::is_cable(&d.name))
                 && self.current_device().is_none_or(|d| d.loopback.is_none()),
             devices,
             devices_text,
@@ -403,7 +406,7 @@ impl Mixer {
             // why its app doesn't play, else the hint for a cut built-in: where its kind went
             note: match self.aux_slot(s) {
                 k if k < super::AUX => self.app_problems[k].clone(),
-                _ if s.input.app.is_some() => Some("Four apps already play: remove one to hear this one".into()),
+                _ if s.aux().is_some() => Some("Four apps or cables already play: remove one to hear this one".into()),
                 _ => None,
             }
             .or_else(|| {

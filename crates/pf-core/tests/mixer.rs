@@ -1430,6 +1430,30 @@ fn a_daw_strip_without_a_loopback_plays_a_virtual_cable_in_an_aux_slot() {
 }
 
 #[test]
+fn a_cable_strip_past_the_four_aux_slots_says_why_it_is_silent() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let cable = pf_core::AudioDevice {
+        name: "CABLE Output (VB-Audio Virtual Cable)".into(),
+        ..device("vb", 2, 0, None)
+    };
+    m.apply(C::Devices(vec![device("x", 2, 2, None), cable]), &st);
+    m.apply(C::Device("x".into()), &st);
+    for app in ["A", "B", "C", "D"] {
+        m.apply(C::AddApp(app.into()), &st);
+    }
+    m.apply(C::AddDaw, &st);
+    let vm = m.vm();
+    let last = vm.strips.last().unwrap();
+    assert!(last.cable);
+    assert_eq!(
+        last.note.as_deref(),
+        Some("Four apps or cables already play: remove one to hear this one")
+    );
+}
+
+#[test]
 fn an_insert_failure_marks_its_slot_only_while_that_plug_in_sits_there() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
@@ -1463,12 +1487,18 @@ fn a_plug_in_that_crashed_the_engine_twice_is_kept_off_until_turned_back_on() {
         },
         &st,
     );
-    let crashed = C::Crashed {
+    let crashed = |uid: &str| C::Crashed {
         strip: 0,
         slot: 0,
         name: "Fuzz".into(),
+        uid: uid.into(),
     };
-    assert!(m.apply(crashed, &st).is_empty(), "the engine bypassed it already");
+    m.apply(crashed("b"), &st);
+    assert!(
+        !m.vm().strips[0].slots[0].bypass,
+        "another plug-in crashed there: a late notice"
+    );
+    assert!(m.apply(crashed("a"), &st).is_empty(), "the engine bypassed it already");
     let slot = &m.vm().strips[0].slots[0];
     assert!(slot.bypass);
     assert_eq!(
