@@ -11,6 +11,7 @@ use std::sync::atomic::{
 use pf_audio::{AudioCallback, Engine, Planar};
 use rtrb::Consumer;
 
+use crate::jam::Player;
 use crate::os::Mapping;
 use crate::shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, Ring, STALL_FRAMES};
 
@@ -68,6 +69,8 @@ pub(crate) struct Callback {
     clock: u64,
     /// The impulse in flight: when it went out, and the input it's looked for on.
     sent: Option<(u64, usize)>,
+    /// The jam song and its transport (`None` in tests that don't play one).
+    jam: Option<Player>,
 }
 
 impl Callback {
@@ -88,7 +91,14 @@ impl Callback {
             probe,
             clock: 0,
             sent: None,
+            jam: None,
         }
+    }
+
+    /// Plays the jam song too.
+    pub(crate) fn with_jam(mut self, player: Player) -> Self {
+        self.jam = Some(player);
+        self
     }
 }
 
@@ -110,6 +120,7 @@ impl AudioCallback for Callback {
         forward(&mut self.instrument, &self.shared.instrument);
 
         // Friends' audio onto the monitor pair, each track at its gain, clamped like the monitor itself.
+        let block = output.frames();
         let first = self.first_output.load(Relaxed);
         let mut pair = output.channels_mut().skip(first);
         let (mut l, mut r) = (pair.next(), pair.next());
@@ -125,6 +136,13 @@ impl AudioCallback for Callback {
                 }
             });
             friend.peak.fetch_max(peak.to_bits(), Relaxed);
+        }
+
+        // The jam song joins them on the same pair.
+        if let Some(jam) = &mut self.jam {
+            let (pos, playing) = jam.process(l.as_deref_mut(), r.as_deref_mut(), block);
+            self.shared.jam_pos.store(pos, Relaxed);
+            self.shared.jam_playing.store(u32::from(playing), Relaxed);
         }
 
         // What the pair played, for voice mode's echo cancelling; nobody reading it just fills it (dropped).

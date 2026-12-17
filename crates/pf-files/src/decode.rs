@@ -2,6 +2,8 @@
 //! symphonia (MPL-2.0). One decoder for the app: Export, takes, the engine.
 use std::io::Cursor;
 
+use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
+use rubato::{Fft, FixedSync, Resampler};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymErr;
@@ -10,7 +12,7 @@ use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
-use crate::Error;
+use crate::{Error, RATE};
 
 /// A decoded file.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,6 +81,39 @@ pub fn decode(bytes: Vec<u8>, ext: Option<&str>) -> Result<Decoded, Error> {
     Ok(out)
 }
 
+/// A whole file as the jam room plays it: planar at [`RATE`] (as today's `decodeAudioData` on a 48 kHz context gives
+/// it), [left] or [left, right].
+// shortcut: a file of 3+ channels keeps its first two (today's Web Audio down-mixes 5.1 into them); down-mix if
+// imports of surround files turn up.
+pub fn decode_48k(bytes: Vec<u8>, ext: Option<&str>) -> Result<Vec<Vec<f32>>, Error> {
+    let d = decode(bytes, ext)?;
+    let n = usize::from(d.channels);
+    let ch: Vec<Vec<f32>> = (0..n.min(2))
+        .map(|c| d.samples.iter().skip(c).step_by(n).copied().collect())
+        .collect();
+    let rate = d.rate;
+    drop(d); // not three copies of a long file at once
+    resample(ch, rate).map_err(|_| Error::Decode("the file's sample rate can't be converted"))
+}
+
+/// `ch` at `rate` to [`RATE`].
+fn resample(ch: Vec<Vec<f32>>, rate: u32) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>> {
+    let (nch, n) = (ch.len(), ch.first().map_or(0, Vec::len));
+    if rate == RATE || n == 0 {
+        return Ok(ch);
+    }
+    let mut r = Fft::<f32>::new(rate as usize, RATE as usize, 1024, nch, FixedSync::Both)?;
+    let len = r.process_all_needed_output_len(n);
+    let mut out = vec![vec![0f32; len]; nch];
+    let input = SequentialSliceOfVecs::new(&ch, nch, n)?;
+    let mut output = SequentialSliceOfVecs::new_mut(&mut out, nch, len)?;
+    let (_, produced) = r.process_all_into_buffer(&input, &mut output, n, None)?;
+    for o in &mut out {
+        o.truncate(produced);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -135,6 +170,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!((d.samples.len(), d.channels, d.rate), (0, 2, 48_000));
+    }
+
+    #[test]
+    fn decodes_planar_at_48k() {
+        let tone: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let one = std::slice::from_ref(&tone);
+        let got = decode_48k(wav_bytes(one, Depth::Int24, 48_000, &mut || 0.0).unwrap(), Some("wav")).unwrap();
+        assert_eq!((got.len(), got[0].len()), (1, 44_100));
+        assert!(got[0].iter().zip(&tone).all(|(a, b)| (a - b).abs() < 1e-5));
+
+        let two = [tone.clone(), tone];
+        let got = decode_48k(wav_bytes(&two, Depth::Int16, 44_100, &mut || 0.0).unwrap(), None).unwrap();
+        assert_eq!(got.len(), 2);
+        assert!(got[0].len().abs_diff(48_000) < 64, "{}", got[0].len());
+        // shorter than one of the resampler's chunks
+        let short = wav_bytes(&[vec![0.1f32; 100]], Depth::Int24, 44_100, &mut || 0.0).unwrap();
+        assert!(decode_48k(short, None).unwrap()[0].len().abs_diff(109) <= 2);
     }
 
     #[test]
