@@ -1,15 +1,15 @@
-//! pf-core's `Capture` for the app, and a fake (`--fake-capture`) that draws test pictures, for tests and for the UI
-//! where there's no backend yet. Each running capture feeds a small preview the views draw.
-// the real backend's calls await (#987); the fake's don't
-#![allow(clippy::unused_async_trait_impl)]
+//! pf-core's `Capture` on pf-capture (#985), and a fake (`--fake-capture`) that draws test pictures, for tests and
+//! for the UI where pf-capture has no backend yet. Each running capture feeds a small preview the views draw.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use gpui::{ImageFrame, RenderImage};
+use pf_capture::{Fps, PixelFormat, Res, VideoFrame};
 use pf_core::{
-    CameraDevice, CameraId, CameraRes, Capture, CaptureError, ShareOptions, SourceId, SourceKind, SourceVm, Started,
-    Thumb,
+    CameraDevice, CameraId, CameraRes, Capture, CaptureError, ShareFps, ShareOptions, ShareRes, SourceId, SourceKind,
+    SourceVm, Started, Thumb,
 };
 use tokio::sync::{oneshot, watch};
 
@@ -17,7 +17,6 @@ use tokio::sync::{oneshot, watch};
 pub type Preview = Option<Arc<RenderImage>>;
 
 /// The previews of your share and your camera.
-#[derive(Clone)]
 pub struct Previews {
     /// Your share's.
     pub screen: watch::Receiver<Preview>,
@@ -25,10 +24,11 @@ pub struct Previews {
     pub camera: watch::Receiver<Preview>,
 }
 
-/// Screens, windows and cameras: the fake, or none yet.
-// shortcut: no real backend until pf-capture's API lands (#987); then this calls it.
+/// Screens, windows and cameras through pf-capture (#985), or the fake.
 pub struct DesktopCapture {
     fake: bool,
+    /// The last listing, to start a share from its id.
+    sources: Vec<pf_capture::Source>,
     screen: watch::Sender<Preview>,
     camera: watch::Sender<Preview>,
 }
@@ -37,7 +37,12 @@ pub struct DesktopCapture {
 pub fn desktop_capture(fake: bool) -> (DesktopCapture, Previews) {
     let (screen, screen_rx) = watch::channel(None);
     let (camera, camera_rx) = watch::channel(None);
-    let capture = DesktopCapture { fake, screen, camera };
+    let capture = DesktopCapture {
+        fake,
+        sources: Vec::new(),
+        screen,
+        camera,
+    };
     (
         capture,
         Previews {
@@ -50,11 +55,62 @@ pub fn desktop_capture(fake: bool) -> (DesktopCapture, Previews) {
 /// A running capture: dropping it stops the capture and its preview.
 pub struct Live {
     stop: Arc<AtomicBool>,
+    running: Option<pf_capture::Running>,
+    // shortcut: the share's sound is captured but not sent until the calls take it (#994).
+    sound: Option<pf_capture::AudioStream>,
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        let (running, sound) = (self.running.take(), self.sound.take());
+        if running.is_none() && sound.is_none() {
+            return; // the fake: nothing to stop
+        }
+        // the OS stop blocks (up to seconds): tell the core's 2 workers so the room keeps going. Not spawn_blocking:
+        // the camera must be closed before the next one opens.
+        let multi = tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+        if multi {
+            tokio::task::block_in_place(|| drop((running, sound)));
+        }
+    }
+}
+
+fn error_of(e: pf_capture::CaptureError) -> CaptureError {
+    match e {
+        pf_capture::CaptureError::Unsupported(_) => CaptureError::Unsupported,
+        pf_capture::CaptureError::PermissionDenied => CaptureError::PermissionDenied,
+        pf_capture::CaptureError::NotFound => CaptureError::NotFound,
+        pf_capture::CaptureError::CameraBusy => CaptureError::Busy,
+        pf_capture::CaptureError::Os(s) => CaptureError::Failed(s),
+    }
+}
+
+/// Runs a pf-capture call off the core's workers: the OS calls block.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, pf_capture::CaptureError> + Send + 'static,
+) -> Result<T, CaptureError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| CaptureError::Failed(e.to_string()))?
+        .map_err(error_of)
+}
+
+fn source_vm(s: &pf_capture::Source) -> SourceVm {
+    SourceVm {
+        id: SourceId(s.id.as_str().to_string()),
+        kind: match s.kind {
+            pf_capture::SourceKind::Screen => SourceKind::Screen,
+            pf_capture::SourceKind::Window => SourceKind::Window,
+        },
+        title: s.title.clone(),
+        app: s.app.clone(),
+        thumb: s.thumbnail.as_ref().map(|t| Thumb {
+            width: t.width,
+            height: t.height,
+            bgra: t.bgra.as_slice().into(),
+        }),
     }
 }
 
@@ -62,39 +118,136 @@ impl Capture for DesktopCapture {
     type Live = Live;
 
     async fn sources(&mut self) -> Result<Vec<SourceVm>, CaptureError> {
-        if !self.fake {
-            return Err(CaptureError::Unsupported);
+        if self.fake {
+            return Ok(fake::sources());
         }
-        Ok(fake::sources())
+        let list = blocking(pf_capture::list_sources).await?;
+        let out = list.iter().map(source_vm).collect();
+        self.sources = list;
+        Ok(out)
     }
 
     async fn start_share(
         &mut self,
         id: &SourceId,
-        _opts: ShareOptions,
+        opts: ShareOptions,
     ) -> Result<(Started<Live>, Option<CaptureError>), CaptureError> {
-        if !self.fake {
-            return Err(CaptureError::Unsupported);
-        }
         self.screen.send_replace(None);
-        Ok((fake::start(self.screen.clone(), fake::seed(&id.0), false)?, None))
+        if self.fake {
+            return Ok((fake::start(self.screen.clone(), fake::seed(&id.0), false)?, None));
+        }
+        let source = self
+            .sources
+            .iter()
+            .find(|s| s.id.as_str() == id.0)
+            .cloned()
+            .ok_or(CaptureError::NotFound)?;
+        let res = match opts.res {
+            ShareRes::P720 => Res::P720,
+            ShareRes::P1080 => Res::P1080,
+            ShareRes::P1440 => Res::P1440,
+            ShareRes::Source => Res::Source,
+        };
+        let fps = match opts.fps {
+            ShareFps::F15 => Fps::F15,
+            ShareFps::F30 => Fps::F30,
+            ShareFps::F60 => Fps::F60,
+        };
+        let src = source.clone();
+        let video = blocking(move || pf_capture::start_video(&src, res, fps)).await?;
+        let (sound, sound_error) = if opts.sound {
+            match blocking(move || pf_capture::start_app_audio(&source)).await {
+                Ok(a) => (Some(a), None),
+                Err(e) => (None, Some(e)),
+            }
+        } else {
+            (None, None)
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let ended = pump(video.frames, self.screen.clone(), stop.clone(), false)?;
+        let live = Live {
+            stop,
+            running: Some(video.running),
+            sound,
+        };
+        Ok((Started { live, ended }, sound_error))
     }
 
     async fn cameras(&mut self) -> Result<Vec<CameraDevice>, CaptureError> {
-        if !self.fake {
-            return Err(CaptureError::Unsupported);
+        if self.fake {
+            return Ok(fake::cameras());
         }
-        Ok(fake::cameras())
+        let list = blocking(pf_capture::cameras).await?;
+        Ok(list
+            .into_iter()
+            .map(|c| CameraDevice {
+                id: CameraId(c.id.as_str().to_string()),
+                name: c.name,
+            })
+            .collect())
     }
 
-    async fn start_camera(&mut self, id: &CameraId, _res: CameraRes) -> Result<Started<Live>, CaptureError> {
-        if !self.fake {
-            return Err(CaptureError::Unsupported);
-        }
+    async fn start_camera(&mut self, id: &CameraId, res: CameraRes) -> Result<Started<Live>, CaptureError> {
         self.camera.send_replace(None);
         // your own camera is mirrored for you only, never for friends
-        fake::start(self.camera.clone(), fake::seed(&id.0) + 3, true)
+        if self.fake {
+            return fake::start(self.camera.clone(), fake::seed(&id.0) + 3, true);
+        }
+        let res = match res {
+            CameraRes::P480 => Res::P480,
+            CameraRes::P720 => Res::P720,
+            CameraRes::P1080 => Res::P1080,
+        };
+        let id = pf_capture::CameraId::from_saved(id.0.clone());
+        let video = blocking(move || pf_capture::start_camera(&id, res, Fps::F30)).await?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let ended = pump(video.frames, self.camera.clone(), stop.clone(), true)?;
+        Ok(Started {
+            live: Live {
+                stop,
+                running: Some(video.running),
+                sound: None,
+            },
+            ended,
+        })
     }
+}
+
+/// The preview's frame rate cap (~30 fps): the UI redraws on each.
+const PREVIEW_GAP: Duration = Duration::from_millis(33);
+
+/// Turns a capture's frames into previews on a thread of its own, until stopped or the capture ends (`ended`).
+// shortcut: the frames end here; the calls (#994) take them from this thread when the share goes into the call.
+fn pump(
+    frames: Receiver<VideoFrame>,
+    out: watch::Sender<Preview>,
+    stop: Arc<AtomicBool>,
+    mirror: bool,
+) -> Result<oneshot::Receiver<()>, CaptureError> {
+    let (ended_tx, ended) = oneshot::channel::<()>();
+    std::thread::Builder::new()
+        .name("pf-preview".into())
+        .spawn(move || {
+            let _ended = ended_tx; // dropped when the thread ends
+            let mut shown: Option<Instant> = None;
+            while !stop.load(Ordering::Acquire) {
+                match frames.recv_timeout(Duration::from_millis(200)) {
+                    Ok(f) if shown.is_none_or(|t| t.elapsed() >= PREVIEW_GAP) => {
+                        let nv12 = f.format == PixelFormat::Nv12;
+                        if let Some(img) = preview_of(f.width, f.height, f.stride, &f.pixels, nv12, mirror)
+                            && !stop.load(Ordering::Acquire)
+                        {
+                            out.send_replace(Some(img));
+                            shown = Some(Instant::now());
+                        }
+                    }
+                    Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })
+        .map_err(|e| CaptureError::Failed(e.to_string()))?;
+    Ok(ended)
 }
 
 /// The preview's widest: the stage never draws it bigger.
@@ -120,12 +273,13 @@ fn preview_bgra(
     let step = width.div_ceil(PREVIEW_WIDTH).max(1) as usize;
     let (w, h) = ((width as usize) / step, (height as usize) / step);
     let (width, height, stride) = (width as usize, height as usize, stride as usize);
-    let (bytes_per_px, needed) = if nv12 {
-        (1, stride * height + stride * height.div_ceil(2))
+    // NV12's chroma pairs round an odd width up
+    let (row, needed) = if nv12 {
+        (width.next_multiple_of(2), stride * height + stride * height.div_ceil(2))
     } else {
-        (4, stride * height)
+        (width * 4, stride * height)
     };
-    if w == 0 || h == 0 || stride < width * bytes_per_px || px.len() < needed {
+    if w == 0 || h == 0 || stride < row || px.len() < needed {
         return None;
     }
     let mut out = Vec::with_capacity(w * h * 4);
@@ -240,7 +394,11 @@ mod fake {
             })
             .map_err(|e| CaptureError::Failed(e.to_string()))?;
         Ok(Started {
-            live: Live { stop },
+            live: Live {
+                stop,
+                running: None,
+                sound: None,
+            },
             ended,
         })
     }
@@ -283,12 +441,31 @@ mod tests {
             "stride under the width"
         );
         assert!(preview_bgra(0, 2, 2, &nv12, true, false).is_none());
+        assert!(
+            preview_bgra(3, 2, 3, &[0; 9], true, false).is_none(),
+            "odd NV12 width needs an even stride"
+        );
     }
 
     #[tokio::test]
-    async fn the_fake_draws_until_stopped_and_no_backend_says_so() {
-        let (mut none, _) = desktop_capture(false);
-        assert_eq!(none.sources().await, Err(CaptureError::Unsupported));
+    async fn a_preview_thread_ends_with_its_capture_or_when_stopped() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<VideoFrame>(1);
+        let ended = pump(rx, watch::channel(None).0, Arc::default(), false).unwrap();
+        drop(tx); // the window closed: the capture ends by itself
+        assert!(ended.await.is_err());
+
+        let (_tx, rx) = std::sync::mpsc::sync_channel::<VideoFrame>(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let ended = pump(rx, watch::channel(None).0, stop.clone(), false).unwrap();
+        stop.store(true, Ordering::Release);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), ended).await.is_ok(),
+            "stopped within its 200 ms poll"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fake_draws_until_stopped() {
         let (mut fake, mut previews) = desktop_capture(true);
         let sources = fake.sources().await.unwrap();
         assert_eq!(sources[0].kind, SourceKind::Screen);
