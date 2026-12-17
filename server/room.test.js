@@ -74,6 +74,43 @@ test('scheduled jams: one storage value, to everyone and in a welcome; Going by 
   for (const x of [a, b, c]) x.ws.close();
 });
 
+test('scheduled jams: edit by its maker or an admin only; Going stays; the same limits as add; junk and oversized input refused', async () => {
+  const a = client('jams-edit'); // alice: admin
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  await a.next('events');
+  const b = client('jams-edit');
+  await b.send({ t: 'join', name: 'bob', password: 'pw', ownerKey: 'bob-owner-key-0123456789abcdef' });
+  await b.next('welcome');
+  await b.next('events');
+  const c = client('jams-edit');
+  await c.join('carol', 'pw');
+  await c.next('welcome');
+  await c.next('events');
+  b.send({ t: 'event', do: 'add', title: 'Thursday jam', when: Date.now() + 3600e3, voice: 'lounge' });
+  const [ev] = (await a.next('events')).events;
+  a.send({ t: 'event', do: 'rsvp', id: ev.id, going: true });
+  await a.next('events');
+  const edit = (x, o) => x.send({ t: 'event', do: 'edit', id: ev.id, title: 'Late jam', when: Date.now() + 7200e3, ...o });
+  edit(c);
+  assert.match(await noticeLike(c, /change|Slow/), /Only whoever made it, or an admin, can change it/);
+  edit(b, { title: '  ', when: 'x' });
+  assert.equal(await noticeLike(b, /title/), 'Give the jam a title.');
+  edit(b, { when: '1' + 'x'.repeat(100000) });
+  assert.equal(await noticeLike(b, /time/), 'Pick a time in the coming year.');
+  edit(b, { title: { a: 1 } });
+  assert.equal(await noticeLike(b, /title/), 'Give the jam a title.');
+  edit(b, { title: ' Longer   jam ' + 'z'.repeat(100000), voice: 'nowhere' });
+  const edited = (await a.next('events')).events[0];
+  assert.deepEqual([edited.title.length, edited.voice, edited.going, edited.by], [80, undefined, ['bob', 'alice'], 'bob']);
+  a.send({ t: 'event', do: 'edit', id: ev.id, title: 'Admin jam', when: Date.now() + 9000e3, voice: 'lounge' }); // an admin
+  const adm = (await a.next('events')).events[0];
+  assert.deepEqual([adm.title, adm.voice, adm.going], ['Admin jam', 'lounge', ['bob', 'alice']]);
+  b.send({ t: 'event', do: 'edit', id: ev.id, title: 'Same time', when: adm.when }); // an unchanged time passes whatever it is
+  assert.equal((await a.next('events')).events[0].title, 'Same time');
+  for (const x of [a, b, c]) x.ws.close();
+});
+
 test("peek: a member's key gives each channel's newest message time (deleted ones skipped), cached a minute; anyone else gets a bare 403; a new password, a kick or a ban ends the key", async () => {
   const at = (room, q = '') => fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek${q}`);
   const no = async (r) => [r.status, await r.text()];

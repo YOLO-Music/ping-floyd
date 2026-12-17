@@ -1049,6 +1049,13 @@ const cases = {
     assert.equal((await b.next('notice')).text, 'Only whoever made it, or an admin, can delete it.');
     b.send({ t: 'event', do: 'add', title: 'x', when: Date.now() - 864e5 });
     assert.equal((await b.next('notice')).text, 'Pick a time in the coming year.');
+    b.send({ t: 'event', do: 'edit', id: e.id, title: 'Late', when });
+    assert.equal((await b.next('notice')).text, 'Only whoever made it, or an admin, can change it.');
+    keyed.send({ t: 'event', do: 'edit', id: e.id, title: ' Late  jam ', when: when + 1000 });
+    const ed = await until(b, 'events', (m) => m.events[0]?.title === 'Late jam');
+    assert.deepEqual([ed.events[0].when, ed.events[0].voice, ed.events[0].going], [when + 1000, undefined, ['carol', 'bob']]);
+    keyed.send({ t: 'event', do: 'edit', id: e.id, title: 'x', when: 5 });
+    assert.equal((await keyed.next('notice')).text, 'Pick a time in the coming year.');
     a.send({ t: 'event', do: 'delete', id: e.id });
     assert.deepEqual(await until(b, 'events', (m) => !m.events.length), { t: 'events', events: [], mine: [] });
   },
