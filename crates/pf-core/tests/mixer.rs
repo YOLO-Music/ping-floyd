@@ -1959,3 +1959,59 @@ fn an_engine_that_cant_start_says_so_and_retry_opens_the_device_again() {
         Some("No output to hear on: plug in headphones or speakers, then Rescan")
     );
 }
+
+#[test]
+fn record_a_dry_copy_is_off_by_default_and_saved_as_todays_record_dry() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    assert_eq!(m.vm().strips[0].record_dry, Some(false));
+    assert!(
+        m.apply(C::RecordDry { strip: s, on: true }, &st).is_empty(),
+        "no engine change"
+    );
+    assert_eq!(Mixer::load(&st).vm().strips[0].record_dry, Some(true));
+    assert!(st.get("inputs").unwrap().contains("\"recordDry\":true"));
+    m.apply(C::RecordDry { strip: s, on: false }, &st);
+    assert!(!st.get("inputs").unwrap().contains("recordDry"), "off is not saved");
+    m.apply(C::AddApp("Music".into()), &st);
+    assert_eq!(m.vm().strips[1].record_dry, None, "an app strip has none");
+}
+
+#[test]
+fn taking_an_instrument_strips_last_amp_out_turns_its_hear_off() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    m.apply(
+        C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme"), fx("VST3-t3k", "Amp", "TONE3000")]),
+        &st,
+    );
+    let place = |m: &mut Mixer, slot, uid: Option<&str>| {
+        m.apply(
+            C::Place {
+                at: at(0, slot),
+                uid: uid.map(Into::into),
+            },
+            &st,
+        )
+    };
+    // a mic (vocal) strip keeps Hear
+    place(&mut m, 0, Some("VST3-t3k"));
+    m.apply(C::Listen { strip: s, on: true }, &st);
+    place(&mut m, 0, None);
+    assert!(m.vm().strips[0].listen);
+    m.apply(C::LowLatency { strip: s, on: true }, &st);
+    place(&mut m, 0, Some("VST3-t3k"));
+    place(&mut m, 1, Some("amp"));
+    place(&mut m, 2, Some("VST3-fuzz"));
+    place(&mut m, 2, None);
+    place(&mut m, 0, None);
+    assert!(m.vm().strips[0].listen, "an amp is still there");
+    let out = place(&mut m, 1, None);
+    assert!(!m.vm().strips[0].listen, "amp None: Hear off");
+    assert!(out.contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
+}

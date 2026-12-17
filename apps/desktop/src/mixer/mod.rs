@@ -38,6 +38,12 @@ const RED: u32 = 0x00f3_8ba8;
 const BLUE: u32 = 0x0089_b4fa;
 /// The meters' rate (ADR-026).
 const FRAME: Duration = Duration::from_millis(33);
+/// Today's converter clip: the raw input at −0.1 dBFS or more, before the trim.
+const CLIP_RAW: f32 = 0.988_553;
+/// How long a strip's Trim slot says Clipping after the last one, and how often a screen reader hears it at most.
+const CLIP_HOLD: Duration = Duration::from_secs(5);
+/// What the trim's popover says while the interface clips (today's).
+pub(crate) const CLIP_SAY: &str = "Your interface's input is clipping before the app: turn its gain knob down (or the mic level in your computer's sound settings).";
 
 /// What opening the mixer needs: the mixer task's ends and the app's engine.
 #[derive(Clone)]
@@ -111,6 +117,9 @@ pub struct MixerWindow {
     engine: Arc<Engine>,
     pub(crate) meters: Vec<Meter>,
     pub(crate) inputs: Vec<f64>,
+    /// When each strip's input last clipped (before its trim), and when that was last said.
+    clips: Vec<Option<Instant>>,
+    clip_said: Option<Instant>,
     /// The gain each strip's Auto level applies now, dB.
     pub(crate) auto_db: Vec<f32>,
     pub(crate) master: Meter,
@@ -137,7 +146,7 @@ pub struct MixerWindow {
     scenes: Option<scenes::Scenes>,
     /// Save a strip preset with its fader, pan, name and colour.
     pub(crate) looks: bool,
-    /// What the last strip move said, for screen readers.
+    /// What was last said for screen readers (a strip move, a clip).
     moved: Option<String>,
     /// Dropouts the engine counted since the window opened, the engine's last raw count, and how many were
     /// acknowledged (a tap on the warning).
@@ -296,6 +305,8 @@ impl MixerWindow {
             engine: w.engine,
             meters: vec![Meter::default(); n],
             inputs: vec![meter::SILENT_DB; n],
+            clips: vec![None; n],
+            clip_said: None,
             auto_db: vec![0.0; n],
             master: Meter::default(),
             reduction: 0.0,
@@ -497,6 +508,21 @@ impl MixerWindow {
             m.feed(*p, now, calm);
         }
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
+        self.clips.resize(levels.inputs.len(), None);
+        for (c, p) in self.clips.iter_mut().zip(&levels.inputs) {
+            if *p >= CLIP_RAW {
+                *c = Some(now);
+            }
+        }
+        if let Some(i) = self.clips.iter().position(|c| *c == Some(now))
+            && self.clip_said.is_none_or(|t| now - t >= CLIP_HOLD)
+        {
+            self.clip_said = Some(now);
+            self.say(
+                format!("Input {} is clipping: turn your interface's gain knob down.", i + 1),
+                cx,
+            );
+        }
         self.auto_db = levels.auto_db;
         self.master.feed(levels.call, now, calm);
         self.reduction = levels.protect_db;
@@ -522,14 +548,19 @@ impl MixerWindow {
         if self.vm.strips.get(to).is_some_and(|t| t.id == id) {
             return; // dropped where it was
         }
-        self.moved = Some(format!(
-            "{} moved to place {} of {}.",
-            s.name,
-            to + 1,
-            self.vm.strips.len()
-        ));
+        let text = format!("{} moved to place {} of {}.", s.name, to + 1, self.vm.strips.len());
         self.send(MixerCommand::Move { strip: id, to });
-        // the line is for a screen reader to catch once: it goes after a few seconds (unless a newer move replaced it)
+        self.say(text, cx);
+    }
+
+    /// Strip `i`'s input clipped before its trim within the hold: its Trim slot says Clipping.
+    pub(crate) fn clipping(&self, i: usize, now: Instant) -> bool {
+        (self.clips.get(i).copied().flatten()).is_some_and(|t| now.duration_since(t) < CLIP_HOLD)
+    }
+
+    /// A status line for a screen reader to catch once: it goes after a few seconds (unless a newer one replaced it).
+    fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.moved = Some(text);
         let said = self.moved.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
