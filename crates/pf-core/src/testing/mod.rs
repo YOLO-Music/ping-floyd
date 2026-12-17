@@ -1,6 +1,7 @@
 //! In-memory fakes of the platform traits (ADR-021), so the session is tested without sockets or real time.
 //! Run tests with `#[tokio::test(start_paused = true)]`: time then jumps to the next timer when everything is idle.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -218,4 +219,22 @@ pub fn seal(key: &str, name: &str, plain: &str) -> String {
 /// A sealed secret opened, or `None` (another key, another setting's, not sealed).
 pub fn open(key: &str, name: &str, sealed: &str) -> Option<String> {
     crate::account::seal::open(key, name, sealed)
+}
+
+/// A [`ReadStore`](crate::ReadStore) in memory, shared between clones, so a test can see what was saved and start a
+/// second "launch" from it.
+#[derive(Clone, Default)]
+pub struct MemReads(Arc<Mutex<BTreeMap<String, BTreeMap<String, pf_proto::Ms>>>>);
+
+impl crate::ReadStore for MemReads {
+    fn load(&self, url: &crate::RoomUrl) -> BTreeMap<String, pf_proto::Ms> {
+        self.0
+            .lock()
+            .map_or_default(|m| m.get(&url.0).cloned().unwrap_or_default())
+    }
+    fn save(&self, url: &crate::RoomUrl, reads: &BTreeMap<String, pf_proto::Ms>) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(url.0.clone(), reads.clone());
+        }
+    }
 }

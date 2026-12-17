@@ -27,6 +27,7 @@ actions!(
         Paste,
         Cut,
         Copy,
+        Submit,
     ]
 );
 
@@ -62,15 +63,19 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(MOD_X, Cut, Some("TextInput")),
         KeyBinding::new("home", Home, Some("TextInput")),
         KeyBinding::new("end", End, Some("TextInput")),
+        KeyBinding::new("enter", Submit, Some("TextInput")),
     ]);
 }
 
 type OnChange = Box<dyn Fn(&str, &mut Window, &mut App)>;
+type OnSubmit = Box<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// A single-line text field with IME support.
 pub struct TextInput {
     label: SharedString,
     on_change: Option<OnChange>,
+    on_submit: Option<OnSubmit>,
+    secret: bool,
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
@@ -88,6 +93,8 @@ impl TextInput {
         Self {
             label: label.into(),
             on_change: None,
+            on_submit: None,
+            secret: false,
             focus_handle: cx.focus_handle(),
             content: "".into(),
             placeholder: placeholder.into(),
@@ -105,6 +112,34 @@ impl TextInput {
     pub fn on_change(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Box::new(f));
         self
+    }
+
+    /// Calls `f` with the text when Enter is pressed.
+    #[must_use]
+    pub fn on_submit(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_submit = Some(Box::new(f));
+        self
+    }
+
+    /// Shows dots instead of the text and keeps it from the accessibility tree and the clipboard (a password).
+    #[must_use]
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
+
+    /// Replaces the text (without calling `on_change`) and puts the cursor at its end.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.content = text.to_string().into();
+        self.selected_range = text.len()..text.len();
+        self.marked_range = None;
+        cx.notify();
+    }
+
+    fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &self.on_submit {
+            f(&self.content, window, cx);
+        }
     }
 
     fn changed(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -211,14 +246,14 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.secret && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.secret && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -532,7 +567,14 @@ impl Element for TextElement {
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), hsla(0., 0., 0., 0.2))
         } else {
-            (content, style.color)
+            (
+                if input.secret {
+                    "*".repeat(content.len()).into()
+                } else {
+                    content
+                },
+                style.color,
+            ) // one star per byte keeps the offsets
         };
 
         let run = TextRun {
@@ -647,10 +689,17 @@ impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
-            .id("text-field")
+            .id(ElementId::NamedChild(
+                std::sync::Arc::new("text-field".into()),
+                self.label.clone(),
+            ))
             .role(gpui::Role::TextInput)
             .aria_label(self.label.clone())
-            .aria_value(self.content.clone())
+            .aria_value(if self.secret {
+                SharedString::default()
+            } else {
+                self.content.clone()
+            })
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
@@ -667,6 +716,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::submit))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
