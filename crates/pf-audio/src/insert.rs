@@ -6,7 +6,7 @@ use crate::Planar;
 /// `pf-desktop` (`pf-plugins` depends on nothing of ours, ADR-020). Called on the audio thread,
 /// so ADR-032's rules apply to every method.
 pub trait Insert: Send {
-    /// Processes one block in place.
+    /// Processes one block in place, of any size up to [`crate::MAX_BLOCK`] frames.
     fn process(&mut self, audio: &mut Planar<'_>);
 
     /// Frames of delay this insert adds, for the strip's latency compensation.

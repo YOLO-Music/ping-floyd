@@ -160,12 +160,22 @@ impl Backend for Asio {
     }
 }
 
-/// Counts what the driver reports: overloads and lost sync as dropouts, a new rate as a rate change.
+/// Counts what the driver reports: overloads and lost sync as dropouts, a new rate as a rate change;
+/// a reset request ends the stream.
 fn listener(counters: Arc<Counters>) -> impl Fn(AsioDriverEvent) -> bool + Send + Sync + 'static {
     move |event| match event {
         AsioDriverEvent::SampleRateChanged(_) => {
             counters.rate_changes.fetch_add(1, Relaxed);
             false
+        }
+        // An unplug, or a change in the driver's own control panel: most drivers stop calling
+        // back until the host recreates the buffers, so the stream has ended.
+        AsioDriverEvent::Message {
+            selector: AsioMessageSelectors::kAsioResetRequest,
+            ..
+        } => {
+            counters.reset.store(true, Relaxed);
+            true
         }
         AsioDriverEvent::Message {
             selector: AsioMessageSelectors::kAsioOverload | AsioMessageSelectors::kAsioResyncRequest,
@@ -199,6 +209,10 @@ impl Stream for AsioStream {
 
     fn reported_latency_frames(&self) -> Option<u32> {
         self.latency
+    }
+
+    fn ended(&self) -> Option<Error> {
+        self.counters.ended()
     }
 }
 
