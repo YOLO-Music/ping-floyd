@@ -11,6 +11,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { BUILTIN } from '../src/room-effects.js';
+import { rules } from './rules.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
@@ -124,6 +125,10 @@ async function page(phone) {
   });
   // the message cue is two oscillators: the test counts what was scheduled, never hears it
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__osc = 0; const co = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { __osc++; return co.call(this); };` });
+  // the call's cues are built with `new OscillatorNode`: counted the same way, never heard. A refused camera, on request.
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__oscn = 0; const O = OscillatorNode; window.OscillatorNode = class extends O { constructor(...a) { super(...a); __oscn++; } }; window.__refuse = 0; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (c) => (c?.video && __refuse > 0 && __refuse-- ? Promise.reject(new DOMException('Permission denied', 'NotAllowedError')) : gum(c)); window.__ctx = []; const AC = AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); __ctx.push(this); } }; window.__amber = false; new MutationObserver(() => { if (document.querySelector('.voice-bar.connecting')) __amber = true; }).observe(document, { subtree: true, attributes: true, childList: true });`
+  });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
   if (phone) {
     // an iPhone: friends play through Web Audio (the loudspeaker), the Speaker button switches to the earpiece
@@ -162,6 +167,7 @@ const join = (p, room, name) =>
     $('.join-card button.primary').click()`);
 
 try {
+  rules(check);
   const room = `web${Date.now().toString(36)}`;
   const a = await page(true);
   const b = await page(false);
@@ -273,15 +279,81 @@ try {
   check('web call: five lossy polls show the chip "losing packets: try High." (round trip in its tooltip)', await b.until(`return $('.loss-hint')?.textContent.trim() === 'Audio to friends is losing packets: try High.' && $('.loss-hint').title === 'Round trip to friends: 50 ms'`, 25000), await b.evaluate(`return $('.loss-hint')?.outerHTML ?? 'none'`));
   await b.evaluate(`RTCPeerConnection.prototype.getStats = window.__realStats`);
   check('web call: a good poll clears the chip', await b.until(`return !$('.loss-hint')`, 15000));
-  // the camera (a fake device only): A turns it on, B sees A's tile show a video with frames; off, it goes
-  await a.tap('.voice-bar .cam');
+  // --- Calls (#1125): the cues, Audio quality, delays, call states ---
+  check('cues: B joining plays the knock on A (three thumps scheduled on Web Audio), never a sound', await a.until(`return __oscn === 3`), await a.evaluate(`return __oscn`));
+  check('call states: the voice bar went amber while B was connecting, and clears once it is up', (await a.evaluate(`return __amber`)) && (await a.until(`return !$('.voice-bar.connecting')`)));
+  check('call grid: a tile per person tinted in their colour, "(you)" on yours', await a.evaluate(`return $$('.tile').length === 2 && $$('.tile').every((t) => /^#/.test(t.style.getPropertyValue('--tc'))) && $('.tile .you')?.textContent.trim() === '(you)'`), await a.evaluate(`return $$('.tile').map((t) => t.style.cssText + '|' + (t.querySelector('.you')?.textContent ?? '')).join(' ; ')`));
+  check('call states: with a friend here there is no "Waiting for friends"', await a.evaluate(`return !$('.waiting')`));
+  const oscMute = await a.evaluate(`return __oscn`);
+  await a.tap('.voice-bar button:nth-child(1)'); // Mute
+  check('cues: Mute blips (two notes)', await a.until(`return __oscn === ${oscMute} + 2`), await a.evaluate(`return __oscn`));
+  await a.tap('.voice-bar button:nth-child(1)'); // Unmute
+  check('cues: Unmute blips (two notes)', await a.until(`return __oscn === ${oscMute} + 4`), await a.evaluate(`return __oscn`));
+  await a.tap('.voice-bar button:nth-child(2)'); // Deafen
+  check('cues: Deafen blips (three notes)', await a.until(`return __oscn === ${oscMute} + 7`), await a.evaluate(`return __oscn`));
+  await a.tap('.voice-bar button:nth-child(1)'); // Mute while deafened
+  await sleep(600);
+  check('cues: none while deafened (Mute makes no blip)', (await a.evaluate(`return __oscn`)) === oscMute + 7);
+  await a.tap('.voice-bar button:nth-child(1)'); // Unmute while deafened
+  await a.tap('.voice-bar button:nth-child(2)'); // Undeafen
+  check('cues: Undeafen blips again (three notes)', await a.until(`return __oscn === ${oscMute} + 10`), await a.evaluate(`return __oscn`));
+  // Audio quality on B (a computer): Max is the default; High and Data saver set each sender's bitrate
+  const bitrate = `const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.getSenders().find((x) => x.track?.kind === 'audio').getParameters().encodings[0].maxBitrate`;
+  await b.evaluate(`$('.top [aria-label="More"]').click()`);
+  await b.until(`return !!$('.sheet')`);
+  await b.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
+  check('Audio quality: Max, High and Data saver are a segment (no dropdown), Max pressed', await b.until(`const g = $('[aria-label="Audio quality"]'); return !!g && [...g.querySelectorAll('button')].map((x) => x.textContent).join() === 'Max,High,Data saver' && g.querySelector('[aria-pressed=true]').textContent === 'Max'`));
+  check('Audio quality Max: speech goes out at 128 kbps', await b.until(`${bitrate} === 128000`), String(await b.evaluate(bitrate)));
+  await b.evaluate(`$$('[aria-label="Audio quality"] button').find((x) => x.textContent === 'High').click()`);
+  check('Audio quality High: 96 kbps, kept per device', (await b.until(`${bitrate} === 96000`)) && (await b.evaluate(`return localStorage.audioQuality === 'High'`)));
+  await b.evaluate(`$$('[aria-label="Audio quality"] button').find((x) => x.textContent === 'Data saver').click()`);
+  check('Audio quality Data saver: 64 kbps', await b.until(`${bitrate} === 64000`));
+  await b.evaluate(`$$('[aria-label="Audio quality"] button').find((x) => x.textContent === 'Max').click()`);
+  check('Audio quality Max again: 128 kbps', await b.until(`${bitrate} === 128000`));
+  await b.key('Escape');
+  await b.until(`return !$('.sheet')`);
+  // delays: pf-wasm reads the selected pair every 2 s
+  check("the voice list and the call tile show a friend's delay with bars", await b.until(`return /^\\d+ ms$/.test($('.in-voice-list .delay')?.textContent.trim() ?? '') && !!$('.tile .delay .bars')`, 15000), await b.evaluate(`return $('.in-voice-list')?.textContent ?? ''`));
+  check("the delay's tooltip splits it into RTT/2, buffer and packet", await b.evaluate(`return /^\\d+ ms \\(RTT\\/2 \\d+ \\+ buffer 0 \\+ packet 10\\)$/.test($('.tile .delay').title)`), await b.evaluate(`return $('.tile .delay')?.title`));
+  await sleep(5000);
+  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  check("the person card graphs a friend's delay over the last 2 minutes (low, avg, high); a local line has no jam tip", await b.until(`return !!$('.sheet .delay-graph svg polyline') && /^Last 2 min: low \\d+, avg \\d+, high \\d+ ms$/.test($('.delay-graph .hint').textContent) && !$('.jam-tip')`, 15000), await b.evaluate(`return $('.sheet')?.textContent ?? ''`));
+  check('the card has no Ring for someone already in your channel', await b.evaluate(`return !$('.sheet .ring-btn')`));
+  await b.key('Escape');
+  await b.until(`return !$('.sheet')`);
+  // the camera (a fake device only): the dialog previews it, Turn on sends it; off, it goes
+  const camDialog = async () => {
+    await a.tap('.voice-bar .cam');
+    return a.until(`return !!$('dialog.sheet[aria-label=Camera]')`);
+  };
+  await camDialog();
+  check('Camera: a dialog with a live preview, Front / Back as a segment, resolution as chips (720p pressed)', await a.until(`const d = $('dialog.sheet[aria-label=Camera]'); const v = d.querySelector('video'); const g = (sel) => [...d.querySelectorAll(sel + ' button')].map((x) => x.textContent + (x.ariaPressed === 'true' ? '*' : '')).join(); return !!v && v.videoWidth > 0 && g('[role=group][aria-label=Camera]') === 'Front*,Back' && g('[role=group][aria-label=Resolution]') === '360p,720p*,1080p'`, 15000), await a.evaluate(`return $('dialog.sheet[aria-label=Camera]')?.textContent ?? ''`));
+  await a.evaluate(`$$('dialog.sheet[aria-label=Camera] [aria-label=Resolution] button').find((x) => x.textContent === '360p').click()`);
+  check('Camera: a resolution chip opens the preview again at that size (kept per device)', await a.until(`const v = $('dialog.sheet[aria-label=Camera] video'); return localStorage.camRes === '360' && !!v && v.videoWidth === 640 && v.videoHeight === 360`, 15000), await a.evaluate(`const v = $('dialog.sheet[aria-label=Camera] video'); return v ? v.videoWidth + 'x' + v.videoHeight : 'none'`));
+  await a.tap('dialog.sheet[aria-label=Camera] .primary');
   check('Camera on: A shows its own preview, B receives the camera', (await a.until(`return !!$('.tile video.mine')`)) && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000)));
   check('the camera button is a Lucide icon, pressed while on', await a.evaluate(`const c = $('.voice-bar .cam'); return c.getAttribute('aria-pressed') === 'true' && !!c.querySelector('svg')`));
-  await a.tap('.voice-bar .cam');
+  // a live switch (Flip): the same tile and the same call, no renegotiation; a refusal puts the camera back
+  await b.evaluate(`window.__tile = $('.tile video:not(.mine)'); window.__tile.dataset.kept = '1'; window.__t0 = window.__tile.currentTime`);
+  const sdp0 = await a.evaluate(`return __pcs.find((p) => p.connectionState === 'connected').localDescription.sdp`);
+  check('Flip: a button on your own tile on a phone', await a.evaluate(`return !!$('.tile .flip')`));
+  await a.tap('.tile .flip');
+  check('Flip: the camera swaps (Back), friends keep the tile and keep getting frames, the call is not renegotiated', (await a.until(`return localStorage.camFacing === 'environment' && !!$('.tile video.mine')?.srcObject?.active`, 10000)) && (await b.until(`return window.__tile.isConnected && window.__tile.dataset.kept === '1' && window.__tile.currentTime > window.__t0`, 10000)) && (await a.evaluate(`return __pcs.find((p) => p.connectionState === 'connected').localDescription.sdp`)) === sdp0);
+  await a.evaluate(`window.__refuse = 1`);
+  await a.tap('.tile .flip');
+  check('Flip refused: a notice says so, the previous camera comes back and keeps going, the choice is not changed', (await a.until(`return /Camera: .*denied/i.test($('.toast')?.textContent ?? '') && localStorage.camFacing === 'environment'`, 10000)) && (await a.until(`const v = $('.tile video.mine'); return !!v?.srcObject?.getVideoTracks().some((t) => t.readyState === 'live')`, 10000)) && (await b.until(`return window.__tile.isConnected && window.__tile.videoWidth > 0`)), await a.evaluate(`return $('.toast')?.textContent ?? ''`));
+  await a.tap('.tile .flip'); // back to Front
+  await a.until(`return localStorage.camFacing === 'user'`);
+  await camDialog();
+  check('Camera dialog while live: the choices switch in place and Turn off is there', await a.until(`const d = $('dialog.sheet[aria-label=Camera]'); return !!d.querySelector('.stop') && !!d.querySelector('video')?.srcObject`));
+  await a.tap('dialog.sheet[aria-label=Camera] .stop');
   check('Camera off: the friend goes back to the avatar, the light goes out', (await b.until(`return !$('.tile video')`, 10000)) && (await a.evaluate(`return !$('.tile video')`)));
-  await a.tap('.voice-bar .cam');
+  await camDialog();
+  await a.until(`return $('dialog.sheet[aria-label=Camera] video')?.videoWidth > 0`, 15000);
+  await a.tap('dialog.sheet[aria-label=Camera] .primary');
   check('Camera on a second time: B receives it again', await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000));
-  await a.tap('.voice-bar .cam');
+  await camDialog();
+  await a.tap('dialog.sheet[aria-label=Camera] .stop');
   await b.until(`return !$('.tile video')`, 10000);
   // the screen share (#978; a fake screen only, never kept): the iPhone has none to send, B shares, A watches it
   await a.tap('.voice-bar .share-btn');
@@ -294,6 +366,19 @@ try {
   await b.tap('.share .primary');
   check('Screen share: B shares (its preview plays, the bar button is pressed, Stop share shows)', (await b.until(`const v = $('.share video.mine'); return !!v && v.videoWidth > 0 && !!$('.share .stop')`, 15000)) && (await b.evaluate(`return $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'true'`)));
   check('Screen share: A is told who shares (a dot on its bar button)', await a.until(`return $('.voice-bar .share-btn').classList.contains('dot')`, 10000));
+  check('LIVE: a red tag on the sharer (voice list), and a card on the call with Watch', (await b.until(`return !!$('.in-voice-list .live-tag')`)) && (await a.until(`return !!$('.tile .live-tag') && !!$('.stage-card .live-tag') && !!$('.stage-card .primary')`)));
+  await a.tap('.stage-card .primary');
+  check('Share fills the call area: the share (frames, contained, never cropped) above, the tiles a strip under it', await a.until(`const v = $('.stage-share video'); const g = $('.call .grid'); return !!v && v.videoWidth > 0 && getComputedStyle(v).objectFit === 'contain' && $('.call').classList.contains('sharing') && getComputedStyle(g).display === 'flex' && v.getBoundingClientRect().bottom <= g.getBoundingClientRect().top + 1`, 15000), await a.evaluate(`return $('.call')?.className`));
+  check('Picture-in-picture: its button is there where the browser has it', await a.evaluate(`return !!$('.stage-share .pip') === (document.pictureInPictureEnabled === true) && !!$('.stage-share [aria-label="Full screen"]')`));
+  await a.tap('.stage-share figcaption > .stage-tools button:last-child');
+  check('Stop watching on the stage: the card is back', await a.until(`return !$('.stage-share') && !!$('.stage-card .primary')`));
+  await a.tap('.tab:nth-child(1)');
+  check('phone: on the Chat tab the share is one line over the chat until Watch', await a.until(`const c = $('.stage.compact .stage-card'); return !!c && !!$('.messages') && c.getBoundingClientRect().bottom <= $('.messages').getBoundingClientRect().top + 1`));
+  await a.tap('.stage.compact .stage-card .primary');
+  check('phone: after Watch the share plays above the chat, under 34% of the screen', await a.until(`const v = $('.stage.compact video'); return !!v && v.videoWidth > 0 && v.getBoundingClientRect().height <= innerHeight * 0.34 + 1 && v.getBoundingClientRect().bottom <= $('.messages').getBoundingClientRect().top + 1`, 15000));
+  await a.tap('.stage.compact figcaption > .stage-tools button:last-child');
+  await a.until(`return !$('.stage.compact video')`);
+  await a.tap('.tab:nth-child(2)');
   await a.tap('.voice-bar .share-btn');
   check("Screen share: A's sheet has a chip for B, not watched yet", await a.until(`const c = $('.share ul[aria-label=Sharing] .chip'); return !!c && c.getAttribute('aria-pressed') === 'false' && !$('.share video')`));
   await a.tap('.share ul[aria-label=Sharing] .chip');
@@ -310,6 +395,12 @@ try {
   check('Screen share: Stop share ends it for the friend too', (await b.until(`return !!$('.share .primary') && $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'false'`)) && (await a.until(`return !$('.voice-bar .share-btn').classList.contains('dot')`, 10000)));
   await b.key('Escape');
   // the mixer card (phone): A's own mic meter moves with the fake beep; Friends has B's dB fader and Mute for me
+  const live = `return __ctx.filter((c) => c.state !== 'closed').length`;
+  const idle = await a.evaluate(live);
+  await a.tap('.voice-bar .mixer-btn');
+  check("Mixer: opening it wakes the mic's meter (one more audio context)", await a.until(`${live.replace('return ', 'return (')}) === ${idle + 1}`), `${idle} -> ${await a.evaluate(live)}`);
+  await a.key('Escape');
+  check('Mixer: closed, the meter sleeps (its audio context is closed)', await a.until(`${live.replace('return ', 'return (')}) === ${idle}`), `${idle} -> ${await a.evaluate(live)}`);
   await a.tap('.voice-bar .mixer-btn');
   check('Mixer: a sheet with Inputs and Friends segments and a To call card', await a.until(`return !!$('dialog.sheet[aria-label=Mixer] .seg') && !!$('.mixer .card[aria-label="To call"]')`));
   await a.evaluate(`window.__ramps = 0; const o = AudioParam.prototype.setTargetAtTime; AudioParam.prototype.setTargetAtTime = function (...x) { __ramps++; return o.apply(this, x); }`);
@@ -320,6 +411,14 @@ try {
   check('Mixer: moving Trim while it is on ramps the gain (no click)', await a.until(`return __ramps > 0 && $('.mixer .card output').textContent === '+9.0 dB'`));
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check('Mixer: with Trim on, the voice still flows to the friend', (await flow(b)).recv > 50);
+  await a.evaluate(`const r = $('.mixer #trim'); r.value = 24; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check("Mixer: a clip warning when the mic's peak hits full scale (the fake beep at +24 dB), and the meter turns red", await a.until(`return /^Clipping/.test($('.mixer .clip-warning')?.textContent.trim() ?? '') && !!$('.mixer .meter.clip')`, 10000));
+  await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await a.evaluate(`$('.mixer .toggle').click()`);
+  check('Mixer: Auto level is a toggle; the Trim fader follows the rider (-12 to +24 dB) and is off, the manual Trim is kept', await a.until(`const o = $('.mixer .card output'); const v = parseFloat(o.textContent); return $('.mixer .toggle').getAttribute('aria-pressed') === 'true' && $('.mixer #trim').disabled && v !== 12 && v >= -12 && v <= 24 && localStorage.trim === '12' && localStorage.autoLevel === 'on'`, 15000), await a.evaluate(`return $('.mixer .card output').textContent`));
+  check('Mixer: with Auto level on, the voice still flows to the friend', (await flow(b)).recv > 50);
+  await a.evaluate(`$('.mixer .toggle').click()`);
+  check('Mixer: Auto level off brings the manual Trim back (+12.0 dB)', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && !$('.mixer #trim').disabled && localStorage.autoLevel === 'off'`));
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Scenes').click()`);
   check('Mixer: Scenes starts empty, with a name box and Save current', await a.until(`return $('.mixer .chips .empty')?.textContent.includes('No scenes') && !!$('.mixer input[aria-label="Scene name"]')`));
   await a.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'Loud'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
@@ -526,6 +625,34 @@ try {
   await a.until(`return !!$('.sheet .sheet-title')`);
   await a.evaluate(`$$('.chip').find((c) => c.textContent.includes('Unmute')).click()`);
   check('Unmute lifts the mute', await a.until(`return !Object.keys(localStorage).some((k) => k.startsWith('mute:'))`));
+
+  // --- Ring a friend (#1125): A is alone in voice and waits; A leaves, B joins and rings A (away, with permission) ---
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await a.evaluate(`document.hasFocus = () => false; dispatchEvent(new Event('blur'))`); // away again
+  await a.tap('.tab:nth-child(2)');
+  check('call states: alone, the call says "Waiting for friends to join…"', await a.until(`return $('.waiting')?.textContent === 'Waiting for friends to join…'`));
+  const oscA = await a.evaluate(`return __oscn`);
+  await a.evaluate(`$('.voice-bar .leave').click()`);
+  check('cues: leaving voice blips (three notes), and nobody else is announced', await a.until(`return __oscn === ${oscA} + 3 && !$('.voice-bar')`), await a.evaluate(`return __oscn`));
+  await b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  await b.until(`return !!$('.voice-card.picked .join-voice')`);
+  await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
+  await b.until(`return !!$('.voice-bar')`);
+  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  check('Ring: the card offers Ring while you are in voice and they are not in your channel', await b.until(`return !!$('.sheet .ring-btn') && !$('.sheet .ring-btn').disabled`));
+  const oscRing = await a.evaluate(`return __oscn`);
+  await b.evaluate(`$('.sheet .ring-btn').click()`);
+  check('Ring: the friend gets a dialog (Join, Decline) and the ringtone is scheduled (a trill every 3 s for 20 s)', (await a.until(`const d = $('dialog.sheet[aria-label=Ring]'); return !!d && /bob is ringing you/.test(d.textContent) && [...d.querySelectorAll('button')].map((x) => x.textContent).join() === 'Join,Decline'`)) && (await a.until(`return __oscn === ${oscRing} + 70`)), await a.evaluate(`return __oscn - ${oscRing}`));
+  check('Ring while away: a silent system notification through the service worker', await a.until(`return __notes.some((n) => /bob is ringing you/.test(n.title) && n.silent === true && n.viaSW === true && /Join them in/.test(n.body))`), await a.evaluate(`return JSON.stringify(__notes.slice(-2))`));
+  check('Ring limits: the Ring button waits (Ringing…) so one friend is not rung twice in 30 s', await b.until(`return $('.sheet .ring-btn').disabled && /Ringing/.test($('.sheet .ring-btn').textContent)`));
+  await a.tap('dialog.sheet[aria-label=Ring] .primary');
+  check("Ring: Join puts her in the caller's voice channel and stops the ring", (await a.until(`return !$('dialog.sheet[aria-label=Ring]') && !!$('.voice-bar')`, 15000)) && (await b.until(`return $$('.tile').length === 2`, 15000)));
+  await b.key('Escape');
+  await b.evaluate(`$('.voice-bar .leave').click()`);
+  await a.until(`return !!$('.waiting')`, 15000);
+  await a.evaluate(`document.hasFocus = () => true; dispatchEvent(new Event('focus'))`);
+
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
 
@@ -562,10 +689,15 @@ try {
   const uploaded = await fetch(`${SITE}/room/${room}/jam/${ticket}`, { method: 'POST', body: wav });
   check('(fixture) a take uploaded to the room', uploaded.ok, String(uploaded.status));
   check('a song someone else made shows in the list with its track', await a.until(`return /Fixture/.test($('.songs').textContent) && /1 track ·/.test($('.songs').textContent)`, 10000), await a.evaluate(`return $('.songs')?.textContent`));
-  await clickText(a, '.song-row', 'Fixture');
+  check('phone: a song row has a more button and a finger-sized row (tablet touch targets)', await a.evaluate(`const r = $$('.song-li').find((l) => l.textContent.includes('Fixture')); const b = r.querySelector('.more'); return !!b && b.getBoundingClientRect().width >= 44 && r.querySelector('.song-row').getBoundingClientRect().height >= 56`));
+  await a.evaluate(`$$('.song-li').find((l) => l.textContent.includes('Fixture')).querySelector('.more').click()`);
+  check('phone: the more button opens the song in a bottom sheet (its facts and Open)', await a.until(`const d = $('dialog.sheet'); return !!d && /Fixture/.test(d.textContent) && /1 track/.test(d.textContent) && !!$$('.sheet .rows button').find((x) => x.textContent.trim() === 'Open') && d.getBoundingClientRect().bottom >= innerHeight - 1`), await a.evaluate(`return $('.sheet')?.textContent ?? ''`));
+  await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim() === 'Open').click()`);
   check('the song view lists the track; its takes open under it', await a.until(`return $('.song h2')?.textContent === 'Fixture' && /Bass/.test($('.tracks').textContent)`, 10000));
   await click(a, '.track-row');
-  check('a track lists its takes (who, when, how long)', await a.until(`return /kim/.test($('.takes').textContent) && /0:03/.test($('.takes').textContent)`));
+  check('a track lists its takes (who, when, how long), on a phone in a bottom sheet', await a.until(`return !!$('dialog.sheet .takes') && /kim/.test($('.takes').textContent) && /0:03/.test($('.takes').textContent) && $('dialog.sheet').getBoundingClientRect().bottom >= innerHeight - 1`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
   await a.tap('.transport button.primary');
   check('Play: the mix plays and the playhead moves', await a.until(`return $('.transport button.primary').getAttribute('aria-label') === 'Pause' && parseFloat($('.playhead').value) > 0.3`, 12000), await a.evaluate(`return [$('.transport button.primary').getAttribute('aria-label'), $('.playhead').value, $('.lcd').textContent, $('.song .warn')?.textContent].join(' | ')`));
   await a.tap('.transport button.primary');
@@ -1004,19 +1136,42 @@ try {
   check('Rename: friends see the new name', await b.until(`return $$('.members .person').some((p) => p.textContent.includes('cy2'))`));
   await c.key('Escape');
 
+  // other rooms stay live (#1125): C leaves for a second room; B's message in the first lights its pill, an @mention counts
+  const room2 = `${room}b`;
+  await c.evaluate(`$('.room-icon.add').click()`);
+  await c.until(`return !!$('.join-card input')`);
+  await join(c, room2, 'cy');
+  const pill = (sel) => `const r = $$('.room-icon').find((x) => (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)}) && !x.classList.contains('here')); return !!r && ${sel}`;
+  check('other rooms: C is in the second room, the first stays on the rail with no pill yet', (await c.until(`return !!$('.tabs') && $$('.room-icon.here').length === 1`, 15000)) && (await c.evaluate(pill(`!r.querySelector('.room-unread')`))));
+  await say('lite ping');
+  check('other rooms: a message in the first room lights its unread pill on the rail (the room stays live)', await c.until(pill(`!!r.querySelector('.room-unread') && /unread/.test(r.getAttribute('aria-label'))`), 20000));
+  await say('@cy hello');
+  check('other rooms: an @mention shows its count', await c.until(pill(`r.querySelector('.room-mentions')?.textContent === '1'`), 20000), await c.evaluate(pill(`r.textContent`)));
+  await c.evaluate(`$$('.room-icon').find((x) => !x.classList.contains('here') && (x.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(room)})).click()`);
+  check('other rooms: opening it joins it (the pill is gone, the second room is now the live one)', await c.until(`return $('.room-icon.here')?.getAttribute('aria-label') === ${JSON.stringify(room)} && !$('.room-unread')`, 20000), await c.evaluate(`return $$('.room-icon').map((x) => x.getAttribute('aria-label') + (x.classList.contains('here') ? '*' : '') + '|' + x.textContent).join(' ; ') + ' || ' + ($('.toast')?.textContent ?? '') + ' || ' + ($('.pill')?.textContent ?? '')`));
+  await c.key('Escape');
+
   // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
   fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));
   await a.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
   check('web app: a new deploy during a call shows "New version. Tap to reload"', await a.until(`return $('.web-update')?.textContent === 'New version. Tap to reload'`));
   await b.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
   check('web app: a new deploy out of a call reloads and rejoins', await b.until(`return $('meta[name=build]').content === 'two' && !!$('.top')`, 20000));
+  check("What's new: the update shows a quiet pill by the room's name (a first visit showed none); it opens the release notes and goes once seen", (await b.until(`return !!$('.whats-new .chip')`, 15000)) && (await a.evaluate(`return !$('.whats-new')`)));
+  await b.evaluate(`$('.whats-new .chip').click()`);
+  check("What's new: the notes are the newest release as a list", await b.until(`return $$('dialog.sheet .notes li').length > 0 && /^\\d+\\.\\d+\\.\\d+/.test($('.whats-new-rel h3').textContent) && !$('.whats-new')`, 10000), await b.evaluate(`return $('.sheet')?.textContent.slice(0, 120) ?? ''`));
+  await b.key('Escape');
 
-  // reconnect: the room server restarts mid-session
+  // reconnect: the room server restarts mid-session; an open mixer stays open
+  await a.tap('.voice-bar .mixer-btn');
+  await a.until(`return !!$('dialog.sheet[aria-label=Mixer]')`);
   stop(wr);
   check('a dropped room server shows Reconnecting…', await a.until(`return !!$('.pill')`, 20000));
   wr = wrangler();
   await up(SITE);
   check('…and the page rejoins by itself, still in voice', await a.until(`return !$('.pill') && !!$('.voice-bar')`, 70000));
+  await sleep(4000);
+  check('…and the mixer is still open (a reconnect is not a leave)', await a.evaluate(`return !!$('dialog.sheet[aria-label=Mixer]') && !!$('.voice-bar')`));
 
   // --- The account on the web (accounts.md): username and password, the recovery code, Manage, sign out, sign in again.
   // The main test server is open (no private list), so a password account can be made. Secrets stay encrypted on the device. ---

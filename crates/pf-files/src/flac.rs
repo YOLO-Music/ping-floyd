@@ -48,6 +48,16 @@ fn info(rate: u32, channels: usize, n: u64) -> [u8; 8] {
 /// Where a file's length sits: [`FlacStream::finish`]'s bytes go there.
 pub const FLAC_LENGTH_AT: u64 = 18;
 
+/// The frames a FLAC's STREAMINFO says it holds: a take cut off mid-write has every whole frame it wrote.
+pub fn flac_length(path: &std::path::Path) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut head = [0u8; 8];
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(FLAC_LENGTH_AT)).ok()?;
+    f.read_exact(&mut head).ok()?;
+    Some(u64::from_be_bytes(head) & ((1 << 36) - 1))
+}
+
 /// A 24-bit FLAC written as it records (a take): frames as their samples come, so a crash keeps all but the last
 /// frame, and the length written over [`FLAC_LENGTH_AT`] as it grows ([`FlacStream::length`]) and at the end.
 pub struct FlacStream {

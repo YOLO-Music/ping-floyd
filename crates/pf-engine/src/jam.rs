@@ -192,9 +192,8 @@ impl Loader {
 }
 
 fn decode(path: &std::path::Path) -> Option<Audio> {
-    let got = std::fs::read(path)
-        .map_err(|e| e.to_string())
-        .and_then(|b| pf_files::decode_48k(b, path.extension().and_then(|e| e.to_str())).map_err(|e| e.to_string()));
+    // read from disk a packet at a time: the compressed file is never in memory too
+    let got = pf_files::decode_48k_file(path, u32::MAX).map_err(|e| e.to_string());
     match got {
         Ok(ch) if !ch.is_empty() => Some(Arc::new(ch)),
         Ok(_) => None,
@@ -725,7 +724,7 @@ pub(crate) fn recover(path: &Path) {
             error: None,
         },
         |d| JamTakeDone {
-            frames: flac_length(path).unwrap_or(0),
+            frames: pf_files::flac_length(path).unwrap_or(0),
             ..d
         },
     );
@@ -733,15 +732,6 @@ pub(crate) fn recover(path: &Path) {
         eprintln!("jam: {}: {e}", path.display());
     }
     let _ = std::fs::remove_file(rec);
-}
-
-/// The frames a FLAC's STREAMINFO says it holds.
-fn flac_length(path: &Path) -> Option<u64> {
-    let mut head = [0u8; 8];
-    let mut f = std::fs::File::open(path).ok()?;
-    f.seek(SeekFrom::Start(pf_files::FLAC_LENGTH_AT)).ok()?;
-    std::io::Read::read_exact(&mut f, &mut head).ok()?;
-    Some(u64::from_be_bytes(head) & ((1 << 36) - 1))
 }
 
 /// The take writer: empties the rings into the files every [`WRITE_EVERY`], and once told the take is over (and

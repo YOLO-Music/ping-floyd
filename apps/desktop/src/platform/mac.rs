@@ -191,6 +191,7 @@ pub fn permission(what: Permission) -> Access {
         Permission::Mic => pf_mac::media_access(false),
         Permission::Camera => pf_mac::media_access(true),
         Permission::Screen => pf_mac::screen_access(),
+        Permission::Notifications => pf_mac::notifications_access(),
         Permission::LoginItem => match pf_mac::login_item() {
             LoginItem::NeedsApproval => Access::Denied,
             _ => Access::Allowed,

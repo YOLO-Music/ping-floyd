@@ -607,10 +607,12 @@ impl JamView {
             );
         }
         for (i, n) in s.notes.iter().enumerate() {
-            let x = g.x(n.at) as f32;
+            let shown = self.note_drag.as_ref().filter(|d| d.0 == n.id).map_or(n.at, |d| d.1);
+            let x = g.x(shown) as f32;
             if x < -10.0 || f64::from(x) > g.width {
                 continue;
             }
+            let (nid, n_at, n_mine) = (n.id.clone(), n.at, n.mine);
             out.push(
                 div()
                     .id(format!("jam-flag-n{i}"))
@@ -630,7 +632,12 @@ impl JamView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, _, cx| {
-                            s.side = Side::Notes;
+                            // the writer's own flag drags (the room refuses anyone else's); a plain press opens the panel
+                            if n_mine && !s.read_only() {
+                                s.note_drag = Some((nid.clone(), n_at, false));
+                            } else {
+                                s.side = Side::Notes;
+                            }
                             cx.stop_propagation();
                             cx.notify();
                         }),

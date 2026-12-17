@@ -87,8 +87,23 @@ pub struct RoomVm {
     pub file_max: Option<u32>,
     /// The room's Google Drive is linked (a room server only).
     pub drive_linked: bool,
+    /// The room's linked Google Drive in full: who linked it, and why it broke.
+    pub drive: DriveVm,
 }
 revised!(RoomVm);
+
+/// The room's Google Drive for jam audio and kept files (`server/drive.ts`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveVm {
+    pub linked: bool,
+    /// The Google account that linked it.
+    pub email: Option<String>,
+    /// Why it stopped working ("an admin must link it again").
+    pub error: Option<String>,
+    /// An admin pressed Link and is waiting for the room's sign-in page (the app opens it in the system browser).
+    pub linking: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -358,6 +373,8 @@ pub enum Event {
     /// or deafened, and when it's from someone muted for us; never shown in chat. The player still skips friends' sounds
     /// (`from` isn't `RoomVm.me`) while the "sounds from friends" switch (`soundBoard`) is off.
     Sound { from: MemberId, name: String, url: String },
+    /// Google's sign-in page for linking the room's Drive: open it in the system browser (Google refuses embedded ones).
+    DriveSignIn(String),
     /// A friend rings us into their voice channel.
     Ring { from: MemberId, channel: String },
     /// A live message set off room effects (never history): at most 3, layered.

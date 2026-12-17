@@ -156,6 +156,8 @@ pub struct MixerWindow {
 
 /// The key the window's last size and place are saved under.
 const PLACE: &str = "mixerWindow";
+/// The strips' rows need this much height with the faders at their shortest: a shorter window scrolls up and down.
+const ROWS_MIN: f32 = 440.0;
 
 /// The window's last place: on which screen (its uuid), where on it, its size when not maximized, and maximized.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -750,45 +752,55 @@ impl Render for MixerWindow {
             // the strips and the bus share one row as tall as the tallest, so their tops and rows line up;
             // a window too short for it scrolls up and down
             mixer.child(
-                div().id("rows").flex_1().min_h(px(0.)).overflow_y_scroll().child(
-                    div()
-                        .min_h_full()
-                        .flex()
-                        .child(
-                            div()
-                                .id("lane")
-                                .track_scroll(&self.lane)
-                                .on_drag_move(cx.listener(|m, e: &gpui::DragMoveEvent<DragStrip>, _, cx| {
-                                    // shortcut: scrolls on pointer moves only, not while it rests at the edge
-                                    let (x, b) = (e.event.position.x, e.bounds);
-                                    if !b.contains(&e.event.position) {
-                                        return;
-                                    }
-                                    let step = if x < b.left() + px(48.) {
-                                        12.
-                                    } else if x > b.right() - px(48.) {
-                                        -12.
-                                    } else {
-                                        return;
-                                    };
-                                    let (at, max) = (m.lane.offset(), m.lane.max_offset());
-                                    m.lane
-                                        .set_offset(gpui::point((at.x + px(step)).clamp(-max.x, px(0.)), at.y));
-                                    cx.notify();
-                                }))
-                                .flex_1()
-                                .min_w(px(0.))
-                                .overflow_x_scroll()
-                                .flex()
-                                .items_stretch() // every strip as tall as the tallest, so tops and rows line up
-                                .gap_2()
-                                .p_2()
-                                .children(strips)
-                                .children(song)
-                                .child(add),
-                        )
-                        .child(self.render_master(&this)),
-                ),
+                div()
+                    .id("rows")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        // as tall as the window, the faders shrinking to fit; never below what the strips need (then it scrolls)
+                        div()
+                            .h_full()
+                            .min_h(px(ROWS_MIN))
+                            .flex_none()
+                            .flex()
+                            .child(
+                                div()
+                                    .id("lane")
+                                    .track_scroll(&self.lane)
+                                    .on_drag_move(cx.listener(|m, e: &gpui::DragMoveEvent<DragStrip>, _, cx| {
+                                        // shortcut: scrolls on pointer moves only, not while it rests at the edge
+                                        let (x, b) = (e.event.position.x, e.bounds);
+                                        if !b.contains(&e.event.position) {
+                                            return;
+                                        }
+                                        let step = if x < b.left() + px(48.) {
+                                            12.
+                                        } else if x > b.right() - px(48.) {
+                                            -12.
+                                        } else {
+                                            return;
+                                        };
+                                        let (at, max) = (m.lane.offset(), m.lane.max_offset());
+                                        m.lane
+                                            .set_offset(gpui::point((at.x + px(step)).clamp(-max.x, px(0.)), at.y));
+                                        cx.notify();
+                                    }))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_x_scroll()
+                                    .flex()
+                                    .items_stretch() // every strip as tall as the tallest, so tops and rows line up
+                                    .gap_2()
+                                    .p_2()
+                                    .children(strips)
+                                    .children(song)
+                                    .child(add),
+                            )
+                            .child(self.render_master(&this)),
+                    ),
             )
         };
         div()
@@ -1064,9 +1076,10 @@ impl MixerWindow {
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_shrink(look::FADER_YIELDS)
                     .gap(px(look::FADER_GAP))
                     .h(px(fader::FADER_H))
+                    .min_h(px(fader::FADER_MIN))
                     .child(fader::scale(6.0))
                     .child(look::meter(
                         "master-meter",

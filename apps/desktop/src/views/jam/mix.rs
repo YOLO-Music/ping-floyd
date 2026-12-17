@@ -553,6 +553,7 @@ impl JamView {
         let level = div()
             .flex()
             .flex_none()
+            .h(px(FADER_H))
             .gap(px(2.))
             .child(fader)
             .child(scale(TOP_DB))

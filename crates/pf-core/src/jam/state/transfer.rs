@@ -16,6 +16,7 @@ use crate::jam::disk;
 use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, evict, part_file, peak_file, take_file, wanted};
 use crate::jam::js::{get, list, num, same, str_of};
 use crate::jam::pass::{FileRef, Pass, files_of, take_place};
+use crate::jam::record;
 use crate::jam::rules::EXTS;
 use crate::jam::take::{Refusal, Sidecar, classify, next_try, placement};
 use crate::jam::vm::{MovingVm, TransferVm};
@@ -94,10 +95,22 @@ impl JamState {
             }
         }
         let scan = disk::scan(&dir);
-        for (s, audio) in scan.takes {
-            if audio && !queued.contains(&s.id) {
-                self.enqueue(&s, now);
+        for (mut s, audio) in scan.takes {
+            if !audio || queued.contains(&s.id) {
+                continue;
             }
+            // cut off with the app (#1245's leftovers): placed by what the engine kept, as after its own restart
+            if !s.done
+                && let Some(path) = take_file(&dir, &s.id, &s.ext)
+                && let Some(k) = disk::kept_take(&path)
+            {
+                s.passes = record::passes(k.at, k.head, k.frames, k.latency, k.cycle);
+                s.done = true;
+                if disk::write_sidecar(&dir, &s).is_ok() {
+                    disk::drop_kept(&path);
+                }
+            }
+            self.enqueue(&s, now);
         }
         if scan.unreadable > 0 {
             self.status = Some(format!(
@@ -667,9 +680,19 @@ impl JamState {
     }
 
     pub(super) fn transfers(&self) -> Vec<TransferVm> {
-        let Some(Ok(rows)) = self.db.0.as_ref().map(JamDb::outbox) else {
-            return Vec::new();
-        };
+        let rows = self
+            .db
+            .0
+            .as_ref()
+            .and_then(|d| JamDb::outbox(d).ok())
+            .unwrap_or_default();
+        let failed = self.fetch_failed.iter().map(|(blob, why)| TransferVm {
+            id: format!("fetch:{blob}"),
+            name: "A file of this song".into(),
+            up: false,
+            error: Some(why.clone()),
+            path: None,
+        });
         rows.iter()
             .filter(|r| r.room == self.room)
             .map(|r| TransferVm {
@@ -682,6 +705,7 @@ impl JamState {
                 error: self.stuck.get(&r.id).cloned(),
                 path: str_of(&r.payload, "path").map(PathBuf::from),
             })
+            .chain(failed)
             .collect()
     }
 

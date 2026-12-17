@@ -1421,13 +1421,19 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       }
       if (!mine(n)) return { error: 'Only whoever wrote it (or an admin) can change a note.' };
       if (msg.del === true) return changed(song.tracks, { comments: all.filter((x) => x !== n) });
-      if (msg.text === undefined && msg.color === undefined) return { error: 'Unknown note change.' };
+      if (msg.text === undefined && msg.color === undefined && msg.at === undefined) return { error: 'Unknown note change.' };
+      // a move (at: where it now starts on the timeline; a note on a region counts from its start), alone it isn't an edit
+      const own = n.clip === undefined ? undefined : clipsOf(song).find((x) => x.id === n.clip),
+        abs = msg.at === undefined ? 0 : jamInt(msg.at, 0, HOUR),
+        to = msg.at === undefined ? n.at : abs - (own?.start ?? 0);
+      if (msg.at !== undefined && (abs === undefined || to < 0)) return { error: 'That note has no place on the timeline.' };
+      if (msg.text === undefined && msg.color === undefined) return changed(song.tracks, { comments: all.map((y) => (y === n ? { ...n, at: to } : y)) });
       const t = msg.text === undefined ? n.text : text(msg.text),
         color = msg.color === undefined ? n.color : msg.color === null ? undefined : jamInt(msg.color, 0, JAM.COLORS - 1);
       if (!t) return bad;
       if (msg.color !== undefined && msg.color !== null && color === undefined) return { error: 'Unknown color.' };
       const { color: _, ...x } = n;
-      return put({ ...x, text: t, ...(color !== undefined && { color }), edited: true }, [...t].length - [...n.text].length);
+      return put({ ...x, at: to, text: t, ...(color !== undefined && { color }), edited: true }, [...t].length - [...n.text].length);
     }
     case 'delsong':
       if (busy.length) return { error: `${busy[0].name} is recording: wait for the take.` };
