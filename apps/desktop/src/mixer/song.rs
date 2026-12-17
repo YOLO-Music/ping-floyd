@@ -264,9 +264,10 @@ impl MixerWindow {
         let text = crate::views::ears::db_text(s.gain_db as f32);
         let level = div()
             .flex()
-            .flex_none()
+            .flex_shrink(super::look::FADER_YIELDS)
             .gap(px(look::FADER_GAP))
             .h(px(FADER_H))
+            .min_h(px(crate::widgets::fader::FADER_MIN))
             .child(fader(
                 "backing-fader",
                 "Backing track volume",

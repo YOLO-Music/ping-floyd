@@ -11,6 +11,7 @@ pub mod files;
 pub mod format;
 pub mod look;
 pub mod media;
+pub mod paste;
 pub mod slash;
 pub mod suggest;
 pub mod tools;

@@ -214,6 +214,14 @@ impl Shell {
             return;
         };
         let u = self.files_ui.uploads.remove(i);
+        // every byte went but no answer came: the room may have it and posted its message, so no second copy goes
+        if u.pct == Some(100) && why == "Couldn't reach the room." {
+            self.notice = Some(format!(
+                "{} may not have reached the room: check the chat, then send it again.",
+                u.name
+            ));
+            return cx.notify();
+        }
         self.notice = Some(format!(
             "{} is shared straight from you instead, while you're in the room. {why}",
             u.name
@@ -474,6 +482,15 @@ impl Shell {
         let (Some(url), Some(data)) = (f.keep_url.clone(), self.files_ui.data.get(&f.id).cloned()) else {
             return self.note(&f.id, "No longer shared", cx);
         };
+        if self
+            .files_ui
+            .cards
+            .notes
+            .get(&f.id)
+            .is_some_and(|n| n.starts_with("Keeping"))
+        {
+            return; // already on its way
+        }
         self.note(&f.id, "Keeping it in the room's Drive…", cx);
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {

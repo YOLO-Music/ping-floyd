@@ -739,6 +739,12 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 }
                 if let Link::Up { conn, .. } = &self.link {
                     let _ = conn.tx.send(f.to_string());
+                } else if let Some((_, id)) = self.file_asks.pop() {
+                    // no connection: it goes peer to peer rather than waiting for an answer that can't come
+                    self.event(Event::FileRefused {
+                        id,
+                        text: "You're not connected to the room.".into(),
+                    });
                 }
             }
             Command::Schedule(c) => self.schedule_command(c),

@@ -3,7 +3,7 @@ use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSCellImagePosition, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem,
-    NSSpellChecker, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSPasteboard, NSPasteboardTypeHTML, NSSpellChecker, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio, AVMediaTypeVideo};
 use objc2_core_graphics::CGPreflightScreenCaptureAccess;
@@ -13,6 +13,41 @@ use crate::{Access, LoginItem, MenuRow};
 
 #[link(name = "ServiceManagement", kind = "framework")]
 unsafe extern "C" {}
+
+/// The general pasteboard's HTML (a web page, Word or Docs selection), if it holds any: only read, never kept.
+#[must_use]
+pub fn clipboard_html() -> Option<String> {
+    // SAFETY: a framework constant.
+    let html = unsafe { NSPasteboardTypeHTML };
+    NSPasteboard::generalPasteboard()
+        .stringForType(html)
+        .map(|s| s.to_string())
+}
+
+/// Whether the notification centre lets the app show notifications (System Settings > Notifications). Only reads the
+/// settings: it never asks, and `NotAsked` is the "ask on first use" state. An unbundled copy (a build run from the
+/// target folder) has no notification settings of its own: `Allowed`, as is a centre that doesn't answer in a second.
+#[must_use]
+pub fn notifications_access() -> Access {
+    use objc2_foundation::NSBundle;
+    use objc2_user_notifications::{UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter};
+    // the centre throws without a bundle id
+    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        return Access::Allowed;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let done = block2::RcBlock::new(move |settings: std::ptr::NonNull<UNNotificationSettings>| {
+        // SAFETY: the centre hands the block a live settings object.
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        let _ = tx.send(status);
+    });
+    UNUserNotificationCenter::currentNotificationCenter().getNotificationSettingsWithCompletionHandler(&done);
+    match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+        Ok(UNAuthorizationStatus::Denied) => Access::Denied,
+        Ok(UNAuthorizationStatus::NotDetermined) => Access::NotAsked,
+        _ => Access::Allowed,
+    }
+}
 
 /// Sets the Dock icon's badge; `""` clears it. Does nothing off the main thread.
 pub fn set_dock_badge(label: &str) {
@@ -291,5 +326,11 @@ mod tests {
     fn a_word_spelt_right_has_no_fixes() {
         assert_eq!(spelling_fixes("the"), None);
         assert!(!is_misspelt("the") && is_misspelt("zzqxwvk"));
+    }
+
+    #[test]
+    fn an_unbundled_run_has_no_notification_settings_and_is_never_asked() {
+        // the test binary has no bundle id: answered at once, never touching the notification centre
+        assert_eq!(notifications_access(), Access::Allowed);
     }
 }

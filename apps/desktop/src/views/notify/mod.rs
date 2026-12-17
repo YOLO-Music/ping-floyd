@@ -44,6 +44,8 @@ pub(crate) struct NotifyUi {
     badge: Option<platform::Badge>,
     /// The inbox's "new" line: when it was last opened, as it was when this opening began.
     inbox_since: Option<u64>,
+    /// What the OS says about our notifications, and when it was read (a few seconds are reused).
+    os_access: std::cell::Cell<Option<(std::time::Instant, platform::Access)>>,
 }
 
 impl NotifyUi {
@@ -68,6 +70,7 @@ impl NotifyUi {
         Self {
             core: Notifier::new(store),
             fx: RoomFx::default(),
+            os_access: std::cell::Cell::new(None),
             custom: None,
             sound_error: None,
             hidden: false,
@@ -793,6 +796,31 @@ impl Shell {
                     .text_color(rgb(pal().muted))
                     .child("No notifications, sounds or flashes; the badge stays."),
             );
+        // the OS has notifications off for the app: a quiet line saying how to allow them (read only, never asked)
+        if n.switch(Switch::Toast) && self.notifications_blocked() {
+            col = col.child(
+                div()
+                    .id("notify-blocked")
+                    .role(Role::Status)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_color(rgb(pal().muted))
+                    .child(crate::widgets::icon("bell-off", 16., rgb(pal().muted)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(platform::how_to_allow(platform::Permission::Notifications)),
+                    )
+                    .when(cfg!(target_os = "macos"), |d| {
+                        d.child(
+                            super::button("notify-open-settings", "Open settings").on_click(|_, _, cx| {
+                                platform::open_settings(platform::Permission::Notifications, cx);
+                            }),
+                        )
+                    }),
+            );
+        }
         // shortcut: the join and soundboard switches are stored (today's keys, synced) but nothing reads them until the
         // voice cues' rules and the desktop soundboard take them
         for (i, &sw) in Switch::ALL.iter().enumerate() {
@@ -830,6 +858,20 @@ impl Shell {
             }
         }
         col.into_any_element()
+    }
+
+    /// The OS turned notifications off for the app (read at most every 3 s: the answer comes from the system).
+    fn notifications_blocked(&self) -> bool {
+        let fresh = |t: std::time::Instant| t.elapsed() < std::time::Duration::from_secs(3);
+        let access = match self.notify_ui.os_access.get() {
+            Some((t, a)) if fresh(t) => a,
+            _ => {
+                let a = platform::permission(platform::Permission::Notifications);
+                self.notify_ui.os_access.set(Some((std::time::Instant::now(), a)));
+                a
+            }
+        };
+        access == platform::Access::Denied
     }
 
     /// The message sound's choice as segments (Uh-oh, Classic, Custom file), Choose file… and ▶, and why a file was
