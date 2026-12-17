@@ -152,8 +152,9 @@ pub(crate) struct Loader {
 
 impl Song {
     /// Each streamed piece holds the frames playhead `at` reads (its first, if `at` is before it), so a jump there
-    /// plays at once; a file several pieces share holds the earliest.
-    fn cue(&self, at: u64) {
+    /// plays at once; a file several pieces share holds the earliest. `jump`: a seek or play just sent, whose frames
+    /// the pieces under it decode first.
+    fn cue(&self, at: u64, jump: Option<u64>) {
         let streams = || {
             self.tracks
                 .iter()
@@ -168,6 +169,11 @@ impl Song {
         }
         for (p, s) in streams().filter(|(p, _)| at < p.start + p.len) {
             s.cue_at.fetch_min(p.at + at.saturating_sub(p.start), Relaxed);
+        }
+        if let Some(j) = jump {
+            for (p, s) in streams().filter(|(p, _)| (p.start..p.start + p.len).contains(&j)) {
+                s.need.store(p.at + (j - p.start), Relaxed); // a hint: the callback's next read moves it on
+            }
         }
     }
 }
@@ -607,15 +613,17 @@ impl Control {
 
     fn send(&mut self, m: Msg) {
         // the song's streams hold where the next jump lands: the cycle's start, else the last seek or play
+        let mut jump = None;
         if let Msg::Seek(to) | Msg::Play(to, _) | Msg::PlayAt(to, _) = m {
             self.at = sample(to);
+            jump = Some(self.at);
         }
         if matches!(
             m,
             Msg::Song(_) | Msg::Seek(_) | Msg::Play(..) | Msg::PlayAt(..) | Msg::Loop(_)
         ) && let Some(song) = &self.song
         {
-            song.cue(self.cycle.map_or(self.at, |(a, _)| sample(a)));
+            song.cue(self.cycle.map_or(self.at, |(a, _)| sample(a)), jump);
         }
         if let Some(e) = &mut self.ends {
             let _ = e.tx.push(m); // full only if the callback stopped running: a reopen sends the state again
@@ -2056,21 +2064,35 @@ mod tests {
         assert!(Arc::ptr_eq(&stream(0), &stream(1)) && !Arc::ptr_eq(&stream(0), &stream(2)));
         assert_eq!(song.tracks[0].pieces[0].len, 11 * 48_000, "cut at the file's end");
         let cue = |i: usize| stream(i).cue_at.load(std::sync::atomic::Ordering::Relaxed);
-        song.cue(96_000);
+        song.cue(96_000, None);
         assert_eq!(
             (cue(0), cue(2)),
             (48_000, 96_000),
             "the frames the playhead reads there"
         );
-        song.cue(0);
+        song.cue(0, None);
         assert_eq!(cue(0), 0, "before a piece: its first frame");
-        song.cue(10_000_000);
+        song.cue(10_000_000, None);
         assert_eq!(cue(0), crate::stream::NONE, "past it: nothing");
         let again = loader.song(std::slice::from_ref(&t));
         let crate::stream::Source::Stream(s) = &again.tracks[0].pieces[0].audio else {
             panic!()
         };
         assert!(Arc::ptr_eq(s, &stream(0)), "kept across songs");
+        // the transport cues them: the cycle's start, and a seek's frames decoded first
+        let mut c = Control::start().unwrap();
+        c.song = Some(Arc::new(again));
+        c.request(Request::JamLoop {
+            span: Some((60_000.0, 200_000.0)),
+        });
+        assert_eq!(cue(0), 12_000, "the cycle's start");
+        c.request(Request::JamSeek { to: 150_000.0 });
+        assert_eq!(cue(0), 12_000, "still the cycle's start");
+        assert_eq!(
+            stream(0).need.load(std::sync::atomic::Ordering::Relaxed),
+            102_000,
+            "the seek's frames first"
+        );
         std::fs::remove_file(&path).unwrap();
     }
 

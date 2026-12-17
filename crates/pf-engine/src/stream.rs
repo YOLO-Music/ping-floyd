@@ -19,6 +19,7 @@ pub(crate) type Audio = Arc<Vec<Vec<f32>>>;
 pub(crate) const SHORT: u64 = 10 * 48_000;
 /// The frames the callback reads at once, onto the stack.
 pub(crate) const CHUNK: usize = 64;
+const _: () = assert!(CHUNK <= 64, "the callback's frame masks are a u64");
 /// No frame.
 pub(crate) const NONE: u64 = u64::MAX;
 /// The main window: 1 s ahead of the callback.
@@ -71,6 +72,8 @@ impl Source {
 struct Window {
     slots: Box<[AtomicU32]>,
     cap: u64,
+    /// Bumped to odd before the window moves elsewhere and to even after.
+    seq: AtomicU64,
     from: AtomicU64,
     to: AtomicU64,
 }
@@ -80,6 +83,7 @@ impl Window {
         Self {
             slots: (0..cap as usize * channels).map(|_| AtomicU32::new(0)).collect(),
             cap,
+            seq: AtomicU64::new(0),
             from: AtomicU64::new(0),
             to: AtomicU64::new(0),
         }
@@ -94,8 +98,6 @@ impl Window {
 pub(crate) struct Stream {
     channels: usize,
     frames: u64,
-    /// Bumped to odd before a window moves elsewhere and to even after.
-    seq: AtomicU64,
     main: Window,
     cue: Window,
     /// The frame the callback last read ([`NONE`]: none yet, so `home`): the main window starts there.
@@ -114,6 +116,8 @@ struct Fill {
     /// Decoded frames from `buf_at` not yet in a window: the reader's position is past them.
     buf: Vec<Vec<f32>>,
     buf_at: u64,
+    /// The reader isn't where `buf` ends (it ran out early): the next stretch seeks.
+    stale: bool,
     failed: bool,
 }
 
@@ -123,7 +127,6 @@ impl Stream {
         Self {
             channels,
             frames,
-            seq: AtomicU64::new(0),
             main: Window::new(MAIN, channels),
             cue: Window::new(CUE, channels),
             need: AtomicU64::new(NONE),
@@ -134,6 +137,7 @@ impl Stream {
                 buf: vec![Vec::new(); channels],
                 reader,
                 buf_at: 0,
+                stale: false,
                 failed: false,
             }),
         }
@@ -143,11 +147,11 @@ impl Stream {
     fn read(&self, at: u64, n: usize, out: &mut [[f32; CHUNK]; 2]) -> usize {
         let ch = self.channels;
         self.need.store(at, Relaxed);
-        let seq = self.seq.load(Acquire);
+        let (ms, cs) = (self.main.seq.load(Acquire), self.cue.seq.load(Acquire));
         let (mf, mt) = (self.main.from.load(Acquire), self.main.to.load(Acquire));
         let (cf, ct) = (self.cue.from.load(Acquire), self.cue.to.load(Acquire));
-        // bit k: frame k came from the main window / is missing
-        let (mut from_main, mut missing) = (0u64, 0u64);
+        // bit k: frame k came from the main window / the cue window / is missing
+        let (mut from_main, mut from_cue, mut missing) = (0u64, 0u64, 0u64);
         for k in 0..n {
             let f = at + k as u64;
             let w = if f >= self.frames {
@@ -159,6 +163,7 @@ impl Stream {
                 from_main |= 1 << k;
                 &self.main
             } else if (cf..ct).contains(&f) {
+                from_cue |= 1 << k;
                 &self.cue
             } else {
                 missing |= 1 << k;
@@ -170,8 +175,11 @@ impl Stream {
         }
         // a slot read after the reader moved past it shows here: it moved `from` (or `seq`) before writing it
         fence(Acquire);
-        if self.seq.load(Relaxed) != seq || seq & 1 == 1 {
-            missing = u64::MAX;
+        if self.cue.seq.load(Relaxed) != cs || cs & 1 == 1 {
+            missing |= from_cue;
+        }
+        if self.main.seq.load(Relaxed) != ms || ms & 1 == 1 {
+            missing |= from_main;
         } else {
             let now = self.main.from.load(Relaxed);
             for k in 0..n {
@@ -209,7 +217,7 @@ impl Stream {
         let cue = self.cue_at.load(Relaxed);
         if cue < self.frames {
             if self.cue.from.load(Relaxed) != cue {
-                self.reposition(&self.cue, cue);
+                Self::reposition(&self.cue, cue);
             }
             if self.cue.to.load(Relaxed) < (cue + CUE).min(self.frames) {
                 return self.decode(&mut f, &self.cue);
@@ -219,7 +227,7 @@ impl Stream {
         let target = if need == NONE { self.home } else { need }.min(self.frames);
         let (from, to) = (self.main.from.load(Relaxed), self.main.to.load(Relaxed));
         if target < from || target > to {
-            self.reposition(&self.main, target);
+            Self::reposition(&self.main, target);
         } else if target - from > MAIN / 4 {
             // slide on: frames before `target` give their slots up before any is written again
             self.main.from.store(target, Relaxed);
@@ -230,12 +238,12 @@ impl Stream {
     }
 
     /// Moves `w` to start empty at `at`.
-    fn reposition(&self, w: &Window, at: u64) {
-        self.seq.fetch_add(1, Relaxed);
+    fn reposition(w: &Window, at: u64) {
+        w.seq.fetch_add(1, Relaxed);
         fence(Release);
         w.from.store(at, Relaxed);
         w.to.store(at, Relaxed);
-        self.seq.fetch_add(1, Release);
+        w.seq.fetch_add(1, Release);
     }
 
     /// The next stretch of `w` decoded and published.
@@ -244,10 +252,11 @@ impl Stream {
         let end = (from + w.cap).min(self.frames);
         let held = f.buf[0].len() as u64;
         if !(f.buf_at..f.buf_at + held).contains(&to) {
-            if to != f.buf_at + held
-                && let Err(e) = f.reader.seek(to)
-            {
-                return failed(f, &e.to_string());
+            if to != f.buf_at + held || f.stale {
+                if let Err(e) = f.reader.seek(to) {
+                    return failed(f, &e.to_string());
+                }
+                f.stale = false;
             }
             for b in &mut f.buf {
                 b.clear();
@@ -259,6 +268,7 @@ impl Stream {
                     for b in &mut f.buf {
                         b.resize((end - to) as usize, 0.0);
                     }
+                    f.stale = true;
                 }
                 Ok(_) => {}
                 Err(e) => return failed(f, &e.to_string()),
@@ -305,7 +315,8 @@ impl Pool {
                     drop(list);
                     let mut busy = false;
                     for s in &live {
-                        busy |= s.fill();
+                        // a decoder panic on a bad file silences that stream (its lock poisoned), not all
+                        busy |= std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.fill())).unwrap_or(false);
                     }
                     drop(live); // a stream no song holds any more goes here, never on the audio thread
                     if !busy {

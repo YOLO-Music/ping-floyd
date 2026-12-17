@@ -107,8 +107,15 @@ impl Reader {
 
     /// Reads from `frame` (at [`RATE`]) on. Past the end, [`Self::read`] gives nothing.
     pub fn seek(&mut self, frame: u64) -> Result<(), Error> {
-        let src = frame * u64::from(self.rate) / u64::from(RATE);
+        let mut src = frame * u64::from(self.rate) / u64::from(RATE);
         self.pos = frame;
+        // the resampler starts a little before, its output there dropped, so its filter is full at `frame`
+        let pre = if self.resampler.is_some() {
+            src.min(2 * CHUNK as u64)
+        } else {
+            0
+        };
+        src -= pre;
         let tb = self
             .format
             .tracks()
@@ -132,7 +139,8 @@ impl Reader {
         self.dec.reset();
         if let Some(r) = &mut self.resampler {
             r.reset();
-            self.skip_out = r.output_delay();
+            self.skip_out =
+                r.output_delay() + ((pre * u64::from(RATE) + u64::from(self.rate) / 2) / u64::from(self.rate)) as usize;
         }
         match self.format.seek(SeekMode::Accurate, to) {
             Ok(s) => {
@@ -315,18 +323,10 @@ mod tests {
         );
         r.seek(24_000).unwrap();
         let got = all(&mut r);
-        let off = (0..3).min_by(|&a: &usize, &b| {
-            let err = |o: usize| {
-                (0..2000)
-                    .map(|i| (got[0][i + o] - whole[0][24_000 + i]).abs())
-                    .sum::<f32>()
-            };
-            err(a).total_cmp(&err(b))
-        });
-        let o = off.unwrap();
+        // primed: from its first frame on, within half a frame of the whole decode, as at the top
         assert!(
-            (0..2000).all(|i| (got[0][i + o] - whole[0][24_000 + i]).abs() < 2e-2),
-            "offset {o}"
+            (0..2000).all(|i| (got[0][i] - whole[0][24_000 + i]).abs() < 5e-3),
+            "a seek starts warm"
         );
         std::fs::remove_file(&wav).unwrap();
     }

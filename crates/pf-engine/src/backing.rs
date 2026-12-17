@@ -407,4 +407,32 @@ mod tests {
         c.tick(&shared);
         assert!(c.audio.is_none(), "a load from before the remove");
     }
+
+    #[test]
+    fn a_long_file_streams_held_from_the_top_and_a_seek_decodes_there_first() {
+        let path = std::env::temp_dir().join(format!("pf-backing-long-{}.wav", std::process::id()));
+        let long = [vec![0.25f32; 11 * 48_000]];
+        std::fs::write(
+            &path,
+            pf_files::wav_bytes(&long, pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+        )
+        .unwrap();
+        let (_, shared) = crate::os::create_fresh().unwrap();
+        let mut c = Control::start().unwrap();
+        c.load(Some(path.clone()), &shared);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while shared.backing_status.load(Relaxed) != READY && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            c.tick(&shared);
+        }
+        let Some(Source::Stream(s)) = c.audio.clone() else {
+            panic!("streamed")
+        };
+        assert_eq!(shared.backing_len.load(Relaxed), 11 * 48_000);
+        assert_eq!(s.cue_at.load(Relaxed), 0, "the top held, for a loop");
+        c.seek(300_000, &shared);
+        assert_eq!(s.need.load(Relaxed), 300_000);
+        drop((c, s));
+        std::fs::remove_file(&path).unwrap();
+    }
 }
