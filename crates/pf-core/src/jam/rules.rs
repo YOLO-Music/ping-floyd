@@ -1974,7 +1974,7 @@ fn upload(
     json!({ "upload": up })
 }
 
-/// What a batch can't hold (rules.ts BATCH_NOT).
+/// What a batch can't hold (rules.ts `BATCH_NOT`).
 const BATCH_NOT: [&str; 11] = [
     "batch", "upload", "lock", "unlock", "new", "dupsong", "delsong", "open", "riff", "file", "uploaded",
 ];
