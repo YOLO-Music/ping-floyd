@@ -680,6 +680,26 @@ async fn forward_search_gifs_and_previews_go_out_and_their_answers_show() {
         .clone()
         .unwrap();
     assert_eq!(g.next, None);
+    // the room reads a search lowercased: a server without a key answers that one, and the picker stops searching
+    core.commands
+        .send(Command::Gifs {
+            q: " Test ".into(),
+            pos: None,
+        })
+        .unwrap();
+    assert_eq!(next_json(&mut s).await, json!({"t":"gifs","q":"test"}));
+    s.to_client
+        .send(json!({"t":"gifs","q":"test","pos":"","error":"GIF search isn't set up on this server yet."}).to_string())
+        .unwrap();
+    let g = core
+        .chat
+        .wait_for(|c| c.gifs.as_ref().is_some_and(|g| g.q == "test" && !g.loading))
+        .await
+        .unwrap()
+        .gifs
+        .clone()
+        .unwrap();
+    assert_eq!(g.error.as_deref(), Some("GIF search isn't set up on this server yet."));
 
     // a link is asked once per session; a page with no card stays a link
     for _ in 0..2 {

@@ -171,6 +171,14 @@ try {
 
   await join(a, room, 'ann');
   check('a phone joins a room by name', await a.until(`return !!$('.tabs')`, 15000), await a.evaluate(`return $('.join-status')?.textContent ?? ''`));
+  check(
+    "phone layout (#1124): the top bar on top, the messages, the message box right above the tabs, the tabs at the bottom",
+    await a.until(`const t = $('.top').getBoundingClientRect(), m = $('.messages').getBoundingClientRect(), c = $('.composer').getBoundingClientRect(), b = $('.tabs').getBoundingClientRect();
+      return t.top === 0 && m.top >= t.bottom && m.height > 300 && Math.abs(c.bottom - b.top) < 2 && Math.abs(b.bottom - innerHeight) < 1`),
+    await a.evaluate(`return ['.top', '.messages', '.composer', '.tabs'].map((s) => { const r = $(s)?.getBoundingClientRect(); return r ? s + ' ' + (r.top | 0) + '-' + (r.bottom | 0) : s + ' none'; }).join(', ')`)
+  );
+  check('phone: Send is an icon (send-horizontal), GIF the word as today', await a.evaluate(`const s = $('.composer button[type=submit]'); return !!s.querySelector('svg') && s.textContent.trim() === '' && $('.gif-btn').textContent === 'GIF'`));
+  await a.shot('web-phone-chat');
   await b.go(SITE);
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
@@ -377,6 +385,10 @@ try {
   // the keyboard: the tabs and voice bar hide
   await a.evaluate(`$('.composer input').focus()`);
   check('phone: typing hides the tabs and the voice bar', await a.until(`return document.body.classList.contains('typing-open') && getComputedStyle($('.tabs')).display === 'none' && getComputedStyle($('.voice-bar')).display === 'none'`));
+  check(
+    'phone: typing keeps the top bar on top and the message box at the bottom of what shows (iPhone scrolls the page for the keyboard: pinned back)',
+    await a.until(`const c = $('.composer').getBoundingClientRect(); return scrollY === 0 && $('.top').getBoundingClientRect().top === 0 && Math.abs(c.bottom - visualViewport.height) < 2`)
+  );
   await a.evaluate(`document.activeElement.blur()`);
 
   // a channel with history opens at its newest message (a third phone joins after 30 more)
@@ -452,6 +464,19 @@ try {
     'back from Discord: the session kept (localStorage.account, as today\'s web app), the address bar clean, the toast says who',
     await d.evaluate(`return !!localStorage.account && location.search === '' && !sessionStorage.discordFlow && localStorage.name === 'dev.one' && $('.toast')?.textContent === 'Signed in with Discord as dev.one'`)
   );
+  // GIFs on a server without a KLIPY key (the test site): the picker says so, and a search ends with it too
+  await d.evaluate(`$('.gif-btn').click()`);
+  check('GIFs without a key: the picker says GIF search isn\'t set up', await d.until(`return /isn't set up/.test($('dialog.sheet')?.textContent ?? '') && !/Searching/.test($('dialog.sheet').textContent)`, 10000));
+  await d.evaluate(`const i = $('.sheet input'); i.value = 'Test'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await sleep(1500);
+  check(
+    'GIFs without a key: a search ("Test") ends with the same message, never "Searching…" for ever (#1124)',
+    await d.until(`return /isn't set up/.test($('dialog.sheet').textContent) && !/Searching/.test($('dialog.sheet').textContent)`, 5000),
+    await d.evaluate(`return $('dialog.sheet').textContent.trim().slice(0, 120)`)
+  );
+  await d.shot('web-gifs-off');
+  await d.key('Escape');
+  await d.until(`return !$('dialog.sheet')`);
   await d.go(NSITE);
   check(
     'signed in: the join card says "Signed in as" the account with Sign out; no Discord choice',
