@@ -1042,7 +1042,7 @@ impl Transport {
 /// playhead there, and the transport would stop at once), then the cycle's start if one is on, else the top.
 pub fn restart(pos: f64, end: f64, cycle: Option<(f64, f64)>) -> f64 {
     if end > 0.0 && pos >= end {
-        cycle.map_or(0.0, |(a, _)| a)
+        cycle.map(|(a, _)| a).filter(|a| *a < end).unwrap_or(0.0) // a cycle past the end would stop at once too
     } else {
         pos
     }
@@ -1470,8 +1470,8 @@ mod tests {
         }
         // an empty song has no end to be at
         assert_eq!(restart(5.0, 0.0, None), 5.0);
-        // a cycle starting past the song's end is still where it starts
-        assert_eq!(restart(end, end, Some((400_000.0, 500_000.0))), 400_000.0);
+        // a cycle starting past the song's end would stop at once: the top
+        assert_eq!(restart(end, end, Some((400_000.0, 500_000.0))), 0.0);
         let mut tr = Transport { pos: end, since: None };
         tr.play_cycled(Instant::now(), end, cycle);
         assert!(tr.playing() && tr.pos == 96_000.0);

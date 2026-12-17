@@ -36,7 +36,7 @@ const SERVE_WAIT: Duration = Duration::from_secs(30);
 const READ: usize = 1 << 20;
 /// A ranged transfer whose asker asks for nothing this long is dropped (as on the web); short in tests.
 const RANGE_IDLE: Duration = if cfg!(test) {
-    Duration::from_millis(600)
+    Duration::from_millis(2000)
 } else {
     Duration::from_secs(30)
 };
@@ -619,6 +619,14 @@ impl Pacing {
     fn ms(&self) -> f64 {
         self.clock.elapsed().as_secs_f64() * 1000.0
     }
+
+    /// The asker echoed our ping `s`, which reached us at `at`.
+    fn echo(&mut self, s: &str, at: Instant) {
+        if let Some(sent) = s.strip_prefix("ping:").and_then(|t| t.parse::<f64>().ok()) {
+            self.pace
+                .ping(at.duration_since(self.clock).as_secs_f64() * 1000.0 - sent);
+        }
+    }
 }
 
 /// The name line, then the bytes, paced in a call (by pings when the asker echoes them): the whole file, or, to an asker
@@ -649,15 +657,19 @@ async fn send_file(
     if ask.ranged == Some(true) && file.size > 0 {
         dc.send(RANGED.as_bytes(), false).map_err(|e| e.to_string())?;
         // each request is read and checked here, on its own: nothing the asker sends is trusted
+        // idle counts from the last valid request: pings and junk never keep a slot (SERVE_MAX) busy
+        let mut idle = tokio::time::Instant::now() + RANGE_IDLE;
         loop {
-            let Ok(Some(e)) = tokio::time::timeout(RANGE_IDLE, ev.recv()).await else {
+            let Ok(Some(e)) = tokio::time::timeout_at(idle, ev.recv()).await else {
                 return Ok(()); // gone, or idle
             };
             match e {
                 Ev::Closed | Ev::Failed => return Ok(()),
+                Ev::Ping(s, at) => pacing.echo(&s, at),
                 Ev::Text(s) => {
                     let span = range_ok(&s, file.size).ok_or(BAD_RANGE)?;
                     send_span(dc, ev, &mut reader, span, &mut pacing, &in_call).await?;
+                    idle = tokio::time::Instant::now() + RANGE_IDLE;
                 }
                 _ => {}
             }
@@ -693,12 +705,10 @@ async fn send_span(
             // echoes and a closed channel, between pieces
             while let Ok(e) = ev.try_recv() {
                 match e {
-                    Ev::Ping(s, at) => {
-                        if let Some(sent) = s.strip_prefix("ping:").and_then(|t| t.parse::<f64>().ok()) {
-                            p.pace.ping(at.duration_since(p.clock).as_secs_f64() * 1000.0 - sent);
-                        }
-                    }
+                    Ev::Ping(s, at) => p.echo(&s, at),
                     Ev::Closed | Ev::Failed => return Err("closed".into()),
+                    // askers make one request at a time, after the last one's bytes: another now is refused
+                    Ev::Text(_) => return Err(BAD_RANGE.into()),
                     _ => {}
                 }
             }
