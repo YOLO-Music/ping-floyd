@@ -2,7 +2,7 @@
   // A text channel or a DM: the messages, who's typing, and the message box. Names and text come from other people:
   // they're only ever set as text ({…} in Svelte), never as markup.
   import { tick } from 'svelte';
-  import { core, send, me, notice, isSaved, toggleSaved, shareFile, downloadFile, fileLine, fileKind, composeApply, composeActive, composeEnter, composeEnterSends, suggestions } from './core.svelte.js';
+  import { core, send, me, notice, isSaved, toggleSaved, shareFile, downloadFile, fileLine, fileKind, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, formatMessage } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
@@ -83,6 +83,17 @@
     ['quote', 'Quote', 'quote'], ['block', 'Code block', 'square-code'], ['h2', 'Heading', 'heading']
   ];
   const json = JSON.stringify;
+  // the live preview: pf-core's format of the draft, drawn by Rich (DOM nodes) under the box; none while it is plain text
+  const live = $derived.by(() => {
+    if (!text.trim()) return null;
+    try {
+      const names = core.people.members.map((p) => p.name);
+      const t = JSON.parse(formatMessage(text, core.people.members.find((p) => p.isMe)?.name ?? '', JSON.stringify(names)));
+      return t.length === 1 && t[0].t === 'para' && t[0].c.every((x) => x.t === 'text') ? null : t;
+    } catch {
+      return null;
+    }
+  });
   function refresh() {
     if (!box) return;
     const [s, e] = [box.selectionStart, box.selectionEnd];
@@ -299,17 +310,18 @@
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `The room answered ${r.status}`);
       status[f.id] = "Kept in the room's Drive";
     } catch (why) {
-      status[f.id] = `${why?.message ?? why}. Try again`;
+      status[f.id] = `${String(why?.message ?? why).replace(/\.$/, '')}. Try again`;
     }
   }
   const KEEP_MAX = 100_000_000;
   const busy = (id) => /^(Connecting|Downloading|Keeping)/.test(status[id] ?? '');
   // a friend's file straight from them into a Blob, with the card's status line
+  // a stored file comes from the room; a kept one too once its sender has gone
+  const here = (m) => core.people.members.some((p) => p.id === m.from && !p.ghost);
+  const fromRoom = (m) => !!m.file.url && (m.file.stored || !here(m));
   async function fetchFile(m) {
     const f = m.file;
-    const here = core.people.members.some((p) => p.id === m.from && !p.ghost);
-    // a stored file comes from the room; a kept one too once its sender has gone
-    if (f.url && (f.stored || !here)) {
+    if (fromRoom(m)) {
       status[f.id] = 'Downloading from the room…';
       try {
         const r = await fetch(f.url);
@@ -320,7 +332,7 @@
         throw why;
       }
     }
-    if (!here) throw new Error('They left: ask them to send it again');
+    if (!here(m)) throw new Error('They left: ask them to send it again');
     status[f.id] = 'Connecting…';
     try {
       return await downloadFile(m.from, f.id, f.name, f.size, (pct) => (status[f.id] = `Downloading ${pct}%`));
@@ -351,15 +363,18 @@
       if (!mine[f.id]) throw new Error('Share the file again to play it here');
       return (urls[f.id] = URL.createObjectURL(mine[f.id]));
     }
+    if (fromRoom(m)) return (urls[f.id] = f.url); // the element streams it with range requests
     if (busy(f.id)) throw new Error('Still downloading');
     const blob = await fetchFile(m);
     if (blob.size > PLAY_MB * 2 ** 20) throw new Error(`Over ${PLAY_MB} MB: download it instead`); // the card's size is the sender's word
     status[f.id] = 'Downloaded';
     return (urls[f.id] = URL.createObjectURL(blob));
   }
-  // a card's size ("3.2 MB") in MB; a video over 200 MB is only downloaded
+  // a card's size ("3.2 MB") in MB; a direct (peer to peer) file over 200 MB is only downloaded, as it plays from a Blob after
+  // the whole download (MediaSource would need each container fragmented: not simple); a room file streams at any size
   const PLAY_MB = 200;
   const playSize = (size) => (/GB/.test(size) ? Infinity : /MB/.test(size) ? parseFloat(size) : 0);
+  const canPlay = (m) => (!m.mine && fromRoom(m)) || playSize(m.file.size) <= PLAY_MB;
   let videoOn = $state({}); // file id -> asked to play
   async function watch(m) {
     videoOn[m.file.id] = true;
@@ -414,9 +429,9 @@
               <span class="file-size">{m.file.size}</span>
               {#if core.room.fileMax != null && (m.file.stored || m.file.drive)}<span class="chip-note">{m.file.drive ? 'In the Drive' : 'In the room'}</span>{:else if core.room.fileMax != null && m.mine}<span class="chip-note">Direct</span>{/if}
               <span class="file-status" role="status">{status[m.file.id] ?? (m.mine && mine[m.file.id] ? "Stays available while you're in the room" : '')}</span>
-              {#if fileKind(m.file.name) === 'audio'}{#if playSize(m.file.size) <= PLAY_MB}<Player load={() => playable(m)} label={m.file.name} />{/if}{/if}
+              {#if fileKind(m.file.name) === 'audio'}{#if canPlay(m)}<Player src={!m.mine && fromRoom(m) ? m.file.url : ''} load={() => playable(m)} label={m.file.name} />{/if}{/if}
             </div>
-            {#if fileKind(m.file.name) === 'video' && playSize(m.file.size) <= PLAY_MB && !urls[m.file.id]}
+            {#if fileKind(m.file.name) === 'video' && canPlay(m) && !urls[m.file.id]}
               <button type="button" class="file-play icon" aria-label={`Play ${m.file.name}`} disabled={videoOn[m.file.id] || busy(m.file.id)} onclick={() => watch(m)}><Icon name="play" /></button>
             {/if}
             {#if m.mine && core.room.driveLinked && m.file.keepUrl && !m.file.drive && mine[m.file.id] && mine[m.file.id].size <= KEEP_MAX}
@@ -514,6 +529,7 @@
         aria-controls={sugg.length ? 'suggest' : undefined}
         placeholder={dm ? `Message ${dm.name}` : `Message #${channel?.name ?? ''}`}
       ></textarea>
+      {#if live}<div class="live" role="note" aria-label="Preview" inert><Rich text={text} blocks={live} /></div>{/if}
       <!-- after the message box: `.composer input` stays the message box -->
       <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
       <!-- as today's composer: GIF is a word, Send is Lucide's send-horizontal (ISC) -->
@@ -573,6 +589,7 @@
   .suggest button { width: 100%; min-height: 40px; display: flex; gap: 8px; align-items: center; text-align: left; background: none; }
   .suggest button.on { background: rgba(88, 101, 242, 0.25); }
   .muted { color: var(--muted); font-size: 12px; }
+  .live { order: 9; width: 100%; max-height: 30vh; overflow: auto; padding: 4px 8px; border-left: 3px solid var(--accent); color: var(--muted); font-size: 13px; }
   .aa { width: 100%; display: flex; flex-wrap: wrap; gap: 4px; }
   .aa .chip[aria-pressed='true'] { border-color: var(--accent); background: rgba(88, 101, 242, 0.15); }
   .link-ask { width: 100%; display: flex; gap: 8px; }

@@ -94,6 +94,8 @@ pub struct StripVm {
     pub status: Option<String>,
     /// A lone plain mic: sent to friends as captured (the Direct chip).
     pub direct: bool,
+    /// Its jam takes also keep a dry copy (today's Record a dry copy, `recordDry`); `None` for an app strip.
+    pub record_dry: Option<bool>,
     /// The device the strips run on, on the strip whose input it is.
     pub device: Option<AudioDeviceVm>,
     /// More than one strip: its × and grip show.
@@ -192,8 +194,12 @@ pub struct MixerVm {
     pub scene_status: Option<String>,
     /// The audio engine can't run: why, over the console, with Retry.
     pub engine_problem: Option<String>,
-    /// The Song strip's Track send lamp: the backing track and the jam song go to friends.
-    pub track_send: bool,
+    /// Who the Song plays for (the Song strip's and the jam bar's pick).
+    pub plays_for: super::PlaysFor,
+    /// Into the call needs a Low latency strip (the engine delays the song by its round trip).
+    pub can_play_call: bool,
+    /// Everyone needs a voice channel.
+    pub can_play_all: bool,
     /// The instrument track carries something (a Low latency strip or the track bus sends): the call sends it.
     pub instrument_sends: bool,
 }
@@ -332,7 +338,9 @@ impl Mixer {
             ask_before_load: self.ask_before_load(),
             scene_status: self.scene_status.clone(),
             engine_problem: self.engine_problem.clone(),
-            track_send: self.track_sends(),
+            plays_for: self.plays_for,
+            can_play_call: self.strips.iter().any(super::Strip::low_latency),
+            can_play_all: self.held.1,
             instrument_sends: self.instrument_sends(),
         }
     }
@@ -468,6 +476,7 @@ impl Mixer {
                 })
             },
             direct: self.direct(),
+            record_dry: s.input.app.is_none().then(|| s.input.rest.get("recordDry") == Some(&serde_json::Value::Bool(true))),
             device: self.device_vm(i),
             removable: count > 1,
             channels: self.channels_vm(i),

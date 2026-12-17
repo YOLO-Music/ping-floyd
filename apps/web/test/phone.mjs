@@ -1,6 +1,6 @@
 // node apps/web/test/phone.mjs: the web app on pf-wasm at phone size, in headless Chrome (muted, fake mic) against local
 // wrangler dev (never a deploy). Tab A is a 390 px touch phone, tab B a computer. Ports: 8987, 8988, 8989 (a fake KLIPY
-// for GIF search), 8990 and 8991 (the Next test site's two Workers, for Sign in with Discord against a fake Discord) and
+// for GIF search), 8992 (a fake Google for Drive), 8990 and 8991 (the Next test site's two Workers, for Sign in with Discord against a fake Discord) and
 // 9581 plus PF_PORT_OFFSET. NO_BUILD=1 reuses apps/web/dist; CHROME: Chrome's path if it isn't in the usual place;
 // SHOTS=<dir> saves phone-size screenshots of the sign-in screens there.
 // Ported checks (parity.md "The web app" and "Phones"): the names are today's web-e2e ones where there is one.
@@ -16,7 +16,7 @@ import { rules } from './rules.mjs';
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP, KLIPY, NWR, NINSP] = [8987, 8988, 9581, 8989, 8990, 8991].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG] = [8987, 8988, 9581, 8989, 8990, 8991, 8992].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -51,7 +51,7 @@ const up = async (url, ms = 60000) => {
   return false;
 };
 const wrangler = () =>
-  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`], {
+  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, ...Object.entries({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: `http://127.0.0.1:${GOOG}`, GOOGLE_TOKEN: `http://127.0.0.1:${GOOG}/token`, DRIVE_REDIRECT: `${SITE}/oauth/google` }).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {
     cwd: path.join(ROOT, 'server')
   });
 // a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
@@ -64,6 +64,29 @@ const klipy = http
   })
   .listen(KLIPY, '127.0.0.1');
 process.on('exit', () => klipy.close());
+// a fake Google (never the real one): the token endpoint, the account, a folder, and a resumable upload that keeps its bytes
+const google = { kept: [], refuse: false };
+const goog = http
+  .createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const parts = [];
+    req.on('data', (c) => parts.push(c));
+    req.on('end', () => {
+      const json = (o, status = 200, h = {}) => (res.writeHead(status, { 'Content-Type': 'application/json', ...h }), res.end(JSON.stringify(o)));
+      if (u.pathname === '/token') return json({ access_token: 'at', expires_in: 3599, refresh_token: 'rt', scope: 'https://www.googleapis.com/auth/drive.file', token_type: 'Bearer' });
+      if (u.pathname === '/drive/v3/about') return json({ user: { emailAddress: 'fake@example.test' } });
+      if (req.method === 'PUT' && u.pathname === '/put') {
+        if (google.refuse) return json({ error: 'no' }, 500);
+        google.kept.push(Buffer.concat(parts).length);
+        return json({ id: `kept-${google.kept.length}` });
+      }
+      if (u.pathname === '/upload/drive/v3/files') return json({}, 200, { Location: `http://127.0.0.1:${GOOG}/put` });
+      if (req.method === 'POST' && u.pathname === '/drive/v3/files') return json({ id: 'folder-1' });
+      json({ error: { code: 404 } }, 404);
+    });
+  })
+  .listen(GOOG, '127.0.0.1');
+process.on('exit', () => goog.close());
 let wr = wrangler();
 if (!(await up(SITE))) throw new Error('wrangler dev did not start');
 start(CHROME, [
@@ -783,7 +806,7 @@ try {
   await a.tap('.top [aria-label="More"]');
   check('⋯ has Room settings for an admin', await a.until(`return $$('.rows button').some((x) => /Room settings/.test(x.textContent))`));
   await clickText(a, '.rows button', 'Room settings');
-  check('Room settings: a section list (Channels, People, Access, Emoji, Room effects, Delete room)', await a.until(`return $$('.sections button').map((x) => x.textContent.trim()).join('|') === 'Channels|People|Access|Emoji|Room effects|Delete room'`));
+  check('Room settings: a section list (Channels, People, Access, Google Drive, Emoji, Room effects, Delete room)', await a.until(`return $$('.sections button').map((x) => x.textContent.trim()).join('|') === 'Channels|People|Access|Google Drive|Emoji|Room effects|Delete room'`));
   await a.shot('web-phone-room-settings');
   await click(a, '[data-section=channels]');
   await fill(a, '[aria-label="New text channel"]', 'jamchan');
@@ -982,9 +1005,27 @@ try {
   check(
     'web player: an audio file shows a player in its card, Play makes an <audio> from the file (yours at once)',
     (await b.until(`return !!$$('.file-card').find((c) => c.textContent.includes('idea.wav'))?.querySelector('.player button[aria-label^="Play"]')`)) &&
-      (await b.evaluate(`$$('.file-card').find((c) => c.textContent.includes('idea.wav')).querySelector('.player button').click()`), await b.until(`const au = $$('.file-card').find((c) => c.textContent.includes('idea.wav')).querySelector('audio'); return au && au.src.startsWith('blob:')`))
+      (await b.evaluate(`$$('.file-card').find((c) => c.textContent.includes('idea.wav')).querySelector('.player button').click()`), await b.until(`const au = $$('.file-card').find((c) => c.textContent.includes('idea.wav')).querySelector('audio'); return au && au.src.startsWith('blob:') && !au.loop`))
   );
-  check('web player: a friend (the phone) sees it, and its Play downloads then plays', await a.until(`const c = $$('.file-card').find((c) => c.textContent.includes('idea.wav')); if (!c) return false; if (!c.querySelector('audio')) c.querySelector('.player button').click(); return !!c.querySelector('audio')`, 20000));
+  // Safari plays only what starts inside the tap: the page records each play() and the test reads the record in the click's own tick
+  const tap = (p, text, name) => p.evaluate(`window.__plays = []; if (!HTMLMediaElement.prototype.__real) { const real = (HTMLMediaElement.prototype.__real = HTMLMediaElement.prototype.play); HTMLMediaElement.prototype.play = function () { window.__plays.push({ src: this.src, loop: this.loop }); return real.apply(this, arguments); }; }
+    const c = $$('.file-card').find((c) => c.textContent.includes(${JSON.stringify(text)})); c.querySelector(${JSON.stringify(name)}).click(); return window.__plays.length`);
+  check(
+    "web player: a friend's room file streams from its room URL (no download); play() is called in the tap itself",
+    (await a.until(`const au = $$('.file-card').find((c) => c.textContent.includes('idea.wav'))?.querySelector('audio'); return au && /\\/jam\\/blob\\//.test(au.src)`, 20000)) &&
+      (await tap(a, 'idea.wav', '.player button')) >= 1 &&
+      (await a.evaluate(`return /\\/jam\\/blob\\//.test(window.__plays[0].src) && !window.__plays[0].loop && !$$('.file-card .file-status').some((s) => /Downloading/.test(s.textContent))`))
+  );
+  check('web player: the room serves a file in ranges (206 with Content-Range, Accept-Ranges)', await a.evaluate(`const au = $$('.file-card').find((c) => c.textContent.includes('idea.wav')).querySelector('audio'); const r = await fetch(au.src, { headers: { Range: 'bytes=10-19' } }); return r.status === 206 && /^bytes 10-19\\/8044$/.test(r.headers.get('Content-Range')) && r.headers.get('Accept-Ranges') === 'bytes' && (await r.arrayBuffer()).byteLength === 10`));
+  await b.evaluate(`const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(27e6)], 'long take.wav', { type: 'audio/wav' }));
+    const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
+  check(
+    "web player: a direct file (over the room's limit) downloads first: Play calls play() in the tap on a silent loop, then plays the file",
+    (await a.until(`return !!$$('.file-card').find((c) => c.textContent.includes('long take.wav'))?.querySelector('.player button')`, 20000)) &&
+      (await tap(a, 'long take.wav', '.player button')) >= 1 &&
+      (await a.evaluate(`const p = window.__plays[0]; return p.src.startsWith('blob:') && p.loop`)) &&
+      (await a.until(`const au = $$('.file-card').find((c) => c.textContent.includes('long take.wav')).querySelector('audio'); return !au.loop && au.src.startsWith('blob:') && window.__plays.length >= 2`, 90000))
+  );
   await b.evaluate(`const bytes = new Uint8Array(2000); const dt = new DataTransfer(); dt.items.add(new File([bytes], 'clip.mp4', { type: 'video/mp4' }));
     const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
   check(
@@ -992,6 +1033,7 @@ try {
     (await b.until(`return !!$$('.file-card').find((c) => c.textContent.includes('clip.mp4'))?.querySelector('.file-play')`)) &&
       (await b.evaluate(`$$('.file-card').find((c) => c.textContent.includes('clip.mp4')).querySelector('.file-play').click()`), await b.until(`const v = $('video.pic'); return v && v.controls && /^blob:.*#t=0.001$/.test(v.src)`))
   );
+  check("web video: the friend's Play streams the room's file (the <video> src is its room URL, no download)", (await a.until(`const c = $$('.file-card').find((c) => c.textContent.includes('clip.mp4')); if (!c) return false; if (!$$('video.pic').some((v) => /\\/jam\\/blob\\//.test(v.src))) c.querySelector('.file-play')?.click(); return $$('video.pic').some((v) => /\\/jam\\/blob\\/.*#t=0.001$/.test(v.src))`, 20000)));
   // a riff (the room posts it after the upload; a friend's page plays it from the room)
   const rif = client(room, { port: WR });
   await rif.join('rif', 'pf-web-test-pw');
@@ -1009,6 +1051,46 @@ try {
   check('web riff: its player is a slider with a time (keyboard seekable)', await a.evaluate(`const w = $('.msg .player .wave'); return w.getAttribute('role') === 'slider' && w.tabIndex === 0 && !!w.getAttribute('aria-valuetext')`));
   rif.ws.close();
 
+  // Google Drive (an admin: ann): Link opens only Google's sign-in page, the callback links it, Keep sends a file there. Only the fake Google is ever reached.
+  const roomSettings = async () => {
+    await a.tap('.tabs .tab:nth-child(1)');
+    await a.tap('.top [aria-label="More"]');
+    await clickText(a, '.rows button', 'Room settings');
+    await click(a, '[data-section=drive]');
+  };
+  await roomSettings();
+  check('Drive: an unlinked room offers Link Google Drive', await a.until(`return $$('.sheet button.primary').some((x) => x.textContent.trim() === 'Link Google Drive')`));
+  await clickText(a, '.sheet button.primary', 'Link Google Drive');
+  check(
+    "Drive: Link shows Continue to Google, a link to Google's own sign-in page only (new tab, no opener)",
+    await a.until(`const l = $('.sheet a.btn'); return l && l.href.startsWith('https://accounts.google.com/') && l.target === '_blank' && l.rel.includes('noopener')`, 15000)
+  );
+  const gstate = new URL(await a.evaluate(`return $('.sheet a.btn').href`)).searchParams.get('state');
+  const back = await fetch(`${SITE}/oauth/google?state=${encodeURIComponent(gstate)}&code=good`);
+  check('Drive: coming back from Google links the room', back.ok && /is linked/.test(await back.text()));
+  check('Drive: the page says Linked to the account', await a.until(`return /Linked to fake@example.test/.test($('.drive-state')?.textContent ?? '')`, 10000), await a.evaluate(`return $('.sheet')?.textContent.slice(0, 200)`));
+  await a.key('Escape');
+  await a.until(`return !$('dialog.sheet')`);
+  await a.evaluate(`const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(5000)], 'keep me.bin', { type: 'application/octet-stream' }));
+    const f = $('.composer input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change', { bubbles: true }))`);
+  check('Drive: a linked room shows Keep on your own file', await a.until(`return !!$$('.file-card').find((c) => c.textContent.includes('keep me.bin'))?.querySelector('.file-keep')`, 15000));
+  google.refuse = true;
+  await a.evaluate(`$$('.file-card').find((c) => c.textContent.includes('keep me.bin')).querySelector('.file-keep').click()`);
+  check('Drive: Google refusing the file says so with Try again, and Keep stays', await a.until(`const c = $$('.file-card').find((c) => c.textContent.includes('keep me.bin')); return /refused the file.*Try again/.test(c.querySelector('.file-status').textContent) && !!c.querySelector('.file-keep')`, 15000));
+  google.refuse = false;
+  await a.evaluate(`$$('.file-card').find((c) => c.textContent.includes('keep me.bin')).querySelector('.file-keep').click()`);
+  check(
+    'Drive: Keep sends the file to the room\'s Drive: the status says so, the card says In the Drive, Keep goes',
+    (await a.until(`const c = $$('.file-card').find((c) => c.textContent.includes('keep me.bin')); return c.querySelector('.file-status').textContent === "Kept in the room's Drive" && !c.querySelector('.file-keep') && c.querySelector('.chip-note')?.textContent === 'In the Drive'`, 20000)) && google.kept.join() === '5000',
+    google.kept.join()
+  );
+  await roomSettings();
+  await clickText(a, '.sheet button.danger', 'Unlink');
+  await clickText(a, '.confirm-bar button', 'Unlink');
+  check('Drive: Unlink asks first, then the room is unlinked for everyone', await a.until(`return $$('.sheet button.primary').some((x) => x.textContent.trim() === 'Link Google Drive')`, 10000));
+  await a.key('Escape');
+  await a.until(`return !$('dialog.sheet')`);
+
   // the rich message box: formatting from pf-core's compose and format, mentions, emoji, paste as text
   const typeIn = (p, value, from = value.length, to = from) =>
     p.evaluate(`const i = $('.composer textarea'); i.focus(); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); i.setSelectionRange(${from}, ${to}); i.dispatchEvent(new Event('click', { bubbles: true }))`);
@@ -1025,6 +1107,18 @@ try {
   await typeIn(b, '- one');
   await b.evaluate(`$('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
   check('rich box: Enter in a list item starts the next item (not a send)', await b.until(`return $('.composer textarea').value === '- one\\n- '`));
+  await typeIn(b, '**bold** *it* `code` [site](https://example.com/a) <b id=x>t</b>\n- a\n- b\n> quoted\n||secret||');
+  check(
+    'live preview: bold, italic, code and a link are drawn under the box as elements (inert, no markup parsed) while the draft stays as typed',
+    await b.until(`const l = $('.composer .live'); return l && l.inert && l.querySelector('strong')?.textContent === 'bold' && l.querySelector('em')?.textContent === 'it' && l.querySelector('code')?.textContent === 'code' && l.querySelector('a')?.href === 'https://example.com/a' && !l.querySelector('#x') && l.textContent.includes('<b id=x>t</b>') && $('.composer textarea').value.startsWith('**bold**')`)
+  );
+  await typeIn(b, 'plain words only');
+  check('live preview: plain text shows none', await b.until(`return !$('.composer .live')`));
+  await typeIn(b, 'caret **mid** point', 8);
+  check(
+    'live preview: typing keeps the caret and an IME composition where they are (the preview never touches the box)',
+    await b.evaluate(`const i = $('.composer textarea'); i.focus(); i.setSelectionRange(8, 8); i.dispatchEvent(new CompositionEvent('compositionstart')); i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); const ok = !!$('.composer .live strong') && i.selectionStart === 8 && document.activeElement === i; i.dispatchEvent(new CompositionEvent('compositionend')); return ok`)
+  );
   await typeIn(b, '**bold** *it* `code` [site](https://example.com/a) <b id=x>t</b>\n- a\n- b\n> quoted\n||secret||');
   await b.evaluate(`$('.composer button[type=submit]').click()`);
   check(
