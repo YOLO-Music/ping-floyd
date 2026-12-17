@@ -291,22 +291,9 @@ pub fn shown(m: &Value) -> Value {
     m
 }
 
-/// Any one emoji as a reaction.
-// shortcut: no RGI emoji table; accepts exactly one grapheme cluster of ≤ 32 UTF-16 units with no ASCII letters or
-// spaces and at least one non-ASCII character or keycap base. Upgrade: Unicode's emoji-sequences data.
+/// Any one emoji as a reaction: one RGI emoji (a flag, a keycap, a ZWJ family each count as one), never text.
 pub fn reaction_ok(e: &str) -> bool {
-    use unicode_segmentation::UnicodeSegmentation;
-    js_len(e) <= 32
-        && !e.is_empty()
-        && e.graphemes(true).count() == 1
-        && e.chars().all(|c| {
-            !c.is_ascii_alphabetic() && !c.is_whitespace() && !c.is_control() && c != '<' && c != '>' && c != '&'
-        })
-        && e.chars()
-            .any(|c| !c.is_ascii() || c.is_ascii_digit() || c == '#' || c == '*')
-        && !e
-            .chars()
-            .any(|c| c.is_ascii_graphic() && !c.is_ascii_digit() && c != '#' && c != '*')
+    js_len(e) <= 32 && emojis::get(e).is_some()
 }
 
 fn room_reaction(e: &str, custom: &[String]) -> bool {
@@ -1287,3 +1274,18 @@ pub const LIM_ROOM_SEARCH: Limit = lim(
     "This room has searched a lot this hour. Try again later.",
 );
 pub const LIM_JAM_EDIT: Limit = lim(20, 10_000, "Slow down: too many jam changes at once.");
+
+#[cfg(test)]
+mod emoji_tests {
+    use super::reaction_ok;
+
+    #[test]
+    fn reactions_are_one_rgi_emoji() {
+        for ok in ["👍", "❤️", "👨‍👩‍👧", "🇸🇪", "1️⃣", "👍🏽"] {
+            assert!(reaction_ok(ok), "{ok}");
+        }
+        for no in ["", "a", "hi", "👍👍", "<", "👍 ", "x👍"] {
+            assert!(!reaction_ok(no), "{no}");
+        }
+    }
+}

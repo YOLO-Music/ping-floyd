@@ -3,8 +3,6 @@
 //!
 //! JS regexes run through `fancy-regex` (lookaround, `\p{L}`); indexes are byte offsets and only ever slice the same
 //! string. A regex that fails to build or hits its backtrack limit counts as "no match". `\b`/`\w` are ASCII as in JS (lookarounds: fancy-regex has no `(?-u:\b)`).
-//! shortcut: `eeNorm`'s NFKC is only ASCII-exact plus full-width forms (no `unicode-normalization` dependency here);
-//! upgrade by swapping [`nfkc`] when that crate is added.
 #![allow(clippy::ref_option, clippy::many_single_char_names)]
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -98,21 +96,12 @@ pub const BETH: &str = r"(?<![0-9A-Za-z_])beth(?:['’]?s|\s+i[sz]|\s*=)?(?:\s+(
 pub const CHOCO: &str =
     r"(?<![0-9A-Za-z_])choco(?:late)?[\s-]*milk(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])choccy[\s-]*miwkies(?![0-9A-Za-z_])";
 
-/// NFKC for [`ee_norm`]: full-width ASCII and the ideographic space only (see the module note).
-fn nfkc(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
-            '\u{3000}' | '\u{a0}' => ' ',
-            _ => c,
-        })
-        .collect()
-}
 re!(NOT_LN, r"[^\p{L}\p{N}]+");
 
 /// beth.ts `eeNorm`: lower case, no apostrophes, anything but letters and digits a single space, trimmed.
 pub fn ee_norm(s: &str) -> String {
-    let lower: String = nfkc(s)
+    let lower: String = unicode_normalization::UnicodeNormalization::nfkc(s)
+        .collect::<String>()
         .to_lowercase()
         .chars()
         .filter(|c| *c != '\'' && *c != '’')
@@ -1239,6 +1228,14 @@ mod tests {
 
     fn bt(t: &str) -> String {
         baby_talk(t, &[], &[])
+    }
+
+    #[test]
+    fn ee_norm_is_nfkc() {
+        assert_eq!(
+            ee_norm("ＦＯＯ\u{fb01}x \u{2460}"),
+            "foo fix 1".replace("foo fix", "fooﬁx").replace("ﬁ", "fi")
+        );
     }
 
     #[test]

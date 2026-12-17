@@ -640,6 +640,13 @@ const cases = {
     assert.deepEqual((await member(s, 'carol')).welcome.channels, ['general', 'movie-night']);
   },
   // the "only from your voice channel" rule for call-setting signals is the app's (renderer: handleSignal), not the servers'
+  'who is the same hash as the worker makes (#551): g: + the first 16 hex of sha256("who:<room>:<ownerKey>"), the room being the room name (worker) or the Host header (host, relay)': async (s) => {
+    const key = 'w'.repeat(30);
+    const a = await member(s, 'alice', { ownerKey: key });
+    const [me] = await roster(a, (m) => m.length === 1);
+    const room = s.backend === 'worker' ? s.room : `127.0.0.1:${s.port}`;
+    assert.equal(me.who, 'g:' + require('node:crypto').createHash('sha256').update(`who:${room}:${key}`).digest('hex').slice(0, 16));
+  },
   'signal: relayed only to its target, tagged with the sender; an unknown target is dropped': async (s) => {
     const [a, b, c] = [await member(s, 'alice'), await member(s, 'bob'), await member(s, 'carol')];
     a.send({ t: 'signal', to: b.id, data: { description: 'offer' } });

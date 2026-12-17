@@ -117,6 +117,31 @@ jobs:
       - run: mkdir -p out/renderer # wrangler.toml's assets directory must exist; the test needs no web app
       - run: cargo test -p pf-core --test wrangler -- --ignored
 
+  # pf-relay against today's app: server/parity.test.js on the relay backend, and a muted Electron pair joining a relay
+  # room (crates/pf-relay/tests/electron-join.js). Not a required check.
+  relay-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: cargo build -p pf-relay
+      - run: npm ci --ignore-scripts
+      - run: node node_modules/electron/install.js
+      - working-directory: server
+        run: npm ci
+      - run: node --test --test-name-pattern="^relay" server/parity.test.js
+      - run: npx vite build
+      - run: xvfb-run -a node crates/pf-relay/tests/electron-join.js # test copies run --mute-audio
+        env:
+          PF_RELAY_BIN: ${{ github.workspace }}/target/debug/pf-relay
+
   # Velopack packages for Next (ADR-015, #888), uploaded as artifacts. Build-only: publishing next-v0.N.M
   # pre-releases to GitHub Releases is not wired yet.
   # Installers build after merge, not per PR (owner, 2026-12-16: merging was the bottleneck; these are the slowest jobs and

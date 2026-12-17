@@ -146,19 +146,64 @@ async fn history_survives_a_restart_and_a_corrupt_file_is_kept_aside() {
     .unwrap();
     next_t(&mut a, "chat").await.unwrap();
     r.close().await; // flush(): on disk
-    assert!(std::fs::read_to_string(&data).unwrap().contains("remember me"));
+    let db = rusqlite::Connection::open(data.with_extension("db")).unwrap(); // host.ts's tables: a row a message
+    let (ch, msg): (String, String) = db
+        .query_row("SELECT channel, msg FROM chat", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert!(ch == "general" && msg.contains("remember me"));
+    drop(db);
     let r = start(&data).await;
     let mut b = open(&r).await;
     join(&mut b, "bob", "pw").await;
     let w = next_t(&mut b, "welcome").await.unwrap();
     assert_eq!(w["history"]["general"][0]["text"], "remember me");
     r.close().await;
-    std::fs::write(&data, "{not json").unwrap();
+    std::fs::write(
+        data.with_extension("db"),
+        "not a database, not a database, not a database",
+    )
+    .unwrap();
     let r = start(&data).await; // starts empty; the broken file is kept as .bad-<ms>
     let kept = std::fs::read_dir(data.parent().unwrap())
         .unwrap()
         .filter_map(Result::ok)
         .any(|e| e.file_name().to_string_lossy().contains(".bad-"));
+    assert!(kept);
+    r.close().await;
+}
+
+#[tokio::test]
+async fn a_chat_json_from_before_is_imported_once_and_a_corrupt_chat_db_kept_aside() {
+    let data = dir("legacy").join("chat.json");
+    std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+    std::fs::write(&data, json!({"general": [{"id": 1, "channel": "general", "from": 7, "name": "ann", "text": "old news", "ts": 1}], "!bans": []}).to_string()).unwrap();
+    let r = start(&data).await;
+    let mut a = open(&r).await;
+    join(&mut a, "alice", "pw").await;
+    assert_eq!(
+        next_t(&mut a, "welcome").await.unwrap()["history"]["general"][0]["text"],
+        "old news"
+    );
+    r.close().await;
+    assert!(!data.exists() && data.with_extension("json.imported").exists());
+    let r = start(&data).await; // now from chat.db
+    let mut b = open(&r).await;
+    join(&mut b, "bob", "pw").await;
+    assert_eq!(
+        next_t(&mut b, "welcome").await.unwrap()["history"]["general"][0]["text"],
+        "old news"
+    );
+    r.close().await;
+    std::fs::write(
+        data.with_extension("db"),
+        "this is not a database, not at all, nope nope nope",
+    )
+    .unwrap();
+    let r = start(&data).await;
+    let kept = std::fs::read_dir(data.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().starts_with("chat.db.bad-"));
     assert!(kept);
     r.close().await;
 }
