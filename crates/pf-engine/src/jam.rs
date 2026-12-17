@@ -280,8 +280,8 @@ pub(crate) const MEASURED_MAX: f64 = 48_000.0;
 /// The take under way: its writer thread and how to end it.
 struct Writer {
     finish: Sender<Finish>,
-    /// The armed strips, for each take's latency.
-    strips: Vec<usize>,
+    /// The armed strips, for each take's latency: each with its aux path's delay (see [`Control::latency_of`]).
+    strips: Vec<(usize, Option<f64>)>,
 }
 
 /// The end of a take, to its writer.
@@ -415,8 +415,15 @@ impl Control {
         }
     }
 
-    /// Arms `takes` (`mono[i]`: strip `i` reads one input, so its take is one channel), ending any take before.
-    pub(crate) fn arm(&mut self, takes: Vec<JamArmTake>, adjust: f64, mono: impl Fn(usize) -> bool) {
+    /// Arms `takes` (`mono[i]`: strip `i` reads one input, so its take is one channel; `aux[i]`: strip `i` reads an
+    /// aux source, which reaches it this many frames after the sound), ending any take before.
+    pub(crate) fn arm(
+        &mut self,
+        takes: Vec<JamArmTake>,
+        adjust: f64,
+        mono: impl Fn(usize) -> bool,
+        aux: impl Fn(usize) -> Option<f64>,
+    ) {
         self.finish();
         self.adjust = if adjust.is_finite() { adjust } else { 0.0 };
         let mut taps = Vec::with_capacity(takes.len());
@@ -437,7 +444,7 @@ impl Control {
             };
             files.push((from, t.path, mono(t.strip), lag));
         }
-        let strips: Vec<usize> = taps.iter().map(|t| t.strip).collect();
+        let strips: Vec<(usize, Option<f64>)> = taps.iter().map(|t| (t.strip, aux(t.strip))).collect();
         if self.ends.is_some() {
             self.send(Msg::Taps(taps));
         } else {
@@ -453,7 +460,7 @@ impl Control {
         // its place as it stands now, kept in `<file>.rec` for an engine that dies mid-take
         let guess = Finish {
             seq: None,
-            latency: strips.iter().map(|&s| self.latency_of(s)).collect(),
+            latency: strips.iter().map(|&(s, a)| self.latency_of(s, a)).collect(),
             cycle: self.cycle,
         };
         let spawned = std::thread::Builder::new()
@@ -466,10 +473,12 @@ impl Control {
     }
 
     /// How late a played note is in strip `s`'s take: the device's, what Measure found it misses, the strip's
-    /// inserts' and the adjust.
-    fn latency_of(&self, s: usize) -> f64 {
+    /// inserts' and the adjust. A strip on an aux source (an app, a virtual cable: today's browser strips) hears the
+    /// song through the device's output but comes in through `aux` frames of its own path, not the device's input.
+    fn latency_of(&self, s: usize, aux: Option<f64>) -> f64 {
         let chain = self.chains.get(s).copied().unwrap_or(0) as f64;
-        self.latency.take + self.latency.measured + chain + self.adjust
+        let path = aux.map_or(self.latency.take, |a| self.latency.output as f64 + a);
+        path + self.latency.measured + chain + self.adjust
     }
 
     /// Ends the take under way, if any: its writer closes the files once the callback stops tapping.
@@ -477,7 +486,7 @@ impl Control {
         self.held = None;
         let Some(w) = self.writer.take() else { return };
         let seq = self.ends.is_some().then_some(self.seq);
-        let latency = w.strips.iter().map(|&s| self.latency_of(s)).collect();
+        let latency = w.strips.iter().map(|&(s, a)| self.latency_of(s, a)).collect();
         let _ = w.finish.send(Finish {
             seq,
             latency,
@@ -491,7 +500,7 @@ impl Control {
         self.seq += 1;
         let stop = until.filter(|_| on).and_then(|u| {
             let w = self.writer.as_ref()?;
-            let slowest = w.strips.iter().map(|&s| self.latency_of(s)).fold(0.0, f64::max);
+            let slowest = w.strips.iter().map(|&(s, a)| self.latency_of(s, a)).fold(0.0, f64::max);
             Some(sample((u + slowest).ceil()))
         });
         self.recording = (on, stop);
@@ -1828,6 +1837,7 @@ mod tests {
             }],
             0.0,
             |_| true,
+            |_| None,
         );
         c.request(Request::JamStop); // no device: the writer closes at once
         let d = done_of(&path);
@@ -1891,7 +1901,7 @@ mod tests {
             path: dir.join(name),
             dry: false,
         };
-        c.arm(vec![take(0, "a.flac"), take(1, "b.flac")], 2.0, |_| true);
+        c.arm(vec![take(0, "a.flac"), take(1, "b.flac")], 2.0, |_| true, |_| None);
         c.request(Request::JamRecord {
             on: true,
             until: Some(1_000.0),
@@ -1917,6 +1927,48 @@ mod tests {
         );
     }
 
+    /// Any input records (#1125): a strip on an aux source (an app, a virtual cable) is placed by the device's output
+    /// and its own path in, not the device's input; a device strip beside it by the device's round trip.
+    #[test]
+    fn an_aux_strips_take_is_placed_by_its_own_path_in() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-aux-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Control::start().unwrap();
+        let (e, mut p) = c.player();
+        let latency = super::Latency {
+            take: 100.0,
+            output: 40,
+            measured: 0.0,
+        };
+        c.opened(e, 0, latency);
+        let take = |strip, name: &str| JamArmTake {
+            strip,
+            path: dir.join(name),
+            dry: false,
+        };
+        c.arm(
+            vec![take(0, "mic.flac"), take(1, "app.flac")],
+            2.0,
+            |_| true,
+            |s| (s == 1).then_some(300.0),
+        );
+        c.request(Request::JamRecord {
+            on: true,
+            until: Some(1_000.0),
+        });
+        c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
+        p.begin();
+        assert_eq!(p.stop, Some(1_000 + 40 + 300 + 2), "the aux strip is the slowest");
+        while p.begin().1 {
+            p.render(None, None, None, 128);
+        }
+        c.tick();
+        let (mic, app) = (done_of(&dir.join("mic.flac")), done_of(&dir.join("app.flac")));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((mic.latency, app.latency), (102.0, 342.0), "{mic:?} {app:?}");
+    }
+
     /// #1227: a take armed and recording while the device is closed (the app carrying a take on across a reopen)
     /// starts at the reopened device's first block, where the playhead went on.
     #[test]
@@ -1939,6 +1991,7 @@ mod tests {
             }],
             0.0,
             |_| true,
+            |_| None,
         );
         c.request(Request::JamRecord { on: true, until: None });
         let (e, mut p) = c.player();
@@ -2035,6 +2088,7 @@ mod tests {
                 }],
                 0.0,
                 |_| true,
+                |_| None,
             );
             c.request(Request::JamRecord {
                 on: true,

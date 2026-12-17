@@ -838,6 +838,23 @@ impl JamView {
                 s.open_menu(format!("Record on {track}"), e.position(), items, w, cx);
             }));
         let bang = late.map(|(why, s)| late_bang(&t.name, i, why, &s, cx));
+        // today's tiny DRY tag (#639): armed here, and its strip also records a dry copy
+        let dry = (here.as_ref())
+            .and_then(|k| self.player.strip_vm(k))
+            .filter(|(_, v)| v.record_dry == Some(true))
+            .map(|(_, v)| {
+                let n = v.name;
+                div()
+                    .id(("jam-dry-tag", i))
+                    .aria_label(format!("{n} also records a dry copy"))
+                    .px(u(3.))
+                    .rounded(u(3.))
+                    .text_size(u(9.))
+                    .text_color(rgb(pal().positive))
+                    .border_1()
+                    .border_color(rgb(pal().positive))
+                    .child("DRY")
+            });
         let none = quiet.map(|n| {
             div()
                 .id(("jam-no-signal", i))
@@ -855,6 +872,7 @@ impl JamView {
                 .items_center()
                 .gap_1()
                 .child(r)
+                .children(dry)
                 .children(bang)
                 .children(none)
                 .into_any_element(),

@@ -29,7 +29,7 @@ mod find;
 mod ingame;
 mod news;
 mod notify;
-mod people;
+pub(crate) mod people;
 mod player;
 mod profile;
 mod rich;

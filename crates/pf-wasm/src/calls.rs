@@ -17,7 +17,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AnalyserNode, AudioContext, GainNode, HtmlAudioElement, MediaStream, MediaStreamAudioSourceNode, MediaStreamTrack,
+    AudioContext, GainNode, HtmlAudioElement, MediaStream, MediaStreamAudioSourceNode, MediaStreamTrack,
     RtcConfiguration, RtcIceCandidateInit, RtcOfferOptions, RtcPeerConnection, RtcPeerConnectionIceEvent,
     RtcPeerConnectionState, RtcRtpEncodingParameters, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver,
     RtcRtpTransceiverDirection, RtcSdpType, RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
@@ -52,17 +52,14 @@ pub(crate) struct Media {
     cam: Option<MediaStream>,
     /// Friends' cameras we receive, by member id (the page plays them).
     cams: HashMap<u32, MediaStream>,
-    /// The mic's level meter (its own context, resumed in taps), made the first time the mixer asks.
-    meter: Option<(AudioContext, AnalyserNode)>,
     /// Settings: the input and output device ids (empty: the browser's default).
     mic_id: String,
     sink: String,
     /// Our screen share while it's on, with its caps (width, height, fps) for the senders; friends' shares we receive.
     share: Option<(MediaStream, (u32, u32, u32))>,
     shares: HashMap<u32, MediaStream>,
-    /// The To call strip's Trim in dB. Not 0: the mic goes through `trimmed` (a gain), else it is sent direct.
-    trim_db: f64,
-    trimmed: Option<(AudioContext, GainNode, MediaStreamTrack)>,
+    /// What the mixer's graph (the page's `mic-chain.js`) sends in place of the mic itself, while Trim, the gate or pan need it.
+    sent: Option<MediaStreamTrack>,
     /// The friends watching our share now (they said so), for the sharer's chips.
     watchers: Vec<u32>,
     /// Each connected friend's `(round trip ms, the loss they report on our audio 0 to 1)`, from `getStats` every [`STATS`].
@@ -111,7 +108,7 @@ impl Handle {
                 media.mic = Some(first);
             }
             dead => {
-                media.trimmed = None; // it listened to the old mic: the page sets Trim again
+                media.sent = None; // it listened to the old mic: the page builds its graph again
                 if let Some(dead) = dead {
                     stop(&dead);
                 }
@@ -162,18 +159,11 @@ impl Handle {
             stop(&stream); // left the call while the browser asked
             return Ok(());
         }
-        if let Some((c, _)) = m.meter.take() {
-            let _ = c.close(); // it listened to the old mic: made again on the next ask
-        }
-        if let Some((ctx, ..)) = m.trimmed.take() {
-            let _ = ctx.close();
-        }
-        let db = m.trim_db;
+        m.sent = None; // it came from the old mic: the page builds its graph again on the new one
         if let Some(old) = m.mic.replace(stream) {
             stop(&old);
         }
         drop(m);
-        self.set_trim(db); // the gain graph again, on the new mic
         let _ = self.tx.send(In::Trim);
         Ok(())
     }
@@ -208,39 +198,16 @@ impl Handle {
         self.media.borrow().links.clone()
     }
 
-    /// The mic's peak and RMS right now, 0 to 1 each (0 with no mic), after the Trim: the mixer's meter and the auto
-    /// level. Made on the first ask, so it needs a tap.
-    pub(crate) fn mic_levels(&self) -> (f64, f64) {
-        let mut m = self.media.borrow_mut();
-        let Some(mic) = m.mic.clone().filter(live) else {
-            return (0.0, 0.0);
-        };
-        if m.meter.is_none() {
-            m.meter = (|| {
-                let ctx = AudioContext::new().ok()?;
-                let an = ctx.create_analyser().ok()?;
-                an.set_fft_size(256); // a peak needs no more
-                ctx.create_media_stream_source(&mic)
-                    .ok()?
-                    .connect_with_audio_node(&an)
-                    .ok()?;
-                Some((ctx, an))
-            })();
-        }
-        let trim = if m.trimmed.is_some() {
-            10f64.powf(m.trim_db / 20.0)
-        } else {
-            1.0
-        };
-        let Some((ctx, an)) = &m.meter else { return (0.0, 0.0) };
-        if ctx.state() != web_sys::AudioContextState::Running {
-            let _ = ctx.resume();
-        }
-        let mut buf = vec![0.0f32; an.fft_size() as usize];
-        an.get_float_time_domain_data(&mut buf);
-        let peak = f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs())));
-        let rms = (buf.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / buf.len().max(1) as f64).sqrt();
-        ((peak * trim).min(1.0), (rms * trim).min(1.0)) // post-trim, as the strip's meter
+    /// The open mic, for the mixer's graph to listen to.
+    pub(crate) fn mic(&self) -> Option<MediaStream> {
+        self.media.borrow().mic.clone().filter(live)
+    }
+
+    /// Sends this track (the mixer graph's output) in place of the mic, or the mic itself on `None`. The calls swap it
+    /// in place (`replaceTrack`), so the page calls this only when the path changes, not on every slider move.
+    pub(crate) fn set_sent(&self, track: Option<MediaStreamTrack>) {
+        self.media.borrow_mut().sent = track;
+        let _ = self.tx.send(In::Trim);
     }
 
     /// Asks the browser for a screen (`getDisplayMedia`; its picker and permission are the browser's), capped at `size`
@@ -326,46 +293,6 @@ impl Handle {
         self.media.borrow().watchers.clone()
     }
 
-    /// Sets the To call strip's Trim (dB, ±24): 0 sends the mic direct (no added delay), else through a gain.
-    pub(crate) fn set_trim(&self, db: f64) {
-        let mut m = self.media.borrow_mut();
-        let before = m.trim_db != 0.0;
-        m.trim_db = db.clamp(-24.0, 24.0);
-        let gain = 10f32.powf(m.trim_db as f32 / 20.0);
-        if let Some((ctx, g, _)) = &m.trimmed {
-            // a short ramp, so dragging the fader doesn't click
-            let _ = g.gain().set_target_at_time(gain, ctx.current_time(), 0.015);
-            let _ = ctx.resume();
-        } else if m.trim_db != 0.0
-            && let Some(mic) = m.mic.clone().filter(live)
-        {
-            m.trimmed = (|| {
-                let ctx = AudioContext::new().ok()?;
-                let g = ctx.create_gain().ok()?;
-                g.gain().set_value(gain);
-                let dest = ctx.create_media_stream_destination().ok()?;
-                ctx.create_media_stream_source(&mic)
-                    .ok()?
-                    .connect_with_audio_node(&g)
-                    .ok()?;
-                g.connect_with_audio_node(&dest).ok()?;
-                let track = dest
-                    .stream()
-                    .get_audio_tracks()
-                    .get(0)
-                    .dyn_into::<MediaStreamTrack>()
-                    .ok()?;
-                let _ = ctx.resume();
-                Some((ctx, g, track))
-            })();
-        }
-        let flipped = before != (m.trim_db != 0.0);
-        drop(m);
-        if flipped {
-            let _ = self.tx.send(In::Trim); // the slider fires often: the calls swap tracks only when the path changes
-        }
-    }
-
     /// Our camera, for our own tile.
     pub(crate) fn my_camera(&self) -> Option<MediaStream> {
         self.media.borrow().cam.clone()
@@ -376,25 +303,11 @@ impl Handle {
         self.media.borrow().cams.get(&id).cloned()
     }
 
-    /// The mixer is closed: the level meter's audio context sleeps until the mixer asks again.
-    pub(crate) fn sleep_meter(&self) {
-        if let Some((c, _)) = self.media.borrow_mut().meter.take() {
-            let _ = c.close();
-        }
-    }
-
     /// Closes the mic (left voice): the browser's recording light goes out.
     pub(crate) fn close_mic(&self) {
         self.close_camera(); // the camera and a share are only for a call
         self.close_share();
-        let mut m = self.media.borrow_mut();
-        if let Some((c, _)) = m.meter.take() {
-            let _ = c.close(); // it listened to this mic
-        }
-        if let Some((ctx, ..)) = m.trimmed.take() {
-            let _ = ctx.close();
-        }
-        drop(m);
+        self.media.borrow_mut().sent = None;
         if let Some(mic) = self.media.borrow_mut().mic.take() {
             stop(&mic);
         }
@@ -774,10 +687,10 @@ impl Calls {
         }
     }
 
-    /// The track the calls send as our voice: the mic, or its Trim gain's output.
+    /// The track the calls send as our voice: the mic, or the mixer graph's output.
     fn sent_track(&self) -> Option<MediaStreamTrack> {
         let m = self.media.borrow();
-        if let Some((_, _, t)) = m.trimmed.as_ref().filter(|_| m.trim_db != 0.0) {
+        if let Some(t) = &m.sent {
             return Some(t.clone());
         }
         m.mic.as_ref()?.get_audio_tracks().get(0).dyn_into().ok()

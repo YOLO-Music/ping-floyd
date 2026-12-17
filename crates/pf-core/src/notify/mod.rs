@@ -416,9 +416,8 @@ impl<S: Storage> Notifier<S> {
             self.newest.clear();
             self.dm_newest.clear();
         }
-        self.unread = chat
-            .channels
-            .iter()
+        // song chats count too (today's `counted`): the badge, the title, and each song's unread look by its own level
+        self.unread = (chat.channels.iter().chain(&chat.songs))
             .map(|c| (c.name.clone(), c.unread, c.mentions))
             .collect();
         self.dm_unread = chat.dms.iter().map(|d| d.unread).sum();
@@ -599,12 +598,10 @@ pub fn body_of(text: &str) -> String {
     t.chars().take(200).collect()
 }
 
-/// Mark as read for a whole room (Shift+Esc): every channel and DM with unread.
+/// Mark as read for a whole room (Shift+Esc, the rail's menu): every channel, song chat and DM with unread.
 #[must_use]
 pub fn read_all(chat: &ChatVm) -> Vec<Command> {
-    let channels = chat
-        .channels
-        .iter()
+    let channels = (chat.channels.iter().chain(&chat.songs))
         .filter(|c| c.unread > 0)
         .map(|c| Command::MarkRead {
             channel: c.name.clone(),
