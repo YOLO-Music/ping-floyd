@@ -43,7 +43,13 @@ fn button(
 
 impl Shell {
     pub(super) fn set_speaking(&mut self, v: BTreeSet<MemberId>, cx: &mut Context<Self>) {
+        self.voice_ui.feed.speaking.clone_from(&v);
         self.speaking = v;
+        cx.notify();
+    }
+
+    pub(super) fn set_connected(&mut self, v: BTreeSet<MemberId>, cx: &mut Context<Self>) {
+        self.voice_ui.feed.connected = v;
         cx.notify();
     }
 

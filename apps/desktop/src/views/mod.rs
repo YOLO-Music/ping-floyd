@@ -343,6 +343,17 @@ impl Shell {
             }
         })
         .detach();
+        if let Some(mut connected) = w.call.as_ref().map(|c| c.connected.clone()) {
+            cx.spawn(async move |this, cx| {
+                while connected.changed().await.is_ok() {
+                    let v = connected.borrow_and_update().clone();
+                    if this.update(cx, |s, cx| s.set_connected(v, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         if let Some(mut speaking) = w.call.map(|c| c.speaking) {
             cx.spawn(async move |this, cx| {
                 while speaking.changed().await.is_ok() {

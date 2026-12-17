@@ -101,7 +101,7 @@ impl Shell {
             .child(header)
             .children(grid)
             .children(self.render_stage(cx))
-            .child(div().flex_1().min_h(px(0.)).child(messages));
+            .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(messages));
         if let Some(n) = &self.notice {
             main = main.child(
                 div()
@@ -115,6 +115,8 @@ impl Shell {
         let main = self.render_call(cx).map_or(main, |c| c.flex_1().min_w(px(0.)));
 
         let mut side = div()
+            .id("sidebar")
+            .overflow_y_scroll() // in voice it outgrows a 600 px window: Jam room and Leave were off screen
             .w(px(200.))
             .flex()
             .flex_col()

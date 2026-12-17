@@ -97,6 +97,8 @@ impl Link {
 pub struct CallFeed {
     /// Who is talking now (the green ring).
     pub speaking: BTreeSet<MemberId>,
+    /// Whose call is up (pf-rtc said so), before the stats poll fills `links`.
+    pub connected: BTreeSet<MemberId>,
     /// Each friend's connection; a friend in our channel without one is still connecting.
     pub links: BTreeMap<MemberId, Link>,
     /// Our own `(muted, deafened)` as pressed, before the roster echoes them; `None`: the roster's.
@@ -383,7 +385,7 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         initial: initial_of(&p.name),
         color: color_of(&p.name),
         speaking: feed.speaking.contains(&p.id),
-        connecting: with_me && !p.is_me && !link.is_some_and(|l| l.connected),
+        connecting: with_me && !p.is_me && !feed.connected.contains(&p.id) && !link.is_some_and(|l| l.connected),
         mic: Mic::of(muted, deafened),
         muted_for_me: !p.is_me && feed.ears.get(&p.name).is_some_and(|e| e.muted),
         clip: feed.clip.contains(&p.id),
@@ -573,6 +575,10 @@ pub(super) mod tests {
         let s = call_screen(&roster(), &feed).unwrap();
         assert!(s.tiles[1].connecting && !s.tiles[0].connecting);
         assert_eq!(s.status.text(), "Connecting…");
+        // pf-rtc's Connected comes before any stats
+        let mut up = feed.clone();
+        up.connected.insert(MemberId(2));
+        assert_eq!(call_screen(&roster(), &up).unwrap().status.text(), "Voice connected");
         feed.links.insert(MemberId(2), GOOD);
         let s = call_screen(&roster(), &feed).unwrap();
         assert!(!s.tiles[1].connecting);

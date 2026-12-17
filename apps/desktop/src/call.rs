@@ -192,6 +192,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct CallView {
     /// Who is talking now (us too).
     pub speaking: watch::Receiver<BTreeSet<MemberId>>,
+    /// Whose call is up (the rest of our voice channel shows "Connecting…").
+    pub connected: watch::Receiver<BTreeSet<MemberId>>,
 }
 
 /// Runs the calls on `runtime` until `events` ends: pf-core's events in, signalling back as commands.
@@ -203,6 +205,7 @@ pub fn spawn(
     mode: Mode,
 ) -> CallView {
     let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
+    let (connected_tx, connected) = watch::channel(BTreeSet::new());
     let bus = engine.call_reader().map(|r| Bus(Arc::new(Mutex::new(r))));
     let reference = engine.played_reader().map(|r| Bus(Arc::new(Mutex::new(r))));
     let bridge = Bridge {
@@ -220,12 +223,13 @@ pub fn spawn(
         buffer: Buffer::Lowest,
         loud: BTreeMap::new(),
         speaking: speaking_tx,
+        connected: connected_tx,
         commands,
     };
     let guard = runtime.enter();
     tokio::spawn(bridge.run(events));
     drop(guard);
-    CallView { speaking }
+    CallView { speaking, connected }
 }
 
 struct Bridge {
@@ -249,6 +253,7 @@ struct Bridge {
     /// When each one's peak was last loud.
     loud: BTreeMap<MemberId, Instant>,
     speaking: watch::Sender<BTreeSet<MemberId>>,
+    connected: watch::Sender<BTreeSet<MemberId>>,
     commands: mpsc::UnboundedSender<Command>,
 }
 
@@ -287,6 +292,7 @@ impl Bridge {
                     .is_some_and(|(_, _, m, ice)| *m != me || *ice != ice_servers);
                 if stale || members.is_empty() {
                     self.calls = None; // hangs up everyone and stops the call thread
+                    self.connected.send_if_modified(|c| !std::mem::take(c).is_empty());
                 }
                 if !members.is_empty() && self.calls.is_none() {
                     self.start(me, ice_servers);
@@ -378,8 +384,19 @@ impl Bridge {
             Output::Send(ClientMsg::Signal { to, data }) => {
                 let _ = self.commands.send(Command::Signal { to, data });
             }
-            Output::Send(_) | Output::Connected(_) | Output::Closed(_) => {}
-            Output::Track { .. } => self.apply_gains(),
+            Output::Connected(id) => {
+                tracing::info!("call: connected to {}", id.0);
+                self.connected.send_if_modified(|c| c.insert(id));
+            }
+            Output::Closed(id) => {
+                tracing::info!("call: closed with {}", id.0);
+                self.connected.send_if_modified(|c| c.remove(&id));
+            }
+            Output::Send(_) => {}
+            Output::Track { from, kind } => {
+                tracing::info!("call: {}'s {kind:?} track arrived", from.0);
+                self.apply_gains();
+            }
         }
     }
 
