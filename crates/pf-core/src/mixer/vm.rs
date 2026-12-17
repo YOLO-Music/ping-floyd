@@ -110,6 +110,10 @@ pub struct JamStripVm {
     pub slots: Vec<SlotVm>,
     /// The filled ones and one empty below.
     pub slots_shown: usize,
+    /// Its rack's storage key, `jam-<song>-<track>`.
+    pub key: String,
+    /// The regions flipped to Dry (Wet/Dry, Re-amp), kept with the rack.
+    pub dry: Vec<serde_json::Value>,
 }
 
 /// The device line on its strip, as today's Running on and red strip line.
@@ -265,6 +269,9 @@ impl Mixer {
                     name: s.input.name.clone().unwrap_or_default(),
                     slots: (0..SLOTS).map(|n| self.slot_vm(s, count + k + 1, n)).collect(),
                     slots_shown: shown(s),
+                    key: s.input.key.clone().unwrap_or_default(),
+                    dry: (s.input.rest.get("dry").and_then(serde_json::Value::as_array))
+                        .map_or_else(Vec::new, Clone::clone),
                 })
                 .collect(),
             plugins: {

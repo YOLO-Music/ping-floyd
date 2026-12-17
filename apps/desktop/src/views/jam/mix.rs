@@ -33,7 +33,8 @@ pub(super) struct Mix {
     meters: Vec<Meter>,
     /// A rebounce under way (its region).
     pub(super) rebouncing: Option<Value>,
-    /// The regions you flipped to Dry (Wet/Dry, Re-amp): heard so only while Mix is on, and only by you.
+    /// The regions you flipped to Dry (Wet/Dry, Re-amp): heard so only while Mix is on, and only by you. The mixer
+    /// keeps them with each track's rack (`MixerCommand::JamDry`), so they come back with the song.
     pub(super) dry: Vec<Value>,
     /// What the core was last told.
     pub(super) dry_sent: Vec<Value>,
@@ -43,6 +44,8 @@ pub(super) struct Mix {
 
 /// A rebounce's tail past the region, for the rack's echoes (trim the region out to hear it).
 const TAIL: u64 = 2 * 48_000;
+/// Why Rebounce is off on a Wet region.
+const NOT_DRY: &str = "Rebounce plays the dry copy: flip this region to Dry first.";
 /// How long a rebounce may take.
 const RENDER_MAX: Duration = Duration::from_secs(600);
 
@@ -118,8 +121,31 @@ impl JamView {
                 .map(|(n, r)| (r.track.clone(), n))
                 .collect();
             self.player.stems(stems);
+            // the flips kept with this song's racks (an older song's racks may still be in a late vm)
+            let song = self.mix.sent.as_ref().map(|s| s.0.as_str());
+            self.mix.dry = (self.mix.racks.iter())
+                .filter(|r| song.is_some_and(|s| r.key == format!("jam-{s}-{}", r.track)))
+                .flat_map(|r| r.dry.iter().cloned())
+                .collect();
+            self.dry_sync();
             cx.notify();
         }
+    }
+
+    /// Track `track`'s regions in `dry` now play Dry, the rest of its regions Wet; the mixer keeps them.
+    fn set_dry(&mut self, track: &Value, dry: Vec<Value>, cx: &mut Context<Self>) {
+        let Some(t) = (self.song.as_ref()).and_then(|s| s.tracks.iter().find(|t| t.id == *track)) else {
+            return;
+        };
+        let ids: Vec<Value> = t.clips.iter().map(|c| c.id.clone()).collect();
+        self.mix.dry.retain(|d| !ids.contains(d));
+        self.mix.dry.extend(dry.iter().cloned());
+        self.player.mixer(MixerCommand::JamDry {
+            track: track.to_string(),
+            clips: dry,
+        });
+        self.dry_sync();
+        cx.notify();
     }
 
     /// Tells the mixer the racks Mix mode wants now (none while it's off or no song is open), when they changed.
@@ -199,13 +225,20 @@ impl JamView {
 
     /// Flips region `clip` between Wet and Dry.
     fn flip(&mut self, clip: &Value, cx: &mut Context<Self>) {
-        if let Some(i) = self.mix.dry.iter().position(|d| d == clip) {
-            self.mix.dry.remove(i);
-        } else {
-            self.mix.dry.push(clip.clone());
+        let Some(t) =
+            (self.song.as_ref()).and_then(|s| s.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == *clip)))
+        else {
+            return;
+        };
+        let mut dry: Vec<Value> = (t.clips.iter())
+            .map(|c| c.id.clone())
+            .filter(|c| self.mix.dry.contains(c) && c != clip)
+            .collect();
+        if !self.mix.dry.contains(clip) {
+            dry.push(clip.clone());
         }
-        self.dry_sync();
-        cx.notify();
+        let track = t.id.clone();
+        self.set_dry(&track, dry, cx);
     }
 
     /// Re-amp this track: every region of it with a dry copy here plays Dry through its rack, or none does.
@@ -223,17 +256,8 @@ impl JamView {
             .filter(|c| self.has_dry(c))
             .map(|c| c.id.clone())
             .collect();
-        if self.reamped(track) {
-            self.mix.dry.retain(|d| !dryable.contains(d));
-        } else {
-            for d in dryable {
-                if !self.mix.dry.contains(&d) {
-                    self.mix.dry.push(d);
-                }
-            }
-        }
-        self.dry_sync();
-        cx.notify();
+        let dry = if self.reamped(track) { Vec::new() } else { dryable };
+        self.set_dry(track, dry, cx);
     }
 
     /// Every region of `track` with a dry copy here plays Dry (and there is one).
@@ -515,6 +539,15 @@ impl JamView {
             self.status = Some("A rebounce plays one take as is: pick a region with a single take, not a comp.".into());
             return cx.notify();
         };
+        // only a Dry region rebounces (today's): the piece plays `dry/<take>.flac`, and the new take names that take
+        let path = std::path::Path::new(&p.path);
+        let dry = (self.mix.dry.contains(clip) && path.parent().and_then(|d| d.file_name()) == Some("dry".as_ref()))
+            .then(|| path.file_stem().map(|k| k.to_string_lossy().into_owned()))
+            .flatten();
+        let Some(dry) = dry else {
+            self.status = Some(NOT_DRY.into());
+            return cx.notify();
+        };
         let folder = dir.join("bounces");
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -534,6 +567,7 @@ impl JamView {
             out: out.clone(),
         });
         let (track, into, start, length) = (track.clone(), clip.clone(), p.start, p.len);
+        let dry = Some(dry);
         let song = self.player.song().to_owned();
         self.mix.rebouncing = Some(into.clone());
         self.status = Some("Rebouncing…".into());
@@ -568,6 +602,7 @@ impl JamView {
                         into,
                         start,
                         length,
+                        dry,
                     });
                 }
                 s.status = said;
@@ -577,25 +612,32 @@ impl JamView {
         .detach();
     }
 
-    /// Rebounce on the region bar: one audio region, while Mix is on.
+    /// Rebounce on the region bar: one audio region with a dry copy here, while Mix is on; off on a Wet one.
     pub(super) fn rebounce_button(
         &self,
         t: &super::model::Track,
         c: &super::model::Clip,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        if !self.mix.on || c.midi {
+        if !self.mix.on || c.midi || !self.has_dry(c) {
             return None;
         }
+        let dry = self.mix.dry.contains(&c.id);
         let (t, c) = (t.id.clone(), c.id.clone());
+        let tip = if dry {
+            "Rebounce: its dry copy through its track's rack, into a new take of its folder"
+        } else {
+            NOT_DRY
+        };
         Some(
             ibtn(
                 "jam-rebounce",
                 "refresh-cw",
-                "Rebounce: this take through its track's rack, into a new take of its folder",
+                tip,
                 self.mix.rebouncing.as_ref() == Some(&c),
                 LIT,
             )
+            .when(!dry, |d| d.opacity(0.45))
             .on_click(cx.listener(move |s, _, _, cx| s.rebounce(&t, &c, cx))),
         )
     }

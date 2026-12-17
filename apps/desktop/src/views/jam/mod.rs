@@ -2572,7 +2572,7 @@ impl JamView {
                                 .left(u(left + 3.))
                                 .top(u(top + r.base + row as f32 * LANE_H + 1.))
                                 .text_size(u(11.))
-                                .child(format!("Take {} · {}", k + 1, c.lanes[k].by))
+                                .child(c.lane_label(k))
                                 .into_any_element(),
                         );
                     }

@@ -207,6 +207,8 @@ pub enum JamCmd {
         into: Value,
         start: f64,
         length: f64,
+        /// The dry take it played: the new take names it (its `dry`), so the old sound stays one click away.
+        dry: Option<String>,
     },
     /// Mix's Wet/Dry flips and Re-amp: the open song's regions that play their dry copy (empty: all Wet).
     Dry(Vec<Value>),
@@ -880,7 +882,8 @@ impl JamState {
                 into,
                 start,
                 length,
-            } => self.rebounce(&song, &path, &track, &into, start, length),
+                dry,
+            } => self.rebounce(&song, &path, (&track, &into), (start, length), dry),
             JamCmd::Dry(clips) => self.set_dry(clips),
             JamCmd::MoveToDrive => self.move_to_drive(),
             JamCmd::CancelMove => self.cancel_move(),
