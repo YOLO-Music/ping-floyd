@@ -229,7 +229,7 @@ impl Shell {
                 self.player.preview = out.play(Kind::Board, pcm).map(|s| (key.to_owned(), s));
             }
         }
-        self.player_tick_on(cx);
+        self.riff_tick_on(cx);
     }
 
     /// The riff's button: play it, or pause and play on (one riff at a time).
@@ -272,7 +272,7 @@ impl Shell {
     }
 
     /// Every 80 ms while anything plays: ends (the engine's `ended()`) clear the handles, the bar repaints.
-    fn player_tick_on(&mut self, cx: &mut Context<Self>) {
+    fn riff_tick_on(&mut self, cx: &mut Context<Self>) {
         if self.player.ticking {
             return;
         }
@@ -280,7 +280,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(80)).await;
-                if !this.update(cx, Shell::player_tick).unwrap_or(false) {
+                if !this.update(cx, Shell::riff_tick).unwrap_or(false) {
                     break;
                 }
             }
@@ -288,7 +288,7 @@ impl Shell {
         .detach();
     }
 
-    fn player_tick(&mut self, cx: &mut Context<Self>) -> bool {
+    fn riff_tick(&mut self, cx: &mut Context<Self>) -> bool {
         let p = &mut self.player;
         for s in p.ended.iter().flat_map(Receiver::try_iter) {
             p.board.retain(|(b, _)| *b != s);

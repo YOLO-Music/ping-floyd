@@ -37,7 +37,10 @@ fn a_first_launch_has_one_voice_strip_with_its_gate_off_and_protect_on() {
     assert!(!s.instrument);
     assert_eq!(s.gate, Some((false, -50.0)));
     assert_eq!(s.input, EngineInput::Stereo(0));
-    assert!(start.contains(&EngineChange::Monitor { on: false }));
+    assert!(start.contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
     assert!(start.contains(&EngineChange::Protect { on: true }));
     assert_eq!(
         Mixer::load(&st).apply(C::Resync, &st),
@@ -149,10 +152,16 @@ fn listen_and_solo_drive_the_monitor_and_are_never_saved() {
     let mut m = Mixer::load(&st);
     let s = StripId(0);
     let out = m.apply(C::Listen { strip: s, on: true }, &st);
-    assert!(out.contains(&EngineChange::Monitor { on: true }));
+    assert!(out.contains(&EngineChange::Monitor {
+        on: true,
+        first_output: 0
+    }));
     assert!(st.get("inputs").is_none(), "Listen alone saves nothing");
     let out = m.apply(C::Listen { strip: s, on: false }, &st);
-    assert!(out.contains(&EngineChange::Monitor { on: false }));
+    assert!(out.contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
     m.apply(C::Solo { strip: s, on: true }, &st);
     assert!(Mixer::load(&st).vm().strips.iter().all(|s| !s.listen && !s.solo));
     let out = m.apply(C::Mute { strip: s, on: true }, &st);
@@ -170,7 +179,13 @@ fn listen_and_solo_drive_the_monitor_and_are_never_saved() {
         &st,
     );
     let out = m.apply(C::Closed, &st);
-    assert_eq!(out.last(), Some(&EngineChange::Monitor { on: false }));
+    assert_eq!(
+        out.last(),
+        Some(&EngineChange::Monitor {
+            on: false,
+            first_output: 0
+        })
+    );
     assert!(!m.vm().strips[0].listen);
 }
 
@@ -399,7 +414,7 @@ fn slots_take_any_plug_in_bypass_reorder_move_copy_and_are_saved() {
 }
 
 #[test]
-fn a_saved_rack_drops_the_cut_built_ins_with_one_line() {
+fn a_saved_racks_cut_built_ins_show_unavailable_until_removed() {
     let st = MemStorage::default();
     st.set("inputs", r#"[{"id":"x","type":"guitar","key":"k1","gain":1}]"#);
     st.set(
@@ -407,16 +422,40 @@ fn a_saved_rack_drops_the_cut_built_ins_with_one_line() {
         r#"{"slots":[{"uid":"builtin:eq"},{"uid":"VST3-amp"},{"uid":"builtin:reverb","bypass":true},null,null,null,null,null,null,null,null,null,null,null,null],"dry":true}"#,
     );
     let mut m = Mixer::load(&st);
-    let v = &m.vm().strips[0];
-    assert_eq!(
-        v.note.as_deref(),
-        Some("EQ, Reverb were removed: add plug-ins for them")
+    let vm = m.vm();
+    let v = &vm.strips[0];
+    assert!(
+        v.note.as_deref().unwrap().contains("free plug-in"),
+        "a hint to free effects"
     );
-    assert_eq!(v.slots[1].uid.as_deref(), Some("VST3-amp"));
-    assert!(v.slots[0].name.is_none() && v.slots[2].name.is_none());
+    let eq = &v.slots[0];
+    assert!(eq.unavailable && eq.bypass, "shown, bypassed");
+    assert_eq!(
+        (eq.name.as_deref(), eq.uid.as_deref()),
+        (Some("EQ"), Some("builtin:eq"))
+    );
+    assert_eq!(v.slots[2].name.as_deref(), Some("Reverb"));
+    assert!(!v.slots[1].unavailable);
     m.apply(C::Bypass { at: at(0, 1), on: true }, &st);
     let saved: serde_json::Value = serde_json::from_str(&st.get("rack:k1").unwrap()).unwrap();
     assert_eq!(saved["dry"], true, "the rest of the rack is kept");
+    assert_eq!(saved["slots"][0]["uid"], "builtin:eq", "never silently dropped");
+    m.apply(
+        C::Place {
+            at: at(0, 0),
+            uid: None,
+        },
+        &st,
+    );
+    m.apply(
+        C::Place {
+            at: at(0, 2),
+            uid: None,
+        },
+        &st,
+    );
+    assert!(m.vm().strips[0].note.is_none(), "removed: the hint goes");
+    let saved: serde_json::Value = serde_json::from_str(&st.get("rack:k1").unwrap()).unwrap();
     assert!(saved["slots"][0].is_null());
 }
 
@@ -468,7 +507,10 @@ async fn the_task_starts_the_engine_then_follows_commands() {
     assert!(matches!(core.engine.recv().await, Some(EngineChange::Strips(_))));
     assert!(matches!(
         core.engine.recv().await,
-        Some(EngineChange::Monitor { on: false })
+        Some(EngineChange::Monitor {
+            on: false,
+            first_output: 0
+        })
     ));
     assert!(matches!(
         core.engine.recv().await,
@@ -555,6 +597,7 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
             others: others.iter().map(|o| (*o).into()).collect(),
             shared,
             inputs: 2,
+            outputs: 2,
         })
     };
     let add = |label: &str, low_latency| C::AddInput {
@@ -565,13 +608,19 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
     assert_eq!(m.apply(add("Yeti", false), &st).len(), 1, "nothing holds it: no open");
     assert_eq!(
         m.apply(C::Shown, &st),
-        vec![open("", &["Yeti"], true)],
+        vec![
+            open("", &["Yeti"], true),
+            EngineChange::Monitor {
+                on: false,
+                first_output: 0
+            }
+        ],
         "the first strip's, shared"
     );
     assert_eq!(m.vm().strips[0].device.as_ref().unwrap().text, "Opening…");
     let out = m.apply(add("Analogue 1 + 2 (Focusrite USB Audio)", true), &st);
     assert_eq!(
-        out.last(),
+        out.iter().find(|c| matches!(c, EngineChange::Open(_))),
         Some(&open("Analogue 1 + 2 (Focusrite USB Audio)", &["Yeti"], false)),
         "a Low latency strip's input wins, never shared"
     );
@@ -621,7 +670,7 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
     assert!(m.apply(C::Measure, &st).is_empty(), "nothing open to measure");
     let out = m.apply(C::Remove(StripId(2)), &st);
     assert_eq!(
-        out.last(),
+        out.iter().find(|c| matches!(c, EngineChange::Open(_))),
         Some(&open("", &["Yeti"], true)),
         "an input change opens it again"
     );
@@ -636,7 +685,13 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
     assert!(m.vm().strips.iter().all(|s| s.device.is_none()));
     assert_eq!(
         m.apply(C::Jam(true), &st),
-        vec![open("", &["Yeti"], true)],
+        vec![
+            open("", &["Yeti"], true),
+            EngineChange::Monitor {
+                on: false,
+                first_output: 0
+            }
+        ],
         "a song opens it"
     );
 }
@@ -681,12 +736,13 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
     let out = m.apply(C::Device("2i2".into()), &st);
     assert!(matches!(out[0], EngineChange::Strips(_)));
     assert_eq!(
-        out.last(),
+        out.iter().find(|c| matches!(c, EngineChange::Open(_))),
         Some(&EngineChange::Open(EngineOpen {
             label: "Scarlett 2i2 USB".into(),
             others: vec![],
             shared: true,
             inputs: 2,
+            outputs: 2,
         }))
     );
     assert!(m.vm().devices[1].picked);
@@ -718,16 +774,17 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
         &st,
     );
     assert!(
-        matches!(out.last(), Some(EngineChange::Open(o)) if o.label == "Scarlett 2i2 USB" && !o.shared),
+        out.iter()
+            .any(|c| matches!(c, EngineChange::Open(o) if o.label == "Scarlett 2i2 USB" && !o.shared)),
         "{out:?}"
     );
     // a big interface: up to In 8 opened and offered
     let out = m.apply(C::Device("18i20".into()), &st);
-    assert!(matches!(out.last(), Some(EngineChange::Open(o)) if o.inputs == 8));
+    assert!(out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.inputs == 8)));
     assert_eq!(m.vm().strips[0].channels.len(), 9);
     // a one-input device: In 1, lit
     let out = m.apply(C::Device("headset".into()), &st);
-    assert!(matches!(out.last(), Some(EngineChange::Open(o)) if o.inputs == 1));
+    assert!(out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.inputs == 1)));
     let ch = &m.vm().strips[0].channels;
     assert_eq!((ch.len(), ch[0].text.as_str(), ch[0].picked), (1, "In 1", true));
     assert_eq!(strips(&m.start())[0].input, EngineInput::Mono(0));
@@ -994,6 +1051,70 @@ fn a_strip_preset_fits_its_own_kind_and_keeps_the_strips_place() {
     assert_eq!(v.fader_text, "0.0 dB", "without looks, the fader stays");
     assert_ne!(v.name, "Lead");
     assert_eq!(vm.strips.len(), 3);
+}
+
+#[test]
+fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_gone() {
+    use pf_core::AudioDevice;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let dev = |id: &str, outputs| AudioDevice {
+        id: id.into(),
+        name: id.into(),
+        inputs: 2,
+        outputs,
+    };
+    m.apply(C::Devices(vec![dev("18i20", 10), dev("2i2", 2)]), &st);
+    m.apply(C::Device("2i2".into()), &st);
+    m.apply(
+        C::Picked {
+            device: "2i2".into(),
+            path: "2i2".into(),
+            refused: None,
+        },
+        &st,
+    );
+    let out = m.apply(C::Device("18i20".into()), &st);
+    assert!(
+        out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.outputs == 8)),
+        "the device's outputs, up to 8"
+    );
+    let texts: Vec<_> = m.vm().outputs.iter().map(|o| o.text.clone()).collect();
+    assert_eq!(texts, ["Out 1 + 2", "Out 3 + 4", "Out 5 + 6", "Out 7 + 8"]);
+    assert_eq!(
+        m.apply(C::Output(2), &st),
+        [EngineChange::Monitor {
+            on: false,
+            first_output: 2
+        }]
+    );
+    assert!(m.vm().outputs[1].picked);
+    assert!(m.apply(C::Output(3), &st).is_empty(), "pairs start on odd outputs");
+    assert!(m.apply(C::Output(8), &st).is_empty(), "past the device's");
+    // saved, and on a device without it: Out 1 + 2
+    assert!(Mixer::load(&st).start().contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
+    m.apply(
+        C::Picked {
+            device: "18i20".into(),
+            path: "18i20".into(),
+            refused: None,
+        },
+        &st,
+    );
+    let out = m.apply(C::Device("2i2".into()), &st);
+    assert!(
+        out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.outputs == 2)),
+        "the new device's counts, not the running one's"
+    );
+    assert!(out.contains(&EngineChange::Monitor {
+        on: false,
+        first_output: 0
+    }));
+    assert!(m.vm().outputs[0].picked);
 }
 
 #[test]

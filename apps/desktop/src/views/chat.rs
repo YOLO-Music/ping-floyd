@@ -35,6 +35,8 @@ struct RowCtx {
     /// Who is here, for the bylines' pictures and styled names.
     people: Rc<pf_core::PeopleVm>,
     riff: super::player::RiffNow,
+    /// Files' cards: their downloads and ours.
+    files: Rc<super::files::Cards>,
 }
 
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
@@ -416,12 +418,14 @@ impl Shell {
             rich: self.compose.rich.clone(),
             people: self.people.clone(),
             riff: self.riff_now(),
+            files: self.files_ui.cards.clone(),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
             .size_full()
             .when_some(self.chat_font(), gpui::Styled::font_family)
             .into_any_element();
-        let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().relative();
+        // files dropped on the chat are sent (files.ts: on the window)
+        let mut col = Self::drop_target(div().flex_1().min_h(px(0.)).flex().flex_col().relative(), cx);
         if let Some(bar) = self.new_bar(cx) {
             col = col.child(bar);
         }
@@ -831,13 +835,7 @@ fn message_row(
         row = row.child(super::player::riff_card(r, &ctx.riff, &key, &this));
     }
     if let Some(f) = &m.file {
-        row = row.child(
-            div()
-                .p_2()
-                .rounded(gpui::rems(6. / 16.))
-                .bg(rgb(pal().panel))
-                .child(format!("📎 {} ({})", f.name, f.size)),
-        );
+        row = row.child(super::files::file_card(m, f, &ctx.files, &this));
     }
     if !m.reactions.is_empty() {
         let mut chips = div().flex().flex_wrap().gap_1();

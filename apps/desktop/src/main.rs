@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{Context as _, anyhow};
 use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use pf_core::{TokioClock, WsSocket};
+use pf_core::{TokioClock, UreqHttp, WsSocket};
 use pf_desktop::call;
 use pf_desktop::mixer::engine::Engine;
 use pf_desktop::mixer::{FileStorage, MixerWiring};
@@ -49,6 +49,7 @@ fn start_audio(
     calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
     commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
     media: pf_desktop::media::CallMedia,
+    friends: pf_desktop::mixer::FriendsLink,
 ) -> (MixerWiring, Option<call::CallView>) {
     let mut saved = FileStorage::open(settings.join("mixer.json"));
     if let Some(base) = pf_desktop::settings_base() {
@@ -85,6 +86,7 @@ fn start_audio(
         engine,
         mute_audio,
         saved,
+        friends,
     };
     (wiring, call)
 }
@@ -132,7 +134,24 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("starting the core runtime")?;
-    let (core, store) = pf_core::spawn(WsSocket, TokioClock);
+    let server = args.server.clone().unwrap_or_else(|| DEFAULT_SERVER.to_string());
+    // accounts (optional): the Store asks it for a room's signed identity on each connect; a guest's answer is none
+    let device = if cfg!(target_os = "macos") {
+        "Mac app"
+    } else {
+        "Windows app"
+    };
+    let entered = runtime.enter(); // its first timer is made here
+    let (account, identity, account_task) = pf_core::spawn_account(
+        &server,
+        device,
+        UreqHttp::default(),
+        FileStorage::open(settings.join("account.json")),
+        TokioClock,
+    );
+    drop(entered);
+    runtime.spawn(account_task);
+    let (core, store) = pf_core::spawn_with(WsSocket, TokioClock, identity);
     runtime.spawn(store);
     let media = pf_desktop::media::CallMedia::new(core.commands.clone());
     let (mixer, call) = start_audio(
@@ -142,6 +161,19 @@ fn main() -> anyhow::Result<()> {
         core.calls,
         core.commands.clone(),
         media.clone(),
+        pf_desktop::mixer::FriendsLink {
+            commands: core.commands.clone(),
+            people: core.people.clone(),
+            room: core.room.clone(),
+        },
+    );
+    // files in chat: test copies (--mute-audio) stay on loopback, as their calls do
+    let files = pf_desktop::files::spawn(
+        runtime.handle(),
+        core.files,
+        core.commands.clone(),
+        core.room.clone(),
+        args.mute_audio,
     );
     let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture, media);
     let (share, share_task) = pf_core::spawn_share(capture);
@@ -198,9 +230,11 @@ fn main() -> anyhow::Result<()> {
             mixer,
             events: core.events,
             call,
+            files: Some(files),
             share,
             previews,
-            server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
+            account,
+            server,
             settings,
             started,
             bench_log: args.bench_log,

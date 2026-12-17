@@ -113,7 +113,7 @@ fn pick(o: &EngineOpen, backend: BackendKind) -> InputPick {
         // shortcut: 128 frames; the buffer picker lands with device settings
         buffer: 128,
         inputs: o.inputs,
-        outputs: 2,
+        outputs: o.outputs,
     }
 }
 
@@ -128,10 +128,9 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
             strip: *strip,
             mix: mix(*m),
         },
-        // shortcut: outputs 1 + 2; the monitor pair picker lands with device settings.
-        EngineChange::Monitor { on } => Request::Monitor {
+        EngineChange::Monitor { on, first_output } => Request::Monitor {
             on: *on,
-            first_output: 0,
+            first_output: usize::from(*first_output),
         },
         EngineChange::Place { strip, slot: k, insert } => Request::Place {
             strip: *strip,
@@ -509,7 +508,14 @@ mod tests {
             "today's format isn't sent"
         );
         assert_eq!(
-            to_request(&EngineChange::Monitor { on: true }, &f, BackendKind::Null),
+            to_request(
+                &EngineChange::Monitor {
+                    on: true,
+                    first_output: 0
+                },
+                &f,
+                BackendKind::Null
+            ),
             Some(Request::Monitor {
                 on: true,
                 first_output: 0
@@ -524,6 +530,7 @@ mod tests {
             others: vec!["Yeti".into()],
             shared: false,
             inputs: 8,
+            outputs: 2,
         });
         let Some(Request::OpenInput { input }) = to_request(&open, &found(), BackendKind::Null) else {
             panic!()
@@ -577,7 +584,10 @@ mod tests {
     #[test]
     fn no_engine_means_silent_meters_and_dropped_changes() {
         let e = Engine::default();
-        e.apply(&EngineChange::Monitor { on: true });
+        e.apply(&EngineChange::Monitor {
+            on: true,
+            first_output: 0,
+        });
         let l = e.levels(2);
         assert_eq!((l.strips, l.call), (vec![0.0, 0.0], 0.0));
     }

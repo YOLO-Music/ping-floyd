@@ -46,10 +46,15 @@ impl Mixer {
             // input devices only: the strips read inputs
             MixerCommand::Devices(list) => {
                 self.devices = Some(list.into_iter().filter(|d| d.inputs > 0).collect());
-                self.reopen().into_iter().collect() // the device's input count is known now
+                self.reopen() // the device's channel counts are known now: open them
             }
             MixerCommand::Device(id) => self.pick_device(&id, st),
             MixerCommand::Channel { strip, channel } => self.pick_channel(strip, channel, st),
+            MixerCommand::Output(first) if first % 2 == 0 && first + 1 < self.opened_outputs() => {
+                self.first_output = first;
+                st.set("monitorOutput", &first.to_string());
+                vec![self.monitor_change()]
+            }
             _ => vec![],
         }
     }
@@ -104,9 +109,49 @@ impl Mixer {
             .or_else(|| lead.and_then(|i| i.label.as_deref()).and_then(by_name))
     }
 
+    /// The listed device the lead strip asks for (by id, then name): what the next open is for, whatever the engine
+    /// opened last.
+    fn lead_device(&self) -> Option<&AudioDevice> {
+        let list = self.listed();
+        let lead = &self.strips[self.lead()?].input;
+        (list.iter().find(|d| !lead.id.is_empty() && d.id == lead.id))
+            .or_else(|| list.iter().find(|d| Some(d.name.as_str()) == lead.label.as_deref()))
+    }
+
     /// The input channels to open: the device's own count, up to In 8; two until it is listed.
     pub(super) fn open_inputs(&self) -> u16 {
-        self.current_device().map_or(2, |d| d.inputs.min(CHANNELS))
+        self.lead_device().map_or(2, |d| d.inputs.min(CHANNELS))
+    }
+
+    /// The output channels to open: the device's own count, up to Out 8; two until it is listed.
+    pub(super) fn open_outputs(&self) -> u16 {
+        self.lead_device().map_or(2, |d| d.outputs.clamp(2, CHANNELS))
+    }
+
+    /// The output channels the engine was last asked to open.
+    fn opened_outputs(&self) -> u16 {
+        self.device.asked.as_ref().map_or(2, |o| o.outputs)
+    }
+
+    /// The pair friends and Hear play on: the saved one while the open device has it, else Out 1 + 2.
+    pub(super) fn first_output(&self) -> u16 {
+        Some(self.first_output)
+            .filter(|f| f % 2 == 0 && f + 1 < self.opened_outputs())
+            .unwrap_or(0)
+    }
+
+    /// The output pairs friends and Hear can play on, as chips: Out 1 + 2, Out 3 + 4…
+    pub(super) fn outputs_vm(&self) -> Vec<InputChoiceVm> {
+        if self.current_device().is_none() {
+            return vec![];
+        }
+        (0..self.opened_outputs() / 2)
+            .map(|k| InputChoiceVm {
+                channel: Some(k * 2),
+                text: format!("Out {} + {}", k * 2 + 1, k * 2 + 2),
+                picked: self.first_output() == k * 2,
+            })
+            .collect()
     }
 
     pub(super) fn devices_vm(&self) -> (Vec<DeviceChoiceVm>, Option<String>) {
