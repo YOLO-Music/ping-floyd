@@ -2,7 +2,7 @@
   // The phone's mixer (mixer.md): a card per strip in a sheet, dB everywhere. Inputs: To call (your mic: its meter, peak
   // readout, Mute). Friends: your own mix of each friend, kept by their name (My ears), and Deafen.
   // The web has one input, so no per-input strips or Low latency: Trim and Mute on To call, and Scenes (the mix as pf-core keeps it).
-  // shortcut: a scene loads without asking, renames aren't there (delete and save again), and it doesn't sync to an account yet.
+  // shortcut: a scene loads without asking (and only ever mutes, never un-mutes), renames aren't there (delete and save again), and it doesn't sync to an account yet.
   import { core, send, me, micLevel, mixer, setTrim, scenes, saveScene, deleteScene, loadScene } from './core.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -38,8 +38,9 @@
   let sceneName = $state('');
   let status = $state('');
   const save = () => {
-    status = saveScene(sceneName) ? 'Saved' : 'Up to 12 scenes: delete one first';
-    sceneName = '';
+    const ok = saveScene(sceneName);
+    status = ok ? 'Saved' : 'Up to 12 scenes: delete one first';
+    if (ok) sceneName = '';
   };
   const meterPct = $derived(Math.max(0, ((toDb(level) - FLOOR) / -FLOOR) * 100));
 </script>
