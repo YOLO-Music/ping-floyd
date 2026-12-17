@@ -48,6 +48,7 @@ fn start_audio(
     mute_audio: bool,
     calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
     commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
+    media: pf_desktop::media::CallMedia,
 ) -> (MixerWiring, Option<call::CallView>) {
     let saved = FileStorage::open(settings.join("mixer.json"));
     let (mixer, mixer_task) = pf_core::spawn_mixer(saved.clone());
@@ -65,7 +66,15 @@ fn start_audio(
         let in_call = move |on| {
             let _ = held.send(pf_core::MixerCommand::InCall(on));
         };
-        call::spawn(runtime.handle(), calls, commands, engine, in_call, pf_rtc::Mode::Voice)
+        call::spawn(
+            runtime.handle(),
+            calls,
+            commands,
+            engine,
+            in_call,
+            pf_rtc::Mode::Voice,
+            media,
+        )
     });
     let wiring = MixerWiring {
         commands: mixer.commands,
@@ -121,8 +130,16 @@ fn main() -> anyhow::Result<()> {
         .context("starting the core runtime")?;
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
-    let (mixer, call) = start_audio(&runtime, &settings, args.mute_audio, core.calls, core.commands.clone());
-    let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture);
+    let media = pf_desktop::media::CallMedia::new(core.commands.clone());
+    let (mixer, call) = start_audio(
+        &runtime,
+        &settings,
+        args.mute_audio,
+        core.calls,
+        core.commands.clone(),
+        media.clone(),
+    );
+    let (capture, previews) = pf_desktop::capture::desktop_capture(args.fake_capture, media);
     let (share, share_task) = pf_core::spawn_share(capture);
     runtime.spawn(share_task);
     let failed = Arc::new(AtomicBool::new(false));

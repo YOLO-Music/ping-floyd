@@ -116,6 +116,9 @@ pub struct CallFeed {
     /// The live level of what each friend sends, per track, in dB (the meters under My ears' faders).
     /// shortcut: carried in the feed; ADR-026's 30 Hz meter feed replaces it when #978 wires the meters.
     pub levels: BTreeMap<(MemberId, Track), f32>,
+    /// Our share and our camera are live (#1002): the dock's Share and Camera say Stop.
+    pub sharing: bool,
+    pub camera: bool,
 }
 
 /// Adds each connected friend's delay to their graph, at most once a second (each friend's stats land apart),
@@ -259,6 +262,10 @@ pub enum CallAction {
     /// Answer a ring: join the caller's channel, or not.
     RingJoin(String),
     RingDecline,
+    /// Share screen (the picker) or Stop sharing (#1002).
+    Share(bool),
+    /// The camera dialog, or Stop camera.
+    Camera(bool),
 }
 
 impl CallAction {
@@ -287,7 +294,9 @@ impl CallAction {
             | CallAction::ChannelMenu(_)
             | CallAction::CopyLink(_)
             | CallAction::AskVoiceName
-            | CallAction::RingDecline => None,
+            | CallAction::RingDecline
+            | CallAction::Share(_)
+            | CallAction::Camera(_) => None,
         }
     }
 }
@@ -303,9 +312,9 @@ pub struct DockButton {
     pub action: CallAction,
 }
 
-/// The dock's buttons for our Mute and Deafen. Camera, Share (#1002) and Mixer (#957) join it from their issues.
+/// The dock's buttons for our Mute and Deafen, Share and Camera (#1002), then Leave. Mixer (#957) joins it from its issue.
 /// Each toggles only its own flag (Mute and then Deafen, undeafened, is still muted); Mute shows pressed while deafened.
-fn dock((muted, deafened): (bool, bool)) -> Vec<DockButton> {
+fn dock((muted, deafened): (bool, bool), (sharing, camera): (bool, bool)) -> Vec<DockButton> {
     vec![
         DockButton {
             id: "mute",
@@ -326,6 +335,20 @@ fn dock((muted, deafened): (bool, bool)) -> Vec<DockButton> {
                 muted,
                 deafened: !deafened,
             },
+        },
+        DockButton {
+            id: "dock-share",
+            label: if sharing { "Stop sharing" } else { "Share screen" },
+            pressed: Some(sharing),
+            apart: false,
+            action: CallAction::Share(!sharing),
+        },
+        DockButton {
+            id: "dock-camera",
+            label: if camera { "Stop camera" } else { "Camera" },
+            pressed: Some(camera),
+            apart: false,
+            action: CallAction::Camera(!camera),
         },
         DockButton {
             id: "leave-voice",
@@ -407,7 +430,7 @@ pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
         },
         alone: tiles.iter().all(|t| t.you),
         tiles,
-        dock: dock(mic),
+        dock: dock(mic, (feed.sharing, feed.camera)),
     })
 }
 
@@ -682,8 +705,22 @@ pub(super) mod tests {
             [
                 ("mute", Some(true), false),
                 ("deafen", Some(false), false),
+                ("dock-share", Some(false), false),
+                ("dock-camera", Some(false), false),
                 ("leave-voice", None, true)
             ]
+        );
+        assert_eq!(s.dock[2].action, CallAction::Share(true));
+        let live = CallFeed {
+            sharing: true,
+            camera: true,
+            ..CallFeed::default()
+        };
+        let d = call_screen(&r, &live).unwrap().dock;
+        assert_eq!((d[2].label, d[3].label), ("Stop sharing", "Stop camera"));
+        assert_eq!(
+            (&d[2].action, &d[3].action),
+            (&CallAction::Share(false), &CallAction::Camera(false))
         );
         assert_eq!(
             s.dock[0].action.command(),
@@ -699,7 +736,7 @@ pub(super) mod tests {
                 deafened: true
             })
         );
-        assert_eq!(s.dock[2].action.command(), Some(Command::SetVoice(None)));
+        assert_eq!(s.dock[4].action.command(), Some(Command::SetVoice(None)));
         assert_eq!(CallAction::OpenEars(MemberId(2)).command(), None);
         assert_eq!(
             CallAction::Ring(MemberId(3)).command(),
