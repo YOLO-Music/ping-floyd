@@ -21,7 +21,7 @@ mod win_taskbar;
 #[cfg(windows)]
 pub mod win_toast;
 #[cfg(windows)]
-pub use win::{Tray, hide_app};
+pub use win::{Tray, hide_app, tray_icon_added};
 #[cfg(windows)]
 pub use win_taskbar::{flash as flash_taskbar, reapply as reapply_badge, set_badge};
 
@@ -145,6 +145,13 @@ impl Tray {
 /// Hides the app (every window) to the tray. Does nothing here.
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn hide_app(_cx: &mut App) {}
+
+/// Whether the tray icon is in place. Always `true` off Windows (the Mac's is made at once).
+#[cfg(not(windows))]
+#[must_use]
+pub fn tray_icon_added() -> bool {
+    true
+}
 
 /// Shows or hides the Dock icon. Windows has no Dock.
 #[cfg(not(target_os = "macos"))]
