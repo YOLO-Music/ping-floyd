@@ -2733,6 +2733,7 @@ impl JamView {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap() // an armed R's ! and No signal push the fader onto a second line
                                     .items_center()
                                     .gap_1()
                                     .child(mute)

@@ -89,6 +89,7 @@ impl Shell {
             focus: cx.focus_handle(),
             focused: false,
             back: None,
+            in_song: false,
         });
         cx.notify();
     }
