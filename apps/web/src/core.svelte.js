@@ -3,6 +3,7 @@ import init, { App, roomUrl, fileLine, fileKind, scenesFrom, formatMessage, comp
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
 import { onEffects } from './effects.svelte.js';
+import * as chain from './mic-chain.js';
 export { fileLine, fileKind, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind }; // pf-core's chat format and message box (pf-wasm chat.rs)
 
 export const core = $state({
@@ -140,6 +141,7 @@ export async function start() {
       else if (kind === 'notifyAlerts') showAlerts(v);
       else if (kind === 'accountEvent') onAccount(v);
       else core[kind] = v;
+      if (kind === 'people') chain.set({ deaf: !!v.members.find((m) => m.isMe)?.deafened }); // Deafen silences Hear and Solo too
       // a share we watch that ended is no longer watched (pf-wasm forgets it the same way)
       if (kind === 'room') watching.ids = watching.ids.filter((i) => v.call.shares.includes(i));
       if (kind === 'account') onAccountVm(v);
@@ -164,6 +166,8 @@ export async function start() {
     delete sessionStorage.discordFlow;
     delete sessionStorage.discordRejoin;
   });
+  chain.init(app, { gr: (db) => (mixer.reduction = db), errors: (e) => ((mixer.gateError = e.gate), (mixer.protectError = e.protect)) });
+  chain.set({ trim: mixer.auto ? 0 : mixer.trim, pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, sink: localStorage.outId ?? '' });
   app.setSpeaker(iphone && speaker.on);
   refreshLater();
   app.setInputDevice(localStorage.micId ?? '');
@@ -214,15 +218,33 @@ export function setSpeaker(on) {
   app.setSpeaker(iphone && on);
 }
 /** Settings: the microphone the next join opens, and where friends are heard (a device id; '' is the default). */
-export const setInputDevice = (id) => app.setInputDevice(id).then(() => true, (e) => (notice(`Microphone: ${e?.message || e}`), false)); // in a call it switches now
-export const setOutputDevice = (id) => app.setOutputDevice(id);
+export const setInputDevice = (id) => app.setInputDevice(id).then(() => (chain.sync(), true), (e) => (notice(`Microphone: ${e?.message || e}`), false)); // in a call it switches now
+/** The output devices the browser lists (named once the mic was allowed). */
+export const outputDevices = async () => ((await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []).filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default');
+export const setOutputDevice = (id) => (app.setOutputDevice(id), chain.setSink(id));
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
 export const openMic = async () => (await app.openMic(), applyTrim());
 /** The To call strip's Trim in dB (±24, kept per device): the mixer's input gain; 0 sends the mic direct. With Auto level
  * on (kept per device) the gain is the rider's, -12 to +24, and Trim is left as it was for when Auto goes off. */
-export const mixer = $state({ trim: Math.max(-24, Math.min(24, Number(localStorage.trim) || 0)), auto: localStorage.autoLevel === 'on', rider: 0 });
+const num = (k, d, lo, hi) => Math.max(lo, Math.min(hi, Number(localStorage[k] ?? d) || 0));
+export const mixer = $state({
+  trim: num('trim', 0, -24, 24),
+  auto: localStorage.autoLevel === 'on',
+  rider: 0,
+  /** Pan -1 (left) to 1 (right), the gate (off by default) and its threshold in dB, Protect (on unless turned off): kept per device */
+  pan: num('pan', 0, -1, 1),
+  gate: localStorage.gate === 'on',
+  threshold: num('threshold', -50, -100, 0),
+  protect: localStorage.protect !== 'off',
+  /** Protect's gain reduction now (dB, 0 or less) and why a worklet didn't load ('' when it did); Hear and Solo are never kept (feedback) */
+  reduction: 0,
+  gateError: '',
+  protectError: '',
+  listen: false,
+  solo: false
+});
 // a gain of exactly 0 sends the mic direct, which swaps the sent track: the rider never rests on it
-const applyTrim = () => app?.setTrim(mixer.auto ? mixer.rider || 0.05 : mixer.trim);
+const applyTrim = () => chain.set({ trim: mixer.auto ? mixer.rider || 0.05 : mixer.trim, awake: meterOpen || mixer.auto });
 export function setTrim(db) {
   mixer.trim = db;
   put('trim', db);
@@ -238,8 +260,18 @@ export function setRider(db) {
   mixer.rider = db;
   applyTrim();
 }
+/** The mixer's own settings, each kept and applied live (the graph in mic-chain.js; none of them rebuilds the sent track). */
+export function setMix(patch) {
+  Object.assign(mixer, patch);
+  for (const [k, v] of Object.entries(patch)) if (k === 'gate') put('gate', v ? 'on' : 'off'); else if (k === 'protect') put('protect', v ? 'on' : 'off'); else if (['pan', 'threshold'].includes(k)) put(k, v);
+  chain.set({ pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, listen: mixer.listen, solo: mixer.solo });
+}
 /** The mic's RMS now, 0 to 1, after the gain (what the auto level rides). */
-export const micRms = () => app.micRms();
+export const micRms = () => chain.level().rms;
+export const micPeak = () => chain.level().peak;
+let meterOpen = false;
+/** The mixer opened (or closed): the mic's level meter wakes (or sleeps; the auto level keeps it awake). */
+export const meterWake = (on) => ((meterOpen = on), applyTrim());
 /** Saved scenes (pf-core's shapes, `localStorage.scenes`: a scene is the inputs and Protect, as on the computer). The web has
  * one input, the To call mic: its Trim and Mute. Saving fails (false) at 12 scenes or when pf-core rejects the scene. */
 export const scenes = $state({ list: [] }); // read in start(), once pf-wasm is up
@@ -258,19 +290,21 @@ const keepScenes = (list) => {
   return true;
 };
 export const saveScene = (name) => {
-  const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: true };
-  return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input] }]);
+  const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: true, ...(mixer.pan && { pan: mixer.pan }), ...(mixer.gate && { gate: true }), threshold: mixer.threshold };
+  return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input], protect: mixer.protect }]);
 };
 export const renameScene = (id, name) => !!name.trim() && keepScenes(scenes.list.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
 export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
 export function loadScene(id) {
-  const inputs = scenes.list.find((s) => s.id === id)?.inputs ?? [];
+  const scene = scenes.list.find((s) => s.id === id);
+  const inputs = scene?.inputs ?? [];
   const i = inputs.find((x) => x.label === 'To call') ?? inputs.find((x) => x.send);
   if (!i) return;
   setTrim(i.trim ?? 0);
+  setMix({ pan: i.pan ?? 0, gate: !!i.gate, threshold: i.threshold ?? -50, ...(typeof scene.protect === 'boolean' && { protect: scene.protect }) });
   if (i.muted && !me()?.muted) send('setMic', { muted: !!i.muted, deafened: !!me()?.deafened });
 }
-export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
+export const closeMic = () => (chain.detach(), app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
 /** The camera: its choices (kept per device) and whether it is on. `rev` counts swaps, so a tile plays the new stream. */
 export const CAM_SIZES = { 360: [640, 360], 720: [1280, 720], 1080: [1920, 1080] };
 export const camera = $state({
@@ -339,8 +373,6 @@ export function stopCamera() {
 }
 /** Each connected friend's round trip in ms by id (from pf-wasm's `getStats` reads). */
 export const callDelays = () => Object.fromEntries(JSON.parse(app?.linkStats() || '[]').map(([id, rtt]) => [id, rtt]));
-/** The mixer closed: the mic's level meter sleeps. */
-export const sleepMeter = () => app?.sleepMeter();
 /** Screen share (#978): a browser with getDisplayMedia sends its screen (not an iPhone's, which has none) to the friends who
  * watch it; res and fps are the chips' choices, kept per device. */
 export const canShare = !iphone && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
@@ -384,8 +416,6 @@ export const myShare = () => app.myShare();
 /** The friends (ids) watching our share now. */
 export const shareWatchers = () => app?.watchers() ?? [];
 export const shareOf = (id) => app.share(id);
-/** The mic's peak now, 0 to 1 (the mixer's meter). */
-export const micLevel = () => app.micLevel();
 /** The packet-loss hint ('' while none) and each friend's [id, round trip ms, loss] from getStats (pf-wasm polls every 2 s). */
 export const lossHint = () => app?.lossHint() ?? '';
 export const linkStats = () => JSON.parse(app?.linkStats() || '[]');

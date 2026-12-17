@@ -349,12 +349,6 @@ impl App {
         self.calls.set_camera(stream);
     }
 
-    /// The mixer closed: the level meter sleeps.
-    #[wasm_bindgen(js_name = sleepMeter)]
-    pub fn sleep_meter(&self) {
-        self.calls.sleep_meter();
-    }
-
     /// Turns the camera off.
     #[wasm_bindgen(js_name = closeCamera)]
     pub fn close_camera(&self) {
@@ -418,22 +412,16 @@ impl App {
         self.calls.watch(id, on);
     }
 
-    /// Sets the To call strip's Trim in dB (the mixer's input gain; 0 sends the mic direct).
-    #[wasm_bindgen(js_name = setTrim)]
-    pub fn set_trim(&self, db: f64) {
-        self.calls.set_trim(db);
+    /// The open mic (or nothing): the mixer's Web Audio graph listens to it.
+    #[wasm_bindgen(js_name = micStream)]
+    pub fn mic_stream(&self) -> Option<web_sys::MediaStream> {
+        self.calls.mic()
     }
 
-    /// The mic's peak now, 0 to 1 (the mixer's meter; 0 with no mic).
-    #[wasm_bindgen(js_name = micLevel)]
-    pub fn mic_level(&self) -> f64 {
-        self.calls.mic_levels().0
-    }
-
-    /// The mic's RMS now, 0 to 1 (after Trim): what the auto level rides.
-    #[wasm_bindgen(js_name = micRms)]
-    pub fn mic_rms(&self) -> f64 {
-        self.calls.mic_levels().1
+    /// Sends this track (the mixer graph's output) as our voice in place of the mic, or the mic itself on `undefined`.
+    #[wasm_bindgen(js_name = setSentTrack)]
+    pub fn set_sent_track(&self, track: Option<web_sys::MediaStreamTrack>) {
+        self.calls.set_sent(track);
     }
 
     /// The packet-loss hint ("Audio to friends is losing packets: try High."), or "" while no friend keeps losing our audio.
