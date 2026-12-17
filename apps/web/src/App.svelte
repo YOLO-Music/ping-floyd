@@ -1,7 +1,7 @@
 <script>
   // The page: the join card until the room lets us in, then the room. A reload for an update rejoins by itself.
-  import { core, session, join, saveRoom, send, notice } from './core.svelte.js';
-  import { ui, keepAwake, inVoice, reloadForUpdate } from './page.svelte.js';
+  import { core, session, join, saveRoom, send, myVoice } from './core.svelte.js';
+  import { ui, keepAwake, reloadForUpdate } from './page.svelte.js';
   import Join from './Join.svelte';
   import Room from './Room.svelte';
 
@@ -18,7 +18,11 @@
       retry = false;
     }
     delete sessionStorage.retry;
-    if (retry) join(retry.address, localStorage.name ?? '', retry.password, true);
+    try {
+      if (retry) join(retry.address, localStorage.name ?? '', retry.password, true);
+    } catch {
+      retry = false; // not joinable from here: the join card says nothing, the user picks again
+    }
   });
 
   let wasIn = false;
@@ -26,7 +30,7 @@
     if (phase === 'joined' && !wasIn) {
       wasIn = true;
       saveRoom(session.address, session.password);
-      if (retry?.voice) {
+      if (retry?.voice && retry.address === session.address) {
         send('setVoice', retry.voice);
         send('setMic', { muted: retry.muted, deafened: retry.deafened });
         ui.tab = 'voice';
@@ -36,28 +40,24 @@
     if (!inRoom) wasIn = false;
   });
 
-  $effect(() => {
-    if (phase === 'removed') notice(core.room.phase.message);
-  });
-
   // the screen stays on during a call
   $effect(() => {
-    keepAwake(inRoom && inVoice());
+    keepAwake(inRoom && !!myVoice());
   });
 
   $effect(() => {
     document.body.classList.toggle('phone', ui.phone);
     document.body.classList.toggle('typing-open', ui.phone && ui.typing);
-    document.body.classList.toggle('in-voice', inRoom && inVoice());
+    document.body.classList.toggle('in-voice', inRoom && !!myVoice());
     document.body.dataset.tab = ui.tab;
   });
 
   // the read times waiting out their 30 s throttle go now; leaving voice is said at once, so friends hang up
-  addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && core.ready && send('flushReads'));
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && core.ready && send('flushReads'));
   addEventListener('pagehide', () => {
     if (!core.ready) return;
     send('flushReads');
-    if (inVoice()) send('setVoice', null);
+    if (myVoice()) send('setVoice', null);
   });
 </script>
 

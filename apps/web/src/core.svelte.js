@@ -55,7 +55,7 @@ export function join(address, name, password, retry = false) {
 }
 
 // Rooms joined on this device, newest first, with the password that worked (today's localStorage.rooms)
-export const savedRooms = () => {
+const stored = () => {
   try {
     const r = JSON.parse(localStorage.rooms ?? '[]');
     return Array.isArray(r) ? r.filter((x) => typeof x?.address === 'string') : [];
@@ -63,12 +63,18 @@ export const savedRooms = () => {
     return [];
   }
 };
-export function saveRoom(address, password) {
-  const rooms = savedRooms().filter((r) => r.address !== address);
-  localStorage.rooms = JSON.stringify([{ address, password, t: Date.now() }, ...rooms].slice(0, 10));
-}
-export function forgetRoom(address) {
-  localStorage.rooms = JSON.stringify(savedRooms().filter((r) => r.address !== address));
-}
+export const saved = $state({ rooms: stored() });
+const keep = (rooms) => {
+  saved.rooms = rooms;
+  localStorage.rooms = JSON.stringify(rooms);
+};
+export const saveRoom = (address, password) =>
+  keep([{ address, password, t: Date.now() }, ...saved.rooms.filter((r) => r.address !== address)].slice(0, 10));
+export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
 
 export const me = () => core.people.members.find((m) => m.isMe);
+/** The voice channel we're in, or null. */
+export const myVoice = () => {
+  const v = me()?.voice;
+  return v === undefined || v === false ? null : v;
+};

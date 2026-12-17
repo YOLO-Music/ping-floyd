@@ -2,12 +2,11 @@
   // Who's here, then the Offline group. A tap opens a person's card; a long press opens their menu.
   import { core, send } from './core.svelte.js';
   import { ui } from './page.svelte.js';
+  import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
 
   let card = $state(null);
   let menu = $state(null);
-  let pressTimer;
-  let pressed = false;
 
   function message(p) {
     card = menu = null;
@@ -16,11 +15,6 @@
     ui.tab = 'chat';
     ui.drawer = false;
   }
-  function down(e, p) {
-    pressed = false;
-    if (e.pointerType === 'touch') pressTimer = setTimeout(() => ((pressed = true), (menu = p)), 500);
-  }
-  const up = () => clearTimeout(pressTimer);
 </script>
 
 <section class="people" aria-label="People">
@@ -30,11 +24,8 @@
       <li class:ghost={p.ghost}>
         <button
           class="person"
-          onpointerdown={(e) => down(e, p)}
-          onpointerup={up}
-          onpointercancel={up}
-          oncontextmenu={(e) => (e.preventDefault(), (menu = p))}
-          onclick={() => !pressed && (card = p)}
+          use:longpress={() => (menu = p)}
+          onclick={() => (card = p)}
         >
           <span class="avatar" aria-hidden="true">{p.name.slice(0, 1).toUpperCase()}</span>
           <span class="who">{p.name}{p.isMe ? ' (you)' : ''}</span>
