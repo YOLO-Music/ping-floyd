@@ -363,8 +363,10 @@ impl Bridge {
             Output::Send(ClientMsg::Signal { to, data }) => {
                 let _ = self.commands.send(Command::Signal { to, data });
             }
-            Output::Send(_) | Output::Connected(_) => {}
+            Output::Send(_) => {}
+            Output::Connected(id) => tracing::info!("call: connected to {}", id.0),
             Output::Closed(id) => {
+                tracing::info!("call: closed with {}", id.0);
                 self.links.send_if_modified(|l| l.remove(&id).is_some());
             }
             Output::Stats { from, link } => {
@@ -372,7 +374,10 @@ impl Bridge {
                     l.insert(from, link);
                 });
             }
-            Output::Track { .. } => self.apply_gains(),
+            Output::Track { from, kind } => {
+                tracing::info!("call: {}'s {kind:?} track arrived", from.0);
+                self.apply_gains();
+            }
         }
     }
 
