@@ -156,8 +156,11 @@ pub struct LinkPreview {
 #[ts(export, optional_fields)]
 pub struct PreviewAnswer {
     pub url: String,
+    /// `null` with an `error` is the worker's "no preview for that link" (cached); absent is a retry later or a host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview: Option<LinkPreview>,
+    #[serde(with = "crate::double_option")]
+    #[ts(type = "import('./LinkPreview').LinkPreview | null", optional)]
+    pub preview: Option<Option<LinkPreview>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

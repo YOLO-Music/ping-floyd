@@ -13,6 +13,7 @@ pub const MAX_BLOCK: usize = 2_048;
 // shortcut: a fixed 200 ms at 48 kHz; a chain slower than that is matched only up to it. Size it per graph if one shows up.
 pub(crate) const MAX_COMPENSATION: usize = 9_600;
 /// Frames each half of an edit's crossfade takes: out under the old chain, in under the new one, 5 ms in all.
+/// A call-path delay change crossfades over the same length.
 pub(crate) const HALF_FADE: usize = 120;
 /// The NaN guard's limit on every strip and the call bus, as pf-host's.
 pub(crate) const GUARD: f32 = 64.0;
@@ -31,13 +32,13 @@ impl Db {
     }
 }
 
-/// Which device input channels feed a strip.
+/// Which device input channels feed a strip. A channel the device doesn't have is silence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputRoute {
     /// One channel, duplicated to both sides.
-    Mono(usize),
+    Mono(u16),
     /// A pair: this channel and the next, kept stereo.
-    Stereo(usize),
+    Stereo(u16),
 }
 
 /// A strip's mix, as the core last set it. Changes glide over one block.
@@ -56,7 +57,7 @@ pub struct Mix {
     pub listen: bool,
     /// While any strip is soloed, the monitor plays only soloed strips (monitor only, as today).
     pub solo: bool,
-    /// Silences the strip everywhere.
+    /// Takes the strip off the call, like Send off; Listen and the meter go on (today's Mute).
     pub mute: bool,
 }
 
@@ -119,11 +120,6 @@ impl SlotOrder {
     }
 }
 
-struct Slot {
-    insert: Box<dyn Insert>,
-    bypass: bool,
-}
-
 /// A gain that glides from its last value to the next target over one block.
 #[derive(Default)]
 struct Ramp(f32);
@@ -143,24 +139,33 @@ struct Fade {
     target: f32,
 }
 
-/// The delay that lines a strip's call path up with the slowest chain.
+/// The delay that lines a strip's call path up with the slowest chain. A new delay crossfades from the old read
+/// point over [`HALF_FADE`] frames, so another strip's latency change never jumps this one's audio.
 struct DelayLine {
     frames: Vec<[f32; 2]>,
     at: usize,
+    back: usize,
+    from: usize,
+    fading: usize,
 }
 
-/// What a strip carries across a graph swap: its inserts, glide positions, delay line and meter window.
+/// What a strip carries across a graph swap: its inserts, glide positions, delay line and meters.
 struct Running {
-    slots: [Option<Slot>; SLOTS],
+    slots: [Option<Box<dyn Insert>>; SLOTS],
     trim: Ramp,
-    left: Ramp,
-    right: Ramp,
-    send: Ramp,
-    monitor: Ramp,
+    /// Fader × pan per side, for the post-fader meter.
+    side: [Ramp; 2],
+    /// Fader × pan × Listen per side: one ramp of the product, never a product of two ramps (pf-host #530).
+    monitor: [Ramp; 2],
+    /// Fader × pan × Send per side, the same way.
+    call: [Ramp; 2],
     fade: Fade,
     delay: DelayLine,
-    window: Window,
+    meter: Window,
+    /// The chain's latency now, which the compensation follows.
     latency: usize,
+    /// The latency the core was last told about.
+    reported: usize,
     /// On the heap, so a graph swap that carries this strip moves a pointer, not 16 KB.
     audio: Vec<f32>,
 }
@@ -180,17 +185,20 @@ impl Strip {
         let run = Running {
             slots: [const { None }; SLOTS],
             trim: Ramp::default(),
-            left: Ramp::default(),
-            right: Ramp::default(),
-            send: Ramp::default(),
-            monitor: Ramp::default(),
+            side: Default::default(),
+            monitor: Default::default(),
+            call: Default::default(),
             fade: Fade { gain: 1.0, target: 1.0 },
             delay: DelayLine {
                 frames: vec![[0.0; 2]; MAX_COMPENSATION + 1],
                 at: 0,
+                back: 0,
+                from: 0,
+                fading: 0,
             },
-            window: Window::default(),
+            meter: Window::default(),
             latency: 0,
+            reported: 0,
             audio: vec![0.0; 2 * MAX_BLOCK],
         };
         Self {
@@ -201,11 +209,12 @@ impl Strip {
         }
     }
 
-    /// Puts a ready insert in `slot` (past slot 14 it's dropped here, off the audio thread).
+    /// Puts a ready insert in `slot`, its bypass already set (past slot 14 it's dropped here, off the audio
+    /// thread).
     #[must_use]
     pub fn with_insert(mut self, slot: usize, insert: Box<dyn Insert>) -> Self {
         if let Some(s) = self.run.slots.get_mut(slot) {
-            *s = Some(Slot { insert, bypass: false });
+            *s = Some(insert);
         }
         self
     }
@@ -222,15 +231,16 @@ impl Strip {
         std::mem::swap(&mut self.run, &mut from.run);
     }
 
-    /// The chain's delay, bypassed inserts included, so a bypass never moves the call's timing.
-    pub(crate) fn chain_latency(&self) -> usize {
-        self.run.slots.iter().flatten().map(|s| s.insert.latency_frames()).sum()
+    /// Reads the chain's latency (each insert's cached value; bypassed ones still delay) for the compensation;
+    /// gives it back when the core hasn't been told it yet.
+    pub(crate) fn update_latency(&mut self) -> Option<usize> {
+        self.run.latency = self.run.slots.iter().flatten().map(|s| s.latency_frames()).sum();
+        (self.run.latency != self.run.reported).then_some(self.run.latency)
     }
 
-    /// Records the chain's latency; true when it changed.
-    pub(crate) fn update_latency(&mut self) -> bool {
-        let latency = self.chain_latency();
-        std::mem::replace(&mut self.run.latency, latency) != latency
+    /// The core was told `latency`.
+    pub(crate) fn reported(&mut self, latency: usize) {
+        self.run.reported = latency;
     }
 
     pub(crate) fn latency(&self) -> usize {
@@ -268,16 +278,15 @@ impl Strip {
     /// Puts `insert` in `slot`; gives back what was there (or `insert` itself, past slot 14), to be dropped off
     /// the audio thread.
     pub(crate) fn place(&mut self, slot: usize, insert: Option<Box<dyn Insert>>) -> Option<Box<dyn Insert>> {
-        let Some(s) = self.run.slots.get_mut(slot) else {
-            return insert;
-        };
-        let new = insert.map(|insert| Slot { insert, bypass: false });
-        std::mem::replace(s, new).map(|old| old.insert)
+        match self.run.slots.get_mut(slot) {
+            Some(s) => std::mem::replace(s, insert),
+            None => insert,
+        }
     }
 
     pub(crate) fn bypass(&mut self, slot: usize, on: bool) {
-        if let Some(Some(s)) = self.run.slots.get_mut(slot) {
-            s.bypass = on;
+        if let Some(Some(insert)) = self.run.slots.get_mut(slot) {
+            insert.set_bypass(on);
         }
     }
 
@@ -298,57 +307,83 @@ impl Strip {
         let mix = self.mix;
         let run = &mut self.run;
         let (first, second) = match self.input {
-            InputRoute::Mono(c) => (c, c),
-            InputRoute::Stereo(c) => (c, c + 1),
+            InputRoute::Mono(c) => (usize::from(c), usize::from(c)),
+            InputRoute::Stereo(c) => (usize::from(c), usize::from(c) + 1),
         };
+        let audio = &mut run.audio[..2 * frames];
         {
-            let (l, r) = run.audio[..2 * frames].split_at_mut(frames);
+            let (l, r) = audio.split_at_mut(frames);
             read_input(input, first, offset, l);
             read_input(input, second, offset, r);
-            meter.input(peak(l).max(peak(r)));
+            run.meter.input(peak(l).max(peak(r)), frames, meter);
             let trim = run.trim.next(Db(mix.trim.0.clamp(-24.0, 24.0)).to_gain(24.0), frames);
             apply(trim, l);
             apply(trim, r);
         }
-        if let Some(mut audio) = Planar::try_new(&mut run.audio[..2 * frames], frames) {
-            for slot in run.slots.iter_mut().flatten().filter(|s| !s.bypass) {
-                slot.insert.process(&mut audio);
+        guard(audio, GUARD);
+        // Every insert runs, bypassed ones too (soft bypass), and the guard follows each, so one plug-in's NaN
+        // never reaches the next one's state.
+        for insert in run.slots.iter_mut().flatten() {
+            if let Some(mut planes) = Planar::try_new(audio, frames) {
+                insert.process(&mut planes);
             }
+            guard(audio, GUARD);
         }
-        let (l, r) = run.audio[..2 * frames].split_at_mut(frames);
+        let (l, r) = audio.split_at_mut(frames);
         run.fade.apply(l, r);
-        guard(l, GUARD);
-        guard(r, GUARD);
+
         let gain = mix.fader.to_gain(18.0);
         let pan = if mix.pan.is_nan() {
             0.0
         } else {
             mix.pan.clamp(-1.0, 1.0)
         };
-        apply(run.left.next(gain * (1.0 - pan).min(1.0), frames), l);
-        apply(run.right.next(gain * (1.0 + pan).min(1.0), frames), r);
-        meter.post(peak(l).max(peak(r)));
-        run.window.add(l, r, meter);
+        let side = [gain * (1.0 - pan).min(1.0), gain * (1.0 + pan).min(1.0)];
+        let (pl, sl) = level(l, run.side[0].next(side[0], frames));
+        let (pr, sr) = level(r, run.side[1].next(side[1], frames));
+        run.meter.post(pl.max(pr), sl + sr, frames, meter);
 
-        let heard = !mix.mute && if any_solo { mix.solo } else { mix.listen };
+        let on = |b: bool| if b { 1.0 } else { 0.0 };
+        let heard = on(if any_solo { mix.solo } else { mix.listen });
         let (ml, mr) = monitor.split_at_mut(frames);
-        let mon = run.monitor.next(if heard { 1.0 } else { 0.0 }, frames);
-        add(mon, l, ml);
-        add(mon, r, mr);
+        add(run.monitor[0].next(side[0] * heard, frames), l, ml);
+        add(run.monitor[1].next(side[1] * heard, frames), r, mr);
 
-        let (start, step) = run.send.next(if mix.send && !mix.mute { 1.0 } else { 0.0 }, frames);
+        let sent = on(mix.send && !mix.mute);
+        let (left, left_step) = run.call[0].next(side[0] * sent, frames);
+        let (right, right_step) = run.call[1].next(side[1] * sent, frames);
         let (cl, cr) = call.split_at_mut(frames);
-        let delay = &mut run.delay;
-        let len = delay.frames.len();
-        let back = call_delay.min(len - 1);
+        let target = call_delay.min(run.delay.frames.len() - 1);
         for i in 0..frames {
-            let g = start + step * (i + 1) as f32;
-            delay.frames[delay.at] = [l[i] * g, r[i] * g];
-            let [dl, dr] = delay.frames[(delay.at + len - back) % len];
+            let n = (i + 1) as f32;
+            let frame = [l[i] * (left + left_step * n), r[i] * (right + right_step * n)];
+            let [dl, dr] = run.delay.run(target, frame);
             cl[i] += dl;
             cr[i] += dr;
-            delay.at = (delay.at + 1) % len;
         }
+    }
+}
+
+impl DelayLine {
+    /// Writes one frame and reads the one `target` frames back, crossfading when `target` changes.
+    fn run(&mut self, target: usize, frame: [f32; 2]) -> [f32; 2] {
+        let len = self.frames.len();
+        if self.fading == 0 && target != self.back {
+            self.from = std::mem::replace(&mut self.back, target);
+            self.fading = HALF_FADE;
+        }
+        self.frames[self.at] = frame;
+        let [nl, nr] = self.frames[(self.at + len - self.back) % len];
+        let out = if self.fading > 0 {
+            let [ol, or] = self.frames[(self.at + len - self.from) % len];
+            let t = self.fading as f32 / HALF_FADE as f32;
+            self.fading -= 1;
+            [ol * t + nl * (1.0 - t), or * t + nr * (1.0 - t)]
+        } else {
+            [nl, nr]
+        };
+        self.at = (self.at + 1) % len;
+        out
     }
 }
 
@@ -391,6 +426,14 @@ fn add((start, step): (f32, f32), src: &[f32], dst: &mut [f32]) {
     for (i, (d, s)) in dst.iter_mut().zip(src).enumerate() {
         *d += s * (start + step * (i + 1) as f32);
     }
+}
+
+/// The peak and sum of squares of `buf` under a gain ramp, without writing it.
+fn level(buf: &[f32], (start, step): (f32, f32)) -> (f32, f32) {
+    buf.iter().enumerate().fold((0.0_f32, 0.0), |(p, s), (i, x)| {
+        let y = x * (start + step * (i + 1) as f32);
+        (p.max(y.abs()), s + y * y)
+    })
 }
 
 /// The largest magnitude; a NaN is skipped.

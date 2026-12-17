@@ -89,7 +89,7 @@ impl<'de> Deserialize<'de> for Voice {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         match VoiceWire::deserialize(d)? {
             VoiceWire::In(c) => Ok(Voice::In(c)),
-            // shortcut: a roster `voice: true` (a server from before voice channels) is refused, not mapped to the first channel
+            // `voice: true` is refused, not mapped: no current server sends it (room-core's `voice` is a channel or false)
             VoiceWire::Out(false) => Ok(Voice::Out),
             VoiceWire::Out(true) => Err(serde::de::Error::custom(
                 "voice: true is from servers before voice channels",
