@@ -109,6 +109,9 @@ impl Tray {
         self.0.set_menu(rows);
         self.0.set_title(unread);
     }
+
+    /// A balloon from the icon: Windows only.
+    pub fn balloon(&self, _title: &str, _text: &str) {}
 }
 
 /// Hides the app, every window with it (the mixer's too), the way ⌘H does; the Dock icon, the menu bar's Open or a

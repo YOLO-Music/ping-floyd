@@ -50,7 +50,10 @@ fn start_audio(
     commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
     media: pf_desktop::media::CallMedia,
 ) -> (MixerWiring, Option<call::CallView>) {
-    let saved = FileStorage::open(settings.join("mixer.json"));
+    let mut saved = FileStorage::open(settings.join("mixer.json"));
+    if let Some(base) = pf_desktop::settings_base() {
+        saved = saved.reading(pf_desktop::mixer::racks::today_dir(&base)); // today's racks, read-only (ADR-040)
+    }
     let (mixer, mixer_task) = pf_core::spawn_mixer(saved.clone());
     let (engine, taps) = Engine::start(&settings.join("engine"), mute_audio, mixer.commands.clone());
     let engine = Arc::new(engine);
@@ -118,6 +121,7 @@ fn main() -> anyhow::Result<()> {
             None => return Ok(()), // the first copy's window is shown
         }
     };
+    pf_desktop::platform::mark_test_copy(args.mute_audio);
     let shows = single.as_mut().and_then(|g| g.shows.take());
     let settings =
         pf_desktop::profile_dir(&settings, args.profile.as_deref()).context("creating the profile folder")?;
