@@ -255,7 +255,7 @@ server/         TypeScript Worker, unchanged; imports the generated types
 
 **Dependency rule.** Arrows point the only way allowed:
 - `pf-desktop` → anything below it;
-- `pf-wasm` → `pf-core`, `pf-proto`;
+- `pf-wasm` → `pf-core`, `pf-proto`, and `pf-rtc` for its platform-free SDP munge only (Decided, web calls: the browser sends the same SDP as desktop, from one copy of the code);
 - `pf-core` → `pf-proto`, `pf-files`, and the traits it defines (Decided, #1007: the jam export mixes and encodes through `pf-files`, which is pure and builds for wasm);
 - `pf-rtc` → `pf-audio`, `pf-proto`;
 - `pf-audio` → `pf-dsp`, and `pf-plugins` (through a trait);

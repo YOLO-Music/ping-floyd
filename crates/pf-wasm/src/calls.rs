@@ -1,0 +1,665 @@
+//! Calls in the browser (ADR-012, ADR-021): what pf-rtc's `Calls` and pf-desktop's bridge do on desktop, on the
+//! browser's own `RTCPeerConnection`. pf-core's [`CallEvent`]s in, the calls' signalling back as `Command::Signal`,
+//! with the same rules (voice-call.md): only the lower member id starts a call, the starter's 10 s watchdog, pf-rtc's
+//! Opus munge on both descriptions, a muted track sending nothing. Friends play on an `<audio>` each, or on the
+//! iPhone through Web Audio (web.md "iPhone speaker"), at the gains the core worked out.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+use std::time::Duration;
+
+use pf_core::{AudioQuality, CallEvent, Clock, Command, Gains, VoiceBuffer};
+use pf_proto::{IceCandidate, IceServer, MemberId, SessionDescription, Signal, StreamKind};
+use pf_rtc::munge_opus;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{
+    AudioContext, GainNode, HtmlAudioElement, MediaStream, MediaStreamAudioSourceNode, MediaStreamTrack,
+    RtcConfiguration, RtcIceCandidateInit, RtcOfferOptions, RtcPeerConnection, RtcPeerConnectionIceEvent,
+    RtcPeerConnectionState, RtcRtpEncodingParameters, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver, RtcSdpType,
+    RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
+};
+
+use crate::browser::WebClock;
+
+/// A call that isn't connected this long after the starter made it is rebuilt from scratch (pf-rtc's `WATCHDOG`).
+const WATCHDOG: Duration = Duration::from_secs(10);
+/// The voice buffer's Smoothest, in ms (pf-rtc's `Buffer::Smoothest`): `jitterBufferTarget` on every receiver.
+const SMOOTHEST_MS: f64 = 60.0;
+
+/// What the page holds of the call's media: the mic it opened in a tap, and how friends play.
+#[derive(Default)]
+pub(crate) struct Media {
+    mic: Option<MediaStream>,
+    /// Friends through Web Audio (the iPhone's loudspeaker) instead of an `<audio>` each (its earpiece).
+    speaker: bool,
+    /// Made with the speaker path, resumed in a tap (browsers keep sound started outside one silent).
+    actx: Option<AudioContext>,
+}
+
+/// The page's end: the mic, the speaker path and the audio's resume (`App`'s methods).
+#[derive(Clone)]
+pub(crate) struct Handle {
+    media: Rc<RefCell<Media>>,
+    tx: UnboundedSender<In>,
+}
+
+impl Handle {
+    /// Opens the mic with today's voice mode processing; the calls send it from their next peer on. One already open
+    /// (a switch of voice channel) is kept: the calls still send it.
+    pub(crate) async fn open_mic(self) -> Result<(), JsValue> {
+        if self.media.borrow().mic.is_some() {
+            return Ok(());
+        }
+        let constraints = js_sys::JSON::parse(
+            r#"{"audio":{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":true,"autoGainControl":true}}"#,
+        )?;
+        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices()?;
+        let stream: MediaStream = JsFuture::from(devices.get_user_media_with_constraints(constraints.unchecked_ref())?)
+            .await?
+            .unchecked_into();
+        if let Some(old) = self.media.borrow_mut().mic.replace(stream) {
+            stop(&old); // two joins raced
+        }
+        Ok(())
+    }
+
+    /// Closes the mic (left voice): the browser's recording light goes out.
+    pub(crate) fn close_mic(&self) {
+        if let Some(mic) = self.media.borrow_mut().mic.take() {
+            stop(&mic);
+        }
+    }
+
+    /// Plays friends through Web Audio (`true`: the iPhone's loudspeaker) or an `<audio>` each.
+    pub(crate) fn set_speaker(&self, on: bool) {
+        let mut m = self.media.borrow_mut();
+        m.speaker = on;
+        if on && m.actx.is_none() {
+            m.actx = AudioContext::new().ok();
+        }
+        drop(m);
+        let _ = self.tx.send(In::Speaker);
+    }
+
+    /// Called in every tap: starts the speaker path's sound.
+    pub(crate) fn resume_audio(&self) {
+        if let Some(actx) = &self.media.borrow().actx {
+            let _ = actx.resume();
+        }
+    }
+}
+
+fn stop(stream: &MediaStream) {
+    for t in stream.get_tracks().iter() {
+        t.unchecked_into::<MediaStreamTrack>().stop();
+    }
+}
+
+/// Starts the calls on the page's task; they end when `events` does.
+pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: UnboundedSender<Command>) -> Handle {
+    let (tx, mut rx) = unbounded_channel();
+    let handle = Handle {
+        media: Rc::default(),
+        tx: tx.clone(),
+    };
+    let core = tx.clone();
+    spawn_local(async move {
+        while let Some(e) = events.recv().await {
+            if core.send(In::Core(e)).is_err() {
+                break;
+            }
+        }
+    });
+    let mut calls = Calls {
+        media: Rc::clone(&handle.media),
+        tx,
+        commands,
+        me: None,
+        ice: Vec::new(),
+        members: Vec::new(),
+        peers: HashMap::new(),
+        labels: HashMap::new(),
+        playing: Vec::new(),
+        generation: 0,
+        muted: false,
+        gains: BTreeMap::new(),
+        quality: AudioQuality::default(),
+        buffer: VoiceBuffer::default(),
+    };
+    spawn_local(async move {
+        while let Some(input) = rx.recv().await {
+            calls.input(input).await;
+        }
+    });
+    handle
+}
+
+/// What the calls act on, one at a time (as pf-rtc's task: an exchange is never interleaved with another's signal).
+enum In {
+    Core(CallEvent),
+    /// The browser's callbacks, tagged with the peer's generation: a rebuilt peer ignores its predecessor's.
+    Candidate(MemberId, u64, IceCandidate),
+    State(MemberId, u64),
+    Track(MemberId, u64, RtcTrackEvent),
+    Watchdog(MemberId, u64),
+    /// The page switched the speaker path.
+    Speaker,
+}
+
+/// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Voice,
+    Instrument,
+}
+
+type Handler = Closure<dyn FnMut(JsValue)>;
+
+struct Peer {
+    pc: RtcPeerConnection,
+    generation: u64,
+    /// The higher id yields on an offer collision; the lower id started the call.
+    polite: bool,
+    ignore_offer: bool,
+    connected: bool,
+    voice: Option<RtcRtpSender>,
+    /// The kinds of track received so far: one of each is taken.
+    kinds: Vec<Kind>,
+    _handlers: [Handler; 3],
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        // a late callback would call a dropped closure
+        self.pc.set_onicecandidate(None);
+        self.pc.set_onconnectionstatechange(None);
+        self.pc.set_ontrack(None);
+        self.pc.close();
+    }
+}
+
+/// A friend's received track, playing.
+struct Playing {
+    from: MemberId,
+    kind: Kind,
+    stream: MediaStream,
+    out: Out,
+}
+
+enum Out {
+    Element(HtmlAudioElement),
+    Graph(MediaStreamAudioSourceNode, GainNode),
+}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        match self {
+            Self::Element(a) => {
+                a.set_src_object(None);
+                a.remove();
+            }
+            Self::Graph(src, gain) => {
+                let _ = src.disconnect();
+                let _ = gain.disconnect();
+            }
+        }
+    }
+}
+
+/// The calls' state: it alone owns the peers.
+struct Calls {
+    media: Rc<RefCell<Media>>,
+    tx: UnboundedSender<In>,
+    commands: UnboundedSender<Command>,
+    me: Option<MemberId>,
+    ice: Vec<IceServer>,
+    members: Vec<MemberId>,
+    peers: HashMap<MemberId, Peer>,
+    /// Each member's instrument stream id, from their `label`; may arrive before their peer. Only our voice
+    /// channel's members, dropped when their call closes.
+    labels: HashMap<MemberId, String>,
+    playing: Vec<Playing>,
+    generation: u64,
+    muted: bool,
+    gains: BTreeMap<MemberId, Gains>,
+    quality: AudioQuality,
+    buffer: VoiceBuffer,
+}
+
+impl Calls {
+    async fn input(&mut self, input: In) {
+        match input {
+            In::Core(e) => self.event(e).await,
+            In::Candidate(id, generation, candidate) => {
+                if self.current(&id, generation).is_some() {
+                    self.send(&id, Signal::Candidate { candidate });
+                }
+            }
+            In::State(id, generation) => self.state(id, generation).await,
+            In::Track(id, generation, event) => self.track(id, generation, &event),
+            In::Watchdog(id, generation) => {
+                if self.current(&id, generation).is_some_and(|p| !p.connected) {
+                    // restartIce can't revive an end that gathered no candidates: both ends start over
+                    self.send(&id, Signal::Reset { reset: true });
+                    self.close(&id);
+                    self.open(&id);
+                    self.negotiate(&id, false).await;
+                }
+            }
+            In::Speaker => {
+                // the same streams through the other path
+                let streams: Vec<(MemberId, Kind, MediaStream)> = self
+                    .playing
+                    .drain(..)
+                    .map(|p| (p.from.clone(), p.kind, p.stream.clone()))
+                    .collect();
+                for (from, kind, stream) in streams {
+                    self.play(from, kind, stream);
+                }
+            }
+        }
+    }
+
+    async fn event(&mut self, e: CallEvent) {
+        match e {
+            CallEvent::Peers {
+                me,
+                members,
+                ice_servers,
+            } => {
+                if self.me.as_ref() != Some(&me) || self.ice != ice_servers {
+                    let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
+                    for id in ids {
+                        self.close(&id);
+                    }
+                }
+                (self.me, self.ice, self.members) = (Some(me.clone()), ice_servers, members);
+                let members = &self.members;
+                self.labels.retain(|id, _| members.contains(id));
+                for id in self.members.clone() {
+                    // only the lower id starts a call: both starting at once left ends without candidates
+                    if id > me && !self.peers.contains_key(&id) {
+                        self.open(&id);
+                        self.negotiate(&id, false).await;
+                    }
+                }
+                let gone: Vec<MemberId> = (self.peers.keys())
+                    .filter(|id| !self.members.contains(id))
+                    .cloned()
+                    .collect();
+                for id in gone {
+                    self.close(&id);
+                }
+            }
+            CallEvent::Signal { from, data } => self.signal(from, data).await,
+            CallEvent::Muted(muted) => {
+                self.muted = muted;
+                if let Some(mic) = &self.media.borrow().mic {
+                    for t in mic.get_audio_tracks().iter() {
+                        t.unchecked_into::<MediaStreamTrack>().set_enabled(!muted);
+                    }
+                }
+                self.tune_all();
+            }
+            CallEvent::Gains(gains) => {
+                self.gains = gains;
+                for p in &self.playing {
+                    self.apply(p);
+                }
+            }
+            CallEvent::Quality(q) => {
+                self.quality = q;
+                self.tune_all();
+            }
+            CallEvent::Buffer(b) => {
+                self.buffer = b;
+                for peer in self.peers.values() {
+                    for r in peer.pc.get_receivers().iter() {
+                        self.hold(&r.unchecked_into());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Makes our end of a call: as its starter (the lower id), or for a friend's offer.
+    fn open(&mut self, id: &MemberId) {
+        let Some(me) = &self.me else { return };
+        self.generation += 1;
+        let generation = self.generation;
+        let polite = me > id;
+        let config: RtcConfiguration = js_sys::Object::new().unchecked_into();
+        if let Ok(Ok(ice)) = serde_json::to_string(&self.ice).map(|j| js_sys::JSON::parse(&j)) {
+            config.set_ice_servers(&ice);
+        }
+        let pc = match RtcPeerConnection::new_with_configuration(&config) {
+            Ok(pc) => pc,
+            Err(e) => return warn(&format!("call to {}", id.0), &e),
+        };
+        let (i, tx) = (id.clone(), self.tx.clone());
+        let on_candidate = Handler::new(move |e: JsValue| {
+            let Some(c) = e.unchecked_into::<RtcPeerConnectionIceEvent>().candidate() else {
+                return; // gathering done
+            };
+            let json = js_sys::JSON::stringify(&c.to_json()).ok().and_then(|s| s.as_string());
+            if let Some(c) = json.and_then(|j| serde_json::from_str(&j).ok()) {
+                let _ = tx.send(In::Candidate(i.clone(), generation, c));
+            }
+        });
+        let (i, tx) = (id.clone(), self.tx.clone());
+        let on_state = Handler::new(move |_| {
+            let _ = tx.send(In::State(i.clone(), generation));
+        });
+        let (i, tx) = (id.clone(), self.tx.clone());
+        let on_track = Handler::new(move |e: JsValue| {
+            let _ = tx.send(In::Track(i.clone(), generation, e.unchecked_into()));
+        });
+        pc.set_onicecandidate(Some(on_candidate.as_ref().unchecked_ref()));
+        pc.set_onconnectionstatechange(Some(on_state.as_ref().unchecked_ref()));
+        pc.set_ontrack(Some(on_track.as_ref().unchecked_ref()));
+        let voice = self.media.borrow().mic.as_ref().and_then(|mic| {
+            let track = mic.get_audio_tracks().get(0).dyn_into::<MediaStreamTrack>().ok()?;
+            Some(pc.add_track_0(&track, mic))
+        });
+        if !polite {
+            let (tx, i) = (self.tx.clone(), id.clone());
+            spawn_local(async move {
+                WebClock.sleep(WATCHDOG).await;
+                let _ = tx.send(In::Watchdog(i, generation));
+            });
+        }
+        self.peers.insert(
+            id.clone(),
+            Peer {
+                pc,
+                generation,
+                polite,
+                ignore_offer: false,
+                connected: false,
+                voice,
+                kinds: Vec::new(),
+                _handlers: [on_candidate, on_state, on_track],
+            },
+        );
+    }
+
+    fn close(&mut self, id: &MemberId) {
+        self.peers.remove(id);
+        self.playing.retain(|p| p.from != *id);
+        self.labels.remove(id); // a rebuilt call labels again before its offer
+    }
+
+    fn current(&self, id: &MemberId, generation: u64) -> Option<&Peer> {
+        self.peers.get(id).filter(|p| p.generation == generation)
+    }
+
+    fn send(&self, to: &MemberId, data: Signal) {
+        let _ = self.commands.send(Command::Signal { to: to.clone(), data });
+    }
+
+    async fn signal(&mut self, from: MemberId, data: Signal) {
+        match data {
+            Signal::Reset { reset: true } => self.close(&from), // the starter rebuilds; we wait for its new offer
+            // the wire's `guitar` is the instrument track (today's app's word); a camera's label waits for video
+            Signal::Label { label } => {
+                if label.kind == StreamKind::Guitar && self.members.contains(&from) {
+                    self.labels.insert(from, label.stream);
+                }
+            }
+            Signal::Description { description } => self.description(from, description).await,
+            Signal::Candidate { candidate } => {
+                let Some(peer) = self.peers.get(&from) else { return };
+                let Ok(Ok(init)) = serde_json::to_string(&candidate).map(|j| js_sys::JSON::parse(&j)) else {
+                    return;
+                };
+                let added = peer.pc.add_ice_candidate_with_opt_rtc_ice_candidate_init(Some(
+                    init.unchecked_ref::<RtcIceCandidateInit>(),
+                ));
+                if let Err(e) = JsFuture::from(added).await
+                    && let Some(peer) = self.peers.get(&from)
+                    && !peer.ignore_offer
+                {
+                    warn(&format!("candidate from {}", from.0), &e);
+                }
+            }
+            // a share's watch, a file transfer: not calls
+            Signal::Reset { .. } | Signal::Watch { .. } | Signal::File { .. } => {}
+        }
+    }
+
+    async fn description(&mut self, from: MemberId, description: SessionDescription) {
+        let kind = match description.kind.as_str() {
+            "offer" => RtcSdpType::Offer,
+            "answer" => RtcSdpType::Answer,
+            _ => return,
+        };
+        if !self.peers.contains_key(&from) {
+            // only an offer from someone in our voice channel starts our end (anyone else could get our mic)
+            if kind != RtcSdpType::Offer || !self.members.contains(&from) {
+                return;
+            }
+            self.open(&from);
+        }
+        let Some(peer) = self.peers.get_mut(&from) else { return };
+        let collision = kind == RtcSdpType::Offer && peer.pc.signaling_state() != RtcSignalingState::Stable;
+        peer.ignore_offer = !peer.polite && collision;
+        if peer.ignore_offer {
+            return;
+        }
+        // the polite side's own offer is rolled back by the browser (implicit rollback)
+        let pc = peer.pc.clone();
+        let remote = RtcSessionDescriptionInit::new(kind);
+        remote.set_sdp(&munge_opus(&description.sdp));
+        if let Err(e) = JsFuture::from(pc.set_remote_description(&remote)).await {
+            return warn(&format!("signal from {}", from.0), &e);
+        }
+        if kind == RtcSdpType::Offer {
+            match answer(&pc).await {
+                Ok(sdp) => self.send(&from, described("answer", sdp)),
+                Err(e) => warn(&format!("answer to {}", from.0), &e),
+            }
+        }
+        if let Some(peer) = self.peers.get(&from) {
+            self.tune(peer);
+        }
+        self.negotiate(&from, false).await; // what was added while that exchange ran
+    }
+
+    /// Offers what isn't negotiated yet (or new ICE credentials, for a restart). The answering side never starts the
+    /// first offer: `open` only adds its track, and its answer carries it.
+    async fn negotiate(&mut self, id: &MemberId, restart: bool) {
+        let Some(peer) = self.peers.get(id) else { return };
+        let pc = peer.pc.clone();
+        let negotiated = pc
+            .get_transceivers()
+            .iter()
+            .all(|t| t.unchecked_into::<RtcRtpTransceiver>().mid().is_some());
+        if pc.signaling_state() != RtcSignalingState::Stable || (!restart && negotiated) {
+            return;
+        }
+        let options = RtcOfferOptions::new();
+        options.set_ice_restart(restart);
+        let made = async {
+            let offer = JsFuture::from(pc.create_offer_with_rtc_offer_options(&options)).await?;
+            set_local(&pc, RtcSdpType::Offer, &offer).await
+        };
+        match made.await {
+            Ok(sdp) => self.send(id, described("offer", sdp)),
+            Err(e) => warn(&format!("offer to {}", id.0), &e),
+        }
+    }
+
+    async fn state(&mut self, id: MemberId, generation: u64) {
+        let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
+            return;
+        };
+        match peer.pc.connection_state() {
+            RtcPeerConnectionState::Connected => {
+                peer.connected = true;
+                if let Some(peer) = self.peers.get(&id) {
+                    self.tune(peer);
+                }
+            }
+            // the starter restarts ICE (the polite side waits for its offer, as with any offer)
+            RtcPeerConnectionState::Failed if !peer.polite => self.negotiate(&id, true).await,
+            _ => {}
+        }
+    }
+
+    fn track(&mut self, id: MemberId, generation: u64, event: &RtcTrackEvent) {
+        let Some(stream) = event.streams().get(0).dyn_into::<MediaStream>().ok() else {
+            return;
+        };
+        let kind = match self.labels.get(&id) {
+            Some(l) if *l == stream.id() => Kind::Instrument,
+            _ => Kind::Voice,
+        };
+        let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
+            return;
+        };
+        // one voice and one instrument per friend
+        if peer.kinds.contains(&kind) {
+            return;
+        }
+        peer.kinds.push(kind);
+        self.hold(&event.receiver());
+        self.play(id, kind, stream);
+    }
+
+    /// Plays a friend's track: through Web Audio on the speaker path, else an `<audio>`, at their gain.
+    fn play(&mut self, from: MemberId, kind: Kind, stream: MediaStream) {
+        let graph = {
+            let media = self.media.borrow();
+            media.actx.as_ref().filter(|_| media.speaker).and_then(|actx| {
+                let src = actx.create_media_stream_source(&stream).ok()?;
+                let gain = actx.create_gain().ok()?;
+                src.connect_with_audio_node(&gain).ok()?;
+                gain.connect_with_audio_node(&actx.destination()).ok()?;
+                Some(Out::Graph(src, gain))
+            })
+        };
+        let out = graph.or_else(|| {
+            let audio = HtmlAudioElement::new().ok()?;
+            audio.set_autoplay(true);
+            audio.set_src_object(Some(&stream));
+            web_sys::window()?.document()?.body()?.append_child(&audio).ok()?;
+            Some(Out::Element(audio))
+        });
+        let Some(out) = out else {
+            return warn("can't play a friend", &JsValue::NULL);
+        };
+        let playing = Playing {
+            from,
+            kind,
+            stream,
+            out,
+        };
+        self.apply(&playing);
+        self.playing.push(playing);
+    }
+
+    fn apply(&self, p: &Playing) {
+        let g = self.gains.get(&p.from).copied().unwrap_or(Gains {
+            voice: 1.0,
+            instrument: 1.0,
+        });
+        let v = match p.kind {
+            Kind::Voice => g.voice,
+            Kind::Instrument => g.instrument,
+        };
+        match &p.out {
+            Out::Element(a) => {
+                a.set_volume(f64::from(v));
+                a.set_muted(v == 0.0);
+            }
+            Out::Graph(_, gain) => gain.gain().set_value(v),
+        }
+    }
+
+    fn hold(&self, receiver: &RtcRtpReceiver) {
+        let ms = match self.buffer {
+            VoiceBuffer::Lowest => JsValue::NULL,
+            VoiceBuffer::Smoothest => SMOOTHEST_MS.into(),
+        };
+        // an unstable web-sys API: set as a property (a browser without it ignores it)
+        let _ = js_sys::Reflect::set(receiver, &"jitterBufferTarget".into(), &ms);
+    }
+
+    fn tune_all(&self) {
+        for peer in self.peers.values() {
+            self.tune(peer);
+        }
+    }
+
+    /// Sets the voice track's rate, and turns it off while muted; only takes once negotiated, so it's called on every
+    /// change.
+    fn tune(&self, peer: &Peer) {
+        let Some(sender) = &peer.voice else { return };
+        let params = sender.get_parameters();
+        // a dictionary: no class for dyn_into to check against
+        let Some(encoding) = params
+            .get_encodings()
+            .map(|e| e.get(0))
+            .filter(|e| e.is_object())
+            .map(JsCast::unchecked_into::<RtcRtpEncodingParameters>)
+        else {
+            return;
+        };
+        encoding.set_max_bitrate(voice_bps(self.quality));
+        encoding.set_active(!self.muted);
+        let set = sender.set_parameters_with_parameters(&params);
+        spawn_local(async move {
+            let _ = JsFuture::from(set).await; // refused mid-negotiation: the next tune sets it
+        });
+    }
+}
+
+/// pf-rtc's `Quality::voice_bps` in voice mode, the web's only one (no music mode in the browser yet).
+fn voice_bps(q: AudioQuality) -> u32 {
+    match q {
+        AudioQuality::Max => 128_000,
+        AudioQuality::High => 96_000,
+        AudioQuality::DataSaver => 64_000,
+    }
+}
+
+async fn answer(pc: &RtcPeerConnection) -> Result<String, JsValue> {
+    let answer = JsFuture::from(pc.create_answer()).await?;
+    set_local(pc, RtcSdpType::Answer, &answer).await
+}
+
+/// Our own description goes munged too: a Chromium listener decodes stereo only when it says stereo=1.
+async fn set_local(pc: &RtcPeerConnection, kind: RtcSdpType, made: &JsValue) -> Result<String, JsValue> {
+    let plain = js_sys::Reflect::get(made, &"sdp".into())?
+        .as_string()
+        .unwrap_or_default();
+    let sdp = munge_opus(&plain);
+    let munged = RtcSessionDescriptionInit::new(kind);
+    munged.set_sdp(&sdp);
+    if let Err(e) = JsFuture::from(pc.set_local_description(&munged)).await {
+        // as today: a refused edit still gets a call, in mono
+        warn("stereo SDP refused", &e);
+        let plain_init = RtcSessionDescriptionInit::new(kind);
+        plain_init.set_sdp(&plain);
+        JsFuture::from(pc.set_local_description(&plain_init)).await?;
+        return Ok(plain);
+    }
+    Ok(sdp)
+}
+
+fn described(kind: &str, sdp: String) -> Signal {
+    Signal::Description {
+        description: SessionDescription {
+            kind: kind.to_owned(),
+            sdp,
+        },
+    }
+}
+
+fn warn(what: &str, e: &JsValue) {
+    web_sys::console::warn_2(&what.into(), e);
+}
