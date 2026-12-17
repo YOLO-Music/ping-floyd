@@ -155,10 +155,13 @@ export async function setCamera(on) {
     if (on) await app.openCamera();
     else app.closeCamera();
     camera.on = on;
+    if (on && !me()?.voice) setCamera(false); // left the call while the browser asked
   } catch (e) {
     notice(`Camera: ${e?.message || e}`);
   }
 }
+/** The mic's peak now, 0 to 1 (the mixer's meter). */
+export const micLevel = () => app.micLevel();
 export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);
 

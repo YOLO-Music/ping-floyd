@@ -17,7 +17,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AudioContext, GainNode, HtmlAudioElement, MediaStream, MediaStreamAudioSourceNode, MediaStreamTrack,
+    AnalyserNode, AudioContext, GainNode, HtmlAudioElement, MediaStream, MediaStreamAudioSourceNode, MediaStreamTrack,
     RtcConfiguration, RtcIceCandidateInit, RtcOfferOptions, RtcPeerConnection, RtcPeerConnectionIceEvent,
     RtcPeerConnectionState, RtcRtpEncodingParameters, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver,
     RtcRtpTransceiverDirection, RtcSdpType, RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
@@ -48,6 +48,8 @@ pub(crate) struct Media {
     cam: Option<MediaStream>,
     /// Friends' cameras we receive, by member id (the page plays them).
     cams: HashMap<u32, MediaStream>,
+    /// The mic's level meter (its own context, resumed in taps), made the first time the mixer asks.
+    meter: Option<(AudioContext, AnalyserNode)>,
 }
 
 /// The page's end: the mic, the speaker path and the audio's resume (`App`'s methods).
@@ -112,6 +114,30 @@ impl Handle {
         let _ = self.tx.send(In::Camera);
     }
 
+    /// The mic's peak right now, 0 to 1 (0 with no mic): the mixer's meter. Made on the first ask, so it needs a tap.
+    pub(crate) fn mic_level(&self) -> f64 {
+        let mut m = self.media.borrow_mut();
+        let Some(mic) = m.mic.clone().filter(live) else {
+            return 0.0;
+        };
+        if m.meter.is_none() {
+            m.meter = (|| {
+                let ctx = AudioContext::new().ok()?;
+                let an = ctx.create_analyser().ok()?;
+                ctx.create_media_stream_source(&mic)
+                    .ok()?
+                    .connect_with_audio_node(&an)
+                    .ok()?;
+                Some((ctx, an))
+            })();
+        }
+        let Some((ctx, an)) = &m.meter else { return 0.0 };
+        let _ = ctx.resume();
+        let mut buf = vec![0.0f32; an.fft_size() as usize];
+        an.get_float_time_domain_data(&mut buf);
+        f64::from(buf.iter().fold(0.0f32, |p, s| p.max(s.abs())))
+    }
+
     /// Our camera, for our own tile.
     pub(crate) fn my_camera(&self) -> Option<MediaStream> {
         self.media.borrow().cam.clone()
@@ -125,6 +151,7 @@ impl Handle {
     /// Closes the mic (left voice): the browser's recording light goes out.
     pub(crate) fn close_mic(&self) {
         self.close_camera(); // the camera is only for a call
+        self.media.borrow_mut().meter = None; // it listened to this mic
         if let Some(mic) = self.media.borrow_mut().mic.take() {
             stop(&mic);
         }
@@ -197,7 +224,7 @@ pub(crate) fn spawn(mut events: UnboundedReceiver<CallEvent>, commands: Unbounde
         gains: BTreeMap::new(),
         quality: AudioQuality::default(),
         buffer: VoiceBuffer::default(),
-        shown: (Vec::new(), Vec::new(), Vec::new()),
+        shown: (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         cam_labels: HashMap::new(),
         loud: HashMap::new(),
     };
@@ -234,6 +261,7 @@ enum Kind {
 
 type Handler = Closure<dyn FnMut(JsValue)>;
 
+#[allow(clippy::struct_excessive_bools)] // independent flags of one call
 struct Peer {
     pc: RtcPeerConnection,
     generation: u64,
@@ -244,6 +272,8 @@ struct Peer {
     voice: Option<RtcRtpSender>,
     /// Our camera's sender while it's on, and the friend's camera we receive.
     cam_out: Option<RtcRtpSender>,
+    /// An offer wanted while an exchange ran: made when it ends.
+    pending: bool,
     cam_in: Option<(MediaStream, RtcRtpTransceiver)>,
     /// The kinds of track received so far: one of each is taken.
     kinds: Vec<Kind>,
@@ -307,7 +337,7 @@ struct Calls {
     quality: AudioQuality,
     buffer: VoiceBuffer,
     /// The (connected, speaking) friends the core was last told.
-    shown: (Vec<MemberId>, Vec<MemberId>, Vec<MemberId>),
+    shown: (Vec<MemberId>, Vec<MemberId>, Vec<MemberId>, Vec<MemberId>),
     /// Each friend's camera stream id, from their `label`.
     cam_labels: HashMap<MemberId, String>,
     /// When each friend was last loud (ms): the ring holds a second, as speech has gaps.
@@ -471,6 +501,7 @@ impl Calls {
                 connected: false,
                 voice,
                 cam_out: None,
+                pending: false,
                 cam_in: None,
                 kinds: Vec::new(),
                 _handlers: [on_candidate, on_state, on_track],
@@ -484,7 +515,7 @@ impl Calls {
 
     /// Tells the core who is connected, speaking and sending a camera (sorted), when any changed.
     fn report(&mut self) {
-        let mut now = (Vec::new(), Vec::new(), Vec::new());
+        let mut now = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let at = js_sys::Date::now();
         let mut cams = HashMap::new();
         for (id, peer) in &self.peers {
@@ -494,6 +525,9 @@ impl Calls {
             now.0.push(id.clone());
             if peer.pc.get_receivers().iter().any(|r| speaking(&r.unchecked_into())) {
                 self.loud.insert(id.clone(), at);
+            }
+            if peer.kinds.contains(&Kind::Instrument) {
+                now.3.push(id.clone());
             }
             if self.loud.get(id).is_some_and(|t| at - t < RING_HOLD_MS) {
                 now.1.push(id.clone());
@@ -512,6 +546,7 @@ impl Calls {
         now.0.sort();
         now.1.sort();
         now.2.sort();
+        now.3.sort();
         self.media.borrow_mut().cams = cams;
         if now != self.shown {
             self.shown = now.clone();
@@ -519,6 +554,7 @@ impl Calls {
                 up: now.0,
                 speaking: now.1,
                 cameras: now.2,
+                instruments: now.3,
             });
         }
     }
@@ -637,6 +673,13 @@ impl Calls {
             self.tune(peer);
         }
         self.negotiate(&from, false).await; // what was added while that exchange ran
+        if self
+            .peers
+            .get_mut(&from)
+            .is_some_and(|p| std::mem::take(&mut p.pending))
+        {
+            self.offer(&from, false).await;
+        }
     }
 
     /// Offers what isn't negotiated yet (or new ICE credentials, for a restart). The answering side never starts the
@@ -656,9 +699,10 @@ impl Calls {
 
     /// Offers now, whatever is negotiated (a removed track changes a direction, not the transceivers).
     async fn offer(&mut self, id: &MemberId, restart: bool) {
-        let Some(peer) = self.peers.get(id) else { return };
+        let Some(peer) = self.peers.get_mut(id) else { return };
         let pc = peer.pc.clone();
         if pc.signaling_state() != RtcSignalingState::Stable {
+            peer.pending = true;
             return;
         }
         let options = RtcOfferOptions::new();
