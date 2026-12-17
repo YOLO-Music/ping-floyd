@@ -82,6 +82,8 @@ pub struct Wiring {
     pub updater: Box<dyn Updater>,
     /// The account (optional): Sign in with Discord on the join screen.
     pub account: pf_core::AccountCore,
+    /// What the account stores: it syncs this device's rooms and name through it, so a forgotten room is noted there.
+    pub account_store: crate::account_store::SyncStorage,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
     pub server: String,
     /// The settings folder.
@@ -256,6 +258,8 @@ struct Confirm {
     focus: FocusHandle,
     focused: bool,
     back: Option<FocusHandle>,
+    /// Runs when it is closed with Cancel or Escape (a question something waits on).
+    declined: Option<Then>,
 }
 
 /// The text boxes of Room settings.
@@ -539,7 +543,7 @@ impl Shell {
             form_error: None,
             channel: 0,
             selected_key: None,
-            acct: join::JoinAccount::start(w.account, launch.clone(), cx),
+            acct: join::JoinAccount::start(w.account, w.account_store, launch.clone(), cx),
             rows: Rc::default(),
             list: chat::new_list(),
             new_since: None,
