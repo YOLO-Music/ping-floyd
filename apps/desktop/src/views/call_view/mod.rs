@@ -4,28 +4,35 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb, rgba, transparent_black,
+    AnyView, App, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+    px, rgb, rgba, transparent_black,
 };
 
+use pf_core::Command;
 use pf_proto::MemberId;
+
+mod ring;
+pub use ring::RingPop;
 
 use super::Shell;
 use super::call_model::{
     CallAction, CallFeed, CallScreen, DockButton, Mic, Status, TileVm, VoiceChannelVm, call_screen, fit_grid,
     my_channel,
 };
-use super::ears::{EarsPop, Track, ears_vm};
+use super::call_model::{RingVm, Ringing, can_add_voice, channel_menu, ring_vm, voice_link};
+use super::ears::{EarsPop, ears_vm};
 use crate::theme::{ERROR, MUTED, PANEL, SURFACE, TEXT, contrast};
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::{MenuItem, TextInput};
 
 /// Runs a voice UI action; the shell turns it into a `Command`.
 pub type OnAction = Rc<dyn Fn(CallAction, &mut Window, &mut App)>;
 
 const WELL: u32 = 0x0011_111b;
-const TILE: u32 = 0x0018_1825;
+pub(super) const TILE: u32 = 0x0018_1825;
 // the call's own colours; the rest are the theme's (its contrast test covers those, ours is below)
-const GREEN: u32 = 0x00a6_e3a1;
+pub(super) const GREEN: u32 = 0x00a6_e3a1;
 const AMBER: u32 = 0x00f9_e2af;
 const RED: u32 = ERROR;
 /// The letter avatar's dark ink, for the light colours white is unreadable on (today's `inkOn`).
@@ -281,8 +288,9 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
     let measure = canvas(
         move |b, w, _| {
             let size = (f32::from(b.size.width), f32::from(b.size.height));
+            // a refresh asked for mid-draw is dropped, so ask for it once this frame is done
             if m.replace(size) != size {
-                w.refresh();
+                w.on_next_frame(|w, _| w.refresh());
             }
         },
         |_, (), _, _| {},
@@ -338,11 +346,31 @@ pub fn call_area(s: &CallScreen, stage: Option<gpui::AnyElement>, measured: &Mea
         .child(dock)
 }
 
-/// The sidebar's voice channels: each joins on click, ours highlighted, with who is in each under it.
-pub fn voice_list(list: &[VoiceChannelVm], on: &OnAction) -> gpui::Div {
-    let mut out = div().flex().flex_col().gap_1().child("Voice");
+/// The sidebar's voice channels: each joins on click, ours highlighted, with who is in each under it. Right-click or
+/// Shift+F10 opens a channel's menu; `can_add` shows the admins' "+".
+pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui::Div {
+    let mut head = div().flex().items_center().justify_between().child("Voice");
+    if can_add {
+        let a = on.clone();
+        head = head.child(
+            focus_ring(div().id("add-voice"))
+                .role(Role::Button)
+                .aria_label("Add a voice channel")
+                .tooltip(tip("Add a voice channel"))
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .px_2()
+                .rounded_sm()
+                .on_click(move |_, w, cx| a(CallAction::AskVoiceName, w, cx))
+                .child("+"),
+        );
+    }
+    let mut out = div().flex().flex_col().gap_1().child(head);
     for c in list {
         let (name, a) = (c.name.clone(), on.clone());
+        let (menu_name, m, k) = (c.name.clone(), on.clone(), on.clone());
+        let key_name = menu_name.clone();
         let label = if c.here {
             format!("{}, you're here", c.name)
         } else {
@@ -360,6 +388,16 @@ pub fn voice_list(list: &[VoiceChannelVm], on: &OnAction) -> gpui::Div {
                 .bg(rgb(if c.here { SURFACE } else { PANEL }))
                 .text_color(rgb(if c.here { TEXT } else { MUTED }))
                 .on_click(move |_, w, cx| a(CallAction::JoinVoice(name.clone()), w, cx))
+                .on_mouse_down(MouseButton::Right, move |_, w, cx| {
+                    m(CallAction::ChannelMenu(menu_name.clone()), w, cx);
+                })
+                .on_key_down(move |e, w, cx| {
+                    let s = &e.keystroke;
+                    if (s.key == "f10" && s.modifiers.shift) || s.key == "menu" {
+                        k(CallAction::ChannelMenu(key_name.clone()), w, cx);
+                        cx.stop_propagation();
+                    }
+                })
                 .child(format!("🔊 {}", c.name)),
         );
         for p in &c.people {
@@ -400,6 +438,12 @@ pub(super) struct VoiceUi {
     /// The friend whose quick popover is open, and where it was clicked.
     ears_open: Option<(MemberId, Point<Pixels>)>,
     pop: Option<Entity<EarsPop>>,
+    /// A ring that came in, until it stops.
+    /// shortcut: nothing sets it until the Store reports rings (asked on #978); the demo shows the dialog
+    pub(super) ringing: Option<Ringing>,
+    ring_pop: Option<Entity<RingPop>>,
+    /// The Add voice channel dialog's name field.
+    voice_name: Option<Entity<TextInput>>,
 }
 
 fn now_ms() -> u64 {
@@ -409,18 +453,32 @@ fn now_ms() -> u64 {
 }
 
 impl Shell {
-    fn voice_action(&mut self, a: &CallAction, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn voice_action(&mut self, a: &CallAction, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mine = my_channel(&self.people).map(str::to_string);
         match a {
             // our own channel again: only show the call
             CallAction::JoinVoice(c) if mine.as_ref() == Some(c) => {}
             // shortcut: opened by keyboard it sits at the pointer, not by the focused tile; anchor it to the element then
-            CallAction::OpenEars(id) => self.voice_ui.ears_open = Some((id.clone(), at)),
+            CallAction::OpenEars(id) => {
+                self.voice_ui.ears_open = Some((id.clone(), at));
+                self.ears_pop(cx).update(cx, |p, cx| p.opening(window, cx));
+            }
             // shortcut: Profile opens #998's person card once it lands; until then it only closes the popover
-            CallAction::CloseEars | CallAction::OpenProfile(_) => self.voice_ui.ears_open = None,
+            CallAction::CloseEars | CallAction::OpenProfile(_) => {
+                self.voice_ui.ears_open = None;
+                self.ears_pop(cx).update(cx, |p, cx| p.closing(cx));
+            }
             // shortcut: kept in the UI's feed until #994 adds `Command::SetEars` (then sent, and the Store keeps it)
             CallAction::SetEars { name, ears } => {
                 self.voice_ui.feed.ears.insert(name.clone(), *ears);
+            }
+            CallAction::ChannelMenu(name) => self.voice_menu(name, at, window, cx),
+            CallAction::CopyLink(name) => cx.write_to_clipboard(ClipboardItem::new_string(voice_link(name))),
+            CallAction::AskVoiceName => self.ask_voice_name(window, cx),
+            CallAction::RingDecline => self.voice_ui.ringing = None,
+            CallAction::RingJoin(c) => {
+                self.voice_ui.ringing = None;
+                self.send_command(Command::SetVoice(Some(c.clone())));
             }
             _ => {
                 if let Some(c) = a.command() {
@@ -428,7 +486,7 @@ impl Shell {
                 }
             }
         }
-        if matches!(a, CallAction::JoinVoice(_)) {
+        if matches!(a, CallAction::JoinVoice(_) | CallAction::RingJoin(_)) {
             self.voice_ui.show_chat = false;
         }
         cx.notify();
@@ -438,8 +496,73 @@ impl Shell {
         let this = cx.weak_entity();
         Rc::new(move |a, w, cx| {
             let at = w.mouse_position();
-            this.update(cx, |s, cx| s.voice_action(&a, at, cx)).ok();
+            this.update(cx, |s, cx| s.voice_action(&a, at, w, cx)).ok();
         })
+    }
+
+    fn ears_pop(&mut self, cx: &mut Context<Self>) -> Entity<EarsPop> {
+        self.voice_ui
+            .pop
+            .get_or_insert_with(|| cx.new(|_| EarsPop::default()))
+            .clone()
+    }
+
+    fn ring_pop(&mut self, vm: Option<RingVm>, on: OnAction, cx: &mut Context<Self>) -> Entity<RingPop> {
+        let pop = (self.voice_ui.ring_pop)
+            .get_or_insert_with(|| cx.new(|_| RingPop::default()))
+            .clone();
+        pop.update(cx, |p, cx| {
+            p.vm = vm;
+            p.on = Some(on);
+            cx.notify();
+        });
+        pop
+    }
+
+    fn voice_menu(&mut self, name: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let list = super::call_model::voice_list(&self.room.voice_channels, &self.people, &self.voice_ui.feed);
+        let Some(c) = list.iter().find(|c| c.name == name) else {
+            return;
+        };
+        let on = Self::on_action(cx);
+        let items = channel_menu(c, self.am_admin(), list.len())
+            .into_iter()
+            .map(|r| {
+                let (on, action) = (on.clone(), r.action);
+                let item = MenuItem::new(r.label, move |w, cx| on(action.clone(), w, cx));
+                if r.danger { item.danger() } else { item }
+            })
+            .collect();
+        self.open_menu(format!("{name} voice channel"), at, items, window, cx);
+    }
+
+    /// Admins: a name for a new voice channel (the room checks it and says why when it refuses).
+    fn ask_voice_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let add = move |name: &str, w: &mut Window, cx: &mut App| {
+            let name = name.to_string();
+            this.update(cx, |s, cx| {
+                if !name.trim().is_empty() {
+                    s.voice_action(&CallAction::AddVoice(name), Point::default(), w, cx);
+                }
+                s.close_modal(w, cx);
+            })
+            .ok();
+        };
+        let field = cx.new(|cx| TextInput::new("Voice channel name", "letters, numbers, - or _", cx).on_submit(add));
+        window.focus(&field.focus_handle(cx), cx);
+        self.voice_ui.voice_name = Some(field);
+        self.open_modal(
+            "Add a voice channel",
+            |s, _, _| {
+                s.voice_ui
+                    .voice_name
+                    .clone()
+                    .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
+            },
+            window,
+            cx,
+        );
     }
 
     /// The sidebar's voice channels and who is in each, and the quick popover when one is open.
@@ -455,29 +578,22 @@ impl Shell {
         if vm.is_none() {
             self.voice_ui.ears_open = None;
         }
-        let ears = vm
-            .as_ref()
-            .and_then(|v| feed.ears.get(&v.name).copied())
-            .unwrap_or_default();
-        let levels = vm.as_ref().map_or([None; 2], |v| {
-            [Track::Voice, Track::Instrument].map(|t| feed.levels.get(&(v.id.clone(), t)).copied())
-        });
-        let pop = self
-            .voice_ui
-            .pop
-            .get_or_insert_with(|| cx.new(|_| EarsPop::default()))
-            .clone();
+        let pop = self.ears_pop(cx);
         pop.update(cx, |p, cx| {
-            *p = EarsPop {
-                vm,
-                ears,
-                levels,
-                at: open.map_or_else(Point::default, |(_, at)| at),
-                on: Some(on.clone()),
-            };
+            p.vm = vm;
+            p.at = open.map_or_else(Point::default, |(_, at)| at);
+            p.on = Some(on.clone());
             cx.notify();
         });
-        voice_list(&list, &on).child(pop)
+        let can_add = can_add_voice(self.am_admin(), list.len());
+        let ring =
+            (self.voice_ui.ringing.as_ref()).and_then(|r| ring_vm(r, &self.people, &self.voice_ui.feed, now_ms()));
+        if ring.is_none() {
+            self.voice_ui.ringing = None;
+        }
+        voice_list(&list, can_add, &on)
+            .child(pop)
+            .child(self.ring_pop(ring, on, cx))
     }
 
     /// The call view, while we are in voice and haven't picked a text channel.

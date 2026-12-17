@@ -4,19 +4,20 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, ElementId, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point, px,
-    rgb,
+    App, Bounds, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels,
+    Point, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div,
+    point, prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{CardVoiceVm, Ears, EarsVm, FLOOR_DB, FaderVm, GraphVm, JAM_TIP, Track, with_db, with_mute_toggled};
+use pf_proto::MemberId;
+
+use super::{CardVoiceVm, Ears, EarsVm, FLOOR_DB, FaderVm, GraphVm, JAM_TIP, with_db, with_mute_toggled};
 use crate::theme::{ACCENT, ERROR, MUTED, PANEL, SURFACE, TEXT};
 use crate::views::call_model::CallAction;
-use crate::views::call_view::{OnAction, ink_on};
-use crate::widgets::a11y::focus_ring;
+use crate::views::call_view::{GREEN, OnAction, TILE, ink_on};
+use crate::widgets::a11y::{FocusRule, focus_ring};
 use crate::widgets::{Slider, slider};
 
-const GREEN: u32 = 0x00a6_e3a1;
 /// A volume fader's range: −∞ to 0 dB in 0.5 dB steps (no boost, as today).
 const VOLUME: Slider = Slider {
     min: FLOOR_DB as f64,
@@ -24,14 +25,19 @@ const VOLUME: Slider = Slider {
     step: 0.5,
 };
 
-/// A toggle drawn as a lamp: lit red while on, its name saying what a press does.
-fn lamp(id: impl Into<ElementId>, text: &'static str, label: String, on: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .aria_toggled(on.into())
-        .focusable()
+/// A small button; with `toggle` a lamp, lit red while on (one fixed name, its state as `Toggled`, as a11y.rs asks).
+fn lamp(
+    id: impl Into<ElementId>,
+    text: &'static str,
+    label: String,
+    toggle: Option<bool>,
+) -> gpui::Stateful<gpui::Div> {
+    let on = toggle == Some(true);
+    let mut el = div().id(id).role(Role::Button).aria_label(label);
+    if let Some(t) = toggle {
+        el = el.aria_toggled(t.into());
+    }
+    el.focusable()
         .tab_stop(true)
         .cursor_pointer()
         .px_2()
@@ -83,9 +89,9 @@ fn fader_row(
     let mute = pressed(
         lamp(
             SharedString::from(format!("{id}-mute")),
-            "Mute",
+            if key == "card" { "Mute for me" } else { "Mute" },
             f.mute_label.clone(),
-            f.muted,
+            Some(f.muted),
         ),
         move |w, cx| {
             b(
@@ -115,14 +121,16 @@ fn fader_row(
                 .child(div().text_xs().text_color(rgb(MUTED)).child(f.value.clone())),
         )
         .child(fader)
-        // the hairline meter: what they send, before our fader
-        .child(
-            div()
-                .w(px(200.))
-                .h(px(2.))
-                .bg(rgb(SURFACE))
-                .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
-        )
+        // the hairline meter: what they send, before our fader (the card has none)
+        .when(level_db.is_some(), |d| {
+            d.child(
+                div()
+                    .w(px(200.))
+                    .h(px(2.))
+                    .bg(rgb(SURFACE))
+                    .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
+            )
+        })
 }
 
 /// A delay graph, `w` × `h`: hover for one sample, otherwise its low/avg/high.
@@ -170,7 +178,7 @@ fn graph(key: &str, g: &GraphVm, w: f32, h: f32, window: &mut Window, cx: &mut A
                 .aria_label(g.summary.clone())
                 .w(px(w))
                 .h(px(h))
-                .bg(rgb(0x0018_1825))
+                .bg(rgb(TILE))
                 .rounded_sm()
                 .on_mouse_move(move |e, window, _| {
                     let bb = bounds.get();
@@ -193,9 +201,8 @@ fn graph(key: &str, g: &GraphVm, w: f32, h: f32, window: &mut Window, cx: &mut A
 /// The quick popover at `at` (beside what was clicked), kept on screen; Escape or a click outside closes it.
 fn ears_popover(
     vm: &EarsVm,
-    ears: Ears,
-    levels: [Option<f32>; 2],
     at: Point<Pixels>,
+    first: &FocusHandle,
     on: &OnAction,
     window: &mut Window,
     cx: &mut App,
@@ -213,7 +220,11 @@ fn ears_popover(
         .bg(rgb(PANEL))
         .text_color(rgb(TEXT))
         .text_sm()
-        .on_mouse_down_out(move |_, w, cx| close(CallAction::CloseEars, w, cx))
+        // stopped here, so a click on the tile that opened it closes it rather than opening it again
+        .on_mouse_down_out(move |_, w, cx| {
+            close(CallAction::CloseEars, w, cx);
+            cx.stop_propagation();
+        })
         .on_key_down(move |e, w, cx| {
             if e.keystroke.key == "escape" {
                 esc(CallAction::CloseEars, w, cx);
@@ -246,10 +257,13 @@ fn ears_popover(
                         .text_ellipsis()
                         .child(vm.name.clone()),
                 )
-                .child(pressed(
-                    lamp("ears-profile", "Profile", format!("{}'s profile", vm.name), false),
-                    move |w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx),
-                )),
+                .child(
+                    pressed(
+                        lamp("ears-profile", "Profile", format!("{}'s profile", vm.name), None),
+                        move |w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx),
+                    )
+                    .track_focus(first),
+                ),
         );
     let mut rows = div().px_2().pb_2().flex().flex_col().gap_2();
     for f in &vm.faders {
@@ -257,8 +271,8 @@ fn ears_popover(
             "ears",
             f,
             &vm.name,
-            ears,
-            levels[f.track as usize],
+            vm.ears,
+            vm.levels[f.track as usize],
             on,
             window,
             cx,
@@ -271,34 +285,52 @@ fn ears_popover(
     deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(body)).with_priority(1)
 }
 
-/// The quick popover as its own view, so its faders get the window; the shell sets its fields each frame.
+/// The quick popover as its own view, so its faders get the window; the shell sets `vm`, `at` and `on` each frame.
+/// Opening it moves focus in (its Profile), and closing gives focus back (a11y.rs `FocusRule`).
 #[derive(Default)]
 pub struct EarsPop {
     pub vm: Option<EarsVm>,
-    pub ears: Ears,
-    /// The live level of their voice and instrument, in dB.
-    pub levels: [Option<f32>; 2],
     /// Where it was opened: beside the click.
     pub at: Point<Pixels>,
     pub on: Option<OnAction>,
+    focus: Option<FocusRule>,
+}
+
+impl EarsPop {
+    fn rule(&mut self, cx: &mut App) -> &mut FocusRule {
+        self.focus.get_or_insert_with(|| FocusRule::new(cx))
+    }
+
+    /// It is opening: remember what had focus, and move focus in on the next draw.
+    pub fn opening(&mut self, window: &Window, cx: &mut App) {
+        self.rule(cx).opening(window, cx);
+    }
+
+    /// It closed: give focus back on the next draw.
+    pub fn closing(&mut self, cx: &mut App) {
+        self.rule(cx).closing();
+    }
 }
 
 impl Render for EarsPop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.vm.is_some();
+        let rule = self.focus.get_or_insert_with(|| FocusRule::new(cx));
+        rule.settle(window, cx, open, None);
+        let first = rule.first.clone();
         match (&self.vm, &self.on) {
-            (Some(vm), Some(on)) => {
-                ears_popover(vm, self.ears, self.levels, self.at, on, window, cx).into_any_element()
-            }
+            (Some(vm), Some(on)) => ears_popover(vm, self.at, &first, on, window, cx).into_any_element(),
             _ => div().into_any_element(),
         }
     }
 }
 
-/// The voice part of a friend's person card: delay, its 2-minute graph and the jam tip, Volume and Mute for me.
+/// The voice part of a friend's person card: delay, its 2-minute graph and the jam tip, Volume with its Mute for me
+/// (both while they are in voice), and Ring.
 pub fn card_voice(
     vm: &CardVoiceVm,
+    id: &MemberId,
     name: &str,
-    ears: Ears,
     on: &OnAction,
     window: &mut Window,
     cx: &mut App,
@@ -315,26 +347,14 @@ pub fn card_voice(
     }
     let mut row = div().flex().flex_col().gap_2();
     if let Some(f) = &vm.volume {
-        row = row.child(fader_row("card", f, name, ears, None, on, window, cx));
+        row = row.child(fader_row("card", f, name, vm.ears, None, on, window, cx));
     }
-    let (n, a) = (name.to_string(), on.clone());
-    row = row.child(pressed(
-        lamp(
-            "card-mute-for-me",
-            "Mute for me",
-            format!("Mute {name} for me"),
-            vm.muted_for_me,
-        ),
-        move |w, cx| {
-            a(
-                CallAction::SetEars {
-                    name: n.clone(),
-                    ears: with_mute_toggled(ears, Track::Voice),
-                },
-                w,
-                cx,
-            );
-        },
-    ));
+    if vm.ring {
+        let (id, r) = (id.clone(), on.clone());
+        row = row.child(pressed(
+            lamp("card-ring", "Ring", format!("Ring {name} into voice"), None),
+            move |w, cx| r(CallAction::Ring(id.clone()), w, cx),
+        ));
+    }
     out.child(row)
 }
