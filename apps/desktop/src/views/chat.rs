@@ -693,7 +693,7 @@ fn message_row(
     channel: &str,
     m: &MessageVm,
     cont: bool,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let key = m.key.clone();
@@ -849,7 +849,7 @@ fn message_row(
         row = row.child(super::player::riff_card(r, &ctx.riff, &key, &this));
     }
     if let Some(f) = &m.file {
-        row = row.child(super::files::file_card(m, f, &ctx.files, &this));
+        row = row.child(super::files::file_card(m, f, &ctx.files, &this, window, cx));
     }
     if !m.reactions.is_empty() {
         let mut chips = div().flex().flex_wrap().gap_1();

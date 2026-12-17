@@ -81,6 +81,7 @@ icons!(
     "video-off",
     "users",
     "volume-2",
+    "volume-x",
     "x",
 );
 
