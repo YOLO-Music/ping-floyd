@@ -236,6 +236,7 @@ pub enum MixerCommand {
         strip: usize,
         slot: usize,
         name: String,
+        uid: String,
     },
     /// Measure the round trip: a loud click out on Out 1, found again on the device strip's input (a cable).
     Measure,
@@ -1077,8 +1078,11 @@ impl Mixer {
                 }
                 return vec![];
             }
-            C::Crashed { strip, slot, name } => {
-                if let Some(Some(s)) = self.place_mut(strip).and_then(|s| s.slots.get_mut(slot)) {
+            // by uid too, as InsertFailed: a notice landing after the slot changed marks nothing
+            C::Crashed { strip, slot, name, uid } => {
+                if let Some(Some(s)) = self.place_mut(strip).and_then(|s| s.slots.get_mut(slot))
+                    && s.saved.uid == uid
+                {
                     s.saved.bypass = true;
                     s.failed = Some(format!("{name} crashed the engine twice, so it's kept off"));
                     self.save_rack(strip, st);
