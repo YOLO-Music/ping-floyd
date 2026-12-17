@@ -49,8 +49,8 @@ jobs:
       matrix:
         include:
           - { triple: win-x64-release, os: windows-2022, cmd: .\build_windows.cmd, arch: x64, target: win, work: "D:/w" }
-          - { triple: mac-arm64-release, os: macos-latest, cmd: ./build_macos.sh, arch: arm64, target: mac, work: /Users/runner/w }
-          - { triple: mac-x64-release, os: macos-latest, cmd: ./build_macos.sh, arch: x64, target: mac, work: /Users/runner/w }
+          - { triple: mac-arm64-release, os: macos-latest, cmd: bash ./build_macos.sh, arch: arm64, target: mac, work: /Users/runner/w }
+          - { triple: mac-x64-release, os: macos-latest, cmd: bash ./build_macos.sh, arch: x64, target: mac, work: /Users/runner/w }
     name: build (${{ matrix.triple }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350

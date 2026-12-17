@@ -1,5 +1,5 @@
 @echo off
-rem Modified by Ping Floyd (2026, #983): no H.264 or FFmpeg (LGPL), a shallow sync, and a failed step stops the build.
+rem Modified by Ping Floyd (2026, #983): no H.264 or FFmpeg (LGPL), and a failed step stops the build.
 
 setlocal enabledelayedexpansion
 
@@ -47,7 +47,7 @@ set ARTIFACTS_DIR=%cd%\win-!arch!-!profile!
 set vs2019_install=C:\Program Files\Microsoft Visual Studio\2022\Enterprise
 
 if not exist src (
-  call gclient.bat sync -D --no-history
+  call gclient.bat sync -D --with_branch_heads --with_tags
   if errorlevel 1 exit /b 1
 )
 
