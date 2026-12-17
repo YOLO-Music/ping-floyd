@@ -15,6 +15,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [dependencies]
 anyhow = "1"
 base64 = "0.22.1"
+pf-audio = { path = "../../crates/pf-audio" }
 pf-capture = { path = "../../crates/pf-capture" }
 pf-core = { path = "../../crates/pf-core" }
 pf-engine = { path = "../../crates/pf-engine" }

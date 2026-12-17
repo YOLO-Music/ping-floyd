@@ -1,4 +1,5 @@
-//! The mixer's saved values (`inputs`, `protect`, `rack:<key>`) in one JSON file in the settings folder.
+//! The mixer's saved values (`inputs`, `protect`, `rack:<key>`) in one JSON file in the settings folder. A rack Next
+//! hasn't saved yet is read from today's settings folder (`racks`), never written there.
 // shortcut: one JSON file written whole; move it into the settings database (ADR-020) when that lands.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,6 +17,8 @@ pub struct FileStorage {
     map: Arc<Mutex<BTreeMap<String, String>>>,
     /// A write is on its way.
     pending: Arc<AtomicBool>,
+    /// Today's settings folder, read for racks Next hasn't saved yet.
+    today: Option<PathBuf>,
 }
 
 impl FileStorage {
@@ -30,7 +33,15 @@ impl FileStorage {
             path,
             map: Arc::new(Mutex::new(map)),
             pending: Arc::new(AtomicBool::new(false)),
+            today: None,
         }
+    }
+
+    /// Reads racks Next hasn't saved yet from today's settings folder `dir` (read-only).
+    #[must_use]
+    pub fn reading(mut self, dir: PathBuf) -> Self {
+        self.today = Some(dir);
+        self
     }
 
     /// Writes the map once things settle, on a thread of its own (never on the core's workers).
@@ -65,7 +76,8 @@ impl FileStorage {
 
 impl pf_core::Storage for FileStorage {
     fn get(&self, key: &str) -> Option<String> {
-        self.map.lock().ok()?.get(key).cloned()
+        let mine = self.map.lock().ok()?.get(key).cloned();
+        mine.or_else(|| super::racks::legacy(self.today.as_deref()?, key))
     }
 
     fn set(&self, key: &str, value: &str) {

@@ -364,6 +364,7 @@ impl Engine {
             return Vec::new();
         };
         let mut found = BTreeMap::new();
+        let today = crate::settings_base().map(|b| super::racks::today_dir(&b));
         let mut failed = Vec::new();
         for bundle in pf_plugins::find_bundles(&pf_plugins::vst3_dirs()) {
             let mut scanner = std::process::Command::new(&exe);
@@ -379,6 +380,9 @@ impl Engine {
                                 bundle: p.bundle,
                                 class,
                                 plugin: Plugin {
+                                    aliases: today
+                                        .as_deref()
+                                        .map_or_else(Vec::new, |d| super::racks::aliases(d, &p.name, &p.vendor)),
                                     uid,
                                     name: p.name,
                                     vendor: p.vendor,
@@ -418,6 +422,7 @@ mod tests {
             bundle: "/x/Fuzz.vst3".into(),
             class: class.clone(),
             plugin: Plugin {
+                aliases: vec![],
                 uid: uid_of(&class),
                 name: "Fuzz".into(),
                 vendor: "Acme".into(),

@@ -2,7 +2,9 @@
 //! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
 pub mod engine;
 mod meter;
+pub mod racks;
 mod saved;
+mod scenes;
 mod strip;
 
 use std::sync::Arc;
@@ -77,6 +79,7 @@ impl Render for Ghost {
 }
 
 /// The mixer window's one view.
+#[allow(clippy::struct_excessive_bools)] // independent switches of one window
 pub struct MixerWindow {
     commands: mpsc::UnboundedSender<MixerCommand>,
     pub(crate) vm: MixerVm,
@@ -91,6 +94,10 @@ pub struct MixerWindow {
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
     /// Rescan is running.
     scanning: bool,
+    /// The Scenes panel, when open.
+    scenes: Option<scenes::Scenes>,
+    /// Save a strip preset with its fader, pan, name and colour.
+    pub(crate) looks: bool,
     mute_audio: bool,
 }
 
@@ -232,6 +239,8 @@ impl MixerWindow {
             adding: false,
             name: None,
             scanning: false,
+            scenes: None,
+            looks: false,
             mute_audio: w.mute_audio,
         }
     }
@@ -436,14 +445,16 @@ impl Render for MixerWindow {
             .text_color(rgb(pal().text))
             .text_size(gpui::rems(12. / 16.))
             .on_key_down(cx.listener(|m, e: &gpui::KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && (m.open.is_some() || m.adding) {
+                if e.keystroke.key == "escape" && (m.open.is_some() || m.adding || m.scenes.is_some()) {
                     m.open = None;
+                    m.scenes = None;
                     m.adding = false;
                     m.name = None;
                     cx.notify();
                 }
             }))
             .child(self.render_header(cx))
+            .children(self.render_scenes(cx))
             .child(
                 div()
                     .flex_1()
@@ -521,6 +532,13 @@ impl MixerWindow {
             .pt_2()
             .child(div().text_color(rgb(pal().muted)).child("Device"))
             .child(devices)
+            .child(
+                chip("scenes", "Scenes".into(), "Scenes".into())
+                    .aria_expanded(self.scenes.is_some())
+                    .bg(rgb(if self.scenes.is_some() { BLUE } else { pal().row }))
+                    .text_color(rgb(if self.scenes.is_some() { pal().bg } else { pal().text }))
+                    .on_click(cx.listener(|m, _, _, cx| m.toggle_scenes(cx))),
+            )
             .child(
                 chip(
                     "rescan",
