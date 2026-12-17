@@ -4153,6 +4153,7 @@ version = "0.0.0"
 dependencies = [
  "accesskit",
  "anyhow",
+ "base64 0.23.1",
  "gpui",
  "gpui_platform",
  "pf-core",
@@ -4163,6 +4164,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
+ "ureq",
  "velopack",
 ]
 

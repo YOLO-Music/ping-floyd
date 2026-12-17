@@ -7,6 +7,9 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
+# chat pictures: a data: URL decoded, an https one fetched off the UI thread (src/images.rs); both already in pf-core
+base64 = "0.23"
+ureq = "3"
 pf-core = { path = "../../crates/pf-core" }
 pf-proto = { path = "../../crates/pf-proto" }
 serde = { version = "1", features = ["derive"] }

@@ -1,7 +1,9 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
 mod join;
+mod rich;
 mod room;
+mod viewer;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -202,6 +204,8 @@ pub struct Shell {
     address: Entity<TextInput>,
     password: Entity<TextInput>,
     message: Entity<TextInput>,
+    /// Message bodies' shared state: pictures, spoilers, the picture viewer.
+    rich: Entity<rich::Rich>,
     focus: Option<Focus>,
     started: Instant,
     bench_log: Option<PathBuf>,
@@ -234,6 +238,8 @@ impl Shell {
                 .on_submit(submit(t3, Self::join_typed))
         });
         let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(this, Self::send_typed)));
+        let rich = cx.new(|cx| rich::Rich::new(w.commands.clone(), cx));
+        cx.observe(&rich, |_, _, cx| cx.notify()).detach();
         let saved = Saved::load(&w.settings);
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
@@ -315,6 +321,7 @@ impl Shell {
             address,
             password,
             message,
+            rich,
             focus: Some(Focus::Join),
             started: w.started,
             bench_log: w.bench_log,
@@ -526,7 +533,9 @@ impl Render for Shell {
             Screen::Room => self.render_room(cx).into_any_element(),
             Screen::Join => self.render_join(cx).into_any_element(),
         };
+        let viewer = rich::viewer_overlay(&self.rich.clone(), window, cx);
         div()
+            .relative()
             .size_full()
             .bg(rgb(0x001e_1e2e))
             .text_color(rgb(TEXT))
@@ -534,6 +543,7 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
             .child(body)
+            .children(viewer)
     }
 }
 
