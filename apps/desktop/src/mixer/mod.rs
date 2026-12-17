@@ -133,6 +133,8 @@ pub struct MixerWindow {
     pub(crate) looks: bool,
     /// What the last strip move said, for screen readers.
     moved: Option<String>,
+    /// The shell, so push-to-talk works while this window has the focus.
+    pub(crate) ptt: Option<WeakEntity<crate::views::Shell>>,
     /// The lane's scroll, so a drag at its edge can move it.
     lane: gpui::ScrollHandle,
     mute_audio: bool,
@@ -263,6 +265,15 @@ impl MixerWindow {
             let _ = closed.send(MixerCommand::Closed);
         })
         .detach();
+        // a held push-to-talk key lets go when this window loses the focus (its key-up would never come)
+        cx.observe_window_activation(window, |m, w, cx| {
+            if !w.is_window_active()
+                && let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade)
+            {
+                s.update(cx, crate::views::Shell::ptt_release);
+            }
+        })
+        .detach();
         Self::follow_friends(&w.friends, cx);
         Self::find_daw(cx);
         let n = first.strips.len();
@@ -288,6 +299,7 @@ impl MixerWindow {
             scenes: None,
             looks: false,
             moved: None,
+            ptt: None,
             lane: gpui::ScrollHandle::new(),
             mute_audio: w.mute_audio,
         }
@@ -694,6 +706,18 @@ impl Render for MixerWindow {
             .flex()
             .flex_col()
             .bg(rgb(pal().bg))
+            // push-to-talk, as in the main window; a plain key is ignored while a name is being typed
+            .capture_key_down(cx.listener(|m, e, _, cx| {
+                let typing = m.name.is_some() || m.scenes.is_some();
+                if let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade) {
+                    s.update(cx, |s, _| s.ptt_down(e, typing));
+                }
+            }))
+            .capture_key_up(cx.listener(|m, e, _, cx| {
+                if let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade) {
+                    s.update(cx, |s, cx| s.ptt_up(e, cx));
+                }
+            }))
             .child(crate::widgets::title_bar::title_bar("Mixer", window))
             .child(mixer)
     }
