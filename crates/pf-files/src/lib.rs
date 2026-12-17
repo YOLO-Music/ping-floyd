@@ -14,6 +14,7 @@ mod error;
 mod flac;
 mod mixdown;
 mod mp3;
+mod reader;
 mod wav;
 
 pub use decode::{Decoded, decode, decode_48k, decode_48k_file, decode_48k_max, decode_chunks};
@@ -21,4 +22,5 @@ pub use error::Error;
 pub use flac::{FLAC_LENGTH_AT, FlacStream, flac_bytes};
 pub use mixdown::{MAX, MixClip, MixTrack, RATE, mixdown};
 pub use mp3::{DECODER_DELAY, encode_mp3};
+pub use reader::Reader;
 pub use wav::{Depth, clamp, dither, wav_bytes, wav_header};
