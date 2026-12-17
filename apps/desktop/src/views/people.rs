@@ -18,7 +18,7 @@ use pf_proto::{MemberId, Profile};
 
 use super::Shell;
 use crate::me::MeFile;
-use crate::theme::{BG, MUTED, PANEL, SURFACE, TEXT};
+use crate::theme::{BG, DND, IDLE, MUTED, OFFLINE, ONLINE, PANEL, SURFACE, TEXT};
 use crate::widgets::TextInput;
 use crate::widgets::a11y::{FocusRule, focus_ring};
 
@@ -33,14 +33,19 @@ pub(crate) struct PeopleUi {
     /// The person card open, and its focus (the card itself first, back to what opened it on close).
     pub card: Option<MemberId>,
     pub card_focus: FocusRule,
-    /// The open conversation, shown in place of the channel.
+    /// The open conversation, shown in place of the channel; its scroll, and how many messages it had.
     pub dm: Option<MemberId>,
-    renaming: bool,
+    pub dm_scroll: gpui::ScrollHandle,
+    pub dm_len: usize,
+    /// The rename box is open; its blur saves (dropped with it).
+    renaming: Option<gpui::Subscription>,
     pub rename: Entity<TextInput>,
     pub dm_box: Entity<TextInput>,
     pub about: Entity<TextInput>,
     pub status_text: Entity<TextInput>,
-    pub status_emoji: Entity<TextInput>,
+    /// The status dialog's emoji search, and the emoji picked there (empty: none).
+    pub emoji_search: Entity<TextInput>,
+    pub emoji_pick: String,
     /// The status dialog's Clear after picks: `None` keeps the time it has.
     pub presence_after: Option<people::ClearAfter>,
     pub custom_after: Option<people::ClearAfter>,
@@ -90,15 +95,32 @@ fn os_idle_ms() -> Option<u64> {
 /// The first known DAW running. Only a name from pf-core's fixed `DAW_NAMES` ever leaves here, never a process's own
 /// name (today's `runningDaws`). Slow (a process list): off the UI thread, once a minute.
 fn running_daw() -> Option<&'static str> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut sys = System::new();
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    // the path where there is one: Ableton's process is only "Live", its path says "Ableton Live"
     let names: Vec<String> = sys
         .processes()
         .values()
-        .map(|p| p.name().to_string_lossy().into_owned())
+        .map(|p| {
+            p.exe()
+                .map_or_else(|| p.name().to_string_lossy(), |e| e.to_string_lossy())
+                .into_owned()
+        })
         .collect();
     people::daw_of(&names)
+}
+
+/// The status dialog's emoji for a search: Unicode's list only.
+pub(crate) fn status_emoji_found(q: &str) -> Vec<&'static pf_core::helpers::emoji::Emoji> {
+    use pf_core::helpers::emoji;
+    emoji::find(&emoji::query_of(q), &[], emoji::all())
+}
+
+/// A status's emoji must be one of Unicode's (or none).
+fn is_status_emoji(e: &str) -> bool {
+    e.is_empty() || pf_core::helpers::emoji::all().iter().any(|x| x.e == e)
 }
 
 thread_local! {
@@ -132,10 +154,10 @@ pub(crate) fn pic_image(url: &str) -> Option<Arc<Image>> {
 
 fn dot_color(s: Shown) -> u32 {
     match s {
-        Shown::Online => 0x0023_a55a,
-        Shown::Idle => 0x00f0_b232,
-        Shown::Dnd => 0x00f2_3f43,
-        Shown::Offline => 0x0080_848e,
+        Shown::Online => ONLINE,
+        Shown::Idle => IDLE,
+        Shown::Dnd => DND,
+        Shown::Offline => OFFLINE,
     }
 }
 
@@ -216,20 +238,25 @@ pub(crate) fn byline(
     this: gpui::WeakEntity<Shell>,
 ) -> gpui::Stateful<gpui::Div> {
     let who = who_is(people, from, name);
-    let id = who.map(|p| p.id.clone());
-    div()
+    let by = div()
         .id(SharedString::from(format!("by-{key}")))
         .flex()
         .items_center()
         .gap_2()
-        .cursor_pointer()
-        .on_click(move |_, w, cx| {
-            if let Some(id) = &id {
-                this.update(cx, |s, cx| s.open_person(id, w, cx)).ok();
-            }
-        })
         .child(avatar(name, who.and_then(|p| p.pic.as_deref()), None, 24.))
-        .child(styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::BOLD))
+        .child(styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::BOLD));
+    // someone still here opens their card, by mouse or keyboard; a name from history is just a name
+    let Some(id) = who.map(|p| p.id.clone()) else { return by };
+    focus_ring(
+        by.role(Role::Button)
+            .aria_label(format!("{name}: profile"))
+            .focusable()
+            .tab_stop(true),
+    )
+    .cursor_pointer()
+    .on_click(move |_, w, cx| {
+        this.update(cx, |s, cx| s.open_person(&id, w, cx)).ok();
+    })
 }
 
 /// A tooltip's text.
@@ -270,9 +297,32 @@ impl PeopleUi {
         let dm_box = field("Message", "Message", |s, _, cx| s.submit_dm(cx), cx);
         let about = field("About me", "a line or two about you", Shell::about_typed, cx);
         let status_text = field("Custom status", "What's up?", |s, _, cx| s.save_custom(cx), cx);
-        let status_emoji = field("Status emoji", "🙂", |s, _, cx| s.save_custom(cx), cx);
+        let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
+        let emoji_search = cx.new(|cx| {
+            TextInput::new("Search emoji", "Find a status emoji", cx)
+                .on_change(move |_, _, cx| {
+                    t1.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .on_submit(move |q, _, cx| {
+                    let (t, q) = (t2.clone(), q.to_string());
+                    cx.defer(move |cx| {
+                        t.update(cx, |s, cx| {
+                            if let Some(e) = status_emoji_found(&q).first() {
+                                s.people_ui.emoji_pick.clone_from(&e.e);
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    });
+                })
+        });
+        let mut me = MeFile::load(settings);
+        // only an emoji from the list is a status emoji (rules.statusOf: a room's own picture or text never is)
+        if !is_status_emoji(&me.me.status.emoji) {
+            me.me.status.emoji.clear();
+        }
         Self {
-            me: MeFile::load(settings),
+            me,
             idle: Idle::new(now_ms()),
             daw: None,
             sent: None,
@@ -280,12 +330,15 @@ impl PeopleUi {
             card: None,
             card_focus: FocusRule::new(cx),
             dm: None,
-            renaming: false,
+            dm_scroll: gpui::ScrollHandle::new(),
+            dm_len: 0,
+            renaming: None,
             rename,
             dm_box,
             about,
             status_text,
-            status_emoji,
+            emoji_search,
+            emoji_pick: String::new(),
             presence_after: None,
             custom_after: None,
             pending: None,
@@ -530,9 +583,15 @@ impl Shell {
         })
         .child(avatar(&name, my.pic.as_deref(), Some(shown), 32.));
         let t = cx.weak_entity();
-        let name_el: AnyElement = if self.people_ui.renaming {
+        let name_el: AnyElement = if self.people_ui.renaming.is_some() {
             div()
                 .w(px(120.))
+                .capture_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        s.end_rename(false, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(self.people_ui.rename.clone())
                 .into_any_element()
         } else {
@@ -567,23 +626,44 @@ impl Shell {
             .me_person()
             .map_or_else(|| self.saved.name.clone(), |p| p.name.clone());
         self.people_ui.rename.update(cx, |t, cx| t.set_text(&name, cx));
-        self.people_ui.renaming = true;
-        w.focus(&self.people_ui.rename.focus_handle(cx), cx);
+        let field = self.people_ui.rename.focus_handle(cx);
+        // clicking away saves, as Enter does (people.ts); Escape cancels
+        self.people_ui.renaming = Some(cx.on_blur(&field, w, |s, _, cx| s.end_rename(true, cx)));
+        w.focus(&field, cx);
         cx.notify();
     }
 
-    /// Enter in the rename box: the room renames us or says why not ("Someone here is already called …").
+    /// Enter or a click away in the rename box (`save`), or Escape: the room renames us or says why not ("Someone here
+    /// is already called …").
     pub(super) fn end_rename(&mut self, save: bool, cx: &mut Context<Self>) {
-        if !self.people_ui.renaming {
+        if self.people_ui.renaming.take().is_none() {
             return;
         }
-        self.people_ui.renaming = false;
         let typed = self.people_ui.rename.read(cx).text().trim().to_string();
         let old = self.me_person().map(|p| p.name.clone());
         if save && !typed.is_empty() && old.as_deref() != Some(typed.as_str()) && self.room.phase == Phase::Joined {
             self.send_command(Command::Rename(typed));
         }
         cx.notify();
+    }
+
+    /// Our name changed in the roster (a rename, or /nick): keep it for the next launch and the join form, as today.
+    pub(super) fn keep_my_name(&mut self, v: &pf_core::PeopleVm, cx: &mut Context<Self>) {
+        let mine = |p: &pf_core::PeopleVm| p.members.iter().find(|m| m.is_me).map(|m| m.name.clone());
+        let (Some(old), Some(new), Some(address)) = (mine(&self.people), mine(v), self.current.clone()) else {
+            return;
+        };
+        if old == new {
+            return;
+        }
+        let password = self
+            .saved
+            .find(&address)
+            .map_or_else(String::new, |r| r.password.clone());
+        if let Err(e) = self.saved.remember(&address, &password, &new, now_ms()) {
+            tracing::warn!("keeping the new name: {e}");
+        }
+        self.name.update(cx, |t, cx| t.set_text(&new, cx));
     }
 
     /// A person's row, byline or Profile: their card, or your own profile dialog.
