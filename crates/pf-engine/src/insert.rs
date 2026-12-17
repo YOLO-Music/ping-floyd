@@ -31,6 +31,10 @@ impl Insert for Marked {
         self.inner.latency_frames()
     }
 
+    fn set_bypass(&mut self, on: bool) {
+        self.inner.set_bypass(on);
+    }
+
     fn reset(&mut self) {
         self.inner.reset();
     }
@@ -55,6 +59,10 @@ impl Run for pf_plugins::mac::AuProcessor {
     }
 }
 
+/// Frames of dry input a plug-in insert keeps for its bypass: a latency the plug-in raises past this later (341 ms at
+/// 48 kHz) is bypassed with this much delay. 128 KiB per insert, allocated at load.
+const RING: usize = 16_384;
+
 /// A plug-in's processor. `token` tells the engine when this is gone, so it can release the instance after it
 /// (the processor must go first); `latency` is the instance's, which the engine updates when the plug-in says it
 /// changed; fields drop in order.
@@ -63,6 +71,10 @@ pub(crate) struct PluginInsert<P> {
     latency: Arc<AtomicUsize>,
     /// The block's input, copied out so the plug-in writes the block in place.
     scratch: Vec<f32>,
+    /// The dry input (left then right), fed every block so a soft bypass is seamless, read `latency` behind.
+    ring: Vec<f32>,
+    pos: usize,
+    bypassed: bool,
     _token: Arc<()>,
 }
 
@@ -70,8 +82,11 @@ impl<P> PluginInsert<P> {
     pub(crate) fn new(processor: P, latency: Arc<AtomicUsize>, token: Arc<()>) -> Self {
         Self {
             processor,
-            latency,
             scratch: vec![0.0; 2 * BLOCK],
+            ring: vec![0.0; 2 * RING.max(latency.load(Relaxed) + 1)],
+            latency,
+            pos: 0,
+            bypassed: false,
             _token: token,
         }
     }
@@ -91,11 +106,37 @@ impl<P: Run> Insert for PluginInsert<P> {
         l_in[..n].copy_from_slice(l);
         r_in[..n].copy_from_slice(r);
         // An error leaves what the plug-in wrote; nothing to log from here (ADR-032).
-        let _ = self.processor.run(&[&l_in[..n], &r_in[..n]], &mut [l, r]);
+        let mut outs = [l, r];
+        let _ = self.processor.run(&[&l_in[..n], &r_in[..n]], &mut outs);
+        // Soft bypass (pf_audio::Insert): the plug-in still ran, so its tails die out, but the block is the dry
+        // input delayed by the plug-in's latency, so bypassing never moves the strip's timing. The latency can
+        // change at run time (the plug-in's restart flags), so the ring is read `lat` behind where it's written.
+        let [l, r] = outs;
+        let cap = self.ring.len() / 2;
+        let lat = self.latency.load(Relaxed).min(cap - 1);
+        for i in 0..n {
+            self.ring[self.pos] = l_in[i];
+            self.ring[cap + self.pos] = r_in[i];
+            let k = (self.pos + cap - lat) % cap;
+            if self.bypassed {
+                l[i] = self.ring[k];
+                r[i] = self.ring[cap + k];
+            }
+            self.pos = (self.pos + 1) % cap;
+        }
     }
 
     fn latency_frames(&self) -> usize {
         self.latency.load(Relaxed)
+    }
+
+    fn set_bypass(&mut self, on: bool) {
+        self.bypassed = on;
+    }
+
+    fn reset(&mut self) {
+        self.ring.fill(0.0);
+        self.pos = 0;
     }
 }
 
@@ -105,5 +146,51 @@ pub(crate) struct TestAbort;
 impl Insert for TestAbort {
     fn process(&mut self, _audio: &mut Planar<'_>) {
         std::process::abort();
+    }
+
+    fn set_bypass(&mut self, _: bool) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plug-in that writes -1 everywhere.
+    struct Minus;
+    impl Run for Minus {
+        fn run(&mut self, _: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error> {
+            output.iter_mut().for_each(|c| c.fill(-1.0));
+            Ok(())
+        }
+    }
+
+    fn block(insert: &mut PluginInsert<Minus>, from: f32) -> [Vec<f32>; 2] {
+        let mut data: Vec<f32> = (0..8)
+            .map(|i| from + i as f32)
+            .chain((0..8).map(|i| 100.0 + from + i as f32))
+            .collect();
+        let mut planar = Planar::try_new(&mut data, 8).unwrap();
+        assert_no_alloc::assert_no_alloc(|| insert.process(&mut planar));
+        [data[..8].to_vec(), data[8..].to_vec()]
+    }
+
+    #[test]
+    fn a_bypassed_plugin_passes_its_input_delayed_by_its_latency_even_after_it_changes() {
+        let latency = Arc::new(AtomicUsize::new(3));
+        let mut insert = PluginInsert::new(Minus, Arc::clone(&latency), Arc::new(()));
+        assert_eq!(block(&mut insert, 1.0)[0], [-1.0; 8], "on: the plug-in's output");
+        insert.set_bypass(true);
+        let [l, r] = block(&mut insert, 9.0);
+        assert_eq!(
+            l,
+            [6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0],
+            "3 frames late, fed while it was on too"
+        );
+        assert_eq!(r[0], 106.0);
+        latency.store(0, Relaxed);
+        assert_eq!(block(&mut insert, 17.0)[0][0], 17.0, "no latency: dry as it comes");
+        latency.store(5, Relaxed);
+        assert_eq!(block(&mut insert, 25.0)[0][0], 20.0, "the plug-in's new latency");
+        assert_eq!(insert.latency_frames(), 5);
     }
 }
