@@ -462,22 +462,28 @@ impl MixerWindow {
             p = p
                 .child(div().text_size(gpui::rems(11. / 16.)).child("Noise suppression"))
                 .child(
-                    div().flex().gap(gpui::rems(2. / 16.)).children(
-                        [
-                            (NoiseMode::Off, "Off"),
-                            (NoiseMode::Standard, "Standard"),
-                            (NoiseMode::Strong, "Strong"),
-                        ]
-                        .map(|(mode, text)| {
-                            noise_choice(
-                                ("noise", id.0 * 3 + mode as u32),
-                                format!("Input {n} noise suppression {text}"),
-                                text,
-                                g.noise == mode,
-                            )
-                            .on_click(sends(this, C::Noise { strip: id, mode }))
-                        }),
-                    ),
+                    div()
+                        .id(("noise-group", id.0))
+                        .role(Role::RadioGroup)
+                        .aria_label(format!("Input {n} noise suppression"))
+                        .flex()
+                        .gap(gpui::rems(2. / 16.))
+                        .children(
+                            [
+                                (NoiseMode::Off, "Off"),
+                                (NoiseMode::Standard, "Standard"),
+                                (NoiseMode::Strong, "Strong"),
+                            ]
+                            .map(|(mode, text)| {
+                                noise_choice(
+                                    ("noise", id.0 * 3 + mode as u32),
+                                    format!("Input {n} noise suppression {text}"),
+                                    text,
+                                    g.noise == mode,
+                                )
+                                .on_click(sends(this, C::Noise { strip: id, mode }))
+                            }),
+                        ),
                 )
                 .child(
                     lamp(
@@ -921,7 +927,7 @@ fn noise_choice(
         .aria_label(label)
         .aria_selected(on)
         .focusable()
-        .tab_stop(true)
+        .tab_stop(on)
         .flex_1()
         .h(gpui::rems(22. / 16.))
         .flex()

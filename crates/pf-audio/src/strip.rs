@@ -279,13 +279,14 @@ impl Strip {
 
     pub(crate) fn take_running(&mut self, from: &mut Self) {
         std::mem::swap(&mut self.run, &mut from.run);
-        // the gate goes on as it was (open mid-word stays open), taking the new layout's on or off; its threshold
-        // is the carried one's, as the engine keeps a strip's `GateParams` while the strip lives
+        // Strong noise suppression goes on as it was too (its network state carries), taking the new on or off
         if let (Some(new), Some(old)) = (&mut self.denoise, &mut from.denoise) {
             let on = !new.is_bypassed();
             std::mem::swap(new, old);
             new.set_bypass(!on);
         }
+        // the gate goes on as it was (open mid-word stays open), taking the new layout's on or off; its threshold
+        // is the carried one's, as the engine keeps a strip's `GateParams` while the strip lives
         if let (Some(new), Some(old)) = (&mut self.gate, &mut from.gate) {
             let on = !new.is_bypassed();
             std::mem::swap(new, old);
