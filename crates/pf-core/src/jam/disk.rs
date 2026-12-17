@@ -9,13 +9,24 @@ pub struct Scan {
     pub unreadable: usize,
 }
 
+/// Where the engine placed a take (pf-engine's `JamTakeDone`, in `<file>.done` or `<file>.rec`): `record::passes`'
+/// inputs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Deserialize)]
+pub struct Placed {
+    pub at: f64,
+    pub head: f64,
+    pub frames: f64,
+    pub latency: f64,
+    pub cycle: Option<(f64, f64)>,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::fs;
     use std::io::{self, Read};
     use std::path::Path;
 
-    use super::Scan;
+    use super::{Placed, Scan};
     use crate::jam::files::sidecar_file;
     use crate::jam::take::{self, Found, Sidecar};
 
@@ -91,6 +102,38 @@ mod native {
         }
     }
 
+    /// `path` with `.<ext>` added.
+    fn beside(p: &Path, ext: &str) -> std::path::PathBuf {
+        let mut name = p.as_os_str().to_owned();
+        name.push(".");
+        name.push(ext);
+        name.into()
+    }
+
+    /// What the engine left of a take the app never landed (it quit mid-take, or before reading the `.done`): its
+    /// `<file>.done`, else its `<file>.rec` with the frames its FLAC's header has (every whole frame on disk), as
+    /// the engine's restart does (no frames: it never tapped). `None`: neither file (an older take).
+    pub fn kept_take(p: &Path) -> Option<Placed> {
+        if let Some(d) = fs::read(beside(p, "done"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+        {
+            return Some(d);
+        }
+        let rec: Option<Placed> = serde_json::from_slice(&fs::read(beside(p, "rec")).ok()?).ok()?;
+        #[allow(clippy::cast_precision_loss)] // samples: far under 2^53
+        Some(rec.map_or_else(Placed::default, |r| Placed {
+            frames: pf_files::flac_length(p).unwrap_or(0) as f64,
+            ..r
+        }))
+    }
+
+    /// The engine's `<file>.done` and `<file>.rec`, once the take's sidecar holds what they said.
+    pub fn drop_kept(p: &Path) {
+        remove(&beside(p, "done"));
+        remove(&beside(p, "rec"));
+    }
+
     /// A WAV's frames, from its header; a take cut off mid-write (its sizes never filled in) from the file's length.
     pub fn wav_frames(p: &Path) -> Option<u64> {
         let mut head = [0u8; 4096];
@@ -134,7 +177,7 @@ mod web {
     use std::io;
     use std::path::Path;
 
-    use super::Scan;
+    use super::{Placed, Scan};
     use crate::jam::take::Sidecar;
 
     pub fn size(_: &Path) -> Option<u64> {
@@ -170,6 +213,10 @@ mod web {
     pub fn wav_frames(_: &Path) -> Option<u64> {
         None
     }
+    pub fn kept_take(_: &Path) -> Option<Placed> {
+        None
+    }
+    pub fn drop_kept(_: &Path) {}
 }
 
 #[cfg(target_arch = "wasm32")]

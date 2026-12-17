@@ -97,6 +97,8 @@ impl MixerWindow {
             }),
         );
         let problem = self.vm.output_problem.clone();
+        // today's Hear on row: with a mic heard back (a DAW strip's cable is its own sound), the song bleeds in from speakers
+        let wear = self.vm.strips.iter().any(|s| s.listen && !s.cable);
         let (muted, deafened, off) = (call.muted, call.deafened, call.instruments_off);
         div()
             .flex()
@@ -110,6 +112,16 @@ impl MixerWindow {
             )
             .child(outputs)
             .children(problem.map(|p| div().text_color(rgb(AMBER)).child(p)))
+            .when(wear, |d| {
+                d.child(
+                    div()
+                        .id("wear-headphones")
+                        .role(Role::Status)
+                        .text_size(gpui::rems(12. / 16.))
+                        .text_color(rgb(pal().muted))
+                        .child("Wear headphones while you record: from speakers the song bleeds into the mic."),
+                )
+            })
             .child(
                 lamp(
                     "instruments-off",

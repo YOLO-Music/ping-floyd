@@ -13,6 +13,16 @@ pub use mac::{
     set_start_with_computer, start_with_computer,
 };
 
+/// The clipboard's HTML (a copied web page or document), read only. Mac: the pasteboard's `public.html`; Windows'
+/// `CF_HTML` is not read yet (a paste there is plain text, as before).
+#[must_use]
+pub fn clipboard_html() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return pf_mac::clipboard_html();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 pub mod hotkeys;
 mod overlay;
 #[cfg(windows)]
@@ -130,6 +140,8 @@ pub enum Permission {
     Screen,
     /// Start with the computer, when macOS wants the user's approval (`LoginItem::NeedsApproval`).
     LoginItem,
+    /// Notifications (System Settings › Notifications): read only, never asked.
+    Notifications,
 }
 
 /// Plain words saying where to allow `what`, for a notice beside the thing that needed it.
@@ -151,6 +163,9 @@ pub fn how_to_allow(what: Permission) -> String {
         Permission::LoginItem => {
             format!("macOS needs your OK: turn {app} on in System Settings › General › Login Items.")
         }
+        Permission::Notifications => format!(
+            "Notifications are turned off for {app}. To allow them: System Settings › Notifications › {app} › Allow Notifications."
+        ),
     }
 }
 
@@ -168,6 +183,7 @@ fn settings_url(what: Permission) -> &'static str {
         Permission::Camera => "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
         Permission::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
         Permission::LoginItem => "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+        Permission::Notifications => "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
     }
 }
 
@@ -324,6 +340,7 @@ mod tests {
             (Permission::Camera, "Camera"),
             (Permission::Screen, "Screen & System Audio Recording"),
             (Permission::LoginItem, "Login Items"),
+            (Permission::Notifications, "Notifications"),
         ] {
             if cfg!(target_os = "macos") {
                 assert!(how_to_allow(what).contains(pane), "{what:?}");

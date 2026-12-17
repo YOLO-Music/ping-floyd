@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use pf_core::jam::files::{cache_file, sidecar_file, take_file};
 use pf_core::jam::pass::Pass;
 use pf_core::jam::state::{Effects, JamCmd, JamEvent, JamState};
-use pf_core::jam::take::{Sidecar, write_sidecar};
+use pf_core::jam::take::{Sidecar, read_sidecar, write_sidecar};
 use pf_core::jam::vm::Layout;
 use pf_proto::MemberId;
 use serde_json::{Value, json};
@@ -328,5 +328,73 @@ fn a_piece_after_a_reopen_lands_on_the_new_track_the_take_before_it_made() {
     let up = uploads(&fx);
     assert_eq!(up.len(), 1, "{fx:?}");
     assert_eq!((&up[0]["track"], &up[0]["start"]), (&json!(7), &json!(144_000.0)));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A FLAC of `frames` frames as the engine leaves it cut off: STREAMINFO's length at byte 18, whole frames after.
+fn flac(p: &Path, frames: u64) {
+    let mut b = vec![0u8; 18];
+    b.extend_from_slice(&((48_000u64 << 44) | (1 << 41) | (23 << 36) | frames).to_be_bytes());
+    b.extend(std::iter::repeat_n(0u8, 64));
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, b).unwrap();
+}
+
+fn beside(p: &Path, ext: &str) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(format!(".{ext}"));
+    s.into()
+}
+
+#[test]
+fn a_flac_take_cut_off_with_the_app_is_placed_by_what_the_engine_kept() {
+    let d = dir("flac-quit");
+    std::fs::create_dir_all(&d).unwrap();
+    let flac_take = |id: &str| {
+        let s = Sidecar {
+            ext: "flac".into(),
+            ..sidecar(id, false)
+        };
+        write_sidecar(&d, &s).unwrap();
+        take_file(&d, id, "flac").unwrap()
+    };
+    // open (its `.rec`): tapped at 48 000 with 480 of latency, 30 000 whole frames on disk
+    let open = flac_take("t4");
+    flac(&open, 30_000);
+    let rec =
+        json!({ "at": 48_480, "head": 0, "frames": 0, "latency": 480.0, "cycle": null, "dropped": 0, "error": null });
+    std::fs::write(beside(&open, "rec"), rec.to_string()).unwrap();
+    // closed (its `.done`), but the app quit before landing it
+    let closed = flac_take("t5");
+    flac(&closed, 99);
+    let done = json!({ "at": 96_000, "head": 0, "frames": 24_000, "latency": 0.0, "cycle": null, "dropped": 0, "error": null });
+    std::fs::write(beside(&closed, "done"), done.to_string()).unwrap();
+    // never tapped (`null`): dropped
+    let never = flac_take("t6");
+    flac(&never, 30_000);
+    std::fs::write(beside(&never, "rec"), "null").unwrap();
+
+    let (b, fx) = launch(&d, 1_000);
+    let up = uploads(&fx); // one at a time: the first, then the next once it lands
+    assert_eq!(
+        (&up[0]["start"], &up[0]["length"]),
+        (&json!(48_000.0), &json!(30_000.0)),
+        "{fx:?}"
+    );
+    let s = read_sidecar(&sidecar_file(&d, "t5").unwrap()).unwrap();
+    assert!(s.done);
+    assert_eq!(
+        s.passes,
+        vec![Pass {
+            start: 96_000.0,
+            at: 0.0,
+            length: 24_000.0
+        }]
+    );
+    assert!(!never.exists());
+    assert_eq!(b.vm().status.as_deref(), Some("Stopped before the take began."));
+    for p in [&open, &closed] {
+        assert!(!beside(p, "rec").exists() && !beside(p, "done").exists());
+    }
     let _ = std::fs::remove_dir_all(&d);
 }

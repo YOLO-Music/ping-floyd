@@ -84,6 +84,7 @@ impl MixerWindow {
                 .focusable()
                 .tab_stop(true)
                 .flex_1()
+                .min_w(px(0.)) // a flex child shrinks below its text only with this: the name ends in … instead of wrapping
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -413,7 +414,9 @@ impl MixerWindow {
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_shrink(look::FADER_YIELDS)
+                    .h(px(crate::widgets::fader::FADER_H))
+                    .min_h(px(crate::widgets::fader::FADER_MIN))
                     .gap(px(look::FADER_GAP))
                     .justify_center()
                     .child(fader(
