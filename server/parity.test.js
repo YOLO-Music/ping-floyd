@@ -1104,8 +1104,10 @@ const cases = {
     const { blob } = await up.json();
     const { msg } = await b.next('chat');
     assert.deepEqual([msg.text, msg.name, msg.riff], ['🎸 Riff (0:03)', 'alice', { blob, ext: 'mp3', size: 2000, length: 2.5, peaks: [0.25, 0.75] }]);
-    const again = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes });
-    assert.deepEqual([again.status, await again.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
+    const again = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes }); // a retry whose answer was lost (#1078)
+    assert.deepEqual([again.status, await again.json()], [200, { blob }], 'the same blob, not a second riff');
+    const unknown = await fetch(`${base}/${t1}x`, { method: 'POST', body: bytes });
+    assert.deepEqual([unknown.status, await unknown.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
     const down = await fetch(`${base}/blob/${blob}?key=${b.welcome.jamKey}`);
     assert.deepEqual([down.status, Buffer.from(await down.arrayBuffer()).equals(bytes)], [200, true]);
     const no = await fetch(`${base}/blob/${blob}?key=nope`);

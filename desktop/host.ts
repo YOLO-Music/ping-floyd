@@ -234,6 +234,11 @@ function startHost({ port = 7777, host, password: given, dataFile }: { port?: nu
     for (const [k, t] of joinTimes) if (!((t.at(-1) ?? 0) > old)) joinTimes.delete(k);
   };
   const jamTickets = new Map<string, Ticket>(); // ticket -> { ...upload, by, byKey, id, until }: one use, JAM.TICKETS open per member
+  const jamLanded = new Map<string, string>(); // a used ticket -> its blob: a retry whose answer was lost gets it again (#1078)
+  const landed = (ticket: string, blob: string) => {
+    jamLanded.set(ticket, blob);
+    if (jamLanded.size > 1000) jamLanded.delete(jamLanded.keys().next().value as string); // the oldest
+  };
   const chats = (c: string) =>
     chatChannels(
       texts(),
@@ -408,7 +413,10 @@ function startHost({ port = 7777, host, password: given, dataFile }: { port?: nu
     const ticket = url.pathname.match(/\/jam\/([\w-]{1,40})$/)?.[1];
     if (!ticket || req.method !== 'POST') return no(404, 'Not found.');
     const up = jamTickets.get(ticket);
-    if (!up) return no(403, 'That upload ticket was used, or is unknown.');
+    if (!up) {
+      const blob = jamLanded.get(ticket);
+      return blob ? reply(200, JSON.stringify({ blob })) : no(403, 'That upload ticket was used, or is unknown.');
+    }
     jamTickets.delete(ticket); // one use
     if (Date.now() > up.until) return no(403, 'That upload ticket expired.');
     if (Number(req.headers['content-length']) > up.size) return no(413, 'Bigger than announced.');
@@ -452,13 +460,17 @@ function startHost({ port = 7777, host, password: given, dataFile }: { port?: nu
           core.post(change.entry); // a riff: its chat message
         else
           return core.jamDone(change, me).then(
-            () => reply(200, JSON.stringify({ blob: id })),
+            () => {
+              landed(ticket, id);
+              reply(200, JSON.stringify({ blob: id }));
+            },
             (e: unknown) => {
               console.error('host: jam upload not saved', e);
               fs.unlink(file, () => {});
               no(500, "Couldn't save the recording on the host.");
             }
           );
+        landed(ticket, id);
         reply(200, JSON.stringify({ blob: id }));
       });
     });

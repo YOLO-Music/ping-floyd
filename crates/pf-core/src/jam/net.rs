@@ -16,15 +16,20 @@ use super::idle;
 use super::rules::DRIVE_MAX;
 use super::state::{JamCmd, JamEvent};
 
+/// An upload's idle limit: the server may take a while to answer after the last byte (Google finishing a big file).
+const UP_IDLE: Duration = Duration::from_secs(idle::IDLE.as_secs() * 3);
+
 /// Google's resumable upload takes pieces of a multiple of 256 KiB: 5 MiB, as today's.
 const PIECE: u64 = 5 << 20;
 
-fn agent(redirects: u32) -> Agent {
+/// `idle`: the most one socket read or write may wait, so a stalled transfer's thread ends then too, not only its
+/// watcher ([`idle::watch`] gives up on the same limit).
+fn agent(redirects: u32, idle: Duration) -> Agent {
     Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
-        // shortcut: ureq has no idle timeout per read, so a stalled transfer holds its thread up to this; add one if a
-        // stalled download ever holds the prefetch queue
+        .timeout_per_read(Some(idle))
+        .timeout_per_write(Some(idle))
         .timeout_global(Some(Duration::from_secs(3600)))
         .http_status_as_error(false) // a refusal carries the room's {error}
         .max_redirects(redirects)
@@ -51,8 +56,7 @@ pub fn answer(e: JamEvent, dir: &Path) -> Option<JamCmd> {
             out, drive, path, url, ..
         } => {
             let p = path.clone();
-            // the server may take a while to answer after the last byte (Google finishing a big file)
-            let result = idle::watch(idle::IDLE * 3, move || match drive {
+            let result = idle::watch(UP_IDLE, move || match drive {
                 Some(session) => drive_put(&session, &p),
                 None => post(&url, &p),
             });
@@ -84,15 +88,18 @@ pub fn fetch(url: &str, part: &Path, to: &Path) -> Result<(), String> {
 
 fn fetch_idle(url: &str, part: &Path, to: &Path, quiet: Duration) -> Result<(), String> {
     let (u, p, t) = (url.to_owned(), part.to_owned(), to.to_owned());
-    let r = idle::watch(quiet, move || fetch_now(&u, &p, &t));
+    let r = idle::watch(quiet, move || fetch_now(&u, &p, &t, quiet));
     if r.is_err() {
         let _ = fs::remove_file(part); // a stalled read may still be blocked: its half-file goes now
     }
     r
 }
 
-fn fetch_now(url: &str, part: &Path, to: &Path) -> Result<(), String> {
-    let mut res = agent(10).get(url).call().map_err(|e| e.to_string())?;
+fn fetch_now(url: &str, part: &Path, to: &Path, quiet: Duration) -> Result<(), String> {
+    let mut res = agent(10, quiet).get(url).call().map_err(|e| match e {
+        ureq::Error::Timeout(_) => idle::STALLED.to_owned(), // the socket's own idle limit, the same words
+        e => e.to_string(),
+    })?;
     if !res.status().is_success() {
         return Err(text_of(&mut res, "error").unwrap_or_else(|| format!("download failed ({})", res.status())));
     }
@@ -111,13 +118,21 @@ fn fetch_now(url: &str, part: &Path, to: &Path) -> Result<(), String> {
         .and_then(|()| fs::rename(part, to));
     got.map_err(|e| {
         let _ = fs::remove_file(part);
-        e.to_string()
+        let ureq_timeout = e
+            .get_ref()
+            .and_then(|i| i.downcast_ref::<ureq::Error>())
+            .is_some_and(|u| matches!(u, ureq::Error::Timeout(_)));
+        if e.kind() == io::ErrorKind::TimedOut || ureq_timeout {
+            idle::STALLED.to_owned()
+        } else {
+            e.to_string()
+        }
     })
 }
 
 /// GET `url` whole into memory, up to `max` bytes (a stored chat file the player takes).
 pub fn fetch_bytes(url: &str, max: u64) -> Result<Vec<u8>, String> {
-    let mut res = agent(10).get(url).call().map_err(|e| e.to_string())?;
+    let mut res = agent(10, idle::IDLE).get(url).call().map_err(|e| e.to_string())?;
     if !res.status().is_success() {
         return Err(text_of(&mut res, "error").unwrap_or_else(|| format!("download failed ({})", res.status())));
     }
@@ -176,7 +191,7 @@ fn send_body(
         sent += n as u64;
         progress(sent);
     });
-    let mut res = agent(0)
+    let mut res = agent(0, UP_IDLE)
         .post(url)
         .header("Content-Length", len.to_string())
         .send(ureq::SendBody::from_reader(&mut body))
@@ -202,25 +217,27 @@ impl<R: Read> Read for Counting<'_, R> {
 }
 
 /// PUT the file to the room's Google Drive session, [`PIECE`] at a time (each answered 308 with how much Google has,
-/// the last with the file's metadata): the Drive file's id.
-// shortcut: no retry of a failed piece (Google lets one resume from its Range), as today; the take stays to try again
+/// the last with the file's metadata): the Drive file's id. It asks Google first how much the session has (a
+/// retry's session: the last try may have sent some, or all of it), so a retry resumes rather than starts a file.
 fn drive_put(session: &str, path: &Path) -> Result<String, String> {
     let mut f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
     let total = f.metadata().map_err(|e| e.to_string())?.len();
-    let agent = agent(0); // a 308 here means "more to send", never a redirect
+    let agent = agent(0, UP_IDLE); // a 308 here means "more to send", never a redirect
     let mut buf = vec![0u8; PIECE.min(total) as usize];
     let mut at = 0u64;
+    let mut ask = true;
     // each round sends at least one byte more than Google had, so this many rounds is plenty
-    for _ in 0..=total / PIECE * 2 + 4 {
-        let n = PIECE.min(total - at) as usize;
+    for _ in 0..=total / PIECE * 2 + 5 {
+        let n = if ask { 0 } else { PIECE.min(total - at) as usize };
         f.seek(SeekFrom::Start(at))
             .and_then(|_| f.read_exact(&mut buf[..n]))
             .map_err(|e| format!("The file can't be read: {e}"))?;
-        let range = if total == 0 {
-            "bytes */0".to_owned()
+        let range = if ask || total == 0 {
+            format!("bytes */{total}") // Google's "how much do you have?"
         } else {
             format!("bytes {at}-{}/{total}", at + n as u64 - 1)
         };
+        ask = false;
         let mut res = agent
             .put(session)
             .header("Content-Range", &range)
@@ -314,10 +331,29 @@ mod tests {
 
     /// A one-shot HTTP server: answers the first request with `status` and `body`, and gives back what it got.
     fn serve(status: &str, headers: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+        let (url, t) = serve_all(vec![(status, headers, body)]);
+        (url, std::thread::spawn(move || t.join().unwrap().remove(0)))
+    }
+
+    /// [`serve`] for several requests in turn, each on its own connection.
+    fn serve_all(answers: Vec<(&str, &str, Vec<u8>)>) -> (String, std::thread::JoinHandle<Vec<Vec<u8>>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
-        let (status, headers) = (status.to_owned(), headers.to_owned());
+        let answers: Vec<_> = answers
+            .into_iter()
+            .map(|(s, h, b)| (s.to_owned(), h.to_owned(), b))
+            .collect();
         let t = std::thread::spawn(move || {
+            answers
+                .into_iter()
+                .map(|(status, headers, body)| answer_one(&l, &status, &headers, &body))
+                .collect()
+        });
+        (url, t)
+    }
+
+    fn answer_one(l: &TcpListener, status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+        {
             let (mut s, _) = l.accept().unwrap();
             s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
             let mut got = Vec::new();
@@ -344,10 +380,9 @@ mod tests {
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
                 body.len()
             );
-            s.write_all(head.as_bytes()).and_then(|()| s.write_all(&body)).unwrap();
+            s.write_all(head.as_bytes()).and_then(|()| s.write_all(body)).unwrap();
             got
-        });
-        (url, t)
+        }
     }
 
     fn folder(name: &str) -> std::path::PathBuf {
@@ -533,7 +568,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.flac");
         fs::write(&path, b"not audio").unwrap();
-        let (session, t) = serve("200 OK", "", br#"{"id":"drive_1"}"#.to_vec());
+        // the session has 4 bytes from a try before: only the rest go
+        let (session, t) = serve_all(vec![
+            ("308 Resume Incomplete", "Range: bytes=0-3\r\n", vec![]),
+            ("200 OK", "", br#"{"id":"drive_1"}"#.to_vec()),
+        ]);
         let e = JamEvent::Upload {
             out: 3,
             ticket: "tk".into(),
@@ -549,10 +588,21 @@ mod tests {
                 result: Ok("drive_1".into())
             })
         );
-        let got = String::from_utf8_lossy(&t.join().unwrap()).to_lowercase();
+        let got: Vec<String> = t
+            .join()
+            .unwrap()
+            .iter()
+            .map(|g| String::from_utf8_lossy(g).to_lowercase())
+            .collect();
         assert!(
-            got.starts_with("put / ") && got.contains("content-range: bytes 0-8/9"),
-            "{got}"
+            got[0].starts_with("put / ") && got[0].contains("content-range: bytes */9"),
+            "asks first: {}",
+            got[0]
+        );
+        assert!(
+            got[1].contains("content-range: bytes 4-8/9") && got[1].ends_with("audio"),
+            "{}",
+            got[1]
         );
         assert!(!dir.join("peaks/drive_1.pk").exists(), "not audio: no peaks");
         let _ = fs::remove_dir_all(&dir);

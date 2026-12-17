@@ -331,3 +331,37 @@ fn a_download_that_stalled_says_so_with_a_retry_and_waits_for_it() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// #1078: a retry sends with the same ticket and Drive session (Google says how much it has; the room answers a used
+/// ticket's blob), so a file whose answer was lost never lands twice.
+#[test]
+fn a_retry_resumes_the_same_ticket_and_session() {
+    let d = dir("resume");
+    let mut jam = open(&d, &song(vec![clip(1, "b1")])); // one take to move: track 2's is locked
+    let fx = jam.command(JamCmd::MoveToDrive, 2);
+    let (out, _) = drive_ticket(&mut jam, &move_asks(&fx)[0]["req"]);
+    jam.command(
+        JamCmd::Uploaded {
+            out,
+            result: Err("Couldn't reach Google Drive.".into()),
+        },
+        3,
+    );
+    let fx = jam.tick(60_000);
+    assert!(move_asks(&fx).is_empty(), "no new ticket");
+    match &fx.events[..] {
+        [
+            JamEvent::Upload {
+                out: o,
+                ticket,
+                drive: Some(s),
+                ..
+            },
+        ] => {
+            assert_eq!((*o, ticket.as_str(), s.as_str()), (out, "tk", DRIVE));
+        }
+        e => panic!("no retry: {e:?}"),
+    }
+    put_and_confirm(&mut jam, out, "D1");
+    let _ = std::fs::remove_dir_all(&d);
+}
