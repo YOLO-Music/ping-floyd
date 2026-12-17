@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pf_proto::{MemberId, MsgId, Presence, Reply};
+use pf_proto::{MemberId, MsgId, Presence, Reply, Search, Src};
 
 /// A room server's WebSocket address, e.g. `wss://ping.shittydev.com/room/jam` or `ws://127.0.0.1:8787/room/x`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -73,6 +73,10 @@ pub enum Command {
     ReadDm {
         with: MemberId,
     },
+    /// Close a conversation (its ×): it and any unsent messages in it are dropped.
+    CloseDm {
+        with: MemberId,
+    },
     /// Change your own message.
     Edit {
         channel: String,
@@ -105,6 +109,34 @@ pub enum Command {
         id: MsgId,
         option: Option<u32>,
     },
+    /// Copy a message into another channel (the room makes the copy and says who wrote it first).
+    Forward {
+        channel: String,
+        src: Src,
+    },
+    /// Forward a message to one person.
+    ForwardDm {
+        to: MemberId,
+        src: Src,
+    },
+    /// Search the room's channels; the answer lands in `ChatVm.search`.
+    Search(Search),
+    /// The GIF picker: search (or trending with an empty `q`); `pos` is `GifsVm.next` for More GIFs.
+    Gifs {
+        q: String,
+        pos: Option<String>,
+    },
+    /// Ask for a link's preview card, once per URL per session.
+    Preview {
+        url: String,
+    },
+    /// Mark a channel unread from this message on, on this device only.
+    MarkUnread {
+        channel: String,
+        id: MsgId,
+    },
+    /// Send the read times waiting out the 30 s throttle now (the page is hiding or closing).
+    FlushReads,
     /// Mark a channel read up to its newest message. Sent to the room only when signed in (guests keep read state
     /// per device).
     MarkRead {

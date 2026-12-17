@@ -3,17 +3,18 @@ use std::task::Poll;
 use std::time::Duration;
 
 use pf_proto::{
-    Chat, ChatMessage, ClientMsg, DirectMessage, Dm, FullWelcome, Join, Lite, Member, MemberId, Ms, MsgId, PollSpec,
-    Reply, Resume, ServerMsg, StoredMessage, Voice, Welcome,
+    Chat, ChatMessage, ClientMsg, DirectMessage, Dm, FileRef, FullWelcome, Join, Lite, Member, MemberId, Ms, MsgId,
+    PollSpec, Reply, Resume, Search, ServerMsg, Src, StoredMessage, Voice, Welcome,
 };
 use tokio::sync::{mpsc, watch};
 
 use crate::Error;
+use crate::alerts::mentions;
 use crate::command::{Command, JoinRequest, RoomUrl};
-use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, Socket};
+use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
 use crate::vm::{
-    ChannelVm, ChatVm, Delivery, DmVm, Event, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase, PollOptionVm,
-    PollVm, Problem, ReactionVm, Revised, RoomVm,
+    ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
+    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RoomVm, SearchVm,
 };
 
 /// How long a friend missing after our reconnect stays on the roster (as `GHOST_MS` today).
@@ -28,6 +29,8 @@ const CONNECT: Duration = Duration::from_secs(15);
 const TYPING: Duration = Duration::from_secs(5);
 /// A picture's preview is a small data URL (shared/rules.ts `PIC_MAX`); the room drops anything else.
 const PIC_MAX: usize = 100_000;
+/// Read times go to the room at most this often (the room spends a write on each; `saveSeen` today).
+const READ_GAP: Duration = Duration::from_secs(30);
 
 type Sleep = BoxFuture<()>;
 type Connecting = BoxFuture<Result<(Conn, Option<String>), Error>>;
@@ -53,6 +56,17 @@ pub fn spawn_with<S: Socket, C: Clock, I: Identity>(
     clock: C,
     identity: I,
 ) -> (Core, impl Future<Output = ()> + MaybeSend) {
+    spawn_with_reads(socket, clock, identity, NoReads)
+}
+
+/// As [`spawn_with`], keeping per-device read times in `store` (a guest's, and a signed-in one's until the room's
+/// arrive), so a launch or a new session doesn't show everything unread.
+pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
+    socket: S,
+    clock: C,
+    identity: I,
+    store: R,
+) -> (Core, impl Future<Output = ()> + MaybeSend) {
     let (commands, rx) = mpsc::unbounded_channel();
     let (room_tx, room) = watch::channel(RoomVm::default());
     let (chat_tx, chat) = watch::channel(ChatVm::default());
@@ -62,6 +76,7 @@ pub fn spawn_with<S: Socket, C: Clock, I: Identity>(
         socket,
         clock,
         identity,
+        saved_reads: store,
         out: Out {
             room: room_tx,
             chat: chat_tx,
@@ -75,6 +90,11 @@ pub fn spawn_with<S: Socket, C: Clock, I: Identity>(
         ghost_timer: None,
         deadlines: Vec::new(),
         typing: Vec::new(),
+        read_out: BTreeMap::new(),
+        read_timer: None,
+        guessed: BTreeSet::new(),
+        poll_timer: None,
+        poll_floor: 0,
         outgoing: BTreeMap::new(),
         dm_outgoing: BTreeMap::new(),
         dm_seq: 0,
@@ -150,10 +170,11 @@ struct Outgoing {
 }
 
 /// The one owner of session state (ADR-025).
-struct Store<S, C, I> {
+struct Store<S, C, I, R> {
     socket: S,
     clock: C,
     identity: I,
+    saved_reads: R,
     out: Out,
     room: RoomVm,
     chat: ChatVm,
@@ -174,6 +195,15 @@ struct Store<S, C, I> {
     reads: BTreeMap<String, Ms>,
     /// Channels whose pins we asked for, so a pin or unpin there updates the list.
     pins_known: BTreeSet<String>,
+    /// Read times waiting to go to the room, and the timer that ends the throttle (running: one just went).
+    read_out: BTreeMap<String, Ms>,
+    read_timer: Option<Sleep>,
+    /// Channels whose read time is our guess (all of its history, on a device that has none), which the room's own
+    /// replaces even if older.
+    guessed: BTreeSet<String>,
+    /// When the next open poll closes, and its sleep; `poll_floor` is the latest close we have slept to.
+    poll_timer: Option<(u64, Sleep)>,
+    poll_floor: u64,
     /// The last connect carried a signed identity: only then does the room keep our read times.
     signed_in: bool,
     req: Option<JoinRequest>,
@@ -202,6 +232,7 @@ fn blank_channel(name: &str) -> ChannelVm {
         messages: Vec::new(),
         read: Ms(0),
         unread: 0,
+        mentions: 0,
         typing: Vec::new(),
         pins: Vec::new(),
     }
@@ -229,7 +260,28 @@ fn blank(key: String, from: Option<MemberId>, name: String, text: String, ts: u6
         image: None,
         poll: None,
         reactions: Vec::new(),
+        fwd: None,
+        mentions_me: false,
+        file: None,
     }
+}
+
+/// A file card's data from the message: its `📎 name (size)` line (the name must match what the sender serves) and
+/// the `[file:id]` tag (`FILE_LINE`, `FILE_TAG` in renderer/files.ts).
+fn file_of(text: &str, stored: Option<&FileRef>) -> Option<FileVm> {
+    let (head, tag) = text.rsplit_once("[file:")?;
+    let id = tag.strip_suffix(']')?;
+    if !(8..=64).contains(&id.len()) || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    let line = head.strip_suffix('\n')?.strip_prefix("📎 ")?.strip_suffix(')')?;
+    let (name, size) = line.rsplit_once(" (")?;
+    Some(FileVm {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        size: size.to_owned(),
+        stored: stored.cloned(),
+    })
 }
 
 /// Completes with the key of the first sleep to end; pends forever with none.
@@ -245,7 +297,7 @@ async fn next_deadline<K: Clone>(deadlines: &mut [(K, Sleep)]) -> K {
     .await
 }
 
-impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
+impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Command>) {
         loop {
             tokio::select! {
@@ -259,6 +311,20 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
                     self.ghosts.clear();
                     self.paint_people();
                     self.paint_dms();
+                }
+                () = async { match &mut self.read_timer { Some(t) => t.await, None => std::future::pending().await } } => {
+                    // the throttle is over: send what waited, and wait again only if something did
+                    self.read_timer = None;
+                    if !self.read_out.is_empty() {
+                        self.send_reads();
+                        self.read_timer = Some(Box::pin(self.clock.sleep(READ_GAP)));
+                    }
+                }
+                () = async { match &mut self.poll_timer { Some((_, t)) => t.await, None => std::future::pending().await } } => {
+                    if let Some((at, _)) = self.poll_timer.take() {
+                        self.poll_floor = self.poll_floor.max(at);
+                    }
+                    self.paint_polls();
                 }
                 key = next_deadline(&mut self.typing) => {
                     self.typing.retain(|(k, _)| *k != key);
@@ -337,6 +403,14 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
             Command::Pins { channel } => self.change(&ClientMsg::Pins { channel }),
             Command::Vote { channel, id, option } => self.change(&ClientMsg::Vote { channel, id, option }),
             Command::MarkRead { channel } => self.mark_read(&channel),
+            Command::CloseDm { with } => self.close_dm(&with),
+            Command::MarkUnread { channel, id } => self.mark_unread(&channel, &id),
+            Command::FlushReads => self.send_reads(),
+            Command::Forward { channel, src } => self.change(&ClientMsg::Forward { channel, src }),
+            Command::ForwardDm { to, src } => self.forward_dm(to, src),
+            Command::Search(q) => self.search(q),
+            Command::Gifs { q, pos } => self.gifs(q, pos),
+            Command::Preview { url } => self.preview(&url),
             Command::Typing { channel } => self.send(&ClientMsg::Typing { channel }),
             Command::SetVoice(channel) => {
                 self.voice.clone_from(&channel);
@@ -488,8 +562,12 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
                     .collect(),
                 ends: None,
                 my_vote: None,
+                closed: false,
             }),
             reactions: Vec::new(),
+            fwd: None,
+            mentions_me: false,
+            file: None,
         });
         self.outgoing.insert(
             nonce.clone(),
@@ -518,22 +596,158 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
         }
     }
 
+    /// Hands the read times to the platform's storage (a guest's, and a signed-in device's until the room's arrive).
+    fn save_reads(&self) {
+        if let Some(r) = &self.req {
+            self.saved_reads.save(&r.url, &self.reads);
+        }
+    }
+
     fn mark_read(&mut self, channel: &str) {
         let Some(ch) = self.chat.channels.iter().find(|c| c.name == channel) else {
             return;
         };
         let newest = ch.messages.iter().filter(|m| m.id.is_some()).map(|m| m.ts.0).max();
         let Some(t) = newest else { return };
-        // never back: the room keeps only newer times too
-        if self.reads.get(channel).is_some_and(|r| r.0 >= t) {
+        // our guess isn't a time the room knows, so reading it is news; else never back, as the room keeps only newer
+        let guessed = self.guessed.remove(channel);
+        if !guessed && self.reads.get(channel).is_some_and(|r| r.0 >= t) {
             return;
         }
         self.reads.insert(channel.to_owned(), Ms(t));
+        self.save_reads();
         self.recount(channel);
-        if self.signed_in && self.is_joined() {
-            let reads = BTreeMap::from([(channel.to_owned(), Ms(t))]);
+        if self.signed_in {
+            self.read_out.insert(channel.to_owned(), Ms(t));
+            // the first goes at once; more wait for the timer
+            if self.read_timer.is_none() {
+                self.send_reads();
+                self.read_timer = Some(Box::pin(self.clock.sleep(READ_GAP)));
+            }
+        }
+    }
+
+    /// Sends the read times waiting (kept for the next connect when we aren't in the room).
+    fn send_reads(&mut self) {
+        if self.is_joined() && !self.read_out.is_empty() {
+            let reads = std::mem::take(&mut self.read_out);
             self.send(&ClientMsg::Read { reads });
         }
+    }
+
+    /// Mark unread from message `id` on: this device only (the room keeps only newer read times), like Discord.
+    fn mark_unread(&mut self, channel: &str, id: &MsgId) {
+        let Some(t) = self
+            .chat
+            .channels
+            .iter()
+            .find(|c| c.name == channel)
+            .and_then(|c| c.messages.iter().find(|m| m.id.as_ref() == Some(id)))
+            .map(|m| m.ts.0)
+        else {
+            return;
+        };
+        self.guessed.remove(channel);
+        self.read_out.remove(channel);
+        self.reads.insert(channel.to_owned(), Ms(t.saturating_sub(1)));
+        self.save_reads();
+        self.recount(channel);
+    }
+
+    /// A new device has no read times: take all the history as read (never as unread), until the room's arrive.
+    fn guess_reads(&mut self) {
+        let names: Vec<String> = self.chat.channels.iter().map(|c| c.name.clone()).collect();
+        for n in names {
+            if self.reads.contains_key(&n) {
+                continue;
+            }
+            let newest = self
+                .chat
+                .channels
+                .iter()
+                .find(|c| c.name == n)
+                .and_then(|c| c.messages.iter().filter(|m| m.id.is_some()).map(|m| m.ts.0).max());
+            if let Some(t) = newest {
+                self.reads.insert(n.clone(), Ms(t));
+                self.save_reads();
+                self.guessed.insert(n.clone());
+                self.recount(&n);
+            }
+        }
+    }
+
+    /// The conversation's ×: it and what it was still waiting to resend are gone.
+    fn close_dm(&mut self, with: &MemberId) {
+        let Some(i) = self.chat.dms.iter().position(|d| &d.with == with) else {
+            return;
+        };
+        let d = self.chat.dms.remove(i);
+        let gone: Vec<String> = self
+            .dm_outgoing
+            .iter()
+            .filter(|(_, (k, _))| d.messages.iter().any(|m| m.key == *k))
+            .map(|(n, _)| n.clone())
+            .collect();
+        for n in gone {
+            self.dm_outgoing.remove(&n);
+            self.deadlines.retain(|(d, _)| *d != n);
+        }
+    }
+
+    fn forward_dm(&mut self, to: MemberId, src: Src) {
+        let dm = Dm {
+            to,
+            text: None,
+            image: None,
+            w: None,
+            h: None,
+            src: Some(src),
+            nonce: None,
+        };
+        self.change(&ClientMsg::Dm(dm));
+    }
+
+    fn search(&mut self, q: Search) {
+        if !self.is_joined() {
+            self.event(Event::Notice("Not connected to the room.".into()));
+            return;
+        }
+        self.chat.search = Some(SearchVm {
+            q: q.q.clone(),
+            loading: true,
+            hits: Vec::new(),
+            error: None,
+        });
+        self.send(&ClientMsg::Search(q));
+    }
+
+    fn gifs(&mut self, q: String, pos: Option<String>) {
+        if !self.is_joined() {
+            self.event(Event::Notice("Not connected to the room.".into()));
+            return;
+        }
+        // More GIFs keeps what is shown
+        let results = match (&pos, self.chat.gifs.take()) {
+            (Some(_), Some(g)) if g.q == q => g.results,
+            _ => Vec::new(),
+        };
+        self.chat.gifs = Some(GifsVm {
+            q: q.clone(),
+            loading: true,
+            results,
+            next: None,
+            error: None,
+        });
+        self.send(&ClientMsg::Gifs { q, pos });
+    }
+
+    /// Asks once per link per session; a link the room has no card for stays a plain link.
+    fn preview(&mut self, url: &str) {
+        if !self.is_joined() || self.chat.previews.contains_key(url) {
+            return;
+        }
+        self.chat.previews.insert(url.to_owned(), PreviewVm::Loading);
+        self.send(&ClientMsg::Preview { url: url.to_owned() });
     }
 
     /// Messages from others newer than the channel's read time; also its `read`.
@@ -541,8 +755,9 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
         let read = self.reads.get(channel).map_or(0, |r| r.0);
         if let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == channel) {
             ch.read = Ms(read);
-            ch.unread =
-                u32::try_from(ch.messages.iter().filter(|m| !m.mine && m.ts.0 > read).count()).unwrap_or(u32::MAX);
+            let new = || ch.messages.iter().filter(|m| !m.mine && m.ts.0 > read);
+            ch.unread = u32::try_from(new().count()).unwrap_or(u32::MAX);
+            ch.mentions = u32::try_from(new().filter(|m| m.mentions_me).count()).unwrap_or(u32::MAX);
         }
     }
 
@@ -615,6 +830,11 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
         let Some(d) = self.chat.dms.iter_mut().find(|d| &d.with == to) else {
             return;
         };
+        // checked before anything is taken out: the row and its text stay Not sent
+        if d.gone {
+            self.event(Event::Notice("They left the room.".into()));
+            return;
+        }
         let Some(i) = d
             .messages
             .iter()
@@ -709,6 +929,7 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
         self.reset();
         self.room.phase = Phase::Connecting;
         self.room.lite = req.lite.is_some();
+        self.reads = self.saved_reads.load(&req.url);
         self.req = Some(req);
         self.connect();
     }
@@ -721,6 +942,11 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
         self.typing.clear();
         self.outgoing.clear();
         self.dm_outgoing.clear();
+        self.read_out.clear();
+        self.read_timer = None;
+        self.guessed.clear();
+        self.poll_timer = None;
+        self.poll_floor = 0;
         self.reads.clear();
         self.pins_known.clear();
         self.signed_in = false;
@@ -881,9 +1107,15 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
                 msg: ChatMessage::Stored(m),
                 nonce,
                 ..
-            } => self.put(&m, nonce.as_deref()),
+            } => {
+                // someone who sent a message is no longer typing (an update to it says nothing of that)
+                self.typing.retain(|((i, c), _)| !(*i == m.from && *c == m.channel));
+                self.paint_typing();
+                self.put(&m, nonce.as_deref(), false);
+            }
             ServerMsg::Update { msg } => match msg {
-                ChatMessage::Stored(m) => self.put(&m, None),
+                // a change to a message we don't hold (older than our history) is ignored, as `messageUpdate` does
+                ChatMessage::Stored(m) => self.put(&m, None, true),
                 ChatMessage::Deleted(t) => {
                     if let Some(c) = self.chat.channels.iter_mut().find(|c| c.name == t.channel) {
                         c.messages.retain(|m| m.id.as_ref() != Some(&t.id));
@@ -916,12 +1148,36 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
             }
             ServerMsg::Read { reads } => {
                 for (channel, t) in reads {
-                    // only forward, as the room does
-                    if self.reads.get(&channel).is_none_or(|r| r.0 < t.0) {
+                    // only forward, as the room does; but it replaces our guess
+                    let guess = self.guessed.remove(&channel);
+                    if guess || self.reads.get(&channel).is_none_or(|r| r.0 < t.0) {
                         self.reads.insert(channel.clone(), t);
+                        self.save_reads();
                         self.recount(&channel);
                     }
                 }
+            }
+            ServerMsg::Search(a) => {
+                if self.chat.search.as_ref().is_some_and(|s| s.q == a.q) {
+                    self.chat.search = Some(SearchVm {
+                        q: a.q,
+                        loading: false,
+                        hits: a.results.unwrap_or_default(),
+                        error: a.error,
+                    });
+                }
+            }
+            ServerMsg::Gifs(a) => {
+                if let Some(g) = self.chat.gifs.as_mut().filter(|g| g.q == a.q) {
+                    g.loading = false;
+                    g.results.extend(a.results.unwrap_or_default());
+                    g.next = a.next;
+                    g.error = a.error;
+                }
+            }
+            ServerMsg::Preview(a) => {
+                let v = a.preview.map_or(PreviewVm::Unavailable, PreviewVm::Card);
+                self.chat.previews.insert(a.url, v);
             }
             // shortcut: jams, calls, search and the rest are later issues' messages; dropped here
             _ => {}
@@ -955,7 +1211,8 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
             self.people = PeopleVm::default();
             self.outgoing.clear();
             self.dm_outgoing.clear();
-            self.reads.clear();
+            // read times are per channel, not per member: they survive a new id
+            self.read_out.clear();
             self.pins_known.clear();
             self.typing.clear();
             self.deadlines.clear();
@@ -987,6 +1244,13 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
             }
             Welcome::Full(f) => self.full_welcome(*f, id),
         }
+        self.guess_reads();
+        // what was pinned or deleted while we were away: ask for each list we hold again
+        for channel in self.pins_known.clone() {
+            self.send(&ClientMsg::Pins { channel });
+        }
+        self.paint_polls();
+        self.send_reads();
         // the room forgot (or never had) our voice, mute and status: say them again
         if back && !lite {
             self.send_voice();
@@ -1073,7 +1337,7 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
                 ch.messages = kept;
             }
             for m in &stored {
-                self.put(m, None);
+                self.put(m, None, false);
             }
             let mut taken = BTreeSet::new();
             for mut row in local {
@@ -1099,8 +1363,8 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
 
     /// Adds or replaces a stored message. `nonce`: our own pending copy, which the room's replaces (even after it
     /// failed), keeping its row key so the UI sees one row change, not a removal and an insert.
-    fn put(&mut self, m: &StoredMessage, nonce: Option<&str>) {
-        let mine = self.mine.contains(&m.id) || Some(&m.from) == self.room.me.as_ref();
+    fn put(&mut self, m: &StoredMessage, nonce: Option<&str>, only_existing: bool) {
+        let mine = self.mine.contains(&m.id) || Some(&m.from) == self.room.me.as_ref() || self.same_account(&m.from);
         if mine {
             self.mine.insert(m.id.clone());
         }
@@ -1109,9 +1373,6 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
             self.outgoing.remove(n);
             self.deadlines.retain(|(d, _)| d != n);
         }
-        // someone who sent a message is no longer typing
-        self.typing.retain(|((i, c), _)| !(*i == m.from && *c == m.channel));
-        self.paint_typing();
         let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == m.channel) else {
             return;
         };
@@ -1123,12 +1384,19 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
                 ch.pins.remove(i);
             }
         } else if vm.pinned && self.pins_known.contains(&m.channel) {
-            ch.pins.push(vm.clone());
+            // the room lists pins oldest first
+            let at = ch
+                .pins
+                .partition_point(|p| p.id.as_ref().is_some_and(|i| (p.ts.0, i.0) <= (vm.ts.0, m.id.0)));
+            ch.pins.insert(at, vm.clone());
         }
         let slot = ch
             .messages
             .iter()
             .position(|x| x.id.as_ref() == Some(&m.id) || nonce.is_some_and(|n| x.id.is_none() && x.key == n));
+        if slot.is_none() && only_existing {
+            return;
+        }
         if let Some(i) = slot {
             vm.key.clone_from(&ch.messages[i].key);
             ch.messages[i] = vm;
@@ -1139,12 +1407,46 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
             ch.messages.insert(at, vm);
         }
         self.recount(&m.channel);
+        self.paint_polls();
+    }
+
+    /// Marks each poll closed once its `ends` has passed, and sleeps until the next one does.
+    fn paint_polls(&mut self) {
+        let now = self.clock.now_ms().max(self.poll_floor);
+        let mut next: Option<u64> = None;
+        for ch in &mut self.chat.channels {
+            for p in ch
+                .messages
+                .iter_mut()
+                .chain(ch.pins.iter_mut())
+                .filter_map(|m| m.poll.as_mut())
+            {
+                if let Some(e) = &p.ends {
+                    p.closed = e.0 <= now;
+                    if !p.closed {
+                        next = Some(next.map_or(e.0, |n| n.min(e.0)));
+                    }
+                }
+            }
+        }
+        if self.poll_timer.as_ref().map(|(at, _)| *at) != next {
+            self.poll_timer = next.map(|at| (at, Box::pin(self.clock.sleep(Duration::from_millis(at - now))) as Sleep));
+        }
+    }
+
+    /// `id` is another device of our own signed-in account (the same `a:` who), so its messages are ours.
+    fn same_account(&self, id: &MemberId) -> bool {
+        let who = |i: &MemberId| self.raw.iter().find(|m| &m.id == i).and_then(|m| m.who.as_deref());
+        match (self.room.me.as_ref().and_then(who), who(id)) {
+            (Some(a), Some(b)) => a.starts_with("a:") && a == b,
+            _ => false,
+        }
     }
 
     /// A stored message as the UI draws it.
     fn stored_vm(&self, m: &StoredMessage) -> MessageVm {
         let me = self.my_name();
-        let mine = self.mine.contains(&m.id) || Some(&m.from) == self.room.me.as_ref();
+        let mine = self.mine.contains(&m.id) || Some(&m.from) == self.room.me.as_ref() || self.same_account(&m.from);
         let mut vm = blank(
             format!("m{}", m.id.0),
             Some(m.from.clone()),
@@ -1176,7 +1478,11 @@ impl<S: Socket, C: Clock, I: Identity> Store<S, C, I> {
                 .collect(),
             ends: p.ends.clone(),
             my_vote: p.votes.get(&me).copied(),
+            closed: false,
         });
+        vm.fwd.clone_from(&m.fwd);
+        vm.mentions_me = !mine && m.fwd.is_none() && mentions(&m.text, &[&me, "everyone"]);
+        vm.file = file_of(&m.text, m.file.as_ref());
         vm.reactions = m
             .reactions
             .iter()

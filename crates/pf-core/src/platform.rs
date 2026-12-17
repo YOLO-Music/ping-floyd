@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::time::Duration;
 
+use pf_proto::Ms;
 use tokio::sync::mpsc;
 
 use crate::{Error, RoomUrl};
@@ -61,6 +63,26 @@ impl Identity for NoIdentity {
         std::future::ready(None)
     }
 }
+/// Where per-device read times are kept between launches (ADR-021): the UI's storage, keyed by room. A channel's time
+/// is when we last read it; the room's own (signed in) replaces nothing here, it only moves them forward.
+pub trait ReadStore: Clone + MaybeSend + 'static {
+    /// The saved read times for this room (channel -> ms), empty on a new device.
+    fn load(&self, url: &RoomUrl) -> BTreeMap<String, Ms>;
+    /// Keeps the current ones (called after each change; the UI may batch the write).
+    fn save(&self, url: &RoomUrl, reads: &BTreeMap<String, Ms>);
+}
+
+/// Keeps nothing: every launch starts with the room's history read.
+#[derive(Clone, Copy, Default)]
+pub struct NoReads;
+
+impl ReadStore for NoReads {
+    fn load(&self, _url: &RoomUrl) -> BTreeMap<String, Ms> {
+        BTreeMap::new()
+    }
+    fn save(&self, _url: &RoomUrl, _reads: &BTreeMap<String, Ms>) {}
+}
+
 // The split's check, built by `cargo build -p pf-wasm --target wasm32-unknown-unknown`: a `!Send` socket and clock (as
 // the browser's are) drive the `Store`.
 #[cfg(target_arch = "wasm32")]
