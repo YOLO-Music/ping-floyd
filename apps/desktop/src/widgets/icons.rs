@@ -22,6 +22,7 @@ icons!(
     "magnet",
     "maximize-2",
     "redo-2",
+    "refresh-cw",
     "repeat",
     "skip-back",
     "timer",

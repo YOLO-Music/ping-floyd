@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
 use pf_core::jam::together::Grid;
 use pf_core::{MixerCommand, MixerVm};
-use pf_engine::{JamArmTake, JamHandle, JamPiece, JamTrack, Request};
+use pf_engine::{JamArmTake, JamHandle, JamPiece, JamRender, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
@@ -164,9 +164,10 @@ impl Player {
         self.send(&Request::JamArm { takes, adjust: 0.0 });
     }
 
-    /// Records the armed strips while the song plays, or ends the take.
-    pub fn record(&self, on: bool) {
-        self.send(&Request::JamRecord { on });
+    /// Records the armed strips while the song plays, or ends the take; `until`: a punch-out, where the engine ends
+    /// it by itself (past it by the strips' latency).
+    pub fn record(&self, on: bool, until: Option<f64>) {
+        self.send(&Request::JamRecord { on, until });
     }
 
     /// The metronome (and the count-in's tempo), sent only when it changed.
@@ -211,6 +212,11 @@ impl Player {
         (self.engine.as_ref())
             .and_then(|e| e.strip_level(strip))
             .map_or(0.0, |l| l.peak)
+    }
+
+    /// Rebounce: a file through a strip's rack, offline (answered on the disk).
+    pub fn render(&self, r: JamRender) {
+        self.send(&Request::JamRender(r));
     }
 
     fn send(&self, r: &Request) {

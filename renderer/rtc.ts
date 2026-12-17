@@ -115,6 +115,7 @@ const callPart = {
       this.onPeerState(id, pc.connectionState);
       if (pc.connectionState === 'connected') {
         clearTimeout(peer.watchdog);
+        window.pingFloyd?.benchLog?.('in-call'); // --bench-log (main.ts)
         this.tune(peer);
       }
       if (pc.connectionState === 'failed') pc.restartIce();

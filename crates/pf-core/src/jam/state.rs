@@ -15,10 +15,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::db::{DbError, JamDb};
-use super::edit::{Dir, Edit, EditKind, PartRef, Whole, clip_edit, edit_step, remap_part, step_sent};
+use super::edit::{Dir, Edit, EditKind, PartRef, Whole, clip_edit, copy_ref, edit_step, remap_part, step_sent};
 use super::engine::{EngineCmd, TrackPlan, patch, plan};
-use super::files::{Prefetch, cache_file};
-use super::js::{deep_eq, get, list, nan, same, str_of};
+use super::files::{Prefetch, cache_file, dry_file};
+use super::js::{deep_eq, get, has, list, n, nan, same, str_of};
 use super::news::{self, News};
 use super::pass::{FileRef, Pass};
 use super::rules::{Caps, Lock, Me, Opts, clips_of, error_of, jam_batch, jam_change, over_limits};
@@ -197,6 +197,19 @@ pub enum JamCmd {
         tail: f64,
         end: f64,
     },
+    /// Rebounce (#1134): a region's sound through its track's rack, rendered into `path` (WAV), goes up as a new take
+    /// in the region's folder (`into`), at `start` for `length` samples.
+    Rebounce {
+        /// The song it was rendered for: dropped if another is open now.
+        song: String,
+        path: PathBuf,
+        track: Value,
+        into: Value,
+        start: f64,
+        length: f64,
+    },
+    /// Mix's Wet/Dry flips and Re-amp: the open song's regions that play their dry copy (empty: all Wet).
+    Dry(Vec<Value>),
     /// Move N takes to Google Drive (the room has one linked): the open song's files in the room's own storage, one at a
     /// time through the outbox, skipping takes on someone else's locked track.
     MoveToDrive,
@@ -304,6 +317,8 @@ struct Open {
     news: News,
     /// What the engine has.
     plan: Option<Vec<TrackPlan>>,
+    /// Mix: the regions you flipped to Dry (only you hear them so), each playing its dry copy where this computer has it.
+    dry: Vec<Value>,
     /// `confirmed` came from the room since we (re)joined; else it's this device's copy and edits wait.
     fresh: bool,
 }
@@ -858,6 +873,15 @@ impl JamState {
                 self.touch();
                 self.prefetch.done(&blob);
             }
+            JamCmd::Rebounce {
+                song,
+                path,
+                track,
+                into,
+                start,
+                length,
+            } => self.rebounce(&song, &path, &track, &into, start, length),
+            JamCmd::Dry(clips) => self.set_dry(clips),
             JamCmd::MoveToDrive => self.move_to_drive(),
             JamCmd::CancelMove => self.cancel_move(),
             JamCmd::Discard(out) => self.discard(out),
@@ -943,6 +967,14 @@ impl JamState {
             (!self.online && row.is_none()).then(|| "Offline, and this song isn't on this device.".to_owned());
         if self.online {
             fx.send.push(json!({ "t": "jam", "do": "open", "song": id }));
+        }
+    }
+
+    /// Mix's Dry flips: the plan follows when they changed.
+    fn set_dry(&mut self, clips: Vec<Value>) {
+        if let Some(o) = self.open.as_mut().filter(|o| o.dry != clips) {
+            o.dry = clips;
+            o.dirty = true;
         }
     }
 
@@ -1047,9 +1079,24 @@ impl JamState {
             self.status = Some(e);
             return;
         }
-        let edits: Vec<Edit> = ops.iter().filter_map(|m| edit_of(&shown, m)).collect();
+        let mut copies = 0.0;
+        let edits: Vec<Edit> = ops
+            .iter()
+            .filter_map(|m| {
+                let e = edit_of(&shown, m, copies);
+                copies += f64::from(u8::from(op_of(m) == "copy"));
+                e
+            })
+            .collect();
         let reqs = self.queue(whole, &id);
         if let Some(o) = &mut self.open {
+            // a copy's new id is a guess (the song's next): remapped to the room's once the song shows it
+            o.parts.extend(
+                ops.iter()
+                    .zip(&edits)
+                    .filter(|(m, _)| op_of(m) == "copy")
+                    .filter_map(|(m, e)| copy_ref(e, m)),
+            );
             if !edits.is_empty() {
                 o.undo.push(Step { edits, reqs });
                 if o.undo.len() > UNDO_MAX {
@@ -1243,8 +1290,16 @@ impl JamState {
         }
         o.made = made;
         // a file not cached yet isn't loaded: the plan patches it in once the download lands
-        let next = plan(&song, &[], |p| {
+        let next = plan(&song, &o.dry, |p| {
             let ext = p.ext.as_deref().unwrap_or("wav");
+            // flipped to Dry: its dry copy, where this computer recorded one (else the take as everyone hears it)
+            let dry = (p.dry_take.as_deref())
+                .zip(self.dir.as_deref())
+                .and_then(|(k, d)| dry_file(d, k, "flac"))
+                .filter(|f| crate::jam::disk::exists(f));
+            if let Some(f) = dry {
+                return Some(f.to_string_lossy().into_owned());
+            }
             match &self.dir {
                 Some(d) => self
                     .have
@@ -1476,7 +1531,7 @@ fn forget(o: &mut Open, req: u32) {
 }
 
 /// The undo entry for an op the user made, from the song as shown (clip edits, splits and joins: today's undo).
-fn edit_of(shown: &Value, msg: &Value) -> Option<Edit> {
+fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
     let track = get(msg, "track")?;
     let clips = list(shown, "tracks")
         .iter()
@@ -1488,6 +1543,42 @@ fn edit_of(shown: &Value, msg: &Value) -> Option<Edit> {
         length: len,
     };
     match op_of(msg) {
+        "clip" if has(msg, "to") && !same(get(msg, "to"), Some(track)) => {
+            // across tracks: the start goes along (the only other field the app sends with it)
+            let start = |v: &Value| {
+                Some(Map::from_iter([(
+                    "start".to_owned(),
+                    get(v, "start").cloned().unwrap_or(json!(0)),
+                )]))
+            };
+            Some(Edit {
+                kind: EditKind::Move,
+                track: track.clone(),
+                clip: c["id"].clone(),
+                before: start(c),
+                after: start(msg),
+                at: None,
+                whole: None,
+                part: get(msg, "to").cloned(),
+            })
+        }
+        "copy" => {
+            let dest = get(msg, "to").unwrap_or(track);
+            Some(Edit {
+                kind: EditKind::Copy,
+                track: dest.clone(),
+                clip: n(nan(shown, "next") + copies),
+                before: Some(Map::from_iter([
+                    ("track".to_owned(), track.clone()),
+                    ("clip".to_owned(), c["id"].clone()),
+                    ("blob".to_owned(), get(c, "blob").cloned().unwrap_or(Value::Null)),
+                ])),
+                after: None,
+                at: get(msg, "start").and_then(Value::as_f64),
+                whole: None,
+                part: None,
+            })
+        }
         "clip" => {
             let mut change = msg.as_object()?.clone();
             for k in ["do", "song", "track", "clip", "req"] {
@@ -1550,5 +1641,23 @@ mod tests {
         assert_eq!(jam.reshows, after + 1, "a local op");
         jam.frame(&song.to_string(), 70);
         assert_eq!(jam.reshows, after + 2, "a jamSong");
+    }
+
+    /// Mix's Dry flips (#1134): a flip re-plans the song (its piece names its dry take); the same flips again don't.
+    #[test]
+    fn a_dry_flip_replans_once() {
+        let mut jam = JamState::default();
+        jam.welcome(MemberId(1), "ann", "ws://room", Vec::new(), 0);
+        jam.command(JamCmd::Open("s1".into()), 0);
+        let clip =
+            json!({ "id": 7, "by": "ann", "start": 0, "length": 480, "in": 0, "blob": "b", "dry": { "key": "k" } });
+        let song = json!({ "t": "jamSong", "song": { "id": "s1", "next": 9, "tracks": [{ "id": 1, "clips": [clip] }], "mine": [] } });
+        jam.frame(&song.to_string(), 10);
+        let after = jam.reshows;
+        jam.command(JamCmd::Dry(vec![json!(7)]), 20);
+        jam.command(JamCmd::Dry(vec![json!(7)]), 30);
+        assert_eq!(jam.reshows, after + 1);
+        let plan = jam.open.as_ref().and_then(|o| o.plan.clone()).unwrap();
+        assert!(plan[0].pieces[0].id.ends_with("~k"), "{:?}", plan[0].pieces);
     }
 }

@@ -1,7 +1,7 @@
 // ---------- the track rows: a track's header (its name, color, M S R, volume, pan, EQ, grip) and lane, the console's
 // strip (Mix), and the tracks' heights (#745)
 import { $, desktop, el, send, state, iconOf, knob, roomId } from './app.js';
-import { uiSegments } from './ui.js';
+import { uiSegments, uiHoverTip } from './ui.js';
 import { eqOn, eqOf } from './presets.js';
 import { dragOrder } from './drag.js';
 import { eqControls, panShort, panText } from './mixer.js';
@@ -187,24 +187,28 @@ function trackRow(t: Track, i: number, ro: boolean, rec: string) {
   );
   const rk = racking() && trackRack(t).jamPart; // Mix: its own strip in pf-host, its level after the inserts and fader
   if (con) {
-    // the mixer's strip, top to bottom: cap and name, inserts + EQ ST, Input, meter + fader + pan, dB, M S R. A track with
+    // the mixer's strip, top to bottom: cap and name, inserts + EQ ST, Input, pan, dB, meter + fader, M S R. A track with
     // no Input or R (an instrument's) keeps their places, so every strip's controls line up
-    label.replaceWith(el('span', { className: 'strip-name', textContent: name, title: label.title ? `${name}\n${label.title}` : name })); // two lines, the rest on hover
+    const plate = el('span', { className: 'strip-name', textContent: name });
+    uiHoverTip(plate, label.title ? `${name}\n${label.title}` : name); // one line, the whole (and who made it) on hover, inside the window
+    label.replaceWith(plate);
     title.className = 'strip-head';
     const meter = el('div', { className: rk ? 'meter jam-in' : 'meter', ariaHidden: 'true' }, el('i'), el('b'), el('u')); // its level after the inserts and fader (inMeter)
     if (rk) Object.assign(meter, { input: trackRack(t), max: 6 });
-    const body = el('div', { className: 'strip-body' }, meter, vol.node, el('div', { className: 'pan-zone' }, pan, panV));
+    const body = el('div', { className: 'strip-body' }, meter, vol.node);
     body.style.setProperty('--max', 6);
-    if (!ctl.querySelector('.r')) ctl.append(el('span'));
+    if (!ctl.querySelector('.r')) ctl.append(el('span', { className: 'lamp-none', ariaHidden: 'true' })); // no R (an instrument's, or no Input here): its cell kept, so M S R line up
     ctl.classList.add('lamps');
+    // the mixer's narrow strip (.strip.cs, channel-strip.svelte's zones): one width in both consoles (#891)
     const strip = el(
       'section',
-      { className: `strip jam-strip${t.mute ? ' muted' : ''}${held ? ' held' : ''}`, ariaLabel: name },
+      { className: `strip cs jam-strip${t.mute ? ' muted' : ''}${held ? ' held' : ''}`, ariaLabel: name },
       title,
       el('div', { className: 'strip-top' }, ...(racking() ? [insertColumn(t, name, slotsFor(t))] : []), more),
       desktop && !t.sound ? (io = trackInput(t, name, here, held && !armed)) : el('div', { className: 'jam-io' }),
-      body,
+      el('div', { className: 'cs-pan' }, el('div', { className: 'pan-zone' }, pan, panV)),
       el('div', { className: 'readouts' }, readout),
+      body,
       ctl
     );
     strip.dataset.id = t.id;

@@ -92,8 +92,8 @@ const NOTE_COST: usize = 100;
 const TICKS_MAX: f64 = HOUR * 300.0 / 6000.0;
 const NOTES_BAD: &str = "A region holds up to 4096 notes: whole ticks, keys 0–127, velocities 1–127.";
 /// Changes someone else's lock on a track refuses there.
-const HELD: [&str; 8] = [
-    "deltrack", "clip", "split", "join", "delclip", "dellane", "upload", "midi",
+const HELD: [&str; 9] = [
+    "deltrack", "clip", "copy", "split", "join", "delclip", "dellane", "upload", "midi",
 ];
 
 // ---------- caps, locks, options
@@ -1214,6 +1214,32 @@ impl<'a> Cx<'a> {
         })
     }
 
+    /// A region may go on this track: the same kind (audio or instrument), and nobody recording there.
+    fn place_on(&self, dest: &Value, c: &Value) -> Option<Value> {
+        let midi = is_midi(c);
+        if truthy(dest.get("sound")) != midi {
+            return Some(err(if midi {
+                "A MIDI region goes on an instrument track."
+            } else {
+                "Audio goes on an audio track: this one plays an instrument."
+            }));
+        }
+        self.busy
+            .iter()
+            .find(|l| {
+                l.tracks
+                    .as_ref()
+                    .is_some_and(|ts| ts.iter().any(|x| eqv(Some(x), dest.get("id"))))
+            })
+            .map(|h| {
+                err(format!(
+                    "{} is recording on “{}”: wait for the take.",
+                    h.name,
+                    str_of(dest.get("name"))
+                ))
+            })
+    }
+
     /// Made by me (its byKey; an item from before byKey: its name), or I'm an admin; a take folder: every take over it too.
     fn mine(&self, x: &Value) -> bool {
         self.me.admin
@@ -1844,12 +1870,104 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Who, o: &JamOpts) -> Value 
             {
                 c = restale(&c);
             }
+            if msg.get("to").is_some() {
+                // to another track (Logic moves regions up and down): the same kind, none being recorded on
+                let Some(dest) = tracks_of(song).iter().find(|t| eqv(t.get("id"), msg.get("to"))) else {
+                    return hr("That track is gone.");
+                };
+                if !eqv(dest.get("id"), track.get("id")) {
+                    if let Some(bad) = cx.place_on(dest, &c) {
+                        return bad;
+                    }
+                    let moved = tracks_of(song)
+                        .iter()
+                        .map(|x| {
+                            let mut x = x.clone();
+                            if eqv(x.get("id"), track.get("id")) {
+                                let rest: Vec<Value> = clips_arr(&x)
+                                    .iter()
+                                    .filter(|k| !eqv(k.get("id"), clip.get("id")))
+                                    .cloned()
+                                    .collect();
+                                set(&mut x, "clips", Value::Array(rest));
+                            } else if eqv(x.get("id"), dest.get("id")) {
+                                let mut all = clips_arr(&x).to_vec();
+                                all.push(fit_fades(restale(&c)));
+                                set(&mut x, "clips", Value::Array(all));
+                            }
+                            x
+                        })
+                        .collect();
+                    return cx.changed(moved, vec![]);
+                }
+            }
             let clips = clips_arr(track)
                 .iter()
                 .enumerate()
                 .map(|(i, x)| if Some(i) == ci { fit_fades(c.clone()) } else { x.clone() })
                 .collect();
             cx.with_clips(clips, vec![])
+        }
+        "copy" => {
+            // anyone: a new region on the same file (a paste: no upload, so no room used), at msg.start, on msg.to or
+            // the same track; its comments stay behind. Deleting it frees the file only once no region plays it.
+            let (Some(track), Some(clip)) = (track, clip) else {
+                return hr("That take is gone.");
+            };
+            let dest = if msg.get("to").is_some() {
+                tracks_of(song).iter().find(|t| eqv(t.get("id"), msg.get("to")))
+            } else {
+                Some(track)
+            };
+            let Some(dest) = dest else {
+                return hr("That track is gone.");
+            };
+            let Some(start) = jam_int(msg.get("start"), 0.0, HOUR) else {
+                return hr("A take can't start before the song.");
+            };
+            if !eqv(dest.get("id"), track.get("id")) {
+                if let Some(bad) = cx.place_on(dest, clip) {
+                    return bad;
+                }
+            }
+            if let Some(e) = cx.clips_full(1) {
+                return e;
+            }
+            if let Some(e) = cx.pieces_full(1) {
+                return e;
+            }
+            let dd = start - fnum(clip, "start");
+            if lanes_of(clip).iter().any(|l| fnum(l, "start") + dd < 0.0) {
+                return hr("A take can't start before the song.");
+            }
+            let mut copy = clip.clone();
+            set(&mut copy, "id", numv(song_next));
+            set_f(&mut copy, "start", start);
+            if truthy(clip.get("lanes")) {
+                let lanes: Vec<Value> = lanes_of(clip)
+                    .iter()
+                    .map(|l| {
+                        let mut l = l.clone();
+                        let at = fnum(&l, "start") + dd;
+                        set_f(&mut l, "start", at);
+                        l
+                    })
+                    .collect();
+                set(&mut copy, "lanes", Value::Array(lanes));
+            }
+            let all = tracks_of(song)
+                .iter()
+                .map(|x| {
+                    let mut x = x.clone();
+                    if eqv(x.get("id"), dest.get("id")) {
+                        let mut clips = clips_arr(&x).to_vec();
+                        clips.push(copy.clone());
+                        set(&mut x, "clips", Value::Array(clips));
+                    }
+                    x
+                })
+                .collect();
+            cx.changed(all, vec![("next", Some(numv(song_next + 1.0)))])
         }
         "split" => {
             let (Some(track), Some(clip)) = (track, clip) else {
@@ -3686,6 +3804,98 @@ mod tests {
     }
 
     #[test]
+    fn a_region_moves_to_another_track_and_a_copy_shares_its_file() {
+        let alice = who(1, "alice");
+        let song = |extra: Value| {
+            json!({
+                "id": "s1", "name": "T", "bpm": 120, "beats": 4, "by": "alice", "next": 10, "tracks": [
+                    { "id": 1, "name": "Gtr", "by": "alice", "clips": [
+                        { "id": 2, "blob": "b1", "ext": "wav", "size": 100, "by": "alice", "start": 0, "in": 0, "length": 96000 }] },
+                    { "id": 4, "name": "Bass", "by": "alice", "clips": [] },
+                    { "id": 5, "name": "Keys", "by": "alice", "sound": {"kind": "synth"}, "clips": [] }
+                ], "x": extra
+            })
+        };
+        let songs = vec![song(Value::Null)];
+        // a move: the region (same id) leaves its track for the other, at its new start
+        let c = change(
+            &songs,
+            json!({"do":"clip","song":"s1","track":1,"clip":2,"start":48000,"to":4}),
+            &alice,
+        );
+        let t = &c["song"]["tracks"];
+        assert_eq!(
+            (
+                t[0]["clips"].as_array().unwrap().len(),
+                t[1]["clips"][0]["id"].clone(),
+                t[1]["clips"][0]["start"].clone()
+            ),
+            (0, json!(2), json!(48000))
+        );
+        // the kind stays: audio doesn't go on an instrument, a track that isn't there is said
+        assert!(
+            error_of(&change(
+                &songs,
+                json!({"do":"clip","song":"s1","track":1,"clip":2,"to":5}),
+                &alice
+            ))
+            .contains("plays an instrument")
+        );
+        assert_eq!(
+            error_of(&change(
+                &songs,
+                json!({"do":"clip","song":"s1","track":1,"clip":2,"to":9}),
+                &alice
+            )),
+            "That track is gone."
+        );
+        // a copy: a new id, the same blob, the next id taken, the original where it was
+        let c = change(
+            &songs,
+            json!({"do":"copy","song":"s1","track":1,"clip":2,"start":200_000,"to":4}),
+            &alice,
+        );
+        assert_eq!(
+            (
+                c["song"]["next"].clone(),
+                c["song"]["tracks"][0]["clips"].as_array().unwrap().len()
+            ),
+            (json!(11), 1)
+        );
+        let n = &c["song"]["tracks"][1]["clips"][0];
+        assert_eq!(
+            (n["id"].clone(), n["blob"].clone(), n["start"].clone()),
+            (json!(10), json!("b1"), json!(200_000))
+        );
+        // not before the song, and not onto an instrument
+        assert!(
+            error_of(&change(
+                &songs,
+                json!({"do":"copy","song":"s1","track":1,"clip":2,"start":-5}),
+                &alice
+            ))
+            .contains("before the song")
+        );
+        assert!(
+            error_of(&change(
+                &songs,
+                json!({"do":"copy","song":"s1","track":1,"clip":2,"start":0,"to":5}),
+                &alice
+            ))
+            .contains("plays an instrument")
+        );
+        // deleting the copy keeps the file the original plays; deleting both frees it
+        let mut songs = songs;
+        apply(&mut songs, &c);
+        let d = change(&songs, json!({"do":"delclip","song":"s1","track":4,"clip":10}), &alice);
+        assert_eq!(
+            d["freed"].as_array().map_or(0, Vec::len),
+            0,
+            "the original still plays b1"
+        );
+    }
+
+    #[test]
     fn numbers_keep_their_integer_form() {
         assert_eq!(numv(1.0).to_string(), "1");
         assert_eq!(numv(0.25).to_string(), "0.25");
@@ -3928,14 +4138,14 @@ mod tests {
             json!(f64::MAX),
         ];
         let dos = [
-            "new", "lock", "edit", "dupsong", "addtrack", "track", "deltrack", "midi", "order", "clip", "split",
-            "join", "delclip", "dellane", "marker", "comment", "delsong", "upload", "nope", "unlock",
+            "new", "lock", "edit", "dupsong", "addtrack", "track", "deltrack", "midi", "order", "clip", "copy",
+            "split", "join", "delclip", "dellane", "marker", "comment", "delsong", "upload", "nope", "unlock",
         ];
         let keys = [
             "song", "track", "clip", "name", "tracks", "takes", "bpm", "beats", "text", "gain", "pan", "eq", "color",
-            "sound", "lane", "in", "start", "length", "at", "with", "comp", "fadeIn", "fadeOut", "notes", "marker",
-            "comment", "reply", "done", "del", "size", "ext", "lanes", "into", "dry", "bounce", "blob", "pre", "tail",
-            "end", "v", "clipx", "len",
+            "sound", "lane", "in", "start", "length", "at", "to", "with", "comp", "fadeIn", "fadeOut", "notes",
+            "marker", "comment", "reply", "done", "del", "size", "ext", "lanes", "into", "dry", "bounce", "blob",
+            "pre", "tail", "end", "v", "clipx", "len",
         ];
         for d in dos {
             for k in keys {

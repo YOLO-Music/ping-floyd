@@ -226,7 +226,8 @@ fn noise_suppression_is_off_standard_or_strong_saved_as_todays_ns_and_goes_live(
             strip: 0,
             on: false,
             threshold_db: -50.0,
-            strong: true
+            strong: true,
+            auto_level: true
         }]
     );
     assert!(strips(&m.start())[0].strong);
@@ -273,7 +274,8 @@ fn the_gate_and_its_threshold_go_live_and_are_saved() {
             strip: 0,
             on: true,
             threshold_db: -50.0,
-            strong: false
+            strong: false,
+            auto_level: true
         }]
     );
     assert_eq!(
@@ -282,12 +284,43 @@ fn the_gate_and_its_threshold_go_live_and_are_saved() {
             strip: 0,
             on: true,
             threshold_db: -100.0,
-            strong: false
+            strong: false,
+            auto_level: true
         }]
     );
     let back = Mixer::load(&st);
     assert_eq!(strips(&back.start())[0].gate, Some((true, -100.0)));
     assert_eq!(back.vm().strips[0].gate.as_ref().unwrap().text, "−100 dB");
+}
+
+#[test]
+fn auto_level_is_on_by_default_and_saved_as_todays_agc_only_when_off() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    assert!(strips(&m.start())[0].auto_level);
+    assert!(m.vm().strips[0].gate.as_ref().unwrap().auto_level);
+    assert_eq!(
+        m.apply(C::AutoLevel { strip: s, on: false }, &st),
+        [EngineChange::Gate {
+            strip: 0,
+            on: false,
+            threshold_db: -50.0,
+            strong: false,
+            auto_level: false
+        }]
+    );
+    assert!(st.get("inputs").unwrap_or_default().contains(r#""agc":false"#));
+    assert!(!strips(&Mixer::load(&st).start())[0].auto_level, "saved");
+    m.apply(C::AutoLevel { strip: s, on: true }, &st);
+    assert!(
+        !st.get("inputs").unwrap_or_default().contains("agc"),
+        "on is today's default: not saved"
+    );
+    // a Low latency strip has none
+    m.apply(C::LowLatency { strip: s, on: true }, &st);
+    assert!(m.apply(C::AutoLevel { strip: s, on: false }, &st).is_empty());
+    assert!(!strips(&m.start())[0].auto_level);
 }
 
 #[test]

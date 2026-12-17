@@ -3,8 +3,7 @@
 //! when the grip is clicked): a region that plays its whole file untouched is a copy of the cached file, in its own
 //! format; any other is rendered alone (its window, gain, fades and comp, at unity and centre) as a WAV 24. Files wait
 //! in `<jam>/drag/<id>/` (at most 8, the oldest goes; emptied at launch) and move to `<jam>/dragged/` once dragged out
-//! (a DAW may read a dropped file in place). Refused during a call with Low latency or app sound.
-// shortcut: `dragged/` is never pruned (as today: a DAW may still read a file in place); prune by age if it grows.
+//! (a DAW may read a dropped file in place: pruned past 30 days at launch, as is `paste/` past 7). Refused during a call with Low latency or app sound.
 // shortcut: a MIDI region drags out as a WAV of its bounce, not today's .mid; upgrade with an SMF writer (parity row
 // "Drag a MIDI region out as a .mid file").
 use std::collections::{HashSet, VecDeque};
@@ -27,6 +26,27 @@ use crate::widgets::a11y::focus_ring;
 const READY: usize = 8;
 /// A rendered region longer than this (2 minutes) is made on a click of the grip, not on hover.
 const HOVER_MAX: f64 = 48_000.0 * 120.0;
+
+/// How long a file dragged out stays (a DAW may read it in place), and a pasted region's source (Import reads it
+/// until the upload lands, a relaunch included).
+const DRAGGED_DAYS: u64 = 30;
+const PASTE_DAYS: u64 = 7;
+
+/// Deletes the folders in `base` last touched more than `days` ago (#1118); a missing `base` is nothing to do.
+fn prune(base: &Path, days: u64) {
+    prune_at(base, days, std::time::SystemTime::now());
+}
+
+fn prune_at(base: &Path, days: u64, now: std::time::SystemTime) {
+    let Some(old) = now.checked_sub(Duration::from_secs(days * 86_400)) else {
+        return;
+    };
+    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        if e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < old) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
 
 /// A region to drag out: the song, its track and the clip.
 #[derive(Clone)]
@@ -67,6 +87,8 @@ impl DragOut {
     /// For the jam folder `dir`: what an earlier run left in `drag/` goes.
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::remove_dir_all(dir.join("drag")); // absent the first time
+        prune(&dir.join("dragged"), DRAGGED_DAYS);
+        prune(&dir.join("paste"), PASTE_DAYS);
         Self {
             dir,
             ready: VecDeque::new(),
@@ -283,6 +305,20 @@ mod tests {
         let out = d.hand_out("k").unwrap();
         assert!(out.starts_with(dir.join("dragged")) && out.exists());
         assert!(d.hand_out("k").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folders_past_their_days_are_pruned() {
+        let dir = std::env::temp_dir().join(format!("pf-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("paste/a")).unwrap();
+        let days = |d: u64| std::time::SystemTime::now() + Duration::from_secs(d * 86_400);
+        prune_at(&dir.join("paste"), PASTE_DAYS, days(PASTE_DAYS - 1));
+        assert!(dir.join("paste/a").exists(), "still young");
+        prune_at(&dir.join("paste"), PASTE_DAYS, days(PASTE_DAYS + 1));
+        assert!(!dir.join("paste/a").exists(), "past its days");
+        prune(&dir.join("nothing"), 1); // a folder that was never made is fine
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

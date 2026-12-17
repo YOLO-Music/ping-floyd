@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::model::{Marker, Note, Song};
 use super::side::Side;
-use super::{CYCLE_H, JamView, LIT, PUNCH_H, RATE, RULER_H, btn, ibtn};
+use super::{CYCLE_H, JamView, LIT, PUNCH_H, RATE, RULER_H, btn, ibtn, u};
 use crate::palette::pal;
 use crate::widgets::TextInput;
 
@@ -455,12 +455,12 @@ impl JamView {
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("Marker {}, bar {}", m.name, bar_of(s, at))))
                     .absolute()
-                    .left(px(x))
-                    .top(px(RULER_H))
-                    .h(px(14.))
+                    .left(u(x))
+                    .top(u(RULER_H))
+                    .h(u(14.))
                     .px_1()
-                    .text_size(px(10.))
-                    .line_height(px(14.))
+                    .text_size(u(10.))
+                    .line_height(u(14.))
                     .rounded_r_sm()
                     .bg(rgb(pal().accent))
                     .text_color(rgb(pal().on_accent))
@@ -491,10 +491,10 @@ impl JamView {
                         bar_of(s, n.at)
                     )))
                     .absolute()
-                    .left(px(x))
-                    .top(px(CYCLE_H + PUNCH_H + 20.))
-                    .w(px(7.))
-                    .h(px(9.))
+                    .left(u(x))
+                    .top(u(CYCLE_H + PUNCH_H + 20.))
+                    .w(u(7.))
+                    .h(u(9.))
                     .rounded_t_sm()
                     .bg(rgb(if n.done.is_some() { pal().muted } else { pal().link }))
                     .on_mouse_down(

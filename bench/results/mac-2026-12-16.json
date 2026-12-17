@@ -1,0 +1,215 @@
+{
+  "date": "2026-12-16T23:40:24.069Z",
+  "commit": "44a3417e3389b0b88e718f7e230c144ae03d4b09",
+  "dirty": false,
+  "version": "0.12.0",
+  "electron": "45.7.0",
+  "machine": {
+    "platform": "darwin",
+    "release": "27.2.0",
+    "arch": "arm64",
+    "cpu": "Apple M4 Max",
+    "cores": 16,
+    "memGB": 64,
+    "loadAvg": [
+      26.24,
+      17.64,
+      10.1
+    ]
+  },
+  "settings": {
+    "RUNS": 20,
+    "IDLE_SECS": 60,
+    "CALL_SECS": 600,
+    "MESSAGES": 5000,
+    "KEYS": 50,
+    "SKIP": []
+  },
+  "start": {
+    "what": "spawn to the join screen's first interactive frame (--bench-log), a fresh profile each launch",
+    "coldMs": 462,
+    "warmMs": {
+      "n": 19,
+      "median": 341,
+      "p95": 449,
+      "min": 324,
+      "max": 449
+    }
+  },
+  "joinMs": {
+    "A": 9,
+    "B": 6
+  },
+  "idle": {
+    "what": "both copies in a room, not in voice, 60 s",
+    "A": {
+      "processes": 6,
+      "cpuPct": {
+        "mean": 0.8,
+        "p95": 2
+      },
+      "rssMB": {
+        "mean": 567.5,
+        "p95": 568.1
+      },
+      "privateMB": {
+        "n": 6,
+        "median": 167.6,
+        "p95": 169.8,
+        "min": 159.9,
+        "max": 169.8
+      }
+    },
+    "B": {
+      "processes": 6,
+      "cpuPct": {
+        "mean": 0.1,
+        "p95": 0
+      },
+      "rssMB": {
+        "mean": 564.1,
+        "p95": 564.7
+      },
+      "privateMB": {
+        "n": 6,
+        "median": 166.1,
+        "p95": 168.5,
+        "min": 160.8,
+        "max": 168.5
+      }
+    }
+  },
+  "callMs": 271,
+  "call": {
+    "what": "a two-copy voice call (fake mic), 600 s",
+    "A": {
+      "processes": 6,
+      "cpuPct": {
+        "mean": 16.5,
+        "p95": 27
+      },
+      "rssMB": {
+        "mean": 633.8,
+        "p95": 641.4
+      },
+      "privateMB": {
+        "n": 60,
+        "median": 465.8,
+        "p95": 608.9,
+        "min": 209.4,
+        "max": 632.7
+      }
+    },
+    "B": {
+      "processes": 6,
+      "cpuPct": {
+        "mean": 21.7,
+        "p95": 35
+      },
+      "rssMB": {
+        "mean": 633.2,
+        "p95": 640.5
+      },
+      "privateMB": {
+        "n": 60,
+        "median": 454.4,
+        "p95": 599.7,
+        "min": 203.6,
+        "max": 609.9
+      }
+    }
+  },
+  "chat": {
+    "what": "5000 messages sent live, 5000 list items shown; 50 keys typed (50 landed, 50 reached a frame); 4 flings of 4000 px at 4000 px/s",
+    "inputToPaintMs": {
+      "n": 50,
+      "median": 165,
+      "p95": 211.3,
+      "min": 155.6,
+      "max": 340.8
+    },
+    "scrollFrameMs": {
+      "n": 1023,
+      "median": 8.3,
+      "p95": 9.3,
+      "min": 7.3,
+      "max": 116.8,
+      "over16_7": 39,
+      "p99": 25.1
+    }
+  },
+  "size": {
+    "installers": {
+      "PingFloyd-0.12.0-mac-arm64.dmg": 111339146
+    },
+    "installed": {
+      "mac-arm64/Ping Floyd.app": 270723547
+    }
+  },
+  "latency": {
+    "what": "npm run latency: one-way, A sent to B received",
+    "exit": 0,
+    "runs": [
+      {
+        "mode": "voice",
+        "via": "mic",
+        "oneWayMs": 37.2,
+        "minMs": 37.1,
+        "maxMs": 37.3,
+        "bursts": 20,
+        "sent": 20,
+        "jitterBufferMs": 32.8
+      },
+      {
+        "mode": "voice",
+        "via": "mix",
+        "oneWayMs": 43.2,
+        "minMs": 43.2,
+        "maxMs": 58.7,
+        "bursts": 19,
+        "sent": 19,
+        "jitterBufferMs": 32.5
+      },
+      {
+        "mode": "music",
+        "via": "mic",
+        "oneWayMs": 49.5,
+        "minMs": 49.4,
+        "maxMs": 49.6,
+        "bursts": 20,
+        "sent": 20,
+        "jitterBufferMs": 36.7
+      },
+      {
+        "mode": "music",
+        "via": "mix",
+        "oneWayMs": 39.9,
+        "minMs": 39.8,
+        "maxMs": 40,
+        "bursts": 19,
+        "sent": 19,
+        "jitterBufferMs": 30
+      }
+    ]
+  },
+  "monitor": {
+    "what": "npm run monitor-latency: reported Listen latency, outputs only",
+    "exit": 0,
+    "outputs": [
+      {
+        "output": "system default",
+        "hint": "interactive",
+        "baseMs": 5.33,
+        "outputMs": 27,
+        "underruns": 0
+      },
+      {
+        "output": "system default",
+        "hint": "0",
+        "baseMs": 2.67,
+        "outputMs": 22,
+        "underruns": 0
+      }
+    ]
+  }
+}

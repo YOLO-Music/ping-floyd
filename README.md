@@ -202,6 +202,9 @@ In a hosted room, on the host's computer. On the official server, on its room se
 - **Voice doesn't connect but chat works:** the app retries a stuck call after 10 seconds. If it never connects, both networks block direct connections (some hotspots and offices do).
 - **Friends hear an echo of themselves:** someone isn't on headphones, or a Mac user shares with **Include computer sound** on.
 - **"Too many wrong passwords":** after 5 wrong tries the room ignores that computer for a minute.
+- **Windows: "Windows protected your PC" with no *Run anyway* button:** click **More info** first: the button only shows after it. Still none? *Smart App Control* or a work/school policy blocks every unsigned app; check *Windows Security → App & browser control → Smart App Control*.
+- **Mac: "Ping Floyd is damaged and can't be opened" or no *Open Anyway* button:** run `xattr -cr "/Applications/Ping Floyd.app"` in Terminal, then open it again.
+- **The warning came back after an update:** the app showed **Download** instead of **Restart to update** (its own update failed), so the new installer came through your browser. Do the one-time steps under [Install](#install) again.
 - **No screens listed when sharing (Mac):** allow Screen Recording for Ping Floyd in *System Settings → Privacy & Security*, then reopen the app.
 - **Hosting:** "Could not reach <address>" means the host's app is closed, someone isn't in the same tailnet, or Windows' firewall wasn't allowed (*Windows Security → Firewall & network protection → Allow an app through firewall*).
 

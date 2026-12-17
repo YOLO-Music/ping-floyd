@@ -102,7 +102,7 @@ pub(crate) struct Ring<const N: usize = RING> {
 /// pf-audio's meters, copied across ~200 times a second. Peaks are kept until the app reads them.
 #[repr(C)]
 pub(crate) struct SharedMeters {
-    strips: [[AtomicU32; 3]; MAX_STRIPS],
+    strips: [[AtomicU32; 4]; MAX_STRIPS],
     call_peak: AtomicU32,
     /// The same peak for the mixer's master meter: its own, because reading starts a peak over and the speaking
     /// rings (`call_peak`) would otherwise take what the meter should show, and the other way round.
@@ -199,11 +199,12 @@ impl<const N: usize> Ring<N> {
 impl SharedMeters {
     /// Adds a strip's levels read from pf-audio (which starts its peaks over on each read).
     pub(crate) fn put_strip(&self, strip: usize, level: Level) {
-        if let Some([peak, rms, input]) = self.strips.get(strip) {
+        if let Some([peak, rms, input, auto]) = self.strips.get(strip) {
             // a non-negative float's bits order like the float, so fetch_max keeps the highest
             peak.fetch_max(level.peak.to_bits(), Relaxed);
             rms.store(level.rms.to_bits(), Relaxed);
             input.fetch_max(level.input_peak.to_bits(), Relaxed);
+            auto.store(level.auto_db.to_bits(), Relaxed);
         }
     }
 
@@ -215,11 +216,12 @@ impl SharedMeters {
 
     /// A strip's levels; reading starts its peaks over.
     pub(crate) fn strip(&self, strip: usize) -> Option<Level> {
-        let [peak, rms, input] = self.strips.get(strip)?;
+        let [peak, rms, input, auto] = self.strips.get(strip)?;
         Some(Level {
             peak: f32::from_bits(peak.swap(0, Relaxed)),
             rms: f32::from_bits(rms.load(Relaxed)),
             input_peak: f32::from_bits(input.swap(0, Relaxed)),
+            auto_db: f32::from_bits(auto.load(Relaxed)),
         })
     }
 
