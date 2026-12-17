@@ -1,0 +1,33 @@
+// The web shell (ADR-012): Svelte 5 over pf-wasm, built by build.mjs into dist/ as one script, one stylesheet and the
+// .wasm. Svelte and Vite come from the repo root's node_modules (the old app's, until the merge).
+import fs from 'node:fs';
+import path from 'node:path';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+
+const here = import.meta.dirname;
+const stamp = process.env.PF_BUILD;
+
+export default {
+  root: here,
+  logLevel: 'warn',
+  build: {
+    outDir: path.join(here, 'dist'),
+    emptyOutDir: true,
+    modulePreload: false,
+    assetsInlineLimit: 0 // the .wasm stays its own file: streamed and compiled while it downloads
+  },
+  plugins: [
+    svelte(),
+    {
+      name: 'stamp-build',
+      transformIndexHtml: (html) => (stamp ? html.replace('<meta name="build" content="dev">', `<meta name="build" content="${stamp.replace(/[^\w.-]/g, '')}">`) : html)
+    },
+    {
+      // a .wasm-bindgen glue that's missing means build.mjs wasn't run
+      name: 'need-pkg',
+      buildStart() {
+        if (!fs.existsSync(path.join(here, 'src/pkg/pf_wasm.js'))) throw new Error('src/pkg is missing: run node apps/web/build.mjs');
+      }
+    }
+  ]
+};

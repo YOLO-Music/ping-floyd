@@ -13,6 +13,8 @@ getrandom = "0.4"
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 fancy-regex = "0.21"
 pf-proto = { path = "../pf-proto" }
+# the jam room's Export: the mixdown and the WAV and MP3 writers
+pf-files = { path = "../pf-files" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sha2 = { version = "0.11", default-features = false }
