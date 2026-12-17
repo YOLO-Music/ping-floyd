@@ -116,8 +116,7 @@ fn pick(o: &EngineOpen, backend: BackendKind) -> InputPick {
         browser_mics: Vec::new(),
         friends_output: String::new(),
         sample_rate: 48_000,
-        // shortcut: 128 frames; the buffer picker lands with device settings
-        buffer: 128,
+        buffer: o.buffer,
         inputs: o.inputs,
         outputs: o.outputs,
     }
@@ -258,6 +257,12 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
                 .collect(),
         )),
         Notice::Engine(EngineEvent::Failed { what, .. }) if what == "devices" => Some(MixerCommand::Devices(vec![])),
+        Notice::Engine(EngineEvent::Opened {
+            reported_latency_frames,
+            sample_rate,
+        }) => Some(MixerCommand::Reported(reported_latency_frames.filter(|f| *f > 0).map(
+            |f| u32::try_from(u64::from(f) * 48_000 / u64::from(sample_rate.max(1))).unwrap_or(u32::MAX),
+        ))),
         Notice::Engine(EngineEvent::RoundTrip { frames }) => Some(MixerCommand::Measured(Ok(frames))),
         Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
             Some(MixerCommand::Measured(Err(reason)))
@@ -396,6 +401,11 @@ impl Engine {
         if let (Some(request), Some(c)) = (request, self.client()) {
             c.send(&request);
         }
+    }
+
+    /// Device callbacks missed since the stream opened (0 with no engine); a reopen starts it over.
+    pub fn dropouts(&self) -> u64 {
+        self.client().map_or(0, |c| c.dropouts())
     }
 
     /// The meters' levels for `strips` strips; silence with no engine.
@@ -606,6 +616,7 @@ mod tests {
             shared: false,
             inputs: 8,
             outputs: 2,
+            buffer: 128,
         });
         let Some(Request::OpenInput { input }) = to_request(&open, &found(), BackendKind::Null) else {
             panic!()

@@ -135,6 +135,11 @@ pub struct MixerWindow {
     pub(crate) looks: bool,
     /// What the last strip move said, for screen readers.
     moved: Option<String>,
+    /// Dropouts the engine counted since the window opened, the engine's last raw count, and how many were
+    /// acknowledged (a tap on the warning).
+    drops: (u64, u64, u64),
+    /// "What is Low latency?" is open.
+    help_low: bool,
     /// The shell, so push-to-talk works while this window has the focus.
     pub(crate) ptt: Option<WeakEntity<crate::views::Shell>>,
     /// The lane's scroll, so a drag at its edge can move it.
@@ -302,6 +307,8 @@ impl MixerWindow {
             scenes: None,
             looks: false,
             moved: None,
+            drops: (0, 0, 0),
+            help_low: false,
             ptt: None,
             lane: gpui::ScrollHandle::new(),
             mute_audio: w.mute_audio,
@@ -475,6 +482,10 @@ impl MixerWindow {
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
         self.master.feed(levels.call, now, calm);
         self.reduction = levels.protect_db;
+        let raw = self.engine.dropouts();
+        // a reopened stream counts from 0 again: what it has now is all new
+        self.drops.0 += if raw >= self.drops.1 { raw - self.drops.1 } else { raw };
+        self.drops.1 = raw;
         cx.notify();
     }
 
@@ -838,6 +849,19 @@ impl MixerWindow {
                     .role(Role::Status)
                     .text_color(rgb(pal().muted))
                     .child(t)
+            }))
+            .children((self.drops.0 > self.drops.2).then(|| {
+                let n = self.drops.0 - self.drops.2;
+                chip(
+                    "dropouts",
+                    format!("{n} audio dropouts: the buffer was too small for this computer. Tap to clear"),
+                    format!("{n} dropouts"),
+                )
+                .text_color(rgb(AMBER))
+                .on_click(cx.listener(|m, _, _, cx| {
+                    m.drops.2 = m.drops.0;
+                    cx.notify();
+                }))
             }))
             .child(div().text_color(rgb(pal().muted)).child("Device"))
             .child(devices)

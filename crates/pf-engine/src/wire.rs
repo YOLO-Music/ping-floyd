@@ -333,6 +333,8 @@ pub enum EngineEvent {
     Opened {
         /// What its driver reports as input plus output latency, if anything.
         reported_latency_frames: Option<u32>,
+        /// The rate those frames are at, in hertz.
+        sample_rate: u32,
     },
     /// Which device an open picked and how it runs, for "Running on …"; `Opened` follows.
     Picked {

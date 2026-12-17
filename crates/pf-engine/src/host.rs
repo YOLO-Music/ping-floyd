@@ -589,6 +589,7 @@ impl Host {
                 });
                 self.emit(&EngineEvent::Opened {
                     reported_latency_frames,
+                    sample_rate: rate,
                 });
                 self.build_all();
                 for k in 0..AUX {
@@ -1107,6 +1108,7 @@ impl Host {
             self.shared
                 .meters
                 .put_protect(if self.protect { reduction } else { 0.0 });
+            self.shared.meters.put_dropouts(run.stream.stats().dropouts);
             stopped = Stopped::of(&*run.stream).map(|s| (s, run.name.clone(), run.api));
         }
         for e in &events {

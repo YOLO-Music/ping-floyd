@@ -233,6 +233,10 @@ pub enum MixerCommand {
         path: String,
         refused: Option<String>,
     },
+    /// The driver's reported latency (input plus output) in frames at 48 kHz, or `None` if it reports nothing.
+    Reported(Option<u32>),
+    /// Open the device with this many frames per callback (64, 128 or 256).
+    Buffer(u32),
     /// The device couldn't open, or stopped by itself (in the user's words): closed until an input changes.
     DeviceProblem(String),
     /// A round trip in frames (`None`: no click came back), or why it couldn't be measured.
@@ -415,7 +419,12 @@ pub struct EngineOpen {
     pub inputs: u16,
     /// Output channels to open: the device's own, up to 8 (friends and Hear play on a pair of them).
     pub outputs: u16,
+    /// Frames per callback: one of [`BUFFERS`].
+    pub buffer: u32,
 }
+
+/// The buffer sizes the picker offers (frames at 48 kHz): smaller is lower latency and less forgiving.
+pub const BUFFERS: [u32; 3] = [64, 128, 256];
 
 /// What the engine said of the device, for its strip.
 #[derive(Clone, Debug, Default)]
@@ -427,6 +436,8 @@ struct Device {
     running: Option<String>,
     problem: Option<String>,
     round_trip: Option<String>,
+    /// What the driver reports (input plus output), once the engine opened the device.
+    latency: Option<String>,
 }
 
 /// A saved input, mixer.js's fields; the ones the mixer doesn't use yet ride along in `rest`.
@@ -571,6 +582,8 @@ pub struct Mixer {
     device: Device,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
+    /// Frames per callback the device opens with. Saved under `buffer`.
+    buffer: u32,
     /// Where friends and Hear play: the device picked (its id), if not the one the strips run on. Saved.
     output_pick: Option<String>,
     output_problem: Option<String>,
@@ -646,6 +659,11 @@ impl Mixer {
             app_problems: Default::default(),
             sent: Sent::default(),
             held: (false, false, false),
+            buffer: st
+                .get("buffer")
+                .and_then(|b| b.parse().ok())
+                .filter(|b| BUFFERS.contains(b))
+                .unwrap_or(128),
             scenes: Vec::new(),
             presets: Vec::new(),
             last_scene: None,
@@ -924,6 +942,14 @@ impl Mixer {
     fn apply_one(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         use MixerCommand as C;
         let out = match cmd {
+            C::Buffer(b) => {
+                if !BUFFERS.contains(&b) || b == self.buffer {
+                    return vec![];
+                }
+                self.buffer = b;
+                st.set("buffer", &b.to_string());
+                return self.reopen();
+            }
             C::Protect(on) => {
                 self.protect = on;
                 st.set("protect", if on { "on" } else { "off" });
@@ -939,6 +965,7 @@ impl Mixer {
             | C::Jam(_)
             | C::Measure
             | C::Picked { .. }
+            | C::Reported(_)
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
             C::Devices(_)
@@ -1114,6 +1141,10 @@ impl Mixer {
                 };
                 vec![]
             }
+            C::Reported(frames) => {
+                self.device.latency = frames.map(|f| format!("Driver latency {:.1} ms", f64::from(f) / 48.0));
+                vec![]
+            }
             C::Measured(r) => {
                 self.device.round_trip = Some(match r {
                     // the engine runs at 48 kHz (ADR-013)
@@ -1142,6 +1173,7 @@ impl Mixer {
             shared: !self.strips[lead].low_latency(),
             inputs: self.open_inputs(),
             outputs: self.open_outputs(),
+            buffer: self.buffer,
         };
         Some((lead, open))
     }

@@ -342,6 +342,11 @@ impl Client {
         self.shared.meters.protect_reduction_db()
     }
 
+    /// Callbacks the device stream has missed (or the OS reported glitches) since it opened; a reopen starts over.
+    pub fn dropouts(&self) -> u64 {
+        self.shared.meters.dropouts()
+    }
+
     /// Frames of call audio dropped because nobody read the call bus in time.
     pub fn call_dropped_frames(&self) -> u64 {
         self.shared.call.dropped_frames()

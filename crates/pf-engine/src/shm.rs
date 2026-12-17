@@ -110,6 +110,8 @@ pub(crate) struct SharedMeters {
     monitor_peak: AtomicU32,
     /// Protect's largest gain reduction, as a positive dB figure (bits order like the float).
     protect_reduction: AtomicU32,
+    /// The device stream's dropouts since it opened (the engine writes it; the mixer's warning reads it).
+    dropouts: AtomicU64,
 }
 
 impl<const N: usize> Ring<N> {
@@ -239,6 +241,14 @@ impl SharedMeters {
             .fetch_max((-reduction_db).max(0.0).to_bits(), Relaxed);
     }
 
+    pub(crate) fn put_dropouts(&self, n: u64) {
+        self.dropouts.store(n, Relaxed);
+    }
+
+    pub(crate) fn dropouts(&self) -> u64 {
+        self.dropouts.load(Relaxed)
+    }
+
     /// Protect's largest gain reduction since the last read, dB (≤ 0); reading starts it over.
     pub(crate) fn protect_reduction_db(&self) -> f32 {
         -f32::from_bits(self.protect_reduction.swap(0, Relaxed))
@@ -268,6 +278,7 @@ mod tests {
             call_view: 0.into(),
             monitor_peak: 0.into(),
             protect_reduction: 0.into(),
+            dropouts: 0.into(),
         };
         m.put_buses(0.5, 0.0);
         assert!((m.call_peak() - 0.5).abs() < f32::EPSILON, "the speaking rings read it");
