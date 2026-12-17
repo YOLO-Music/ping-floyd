@@ -129,7 +129,7 @@
             </div>
             <p class="hint">Friends hear silence while you are quieter than the line on the meter.</p>
           {/if}
-            <button class="toggle" aria-pressed={mixer.solo} onclick={() => setMix({ solo: !mixer.solo })}><Icon name="ear" /> Solo</button>
+          <button class="toggle" aria-pressed={mixer.solo} onclick={() => setMix({ solo: !mixer.solo })}><Icon name="ear" /> Solo</button>
           </div>
         {/if}
         <div class="row actions">

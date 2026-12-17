@@ -274,7 +274,7 @@ export function setRider(db) {
 /** The mixer's own settings, each kept and applied live (the graph in mic-chain.js; none of them rebuilds the sent track). */
 export function setMix(patch) {
   Object.assign(mixer, patch);
-  for (const [k, v] of Object.entries(patch)) if (k === 'gate') put('gate', v ? 'on' : 'off'); else if (k === 'protect') put('protect', v ? 'on' : 'off'); else if (k === 'send') put('send', v ? 'on' : 'off'); else if (['pan', 'threshold'].includes(k)) put(k, v);
+  for (const [k, v] of Object.entries(patch)) if (['gate', 'protect', 'send'].includes(k)) put(k, v ? 'on' : 'off'); else if (['pan', 'threshold'].includes(k)) put(k, v);
   chain.set({ pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, listen: mixer.listen, solo: mixer.solo, send: mixer.send });
 }
 /** The mic's RMS now, 0 to 1, after the gain (what the auto level rides). */

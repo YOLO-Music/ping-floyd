@@ -15,6 +15,7 @@ let g = null; // { ctx, mic, track, nodes… }
 let building = null;
 let via = false; // the sent track is the graph's
 
+// shortcut: until the graph is built (a reload with Send off, or a browser that can't build it) the raw mic is sent; fix if Send needs a hard guarantee
 const needed = () => want.trim !== 0 || want.gate || want.pan !== 0 || !want.send; // Send off silences the sent track: it needs the graph
 const active = () => needed() || want.listen || want.solo || want.awake;
 
