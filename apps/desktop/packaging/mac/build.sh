@@ -52,5 +52,6 @@ for code in "$app" "$app/Contents/MacOS/pf-engine"; do # the engine opens the de
   if grep -q allow-dyld <<<"$ents"; then echo "DYLD variables must stay blocked" >&2; exit 1; fi
 done
 # It starts from the bundle: no arguments is a usage error, not a crash or a missing library.
-if "$app/Contents/MacOS/pf-engine" 2>&1 | grep -q -- '--shm is required'; then :; else echo "pf-engine didn't start" >&2; exit 1; fi
+started=$("$app/Contents/MacOS/pf-engine" 2>&1 || true)
+grep -q -- '--shm is required' <<<"$started" || { echo "pf-engine didn't start: $started" >&2; exit 1; }
 echo "ok: $out/PingFloydNext-$version.dmg"
