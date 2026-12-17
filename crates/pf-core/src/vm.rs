@@ -319,6 +319,7 @@ pub enum Event {
     /// The jam room's: an engine command, the layout to keep, a song we made opened.
     Jam(crate::jam::state::JamEvent),
     /// A board sound to play now (from us or a friend in our voice channel). Already skipped while we're out of voice
-    /// or deafened, and when it's from someone muted for us; never shown in chat.
+    /// or deafened, and when it's from someone muted for us; never shown in chat. The player still skips friends' sounds
+    /// (`from` isn't `RoomVm.me`) while the "sounds from friends" switch (`soundBoard`) is off.
     Sound { from: MemberId, name: String, url: String },
 }

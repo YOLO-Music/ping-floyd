@@ -54,7 +54,7 @@ async fn the_board_its_search_and_a_tap_go_through_the_room() {
     core.commands.send(Command::PlaySound { url: AIR.into() }).unwrap();
     assert_eq!(next_json(&mut s).await, json!({"t":"sound","url":AIR}));
 
-    core.commands.send(Command::Sounds { q: "bruh".into() }).unwrap();
+    core.commands.send(Command::Sounds { q: " Bruh ".into() }).unwrap();
     assert_eq!(next_json(&mut s).await, json!({"t":"sounds","q":"bruh"}));
     assert!(
         core.room
@@ -82,6 +82,9 @@ async fn the_board_its_search_and_a_tap_go_through_the_room() {
         .sounds
         .clone();
     assert_eq!(r.unwrap().results[0].name, "bruh");
+    // under 2 characters asks for the top list, as today
+    core.commands.send(Command::Sounds { q: "b".into() }).unwrap();
+    assert_eq!(next_json(&mut s).await, json!({"t":"sounds","q":""}));
 
     let add = BoardReq::Add {
         name: "bruh".into(),
