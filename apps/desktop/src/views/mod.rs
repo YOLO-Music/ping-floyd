@@ -3,6 +3,7 @@
 pub mod call_model;
 pub mod call_view;
 mod chat;
+pub mod ears;
 mod join;
 mod overlay;
 mod room;
@@ -26,6 +27,7 @@ use pf_core::{ChatVm, Command, Event, JoinRequest, PeopleVm, Phase, Problem, Roo
 use pf_proto::{ErrorCode, Ms, Reply};
 use tokio::sync::{mpsc, watch};
 
+use crate::mixer::{MixerWindow, MixerWiring};
 use crate::rooms::{Saved, address_error, is_room, room_url};
 use crate::update::{UpdateState, Updater};
 use crate::widgets::TextInput;
@@ -45,6 +47,8 @@ pub struct Wiring {
     pub people: watch::Receiver<PeopleVm>,
     /// One-off things (toasts).
     pub events: mpsc::UnboundedReceiver<Event>,
+    /// The mixer's task and the app's engine.
+    pub mixer: MixerWiring,
     /// Screen share and camera.
     pub share: pf_core::ShareCore,
     /// Their previews.
@@ -227,6 +231,11 @@ pub struct Shell {
     dialog: crate::widgets::a11y::FocusRule,
     announcer: crate::widgets::a11y::Announcer,
     exit_after_first_frame: bool,
+    mixer: MixerWiring,
+    /// The mixer's own window while it's open.
+    mixer_window: Option<gpui::WindowHandle<MixerWindow>>,
+    /// Its window is on its way: a second click waits for it instead of opening two.
+    mixer_opening: bool,
 }
 
 impl Shell {
@@ -364,6 +373,9 @@ impl Shell {
             dialog: crate::widgets::a11y::FocusRule::new(cx),
             announcer: crate::widgets::a11y::Announcer::default(),
             exit_after_first_frame: w.exit_after_first_frame,
+            mixer: w.mixer,
+            mixer_window: None,
+            mixer_opening: false,
         };
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
@@ -570,6 +582,32 @@ impl Shell {
         self.list.scroll_to_end();
         self.list.set_follow_mode(gpui::FollowMode::Tail);
         cx.notify();
+    }
+
+    /// The Mixer button: opens the mixer in its own window, or closes it when it's open (parity, 0.5.6).
+    fn toggle_mixer(&mut self, cx: &mut Context<Self>) {
+        if let Some(h) = self.mixer_window.take()
+            && h.update(cx, |_, window, _| window.remove_window()).is_ok()
+        {
+            return;
+        }
+        if self.mixer_opening {
+            return;
+        }
+        self.mixer_opening = true;
+        let opening = crate::mixer::open(self.mixer.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |s, _| {
+                s.mixer_opening = false;
+                match opened {
+                    Ok(h) => s.mixer_window = Some(h),
+                    Err(e) => tracing::warn!("opening the mixer: {e:#}"),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 

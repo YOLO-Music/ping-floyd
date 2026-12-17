@@ -10,8 +10,11 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22.1"
 pf-capture = { path = "../../crates/pf-capture" }
 pf-core = { path = "../../crates/pf-core" }
+pf-engine = { path = "../../crates/pf-engine" }
+pf-plugins = { path = "../../crates/pf-plugins" }
 pf-proto = { path = "../../crates/pf-proto" }
 # the jam room's Export: the decoder and writers; rubato brings imports to 48 kHz
 pf-files = { path = "../../crates/pf-files" }

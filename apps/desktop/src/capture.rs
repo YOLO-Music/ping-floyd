@@ -55,14 +55,25 @@ pub fn desktop_capture(fake: bool) -> (DesktopCapture, Previews) {
 /// A running capture: dropping it stops the capture and its preview.
 pub struct Live {
     stop: Arc<AtomicBool>,
-    _running: Option<pf_capture::Running>,
+    running: Option<pf_capture::Running>,
     // shortcut: the share's sound is captured but not sent until the calls take it (#994).
-    _sound: Option<pf_capture::AudioStream>,
+    sound: Option<pf_capture::AudioStream>,
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        let (running, sound) = (self.running.take(), self.sound.take());
+        if running.is_none() && sound.is_none() {
+            return; // the fake: nothing to stop
+        }
+        // the OS stop blocks (up to seconds): tell the core's 2 workers so the room keeps going. Not spawn_blocking:
+        // the camera must be closed before the next one opens.
+        let multi = tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+        if multi {
+            tokio::task::block_in_place(|| drop((running, sound)));
+        }
     }
 }
 
@@ -156,8 +167,8 @@ impl Capture for DesktopCapture {
         let ended = pump(video.frames, self.screen.clone(), stop.clone(), false)?;
         let live = Live {
             stop,
-            _running: Some(video.running),
-            _sound: sound,
+            running: Some(video.running),
+            sound,
         };
         Ok((Started { live, ended }, sound_error))
     }
@@ -194,8 +205,8 @@ impl Capture for DesktopCapture {
         Ok(Started {
             live: Live {
                 stop,
-                _running: Some(video.running),
-                _sound: None,
+                running: Some(video.running),
+                sound: None,
             },
             ended,
         })
@@ -262,16 +273,11 @@ fn preview_bgra(
     let step = width.div_ceil(PREVIEW_WIDTH).max(1) as usize;
     let (w, h) = ((width as usize) / step, (height as usize) / step);
     let (width, height, stride) = (width as usize, height as usize, stride as usize);
-    let (bytes_per_px, needed) = if nv12 {
-        (1, stride * height + stride * height.div_ceil(2))
-    } else {
-        (4, stride * height)
-    };
     // NV12's chroma pairs round an odd width up
-    let row = if nv12 {
-        width.next_multiple_of(2)
+    let (row, needed) = if nv12 {
+        (width.next_multiple_of(2), stride * height + stride * height.div_ceil(2))
     } else {
-        width * bytes_per_px
+        (width * 4, stride * height)
     };
     if w == 0 || h == 0 || stride < row || px.len() < needed {
         return None;
@@ -390,8 +396,8 @@ mod fake {
         Ok(Started {
             live: Live {
                 stop,
-                _running: None,
-                _sound: None,
+                running: None,
+                sound: None,
             },
             ended,
         })
@@ -438,6 +444,23 @@ mod tests {
         assert!(
             preview_bgra(3, 2, 3, &[0; 9], true, false).is_none(),
             "odd NV12 width needs an even stride"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_preview_thread_ends_with_its_capture_or_when_stopped() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<VideoFrame>(1);
+        let ended = pump(rx, watch::channel(None).0, Arc::default(), false).unwrap();
+        drop(tx); // the window closed: the capture ends by itself
+        assert!(ended.await.is_err());
+
+        let (_tx, rx) = std::sync::mpsc::sync_channel::<VideoFrame>(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let ended = pump(rx, watch::channel(None).0, stop.clone(), false).unwrap();
+        stop.store(true, Ordering::Release);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), ended).await.is_ok(),
+            "stopped within its 200 ms poll"
         );
     }
 
