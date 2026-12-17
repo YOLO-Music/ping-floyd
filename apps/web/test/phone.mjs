@@ -265,6 +265,13 @@ try {
   // the fake mic beeps, so the friend's ring lights (CallVm.speaking) and no tile still says Connecting…
   check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000));
   check('a connected friend no longer says Connecting…', await b.evaluate(`return !$$('.tile').some((t) => t.textContent.includes('Connecting'))`));
+  // the packet-loss hint (pf-core's rule on pf-wasm's getStats feed): a fake report says every friend's receiver lost 20%
+  // of our audio; five polls (10 s) later the quiet chip suggests High, and one good poll clears it
+  check('web call: getStats is polled calmly and no hint shows on a clean call', await b.evaluate(`let n = 0; const o = RTCPeerConnection.prototype.getStats; RTCPeerConnection.prototype.getStats = function (...x) { n++; return o.apply(this, x); }; await new Promise((r) => setTimeout(r, 4500)); RTCPeerConnection.prototype.getStats = o; return n >= 1 && n <= 4 && !$('.loss-hint')`));
+  await b.evaluate(`window.__realStats = RTCPeerConnection.prototype.getStats; RTCPeerConnection.prototype.getStats = async () => new Map([['r', { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0.2, roundTripTime: 0.05 }]])`);
+  check('web call: five lossy polls show the chip "losing packets: try High." (round trip in its tooltip)', await b.until(`return $('.loss-hint')?.textContent.trim() === 'Audio to friends is losing packets: try High.' && $('.loss-hint').title === 'Round trip to friends: 50 ms'`, 25000), await b.evaluate(`return $('.loss-hint')?.outerHTML ?? 'none'`));
+  await b.evaluate(`RTCPeerConnection.prototype.getStats = window.__realStats`);
+  check('web call: a good poll clears the chip', await b.until(`return !$('.loss-hint')`, 15000));
   // the camera (a fake device only): A turns it on, B sees A's tile show a video with frames; off, it goes
   await a.tap('.voice-bar .cam');
   check('Camera on: A shows its own preview, B receives the camera', (await a.until(`return !!$('.tile video.mine')`)) && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000)));
@@ -570,7 +577,7 @@ try {
   // song notes and markers (#1168): added at the playhead, replied to, resolved, shared; markers jump, rename, delete
   const noteSend = async (text) => (await fill(a, '.notes form input', text), a.evaluate(`$('.notes form').requestSubmit()`));
   await noteSend('check the @ann intro');
-  check('Notes: a note added at the playhead shows with its bar, under Open', await a.until(`return /check the @ann intro/.test($('.note-list').textContent) && /bar 1, 0:/.test($('.note').textContent) && /1 open/.test($('.notes h3').textContent)`, 10000), await a.evaluate(`return $('.notes')?.textContent.slice(0, 160)`));
+  check('Notes: a note added at the playhead shows with its bar, under Open', await a.until(`return /check the @ann intro/.test($('.note-list').textContent) && /bar 1, 0:/.test($('.note').textContent) && /1 open/.test($$('.notes h3')[1].textContent)`, 10000), await a.evaluate(`return $('.notes')?.textContent.slice(0, 160)`));
   await clickText(a, '.notes .chip', 'Reply');
   await noteSend('on it');
   check('Notes: a reply shows under the note', await a.until(`return /on it/.test($('.note .reply')?.textContent ?? '')`, 10000));
@@ -579,12 +586,17 @@ try {
   await clickText(a, '.notes .segment button', 'Mine');
   check('Notes: Mine lists your own, and Edit changes it', await a.until(`return !!$('.note')`) && (await clickText(a, '.notes .chip', 'Edit'), await noteSend('check the @ann intro, again'), await a.until(`return /again/.test($('.note-text')?.textContent ?? '') && /edited/.test($('.note')?.textContent ?? '')`, 10000)));
   await clickText(a, '.note .chip', 'Resolve');
-  check('Notes: Resolve takes it off Open (0 open) and onto Resolved', await a.until(`return /0 open/.test($('.notes h3').textContent)`, 10000) && (await clickText(a, '.notes .segment button', 'Resolved'), await a.until(`return /again/.test($('.note.done')?.textContent ?? '') && /resolved by ann/.test($('.note.done').textContent)`)));
+  check('Notes: Resolve takes it off Open (0 open) and onto Resolved', await a.until(`return /0 open/.test($$('.notes h3')[1].textContent)`, 10000) && (await clickText(a, '.notes .segment button', 'Resolved'), await a.until(`return /again/.test($('.note.done')?.textContent ?? '') && /resolved by ann/.test($('.note.done').textContent)`)));
   await clickText(a, '.note .chip', 'Reopen');
   await clickText(a, '.notes .segment button', 'Open');
   await a.until(`return !!$('.note')`);
   await click(a, '.note [aria-label="Share this spot in the song\'s chat"]');
-  check('Share this spot: a 📍 jam:<song>@<bar> line goes to the song chat', await a.until(`return /📍.*jam:[^ ]+@1/.test($('.song-chat').textContent)`, 10000), await a.evaluate(`return $('.song-chat').textContent.slice(-120)`));
+  check('Share this spot: a 📍 jam:<song>@<bar> line (shown as an Open at bar chip) goes to the song chat', await a.until(`return /📍.*Open at bar 1/.test($('.song-chat').textContent)`, 10000), await a.evaluate(`return $('.song-chat').textContent.slice(-120)`));
+  // the song's lyrics: plain text with its line breaks, never markup
+  await click(a, '[aria-label="Edit the lyrics"]');
+  await a.evaluate(`const t = $('[aria-label="Song lyrics"]'); t.value = 'Verse <b id=lyr>one</b>\\nC  G  Am'; t.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await clickText(a, '.lyrics .chip', 'Save');
+  check('Lyrics: saved to the song, line breaks kept, tags shown as text', await a.until(`const p = $('.lyrics-text'); return !!p && p.textContent === 'Verse <b id=lyr>one</b>\\nC  G  Am' && !$('#lyr')`, 10000), await a.evaluate(`return $('.lyrics-text')?.textContent ?? 'none'`));
   await click(a, '[aria-label="Add a marker at the playhead"]');
   check('Markers: one at the playhead, named Marker 1, on a bar', await a.until(`return /Marker 1/.test($('.marker')?.textContent ?? '') && /bar 1/.test($('.marker').textContent)`, 10000));
   await click(a, '[aria-label="Rename Marker 1"]');
@@ -602,6 +614,14 @@ try {
   check('Notes: delete asks first, then it goes', await a.until(`return !$('.note') && /No open notes/.test($('.notes').textContent)`, 10000));
   await click(a, '.song-head button');
   check('Back again: Close, the list is back', await a.until(`return !!$('.songs') && !$('.song')`));
+  // a `jam:<song>@<bar>` link in a text channel opens that song with the playhead at the bar
+  await a.evaluate(`$$('.tabs .tab')[0].click()`);
+  await a.until(`return !!$('.composer input')`);
+  await a.evaluate(`const i = $('.composer input'); i.value = 'listen jam:${fixture.id}@2 please'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check('jam link: the message shows an "Open at bar 2" chip', await a.until(`return $$('.msg .chip').some((c) => c.textContent.trim() === 'Open at bar 2')`, 10000));
+  await a.evaluate(`$$('.msg .chip').find((c) => c.textContent.trim() === 'Open at bar 2').click()`);
+  check('jam link: tapping it opens the song on the Jams tab with the playhead at bar 2 (100 bpm: 2.4 s)', await a.until(`return !!$('.song') && Math.abs(parseFloat($('.playhead').value) - 2.4) < 0.1`, 15000), await a.evaluate(`return $('.playhead')?.value ?? 'no song'`));
+  await click(a, '.song-head button');
   // scheduled jams: a phone schedules, a computer answers
   await click(a, '.schedule h3 button');
   await a.until(`return !!$('.event-form')`);

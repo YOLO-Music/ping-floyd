@@ -150,6 +150,8 @@ pub struct Song {
     pub name: String,
     pub bpm: f64,
     pub beats: f64,
+    /// The song's lyrics / chords text (`edit`'s `text`).
+    pub text: String,
     pub tracks: Vec<Track>,
     pub notes: Vec<Note>,
     pub marks: Vec<Marker>,
@@ -324,6 +326,7 @@ impl Song {
                 .and_then(Value::as_f64)
                 .filter(|b| *b > 0.0)
                 .unwrap_or(4.0),
+            text: s(v, "text"),
             tracks,
             notes,
             marks,
