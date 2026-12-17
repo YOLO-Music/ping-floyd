@@ -133,8 +133,10 @@ fn main() -> anyhow::Result<()> {
         pf_desktop::views::bind_shortcut_keys(cx);
         pf_desktop::platform::set_app_menu(cx);
         pf_desktop::widgets::a11y::apply_reduced_motion(cx);
-        // macOS keeps an app alive with no window, and the Store would stay in the room: closing the window quits (Windows does
-        // this already). shortcut: no tray yet; when one lands, closing hides the window and Quit is the tray's.
+        // the Mac: started as a login item, the app starts hidden (the menu bar icon or the Dock brings it back)
+        let hidden = pf_desktop::platform::launched_at_login();
+        // macOS keeps an app alive with no window, and the Store would stay in the room: once the main window really
+        // closes (Close button quits, or no tray yet on Windows), the app quits
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -181,7 +183,11 @@ fn main() -> anyhow::Result<()> {
             bench_log: args.bench_log,
             exit_after_first_frame: args.exit_after_first_frame,
         };
-        let opening = cx.open_window(opts, move |_, cx| cx.new(|cx| Shell::new(wiring, cx)));
+        let opening = cx.open_window(opts, move |window, cx| {
+            let shell = cx.new(|cx| Shell::new(wiring, cx));
+            Shell::attach_window(&shell, window, cx); // the close button and the tray (#1082)
+            shell
+        });
         // the window opens on a task: a failure must end the process, not leave it running without a window
         cx.spawn(async move |cx| {
             let window = match opening.await {
@@ -193,6 +199,9 @@ fn main() -> anyhow::Result<()> {
                     return;
                 }
             };
+            if hidden {
+                cx.update(pf_desktop::platform::hide_app);
+            }
             // the Mac: a second launch asks this copy to show itself
             let Some(mut shows) = shows else { return };
             while shows.recv().await.is_some() {
@@ -200,7 +209,9 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
-        cx.activate(true);
+        if !hidden {
+            cx.activate(true);
+        }
     });
     if failed.load(Ordering::SeqCst) {
         return Err(anyhow!("could not open the window"));

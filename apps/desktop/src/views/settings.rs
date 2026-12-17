@@ -102,7 +102,7 @@ fn choice(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bo
 }
 
 impl Shell {
-    fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
+    pub(super) fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
         f(&mut self.prefs);
         palette::apply(self.prefs.theme(), self.prefs.accent_rgb(), self.os_dark);
         if let Err(e) = crate::prefs::save(&self.settings, &self.prefs) {
@@ -399,16 +399,7 @@ impl Shell {
                 "Start with the computer",
                 "Launches hidden in the tray when you sign in.",
                 pr.start_with_computer,
-                click(this, |s, cx| {
-                    let on = !s.prefs.start_with_computer;
-                    match crate::autostart::set(on) {
-                        Ok(()) => s.set_prefs(|p| p.start_with_computer = on, cx),
-                        Err(e) => {
-                            s.notice = Some(format!("Couldn't change it: {e}"));
-                            cx.notify();
-                        }
-                    }
-                }),
+                click(this, Self::toggle_start_with_computer),
             ));
         if cfg!(target_os = "macos") {
             c = c
@@ -417,15 +408,22 @@ impl Shell {
                     "Show in menu bar",
                     "The menu bar icon with the unread count.",
                     pr.show_menu_bar,
-                    click(this, |s, cx| s.set_prefs(|p| p.show_menu_bar = !p.show_menu_bar, cx)),
+                    click(this, Self::toggle_menu_bar),
                 ))
                 .child(switch(
                     "dock-icon",
                     "Show Dock icon",
                     "Off: Ping Floyd lives in the menu bar.",
                     pr.show_dock_icon,
-                    click(this, |s, cx| s.set_prefs(|p| p.show_dock_icon = !p.show_dock_icon, cx)),
+                    click(this, Self::toggle_dock_icon),
                 ));
+            if !pr.show_dock_icon {
+                // macOS may still show the app among the Dock's suggested and recent apps (#628)
+                c = c.child(
+                    quiet("dock-settings", "Desktop & Dock settings")
+                        .on_click(click(this, |_, cx| cx.open_url(crate::platform::DOCK_SETTINGS_URL))),
+                );
+            }
         }
         let call = &self.room.call;
         let off = call.instruments_off;

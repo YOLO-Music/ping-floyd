@@ -75,6 +75,11 @@ impl NotifyUi {
         }
     }
 
+    /// The unread mark last put on the Dock (the tray shows it too).
+    pub fn badge(&self) -> Option<platform::Badge> {
+        self.badge
+    }
+
     /// The window is in the background (or hidden): chat on screen doesn't count as read.
     pub fn away(&self) -> bool {
         self.core.view.away
@@ -213,9 +218,7 @@ impl Shell {
                 self.open_dm(with, cx);
             }
         }
-        if let Some(h) = self.notify_ui.window {
-            cx.defer(move |cx| drop(h.update(cx, |_, w, _| w.activate_window())));
-        }
+        self.show_main(cx); // from the tray too
         cx.notify();
     }
 
