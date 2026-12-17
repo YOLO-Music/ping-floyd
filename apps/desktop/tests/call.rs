@@ -172,3 +172,42 @@ async fn two_next_clients_hear_each_other_through_their_engines() {
     b.commands.send(Command::SetVoice(None)).unwrap();
     until(&mut a.call.speaking, 10, |s| !s.contains(&b_id)).await;
 }
+
+/// The manual cross-app call (#978): Next as `next` against today's app in a muted headless Chrome (its web build, served
+/// by the same local `wrangler dev`), driven from the other side by hand or a CDP script. `PF_CROSS_PORT` is wrangler's
+/// port and `PF_CROSS_ROOM` the room. Next hears today's app, follows its Mute (off, then on), then mutes itself for
+/// 10 s so the other side can check the same, and leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual: today's app on the other side of a local wrangler dev"]
+async fn next_calls_todays_app() {
+    let port: u16 = std::env::var("PF_CROSS_PORT").unwrap().parse().unwrap();
+    let room = std::env::var("PF_CROSS_ROOM").unwrap();
+    let mut c = client("next");
+    let me = joined(&mut c, port, &room, "next").await;
+    let other = |s: &std::collections::BTreeSet<MemberId>| s.iter().any(|m| *m != me);
+    until(&mut c.call.speaking, 120, other).await;
+    eprintln!("next hears today's app");
+    // off for 2 s: a ring may blink while the call starts
+    let off = async {
+        loop {
+            c.call.speaking.wait_for(|s| !other(s)).await.unwrap();
+            let back = c.call.speaking.wait_for(other);
+            if tokio::time::timeout(Duration::from_secs(2), back).await.is_err() {
+                break;
+            }
+            eprintln!("(a blink)");
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), off)
+        .await
+        .expect("today's Mute never silenced it");
+    until(&mut c.call.speaking, 30, other).await;
+    eprintln!("next followed today's app's Mute off and on");
+    let mic = |muted| Command::SetMic { muted, deafened: false };
+    c.commands.send(mic(true)).unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    c.commands.send(mic(false)).unwrap();
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    c.commands.send(Command::SetVoice(None)).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+}
