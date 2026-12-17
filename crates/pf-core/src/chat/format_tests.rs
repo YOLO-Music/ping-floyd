@@ -230,3 +230,16 @@ fn plain_text_reads_back() {
     let s = one("**a** `b` ||c|| @x :yo:");
     assert_eq!(super::plain(&s), "a b c @x :yo:");
 }
+
+#[test]
+fn quotes_nest_three_deep_then_read_as_text() {
+    let deep = format!("{}x", "> ".repeat(1999));
+    let mut b = format(&deep, Names::default());
+    let mut depth = 0;
+    while let [Block::Quote(inner)] = b.as_slice() {
+        depth += 1;
+        b = inner.clone();
+    }
+    assert_eq!(depth, 3);
+    assert!(matches!(b.as_slice(), [Block::Para(_)]));
+}

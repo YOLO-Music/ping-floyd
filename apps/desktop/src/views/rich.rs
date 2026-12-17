@@ -100,7 +100,8 @@ impl Rich {
         size: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let e = emoji.iter().find(|e| format!(":{}:", e.name) == key)?;
+        let name = key.strip_prefix(':')?.strip_suffix(':')?;
+        let e = emoji.iter().find(|e| e.name == name)?;
         // a picture from other people: only an image data: URL, never a link we'd fetch
         if !e.pic.starts_with("data:image/") {
             return None;
@@ -155,7 +156,11 @@ impl Rich {
         let pics: Vec<(Pic, Shown)> = media::pics_of(&m.text, m.image.as_ref())
             .into_iter()
             .map(|p| {
-                let s = media::shown(&p, ctx.chat.previews.get(&p.link), |s| self.images.failed(s));
+                let s = match media::shown(&p, ctx.chat.previews.get(&p.link), |s| self.images.failed(s)) {
+                    // a clip with no GIF twin: GPUI plays no video, so don't download it to fail
+                    Shown::Picture { src, video: true, .. } if !crate::images::has_gif_twin(&src) => Shown::Off,
+                    s => s,
+                };
                 (p, s)
             })
             .collect();
@@ -262,7 +267,7 @@ impl Rich {
             emoji: &|k: &str| {
                 chat.emoji
                     .iter()
-                    .any(|e| format!(":{}:", e.name) == k && e.pic.starts_with("data:image/"))
+                    .any(|e| e.name == k && e.pic.starts_with("data:image/"))
             },
         };
         flatten(spans, Look::default(), &mut f, &mut n.spoilers, &env);
@@ -303,7 +308,7 @@ impl Rich {
         let styled = StyledText::new(f.text.clone())
             .with_highlights(f.runs)
             .with_font_family_overrides(f.mono.into_iter().map(|r| (r, SharedString::new_static(MONO))));
-        let links = f.links;
+        let links = visible_links(f.links, &hidden);
         let mut ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
         ranges.extend(hidden.iter().map(|(r, _)| r.clone()));
         let (this, key) = (this.clone(), key.to_string());
@@ -452,7 +457,7 @@ impl Rich {
             let (this, src, link) = (this.clone(), src.clone(), p.link.clone());
             el = el.cursor_pointer().on_click(move |_, window, cx| {
                 this.update(cx, |r, cx| {
-                    r.viewer = Some(Viewer::new(src.clone(), link.clone()));
+                    r.viewer = Some(Viewer::new(src.clone(), link.clone(), window.focused(cx)));
                     window.focus(&r.focus, cx);
                     cx.notify();
                 })
@@ -675,6 +680,15 @@ impl Flat {
     }
 }
 
+/// Links outside hidden spoilers: a click that reveals one must not also open what it hides (GPUI calls every range
+/// the click is in).
+fn visible_links(links: Vec<(Range<usize>, Target)>, hidden: &[(Range<usize>, usize)]) -> Vec<(Range<usize>, Target)> {
+    links
+        .into_iter()
+        .filter(|(r, _)| !hidden.iter().any(|(h, _)| h.start < r.end && r.start < h.end))
+        .collect()
+}
+
 /// Spoilers inside `r`, moved to start at 0.
 fn shift(hidden: &[(Range<usize>, usize)], r: Range<usize>) -> Vec<(Range<usize>, usize)> {
     hidden
@@ -822,7 +836,7 @@ fn flatten(spans: &[Span], look: Look, f: &mut Flat, spoilers: &mut usize, env: 
             Span::Channel { name, voice: true } => {
                 f.push(&format!("🔊 {name}"), look);
             }
-            Span::Emoji(name) if (env.emoji)(&format!(":{name}:")) => {
+            Span::Emoji(name) if !look.hidden && (env.emoji)(name) => {
                 f.emoji.push((f.text.len(), format!(":{name}:")));
             }
             // an unknown :name: and a jam song's link (the jam room's, #1000): the text as written
@@ -887,7 +901,7 @@ mod tests {
         let env = Env {
             shown,
             chat: &chat,
-            emoji: &|k: &str| k == ":blob:",
+            emoji: &|k: &str| k == "blob",
         };
         let mut f = Flat::default();
         flatten(spans, Look::default(), &mut f, &mut 0, &env);
@@ -908,6 +922,18 @@ mod tests {
         let head = f.slice(0..at);
         assert_eq!(head.links.len(), 2, "both links before the picture");
         assert_eq!(shift(&[(2..8, 0)], 4..10), vec![(0..4, 0)]);
+    }
+
+    #[test]
+    fn a_hidden_spoiler_hides_its_links_and_emoji() {
+        let f = flat_of("||https://x.io :blob:|| https://y.io", &|_| false);
+        assert!(f.emoji.is_empty(), "no picture through the bar");
+        let hidden: Vec<_> = f.spoilers.clone();
+        let links = visible_links(f.links, &hidden);
+        assert_eq!(
+            links.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+            [Target::Web("https://y.io".into())]
+        );
     }
 
     #[test]

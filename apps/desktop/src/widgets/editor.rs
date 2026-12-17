@@ -230,7 +230,8 @@ impl Editor {
         let e = self.edit();
         let next = if mark == Mark::Link {
             // shortcut: no link dialog yet (composer.ts has one); the address is selected to type or paste over
-            let sel = &e.value[e.start..e.end];
+            // a `]` or a line break would end the link's text early
+            let sel = e.value[e.start..e.end].replace([']', '\n'], " ");
             let head = format!("{}[{}](", &e.value[..e.start], sel.trim());
             let value = format!("{head}https://){}", &e.value[e.end..]);
             Edit::new(&value, head.len(), head.len() + "https://".len())
@@ -328,9 +329,14 @@ impl Editor {
             return 0;
         }
         let i = l.tops.iter().rposition(|t| *t <= p.y).unwrap_or(0);
-        let local = point(p.x, p.y - l.tops[i]);
-        let at = l.lines[i].closest_index_for_position(local, l.lh).unwrap_or_else(|e| e);
-        (l.starts[i] + at).min(self.content.len())
+        // nothing laid out (shaping failed): the start
+        let (Some(top), Some(line), Some(start)) = (l.tops.get(i), l.lines.get(i), l.starts.get(i)) else {
+            return 0;
+        };
+        let at = line
+            .closest_index_for_position(point(p.x, p.y - *top), l.lh)
+            .unwrap_or_else(|e| e);
+        (start + at).min(self.content.len())
     }
 
     fn index_for_mouse(&self, p: Point<Pixels>) -> usize {
