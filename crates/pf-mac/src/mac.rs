@@ -9,7 +9,7 @@ use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAud
 use objc2_core_graphics::CGPreflightScreenCaptureAccess;
 use objc2_foundation::{NSAppleEventManager, NSData, NSError, NSObject, NSSize, NSString};
 
-use crate::{Access, LoginItem};
+use crate::{Access, LoginItem, MenuRow};
 
 #[link(name = "ServiceManagement", kind = "framework")]
 unsafe extern "C" {}
@@ -150,24 +150,6 @@ pub fn idle_ms() -> Option<u64> {
         CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType(u32::MAX));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a finite, non-negative number of seconds
     (s.is_finite() && s >= 0.).then_some((s * 1000.) as u64)
-}
-
-/// A row of the menu bar item's menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuRow<'a> {
-    /// A clickable row; `tag` is what the item's `on_pick` gets.
-    Item {
-        /// Its text.
-        label: &'a str,
-        /// A checkmark beside it.
-        checked: bool,
-        /// Greyed out when false.
-        enabled: bool,
-        /// Handed back when it's picked.
-        tag: isize,
-    },
-    /// A line between groups.
-    Separator,
 }
 
 define_class!(

@@ -1,14 +1,23 @@
 //! The OS glue the shell calls (#1031): the app menu, the Dock or taskbar badge, permissions and Start with the
-//! computer. One API for every OS; `mac.rs` is the Mac half, and off Mac each call does nothing yet (Windows' halves
+//! computer, the tray (the Mac's menu bar icon) and the Dock icon. One API for every OS; `mac.rs` is the Mac half, and off Mac each call does nothing yet (Windows' halves
 //! come with #997 and #998). Attention (the Dock bounce, the taskbar flash) is GPUI's own `window.request_attention()`:
 //! both OSes, and only while the window isn't active.
 use gpui::{App, Window};
-pub use pf_mac::{Access, LoginItem};
+pub use pf_mac::{Access, LoginItem, MenuRow as TrayRow};
 
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{launched_at_login, permission, set_app_menu, set_badge, set_start_with_computer, start_with_computer};
+pub use mac::{
+    Tray, dock_recents_on, hide_app, launched_at_login, permission, set_app_menu, set_badge, set_dock_icon,
+    set_start_with_computer, start_with_computer,
+};
+
+/// The window's close button hides the app to a tray icon instead of quitting (Windows' tray: #1082's Windows half).
+pub const HAS_TRAY: bool = cfg!(target_os = "macos");
+
+/// macOS' Desktop & Dock settings, where "Show suggested and recent apps in Dock" is.
+pub const DOCK_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Desktop-Settings.extension";
 
 /// The unread mark on the Dock or taskbar icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +108,35 @@ pub fn show_window(window: &mut Window, cx: &mut App) {
     pf_mac::unhide_app();
     cx.activate(true);
     window.activate_window();
+}
+
+/// The tray icon and its menu. Not built off Mac yet: `new` gives `None`.
+#[cfg(not(target_os = "macos"))]
+pub struct Tray;
+
+#[cfg(not(target_os = "macos"))]
+impl Tray {
+    /// Adds the icon; a picked row's tag goes to `picks`.
+    pub fn new(_picks: tokio::sync::mpsc::UnboundedSender<isize>) -> Option<Self> {
+        None
+    }
+
+    /// Its menu, and the unread count beside it.
+    pub fn set(&self, _rows: &[TrayRow], _unread: &str) {}
+}
+
+/// Hides the app (every window) to the tray. Does nothing off Mac yet.
+#[cfg(not(target_os = "macos"))]
+pub fn hide_app(_cx: &mut App) {}
+
+/// Shows or hides the Dock icon. Windows has no Dock.
+#[cfg(not(target_os = "macos"))]
+pub fn set_dock_icon(_cx: &mut App, _on: bool) {}
+
+/// Whether macOS' "Show suggested and recent apps in Dock" is on. Mac only.
+#[cfg(not(target_os = "macos"))]
+pub fn dock_recents_on() -> Option<bool> {
+    None
 }
 
 /// Puts the app menu in the menu bar. Windows has none.

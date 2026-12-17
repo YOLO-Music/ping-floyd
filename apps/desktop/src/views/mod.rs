@@ -24,6 +24,7 @@ mod people;
 mod profile;
 mod rich;
 mod time;
+mod tray;
 mod viewer;
 
 use std::collections::BTreeMap;
@@ -356,6 +357,8 @@ pub struct Shell {
     people_ui: people::PeopleUi,
     /// Notifications, the unread look and the room effects (#998).
     notify_ui: notify::NotifyUi,
+    /// The tray and the close button, once the window exists (#1082).
+    tray_ui: Option<tray::TrayUi>,
 }
 
 impl Shell {
@@ -565,6 +568,7 @@ impl Shell {
             compose,
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(&w.settings, cx),
+            tray_ui: None,
         };
         shell.voice_ui.cue_out = cue_out;
         shell.start_people(cx);
