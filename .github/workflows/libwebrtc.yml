@@ -2,7 +2,8 @@
 # Apache-2.0) at the revision libwebrtc 0.5.0 uses, without H.264 or FFmpeg (LGPL). Free GitHub-hosted runners only.
 # Publishes the archives, their licence lists and SHA-256s as the pre-release RELEASE in this repo, once: a release that
 # exists is never overwritten (webrtc-sys-build pins each archive's SHA-256). To rebuild, bump RELEASE here and
-# WEBRTC_TAG in third_party/livekit/patches/webrtc-sys-build-our-release.patch, then update the SHA-256s there.
+# WEBRTC_TAG in third_party/livekit/patches/webrtc-sys-build-our-release.patch, then commit the new release's SHA256SUMS
+# as third_party/livekit/libwebrtc-SHA256SUMS (webrtc-sys-build reads it; CI caches the archives by it).
 name: libwebrtc
 on:
   workflow_dispatch:

@@ -1,28 +1,17 @@
-diff --git a/.changeset/libwebrtc_jitter_buffer_minimum_delay.md b/.changeset/libwebrtc_jitter_buffer_minimum_delay.md
-new file mode 100644
-index 000000000..dd70c50fe
---- /dev/null
-+++ b/.changeset/libwebrtc_jitter_buffer_minimum_delay.md
-@@ -0,0 +1,5 @@
-+---
-+libwebrtc: patch
-+---
-+
-+Add `RtpReceiver::set_jitter_buffer_minimum_delay` to set or clear a minimum delay for the jitter buffer of a receiver.
-diff --git a/libwebrtc/src/native/rtp_receiver.rs b/libwebrtc/src/native/rtp_receiver.rs
-index 9fb80d1b2..f1640bc17 100644
 --- a/libwebrtc/src/native/rtp_receiver.rs
 +++ b/libwebrtc/src/native/rtp_receiver.rs
-@@ -12,6 +12,8 @@
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
- 
-+use std::time::Duration;
++//
++// Modified by Ping Floyd (2026, ADR-014): a public RtpReceiver::set_jitter_buffer_minimum_delay.
 +
++use std::time::Duration;
+ 
  use cxx::SharedPtr;
  use tokio::sync::oneshot;
- use webrtc_sys::rtp_receiver as sys_rr;
-@@ -78,4 +80,44 @@ impl RtpReceiver {
+@@ -78,4 +82,44 @@
      pub fn parameters(&self) -> RtpParameters {
          self.sys_handle.get_parameters().into()
      }
@@ -67,20 +56,21 @@ index 9fb80d1b2..f1640bc17 100644
 +        pc.close();
 +    }
  }
-diff --git a/libwebrtc/src/rtp_receiver.rs b/libwebrtc/src/rtp_receiver.rs
-index 4b317b0f6..a996e151b 100644
 --- a/libwebrtc/src/rtp_receiver.rs
 +++ b/libwebrtc/src/rtp_receiver.rs
-@@ -12,7 +12,7 @@
+@@ -11,8 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
++//
++// Modified by Ping Floyd (2026, ADR-014): a public RtpReceiver::set_jitter_buffer_minimum_delay.
  
 -use std::fmt::Debug;
 +use std::{fmt::Debug, time::Duration};
  
  use crate::{
      imp::rtp_receiver as imp_rr, media_stream::MediaStream, media_stream_track::MediaStreamTrack,
-@@ -44,6 +44,14 @@ impl RtpReceiver {
+@@ -44,6 +46,14 @@
      pub fn parameters(&self) -> RtpParameters {
          self.handle.parameters()
      }

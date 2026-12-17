@@ -54,6 +54,13 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
+      # libwebrtc's archive (#983), kept by its pinned SHA-256s; webrtc-sys-build checks it either way
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pf-libwebrtc
+          key: libwebrtc-${{ runner.os }}-${{ hashFiles('third_party/livekit/libwebrtc-SHA256SUMS') }}
+      - shell: bash
+        run: echo "PF_LIBWEBRTC_CACHE=${{ runner.temp }}/pf-libwebrtc" >> "$GITHUB_ENV"
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build -p pf-desktop
@@ -65,6 +72,13 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
+      # libwebrtc's archive (#983), kept by its pinned SHA-256s; webrtc-sys-build checks it either way
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pf-libwebrtc
+          key: libwebrtc-${{ runner.os }}-${{ hashFiles('third_party/livekit/libwebrtc-SHA256SUMS') }}
+      - shell: bash
+        run: echo "PF_LIBWEBRTC_CACHE=${{ runner.temp }}/pf-libwebrtc" >> "$GITHUB_ENV"
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build -p pf-desktop
@@ -132,6 +146,13 @@ jobs:
           toolchain: 1.100.1
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+      # libwebrtc's archive (#983), kept by its pinned SHA-256s; webrtc-sys-build checks it either way
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pf-libwebrtc
+          key: libwebrtc-${{ runner.os }}-${{ hashFiles('third_party/livekit/libwebrtc-SHA256SUMS') }}
+      - shell: bash
+        run: echo "PF_LIBWEBRTC_CACHE=${{ runner.temp }}/pf-libwebrtc" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
@@ -153,6 +174,13 @@ jobs:
         with:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
+      # libwebrtc's archive (#983), kept by its pinned SHA-256s; webrtc-sys-build checks it either way
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pf-libwebrtc
+          key: libwebrtc-${{ runner.os }}-${{ hashFiles('third_party/livekit/libwebrtc-SHA256SUMS') }}
+      - shell: bash
+        run: echo "PF_LIBWEBRTC_CACHE=${{ runner.temp }}/pf-libwebrtc" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
