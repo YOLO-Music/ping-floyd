@@ -38,6 +38,8 @@ pub struct Link {
     pub path: Option<Path>,
     /// The call is up (not "Connecting…").
     pub connected: bool,
+    /// Our audio to them keeps losing packets: the Audio quality hint.
+    pub losing: bool,
 }
 
 impl From<pf_rtc::Link> for Link {
@@ -49,6 +51,7 @@ impl From<pf_rtc::Link> for Link {
             jitter_ms: l.jitter_ms,
             path: l.path,
             connected: l.connected,
+            losing: l.losing,
         }
     }
 }
@@ -604,6 +607,7 @@ pub(super) mod tests {
         jitter_ms: 2.0,
         path: Some(Path::DirectHost),
         connected: true,
+        losing: false,
     };
 
     #[test]

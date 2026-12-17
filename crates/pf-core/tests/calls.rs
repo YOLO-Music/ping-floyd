@@ -169,6 +169,13 @@ async fn mute_deafen_ears_and_quality_reach_the_calls() {
         .send(Command::SetAudioQuality(AudioQuality::High))
         .unwrap();
     while next_call(&mut core).await != CallEvent::Quality(AudioQuality::High) {}
+    core.commands.send(Command::SetMaxEverything(true)).unwrap();
+    while next_call(&mut core).await != CallEvent::MaxAll(true) {}
+
+    // per device: leaving the room keeps them
+    core.commands.send(Command::Leave).unwrap();
+    let vm = core.room.wait_for(|r| r.me.is_none() && r.call.max_all).await.unwrap();
+    assert_eq!(vm.call.quality, AudioQuality::High);
 }
 
 #[tokio::test(start_paused = true)]

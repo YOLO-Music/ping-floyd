@@ -105,6 +105,9 @@ impl Buffer {
 /// A spiky line has the voice buffer's Smoothest for that.
 pub const FIELD_TRIALS: &str = "WebRTC-Audio-NetEqDelayManagerConfig/quantile:0.5/";
 const STEREO: i32 = 2;
+/// The upload back-off's floors (today's): audio (the instrument, a share's sound) and video (a share, a camera).
+const AUDIO_FLOOR: u64 = 64_000;
+const VIDEO_FLOOR: u64 = 500_000;
 
 /// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +165,8 @@ pub enum Input {
     },
     /// The Audio quality choice.
     Quality(Quality),
+    /// Max everything: our speech at the music rate too (today's `maxAll`, off by default).
+    MaxAll(bool),
     /// The voice buffer.
     Buffer(Buffer),
     /// Start, change or (`None`) stop sending our screen share or camera (#1002).
@@ -273,6 +278,7 @@ impl Calls {
             aec,
             mode: config.mode,
             quality: Quality::default(),
+            max_all: false,
             sending: (true, true),
             buffer: Buffer::default(),
             members: Vec::new(),
@@ -358,6 +364,7 @@ struct Task {
     aec: Arc<AtomicBool>,
     mode: Mode,
     quality: Quality,
+    max_all: bool,
     /// (voice, instrument): whether each sends.
     sending: (bool, bool),
     buffer: Buffer,
@@ -444,6 +451,10 @@ impl Task {
             }
             Input::Quality(quality) => {
                 self.quality = quality;
+                self.tune_all();
+            }
+            Input::MaxAll(on) => {
+                self.max_all = on;
                 self.tune_all();
             }
             Input::Buffer(buffer) => {
@@ -677,13 +688,29 @@ impl Task {
         }
     }
 
-    /// Reads a call's stats and sends its link. A report that doesn't come within a poll is skipped.
+    /// Reads a call's stats, steps its upload back-off and sends its link. A report that doesn't come within a poll
+    /// is skipped.
     async fn stats(&mut self, id: &MemberId) {
+        let (voice, instrument) = (self.voice_bps(), self.quality.instrument_bps());
+        let (voice_on, instrument_on) = self.sending;
         let Some(peer) = self.peers.get_mut(id) else { return };
         let Ok(Ok(report)) = tokio::time::timeout(stats::POLL, peer.pc.get_stats()).await else {
             return;
         };
-        let link = stats::link_of(&report, &mut peer.window, peer.live);
+        let link = stats::link_of(&report, &mut peer.window, peer.live, voice_on);
+        // what our audio to them must send at a level: the voice whole, the instrument cut (Opus is CBR here)
+        let instrument_on = instrument_on && peer.instrument.is_some();
+        let need =
+            |level| u64::from(voice_on) * voice + u64::from(instrument_on) * stats::cut(instrument, level, AUDIO_FLOOR);
+        let was = peer.window.back;
+        let rtt = link.path.map(|_| link.rtt_ms); // none until a pair is picked
+        peer.window.back = was.next((link.out_bps > 0).then_some(link.out_bps), need, rtt);
+        if peer.window.back.level != was.level {
+            tracing::info!("upload back-off to {}: level {}", id.0, peer.window.back.level);
+            if let Some(peer) = self.peers.get(id) {
+                self.tune(peer);
+            }
+        }
         let _ = self.out.send(Output::Stats { from: id.clone(), link });
     }
 
@@ -735,6 +762,14 @@ impl Task {
     }
 
     fn tune_all(&self) {
+        // a settings change, Mute or the mode: rare, and what a "sounds worse" report needs
+        tracing::info!(
+            "audio rates: voice {} kbps ({:?}), instrument {} kbps, sending {:?}",
+            self.voice_bps() / 1000,
+            self.quality,
+            self.quality.instrument_bps() / 1000,
+            self.sending
+        );
         for peer in self.peers.values() {
             self.tune(peer);
         }
@@ -743,11 +778,15 @@ impl Task {
     /// Sets each sent track's rate, and turns it off while muted; only takes once negotiated, so it's called on
     /// every change.
     fn tune(&self, peer: &Peer) {
-        let voice = self.quality.voice_bps(self.mode);
         let (voice_on, instrument_on) = self.sending;
+        let level = peer.window.back.level; // the upload back-off: the instrument, never the voice
         for (sender, bps, on) in [
-            (&peer.voice, voice, voice_on),
-            (&peer.instrument, self.quality.instrument_bps(), instrument_on),
+            (&peer.voice, self.voice_bps(), voice_on),
+            (
+                &peer.instrument,
+                stats::cut(self.quality.instrument_bps(), level, AUDIO_FLOOR),
+                instrument_on,
+            ),
         ] {
             let Some(sender) = sender else { continue };
             let mut params = sender.parameters();
@@ -761,6 +800,12 @@ impl Task {
             }
         }
         self.tune_video(peer);
+    }
+
+    /// The voice track's rate: music's in music mode or with Max everything, else speech's.
+    fn voice_bps(&self) -> u64 {
+        self.quality
+            .voice_bps(if self.max_all { Mode::Music } else { self.mode })
     }
 }
 

@@ -706,6 +706,8 @@ impl Calls {
                 self.quality = q;
                 self.tune_all();
             }
+            // shortcut: the web has no settings page to turn Max everything on; give it a field here when it does
+            CallEvent::MaxAll(_) => {}
             CallEvent::Buffer(b) => {
                 self.buffer = b;
                 for peer in self.peers.values() {
