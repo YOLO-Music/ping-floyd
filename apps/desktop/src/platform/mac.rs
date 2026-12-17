@@ -31,7 +31,7 @@ pub fn set_app_menu(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| in_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_active_window(cx, |w| w.zoom_window()));
     // shortcut: closing the main window quits (main.rs) until the menu bar icon lands (#997); then it hides
-    cx.on_action(|_: &CloseWindow, cx| in_active_window(cx, Window::remove_window));
+    cx.on_action(|_: &CloseWindow, _| pf_mac::close_key_window());
     let app = crate::APP_NAME;
     let help: Vec<MenuItem> = shortcuts_action()
         .map(|action| MenuItem::Action {
@@ -226,20 +226,5 @@ mod tests {
     #[test]
     fn help_opens_the_keyboard_shortcuts() {
         assert_eq!(shortcuts_action().unwrap().name(), "shortcuts::OpenShortcuts");
-    }
-
-    // Queries only: nothing asks or changes. Off the main thread the badge does nothing.
-    #[test]
-    fn reads_permissions_without_asking() {
-        for what in [
-            Permission::Mic,
-            Permission::Camera,
-            Permission::Screen,
-            Permission::LoginItem,
-        ] {
-            let _ = permission(what);
-        }
-        set_badge(Badge::Count(1));
-        set_badge(Badge::None);
     }
 }

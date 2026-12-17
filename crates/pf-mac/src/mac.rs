@@ -23,10 +23,16 @@ pub fn set_dock_badge(label: &str) {
 /// Shows the standard About panel (name, version and icon from Info.plist). Does nothing off the main thread.
 pub fn show_about_panel() {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let app = NSApplication::sharedApplication(mtm);
-    #[allow(deprecated)] // activate(): its replacement needs macOS 14
-    app.activateIgnoringOtherApps(true);
-    app.orderFrontStandardAboutPanel(None);
+    NSApplication::sharedApplication(mtm).orderFrontStandardAboutPanel(None);
+}
+
+/// Closes the key window the way its close button does, so the app's should-close hooks run (GPUI's
+/// `remove_window` skips them). Does nothing off the main thread or with no key window.
+pub fn close_key_window() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    if let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() {
+        window.performClose(None);
+    }
 }
 
 /// The microphone's (`camera` false) or the camera's status. Only reads it: never asks.
@@ -121,5 +127,6 @@ mod tests {
         assert!(!launched_at_login()); // a test isn't a login item
         set_dock_badge("1"); // off the main thread: does nothing
         set_dock_badge("");
+        close_key_window();
     }
 }
