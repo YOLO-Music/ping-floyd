@@ -65,7 +65,7 @@ pub fn room_url(server: &str, address: &str) -> RoomUrl {
 }
 
 /// Writes `bytes` to `path` through a temp file and a rename, so a crash leaves the old file or the new one, never half.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes)?;
     fs::rename(&tmp, path)

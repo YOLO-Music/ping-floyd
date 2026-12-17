@@ -3,9 +3,9 @@
 //! (fit to 800%); a drag pans; a right-click opens a linked one in the browser. A click beside it, × or Esc closes.
 
 use gpui::{
-    AnyElement, App, ClipboardItem, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role, ScrollEvent, Size, StatefulInteractiveElement,
-    Styled, WeakEntity, Window, div, img, point, px, rgb, rgba,
+    AnyElement, App, ClipboardItem, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role, ScrollEvent, Size,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, point, px, rgb, rgba,
 };
 
 use super::rich::{Rich, open_link};
@@ -24,13 +24,16 @@ pub(crate) struct Viewer {
     /// A press: where, and the offset then.
     down: Option<(Point<f32>, Point<f32>)>,
     moved: bool,
+    /// What had the keyboard before it opened: it gets it back on close.
+    back: Option<FocusHandle>,
 }
 
 impl Viewer {
-    pub(crate) fn new(src: String, link: String) -> Self {
+    pub(crate) fn new(src: String, link: String, back: Option<FocusHandle>) -> Self {
         Self {
             src,
             link,
+            back,
             scale: None,
             offset: point(0., 0.),
             down: None,
@@ -118,16 +121,28 @@ fn pt(p: Point<Pixels>) -> Point<f32> {
     point(f32::from(p.x), f32::from(p.y))
 }
 
-/// Updates the open viewer with this frame's sizes, then notifies.
-fn with(this: &WeakEntity<Rich>, f: Frame, cx: &mut App, go: impl FnOnce(&mut Viewer, Frame) -> bool) {
+/// Updates the open viewer with this frame's sizes, then notifies; `go` returning true closes it.
+fn with(
+    this: &WeakEntity<Rich>,
+    f: Frame,
+    window: &mut Window,
+    cx: &mut App,
+    go: impl FnOnce(&mut Viewer, Frame) -> bool,
+) {
     this.update(cx, |r, cx| {
-        let close = r.viewer.as_mut().is_some_and(|v| go(v, f));
-        if close {
-            r.viewer = None;
+        if r.viewer.as_mut().is_some_and(|v| go(v, f)) {
+            close(r, window, cx);
         }
         cx.notify();
     })
     .ok();
+}
+
+/// Closes the viewer and gives the keyboard back.
+fn close(r: &mut Rich, window: &mut Window, cx: &mut App) {
+    if let Some(back) = r.viewer.take().and_then(|v| v.back) {
+        window.focus(&back, cx);
+    }
 }
 
 /// The viewer over the window, or `None` when no picture is open.
@@ -163,13 +178,13 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
         .size_full()
         .bg(rgba(0x1111_1bee))
         .occlude()
-        .on_key_down(move |e: &KeyDownEvent, _, cx| {
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
             let k = &e.keystroke;
             if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
                 return; // Ctrl/⌘ + = - 0 are the app's zoom
             }
             let centre = point(view.width / 2., view.height / 2.);
-            with(&t1, f, cx, |v, f| {
+            with(&t1, f, window, cx, |v, f| {
                 let s = v.scale(f);
                 match k.key.as_str() {
                     "escape" => return true,
@@ -182,21 +197,21 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
                 false
             });
         })
-        .on_scroll(move |e: &ScrollEvent, _, cx| {
+        .on_scroll(move |e: &ScrollEvent, window, cx| {
             let dy = f32::from(e.delta.pixel_delta(px(20.)).y);
-            with(&t2, f, cx, |v, f| {
+            with(&t2, f, window, cx, |v, f| {
                 v.zoom_to(f, v.scale(f) * (dy / 400.).exp(), pt(e.position));
                 false
             });
         })
-        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
-            with(&t3, f, cx, |v, _| {
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+            with(&t3, f, window, cx, |v, _| {
                 (v.down, v.moved) = (Some((pt(e.position), v.offset)), false);
                 false
             });
         })
-        .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
-            with(&t4, f, cx, |v, f| {
+        .on_mouse_move(move |e: &MouseMoveEvent, window, cx| {
+            with(&t4, f, window, cx, |v, f| {
                 if let Some((from, was)) = v.down {
                     let p = pt(e.position);
                     v.moved |= (p.x - from.x).hypot(p.y - from.y) > 5.;
@@ -205,9 +220,9 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
                 false
             });
         })
-        .on_mouse_up(MouseButton::Left, move |e: &MouseUpEvent, _, cx| {
+        .on_mouse_up(MouseButton::Left, move |e: &MouseUpEvent, window, cx| {
             let p = pt(e.position);
-            with(&t5, f, cx, |v, f| {
+            with(&t5, f, window, cx, |v, f| {
                 let click = v.down.take().is_some() && !v.moved;
                 if click && inside(p) {
                     v.toggle(f, p);
@@ -277,13 +292,16 @@ fn bar(link: &str, scale: f32, this: &WeakEntity<Rich>) -> impl IntoElement {
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
             );
     }
-    row.child(button("viewer-close", "Close").on_click(move |_, _, cx| {
-        t.update(cx, |r, cx| {
-            r.viewer = None;
-            cx.notify();
-        })
-        .ok();
-    }))
+    // the bar's clicks are its own: not a click beside the picture (which closes), nor a pan
+    row.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(button("viewer-close", "Close").on_click(move |_, window, cx| {
+            t.update(cx, |r, cx| {
+                close(r, window, cx);
+                cx.notify();
+            })
+            .ok();
+        }))
 }
 
 #[cfg(test)]
@@ -315,12 +333,12 @@ mod tests {
             ..f
         };
         assert!((small.fit() - 1.).abs() < f32::EPSILON);
-        let mut v = Viewer::new("s".into(), String::new());
+        let mut v = Viewer::new("s".into(), String::new(), None);
         v.toggle(f, point(500., 400.));
         assert_eq!(v.scale, Some(1.));
         v.toggle(f, point(500., 400.));
         assert_eq!(v.scale, None, "back to fit");
-        let mut s = Viewer::new("s".into(), String::new());
+        let mut s = Viewer::new("s".into(), String::new(), None);
         s.toggle(small, point(500., 400.));
         assert_eq!(s.scale, Some(2.), "a small picture: 200%");
     }
@@ -328,7 +346,7 @@ mod tests {
     #[test]
     fn zoom_keeps_the_point_under_the_pointer_and_stays_in_bounds() {
         let f = frame();
-        let mut v = Viewer::new("s".into(), String::new());
+        let mut v = Viewer::new("s".into(), String::new(), None);
         let p = point(600., 420.); // near the middle: at 100% nothing is held at an edge
         let (at, size) = f.rect(v.scale(f), v.offset);
         let before = ((p.x - at.x) / size.width, (p.y - at.y) / size.height);

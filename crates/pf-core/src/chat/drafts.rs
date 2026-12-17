@@ -15,8 +15,6 @@ use crate::vm::{Delivery, MessageVm};
 pub const DRAFT_MAX: usize = 50;
 /// A draft older than this is dropped (7 days).
 pub const DRAFT_AGE: Now = 7 * 86_400_000;
-/// A draft typed this recently opens its channel at launch (an hour).
-const DRAFT_RECENT: Now = 3_600_000;
 
 /// One half-typed message and when it was last changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,9 +61,8 @@ impl Drafts {
             .map(|(_, x)| x.t.as_str())
     }
 
-    /// Keeps `text` as the channel's draft (blank: drops it). True when the channel's pencil came or went.
-    pub fn set(&mut self, room: &str, channel: &str, text: &str, now: Now) -> bool {
-        let had = self.get(room, channel, now).is_some();
+    /// Keeps `text` as the channel's draft (blank: drops it).
+    pub fn set(&mut self, room: &str, channel: &str, text: &str, now: Now) {
         let r = self.0.entry(room.to_string()).or_default();
         if text.trim().is_empty() {
             r.remove(channel);
@@ -86,20 +83,6 @@ impl Drafts {
         if r.is_empty() {
             self.0.remove(room);
         }
-        had != self.get(room, channel, now).is_some()
-    }
-
-    /// The channels with a draft (their pencils).
-    pub fn marked(&self, room: &str, now: Now) -> Vec<&str> {
-        self.live(room, now).map(|(c, _)| c.as_str()).collect()
-    }
-
-    /// At launch: the channel you were typing in within the hour, so the app opens there.
-    pub fn recent(&self, room: &str, now: Now) -> Option<&str> {
-        self.live(room, now)
-            .max_by_key(|(_, x)| x.at)
-            .filter(|(_, x)| now.saturating_sub(x.at) < DRAFT_RECENT)
-            .map(|(c, _)| c.as_str())
     }
 }
 
@@ -199,31 +182,29 @@ mod tests {
     #[test]
     fn drafts_are_per_channel_marked_and_dropped_after_7_days() {
         let mut d = Drafts::default();
-        assert!(d.set("r", "general", "half", 10 * DAY), "the pencil comes");
-        assert!(!d.set("r", "general", "half typed", 10 * DAY), "still there");
+        d.set("r", "general", "half", 10 * DAY);
+        d.set("r", "general", "half typed", 10 * DAY);
         assert_eq!(d.get("r", "general", 10 * DAY), Some("half typed"));
         assert_eq!(d.get("r", "random", 10 * DAY), None);
         assert_eq!(d.get("other", "general", 10 * DAY), None, "per room");
-        assert_eq!(d.marked("r", 10 * DAY), ["general"]);
         assert_eq!(d.get("r", "general", 17 * DAY), None, "7 days old");
         let back = Drafts::parse(&d.to_json(), 11 * DAY);
         assert_eq!(back, d);
         assert_eq!(Drafts::parse(&d.to_json(), 18 * DAY), Drafts::default());
-        assert!(d.set("r", "general", "  ", 10 * DAY), "sending clears it");
+        d.set("r", "general", "  ", 10 * DAY); // sending clears it
         assert_eq!(d, Drafts::default());
         assert_eq!(Drafts::parse("not json", 0), Drafts::default());
     }
 
     #[test]
-    fn at_most_50_a_room_and_the_recent_one_opens() {
+    fn at_most_50_a_room_the_oldest_dropped() {
         let mut d = Drafts::default();
         for i in 0..60 {
             d.set("r", &format!("c{i}"), "x", DAY + i);
         }
-        assert_eq!(d.marked("r", DAY + 60).len(), DRAFT_MAX);
+        assert_eq!(d.0["r"].len(), DRAFT_MAX);
         assert_eq!(d.get("r", "c0", DAY + 60), None, "the oldest went");
-        assert_eq!(d.recent("r", DAY + 60), Some("c59"));
-        assert_eq!(d.recent("r", 2 * DAY), None, "not within the hour");
+        assert_eq!(d.get("r", "c59", DAY + 60), Some("x"));
     }
 
     #[test]

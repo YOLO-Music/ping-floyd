@@ -222,38 +222,39 @@ pub struct Run {
     pub syntax: bool,
 }
 
-/// The live look: runs that cover `text` exactly, in order.
+/// The live look: runs that cover `text` exactly, in order. Linear in the text: each byte's marks, then runs of equal
+/// ones (it runs on every keystroke).
 pub fn look(text: &str) -> Vec<Run> {
-    // (from, to, a mark's bit, or 0 for its syntax)
-    let mut iv: Vec<(usize, usize, Marks)> = Vec::new();
+    let mut at: Vec<(Marks, bool)> = vec![(0, false); text.len()];
+    // a mark's bit over its text, or 0 for its syntax
+    let mut put = |from: usize, to: usize, bit: Marks| {
+        for x in &mut at[from..to] {
+            if bit == 0 {
+                x.1 = true;
+            } else {
+                x.0 |= bit;
+            }
+        }
+    };
     for s in spans(text, 0) {
-        iv.extend([
-            (s.start, s.inner.start, 0),
-            (s.inner.start, s.inner.end, s.mark.bit()),
-            (s.inner.end, s.end, 0),
-        ]);
+        put(s.start, s.inner.start, 0);
+        put(s.inner.start, s.inner.end, s.mark.bit());
+        put(s.inner.end, s.end, 0);
     }
     for l in lines(text) {
-        if l.mark_len > 0 {
-            iv.push((l.start, l.start + l.mark_len, 0));
-        }
+        put(l.start, l.start + l.mark_len, 0);
         if let Some(m) = l.mark {
-            iv.push((l.start, l.end, m.bit()));
+            put(l.start, l.end, m.bit());
         }
     }
-    let mut cuts: Vec<usize> = iv.iter().flat_map(|&(a, b, _)| [a, b]).chain([0, text.len()]).collect();
-    cuts.sort_unstable();
-    cuts.dedup();
-    cuts.windows(2)
-        .map(|w| {
-            let on = iv.iter().filter(|&&(x, y, _)| x <= w[0] && w[1] <= y);
-            Run {
-                len: w[1] - w[0],
-                marks: on.clone().fold(0, |m, &(_, _, b)| m | b),
-                syntax: on.clone().any(|&(_, _, b)| b == 0),
-            }
-        })
-        .collect()
+    let mut runs: Vec<Run> = Vec::new();
+    for (marks, syntax) in at {
+        match runs.last_mut() {
+            Some(r) if r.marks == marks && r.syntax == syntax => r.len += 1,
+            _ => runs.push(Run { len: 1, marks, syntax }),
+        }
+    }
+    runs
 }
 
 /// The line `pos` is on (0 first).
@@ -421,29 +422,6 @@ pub fn enter_sends(value: &str, caret: usize) -> bool {
     value.get(..caret).is_none_or(|s| s.matches("```").count() % 2 == 0)
 }
 
-static SCHEME: LazyLock<Regex> =
-    LazyLock::new(|| jsre::compile(r"^[a-z][\w+.-]*:", "i").unwrap_or_else(|e| unreachable!("{e}")));
-static WEB: LazyLock<Regex> =
-    LazyLock::new(|| jsre::compile(r"^https?:\/\/[^\s)]+$", "i").unwrap_or_else(|e| unreachable!("{e}")));
-
-/// A link from the link dialog: `[text](url)`, or the bare url when there's no other text. `None`: not a web address.
-pub fn link(text: &str, url: &str) -> Option<String> {
-    let mut u = url.trim().to_string();
-    if !u.is_empty() && !SCHEME.is_match(&u).unwrap_or(false) {
-        u = format!("https://{u}"); // example.com
-    }
-    if !WEB.is_match(&u).unwrap_or(false) {
-        return None;
-    }
-    let t = text.replace([']', '\n'], " ");
-    let t = t.trim();
-    Some(if !t.is_empty() && t != u {
-        format!("[{t}]({u})")
-    } else {
-        u
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,18 +570,5 @@ mod tests {
         assert!(enter_sends("hi", 2));
         assert!(!enter_sends("```\ncode", 8));
         assert!(enter_sends("```a```", 7));
-    }
-
-    #[test]
-    fn links_need_a_web_address() {
-        assert_eq!(
-            link("site", "example.com").as_deref(),
-            Some("[site](https://example.com)")
-        );
-        assert_eq!(link("", "https://a.b").as_deref(), Some("https://a.b"));
-        assert_eq!(link("https://a.b", "https://a.b").as_deref(), Some("https://a.b"));
-        assert_eq!(link("x", "javascript:alert(1)"), None);
-        assert_eq!(link("x", "a b"), None);
-        assert_eq!(link("[a]\nb", "a.b").as_deref(), Some("[[a  b](https://a.b)"));
     }
 }
