@@ -1,5 +1,6 @@
 //! The macOS calls behind pf-desktop's `platform` module (#1031): the Dock badge, the About panel, the
-//! permission statuses (queried only, never asked or changed), and the login item through `SMAppService`.
+//! permission statuses (queried only, never asked or changed), the login item through `SMAppService`, and the
+//! spell checker's fixes for the message box.
 //! Each one does nothing, or answers "allowed", off Mac.
 #![allow(unsafe_code)] // FFI crate (ADR-051)
 

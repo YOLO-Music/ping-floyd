@@ -560,15 +560,22 @@ impl Task {
                 };
                 match state {
                     PeerConnectionState::Connected => {
-                        peer.connected = true;
+                        (peer.connected, peer.live) = (true, true);
                         let _ = self.out.send(Output::Connected(id.clone()));
                         if let Some(peer) = self.peers.get(&id) {
                             self.tune(peer);
                         }
                         self.stats(&id).await; // the tile shows connected now, not at the next poll
                     }
-                    // the starter restarts ICE (the polite side waits for its offer, as with any offer)
-                    PeerConnectionState::Failed if !peer.polite => self.negotiate(&id, true).await,
+                    PeerConnectionState::Disconnected | PeerConnectionState::Failed => {
+                        peer.live = false;
+                        let restart = state == PeerConnectionState::Failed && !peer.polite;
+                        self.stats(&id).await; // the tile dims now
+                        // the starter restarts ICE (the polite side waits for its offer, as with any offer)
+                        if restart {
+                            self.negotiate(&id, true).await;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -591,7 +598,7 @@ impl Task {
         let Ok(Ok(report)) = tokio::time::timeout(stats::POLL, peer.pc.get_stats()).await else {
             return;
         };
-        let link = stats::link_of(&report, &mut peer.window, peer.connected);
+        let link = stats::link_of(&report, &mut peer.window, peer.live);
         let _ = self.out.send(Output::Stats { from: id.clone(), link });
     }
 

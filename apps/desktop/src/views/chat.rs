@@ -15,7 +15,7 @@ use pf_core::{ChatVm, Command, Delivery, MessageVm, PollVm};
 use pf_proto::{Ms, MsgId, Reply, Src};
 
 use super::{ERROR, PANEL, Shell, time};
-use crate::widgets::{MenuItem, TextInput};
+use crate::widgets::{Editor, MenuItem, editor};
 
 const MUTED: u32 = 0x00a6_adc8;
 const ACCENT: u32 = 0x0089_b4fa;
@@ -29,9 +29,15 @@ struct RowCtx {
     hovered: Option<String>,
     selected: Option<String>,
     editing: Option<String>,
-    edit: Entity<TextInput>,
+    edit: Entity<Editor>,
+    /// The edit box's pressed marks, for its Aa bar.
+    edit_marks: pf_core::chat::compose::Marks,
     top: Vec<String>,
     this: WeakEntity<Shell>,
+    /// Message bodies (rich.rs): pictures, spoilers, the viewer.
+    rich: Entity<super::rich::Rich>,
+    /// Who is here, for the bylines' pictures and styled names.
+    people: Rc<Vec<pf_core::PersonVm>>,
 }
 
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
@@ -53,11 +59,11 @@ fn typing_text(names: &[String]) -> Option<String> {
 
 impl Shell {
     /// The open channel's messages, if any.
-    fn open_messages(&self) -> &[MessageVm] {
+    pub(super) fn open_messages(&self) -> &[MessageVm] {
         self.chat.channels.get(self.channel).map_or(&[], |c| &c.messages)
     }
 
-    fn open_name(&self) -> Option<String> {
+    pub(super) fn open_name(&self) -> Option<String> {
         self.chat.channels.get(self.channel).map(|c| c.name.clone())
     }
 
@@ -100,6 +106,7 @@ impl Shell {
             .filter(|c| c.unread > 0)
             .map(|c| c.read.clone());
         self.relayout(false);
+        self.load_draft(cx);
         if let Some(Row::New) = self.rows.iter().find(|r| **r == Row::New) {
             let at = self.rows.iter().position(|r| *r == Row::New).unwrap_or(0);
             self.list.scroll_to_reveal_item(at);
@@ -120,7 +127,7 @@ impl Shell {
         }
     }
 
-    fn react(&mut self, key: &str, emoji: &str) {
+    pub(super) fn react(&mut self, key: &str, emoji: &str) {
         let Some((channel, m)) = self.open_name().zip(self.message(key).cloned()) else {
             return;
         };
@@ -173,6 +180,12 @@ impl Shell {
                             t.update(cx, |s, _| s.react(&k, &e)).ok();
                         })
                     })
+                    .chain(std::iter::once({
+                        let (t, k) = (cx.weak_entity(), key.to_owned());
+                        MenuItem::new("More emoji…", move |w, cx| {
+                            t.update(cx, |s, cx| s.open_picker(Some(k.clone()), w, cx)).ok();
+                        })
+                    }))
                     .collect();
                 self.open_menu("Add reaction", at, items, window, cx);
             }
@@ -202,7 +215,7 @@ impl Shell {
             }),
             Action::Message => {
                 if let Some(with) = m.from {
-                    self.send_command(Command::ReadDm { with });
+                    self.open_dm(&with, cx);
                 }
             }
             Action::Save | Action::Unsave => self.toggle_saved(&channel, &m),
@@ -396,11 +409,15 @@ impl Shell {
             selected: self.selected_key.clone(),
             editing: self.editing.clone(),
             edit: self.edit.clone(),
+            edit_marks: self.edit.read(cx).active(),
             top: tools::top_reactions(&self.react_use),
             this: cx.weak_entity(),
+            rich: self.compose.rich.clone(),
+            people: Rc::new(self.people.members.clone()),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
             .size_full()
+            .when_some(self.chat_font(), gpui::Styled::font_family)
             .into_any_element();
         let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().relative();
         if let Some(bar) = self.new_bar(cx) {
@@ -717,18 +734,13 @@ fn message_row(
             .flex()
             .items_center()
             .gap_2()
-            .child(
-                div()
-                    .size(px(24.))
-                    .rounded_full()
-                    .bg(rgb(ACCENT))
-                    .text_color(rgb(0x001e_1e2e))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(m.name.chars().next().map_or_default(|c| c.to_uppercase().to_string())),
-            )
-            .child(div().font_weight(gpui::FontWeight::BOLD).child(m.name.clone()))
+            .child(super::people::byline(
+                &ctx.people,
+                m.from.as_ref(),
+                &m.name,
+                &key,
+                this.clone(),
+            ))
             .child(
                 div()
                     .text_size(px(12.))
@@ -754,19 +766,22 @@ fn message_row(
     if ctx.editing.as_deref() == Some(&key) {
         row = row.child(
             div()
-                .on_key_down({
+                .on_action({
                     let t = this.clone();
-                    move |e: &gpui::KeyDownEvent, _, cx| {
-                        if e.keystroke.key == "escape" {
-                            t.update(cx, |s, cx| {
-                                s.editing = None;
-                                s.focus = Some(super::Focus::Message);
-                                cx.notify();
-                            })
-                            .ok();
-                        }
+                    move |_: &editor::Escape, _, cx| {
+                        t.update(cx, |s, cx| {
+                            s.editing = None;
+                            s.focus = Some(super::Focus::Message);
+                            cx.notify();
+                        })
+                        .ok();
                     }
                 })
+                .child(super::composer::format_bar(
+                    "edit-format-bar",
+                    &ctx.edit,
+                    ctx.edit_marks,
+                ))
                 .child(ctx.edit.clone())
                 .child(
                     div()
@@ -776,7 +791,7 @@ fn message_row(
                 ),
         );
     } else {
-        row = row.child(body(m, cont));
+        row = row.child(body(ctx, m, cx));
     }
     if let Some(p) = &m.poll {
         row = row.child(poll_card(&this, channel, m, p));
@@ -805,7 +820,14 @@ fn message_row(
                     .rounded(px(8.))
                     .border_1()
                     .border_color(rgb(if r.mine { ACCENT } else { 0x0045_475a }))
-                    .child(format!("{} {}", r.emoji, r.who.len()))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        super::rich::emoji_picture(&ctx.rich, &r.emoji, &ctx.chat.emoji, 16., cx)
+                            .unwrap_or_else(|| div().child(r.emoji.clone()).into_any_element()),
+                    )
+                    .child(r.who.len().to_string())
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         t.update(cx, |s, _| s.react(&k, &e)).ok();
@@ -834,17 +856,19 @@ fn message_row(
     row.into_any_element()
 }
 
-/// The message's text: dimmed while pending.
-// shortcut: plain text until the markdown renderer lands (rich.rs, #998 format stream).
-fn body(m: &MessageVm, _cont: bool) -> AnyElement {
-    let mut d = div().child(m.text.clone());
+/// The message's markdown, pictures and card (rich.rs): dimmed while pending.
+fn body(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> AnyElement {
+    let names: Vec<&str> = ctx.people.iter().map(|p| p.name.as_str()).collect();
+    let me = ctx.people.iter().find(|p| p.is_me).map_or("", |p| p.name.as_str());
+    let bc = super::rich::BodyCtx {
+        chat: &ctx.chat,
+        names: pf_core::chat::Names { me, members: &names },
+    };
+    let b = super::rich::message_body(m, &bc, &ctx.rich, cx);
     if m.delivery == Delivery::Pending {
-        d = d.text_color(rgb(MUTED));
+        return div().text_color(rgb(MUTED)).child(b).into_any_element();
     }
-    if m.image.is_some() {
-        d = d.child(div().text_color(rgb(MUTED)).child("[picture]"));
-    }
-    d.into_any_element()
+    b
 }
 
 fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm) -> AnyElement {

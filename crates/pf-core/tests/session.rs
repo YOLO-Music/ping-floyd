@@ -445,3 +445,21 @@ async fn a_private_server_retry_that_cannot_connect_fails_with_the_refusal() {
     tokio::time::sleep(Duration::from_secs(120)).await;
     assert!(net.accept_now().is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_taken_name_fails_the_join_with_the_rooms_words() {
+    let (mut core, mut net, _clock) = start();
+    join(&core, false);
+    let mut s = net.accept().await.unwrap();
+    next_json(&mut s).await;
+    s.to_client
+        .send(json!({"t":"error","msg":"Someone here is already called alice."}).to_string())
+        .unwrap();
+    assert_eq!(
+        failed_with(&mut core).await.message,
+        "Someone here is already called alice.",
+        "the join screen shows the room's words"
+    );
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(net.accept_now().is_none(), "not retried");
+}

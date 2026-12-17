@@ -4,13 +4,16 @@
 # Two throwaway certificates in a temp keychain (the search list is put back), a tiny "Ping Floyd Next.app" signed with
 # each and ad-hoc, served by a local HTTP server, installed into a temp folder. Run it alone: bash install-test.sh
 set -Eeuo pipefail
-trap 'echo "install-test: line $LINENO failed: $BASH_COMMAND" >&2' ERR # CI saw a bare exit 1
+failed='' # the last failing command; checks fail on purpose, so it's printed only if the test dies
+trap 'failed="line $LINENO: $BASH_COMMAND"' ERR
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 kc=$tmp/test.keychain-db kcpw=$(openssl rand -hex 16) server='' fails=0
 searchlist=() # one keychain path per line, quotes stripped: paths can have spaces
 while IFS= read -r line; do line=${line#*\"}; searchlist+=("${line%\"}"); done < <(security list-keychains -d user)
 cleanup() {
+  rc=$?
+  [ "$rc" = 0 ] || [ -z "$failed" ] || echo "install-test: died at $failed" >&2
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
   security list-keychains -d user -s "${searchlist[@]}"
   security delete-keychain "$kc" 2>/dev/null || true
@@ -31,13 +34,15 @@ cert() { # name -> imports a self-signed code-signing certificate, prints its SH
 }
 ours=$(cert "PF Test Ours") other=$(cert "PF Test Other")
 security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+# a CI runner's codesign finds the key only on the search list; this Mac's stays as it is (cleanup restores it)
+[ -z "${CI:-}" ] || security list-keychains -d user -s "$kc" "${searchlist[@]}"
 
 release() { # folder identity -> a release folder with the app signed by identity, zipped, and its checksum list
   local app="$tmp/build/$1/Ping Floyd Next.app"
   mkdir -p "$app/Contents/MacOS" "$tmp/www/$1"
   sed 's/VERSION/0.0.1/g' "$here/mac/Info.plist" >"$app/Contents/Info.plist"
   cp /bin/sleep "$app/Contents/MacOS/pf-desktop" # a stand-in that can stay open
-  codesign -f -s "$2" --keychain "$kc" "$app" 2>/dev/null
+  codesign -f -s "$2" --keychain "$kc" "$app"
   ditto -c -k --keepParent "$app" "$tmp/www/$1/PingFloydNext-osx-Portable.zip"
   (cd "$tmp/www/$1" && shasum -a 256 -- * >SHA256SUMS-osx.txt)
 }

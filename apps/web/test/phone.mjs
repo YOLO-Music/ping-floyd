@@ -114,7 +114,11 @@ async function page(phone) {
     }
   };
   await send('Runtime.enable');
+  // the test reads each call's WebRTC stats (packets and levels), never its sound
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
   if (phone) {
+    // an iPhone: friends play through Web Audio (the loudspeaker), the Speaker button switches to the earpiece
+    await send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   } else await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -204,6 +208,68 @@ try {
   await a.evaluate(`$('.voice-card.picked .join-voice').click()`);
   check('phone: Join on the card joins it', await a.until(`return !!$('.voice-bar')`));
   check('Voice tab: ☰ and the voice channel on top, a green dot on the tab', await a.until(`return $('.top .title').textContent !== 'Voice' && !!$('.menu-btn') && !!$('.tab.live')`));
+
+  // --- Web voice audio (pf-wasm's calls): B joins A's call; WebRTC stats, never sound ---
+  await b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  await b.until(`return !!$('.voice-card.picked .join-voice')`);
+  await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
+  // packets sent and received, and the loudest received level, over every live call on the page
+  const STATS = `let s = { sent: 0, recv: 0, level: 0 };
+    for (const pc of __pcs.filter((p) => p.connectionState === 'connected'))
+      (await pc.getStats()).forEach((r) => {
+        if (r.kind !== 'audio') return;
+        if (r.type === 'outbound-rtp') s.sent += r.packetsSent;
+        if (r.type === 'inbound-rtp') (s.recv += r.packetsReceived), (s.level = Math.max(s.level, r.audioLevel ?? 0));
+      });
+    return s;`;
+  const flow = async (p) => {
+    const s0 = await p.evaluate(STATS);
+    await sleep(1500);
+    const s1 = await p.evaluate(STATS);
+    return { sent: s1.sent - s0.sent, recv: s1.recv - s0.recv, level: s1.level };
+  };
+  check('web call: the two pages connect', (await a.until(`return __pcs.some((p) => p.connectionState === 'connected')`, 20000)) && (await b.until(`return __pcs.some((p) => p.connectionState === 'connected')`, 5000)));
+  await sleep(1000);
+  const [fa, fb] = [await flow(a), await flow(b)];
+  // the computer's level: desktop Chrome pulls a received track into Web Audio (the iPhone's path) only for a media element
+  check('web call: audio packets and levels flow both ways', fa.sent > 50 && fa.recv > 50 && fb.sent > 50 && fb.recv > 50 && fb.level > 0, JSON.stringify({ fa, fb }));
+  check(
+    "web call: both descriptions carry desktop's Opus munge (stereo, cbr, 10 ms)",
+    await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return [pc.localDescription.sdp, pc.remoteDescription.sdp].every((d) => ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=510000', 'cbr=1', 'a=ptime:10'].every((p) => d.includes(p)))`),
+    await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.localDescription.sdp.split('\\r\\n').filter((l) => /fmtp|ptime/.test(l)).join(' | ')`)
+  );
+  check('web call: one call each, started by the lower member id (no glare)', (await a.evaluate(`return __pcs.length`)) === 1 && (await b.evaluate(`return __pcs.length`)) === 1);
+  check('iPhone: a friend plays through Web Audio (no <audio>), the Speaker button shows', await a.evaluate(`return $$('audio').length === 0 && $('.voice-bar .speaker')?.getAttribute('aria-pressed') === 'true'`));
+  check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
+  await a.tap('.voice-bar .speaker');
+  check('iPhone Speaker off: the earpiece path (an <audio>), saved', await a.until(`return $$('audio').length === 1 && localStorage.speaker === 'off'`));
+  await a.tap('.voice-bar .speaker');
+  check('iPhone Speaker on again: back to Web Audio', await a.until(`return $$('audio').length === 0 && localStorage.speaker === 'on'`));
+  await a.tap('.voice-bar button'); // Mute
+  await sleep(500);
+  const [ma, mb] = [await flow(a), await flow(b)];
+  check('Mute: nothing is sent at all (the friend receives nothing)', ma.sent === 0 && mb.recv === 0 && mb.sent > 50, JSON.stringify({ ma, mb }));
+  await a.tap('.voice-bar button');
+  await sleep(500);
+  check('Unmute: the friend hears us again', (await flow(b)).recv > 50);
+  // the volume sheet (My ears) on the computer: ann's tile
+  await b.evaluate(`$$('.tile-body').find((t) => t.textContent.includes('ann')).click()`);
+  check("a friend's tile opens their volume sheet", await b.until(`return $('dialog.sheet')?.getAttribute('aria-label') === "ann's volume"`));
+  await b.evaluate(`const r = $('.ears input[type=range]'); r.value = 40; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check('the volume sheet sets their playback volume', await b.until(`return Math.abs($('audio').volume - 0.4) < 1e-6 && $('.ears output').textContent === '40%'`));
+  await b.evaluate(`$('.ears button').click()`);
+  check('Mute for me silences them, for me only', await b.until(`return $('audio').muted && $$('.tile-body').some((t) => t.textContent.includes('muted for you'))`));
+  check("…and leaves the friend's own call alone", (await flow(a)).sent > 50);
+  await b.evaluate(`$('.ears button').click()`);
+  await b.until(`return !$('audio').muted`);
+  await b.key('Escape');
+  await b.until(`return !$('dialog.sheet')`);
+  await b.evaluate(`$$('.voice-bar button')[1].click()`); // Deafen
+  check('Deafen silences every friend', await b.until(`return $('audio').muted && $('audio').volume === 0 && $$('.voice-bar button')[1].ariaPressed === 'true'`));
+  await b.evaluate(`$$('.voice-bar button')[1].click()`);
+  check('Undeafen brings them back at your volume', await b.until(`return !$('audio').muted && Math.abs($('audio').volume - 0.4) < 1e-6`));
+  await b.evaluate(`$('.voice-bar .leave').click()`);
+  check('Leave voice hangs up on both ends', (await b.until(`return __pcs.every((p) => p.connectionState === 'closed') && $$('audio').length === 0`)) && (await a.until(`return __pcs.every((p) => p.connectionState === 'closed')`)));
 
   // the message action sheet
   await a.tap('.tab:nth-child(1)');

@@ -31,13 +31,17 @@ pub(crate) struct Sent {
     pub(crate) stream: String,
 }
 
+#[allow(clippy::struct_excessive_bools)] // the call's own flags, each read on its own
 pub(crate) struct Peer {
     pub(crate) pc: PeerConnection,
     pub(crate) generation: u64,
     /// The higher id yields on an offer collision (perfect negotiation); the lower id started the call.
     pub(crate) polite: bool,
     pub(crate) ignore_offer: bool,
+    /// It has connected at least once (the watchdog's test).
     pub(crate) connected: bool,
+    /// It is connected now (the tile's): off while ICE is disconnected or failed.
+    pub(crate) live: bool,
     pub(crate) voice: Option<RtpSender>,
     pub(crate) instrument: Option<RtpSender>,
     /// The tasks pumping its received tracks into the engine's rings.
@@ -78,6 +82,7 @@ impl Peer {
             polite,
             ignore_offer: false,
             connected: false,
+            live: false,
             voice: None,
             instrument: None,
             receiving: Vec::new(),

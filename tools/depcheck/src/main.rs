@@ -21,7 +21,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("pf-capture", &[]),
     ("pf-mac", &[]),
     ("pf-relay", &["pf-proto"]),
-    ("pf-wasm", &["pf-core", "pf-proto"]),
+    ("pf-wasm", &["pf-core", "pf-proto", "pf-rtc"]),
     ("depcheck", &[]),
     ("bench", &["pf-engine"]),
 ];

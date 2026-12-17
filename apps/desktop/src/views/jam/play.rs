@@ -1,0 +1,186 @@
+//! The jam engine as the jam room drives it (#1023): the core's plan (`EngineCmd::SongLoad`/`SongPatch`) kept and sent
+//! whole as pf-engine's `JamSong` (the engine decodes only files new to it), the transport's Play, Stop, seek and
+//! cycle, and the playhead read back from the engine's shared memory.
+
+use std::collections::HashSet;
+
+use pf_core::MixerCommand;
+use pf_core::jam::engine::{EngineCmd, TrackPlan};
+use pf_engine::{JamHandle, JamPiece, JamTrack, Request};
+use tokio::sync::mpsc::UnboundedSender;
+
+/// The song as the engine has it, and where its commands go (`None`: no engine, the playhead runs on the clock).
+#[derive(Default)]
+pub struct Player {
+    engine: Option<JamHandle>,
+    /// The mixer, which opens the device while a song is open.
+    mixer: Option<UnboundedSender<MixerCommand>>,
+    plan: Vec<TrackPlan>,
+    /// The cycle the engine was last told.
+    looped: Option<(f64, f64)>,
+}
+
+impl Player {
+    /// The engine's jam side and the mixer, either `None` (a test, or no engine started).
+    pub fn new(engine: Option<JamHandle>, mixer: Option<UnboundedSender<MixerCommand>>) -> Self {
+        Self {
+            engine,
+            mixer,
+            ..Self::default()
+        }
+    }
+
+    /// The core's plan changed: the song goes to the engine whole.
+    pub fn plan(&mut self, cmd: EngineCmd) {
+        if apply(&mut self.plan, cmd) {
+            let tracks = self.plan.iter().map(track).collect();
+            self.send(&Request::JamSong { tracks });
+        }
+    }
+
+    /// A song opened (or closed): the device opens for it (or may close).
+    pub fn hold(&self, open: bool) {
+        if let Some(m) = &self.mixer {
+            let _ = m.send(MixerCommand::Jam(open));
+        }
+    }
+
+    /// Play from sample `from`.
+    pub fn play(&self, from: f64) {
+        self.send(&Request::JamPlay { from });
+    }
+
+    /// Stop where it is.
+    pub fn stop(&self) {
+        self.send(&Request::JamStop);
+    }
+
+    /// Jump to sample `to` while playing.
+    pub fn seek(&self, to: f64) {
+        self.send(&Request::JamSeek { to });
+    }
+
+    /// The cycle (`None`: off), sent only when it changed.
+    pub fn cycle(&mut self, span: Option<(f64, f64)>) {
+        if span != self.looped {
+            self.looped = span;
+            self.send(&Request::JamLoop { span });
+        }
+    }
+
+    /// Where the engine plays, while it plays (a device that isn't open never does).
+    pub fn playing_at(&self) -> Option<f64> {
+        let (at, on) = self.engine.as_ref()?.position();
+        on.then_some(at)
+    }
+
+    fn send(&self, r: &Request) {
+        if let Some(e) = &self.engine {
+            e.send(r);
+        }
+    }
+}
+
+/// `cmd` onto `plan`; false for an engine command that isn't the song's.
+fn apply(plan: &mut Vec<TrackPlan>, cmd: EngineCmd) -> bool {
+    match cmd {
+        EngineCmd::SongLoad { tracks, .. } => *plan = tracks,
+        EngineCmd::SongPatch { upsert, remove, mix } => {
+            let gone: HashSet<&str> = remove.iter().map(String::as_str).collect();
+            for t in plan.iter_mut() {
+                t.pieces.retain(|p| !gone.contains(p.id.as_str()));
+            }
+            for (id, p) in upsert {
+                if let Some(t) = plan.iter_mut().find(|t| t.id == id) {
+                    t.pieces.retain(|q| q.id != p.id);
+                    t.pieces.push(p);
+                }
+            }
+            for (id, m) in mix {
+                if let Some(t) = plan.iter_mut().find(|t| t.id == id) {
+                    t.mix = m;
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn track(t: &TrackPlan) -> JamTrack {
+    JamTrack {
+        gain: t.mix.gain,
+        pan: t.mix.pan,
+        mono: t.mix.mono,
+        mute: t.mix.mute,
+        pieces: t
+            .pieces
+            .iter()
+            .map(|p| JamPiece {
+                path: p.path.clone().into(),
+                start: p.start,
+                at: p.at,
+                len: p.len,
+                gain: p.gain,
+                fade_in: p.fade_in,
+                fade_out: p.fade_out,
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp)]
+mod tests {
+    use super::*;
+    use pf_core::jam::engine::{Mix, plan};
+    use serde_json::{Value, json};
+
+    fn song(start: u32, gain: f64, mute: bool) -> Value {
+        json!({ "id": "s", "tracks": [
+            { "id": 1, "gain": gain, "mute": mute, "clips": [{ "id": 2, "blob": "b1", "ext": "wav", "start": start, "in": 0, "length": 480 }] },
+            { "id": 3, "clips": [{ "id": 4, "blob": "b2", "ext": "wav", "start": 0, "in": 0, "length": 480 }] },
+        ] })
+    }
+
+    /// A patch applied to the kept plan gives the plan the core has: what the engine plays matches the song.
+    #[test]
+    fn a_patch_keeps_the_plan_the_cores() {
+        let path = |p: &pf_core::jam::pass::Played| Some(format!("cache/{}.wav", p.blob));
+        let (a, b) = (
+            plan(&song(0, 1.0, false), &[], path),
+            plan(&song(960, 0.5, true), &[], path),
+        );
+        let mut kept = Vec::new();
+        assert!(apply(
+            &mut kept,
+            EngineCmd::SongLoad {
+                key: "s".into(),
+                tracks: a.clone()
+            }
+        ));
+        assert_eq!(kept, a);
+        let moved = pf_core::jam::engine::patch(&a, &b).unwrap();
+        assert!(apply(&mut kept, moved));
+        assert_eq!(kept, b);
+        assert!(!apply(&mut kept, EngineCmd::Stop), "not the song's");
+
+        let first = track(&kept[0]);
+        assert_eq!((first.gain, first.mute, first.pieces.len()), (0.5, true, 1));
+        assert_eq!(
+            (first.pieces[0].start, first.pieces[0].path.to_str()),
+            (960.0, Some("cache/b1.wav"))
+        );
+        // a track the patch doesn't name keeps its mix
+        assert_eq!(
+            kept[1].mix,
+            Mix {
+                gain: 1.0,
+                pan: 0.0,
+                mono: false,
+                mute: false,
+                eq: None
+            }
+        );
+    }
+}

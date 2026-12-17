@@ -95,7 +95,14 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .who-in { color: var(--muted); margin: 0; }
 .call { padding: 12px; }
 .grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
-.tile { background: var(--bg-2); border-radius: 10px; padding: 16px 8px; display: grid; justify-items: center; gap: 4px; }
+.tile { background: var(--bg-2); border-radius: 10px; display: grid; }
+.tile-body { background: none; padding: 16px 8px; display: grid; justify-items: center; gap: 4px; border-radius: 10px; }
+.ears { display: grid; gap: 12px; padding: 8px 4px; }
+.ears label { display: grid; gap: 8px; }
+.ears input { width: 100%; min-height: var(--tap); }
+.ears button { min-height: var(--tap); }
+.ears [aria-pressed='true'] { color: var(--red); }
+.voice-bar .speaker[aria-pressed='true'] { color: inherit; }
 .ghost { opacity: 0.5; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); display: inline-grid; place-items: center; font-weight: 600; flex: none; }
 .avatar.big { width: 72px; height: 72px; font-size: 28px; }

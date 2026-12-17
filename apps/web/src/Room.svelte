@@ -2,7 +2,7 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom } from './core.svelte.js';
+  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
@@ -230,6 +230,10 @@
         <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}
           >{self.deafened ? '🔇' : '🎧'}</button
         >
+        {#if iphone}
+          <!-- iPhone: the loudspeaker (pressed, the default) or the earpiece -->
+          <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}>{speaker.on ? '🔊' : '👂'}</button>
+        {/if}
         <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}>📞</button>
       </div>
     {/if}
