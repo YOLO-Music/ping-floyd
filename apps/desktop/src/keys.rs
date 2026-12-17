@@ -302,6 +302,13 @@ impl Ptt {
     }
 }
 
+/// Is this key-up the end of holding `acc`: its key came up, or a modifier it needs did (`m` is what is still held)?
+#[must_use]
+pub fn ptt_released(acc: &str, key: &str, m: Mods, mac: bool) -> bool {
+    let main = acc.rsplit('+').next().unwrap_or(acc);
+    key_name(key).as_deref() == Some(main) || chord_of(&main.to_lowercase(), m, mac).as_deref() != Some(acc)
+}
+
 /// A plain key (no Ctrl, Alt or ⌘) set as push-to-talk stays a letter while typing in a text field.
 #[must_use]
 pub fn ptt_ignored_while_typing(acc: &str) -> bool {
@@ -537,6 +544,22 @@ mod tests {
         assert!(!p.up(Talker::Pedal), "the pedal didn't start this");
         assert!(p.up(Talker::Key));
         assert!(!p.up(Talker::Key), "letting go twice mutes once");
+        let held = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        assert!(
+            ptt_released("CommandOrControl+Space", "space", held, false),
+            "the key came up"
+        );
+        assert!(
+            ptt_released("CommandOrControl+Space", "control", Mods::default(), false),
+            "the modifier came up"
+        );
+        assert!(
+            !ptt_released("CommandOrControl+Space", "shift", held, false),
+            "an unrelated key"
+        );
         assert!(ptt_ignored_while_typing("F14") || !ptt_ignored_while_typing("Alt+T"));
         assert!(ptt_ignored_while_typing("T"));
         assert!(!ptt_ignored_while_typing("CommandOrControl+T"));

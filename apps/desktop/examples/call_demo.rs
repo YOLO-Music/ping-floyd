@@ -88,6 +88,7 @@ impl Demo {
             | CallAction::Share(_)
             | CallAction::Camera(_)
             | CallAction::Mixer
+            | CallAction::Click(_)
             | CallAction::Soundboard => {}
         }
     }

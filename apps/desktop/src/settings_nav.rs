@@ -90,7 +90,7 @@ const fn e(section: Section, control: &'static str, words: &'static str) -> Entr
 }
 
 /// Every control, in section order.
-pub const ENTRIES: [Entry; 20] = [
+pub const ENTRIES: [Entry; 21] = [
     e(
         Section::Appearance,
         "Theme",
@@ -111,6 +111,7 @@ pub const ENTRIES: [Entry; 20] = [
     e(Section::App, "Start with the computer", "startup login boot tray"),
     e(Section::App, "Show in menu bar", "mac tray"),
     e(Section::App, "Show Dock icon", "mac"),
+    e(Section::App, "In-game overlay", "game corner hotkey mute deafen voice"),
     e(Section::App, "Version", "update release what's new"),
     e(Section::Channels, "Text channels", "add delete topic"),
     e(Section::Channels, "Voice channels", "add delete"),
