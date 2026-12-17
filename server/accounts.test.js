@@ -43,6 +43,44 @@ async function call(what, body, ip, raw, cookie) {
   return { status: res.status, cors: res.headers.get('Access-Control-Allow-Origin'), ...(setCookie && { setCookie }), ...(await res.json()) };
 }
 
+// crates/pf-proto/fixtures/ holds the samples the Rust client round-trips; the server must answer in the same shapes
+const fixture = (sub, name) => {
+  const v = JSON.parse(fs.readFileSync(`${__dirname}/../crates/pf-proto/fixtures/${sub}/${name}.json`, 'utf8'));
+  return Array.isArray(v) ? v : [v];
+};
+const shape = ({ status, cors, setCookie, ...body }) => Object.keys(body).sort();
+const keys = (o) => Object.keys(o).sort();
+
+test('pf-proto fixtures: the account answers have the fixtures\' fields', async () => {
+  const ip = '10.0.8.1';
+  const [signup] = fixture('http', 'signup-req');
+  const up = await call('signup', signup, ip);
+  assert.equal(up.status, 200);
+  assert.deepStrictEqual(shape(up), keys(fixture('http', 'signup')[0]));
+  const [login] = fixture('http', 'login-req');
+  const inn = await call('login', login, ip);
+  assert.deepStrictEqual(shape(inn), keys(fixture('http', 'login')[0]));
+  const [write, read] = fixture('http', 'settings-req').map((r) => ({ ...r, token: up.token }));
+  const [wrote, got] = fixture('http', 'settings');
+  const w = await call('settings', write, ip);
+  assert.equal(w.status, 200);
+  assert.deepStrictEqual(shape(w), keys(wrote));
+  assert.deepStrictEqual(w.settings.statusText, wrote.settings.statusText);
+  assert.deepStrictEqual(shape(await call('settings', read, ip)), keys(wrote)); // skipped only comes after a skipping write
+  assert.ok(keys(got).includes('skipped'));
+  const [idReq] = fixture('http', 'identity-req');
+  const id = await call('identity', { ...idReq, token: up.token }, ip);
+  assert.deepStrictEqual(shape(id), keys(fixture('http', 'identity-answer')[0]));
+  const taken = await call('signup', signup, ip);
+  assert.equal(taken.status, 409);
+  assert.deepStrictEqual(shape(taken), keys(fixture('http', 'account-error')[0]));
+});
+
+test('pf-proto fixtures: the magic sample is what the server keeps', () => {
+  const { magicOf } = require('../shared/rules.ts');
+  for (const { magic } of fixture('server', 'magic')) assert.deepStrictEqual(magicOf(magic), magic);
+});
+
 test('wrangler.toml: Accounts is a new SQLite class in migration v2, after v1 (Room)', () => {
   const toml = fs.readFileSync(`${__dirname}/wrangler.toml`, 'utf8');
   const tags = [...toml.matchAll(/tag = "(v\d+)"\s+new_sqlite_classes = \["(\w+)"\]/g)].map((m) => `${m[1]}:${m[2]}`);
