@@ -687,6 +687,14 @@ impl JamView {
         cx.notify();
     }
 
+    /// Test copies (`--smoke`'s select): the first track's first region selected, for the region bar.
+    pub(crate) fn demo_select(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.song.as_ref().and_then(|s| s.tracks.first()?.clips.first()) {
+            self.sel = BTreeSet::from([c.key.clone()]);
+            cx.notify();
+        }
+    }
+
     /// Test copies (`--smoke`'s probe): the engine's heard playhead at a wall time, for a two-copy timing check by logs.
     pub(crate) fn probe(&self) {
         tracing::info!(wall_ms = wall_ms(), pos = ?self.player.playing_at(), together = ?self.vm.together, "smoke probe");
@@ -2523,7 +2531,7 @@ impl JamView {
 
     /// The selection's tools on one row (Logic's region inspector): gain, fades, split, join, delete.
     #[allow(clippy::too_many_lines)] // the selection's tools on one row
-    fn render_region_bar(&self, s: &Song, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn render_region_bar(&self, s: &Song, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         if self.read_only() {
             return None;
         }
@@ -2549,96 +2557,103 @@ impl JamView {
             }),
             _ => None,
         };
+        // one row that scrolls sideways when the pane is narrower: never a second row eating the lanes (#1321)
+        let tools = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .child(div().text_color(rgb(pal().muted)).child(if picked.len() == 1 {
+                if tight {
+                    first.by.clone()
+                } else {
+                    format!("Take by {}", first.by)
+                }
+            } else {
+                format!("{} takes", picked.len())
+            }))
+            .child(
+                div()
+                    .id("jam-gain")
+                    .role(Role::Status)
+                    .child(format!("Gain {:+.1} dB", first.db())),
+            )
+            .child(step(
+                "jam-gain-down",
+                "−1 dB",
+                "Gain down 1 dB (Alt + ↓)",
+                |s, sel, _| gain_ops(s, sel, Some(-1.0)),
+            ))
+            .child(step("jam-gain-up", "+1 dB", "Gain up 1 dB (Alt + ↑)", |s, sel, _| {
+                gain_ops(s, sel, Some(1.0))
+            }))
+            .child(step("jam-gain-0", "0 dB", "Gain back to 0 dB", |s, sel, _| {
+                gain_ops(s, sel, None)
+            }))
+            .child(
+                div()
+                    .text_color(rgb(pal().muted))
+                    .child(if tight { "In" } else { "Fade in" }),
+            )
+            .child(step("jam-fi-down", "−", "Shorter fade in", |s, sel, _| {
+                fade_ops(s, sel, false, -s.beat() / 4.0)
+            }))
+            .child(step("jam-fi-up", "+", "Longer fade in", |s, sel, _| {
+                fade_ops(s, sel, false, s.beat() / 4.0)
+            }))
+            .child(
+                div()
+                    .text_color(rgb(pal().muted))
+                    .child(if tight { "Out" } else { "Fade out" }),
+            )
+            .child(step("jam-fo-down", "−", "Shorter fade out", |s, sel, _| {
+                fade_ops(s, sel, true, -s.beat() / 4.0)
+            }))
+            .child(step("jam-fo-up", "+", "Longer fade out", |s, sel, _| {
+                fade_ops(s, sel, true, s.beat() / 4.0)
+            }))
+            .child(step(
+                "jam-split",
+                "Split",
+                "Split at the playhead (S, Ctrl/⌘ + T)",
+                split_ops,
+            ))
+            .child(step(
+                "jam-join",
+                "Join",
+                "Join with the next part (Ctrl/⌘ + J)",
+                |s, sel, _| join_ops(s, sel),
+            ))
+            .children(
+                (picked.len() == 1)
+                    .then(|| self.rebounce_button(first_t, first, cx))
+                    .flatten(),
+            )
+            .children((picked.len() == 1).then(|| self.bounce_state(first, cx)).flatten())
+            .children((picked.len() == 1).then(|| self.wet_dry(first, cx)).flatten())
+            .child(btn("jam-copy", "Copy", "Copy (Ctrl/⌘ + C)").on_click(cx.listener(|s, _, _, cx| s.copy(cx))))
+            .when(!self.copied.is_empty(), |d| {
+                d.child(
+                    btn("jam-paste", "Paste", "Paste at the playhead (Ctrl/⌘ + V)")
+                        .on_click(cx.listener(|s, _, _, cx| s.paste(cx))),
+                )
+            })
+            .children(grip)
+            .child(
+                btn("jam-delete", "Delete…", "Delete (Delete)")
+                    .text_color(rgb(pal().error))
+                    .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+            );
         Some(
             div()
+                .id("jam-region-bar")
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
+                .flex_none()
+                .overflow_x_scroll()
                 .bg(rgb(pal().panel))
-                .child(div().text_color(rgb(pal().muted)).child(if picked.len() == 1 {
-                    if tight {
-                        first.by.clone()
-                    } else {
-                        format!("Take by {}", first.by)
-                    }
-                } else {
-                    format!("{} takes", picked.len())
-                }))
-                .child(
-                    div()
-                        .id("jam-gain")
-                        .role(Role::Status)
-                        .child(format!("Gain {:+.1} dB", first.db())),
-                )
-                .child(step(
-                    "jam-gain-down",
-                    "−1 dB",
-                    "Gain down 1 dB (Alt + ↓)",
-                    |s, sel, _| gain_ops(s, sel, Some(-1.0)),
-                ))
-                .child(step("jam-gain-up", "+1 dB", "Gain up 1 dB (Alt + ↑)", |s, sel, _| {
-                    gain_ops(s, sel, Some(1.0))
-                }))
-                .child(step("jam-gain-0", "0 dB", "Gain back to 0 dB", |s, sel, _| {
-                    gain_ops(s, sel, None)
-                }))
-                .child(
-                    div()
-                        .text_color(rgb(pal().muted))
-                        .child(if tight { "In" } else { "Fade in" }),
-                )
-                .child(step("jam-fi-down", "−", "Shorter fade in", |s, sel, _| {
-                    fade_ops(s, sel, false, -s.beat() / 4.0)
-                }))
-                .child(step("jam-fi-up", "+", "Longer fade in", |s, sel, _| {
-                    fade_ops(s, sel, false, s.beat() / 4.0)
-                }))
-                .child(
-                    div()
-                        .text_color(rgb(pal().muted))
-                        .child(if tight { "Out" } else { "Fade out" }),
-                )
-                .child(step("jam-fo-down", "−", "Shorter fade out", |s, sel, _| {
-                    fade_ops(s, sel, true, -s.beat() / 4.0)
-                }))
-                .child(step("jam-fo-up", "+", "Longer fade out", |s, sel, _| {
-                    fade_ops(s, sel, true, s.beat() / 4.0)
-                }))
-                .child(step(
-                    "jam-split",
-                    "Split",
-                    "Split at the playhead (S, Ctrl/⌘ + T)",
-                    split_ops,
-                ))
-                .child(step(
-                    "jam-join",
-                    "Join",
-                    "Join with the next part (Ctrl/⌘ + J)",
-                    |s, sel, _| join_ops(s, sel),
-                ))
-                .children(
-                    (picked.len() == 1)
-                        .then(|| self.rebounce_button(first_t, first, cx))
-                        .flatten(),
-                )
-                .children((picked.len() == 1).then(|| self.bounce_state(first, cx)).flatten())
-                .children((picked.len() == 1).then(|| self.wet_dry(first, cx)).flatten())
-                .child(btn("jam-copy", "Copy", "Copy (Ctrl/⌘ + C)").on_click(cx.listener(|s, _, _, cx| s.copy(cx))))
-                .when(!self.copied.is_empty(), |d| {
-                    d.child(
-                        btn("jam-paste", "Paste", "Paste at the playhead (Ctrl/⌘ + V)")
-                            .on_click(cx.listener(|s, _, _, cx| s.paste(cx))),
-                    )
-                })
-                .children(grip)
-                .child(
-                    btn("jam-delete", "Delete…", "Delete (Delete)")
-                        .text_color(rgb(pal().error))
-                        .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
-                ),
+                .child(tools),
         )
     }
 
