@@ -104,8 +104,8 @@ mod tests {
             b"StartFragment:0\r\nEndFragment:99999999999999999999\r\n<b>", // overflows usize
             b"StartFragment:0\r\nEndFragment:4000000000\r\n<b>", // past the end
             b"StartFragment:-1\r\nEndFragment:3\r\n<b>",
-            b"StartFragment:0\r\nEndFragment:0\r\n<b>",      // empty
-            b"StartFragment:0\r\nEndFragment:2\r\n\xff\xfe", // not UTF-8
+            b"StartFragment:0\r\nEndFragment:0\r\n<b>",        // empty
+            b"StartFragment:34\r\nEndFragment:36\r\n\xff\xfe", // not UTF-8 (offsets must land on the body)
             b"StartFragment:\r\nEndFragment:\r\n",
         ] {
             assert_eq!(html_from_cf(bad), None, "{}", String::from_utf8_lossy(bad));

@@ -593,6 +593,11 @@ impl JamView {
             p @ Phase::Locking(_) => p,
         };
         let going = !matches!(phase, Phase::Idle);
+        // the mixer holds a Shared/exclusive switch (a device reopen) until the take ends
+        self.player.mixer(pf_core::MixerCommand::Taking(matches!(
+            phase,
+            Phase::Recording { .. } | Phase::Stopping { .. }
+        )));
         self.rec.phase = phase;
         cx.notify();
         going
