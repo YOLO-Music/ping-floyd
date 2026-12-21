@@ -168,6 +168,7 @@ impl Mixer {
             S::Rename { id, name } => Self::rename("scenes", &id, &name, st),
             S::Delete(id) => self.delete("scenes", &id, st),
             S::SavePreset { strip, name, looks, at } => self.save_preset(strip, &name, looks, at, st),
+            S::LoadPreset { .. } if self.taking.0 => self.scene_status = Some("Stop the take first".into()),
             S::LoadPreset { strip, id } => {
                 let out = self.load_preset(strip, &id, st);
                 self.reread(st);
@@ -225,13 +226,13 @@ impl Mixer {
     }
 
     /// Reset strip: see [`super::MixerCommand::ResetStrip`]. A Low latency strip gets a new, empty rack; refused
-    /// during a take, which it would cut.
+    /// during a take, which it would change.
     pub(super) fn reset_strip(&mut self, strip: StripId, st: &impl Storage) -> Vec<EngineChange> {
         let Some(i) = self.at(strip).filter(|i| self.strips[*i].input.app.is_none()) else {
             return vec![];
         };
         let low = self.strips[i].low_latency();
-        if low && self.taking.0 {
+        if self.taking.0 {
             self.scene_status = Some("Stop the take first".into());
             return vec![];
         }

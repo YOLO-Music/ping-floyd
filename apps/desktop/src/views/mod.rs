@@ -13,6 +13,8 @@ mod host;
 pub mod jam;
 mod join;
 mod lite;
+#[cfg(test)]
+mod mixer_tests;
 mod overlay;
 mod rail;
 mod room;

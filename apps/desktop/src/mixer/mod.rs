@@ -70,7 +70,7 @@ pub struct MixerWiring {
     pub friends: FriendsLink,
 }
 
-pub use friends::FriendsLink;
+pub use friends::{FriendsLink, carry_mute};
 
 /// What's open under a strip or a slot (one at a time, like a popover).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
