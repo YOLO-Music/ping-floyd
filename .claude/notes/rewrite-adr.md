@@ -1,6 +1,6 @@
 # Ping Floyd Next: architecture decision record
 
-**Status:** accepted plan, not started. **GATE:** no `rewrite` branch and no Rust code until the owner says go on issue #869 (the same gate as [rewrite.md](rewrite.md)).
+**Status:** accepted, being built on `rewrite` since the owner's go on 2026-12-16 (#869).
 
 **What this file is:** how to build the rewrite, written so any agent on any Windows or Mac computer can pick up a task and build it the same way as every other agent. It sits beside three other files:
 - [rewrite.md](rewrite.md): what and why. The stack, the per-target table, the setup from zero, milestones M0–M13, and the comparison in its section 6.
@@ -46,7 +46,7 @@ Nothing else is added. Today's UI layout and theme carry over everywhere else.
 
 ### ADR-003: One `rewrite` branch; Next installs beside today's app
 **Decision.**
-- **The branch.** One long-lived branch, `rewrite`, made from main at the go. Every rewrite PR targets `rewrite`, gets one review, and runs CI. An admin (not an agent) gives `rewrite` a ruleset like main's. Main is merged into `rewrite` at least weekly and whenever a protocol or server PR lands.
+- **The branch.** One long-lived branch, `rewrite`, made from main at the go. Every rewrite PR targets `rewrite` and gets one review. CI runs after each merge, not on the PR (changed 2026-12-17 by the owner: the CI queue was the bottleneck; builders run the checks locally first). An admin (not an agent) gives `rewrite` a ruleset like main's. Main is merged into `rewrite` at least weekly and whenever a protocol or server PR lands.
 - **The old app stays.** Its folders (`desktop/`, `renderer/`, `native/`, `scripts/`) stay untouched on `rewrite` until the merge, so both apps build from the same commit.
 - **Next is its own app.**
   - **Name and id:** "Ping Floyd Next", app id `app.pingfloyd.next`.
@@ -508,7 +508,7 @@ The phone spike (M0b) and the UniFFI spike (M0d) are dropped with the phone apps
 **One session runs the team.** A lead (the main session) runs up to 4 `rewrite-builder` subagents and one `rewrite-reviewer` per PR. GitHub holds every piece of state. The full playbook is [rewrite-agents.md](rewrite-agents.md), and the builder's procedure is `.claude/skills/rewrite-task/SKILL.md`.
 
 - **Every task is a GitHub issue labelled `rewrite`,** made from the milestones in rewrite.md section 5 (as revised here). Each names its ADRs, its parity rows, and its "done when".
-- **One PR per issue, into `rewrite`,** small enough to review in one sitting. It closes its issue and ticks its parity rows.
+- **One PR per feature area, into `rewrite`** (changed 2026-12-16 by the owner: many small PRs were mostly overhead). It may cover several issues, is still small enough to review in one sitting, and ticks its parity rows. The lead closes the issues.
 - **Before coding,** an agent reads this file, rewrite.md and the parity rows it touches.
 - **An agent that finds a decision here wrong** opens a PR against this file first. Code follows the merged decision.
 - **Work that can run in parallel** is marked so on the issues, for example by screen once `pf-core`'s view-model API for it exists, or the strips and effects beside the calls.

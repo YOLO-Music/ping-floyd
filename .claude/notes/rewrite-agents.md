@@ -31,7 +31,7 @@ The lead's session runs for days and gets compacted, so nothing it needs may exi
    - **Model:** Opus 5.6 (`claude-opus-5-6`) for audio, real-time code, FFI and C++, plug-ins, WebRTC and hard merges; Sonnet 5.6 (`claude-sonnet-5-6`, the builder's default) for the core, protocol, UI, web, tests and tooling. The versions are pinned in `.claude/agents/*.md`: update them there and here when a new one ships.
    - Label the issue `rewrite:wip`.
 4. **While they run,** the lead doesn't poll. It writes the next wave's issues, answers builders' questions (SendMessage to that builder), and keeps the branch healthy (step 7).
-5. **When a builder reports** (the format is in the skill), the lead merges the PR at once if its checks passed and it merges cleanly: `gh pr merge N --merge --delete-branch`. If `rewrite` moved but there is no conflict, nothing is re-run. Then start one `rewrite-reviewer` on it (Opus 5.6, background) if it touches audio, `unsafe`, security or stored formats; merging doesn't wait for the review.
+5. **When a builder reports** (the format is in the skill), the lead merges the PR at once if its checks passed and it merges cleanly: `gh pr merge N --merge --delete-branch`. If `rewrite` moved but there is no conflict, nothing is re-run. Then start one `rewrite-reviewer` on it (Opus 5.6, background), as ADR-091 says; merging doesn't wait for the review.
 6. **When the review is back:**
    - Findings to fix go to **the same builder** through SendMessage, so it keeps its context. That's one fix round, as a follow-up PR if the first has already merged.
    - The lead files the builder's follow-ups as `rewrite` issues, removes `rewrite:wip` and closes the issue by hand (`Closes #N` only works on the default branch).
