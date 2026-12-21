@@ -2689,6 +2689,39 @@ fn two_mics_alike_are_told_apart() {
     );
 }
 
+/// #1375's review: with every mic unplugged, friends stay on the output picked for them.
+#[test]
+fn friends_stay_on_their_output_with_no_mic_left() {
+    let st = MemStorage::default();
+    st.set(
+        "inputs",
+        &json!([{ "id": "y1", "label": "Microphone (Yeti)" }]).to_string(),
+    );
+    let speakers = pf_core::AudioDevice {
+        default_output: true,
+        ..device("spk", 0, 2, None)
+    };
+    let phones = device("hp", 0, 2, None);
+    let yeti = pf_core::AudioDevice {
+        name: "Microphone (Yeti)".into(),
+        ..device("y1", 2, 0, None)
+    };
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(C::Devices(vec![yeti, speakers.clone(), phones.clone()]), &st);
+    let out = m.apply(C::OutputDevice(Some("hp".into())), &st);
+    let phones_on = EngineChange::Output(Some(("hp".into(), 0)));
+    assert!(out.contains(&phones_on), "{out:?}");
+    let moved = m.apply(C::Devices(vec![speakers, phones]), &st);
+
+    assert!(!moved.iter().any(|c| matches!(c, EngineChange::Output(_))), "{moved:?}");
+    let out = m.apply(C::OutputDevice(None), &st);
+    assert!(
+        out.contains(&EngineChange::Output(None)),
+        "the system's, which runs already"
+    );
+}
+
 /// Any pair, on a second device too: a strip's input there, and where friends play.
 #[test]
 fn a_strip_and_friends_take_any_pair_of_a_second_device() {

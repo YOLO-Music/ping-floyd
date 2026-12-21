@@ -165,7 +165,7 @@ impl Mixer {
     /// for a device without an output pair (a built-in mic), the system's default output, else (a platform that
     /// can't say) the first listed one with a pair.
     pub(super) fn output_device(&self) -> Option<String> {
-        let own = self.lead_device()?.id.clone();
+        let own = self.own_device()?.id.clone();
         let list = self.listed();
         let picked =
             (self.output_pick.as_ref()).filter(|id| **id != own && list.iter().any(|d| d.id == **id && d.outputs > 0));
@@ -183,9 +183,17 @@ impl Mixer {
             .map(|d| d.id.clone())
     }
 
+    /// The device the strips run on: the lead's, or with no input to run on the system's output, which then clocks them.
+    fn own_device(&self) -> Option<&AudioDevice> {
+        match self.lead() {
+            Some(_) => self.lead_device(),
+            None => self.listed().iter().find(|d| d.default_output),
+        }
+    }
+
     /// The devices friends can play on, as chips: the strips' own (when it has an output pair), then the others.
     pub(super) fn output_devices_vm(&self) -> Vec<DeviceChoiceVm> {
-        let Some(own) = self.lead_device() else {
+        let Some(own) = self.own_device() else {
             return vec![];
         };
         let elsewhere = self.output_device();
