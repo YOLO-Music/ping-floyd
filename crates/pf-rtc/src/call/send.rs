@@ -66,10 +66,12 @@ fn run(mut s: Send) {
         aec.render(on);
         while pop_frame(&mut *s.voice, &mut frame) {
             aec.process(&mut frame, on);
+            s.voice.sent(&frame);
             capture(&s.runtime, &s.voice_source, &frame);
         }
         for (ring, source) in instrument.iter_mut().chain(share.iter_mut()) {
             while pop_frame(&mut **ring, &mut frame) {
+                ring.sent(&frame);
                 capture(&s.runtime, source, &frame);
             }
         }

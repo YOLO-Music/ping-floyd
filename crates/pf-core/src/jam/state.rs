@@ -398,6 +398,8 @@ pub struct JamState {
     retry_at: Option<u64>,
     /// Takes landed this run, by id: their blobs, for the pieces that join them (`Sidecar::join`).
     joined: BTreeMap<String, String>,
+    /// The last uploads that landed: (`TransferVm::id`, blob).
+    sent: Vec<(String, String)>,
     /// Takes being moved to the room's Google Drive.
     moving: Option<transfer::Moving>,
     /// The room has a Google Drive linked (the Move button needs one).
@@ -1177,6 +1179,25 @@ impl JamState {
         else {
             return;
         };
+        // an op from a question asked in another song is refused: track and region ids count from 1 in every song
+        if ops
+            .iter()
+            .any(|o| o.get("song").is_some_and(|s| s.as_str() != Some(&id)))
+        {
+            self.status = Some("That was asked about another song: nothing changed.".into());
+            return;
+        }
+        let ops: Vec<Value> = ops
+            .iter()
+            .cloned()
+            .map(|mut o| {
+                if let Some(m) = o.as_object_mut() {
+                    m.remove("song");
+                }
+                o
+            })
+            .collect();
+        let ops = ops.as_slice();
         // refused here as the room would: nothing queued, its words shown
         let whole = self.group(ops.to_vec());
         if let Err(e) = self.fold(&shown, &whole, now, &mut made) {
@@ -1511,6 +1532,7 @@ impl JamState {
             open,
             layout: self.layout.clone(),
             transfers: self.transfers(),
+            sent: self.sent.clone(),
             status: self.status.clone(),
             moving: self.moving_vm(),
             voices: self.voices.clone(),
@@ -1783,6 +1805,20 @@ mod tests {
         assert_eq!(jam.reshows, after + 1, "a local op");
         jam.frame(&song.to_string(), 70);
         assert_eq!(jam.reshows, after + 2, "a jamSong");
+    }
+
+    /// A delete asked about one song never reaches another that has the same ids.
+    #[test]
+    fn an_op_naming_another_song_is_dropped() {
+        let mut jam = JamState::default();
+        jam.welcome(MemberId(1), "ann", "ws://room", Vec::new(), 0);
+        jam.command(JamCmd::Open("s2".into()), 0);
+        let song = json!({ "t": "jamSong", "song": { "id": "s2", "next": 5, "tracks": [{ "id": 3, "clips": [] }], "mine": [] } });
+        jam.frame(&song.to_string(), 10);
+        jam.command(JamCmd::Op(json!({ "do": "deltrack", "song": "s1", "track": 3 })), 20);
+        assert!(jam.pending.is_empty());
+        jam.command(JamCmd::Op(json!({ "do": "deltrack", "song": "s2", "track": 3 })), 30);
+        assert_eq!(jam.pending.len(), 1);
     }
 
     /// Mix's Dry flips (#1134): a flip re-plans the song (its piece names its dry take); the same flips again don't.

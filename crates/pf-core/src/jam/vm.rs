@@ -111,6 +111,8 @@ pub struct TransferVm {
     pub id: String,
     pub name: String,
     pub up: bool,
+    /// An upload: the song it belongs to.
+    pub song: String,
     /// Waiting to retry, with the room's words for why it didn't go.
     pub error: Option<String>,
     /// An upload: the track it lands on (none: a new one) and where, in song samples (start, length).
@@ -131,6 +133,8 @@ pub struct JamVm {
     pub open: Option<SongVm>,
     pub layout: Layout,
     pub transfers: Vec<TransferVm>,
+    /// The last uploads that landed: (`TransferVm::id`, blob).
+    pub sent: Vec<(String, String)>,
     /// The one status line: a refusal, an edit someone's change undid, "Offline: …".
     pub status: Option<String>,
     /// Moving takes to Google Drive: "Moving `at` of `total`…", and whether Cancel was pressed.

@@ -26,7 +26,11 @@ Nothing else is added. Today's UI layout and theme carry over everywhere else.
 
 **Alternatives.** A redesign alongside the rewrite: rejected, because two changes at once make the comparison meaningless and parity unprovable.
 
-**Consequences.** Any idea beyond parity goes to the backlog (`backlog.md`), not into Next. When a feature lands on main while the rewrite runs, its parity row lands in the same PR, and Next gets it too.
+**Owner's changes to the scope (2026-12-21).** This is an app for a few friends, so effort goes to what they'd notice: features, sound, lost work, privacy and crashes.
+- **Added:** #1346 in the jam room (inserts on the track header, dragging a track out, a stereo mixdown).
+- **Cut:** spell check (#1152), and screen-reader work beyond basic names and roles on controls: no new spoken announcements, tests or polish. What works stays. Keyboard use stays in full.
+
+**Consequences.** Any other idea beyond parity goes to the backlog (`backlog.md`), not into Next. When a feature lands on main while the rewrite runs, its parity row lands in the same PR, and Next gets it too.
 
 **Check.** The parity checklist. The merge needs every row ticked or struck.
 
@@ -121,7 +125,7 @@ Spike M0c still has to show it working, and must also cover screen readers.
 iced is the fallback if spike M0c fails.
 
 **M0c result (2026-12-16): GPUI stays.** IME, windows, drag and a 5,000-row list pass on Windows and Mac (#869). Rules it taught:
-- **Accessibility is ours to wire:** a slider needs a `SetValue` handler, a list item needs `aria_selected`, and a `uniform_list` without roles exposes nothing to screen readers on either OS (#892).
+- **Accessibility is ours to wire** (since 2026-12-21 only basic names and roles, see ADR-001): a slider needs a `SetValue` handler, a list item needs `aria_selected`, and a `uniform_list` without roles exposes nothing to screen readers on either OS (#892).
 - **Windows not in front are capped at 30 fps** unless `inactive_frame_interval: None` is set. The mixer pop-out and its meters set it.
 - **GPUI crashes when a Mac IME caller passes a NULL `actualRange`.** Patch or report it upstream before shipping.
 
