@@ -413,21 +413,7 @@ impl Shell {
         let p = self.person(id)?.clone();
         let shown = people::presence_of(p.presence.as_ref());
         let about = p.profile.as_ref().and_then(|x| x.about.clone()).unwrap_or_default();
-        let chip_row = chips(&p).into_iter().map(|c| {
-            let fg = match c.tone {
-                people::Tone::Green => pal().positive,
-                people::Tone::Amber => pal().caution,
-                people::Tone::Red => pal().error,
-                people::Tone::Plain | people::Tone::Low => pal().muted,
-            };
-            div()
-                .px_2()
-                .rounded_md()
-                .bg(rgb(pal().bg))
-                .text_color(rgb(fg))
-                .text_size(gpui::rems(12. / 16.))
-                .child(c.text)
-        });
+        let chip_row = chips(&p).into_iter().map(chip);
         let line = people::shown_line(&p);
         let (id1, p2) = (p.id.clone(), p.clone());
         let more = btn("card-more", "⋯", false)
@@ -470,7 +456,15 @@ impl Shell {
             })
             .when(!about.is_empty(), |d| d.child(div().child(about)))
             .child(div().flex().flex_wrap().gap_1().children(chip_row))
-            .child(div().flex().gap_2().py_2().child(message).child(more))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .py_2()
+                    .child(message)
+                    .children(self.camera_full_screen(&p.id, cx))
+                    .child(more),
+            )
             .children(voice);
         let card = div()
             .id("person-card")
@@ -758,4 +752,21 @@ impl Shell {
             )
             .into_any_element()
     }
+}
+
+/// One of the card's chips (voice, delay, Admin).
+fn chip(c: people::Chip) -> gpui::Div {
+    let fg = match c.tone {
+        people::Tone::Green => pal().positive,
+        people::Tone::Amber => pal().caution,
+        people::Tone::Red => pal().error,
+        people::Tone::Plain | people::Tone::Low => pal().muted,
+    };
+    div()
+        .px_2()
+        .rounded_md()
+        .bg(rgb(pal().bg))
+        .text_color(rgb(fg))
+        .text_size(gpui::rems(12. / 16.))
+        .child(c.text)
 }

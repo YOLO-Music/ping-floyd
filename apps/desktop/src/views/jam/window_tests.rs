@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::views::harness::{Harness, shell};
 
-fn open(tracks: Value) -> JamVm {
+fn open(tracks: &Value) -> JamVm {
     JamVm {
         open: Some(SongVm {
             coming: std::collections::BTreeSet::new(),
@@ -44,7 +44,7 @@ fn set(h: &Harness, vm: JamVm, cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_track_added_with_an_input_comes_armed(cx: &mut TestAppContext) {
     let h = shell("jam-arm-new", false, cx);
-    set(&h, open(json!([{ "id": 1, "name": "Vocal", "clips": [] }])), cx);
+    set(&h, open(&json!([{ "id": 1, "name": "Vocal", "clips": [] }])), cx);
     h.window
         .update(cx, |s, _, cx| {
             s.jam
@@ -52,7 +52,7 @@ fn a_track_added_with_an_input_comes_armed(cx: &mut TestAppContext) {
         })
         .unwrap();
     let two = json!([{ "id": 1, "name": "Vocal", "clips": [] }, { "id": 2, "name": "Track 2", "clips": [] }]);
-    set(&h, open(two), cx);
+    set(&h, open(&two), cx);
     let arms = h.window.update(cx, |s, _, cx| s.jam.read(cx).rec.arms.clone()).unwrap();
     assert_eq!(arms, vec![("mic".to_owned(), Some(json!(2)))]);
 }
@@ -60,7 +60,7 @@ fn a_track_added_with_an_input_comes_armed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn leaving_the_room_asks_while_a_take_is_still_going_up(cx: &mut TestAppContext) {
     let mut h = shell("jam-leave-uploading", false, cx);
-    let mut vm = open(json!([]));
+    let mut vm = open(&json!([]));
     vm.transfers = vec![TransferVm {
         id: "7".into(),
         name: "Ann's take".into(),

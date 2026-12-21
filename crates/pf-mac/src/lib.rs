@@ -1,6 +1,6 @@
 //! The macOS calls behind pf-desktop's `platform` module (#1031): the Dock badge, the About panel, the
 //! permission statuses (queried only, never asked or changed), the login item through `SMAppService`, and the
-//! spell checker's fixes for the message box and the menu bar item (`MenuBarItem`).
+//! menu bar item (`MenuBarItem`).
 //! Global hotkeys (Carbon's `RegisterEventHotKey`, no permission prompt) and the in-game overlay's panel.
 //! Video clips in chat, decoded by `AVFoundation` (`clip`, #1304).
 //! Each one does nothing, or answers "allowed", off Mac.

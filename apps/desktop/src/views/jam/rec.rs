@@ -178,11 +178,12 @@ impl JamView {
         matches!(self.rec.phase, Phase::Locking(_) | Phase::Recording { .. })
     }
 
-    /// The name of a take of ours still on its way up, for the question before leaving the room.
-    pub fn uploading(&self) -> Option<String> {
+    /// The names of your takes still going up (they wait in the outbox when you leave).
+    pub fn uploading(&self) -> Vec<String> {
         (self.vm.transfers.iter())
-            .find(|t| t.up && t.error.is_none())
+            .filter(|t| t.up)
             .map(|t| t.name.clone())
+            .collect()
     }
 
     /// The song's ←: mid-take it asks first (the shell's `StopAsk`).

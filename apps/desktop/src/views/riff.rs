@@ -1,6 +1,7 @@
 //! Recording a riff (today's riff.ts): the 🎤 by the message box takes up to 60 s of our own mix (what friends hear,
 //! `call::Recording`), with a meter and timer; Stop makes an MP3 you play (the chat's riff card), send or discard.
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -20,6 +21,10 @@ const PEAKS: usize = 100;
 const KBPS: u32 = 192;
 /// Nothing at all from the device this long: give up.
 const SILENT_DEVICE: Duration = Duration::from_secs(5);
+/// The room's ticket for a send, at most this long (today's `roomAsk`).
+const TICKET_WAIT: Duration = Duration::from_secs(15);
+/// The whole MP3 went and no answer came: the room may have posted it, so say so before a Retry posts it twice.
+const MAY_HAVE_LANDED: &str = "Your riff may not have reached the room: check the chat before you Retry.";
 
 /// The recording, and then the take to play, send or discard. One at a time.
 #[derive(Default)]
@@ -44,6 +49,9 @@ struct Take {
     /// Its card and MP3, once encoded.
     ready: Option<(RiffVm, Arc<Vec<u8>>)>,
     sending: bool,
+    /// Sends so far, and whether the last one's ticket is still to come (a late one is ignored).
+    asked: u32,
+    awaiting: bool,
     /// The last send didn't arrive: the button says Retry.
     failed: bool,
 }
@@ -60,6 +68,15 @@ fn peaks(channels: &[Vec<f32>], n: usize) -> Vec<f64> {
             (f64::from(p.min(1.0)) * 100.0).round() / 100.0
         })
         .collect()
+}
+
+/// Why a post failed: with every byte gone and no answer, the room may have it (as files.rs guards a file).
+fn landed_or(why: String, sent: u64, len: u64) -> String {
+    if sent >= len && why == pf_core::jam::net::NO_ROOM {
+        MAY_HAVE_LANDED.into()
+    } else {
+        why
+    }
 }
 
 /// A take ready to play and send.
@@ -215,6 +232,8 @@ impl Shell {
             room: rec.room,
             ready: None,
             sending: false,
+            asked: 0,
+            awaiting: false,
             failed: false,
         });
         let (mix, blob) = (rec.mix, id.clone());
@@ -268,16 +287,33 @@ impl Shell {
             peaks: card.peaks.clone(),
         };
         take.sending = true;
+        take.awaiting = true;
+        take.asked += 1;
+        let (id, asked) = (take.id.clone(), take.asked);
         self.send_command(ask);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TICKET_WAIT).await;
+            this.update(cx, |s, cx| {
+                let waiting = (s.riffs.take.as_ref()).is_some_and(|t| t.id == id && t.awaiting && t.asked == asked);
+                if waiting {
+                    s.riff_ticket(&id, &Err("The room didn't answer.".into()), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
     /// The room's answer for a riff: upload the MP3 to the ticket (the room then posts the message). False when `id`
     /// isn't the take's.
     pub(super) fn riff_ticket(&mut self, id: &str, answer: &Result<String, String>, cx: &mut Context<Self>) -> bool {
-        let Some(take) = self.riffs.take.as_ref().filter(|t| t.id == id) else {
+        let Some(take) = self.riffs.take.as_mut().filter(|t| t.id == id) else {
             return false;
         };
+        if !std::mem::take(&mut take.awaiting) {
+            return true; // too late: this send already gave up
+        }
         let (Ok(url), Some((_, mp3))) = (answer, take.ready.clone()) else {
             self.riff_sent(id, answer.clone().map(drop), cx);
             return true;
@@ -289,7 +325,11 @@ impl Shell {
                 .spawn(async move {
                     let len = mp3.len() as u64;
                     let body = std::io::Cursor::new(mp3.to_vec());
-                    pf_core::jam::net::post_reader(&url, body, len, |_| {}).map(drop)
+                    let sent = Arc::new(AtomicU64::new(0));
+                    let steps = Arc::clone(&sent);
+                    pf_core::jam::net::post_reader(&url, body, len, move |n| steps.store(n, Ordering::Relaxed))
+                        .map(drop)
+                        .map_err(|why| landed_or(why, sent.load(Ordering::Relaxed), len))
                 })
                 .await;
             this.update(cx, |s, cx| s.riff_sent(&id, done, cx)).ok();
@@ -310,7 +350,11 @@ impl Shell {
             Err(why) => {
                 take.sending = false;
                 take.failed = true;
-                self.notice = Some(format!("Couldn't send the riff: {why}"));
+                self.notice = Some(if why == MAY_HAVE_LANDED {
+                    why
+                } else {
+                    format!("Couldn't send the riff: {why}")
+                });
             }
         }
         cx.notify();
@@ -324,6 +368,7 @@ impl Shell {
         let p = pal();
         let bar = div()
             .id("riff-bar")
+            .debug_selector(|| "riff-bar".into())
             .flex()
             .flex_wrap()
             .items_center()
@@ -396,6 +441,14 @@ mod tests {
     }
 
     #[test]
+    fn a_post_whose_answer_was_lost_says_to_look_before_a_retry() {
+        let lost = pf_core::jam::net::NO_ROOM.to_owned();
+        assert_eq!(landed_or(lost.clone(), 10, 10), MAY_HAVE_LANDED);
+        assert_eq!(landed_or(lost.clone(), 4, 10), lost, "cut off midway: a Retry is safe");
+        assert_eq!(landed_or("Too big.".into(), 10, 10), "Too big.");
+    }
+
+    #[test]
     fn a_mono_source_makes_one_channel() {
         assert_eq!(channels(&[0.5, 0.5, -0.5, -0.5]), [[0.5, -0.5]]);
         assert_eq!(channels(&[0.5, 0.0]), [[0.5], [0.0]]);
@@ -404,9 +457,13 @@ mod tests {
 
 #[cfg(test)]
 mod shell_tests {
-    use gpui::TestAppContext;
-    use pf_core::{Command, Phase, Problem};
+    use std::rc::Rc;
 
+    use gpui::{TestAppContext, VisualTestContext};
+    use pf_core::{ChatVm, Command, DmVm, PeopleVm, PersonVm, Phase, Problem};
+    use pf_proto::{MemberId, Voice};
+
+    use super::super::Pane;
     use super::super::harness::{Harness, shell};
     use super::super::shortcuts::Place;
     use super::*;
@@ -556,6 +613,8 @@ mod shell_tests {
             room: s.current_url.clone(),
             ready: None,
             sending: false,
+            asked: 0,
+            awaiting: false,
             failed: false,
         });
     }
@@ -595,5 +654,115 @@ mod shell_tests {
             .unwrap();
         let sent = std::iter::from_fn(|| h.commands.try_recv().ok());
         assert_eq!(sent.filter(|c| matches!(c, Command::Join(_))).count(), 0);
+    }
+
+    #[gpui::test]
+    fn a_ticket_that_never_comes_gives_up_and_a_late_one_is_ignored(cx: &mut TestAppContext) {
+        let h = shell("limit", false, cx);
+        enter(&h, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                take(s);
+                let card = RiffVm {
+                    blob: "riff-take-1".into(),
+                    ext: "mp3".into(),
+                    length: 1.0,
+                    peaks: vec![0.5],
+                    url: String::new(),
+                };
+                s.riffs.take.as_mut().unwrap().ready = Some((card, Arc::new(vec![0; 8])));
+                s.riff_send(cx);
+            })
+            .unwrap();
+        cx.executor().advance_clock(TICKET_WAIT + Duration::from_secs(1));
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                let t = s.riffs.take.as_ref().unwrap();
+                assert!(t.failed && !t.sending, "{:?}", s.notice);
+                assert!(s.riff_ticket("riff-take-1", &Ok("http://127.0.0.1:1/late".into()), cx));
+                assert!(!s.riffs.take.as_ref().unwrap().sending, "a late ticket uploads nothing");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_bar_shows_over_a_dm_the_call_and_the_jam_room(cx: &mut TestAppContext) {
+        let h = shell("bar", false, cx);
+        enter(&h, cx);
+        h.room.send_modify(|r| r.phase = Phase::Joined);
+        cx.run_until_parked();
+        let show = |cx: &mut TestAppContext, what: &str, set: fn(&mut Shell)| {
+            h.window
+                .update(cx, |s, _, cx| {
+                    set(s);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let mut window = VisualTestContext::from_window(h.window.into(), cx);
+            assert!(window.debug_bounds("riff-bar").is_some(), "no bar over {what}");
+        };
+        show(cx, "a DM", |s| {
+            take(s);
+            let with = MemberId(2);
+            s.chat = Rc::new(ChatVm {
+                dms: vec![DmVm {
+                    with: with.clone(),
+                    name: "bob".into(),
+                    messages: Vec::new(),
+                    unread: 0,
+                    gone: false,
+                }],
+                ..ChatVm::default()
+            });
+            s.people_ui.dm = Some(with);
+        });
+        show(cx, "the call", |s| {
+            s.people_ui.dm = None;
+            s.voice_ui.show_chat = false;
+            s.people = Rc::new(PeopleVm {
+                members: vec![me_in_voice()],
+                ..PeopleVm::default()
+            });
+        });
+        show(cx, "the jam room", |s| s.pane = Pane::Jam);
+    }
+
+    fn me_in_voice() -> PersonVm {
+        PersonVm {
+            id: MemberId(5),
+            name: "ann".into(),
+            is_me: true,
+            admin: false,
+            voice: Voice::In("lounge".into()),
+            muted: false,
+            deafened: false,
+            status: None,
+            emoji: None,
+            presence: None,
+            activity: None,
+            ghost: false,
+            pic: None,
+            profile: None,
+            guest: true,
+            ears: pf_core::Ears::default(),
+            devices: Vec::new(),
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "needs the engine built"]
+    fn add_a_room_stops_the_riff_and_keeps_the_take(cx: &mut TestAppContext) {
+        let h = shell("adding", true, cx);
+        enter(&h, cx);
+        recording(&h, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.adding = true;
+                cx.notify();
+            })
+            .unwrap();
+        stopped_and_kept(&h, cx);
     }
 }
