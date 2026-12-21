@@ -549,7 +549,7 @@ impl Shell {
             let sound = *sound;
             let paused = out.state(sound).is_some_and(|p| p.paused);
             if paused {
-                self.stop_players(Some(Kind::File)); // one at a time with riffs and board previews
+                self.stop_players(Some(Kind::File), cx); // one at a time with riffs and board previews
             }
             out.pause(sound, !paused);
             return self.player_tick(cx);
@@ -671,7 +671,7 @@ impl Shell {
         let Some(out) = self.voice_ui.cue_out.clone() else {
             return self.note(&id, "Nothing to play it on", cx);
         };
-        self.stop_players(None); // one at a time with riffs and board previews
+        self.stop_players(None, cx); // one at a time with riffs and board previews
         // decoded and handed to the voices (which copy it) off the UI thread; nothing is kept after it ends
         let started = cx.background_spawn(async move {
             let ch = pf_files::decode_48k_max(bytes, ext.as_deref(), PLAY_SECS)?;
@@ -680,7 +680,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let started = started.await;
             this.update(cx, |s, cx| match started {
-                Ok((frames, Some(sound))) => s.start_playing(id, frames, sound, cx),
+                Ok((frames, Some(sound))) => {
+                    s.stop_players(Some(Kind::File), cx); // one started while this decoded
+                    s.start_playing(id, frames, sound, cx);
+                }
                 Ok((_, None)) => s.note(&id, "Other sounds are playing: try again", cx),
                 Err(e) => s.note(&id, format!("This file doesn't play here: {e}"), cx),
             })
@@ -712,6 +715,15 @@ impl Shell {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Pauses the video, if one is up; false when there is none.
+    pub(super) fn pause_clip(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.files_ui.clip.is_none() {
+            return false;
+        }
+        self.clip_pause(true, cx);
+        true
     }
 
     /// Stops the audio file playing (one file plays at a time).

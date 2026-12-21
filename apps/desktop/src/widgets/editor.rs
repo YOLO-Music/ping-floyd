@@ -140,6 +140,7 @@ pub struct Editor {
     on_change: Option<OnText>,
     on_submit: Option<OnText>,
     on_menu: Option<OnMenu>,
+    on_link: Option<OnLink>,
     on_paste_files: Option<OnPasteFiles>,
     /// The spell checker, and what it said of each word seen (true = misspelt); the words ignored this session.
     speller: Option<Arc<dyn Speller>>,
@@ -147,6 +148,9 @@ pub struct Editor {
     seen_changes: u64,
     spell_task: Option<Task<()>>,
 }
+
+/// The Link button or shortcut: whoever takes it asks for the text and address.
+type OnLink = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// A paste with no text: the clipboard's pictures or files (a screenshot, copied files).
 type OnPasteFiles = Box<dyn Fn(ClipboardItem, &mut Window, &mut App)>;
@@ -175,6 +179,7 @@ impl Editor {
             on_change: None,
             on_submit: None,
             on_menu: None,
+            on_link: None,
             on_paste_files: None,
             speller: speller::system(),
             spelled: HashMap::new(),
@@ -301,6 +306,13 @@ impl Editor {
         self
     }
 
+    /// Calls `f` for Link instead of wrapping the selection.
+    #[must_use]
+    pub fn on_link(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_link = Some(Box::new(f));
+        self
+    }
+
     /// The text.
     pub fn text(&self) -> &str {
         &self.content
@@ -350,11 +362,16 @@ impl Editor {
         self.changed(window, cx);
     }
 
-    /// The Aa bar's button or shortcut. A link wraps the selection as `[text](https://)` with the address selected.
+    /// The Aa bar's button or shortcut. A link goes to `on_link`'s dialog; without one it wraps the selection as
+    /// `[text](https://)` with the address selected.
     pub fn format(&mut self, mark: Mark, window: &mut Window, cx: &mut Context<Self>) {
+        if mark == Mark::Link
+            && let Some(f) = &self.on_link
+        {
+            return f(window, cx);
+        }
         let e = self.edit();
         let next = if mark == Mark::Link {
-            // shortcut: no link dialog yet (composer.ts has one); the address is selected to type or paste over
             // a `]` or a line break would end the link's text early
             let sel = e.value[e.start..e.end].replace([']', '\n'], " ");
             let head = format!("{}[{}](", &e.value[..e.start], sel.trim());
