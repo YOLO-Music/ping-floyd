@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   // The account (accounts.md): the sign-in dialog (username and password, Create account, Forgot your password?), Manage
   // (Discord, password, recovery code, devices, sign out, Server access), the core's two questions and the recovery code.
   // pf-core does every call and encrypts room passwords, admin keys and the jam key on this device before they go up: the
@@ -34,10 +35,12 @@
   $effect(() => {
     if (me && signin.dialog === 'in') (signin.dialog = 'manage'), (password = code = '');
   });
+  // (a boolean: `me` is new on every account event, and asking for the devices makes one)
+  const managing = $derived(signin.dialog === 'manage' && !!me);
   $effect(() => {
-    if (signin.dialog === 'manage' && me) account('devices');
+    if (managing) untrack(() => account('devices'));
   });
-  const close = () => ((signin.dialog = null), (signin.error = ''), (password = current = next = phrase = code = ''), (confirmingOut = false), settled());
+  const close = () => ((signin.dialog = null), (signin.card = null), (signin.error = ''), (password = current = next = phrase = code = ''), (confirmingOut = false), settled());
   const answer = (name, yes) => (account(name, yes), (signin.ask = null), settled());
   async function copy() {
     notice((await copyText(signin.recovery)) ? 'Recovery code copied.' : "Couldn't copy it: select it and copy by hand.");
@@ -89,7 +92,7 @@
       {#if mode === 'recover'}<p class="hint">Your saved room passwords and admin keys are removed from your account. Each computer that still has them adds them back when you sign in there.</p>{/if}
     </form>
   </Sheet>
-{:else if signin.dialog === 'manage' && me}
+{:else if signin.dialog === 'manage' && me && !signin.recovery}
   <Sheet label="Manage account" onclose={close}>
     <h2 class="sheet-title"><Icon name="user" /> {me.user}</h2>
     <p class="hint pad">Synced: your name, picture, profile, rooms, notifications, mutes and sounds. Room passwords, admin keys and your jam key are encrypted on this device first, and the key never leaves it.</p>
@@ -162,7 +165,7 @@
   </Sheet>
 {/if}
 
-{#if signin.ask === 'addRooms'}
+{#if signin.ask === 'addRooms' && !signin.recovery}
   <Sheet label="Add rooms to your account" onclose={() => answer('addRooms', false)}>
     <p class="confirm pad">Add this device's rooms and admin keys to this account? If not, they stay on this device only.</p>
     <div class="segment" role="group" aria-label="Add them?">
@@ -170,7 +173,7 @@
       <button onclick={() => answer('addRooms', false)}>Keep them here</button>
     </div>
   </Sheet>
-{:else if signin.ask === 'removeSecrets'}
+{:else if signin.ask === 'removeSecrets' && !signin.recovery}
   <Sheet label="Remove from this device" onclose={() => answer('removeSecrets', false)}>
     <p class="confirm pad">Also remove your rooms, admin keys and jam key from this device?{signin.someStay ? " Rooms and admin keys only on this device stay, so you don't lose admin." : ''}</p>
     <div class="segment" role="group" aria-label="Remove them?">
@@ -181,7 +184,7 @@
 {/if}
 
 {#if signin.recovery}
-  <Sheet label="Recovery code" onclose={saved}>
+  <Sheet label="Recovery code" keep onclose={() => {}}>
     <h2 class="sheet-title"><Icon name="key-round" /> Your recovery code</h2>
     <p class="hint pad">If you forget your password, this code sets a new one. It is shown once: save it somewhere safe.</p>
     <p class="recovery" data-recovery>{signin.recovery}</p>
