@@ -378,15 +378,18 @@ impl Shell {
         };
         // centred, and scrolled when it's taller than the window (a small window, zoom, a long Your rooms)
         let page = |card: gpui::Stateful<gpui::Div>| {
-            div().id("join-page").size_full().overflow_y_scroll().child(
-                div()
-                    .w_full()
-                    .min_h_full()
-                    .py_6()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .child(card),
+            crate::widgets::scroll(
+                "join-bar",
+                div().id("join-page").size_full().overflow_y_scroll().child(
+                    div()
+                        .w_full()
+                        .min_h_full()
+                        .py_6()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .child(card),
+                ),
             )
         };
 

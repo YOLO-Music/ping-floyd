@@ -627,7 +627,8 @@ impl Shell {
                     .child(none),
             )
             .child(self.people_ui.emoji_search.clone())
-            .child(
+            .child(crate::widgets::scroll(
+                "status-emoji-bar",
                 div()
                     .id("status-emoji-grid")
                     .flex()
@@ -635,7 +636,7 @@ impl Shell {
                     .max_h(gpui::rems(120. / 16.))
                     .overflow_y_scroll()
                     .children(grid),
-            )
+            ))
     }
 
     fn swatch(&self, key: Option<&'static str>, color: u32, cx: &mut Context<Self>) -> AnyElement {

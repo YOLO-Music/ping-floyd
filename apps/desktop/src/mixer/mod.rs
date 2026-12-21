@@ -1014,7 +1014,8 @@ impl Render for MixerWindow {
         } else {
             // the strips and the bus share one row as tall as the tallest, so their tops and rows line up;
             // a window too short for it scrolls up and down
-            mixer.child(
+            mixer.child(crate::widgets::scroll(
+                "rows-bar",
                 div()
                     .id("rows")
                     .flex_1()
@@ -1030,7 +1031,9 @@ impl Render for MixerWindow {
                             .when(self.open.is_some(), |d| d.flex_grow(1.).flex_shrink_0())
                             .min_h(px(if strip::compact(window) { ROWS_COMPACT } else { ROWS_MIN }))
                             .flex()
-                            .child(
+                            .child(crate::widgets::scroll_tracked(
+                                "lane-bar",
+                                &self.lane,
                                 div()
                                     .id("lane")
                                     .track_scroll(&self.lane)
@@ -1056,10 +1059,10 @@ impl Render for MixerWindow {
                                     .children(strips)
                                     .children(song)
                                     .child(add),
-                            )
+                            ))
                             .child(self.render_master(strip::compact(window), cx)),
                     ),
-            )
+            ))
         };
         div()
             .size_full()

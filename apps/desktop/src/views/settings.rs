@@ -366,7 +366,7 @@ impl Shell {
                 }
             })
             .child(nav)
-            .child(main)
+            .child(crate::widgets::scroll("settings-bar", main))
             .child(close)
             .into_any_element()
     }

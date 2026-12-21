@@ -212,7 +212,9 @@ impl Shell {
                     .child(styled_name(&format!("@{}", d.name), profile))
                     .child(div().text_color(rgb(pal().muted)).child(line)),
             )
-            .child(
+            .child(crate::widgets::scroll_tracked(
+                "dm-bar",
+                &self.people_ui.dm_scroll,
                 div()
                     .id("dm-messages")
                     .track_scroll(&self.people_ui.dm_scroll)
@@ -226,7 +228,7 @@ impl Shell {
                     .gap_2()
                     .child(top)
                     .children(rows),
-            );
+            ));
         let foot = if d.gone {
             div()
                 .id("dm-gone")

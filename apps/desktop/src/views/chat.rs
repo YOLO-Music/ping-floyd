@@ -440,11 +440,11 @@ impl Shell {
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| s.message_key(e, w, cx)))
                 .flex_1()
                 .min_h(px(0.))
-                .child(messages),
+                .child(crate::widgets::scroll_list("chat-bar", &self.list, messages)),
         );
         if !self.list.is_following_tail() && !self.rows.is_empty() {
             col = col.child(
-                super::button("jump", "Jump to present")
+                super::button("jump", "") // its text says how many are new
                     .aria_label(look::jump_text(self.below))
                     .child(look::jump_text(self.below))
                     .absolute()

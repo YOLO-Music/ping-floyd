@@ -206,7 +206,10 @@ impl MixerWindow {
             } else {
                 "Join a voice channel: each friend there gets a strip here, only for you"
             };
-            return view.child(div().text_color(rgb(pal().muted)).child(text));
+            return crate::widgets::scroll(
+                "friends-bar",
+                view.child(div().text_color(rgb(pal().muted)).child(text)),
+            );
         }
         // shortcut: both faders always and no meters; the call's feed (who sends an instrument, their levels) lives
         // in the main window's call view, and comes here with ADR-026's meter feed
@@ -260,7 +263,7 @@ impl MixerWindow {
             }
             strips = strips.child(strip);
         }
-        view.child(strips)
+        crate::widgets::scroll("friends-bar", view.child(strips))
     }
 
     /// Inputs and Friends, as tabs (← → move between them).

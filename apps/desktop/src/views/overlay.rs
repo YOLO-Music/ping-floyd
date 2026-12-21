@@ -139,7 +139,8 @@ impl Shell {
                                 .on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))),
                         ),
                 )
-                .child(
+                .child(crate::widgets::scroll(
+                    "dialog-bar",
                     div()
                         .id("dialog-body")
                         .overflow_y_scroll()
@@ -147,7 +148,7 @@ impl Shell {
                         .flex_col()
                         .gap_2()
                         .child(inner),
-                );
+                ));
             out.push(
                 div()
                     .id("scrim")
