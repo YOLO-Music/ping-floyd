@@ -925,10 +925,14 @@ impl JamView {
         )
     }
 
+    /// A take's count-in (or pre-roll) is playing: the LCD says so.
+    pub(super) fn counting_in(&self) -> bool {
+        matches!(self.rec.phase, Phase::Recording { .. }) && self.rec.click_until.is_some_and(|p| self.now() < p - 1.0)
+    }
+
     /// The click as set, for the engine (sent only when it changes): on with Click, and through a take's count-in.
     pub(super) fn sync_click(&mut self) {
-        let counting = matches!(self.rec.phase, Phase::Recording { .. })
-            && self.rec.click_until.is_some_and(|p| self.now() < p - 1.0);
+        let counting = self.counting_in();
         if !counting {
             self.rec.click_until = None;
         }

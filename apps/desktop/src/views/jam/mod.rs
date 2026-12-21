@@ -220,6 +220,14 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+fn paste_item(me: &gpui::WeakEntity<JamView>) -> MenuItem {
+    let me = me.clone();
+    MenuItem::new("Paste", move |_, cx| {
+        me.update(cx, JamView::paste).ok();
+    })
+    .hint(if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" })
+}
+
 /// A question the jam room asks before it acts (deleting is for everyone).
 #[derive(Debug, Clone)]
 enum Ask {
@@ -351,6 +359,8 @@ pub struct JamView {
     nt: notes::NotesState,
     /// The LCD's tempo and meter: scrub and click-to-type (#1194).
     lcd: lcd::Lcd,
+    /// The ⚙ row, while open.
+    bars: Option<lcd::Bars>,
     /// The song's or a track's name being typed, and its box.
     naming: Option<track::Naming>,
     name_input: Entity<crate::widgets::TextInput>,
@@ -482,6 +492,7 @@ impl JamView {
             muted_songs: BTreeSet::new(),
             nt: notes::NotesState::new(cx),
             lcd: lcd::Lcd::new(cx),
+            bars: None,
             naming: None,
             name_input: track::name_input(cx),
             side: side::Side::None,
@@ -1178,6 +1189,17 @@ impl JamView {
         }
     }
 
+    /// Enter or Space on a focused lane header: a swipe marked on it becomes the comp, else the whole take plays.
+    fn lane_enter(&mut self, at: (usize, usize, usize), cx: &mut Context<Self>) {
+        if self.mark.is_some_and(|m| (m.t, m.c, m.k) != at) {
+            self.mark = None;
+        }
+        self.lane = Some(at);
+        if !self.read_only() {
+            self.enter(cx);
+        }
+    }
+
     /// Enter: a marked swipe becomes the comp; on a lane, that whole take plays; else the playhead goes to the start
     /// (Logic's Return).
     fn enter(&mut self, cx: &mut Context<Self>) {
@@ -1571,8 +1593,7 @@ impl JamView {
                 me.update(cx, f).ok();
             }
         };
-        let paste =
-            MenuItem::new("Paste", act(Self::paste)).hint(if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" });
+        let paste = paste_item(&me);
         let note = |label: &'static str, span: Option<(f64, f64)>| {
             let me = me.clone();
             MenuItem::new(label, move |w, cx| {
@@ -1591,26 +1612,42 @@ impl JamView {
             if !self.sel.contains(&key) {
                 self.sel = BTreeSet::from([key]);
             }
-            vec![
-                MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx))).hint("S"),
-                MenuItem::new(
-                    "Join with the next part",
-                    act(|s, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)),
-                ),
-                MenuItem::new("Copy", act(Self::copy)).hint(if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" }),
-                paste,
-                note("Add note", None).hint("N"),
-                MenuItem::new(
-                    "Gain back to 0 dB",
-                    act(|s, cx| s.with_song(|s, sel, _| gain_ops(s, sel, None), cx)),
-                ),
-                MenuItem::new("Delete…", act(Self::delete)).hint("Delete").danger(),
-            ]
+            Self::take_items(cx)
         } else {
             vec![paste, MenuItem::new("Import audio…", act(Self::import_picked))]
         };
         let label = if y < RULER_H { "Ruler" } else { "Take" };
         self.open_menu(label, e.position, items, window, cx);
+    }
+
+    /// The take menu, on what is selected.
+    fn take_items(cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let me = cx.weak_entity();
+        let act = |f: fn(&mut Self, &mut Context<Self>)| {
+            let me = me.clone();
+            move |_: &mut Window, cx: &mut App| {
+                me.update(cx, f).ok();
+            }
+        };
+        let note = me.clone();
+        vec![
+            MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx))).hint("S"),
+            MenuItem::new(
+                "Join with the next part",
+                act(|s, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)),
+            ),
+            MenuItem::new("Copy", act(Self::copy)).hint(if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" }),
+            paste_item(&me),
+            MenuItem::new("Add note", move |w, cx| {
+                note.update(cx, |s, cx| s.compose_note(None, w, cx)).ok();
+            })
+            .hint("N"),
+            MenuItem::new(
+                "Gain back to 0 dB",
+                act(|s, cx| s.with_song(|s, sel, _| gain_ops(s, sel, None), cx)),
+            ),
+            MenuItem::new("Delete…", act(Self::delete)).hint("Delete").danger(),
+        ]
     }
 
     #[allow(clippy::too_many_lines)] // one branch per thing being dragged
@@ -2617,7 +2654,10 @@ impl JamView {
             .border_1()
             .border_color(tint(0x00_0000, 0.5))
             .shadow(vec![shadow(1., 4., 0.6, true)])
-            .child(field(format!("{bar}.{beat}.{sub}"), "BAR · BEAT"))
+            .child(field(
+                format!("{bar}.{beat}.{sub}"),
+                if self.counting_in() { "COUNT-IN" } else { "BAR · BEAT" },
+            ))
             .child(hair())
             .child(field(clock(pos)[..clock(pos).len() - 2].to_owned(), "TIME"))
             .child(hair())
@@ -2687,7 +2727,19 @@ impl JamView {
         let seg = |id: &'static str, icon_name: &'static str, tip: &str, on: bool| {
             ibtn(id, icon_name, tip, on, LIT).aria_toggled(if on { Toggled::True } else { Toggled::False })
         };
-        let click_well = bar_well().children(click).children(count_in).children(punch);
+        let gear = ibtn(
+            "jam-bars",
+            "settings",
+            "Loop bars and Punch bars",
+            self.bars.is_some(),
+            LIT,
+        )
+        .on_click(cx.listener(|s, _, _, cx| s.toggle_bars(cx)));
+        let click_well = bar_well()
+            .children(click)
+            .children(count_in)
+            .children(punch)
+            .child(gear);
         let zoom_well = bar_well()
             .child(
                 ibtn("jam-zoom-out", "zoom-out", "Zoom out (Ctrl/⌘ + ←)", false, LIT)
@@ -2829,7 +2881,10 @@ impl JamView {
                 .on_click(cx.listener(move |s, _, _, _| s.set_size_to(z)))
             }),
         );
-        sub = sub.children(arms).children(self.render_together(cx));
+        sub = sub
+            .children(self.render_bars(s, cx))
+            .children(arms)
+            .children(self.render_together(cx));
         sub = sub.child(div().flex_1().min_w(u(0.)));
         if mid {
             row = row.child(zoom_well);
@@ -3402,12 +3457,12 @@ impl JamView {
             );
         }
         let slots = slots(rows, self.lifted());
-        for ((t, r), y) in s.tracks.iter().zip(rows).zip(slots) {
+        for (ti, ((t, r), y)) in s.tracks.iter().zip(rows).zip(slots).enumerate() {
             let top = RULER_H + y - self.y0;
             if top + r.h < RULER_H || top > view_h {
                 continue;
             }
-            for c in &t.clips {
+            for (ci, c) in t.clips.iter().enumerate() {
                 let (x0, x1) = (g.x(c.start), g.x(c.end()));
                 if x1 < 0.0 || x0 > g.width {
                     continue;
@@ -3431,11 +3486,43 @@ impl JamView {
                     };
                 }
                 let left = x0.max(0.0) as f32;
+                let wide = x1.min(g.width) - x0.max(0.0) >= 60.0 && !self.read_only();
+                if wide {
+                    let key = c.key.clone();
+                    out.push(
+                        focus_ring(div().id(SharedString::from(format!("jam-take-menu-{}", c.key))))
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(format!("Menu of the take by {}", c.by)))
+                            .focusable()
+                            .tab_stop(true)
+                            .absolute()
+                            .left(u(x1.min(g.width) as f32 - 18.))
+                            .top(u(top + 1.))
+                            .w(u(16.))
+                            .h(u(NAME_H - 2.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .cursor(CursorStyle::PointingHand)
+                            .text_color(rgb(INK))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                                if !s.sel.contains(&key) {
+                                    s.sel = BTreeSet::from([key.clone()]);
+                                }
+                                let items = Self::take_items(cx);
+                                s.open_menu("Take", e.position(), items, w, cx);
+                            }))
+                            .child("⋯")
+                            .into_any_element(),
+                    );
+                }
                 if self.saved.iter().any(|(key, _)| *key == c.key) {
                     out.push(
                         div()
                             .absolute()
-                            .left(u((x1.min(g.width) as f32 - 18.).max(left)))
+                            .left(u((x1.min(g.width) as f32 - if wide { 34. } else { 18. }).max(left)))
                             .top(u(top + 1.))
                             .text_size(u(11.))
                             .text_color(rgb(INK))
@@ -3469,12 +3556,28 @@ impl JamView {
                 );
                 if open && c.lanes.len() > 1 {
                     for (row, k) in (0..c.lanes.len()).rev().enumerate() {
+                        // the lane's header: a Tab stop, so Enter, Space and Shift + ← → work without the mouse
+                        let at = (ti, ci, k);
                         out.push(
-                            div()
+                            focus_ring(div().id(SharedString::from(format!("jam-lane-head-{}-{k}", c.key))))
+                                .role(Role::Button)
+                                .aria_label(SharedString::from(format!("Play Take {}", k + 1)))
+                                .focusable()
+                                .tab_stop(true)
                                 .absolute()
                                 .left(u(left + 3.))
                                 .top(u(top + r.base + row as f32 * LANE_H + 1.))
                                 .text_size(u(11.))
+                                .on_action(cx.listener(move |s, _: &Enter, _, cx| s.lane_enter(at, cx)))
+                                .on_action(cx.listener(move |s, _: &PlayStop, _, cx| s.lane_enter(at, cx)))
+                                .on_action(cx.listener(move |s, _: &BackBar, _, cx| {
+                                    s.lane = Some(at);
+                                    cx.propagate();
+                                }))
+                                .on_action(cx.listener(move |s, _: &FwdBar, _, cx| {
+                                    s.lane = Some(at);
+                                    cx.propagate();
+                                }))
                                 .child(c.lane_label(k))
                                 .into_any_element(),
                         );
@@ -3916,6 +4019,29 @@ fn wave(
     (y, hh): (f32, f32),
 ) {
     let g = p.geo;
+    if c.midi && lane.is_none() {
+        let notes = c
+            .raw
+            .get("notes")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let heard = heard_notes(notes, c.length, p.song.bpm);
+        let (low, high) = key_span(&heard);
+        let row = hh / f32::from(high - low + 1);
+        for n in &heard {
+            let (x0, x1) = (g.x(c.start + n.on) as f32, g.x(c.start + n.on + n.len) as f32);
+            let (x0, x1) = (x0.max(l), (x1 - 0.5).min(r));
+            if x1 < l || x0 > r {
+                continue;
+            }
+            let ny = y + f32::from(high - n.key) * row;
+            q(
+                a.r(x0, ny, (x1 - x0).max(1.), (row - 0.5).max(1.)),
+                alpha(INK, 0.45 + 0.55 * n.vel),
+            );
+        }
+        return;
+    }
     let mid = y + hh / 2.;
     let gain = c.gain as f32;
     for x in (l as i32)..(r as i32) {
@@ -3943,6 +4069,45 @@ fn wave(
         q(a.r(x as f32, y0 - 0.5, 1., (y1 - y0).max(1.)), alpha(0x00ff_ffff, 0.4));
         q(a.r(x as f32, y0, 1., (y1 - y0).max(1.)), alpha(INK, 0.75));
     }
+}
+
+/// A note a MIDI region plays: when (samples from the region's start), how long, its key and how hard (0 to 1).
+struct Heard {
+    on: f64,
+    len: f64,
+    key: u8,
+    vel: f32,
+}
+
+/// Today's `notesHeard`: the notes (flat [tick, ticks, key, velocity], 480 a beat) that start inside the region's
+/// `length` samples, each cut at its end.
+fn heard_notes(notes: &[Value], length: f64, bpm: f64) -> Vec<Heard> {
+    let samples = |ticks: f64| ticks * 6000.0 / bpm; // 48 kHz
+    notes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter_map(|n| {
+            let v = |i: usize| n[i].as_f64();
+            let on = samples(v(0)?);
+            (on >= 0.0 && on < length).then_some(Heard {
+                on,
+                len: samples(v(1)?).min(length - on),
+                key: v(2)?.clamp(0.0, 127.0) as u8,
+                vel: (v(3)? / 127.0).clamp(0.0, 1.0) as f32,
+            })
+        })
+        .collect()
+}
+
+/// The keys the drawing spans, lowest and highest: at least an octave.
+fn key_span(notes: &[Heard]) -> (u8, u8) {
+    let low = notes.iter().map(|n| n.key).min().unwrap_or(60);
+    let mut high = notes.iter().map(|n| n.key).max().unwrap_or(60);
+    if high - low < 12 {
+        high = (high + (12 - (high - low)).div_ceil(2)).min(127);
+    }
+    (high.saturating_sub(12).min(low), high)
 }
 
 /// The fades: a shade over the region where its level is below full (linear ramps, as the engine plays them).
@@ -4361,6 +4526,19 @@ mod tests {
 
 #[cfg(test)]
 mod reorder_tests {
+    #[test]
+    fn a_midi_region_draws_the_notes_it_plays() {
+        use serde_json::json;
+        // 120 BPM: a tick is 50 samples; the second note is cut at the end, the third starts past it
+        let n = [0, 480, 60, 127, 960, 480, 72, 64, 2000, 10, 30, 1].map(|x| json!(x));
+        let h = super::heard_notes(&n, 60_000.0, 120.0);
+        assert_eq!(h.len(), 2);
+        assert_eq!((h[1].on, h[1].len, h[1].key), (48_000.0, 12_000.0, 72));
+        assert_eq!(super::key_span(&h), (60, 72));
+        assert_eq!(super::key_span(&h[..1]), (54, 66), "one note: an octave about it");
+        assert_eq!(super::key_span(&[]), (54, 66));
+    }
+
     use super::*;
 
     #[test]
