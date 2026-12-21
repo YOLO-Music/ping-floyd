@@ -166,6 +166,14 @@ impl JamView {
         matches!(self.rec.phase, Phase::Locking(_) | Phase::Recording { .. })
     }
 
+    /// The names of your takes still going up (they wait in the outbox when you leave).
+    pub fn uploading(&self) -> Vec<String> {
+        (self.vm.transfers.iter())
+            .filter(|t| t.up)
+            .map(|t| t.name.clone())
+            .collect()
+    }
+
     /// The song's ←: mid-take it asks first (the shell's `StopAsk`).
     pub(super) fn close_asked(&mut self, cx: &mut Context<Self>) {
         if self.taking() {
