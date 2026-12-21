@@ -209,11 +209,22 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     if let (Request::JamRender(r), Some(_)) = (request, &g.stdin) {
         crate::render::mark_handed(&r.out); // before the engine can take it up
     }
+    if let Request::JamArm { takes, .. } = request {
+        for t in takes {
+            crate::jam::mark_armed(&t.path); // before the engine can open it
+        }
+    }
     // a dead pipe: the restart sends the state
     let sent = g
         .stdin
         .as_mut()
         .is_some_and(|stdin| wire::write_body(stdin, &body).is_ok());
+    // a take is never recorded late: one no engine got ends here, or the app waits for its `.done` (#1281)
+    if let (Request::JamArm { takes, .. }, false) = (request, sent) {
+        for t in takes {
+            crate::jam::recover(&t.path);
+        }
+    }
     // a render's end is told only on disk, so a lost one is waited for forever: the next engine gets it (#1267:
     // on Windows the engine's pipe comes after a request sent right after `Client::start`)
     if let Request::JamRender(r) = request {
@@ -265,6 +276,11 @@ impl JamHandle {
     pub fn position(&self) -> (f64, bool) {
         let pos = self.shared.jam_pos.load(Relaxed) as f64;
         (pos, self.shared.jam_playing.load(Relaxed) != 0)
+    }
+
+    /// An engine is up to take requests: none between a crash and the restart, nor once the client gave up.
+    pub fn running(&self) -> bool {
+        lock(&self.inner).stdin.is_some()
     }
 
     /// How many engines ended by themselves (a crash, a hang) so far. One that did took the transport with it: the
@@ -1303,6 +1319,40 @@ mod tests {
         assert_eq!(sup.culprit(Some(7)).map(|p| p.uid).as_deref(), Some("new"));
         shared.running.store(1, Relaxed);
         assert_eq!(sup.culprit(Some(8)), None, "another engine's file names nothing");
+    }
+
+    /// #1281: armed between engines, a take's commands were dropped without a word, and Stop waited 15 s.
+    #[test]
+    fn a_take_armed_with_no_engine_is_told_at_once() {
+        let dir = std::env::temp_dir().join(format!("pf-engine-unsent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inner = std::sync::Mutex::new(super::Inner {
+            state: State::default(),
+            stdin: None,
+            pid: None,
+            quitting: false,
+            revive: false,
+            broken: false,
+            renders: Vec::new(),
+            rendering: Vec::new(),
+            ended: 0,
+        });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let take = crate::wire::JamArmTake {
+            strip: 0,
+            path: dir.join("t.flac"),
+            dry: false,
+        };
+        let arm = Request::JamArm {
+            takes: vec![take],
+            adjust: 0.0,
+        };
+        super::send(&inner, &tx, &arm);
+        let done: crate::JamTakeDone =
+            serde_json::from_slice(&std::fs::read(dir.join("t.flac.done")).unwrap()).unwrap();
+        assert!(done.frames == 0 && done.error.is_some(), "{done:?}");
+        assert!(!dir.join("t.flac.rec").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
