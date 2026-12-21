@@ -110,6 +110,18 @@ impl Shell {
         self.riffs.rec.is_some()
     }
 
+    /// A kick, a lost or a refused room: the recording goes, a finished take waits for that room.
+    pub(super) fn riff_drop_recording(&mut self) {
+        self.riffs.rec = None;
+    }
+
+    /// The rule: a riff records only while its bar is on screen; anything that takes it off stops it and keeps the take.
+    pub(super) fn riff_only_on_screen(&mut self, cx: &mut Context<Self>) {
+        if !(self.entered && !self.adding && self.settings_ui.is_none()) {
+            self.riff_stop(cx);
+        }
+    }
+
     pub(super) fn riff_drop(&mut self) {
         self.riffs.rec = None;
         self.riff_forget();
@@ -175,13 +187,14 @@ impl Shell {
         cx.notify();
     }
 
-    /// Every 100 ms while recording: 60 s ends it (so does opening Add a room, which hides the bar), another room
-    /// drops it. False when done. Mute and Deafen silence it in the audio path (`call.rs`).
+    /// Every 100 ms while recording: 60 s ends it (so does the bar going off screen), another room drops it. False when
+    /// done. Mute and Deafen silence it in the audio path (`call.rs`).
     fn riff_record_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        self.riff_only_on_screen(cx);
         let Some(rec) = &self.riffs.rec else { return false };
         if rec.room != self.current_url {
             self.riffs.rec = None;
-        } else if self.adding || rec.mix.frames() >= SECONDS * RATE {
+        } else if rec.mix.frames() >= SECONDS * RATE {
             self.riff_stop(cx);
         } else if rec.mix.frames() == 0 && rec.started.elapsed() > SILENT_DEVICE {
             self.riffs.rec = None;
@@ -191,7 +204,7 @@ impl Shell {
         self.riffs.rec.is_some()
     }
 
-    fn riff_stop(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn riff_stop(&mut self, cx: &mut Context<Self>) {
         let Some(rec) = self.riffs.rec.take() else { return };
         rec.mix.stop();
         self.riffs.n += 1;
@@ -395,7 +408,10 @@ mod shell_tests {
     use pf_core::{Command, Phase, Problem};
 
     use super::super::harness::{Harness, shell};
+    use super::super::shortcuts::Place;
     use super::*;
+    use crate::rooms::SavedRoom;
+    use crate::settings_nav::Section;
 
     /// In `#general` of a room, as after a join.
     fn enter(h: &Harness, cx: &mut TestAppContext) {
@@ -475,5 +491,109 @@ mod shell_tests {
             .unwrap();
         let sent = std::iter::from_fn(|| h.commands.try_recv().ok());
         assert_eq!(sent.filter(|c| matches!(c, Command::StoreRiff { .. })).count(), 1);
+    }
+
+    fn recording(h: &Harness, cx: &mut TestAppContext) {
+        h.window
+            .update(cx, |s, _, cx| {
+                s.riff_start("general".into(), cx);
+                assert!(s.riff_recording(), "{:?}", s.notice);
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    fn stopped_and_kept(h: &Harness, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, _| {
+                assert!(!s.riff_recording());
+                assert!(
+                    s.riffs.take.as_ref().is_some_and(|t| t.ready.is_some()),
+                    "{:?}",
+                    s.notice
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    #[ignore = "needs the engine built"]
+    fn a_join_settings_or_the_tray_stop_the_riff_and_keep_the_take(cx: &mut TestAppContext) {
+        let h = shell("cover", true, cx);
+        enter(&h, cx);
+        recording(&h, cx);
+        // the quick switcher, acct.rejoin: every path goes through join, which clears Mute
+        h.window
+            .update(cx, |s, _, cx| s.join("ann", "a", "pw", false, cx))
+            .unwrap();
+        stopped_and_kept(&h, cx);
+        let again = |cx: &mut TestAppContext| {
+            h.window
+                .update(cx, |s, _, cx| {
+                    s.riff_discard(cx);
+                    s.entered = true;
+                })
+                .unwrap();
+            recording(&h, cx);
+        };
+        again(cx);
+        h.window
+            .update(cx, |s, _, cx| s.open_settings(Section::Account, cx))
+            .unwrap();
+        stopped_and_kept(&h, cx);
+        h.window.update(cx, |s, _, cx| s.close_settings(cx)).unwrap();
+        again(cx);
+        // the window's close button hides to the tray
+        h.window.update(cx, |s, _, cx| assert!(!s.close_main(cx))).unwrap();
+        stopped_and_kept(&h, cx);
+    }
+
+    fn take(s: &mut Shell) {
+        s.riffs.take = Some(Take {
+            id: "riff-take-1".into(),
+            channel: "general".into(),
+            room: s.current_url.clone(),
+            ready: None,
+            sending: false,
+            failed: false,
+        });
+    }
+
+    #[gpui::test]
+    fn a_refused_reconnect_keeps_the_finished_take(cx: &mut TestAppContext) {
+        let h = shell("refused", false, cx);
+        enter(&h, cx);
+        h.window.update(cx, |s, _, _| take(s)).unwrap();
+        h.room.send_modify(|r| {
+            r.phase = Phase::Failed(Problem {
+                message: "Wrong password.".into(),
+                code: None,
+            });
+        });
+        cx.run_until_parked();
+        h.window.update(cx, |s, _, _| assert!(s.riffs.take.is_some())).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_switcher_asks_before_another_room_takes_the_riff(cx: &mut TestAppContext) {
+        let mut h = shell("switch", false, cx);
+        enter(&h, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                take(s);
+                s.current = Some("a".into());
+                s.saved.rooms = vec![SavedRoom {
+                    address: "other".into(),
+                    password: "pw".into(),
+                    t: 0,
+                }];
+                s.go_place(Place::Room(0), cx);
+                assert!(s.riffs.take.is_some());
+                assert!(s.confirm.is_some(), "asks first");
+            })
+            .unwrap();
+        let sent = std::iter::from_fn(|| h.commands.try_recv().ok());
+        assert_eq!(sent.filter(|c| matches!(c, Command::Join(_))).count(), 0);
     }
 }
