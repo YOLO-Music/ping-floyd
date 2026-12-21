@@ -268,7 +268,7 @@ impl JamHandle {
     }
 
     /// How many engines ended by themselves (a crash, a hang) so far. One that did took the transport with it: the
-    /// next starts stopped, its takes already closed.
+    /// next starts stopped. Counted before its takes' `.done` are written.
     pub fn ended(&self) -> u32 {
         lock(&self.inner).ended
     }
@@ -854,6 +854,8 @@ impl Supervisor {
             if matches!(end, End::Quit) {
                 return;
             }
+            // before the takes' `.done`: whoever reads one can tell it was this that ended the take (#1281)
+            lock(&self.inner).ended += 1;
             // its takes end here, with what reached the disk (#1245)
             let takes = std::mem::take(&mut lock(&self.inner).state.jam_takes);
             for p in &takes {
@@ -873,7 +875,6 @@ impl Supervisor {
                     }
                 }
             }
-            lock(&self.inner).ended += 1;
 
             // A crash or a hang: count it, blame the plug-in it was in, restart (or give up).
             let now = Instant::now();
