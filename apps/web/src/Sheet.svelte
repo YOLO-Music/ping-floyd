@@ -10,7 +10,7 @@
   // opened it (a long press) picks nothing as it lifts; the focus goes back where it was.
   import { onMount } from 'svelte';
 
-  let { label, onclose, children } = $props();
+  let { label, onclose, children, at = null } = $props(); // at: a computer opens it beside this rect
   let dialog = $state();
   let body = $state();
   let armed = false; // a press went down on the sheet itself: only then does a click inside count
@@ -27,6 +27,14 @@
     };
     addEventListener('popstate', onPop);
     dialog.showModal();
+    // below it, else above, else over its middle; kept on screen (a phone keeps its bottom sheet)
+    if (at && !matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)').matches) {
+      const w = dialog.offsetWidth,
+        h = dialog.offsetHeight,
+        fit = (v, room) => Math.min(Math.max(8, v), room - 8);
+      const top = at.bottom + 8 + h <= innerHeight - 8 ? at.bottom + 8 : at.top - 8 - h >= 8 ? at.top - 8 - h : at.top + at.height / 2 - h / 2;
+      Object.assign(dialog.style, { margin: '0', left: `${fit(at.left + at.width / 2 - w / 2, innerWidth - w)}px`, top: `${fit(top, innerHeight - h)}px` });
+    }
     return () => {
       removeEventListener('popstate', onPop);
       open--;

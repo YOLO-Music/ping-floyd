@@ -802,8 +802,17 @@ fn write_done(path: &Path, done: &JamTakeDone) -> std::io::Result<()> {
     write_json(&beside(path, "done"), done)
 }
 
+/// On the app's side, before the engine is told: `<file>.rec` says the take isn't over, so one the engine never opens
+/// is told by [`recover`] too.
+pub(crate) fn mark_armed(path: &Path) {
+    if let Err(e) = write_json(&rec_file(path), &None::<JamTakeDone>) {
+        eprintln!("jam: {}: {e}", path.display());
+    }
+}
+
 /// On the app's side, after its engine died: a take it left open (its `<file>.rec`) gets its `.done`, placed where
-/// it began tapping with the length its FLAC's header has (every whole frame written), or empty if it never tapped.
+/// it began tapping with the length its FLAC's header has (every whole frame written), empty if it never tapped, or
+/// an error if no engine opened it.
 pub(crate) fn recover(path: &Path) {
     let rec = rec_file(path);
     let Ok(kept) = std::fs::read(&rec) else { return };
@@ -816,7 +825,7 @@ pub(crate) fn recover(path: &Path) {
             latency: 0.0,
             cycle: None,
             dropped: 0,
-            error: None,
+            error: (!path.exists()).then(|| "the audio engine wasn't running".into()),
         },
         |d| JamTakeDone {
             frames: pf_files::flac_length(path).unwrap_or(0),

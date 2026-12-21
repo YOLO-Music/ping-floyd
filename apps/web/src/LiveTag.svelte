@@ -8,6 +8,7 @@
   function open(e) {
     e.stopPropagation();
     ui.tab = 'voice';
+    ui.call = true;
     ui.drawer = false;
   }
 </script>

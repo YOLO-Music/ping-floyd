@@ -15,7 +15,7 @@ pub use asio::Asio;
 pub use default_output::{DefaultOutputWatch, watch_default_output};
 pub use wasapi::{Wasapi, WasapiMode, default_output};
 
-use crate::policy::{Attempt, Opened, open_first};
+use crate::policy::{Attempt, Opened, open_first, try_each};
 use crate::{Backend, DeviceId, Error};
 
 /// Opens a Windows audio input as today's app does: exclusive first, kept only if it runs clean,
@@ -66,7 +66,8 @@ pub fn open_windows_audio(
 }
 
 /// [`open_first`]; if the last try's period was refused, that try again at `current`, the period another app
-/// locked the device at (`AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`).
+/// locked the device at (`AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`). `refused` stays why exclusive was passed over (the
+/// mixer says so), `None` when it wasn't tried.
 fn open_or_at_current(
     device: &DeviceId,
     tries: &[Attempt<'_>],
@@ -74,15 +75,15 @@ fn open_or_at_current(
     wait: &dyn Fn(Duration),
     current: &dyn Fn() -> Option<BufferSize>,
 ) -> Result<Opened, Error> {
-    let refused = match open_first(device, tries, make, wait) {
-        Err(e @ Error::Unsupported(_)) => e,
-        other => return other,
+    let (e, first) = match try_each(device, tries, make, wait) {
+        Err((e @ Error::Unsupported(_), first)) => (e, first),
+        other => return other.map_err(|(e, _)| e),
     };
     let (Some(last), Some(buffer)) = (tries.last(), current()) else {
-        return Err(refused);
+        return Err(e);
     };
     if buffer == last.config.buffer {
-        return Err(refused);
+        return Err(e);
     }
     let again = Attempt {
         config: StreamConfig { buffer, ..last.config },
@@ -90,7 +91,7 @@ fn open_or_at_current(
     };
     let opened = open_first(device, &[again], make, wait)?;
     Ok(Opened {
-        refused: Some(refused.to_string()),
+        refused: first.filter(|_| tries.len() > 1),
         ..opened
     })
 }

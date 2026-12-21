@@ -95,11 +95,12 @@ fn load(name: &str) -> Result<Driver, Error> {
     Ok(driver)
 }
 
-/// One driver as [`Asio::devices`] lists it, loading no other.
+/// One driver as [`Asio::devices`] lists it, and the rate it runs at now, loading no other.
 #[cfg(test)]
-pub(super) fn listed(name: &str) -> Result<DeviceInfo, Error> {
+pub(super) fn listed(name: &str) -> Result<(DeviceInfo, f64), Error> {
     let _slot = OneStream::take()?;
-    describe(&load(name)?, name.into())
+    let driver = load(name)?;
+    Ok((describe(&driver, name.into())?, driver.sample_rate()?))
 }
 
 /// Makes an initialized driver's buffers for `config` and starts it calling `callback`.

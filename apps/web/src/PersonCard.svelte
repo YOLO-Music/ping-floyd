@@ -1,0 +1,62 @@
+<script>
+  // A person's card: who they are, their connection, your mix of them while they're in voice, their camera (Full screen),
+  // Message and Ring.
+  import { core, send, myVoice, notice, camera, cameraOf } from './core.svelte.js';
+  import { ui, message } from './page.svelte.js';
+  import Sheet from './Sheet.svelte';
+  import Icon from './Icon.svelte';
+  import Delay from './Delay.svelte';
+  import DelayGraph from './DelayGraph.svelte';
+  import Faders from './Faders.svelte';
+
+  const card = $derived(ui.card);
+  const live = $derived(core.people.members.find((m) => m.id === card.id) ?? card); // the roster is replaced on every update
+  const inVoice = $derived(!live.isMe && !!live.voice);
+  const hasCamera = $derived(!live.isMe && core.room.call.cameras.includes(live.id));
+  // iPhone Safari can put only a video itself in full screen
+  const full = (v) => (v.requestFullscreen?.() ?? v.webkitEnterFullscreen?.())?.catch?.(() => {});
+  let video = $state();
+
+  // Ring: while you are in voice and they aren't in your channel. The room limits it (1 per 30 s to the same friend, 5 a
+  // minute); the button waits those 30 s as well, and what the room refuses comes back as a notice.
+  const RING_WAIT = 30000;
+  let clock = $state(Date.now());
+  $effect(() => {
+    const t = setInterval(() => (clock = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+  const canRing = $derived(!!myVoice() && !live.isMe && !live.ghost && live.voice !== myVoice());
+  const waiting = $derived(!!ui.rung[card.id] && clock - ui.rung[card.id] < RING_WAIT);
+  function ring() {
+    if (waiting) return;
+    clock = ui.rung[card.id] = Date.now();
+    send('ring', { to: card.id });
+    notice(`Ringing ${card.name}…`);
+  }
+  const close = () => (ui.card = null);
+</script>
+
+{#if card}
+  <Sheet label={card.name} onclose={close}>
+    <div class="person-card">
+      <span class="avatar big" aria-hidden="true">{#if card.pic}<img src={card.pic} alt="" />{:else}{card.name.slice(0, 1).toUpperCase()}{/if}</span>
+      <h3>{card.name}</h3>
+      {#if card.status}<p>{card.emoji ?? ''} {card.status}</p>{/if}
+      {#if card.profile?.about}<p class="about">{card.profile.about}</p>{/if}
+      {#if inVoice}
+        <div class="chips-row"><Delay id={card.id} /></div>
+        <DelayGraph id={card.id} />
+        <Faders friend={live} />
+      {/if}
+      {#if hasCamera}
+        <video class="cam-video" autoplay muted playsinline aria-label={`${card.name}'s camera`} bind:this={video} {@attach (v) => { camera.rev; v.srcObject = cameraOf(card.id) ?? null; }}></video>
+        <button class="full" onclick={() => full(video)}><Icon name="maximize" /> Full screen</button>
+      {/if}
+      <div class="card-buttons">
+        {#if !card.isMe}<button class="primary" onclick={() => message(card)}>Message</button>{/if}
+        {#if canRing}<button class="ring-btn" disabled={waiting} onclick={ring}><Icon name="bell" /> {waiting ? 'Ringing…' : 'Ring'}</button>{/if}
+        <button onclick={close}>Close</button>
+      </div>
+    </div>
+  </Sheet>
+{/if}

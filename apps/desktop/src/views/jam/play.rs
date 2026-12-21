@@ -146,9 +146,9 @@ impl Player {
         });
     }
 
-    /// Whether there's an engine to record with.
+    /// Whether an engine runs to record with (none between a crash and the restart).
     pub fn can_record(&self) -> bool {
-        self.engine.is_some()
+        self.engine.as_ref().is_some_and(JamHandle::running)
     }
 
     /// The mixer's strips as (key, name), in the engine's order.
@@ -226,9 +226,9 @@ impl Player {
         std::mem::replace(&mut self.ended, n) != n
     }
 
-    /// [`Self::engine_died`] will say so at its next ask.
-    pub fn engine_down(&self) -> bool {
-        self.engine.as_ref().is_some_and(|e| e.ended() != self.ended)
+    /// The engine the transport plays on still runs: none ended that [`Self::engine_died`] hasn't told yet.
+    pub fn engine_up(&self) -> bool {
+        self.can_record() && self.engine.as_ref().is_some_and(|e| e.ended() == self.ended)
     }
 
     /// Where the engine plays, while it plays (a device that isn't open never does).
@@ -322,6 +322,24 @@ mod tests {
             { "id": 1, "gain": gain, "mute": mute, "clips": [{ "id": 2, "blob": "b1", "ext": "wav", "start": start, "in": 0, "length": 480 }] },
             { "id": 3, "clips": [{ "id": 4, "blob": "b2", "ext": "wav", "start": 0, "in": 0, "length": 480 }] },
         ] })
+    }
+
+    /// #1281: a handle to a client whose engine isn't up took Record, and the whole take was lost.
+    #[test]
+    fn no_engine_running_means_no_recording() {
+        let state_dir = std::env::temp_dir().join(format!("pf-jam-no-engine-{}", std::process::id()));
+        let (client, notices) = pf_engine::Client::start(pf_engine::Config {
+            exe: state_dir.join("none"),
+            state_dir: state_dir.clone(),
+            args: Vec::new(),
+        })
+        .unwrap();
+        let said = notices.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(matches!(said, pf_engine::Notice::SpawnFailed(_)), "{said:?}");
+        let player = Player::new(Some(client.jam()), None, None);
+        assert!(!player.can_record() && !player.engine_up());
+        drop(client);
+        let _ = std::fs::remove_dir_all(state_dir);
     }
 
     /// A patch applied to the kept plan gives the plan the core has: what the engine plays matches the song.

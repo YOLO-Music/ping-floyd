@@ -1405,6 +1405,34 @@ fn a_punched_take_ends_by_itself_and_its_dry_copy_lines_up() {
     );
 }
 
+/// #1281: the engine is dead, but the client hasn't seen it yet, when a take is armed: it's still told.
+#[test]
+fn a_take_armed_on_an_engine_that_just_died_is_told() {
+    let (client, notices, _call) = start("deadtake", &[]);
+    let dir = state_dir("deadtake");
+    let jam = client.jam();
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    assert!(jam.running());
+    let take = dir.join("t.flac");
+    kill(client.engine_pid().unwrap());
+    jam.send(&Request::JamArm {
+        takes: vec![JamArmTake {
+            strip: 0,
+            path: take.clone(),
+            dry: false,
+        }],
+        adjust: 0.0,
+    });
+    let d = done_of(&take);
+    assert!(d.frames == 0 && d.error.is_some(), "{d:?}");
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    assert_eq!(jam.ended(), 1);
+    assert!(jam.running());
+}
+
 /// #1245: an engine killed mid-take: the client closes the take for it, placed where it began, with every whole
 /// frame that reached the disk; and a device close stops the song the app reads (it used to read on as playing).
 #[test]

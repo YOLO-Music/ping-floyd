@@ -213,6 +213,16 @@ pub fn open_first(
     make: &mut dyn FnMut() -> Box<dyn AudioCallback>,
     wait: &dyn Fn(Duration),
 ) -> Result<Opened, Error> {
+    try_each(device, attempts, make, wait).map_err(|(last, _)| last)
+}
+
+/// [`open_first`], with why the first try was passed over beside the last error.
+pub(crate) fn try_each(
+    device: &DeviceId,
+    attempts: &[Attempt<'_>],
+    make: &mut dyn FnMut() -> Box<dyn AudioCallback>,
+    wait: &dyn Fn(Duration),
+) -> Result<Opened, (Error, Option<String>)> {
     let mut refused: Option<String> = None;
     let mut last = Error::DeviceGone;
     for a in attempts {
@@ -242,7 +252,7 @@ pub fn open_first(
             }
         }
     }
-    Err(last)
+    Err((last, refused))
 }
 
 /// 44100 as "44,100".
