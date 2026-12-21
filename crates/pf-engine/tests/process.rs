@@ -2284,6 +2284,7 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
             off,
             one("late"),
             one("fails"),
+            one("hiss"),
         ],
     });
     let pid = client.engine_pid();
@@ -2300,6 +2301,8 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     assert_eq!((l[0], r[0]), (1.5, -0.5));
     assert_eq!((l[9_999], r[9_999]), (2.25, -0.75));
     assert_eq!((l[14_799], r[14_799]), (0.75, -0.25));
+    let [l, _] = run(7, 480_000, &never).unwrap().unwrap();
+    assert_eq!(l.len(), 34_000, "the echo's half second, not 10 s of the amp's hiss");
     let [l, _] = run(0, 0, &never).unwrap().unwrap();
     assert_eq!(l.len(), 10_000, "no tail (a Cycle)");
 

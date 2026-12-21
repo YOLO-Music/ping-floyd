@@ -296,7 +296,7 @@ impl TestInstance {
                 }
             }
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
-            "abort" | "echo" | "latency" | "late" | "fails" | "hang-audio" | "hang-editor" | "modal" => {}
+            "abort" | "echo" | "latency" | "hiss" | "late" | "fails" | "hang-audio" | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -317,7 +317,8 @@ impl Instance for TestInstance {
         Ok(match self.class.as_str() {
             "abort" => Box::new(TestAbort),
             "hang-audio" => Box::new(TestHang),
-            "echo" => Box::new(TestEcho {
+            class @ ("echo" | "hiss") => Box::new(TestEcho {
+                hiss: if class == "hiss" { 0.002 } else { 0.0 },
                 line: vec![[0.0; 2]; 4_800],
                 pos: 0,
                 _token: token,
@@ -391,8 +392,9 @@ impl Insert for TestPass {
     fn set_bypass(&mut self, _: bool) {}
 }
 
-/// Test-only: the audio, and once more at half level 100 ms later: a tail past the end.
+/// Test-only: the audio, and once more at half level 100 ms later: a tail past the end; and an amp's hiss, for good.
 struct TestEcho {
+    hiss: f32,
     line: Vec<[f32; 2]>,
     pos: usize,
     _token: Arc<()>,
@@ -407,8 +409,10 @@ impl Insert for TestEcho {
         for (l, r) in l.iter_mut().zip(r) {
             let late = std::mem::replace(&mut self.line[self.pos], [*l, *r]);
             self.pos = (self.pos + 1) % self.line.len();
-            *l += 0.5 * late[0];
-            *r += 0.5 * late[1];
+            // noise enough: its level is all that counts
+            let hiss = self.hiss * ((self.pos * 7919 % 2003) as f32 / 1001.5 - 1.0);
+            *l += 0.5 * late[0] + hiss;
+            *r += 0.5 * late[1] + hiss;
         }
     }
 

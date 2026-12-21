@@ -25,6 +25,12 @@ pub const MAX_TAIL: u64 = 480_000;
 const QUIET: u64 = 96_000;
 /// …silence being under −90 dBFS.
 const SILENT: f32 = 3.2e-5;
+/// Or the tail is a steady hiss (an amp's or a tape's): this many windows in a row, half a second each, alike…
+const STEADY: usize = 4;
+const WINDOW: u32 = 24_000;
+/// …within 1 dB, and all under −40 dBFS. It's cut where the hiss alone begins.
+const ALIKE: f64 = 1.12;
+const HISS: f64 = 0.01;
 /// How long the plug-ins get to finish loading in the background (an amp's model) before the first block.
 /// shortcut: a fixed time; one that loads longer renders its first blocks without its model.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -267,6 +273,8 @@ fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box
     let (mut length, mut ended) = (0u64, false);
     // frames written, and those up to the last sound
     let (mut wrote, mut loud) = (0u64, 0u64);
+    // the tail's level in each of the last windows, and the one under way: its sum of squares and frames
+    let (mut levels, mut sum, mut frames) = ([f64::MAX; STEADY], 0.0f64, 0u32);
     loop {
         let mut got = 0;
         while !ended && got < bytes.len() {
@@ -278,6 +286,10 @@ fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box
         length += (got / FRAME) as u64;
         if ended && (wrote >= length + tail || wrote >= length.max(loud) + QUIET) {
             return Ok(loud.min(length + tail).max(length));
+        }
+        let (low, high) = levels.iter().fold((f64::MAX, 0f64), |(a, b), &x| (a.min(x), b.max(x)));
+        if high < HISS && high <= low * ALIKE {
+            return Ok((wrote - u64::from(frames) - STEADY as u64 * u64::from(WINDOW)).max(length));
         }
         bytes[got / FRAME * FRAME..].fill(0);
         let (l, r) = buf.split_at_mut(BLOCK);
@@ -298,6 +310,15 @@ fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box
             wrote += 1;
             if l.abs().max(r.abs()) > SILENT {
                 loud = wrote;
+            }
+            if ended && wrote > length {
+                sum += f64::from(l * l + r * r) / 2.0;
+                frames += 1;
+                if frames == WINDOW {
+                    levels.rotate_left(1);
+                    levels[STEADY - 1] = (sum / f64::from(WINDOW)).sqrt();
+                    (sum, frames) = (0.0, 0);
+                }
             }
         }
     }
