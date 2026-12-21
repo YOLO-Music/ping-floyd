@@ -42,7 +42,7 @@ pub(super) struct Mix {
     /// The slot whose plug-in picker is open.
     picking: Option<(StripId, usize)>,
     /// The engine's place of rack 0: right after the mixer's own strips.
-    first: usize,
+    pub(super) first: usize,
     /// A meter per rack, fed at 30 Hz while Mix is on.
     meters: Vec<Meter>,
     /// A rebounce under way (its region).
@@ -359,6 +359,7 @@ impl JamView {
 
     pub(super) fn set_mix(&mut self, on: bool, cx: &mut Context<Self>) {
         self.mix.on = on;
+        self.player.private(on);
         self.dry_sync();
         self.mix.meters.fill_with(Meter::default); // no stale peak from the last time it showed
         self.mix.picking = None;

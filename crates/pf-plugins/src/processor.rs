@@ -8,7 +8,7 @@ use vst3::ComPtr;
 use vst3::ComWrapper;
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessor, IAudioProcessorTrait, IParameterChanges, ProcessContext,
-    ProcessData, ProcessModes_, SymbolicSampleSizes_,
+    ProcessData, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::kResultOk;
 
@@ -32,6 +32,8 @@ pub struct Processor {
     edits: rtrb::Consumer<Edit>,
     context: ProcessContext,
     max_frames: usize,
+    /// Realtime or offline (`ProcessModes_`), as `setupProcessing` was told.
+    mode: i32,
     plugin_allocations: u64,
     silenced_blocks: u64,
     _out: Arc<()>,
@@ -43,12 +45,14 @@ pub struct Processor {
 unsafe impl Send for Processor {}
 
 impl Processor {
+    #[allow(clippy::too_many_arguments, reason = "one caller: what `activate` set up")]
     pub(crate) fn new(
         processor: ComPtr<IAudioProcessor>,
         ins: usize,
         outs: usize,
         sample_rate_hz: f64,
         max_frames: usize,
+        mode: i32,
         edits: rtrb::Consumer<Edit>,
         out: Arc<()>,
     ) -> Self {
@@ -69,6 +73,7 @@ impl Processor {
             edits,
             context,
             max_frames,
+            mode,
             plugin_allocations: 0,
             silenced_blocks: 0,
             _out: out,
@@ -108,7 +113,7 @@ impl Processor {
         let mut in_bus = bus(&mut self.in_ptrs);
         let mut out_bus = bus(&mut self.out_ptrs);
         let mut data = ProcessData {
-            processMode: ProcessModes_::kRealtime as i32,
+            processMode: self.mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
             numSamples: frames as i32,
             numInputs: i32::from(!self.inputs.is_empty()),
@@ -315,7 +320,7 @@ pub(crate) mod tests {
         let handler = ComWrapper::new(crate::host::Handler::new());
         let (to_ring, from_ring) = rtrb::RingBuffer::new(8);
         assert_eq!(handler.set_ring(to_ring), Vec::<u32>::new());
-        let mut p = Processor::new(ptr, 2, 2, 48_000.0, 128, from_ring, Arc::new(()));
+        let mut p = Processor::new(ptr, 2, 2, 48_000.0, 128, 0, from_ring, Arc::new(()));
 
         // An edit made in the plug-in's own editor (Surge sends 10 on open) reaches the next block.
         // SAFETY: our own handler.
@@ -350,7 +355,16 @@ pub(crate) mod tests {
     fn a_failed_or_non_finite_block_goes_out_as_silence() {
         let fake = ComWrapper::new(FakeProcessor::default());
         let (_, from_ring) = rtrb::RingBuffer::new(8);
-        let mut p = Processor::new(fake.to_com_ptr().unwrap(), 2, 2, 48_000.0, 128, from_ring, Arc::new(()));
+        let mut p = Processor::new(
+            fake.to_com_ptr().unwrap(),
+            2,
+            2,
+            48_000.0,
+            128,
+            0,
+            from_ring,
+            Arc::new(()),
+        );
         let input = [0.5f32; 128];
         let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
         p.process(&[&input], &mut [&mut l, &mut r]).unwrap();

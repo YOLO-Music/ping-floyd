@@ -287,7 +287,14 @@ pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHan
         titlebar: Some(crate::widgets::title_bar::options("Mixer")),
         ..Default::default()
     };
-    cx.open_window(opts, move |window, cx| cx.new(|cx| MixerWindow::new(w, window, cx)))
+    let commands = w.commands.clone();
+    let opened = cx.open_window(opts, move |window, cx| cx.new(|cx| MixerWindow::new(w, window, cx)));
+    cx.spawn(async move |_| {
+        // no window, so nothing to close later: let the device go now
+        opened.await.inspect_err(|_| {
+            let _ = commands.send(MixerCommand::Closed);
+        })
+    })
 }
 
 impl MixerWindow {
@@ -610,7 +617,12 @@ impl MixerWindow {
             );
         }
         self.auto_db = levels.auto_db;
-        self.master.feed(levels.call, now, calm);
+        let sent = if self.friends.call.muted || self.friends.call.deafened {
+            0.0
+        } else {
+            levels.call
+        };
+        self.master.feed(sent, now, calm);
         self.reduction = levels.protect_db;
         self.song_tick(now, calm);
         self.loss = (self.ptt.as_ref().and_then(WeakEntity::upgrade)).and_then(|s| s.read(cx).loss_hint());
@@ -754,8 +766,10 @@ pub(crate) fn lamp(
     on: bool,
     color: u32,
 ) -> gpui::Stateful<gpui::Div> {
+    let named = label.clone();
     div()
         .id(id)
+        .debug_selector(move || named)
         .role(Role::Switch)
         .aria_label(label)
         .aria_toggled(if on {
@@ -818,8 +832,10 @@ pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Sta
 }
 
 fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+    let named = label.clone();
     let chip = div()
         .id(id)
+        .debug_selector(move || named) // tests find it by its name
         .role(Role::Button)
         .aria_label(label)
         .focusable()
@@ -1008,10 +1024,11 @@ impl Render for MixerWindow {
                     .flex_col()
                     .child(
                         // as tall as the window, the faders shrinking to fit; never below what the strips need (then it scrolls)
+                        // with a strip's settings (or a slot's list) open it grows past the window instead
                         div()
-                            .h_full()
+                            .when(self.open.is_none(), |d| d.h_full().flex_none())
+                            .when(self.open.is_some(), |d| d.flex_grow(1.).flex_shrink_0())
                             .min_h(px(if strip::compact(window) { ROWS_COMPACT } else { ROWS_MIN }))
-                            .flex_none()
                             .flex()
                             .child(
                                 div()

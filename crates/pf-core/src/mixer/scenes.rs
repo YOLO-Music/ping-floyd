@@ -461,6 +461,7 @@ impl Mixer {
         self.next -= 1;
         (s.id, s.listen, s.solo) = (self.strips[i].id, self.strips[i].listen, self.strips[i].solo);
         self.strips[i] = s;
+        self.settle_lone(); // a lone mic has no fader of its own to bring a preset's level back
         self.save_inputs(st);
         self.scene_status = Some(if missing {
             format!(

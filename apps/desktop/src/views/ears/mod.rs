@@ -212,6 +212,12 @@ fn friend_in_voice<'a>(people: &'a PeopleVm, id: &MemberId) -> Option<&'a Person
         .find(|p| &p.id == id && !p.is_me && p.voice != Voice::Out)
 }
 
+/// The live level of a friend's voice and instrument, by `Track`.
+#[must_use]
+pub fn levels_of(feed: &CallFeed, id: &MemberId) -> [Option<f32>; 2] {
+    [Track::Voice, Track::Instrument].map(|t| feed.levels.get(&(id.clone(), t)).copied())
+}
+
 /// The quick popover for `id`: a friend in any voice channel (so you can set them before you join), else `None`.
 #[must_use]
 pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -> Option<EarsVm> {
@@ -229,7 +235,7 @@ pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -
         faders,
         graph: feed.delays.get(id).and_then(|log| delay_graph(log, now_ms, POPOVER_MS)),
         ears,
-        levels: [Track::Voice, Track::Instrument].map(|t| feed.levels.get(&(id.clone(), t)).copied()),
+        levels: levels_of(feed, id),
     })
 }
 

@@ -404,6 +404,8 @@ pub struct JamState {
     moving: Option<transfer::Moving>,
     /// The room has a Google Drive linked (the Move button needs one).
     drive_linked: bool,
+    /// The takes our record lock was asked for, to ask again after a reconnect.
+    takes: u32,
     /// The room clock, the click and the play for everyone.
     together: Together,
     /// The voice channel we're in (`jam:<id>` for a song's), and the room's names by member id.
@@ -575,9 +577,21 @@ impl JamState {
             o.dirty = true;
             fx.send.push(json!({ "t": "jam", "do": "open", "song": o.id }));
         }
+        // a take under way: the room may have forgotten its record lock, so it's asked for again
+        let ours = serde_json::to_value(&self.me).unwrap_or_default();
+        if let Some(l) = self.locks.iter().find(|l| l.id == ours).cloned() {
+            let tracks = l.tracks.unwrap_or_default();
+            let m = json!({ "t": "jam", "do": "lock", "song": l.song, "tracks": tracks, "takes": self.takes.max(1) });
+            self.direct(m, now, &mut fx);
+        }
         fx.send.push(self.together.start_round(now));
         self.refresh(now, &mut fx);
         fx
+    }
+
+    /// Our running click, for the room to carry on after a reconnect.
+    pub fn click_back(&self, now: u64) -> Option<pf_proto::ClickState> {
+        self.together.click_back(now)
     }
 
     /// Whether the room's Google Drive is linked.
@@ -921,6 +935,7 @@ impl JamState {
             JamCmd::Undo => self.step(Dir::Undo, now),
             JamCmd::Redo => self.step(Dir::Redo, now),
             JamCmd::Lock { tracks, takes } => {
+                self.takes = takes;
                 if let Some(o) = &self.open {
                     let m = json!({ "t": "jam", "do": "lock", "song": o.id, "tracks": tracks, "takes": takes.max(1) });
                     self.direct(m, now, &mut fx);

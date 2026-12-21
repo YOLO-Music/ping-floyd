@@ -7,8 +7,8 @@ use std::ptr::NonNull;
 
 use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectID, AudioObjectPropertyAddress, AudioObjectRemovePropertyListener,
-    kAudioDevicePropertyDeviceUID, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectSystemObject,
+    kAudioDevicePropertyDeviceUID, kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
 };
 
 use super::{address, check, get, string};
@@ -59,37 +59,41 @@ unsafe extern "C-unwind" fn on_change(
     0
 }
 
-/// Calls `on_change` whenever the system's default output device changes. It runs on a Core Audio thread: keep it
-/// short (send a message), no locks the audio thread takes.
+/// What a watch listens to: the default output, and devices plugged in or out.
+const WATCHED: [u32; 2] = [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices];
+
+/// Calls `on_change` whenever the system's default output device changes, or a device comes or goes. It runs on a Core
+/// Audio thread: keep it short (send a message), no locks the audio thread takes.
 ///
 /// # Errors
 /// Core Audio refused the listener.
 pub fn watch_default_output(on_change_fn: impl Fn() + Send + Sync + 'static) -> Result<DefaultOutputWatch, Error> {
     let callback = Box::into_raw(Box::new(Box::new(on_change_fn) as Callback));
-    let address = address(
-        kAudioHardwarePropertyDefaultOutputDevice,
-        kAudioObjectPropertyScopeGlobal,
-    );
-    // SAFETY: the address is valid for the call; `callback` lives until `Drop` removes the listener.
-    let status =
-        unsafe { AudioObjectAddPropertyListener(SYSTEM, NonNull::from(&address), Some(on_change), callback.cast()) };
-    if let Err(e) = check(status, "listening for the default output") {
-        // SAFETY: registration failed, so nothing else holds the pointer.
-        drop(unsafe { Box::from_raw(callback) });
-        return Err(e);
+    let watch = DefaultOutputWatch { callback };
+    for property in WATCHED {
+        let address = address(property, kAudioObjectPropertyScopeGlobal);
+        // SAFETY: the address is valid for the call; `callback` outlives the listener (`Drop` removes it, and leaks it).
+        let status = unsafe {
+            AudioObjectAddPropertyListener(SYSTEM, NonNull::from(&address), Some(on_change), callback.cast())
+        };
+        check(status, "listening for the devices")?; // `watch` drops: whatever was added goes
     }
-    Ok(DefaultOutputWatch { callback })
+    Ok(watch)
 }
 
 impl Drop for DefaultOutputWatch {
     fn drop(&mut self) {
-        let address = address(
-            kAudioHardwarePropertyDefaultOutputDevice,
-            kAudioObjectPropertyScopeGlobal,
-        );
-        // SAFETY: same address, proc and data as the add.
-        unsafe {
-            AudioObjectRemovePropertyListener(SYSTEM, NonNull::from(&address), Some(on_change), self.callback.cast());
+        for property in WATCHED {
+            let address = address(property, kAudioObjectPropertyScopeGlobal);
+            // SAFETY: same address, proc and data as the add (one never added is refused, harmlessly).
+            unsafe {
+                AudioObjectRemovePropertyListener(
+                    SYSTEM,
+                    NonNull::from(&address),
+                    Some(on_change),
+                    self.callback.cast(),
+                );
+            }
         }
         // shortcut: the callback box is leaked, since Core Audio doesn't promise a running callback has finished
         // when the remove returns; one small box per watch (one per app run), free it with a barrier if watches multiply.

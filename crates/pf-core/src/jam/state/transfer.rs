@@ -282,8 +282,19 @@ impl JamState {
         };
         let mut place = placement(s);
         if s.passes.is_empty() {
+            let frames = disk::take_frames(&path);
+            // more than a bare header, and no telling how much: never deleted (#1363's review)
+            if frames.is_none() && disk::size(&path).is_some_and(|n| n > 64) {
+                self.status = Some(format!(
+                    "A take on this computer couldn't be read, so it's left as it is: {}",
+                    path.display()
+                ));
+                return;
+            }
+            // one the engine closed with nothing to place was stopped in its count-in, whatever its file holds
+            let frames = frames.filter(|_| !s.done || s.ext != "flac");
             #[allow(clippy::cast_precision_loss)] // samples: far under 2^53
-            let length = disk::wav_frames(&path).unwrap_or(0) as f64;
+            let length = frames.unwrap_or(0) as f64;
             #[allow(clippy::cast_precision_loss)]
             let start = s.start as f64;
             place = take_place(&[Pass { start, at: 0.0, length }], s.punch);
