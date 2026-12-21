@@ -14,6 +14,7 @@ use super::{
     AMBER, BLUE, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, RED, chip, hex, lamp, readout_color, sends, x_chip,
 };
 use crate::palette::pal;
+use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::{disclosure, focus_ring};
 use crate::widgets::fader::{fader, scale};
 use crate::widgets::{Slider, TextInput, slider};
@@ -30,6 +31,8 @@ const COMPACT_BELOW: f32 = 600.0;
 
 /// What a muted Low latency strip says (today's).
 const MUTED: &str = "Muted: friends can't hear your guitar";
+/// With Send off too, Unmute alone wouldn't be heard.
+const MUTED_AND_OFF: &str = "Muted, and Send is off: friends can't hear your guitar";
 
 /// Whether the window is short enough for compact strips (by size, no setting).
 pub(super) fn compact(window: &Window) -> bool {
@@ -74,6 +77,7 @@ impl MixerWindow {
         let t = this.clone();
         let grip = div()
             .id(("grip", id.0))
+            .debug_selector(move || format!("grip-{}", id.0))
             .role(Role::Button)
             .aria_label(format!("Move input {n}"))
             .aria_keyshortcuts("ArrowLeft ArrowRight")
@@ -117,6 +121,7 @@ impl MixerWindow {
         let t = this.clone();
         let name = div()
             .id(("name", id.0))
+            .debug_selector(move || format!("name-{}", id.0))
             .role(Role::Button)
             .aria_label(format!("Input {n} settings: {}", s.name))
             .focusable()
@@ -348,6 +353,23 @@ impl MixerWindow {
                 .on_click(sends(this, C::AutoLevel { strip: id, on: !on })),
             );
         }
+        if let Some(g) = &s.gate {
+            let (value, short) = match g.noise {
+                NoiseMode::Off => ("off", "Off"),
+                NoiseMode::Standard => ("Standard", "Std"),
+                NoiseMode::Strong => ("Strong", "Strong"),
+            };
+            well = well.child(
+                set_slot(
+                    ("noise-slot", id.0),
+                    format!("Input {n} noise: {value}"),
+                    "Noise",
+                    g.noise != NoiseMode::Off,
+                    short,
+                )
+                .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
+            );
+        }
         // a Low latency strip's buffer and how late you hear yourself, as slots (today's); their chips in settings
         if let Some(d) = s.device.as_ref().filter(|_| s.low_latency) {
             well = well
@@ -397,6 +419,16 @@ impl MixerWindow {
                 slot: slot.index,
             };
             rack = rack.child(self.slot_row(&s, slot, at, this, cx));
+            // why it's red: a crash or a failed load changes the sound
+            if let Some(p) = &slot.problem {
+                rack = rack.child(
+                    div()
+                        .text_size(gpui::rems(10. / 16.))
+                        .text_color(rgb(look::ink(RED)))
+                        .line_clamp(2)
+                        .child(p.clone()),
+                );
+            }
             match self.open {
                 Some(Open::Actions(o)) if o == at => rack = rack.child(actions(slot, at, n, this, &self.focus.first)),
                 Some(Open::Picker(o)) if o == at => rack = rack.child(self.picker(at, n, this)),
@@ -427,18 +459,19 @@ impl MixerWindow {
             );
         }
         if let Some(d) = &s.device {
-            mid = mid.child(device_line(d, n, this));
+            mid = mid.child(device_line(d, id, n, this));
         }
         if s.low_latency && s.mute {
+            let muted = if s.send { MUTED } else { MUTED_AND_OFF };
             mid = mid
                 .child(
                     div()
                         .id(("muted", id.0))
                         .role(Role::Status)
-                        .aria_label(format!("Input {n}: {MUTED}"))
+                        .aria_label(format!("Input {n}: {muted}"))
                         .text_size(gpui::rems(11. / 16.))
                         .text_color(rgb(look::ink(AMBER)))
-                        .child(MUTED),
+                        .child(muted),
                 )
                 .child(
                     chip(("unmute", id.0), format!("Unmute input {n}"), "Unmute".into())
@@ -517,11 +550,14 @@ impl MixerWindow {
             .child(
                 div()
                     .flex()
-                    .flex_shrink(look::FADER_YIELDS)
+                    .flex_shrink(if self.open.is_some() { 0. } else { look::FADER_YIELDS })
+                    .debug_selector(move || format!("fader-{}", id.0))
                     .h(px(crate::widgets::fader::FADER_H))
                     .min_h(px(crate::widgets::fader::FADER_MIN))
                     .gap(px(look::FADER_GAP))
                     .justify_center()
+                    // no fader of its own while it's the only plain input: pf-core keeps it at 0 dB
+                    .when(s.lone, |d| d.opacity(0.4))
                     .child(fader(
                         ("fader", id.0),
                         &format!("Input {n} level"),
@@ -555,14 +591,20 @@ impl MixerWindow {
             look::LED_GREEN,
         )
         .on_click(sends(this, C::Send { strip: id, on: !s.send }));
+        // a lone plain input's Mute is the call's
+        let muted = if s.lone { self.friends.call.muted } else { s.mute };
         let mute = lamp(
             ("mute", id.0),
             format!("Input {n} mute"),
             "Mute",
-            s.mute,
+            muted,
             look::LED_AMBER,
-        )
-        .on_click(sends(this, C::Mute { strip: id, on: !s.mute }));
+        );
+        let mute = if s.lone {
+            mute.on_click(cx.listener(|m, _, _, _| m.toggle_call_mute()))
+        } else {
+            mute.on_click(sends(this, C::Mute { strip: id, on: !s.mute }))
+        };
         let ear = lamp(
             ("hear", id.0),
             format!("Input {n} hear"),
@@ -644,6 +686,19 @@ impl MixerWindow {
                         AMBER,
                     ))
                 })
+                .when(s.low_latency && s.mute, |d| {
+                    let muted = if s.send { MUTED } else { MUTED_AND_OFF };
+                    d.child(tag(("t-muted", id.0), format!("Input {n}: {muted}"), "Muted", AMBER))
+                })
+                // Hear is right there on a compact strip, so its warning is too
+                .when_some(s.hear_warning.clone(), |d, warning| {
+                    let short = if warning.starts_with("Feeds") {
+                        "Feedback"
+                    } else {
+                        "Twice?"
+                    };
+                    d.child(tag(("t-hear", id.0), format!("Input {n}: {warning}"), short, AMBER))
+                })
                 .when(s.solo, |d| {
                     d.child(tag(
                         ("t-solo", id.0),
@@ -699,6 +754,9 @@ impl MixerWindow {
             .role(Role::Dialog)
             .aria_label(format!("Input {n} settings"))
             .track_focus(&self.focus.first)
+            // Tab stays inside
+            .on_action(cx.listener(|m, _: &FocusNext, w, cx| walk(&m.focus.first, false, w, cx)))
+            .on_action(cx.listener(|m, _: &FocusPrev, w, cx| walk(&m.focus.first, true, w, cx)))
             .flex()
             .flex_col()
             .gap_1()
@@ -849,6 +907,16 @@ impl MixerWindow {
                         ),
                 )
                 .child(
+                    div()
+                        .text_size(gpui::rems(10. / 16.))
+                        .text_color(rgb(pal().muted))
+                        .child(match g.noise {
+                            NoiseMode::Off => "Your mic as it is, for music",
+                            NoiseMode::Standard => "Takes out steady noise like fans",
+                            NoiseMode::Strong => "Also keys and barking; 10 ms later",
+                        }),
+                )
+                .child(
                     lamp(
                         ("gate-on", id.0),
                         format!("Input {n} noise gate"),
@@ -894,7 +962,69 @@ impl MixerWindow {
                     ),
                 );
         }
-        p.child(self.strip_presets(s, this))
+        let more = self.more;
+        let t = this.clone();
+        p = p.child(disclosure(
+            chip(("more", id.0), format!("Input {n} more: presets and reset"), "⋯".into())
+                .debug_selector(move || format!("more-{}", id.0)),
+            more,
+            move |_, cx| {
+                t.update(cx, |m, cx| {
+                    m.more = !m.more;
+                    cx.notify();
+                })
+                .ok();
+            },
+        ));
+        if more {
+            let t = this.clone();
+            let fx = s.slots.iter().any(|x| x.uid.is_some()); // they go with it
+            p = p.child(self.strip_presets(s, this)).child(
+                chip(
+                    ("reset", id.0),
+                    format!(
+                        "Reset input {n}{}",
+                        if fx {
+                            ": removes its effects and their settings"
+                        } else {
+                            ""
+                        }
+                    ),
+                    if self.resetting != Some(id) {
+                        "Reset strip…"
+                    } else if fx {
+                        "Remove effects and reset"
+                    } else {
+                        "Reset for good"
+                    }
+                    .into(),
+                )
+                .debug_selector(move || format!("reset-{}", id.0))
+                .on_click(move |_, _, cx| {
+                    t.update(cx, |m, cx| {
+                        if m.resetting == Some(id) {
+                            m.resetting = None;
+                            m.send(C::ResetStrip(id));
+                        } else {
+                            m.resetting = Some(id);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+            );
+            // why a press does nothing, where it's pressed
+            p = p.when(self.vm.taking, |p| {
+                p.child(
+                    div()
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(rgb(pal().muted))
+                        .debug_selector(|| "take-first".into())
+                        .child("Stop the take first"),
+                )
+            });
+        }
+        p
     }
 
     /// A DAW strip's hookup: the signal check (its meter), the steps for the DAW found running, and a warning
@@ -947,13 +1077,8 @@ impl MixerWindow {
                     .on_click(move |_, _, cx| crate::platform::open_url(url, cx)),
                 )
             })
-            // a cable strip isn't on the device, so "your DAW already plays here" doesn't apply
-            .when(s.listen && !s.cable, |d| {
-                d.child(small(
-                    "daw-hear",
-                    AMBER,
-                    "Heard twice? Your DAW already plays here: turn Hear off".into(),
-                ))
+            .when_some(s.hear_warning.clone(), |d, warning| {
+                d.child(small("daw-hear", AMBER, warning))
             })
     }
 
@@ -1089,6 +1214,7 @@ impl MixerWindow {
                 format!("Input {n} slot {} actions", at.slot + 1),
                 "⋯".into(),
             )
+            .debug_selector(move || format!("menu-{}-{}", at.strip.0, at.slot))
             .flex_none()
             .on_click(cx.listener(move |m, _, _, cx| m.toggle(Open::Actions(at), cx))),
         )
@@ -1237,7 +1363,8 @@ fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElemen
 
 /// The device line on the strip whose input it is: where it runs, why the buffer moved, and what went wrong (with
 /// Retry).
-fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+fn device_line(d: &AudioDeviceVm, id: pf_core::StripId, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+    let settings = this.clone();
     div()
         .flex()
         .flex_col()
@@ -1254,7 +1381,24 @@ fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> i
             c.child(status_line(("buffer-note", n), AMBER, t))
         })
         .when_some(d.problem.clone(), |c, p| {
-            c.child(status_line(("device-problem", n), RED, p)).child(
+            c.child(
+                status_line(("device-problem", n), RED, p)
+                    .role(Role::Button)
+                    .focusable()
+                    .tab_stop(true)
+                    .map(focus_ring)
+                    .line_clamp(2)
+                    .on_click(move |_, _, cx| {
+                        settings
+                            .update(cx, |m, cx| {
+                                if m.open != Some(Open::Settings(id)) {
+                                    m.open_settings(id, cx);
+                                }
+                            })
+                            .ok();
+                    }),
+            )
+            .child(
                 chip(
                     ("device-retry", n),
                     format!("Input {n}: open the device again"),
@@ -1354,6 +1498,30 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
         .when_some(d.round_trip.clone(), |c, r| c.child(status_line(("round-trip", n), pal().text, r)))
 }
 
+/// The next (or last) tab stop inside `inside`, wrapping at its ends.
+fn walk(inside: &gpui::FocusHandle, back: bool, window: &mut Window, cx: &mut gpui::App) {
+    if back {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    if !inside.is_focused(window) && inside.contains_focused(window, cx) {
+        return;
+    }
+    window.focus(inside, cx);
+    window.focus_next(cx);
+    if back {
+        // on past the last one, then one back (bounded: nothing here has this many)
+        for _ in 0..64 {
+            window.focus_next(cx);
+            if !inside.contains_focused(window, cx) {
+                window.focus_prev(cx);
+                break;
+            }
+        }
+    }
+}
+
 /// A filled slot's actions, for the keyboard: bypass, open editor, replace, remove, move up and down.
 fn actions(
     slot: &SlotVm,
@@ -1374,27 +1542,8 @@ fn actions(
             let menu = first.clone();
             move |e, w, cx| {
                 match e.keystroke.key.as_str() {
-                    "down" | "right" => {
-                        w.focus_next(cx);
-                        if !menu.contains_focused(w, cx) {
-                            w.focus(&menu, cx);
-                            w.focus_next(cx);
-                        }
-                    }
-                    "up" | "left" => {
-                        w.focus_prev(cx);
-                        if menu.is_focused(w) || !menu.contains_focused(w, cx) {
-                            w.focus(&menu, cx);
-                            // on past the last row, then one back (a menu has at most six)
-                            for _ in 0..8 {
-                                w.focus_next(cx);
-                                if !menu.contains_focused(w, cx) {
-                                    w.focus_prev(cx);
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                    "down" | "right" => walk(&menu, false, w, cx),
+                    "up" | "left" => walk(&menu, true, w, cx),
                     _ => return,
                 }
                 cx.stop_propagation();

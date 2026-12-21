@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AppContext as _, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb,
 };
+use pf_core::MAX_STRIPS;
 use pf_core::{JamRack, JamStripVm, MixerCommand, MixerVm, Plugin, SlotAt, StripId};
 use serde_json::Value;
 
@@ -17,7 +18,13 @@ use crate::mixer::look::{self, glow};
 use crate::mixer::meter::Meter;
 use crate::mixer::{DragSlot, Ghost};
 use crate::palette::pal;
+use crate::widgets::MenuItem;
 use crate::widgets::fader::{FADER_H, fader, scale};
+
+/// "Rescan plug-ins" picked in the song: the shell runs it.
+pub struct Rescan;
+
+impl gpui::EventEmitter<Rescan> for JamView {}
 
 /// Mix mode's state in the jam view.
 #[derive(Default)]
@@ -26,7 +33,11 @@ pub(super) struct Mix {
     /// What the mixer was last told.
     sent: Option<(String, Vec<JamRack>)>,
     /// The racks running, stem `n` the `n`th.
-    racks: Vec<JamStripVm>,
+    pub(super) racks: Vec<JamStripVm>,
+    /// Tracks whose rack is off: every strip is taken.
+    over: Vec<String>,
+    /// A header's insert waiting for its track's rack to load: (track, plug-in).
+    pub(super) adding: Option<(String, String)>,
     plugins: Vec<Plugin>,
     /// The slot whose plug-in picker is open.
     picking: Option<(StripId, usize)>,
@@ -70,15 +81,27 @@ fn db(gain: f64) -> f32 {
     }
 }
 
-/// The racks for `tracks` (id, name, gain, pan): every track with regions, in the song's order.
-fn racks(tracks: impl Iterator<Item = (Value, String, f64, f64, bool)>) -> Vec<JamRack> {
+/// What a full mixer means for a track's inserts.
+const FULL: &str = "Every strip is taken (the mixer runs 16 in all): this track's inserts are off";
+
+/// The racks for `tracks` (id, name, gain, pan): every track with regions, in the song's order. In Jam the mixer
+/// runs only those with inserts, and `adding`'s, which is about to get one.
+fn racks(
+    tracks: impl Iterator<Item = (Value, String, f64, f64, bool)>,
+    mix: bool,
+    adding: Option<&str>,
+) -> Vec<JamRack> {
     tracks
         .filter(|t| t.4)
-        .map(|(id, name, gain, pan, _)| JamRack {
-            track: id.to_string(),
-            name,
-            gain_db: db(gain),
-            pan: pan as f32,
+        .map(|(id, name, gain, pan, _)| {
+            let track = id.to_string();
+            JamRack {
+                keep: mix || adding == Some(track.as_str()),
+                track,
+                name,
+                gain_db: db(gain),
+                pan: pan as f32,
+            }
         })
         .collect()
 }
@@ -123,7 +146,20 @@ impl JamView {
 
     fn mix_vm(&mut self, v: &MixerVm, cx: &mut Context<Self>) {
         self.mix.first = v.strips.len();
-        if v.jam != self.mix.racks || v.plugins != self.mix.plugins {
+        if v.jam != self.mix.racks || v.plugins != self.mix.plugins || v.jam_over != self.mix.over {
+            self.mix.over.clone_from(&v.jam_over);
+            if let Some((track, uid)) = self.mix.adding.clone() {
+                let rack = v.jam.iter().find(|r| r.track == track);
+                let free = rack.and_then(|r| Some((r.id, r.slots.iter().find(|s| s.name.is_none())?.index)));
+                if let Some((strip, slot)) = free {
+                    let at = SlotAt { strip, slot };
+                    self.player.mixer(MixerCommand::Place { at, uid: Some(uid) });
+                    self.mix.adding = None;
+                } else if v.jam_over.contains(&track) {
+                    self.status = Some(FULL.into());
+                    self.mix.adding = None;
+                }
+            }
             self.mix.racks.clone_from(&v.jam);
             self.mix.plugins.clone_from(&v.plugins);
             self.mix.meters.resize_with(v.jam.len(), Meter::default);
@@ -160,12 +196,13 @@ impl JamView {
         cx.notify();
     }
 
-    /// Tells the mixer the racks Mix mode wants now (none while it's off or no song is open), when they changed.
+    /// Tells the mixer the racks the open song wants now (none with no song), when they changed.
     pub(super) fn mix_sync(&mut self) {
         // the plan's own song: the view's may have moved on before its plan arrives
         let song = self.player.song().to_owned();
-        let want = match (self.song_id.as_ref().filter(|id| **id == song), self.mix.on) {
-            (Some(_), true) => {
+        let adding = self.mix.adding.as_ref().map(|a| a.0.as_str());
+        let want = match self.song_id.as_ref().filter(|id| **id == song) {
+            Some(_) => {
                 let names = self.song.as_ref().map_or_else(Vec::new, |s| s.tracks.clone());
                 let tracks = self.player.tracks().iter().map(|t| {
                     let name = names.iter().find(|n| n.id == t.id).map(|n| n.name.clone());
@@ -177,7 +214,7 @@ impl JamView {
                         !t.pieces.is_empty(),
                     )
                 });
-                Some((song, racks(tracks)))
+                Some((song, racks(tracks, self.mix.on, adding)))
             }
             _ => None,
         };
@@ -329,6 +366,174 @@ impl JamView {
         cx.notify();
     }
 
+    /// The inserts on track `t`'s head: a chip per insert (its menu opens, bypasses, replaces or removes it) and +.
+    pub(super) fn head_inserts(&self, t: &super::model::Track, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if t.clips.is_empty() {
+            return None; // a rack plays a track's regions: nothing to put one on yet
+        }
+        let key = t.id.to_string();
+        let row = div().flex().flex_1().min_w(px(0.)).overflow_hidden().gap(px(3.));
+        if self.mix.over.contains(&key) {
+            return Some(
+                row.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(0x00ff_6b6b))
+                        .child("FX off: 16 strips taken"),
+                ),
+            );
+        }
+        let rack = self.mix.racks.iter().find(|r| r.track == key);
+        let used = (rack.into_iter()).flat_map(|r| r.slots.iter().map(move |s| (r.id, s)));
+        let chips = used.filter_map(|(strip, s)| {
+            let name = s.name.clone()?;
+            let at = SlotAt { strip, slot: s.index };
+            let id = SharedString::from(format!("jam-fx-{key}-{}", s.index));
+            Some(
+                btn(
+                    id,
+                    SharedString::from(name),
+                    &format!("{}: open, bypass, replace or remove", s.label),
+                )
+                .min_w(px(0.))
+                .truncate()
+                .py_0()
+                .text_size(px(11.))
+                .when(s.bypass, |d| d.opacity(0.45))
+                .when(s.problem.is_some(), |d| d.text_color(rgb(0x00ff_6b6b)))
+                .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| s.insert_menu(at, e.position(), w, cx))),
+            )
+        });
+        let room = rack.is_none_or(|r| r.slots.iter().any(|s| s.name.is_none()));
+        let track = key.clone();
+        Some(row.children(chips).children(room.then(|| {
+            btn(
+                SharedString::from(format!("jam-fx-add-{key}")),
+                "+ FX",
+                &format!("Add an insert to {}", t.name),
+            )
+            .flex_none()
+            .py_0()
+            .text_size(px(11.))
+            .text_color(rgb(pal().muted))
+            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                let items = s.plugin_items(&track, None, cx);
+                s.open_menu("Add an insert", e.position(), items, w, cx);
+            }))
+        })))
+    }
+
+    /// An insert chip's menu.
+    fn insert_menu(&mut self, at: SlotAt, p: gpui::Point<gpui::Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        let act = |label: &'static str, cmd: MixerCommand| {
+            let me = me.clone();
+            MenuItem::new(label, move |_, cx| {
+                let cmd = cmd.clone();
+                me.update(cx, |s, _| s.player.mixer(cmd)).ok();
+            })
+        };
+        let on = self.slot_bypassed(at);
+        let items = vec![
+            act("Open the plug-in", MixerCommand::OpenEditor(at)),
+            act("Bypass", MixerCommand::Bypass { at, on: !on }).checked(on),
+            MenuItem::sub("Replace with", self.plugin_items("", Some(at), cx)),
+            act("Remove", MixerCommand::Place { at, uid: None }).danger(),
+        ];
+        self.open_menu("Insert", p, items, w, cx);
+    }
+
+    /// Input strip `key`'s rack as menu rows.
+    pub(super) fn rack_items(&self, key: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let Some((_, v)) = self.player.strip_vm(key) else {
+            return Vec::new();
+        };
+        let me = cx.weak_entity();
+        let act = |label: &'static str, cmd: MixerCommand| {
+            let me = me.clone();
+            MenuItem::new(label, move |_, cx| {
+                let cmd = cmd.clone();
+                me.update(cx, |s, _| s.player.mixer(cmd)).ok();
+            })
+        };
+        (v.slots.iter())
+            .map(|s| {
+                let at = SlotAt {
+                    strip: v.id,
+                    slot: s.index,
+                };
+                match &s.name {
+                    Some(name) => MenuItem::sub(
+                        name.clone(),
+                        vec![
+                            act("Open the plug-in", MixerCommand::OpenEditor(at)),
+                            act("Bypass", MixerCommand::Bypass { at, on: !s.bypass }).checked(s.bypass),
+                            MenuItem::sub("Replace with", self.plugin_items("", Some(at), cx)),
+                            act("Remove", MixerCommand::Place { at, uid: None }).danger(),
+                        ],
+                    ),
+                    None => MenuItem::sub(format!("Add to {}", s.label), self.plugin_items("", Some(at), cx)),
+                }
+            })
+            .collect()
+    }
+
+    /// The mixer's Rescan from here (the shell has the engine).
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.status = Some("Looking for plug-ins: they show here once found.".into());
+        cx.emit(Rescan);
+        cx.notify();
+    }
+
+    /// The installed plug-ins as menu rows: into slot `at`, else onto `track`'s first free one.
+    fn plugin_items(&self, track: &str, at: Option<SlotAt>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        if self.mix.plugins.is_empty() {
+            let me = cx.weak_entity();
+            return vec![
+                MenuItem::new("No plug-ins found", |_, _| {}),
+                MenuItem::new("Rescan plug-ins", move |_, cx| {
+                    me.update(cx, Self::rescan).ok();
+                }),
+            ];
+        }
+        let me = cx.weak_entity();
+        (self.mix.plugins.iter())
+            .map(|p| {
+                let (me, uid, track) = (me.clone(), p.uid.clone(), track.to_owned());
+                MenuItem::new(p.name.clone(), move |_, cx| {
+                    me.update(cx, |s, cx| s.put_insert(&track, at, uid.clone(), cx)).ok();
+                })
+            })
+            .collect()
+    }
+
+    fn put_insert(&mut self, track: &str, at: Option<SlotAt>, uid: String, cx: &mut Context<Self>) {
+        let rack = self.mix.racks.iter().find(|r| r.track == track);
+        let at = at.or_else(|| {
+            let r = rack?;
+            let slot = r.slots.iter().find(|s| s.name.is_none())?.index;
+            Some(SlotAt { strip: r.id, slot })
+        });
+        if let Some(at) = at {
+            self.player.mixer(MixerCommand::Place { at, uid: Some(uid) });
+        } else if self.rec.busy() {
+            // loading a rack changes the engine's strips
+            self.status = Some("A take is under way: add the insert once it's done.".into());
+        } else if self.player.strips().len() + self.mix.racks.len() + self.mix.over.len() >= MAX_STRIPS {
+            // taking one anyway would switch the last track's inserts off
+            self.status = Some(format!(
+                "All {MAX_STRIPS} strips are taken: remove an input, or another track's inserts, first."
+            ));
+        } else {
+            if !(self.player.tracks().iter()).any(|t| t.id.to_string().as_str() == track && !t.pieces.is_empty()) {
+                self.status = Some("The insert goes on once the track's takes have loaded.".into());
+            }
+            self.mix.adding = Some((track.to_owned(), uid));
+            self.mix_sync();
+        }
+        cx.notify();
+    }
+
     /// The Jam | Mix segment in the control bar.
     pub(super) fn render_mix_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.mix.on;
@@ -337,7 +542,7 @@ impl JamView {
                 ibtn(
                     "jam-mode-jam",
                     "audio-lines",
-                    "Jam: the song as everyone hears it",
+                    "Jam: the song, with your own inserts",
                     !on,
                     LIT,
                 )
@@ -734,12 +939,19 @@ impl JamView {
     fn picker(&self, at: SlotAt, cx: &mut Context<Self>) -> impl IntoElement {
         let mut chips = div().flex().flex_wrap().gap(px(3.)).max_h(px(90.)).overflow_hidden();
         if self.mix.plugins.is_empty() {
-            chips = chips.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(pal().muted))
-                    .child("No plug-ins found: the mixer's Rescan finds them"),
-            );
+            chips = chips
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(pal().muted))
+                        .child("No plug-ins found"),
+                )
+                .child(
+                    btn("jam-rescan", "Rescan", "Rescan plug-ins")
+                        .py_0()
+                        .text_size(px(11.))
+                        .on_click(cx.listener(|s, _, _, cx| s.rescan(cx))),
+                );
         }
         for (i, p) in self.mix.plugins.iter().enumerate() {
             let uid = p.uid.clone();
@@ -786,7 +998,10 @@ mod tests {
                 (json!(2), "Empty".to_owned(), 1.0, 0.0, false),
             ]
             .into_iter(),
+            false,
+            None,
         );
+        assert!(!got[0].keep, "Jam: the mixer runs it only if it has inserts");
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].track, "1");
         assert!((got[0].gain_db + 6.02).abs() < 0.01);

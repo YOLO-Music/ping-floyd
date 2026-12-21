@@ -40,10 +40,10 @@ pub use command::{Command, JoinRequest, RoomUrl};
 pub use error::Error;
 pub use loss::{UpLoss, loss_hint};
 pub use mixer::{
-    AudioDevice, AudioDeviceVm, AuxSource, BUFFERS, COLORS, DeviceChoiceVm, EngineChange, EngineInput, EngineMix,
-    EngineOpen, EngineSlot, EngineStrip, FLOOR_DB, GATE_DB, GateVm, InputChoiceVm, JamRack, JamStripVm, MasterVm,
-    Mixer, MixerCommand, MixerCore, MixerVm, NoiseMode, PlaysFor, Plugin, SLOTS, SavedVm, SceneCommand, SlotAt, SlotVm,
-    StripId, StripVm, Track, spawn_mixer,
+    AddGuess, AudioDevice, AudioDeviceVm, AuxSource, BUFFERS, COLORS, DeviceChoiceVm, EngineChange, EngineInput,
+    EngineMix, EngineOpen, EngineSlot, EngineStrip, FLOOR_DB, GATE_DB, GateVm, InputChoiceVm, JamRack, JamStripVm,
+    MAX_STRIPS, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm, NoiseMode, PlaysFor, Plugin, SLOTS, SavedVm,
+    SceneCommand, SlotAt, SlotVm, StripId, StripVm, Track, spawn_mixer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};

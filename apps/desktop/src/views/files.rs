@@ -1157,3 +1157,89 @@ mod tests {
         assert_eq!(player_text(0, 48_000 * 61, true), "0:00 / 1:01 · paused");
     }
 }
+
+#[cfg(test)]
+mod shell_tests {
+    use std::time::Duration;
+
+    use gpui::TestAppContext;
+
+    use super::super::harness::shell;
+    use super::*;
+
+    /// Two seconds of a 16-bit mono tone as a WAV file.
+    fn wav() -> Vec<u8> {
+        let data: Vec<u8> = (0..96_000i32)
+            .flat_map(|i| (((i % 100) * 300) as i16).to_le_bytes())
+            .collect();
+        let len = data.len() as u32;
+        let mut w = b"RIFF".to_vec();
+        w.extend((36 + len).to_le_bytes());
+        w.extend(b"WAVEfmt ");
+        w.extend([16, 0, 0, 0, 1, 0, 1, 0]);
+        w.extend(48_000u32.to_le_bytes());
+        w.extend(96_000u32.to_le_bytes());
+        w.extend([2, 0, 16, 0]);
+        w.extend(b"data");
+        w.extend(len.to_le_bytes());
+        w.extend(data);
+        w
+    }
+
+    // Through the calls the views make: take `stop_players` out of `play`, `start_playing` or the riff's start and
+    // this fails.
+    #[gpui::test]
+    #[ignore = "needs the engine built"]
+    fn a_file_and_a_riff_stop_each_other(cx: &mut TestAppContext) {
+        let h = shell("one", true, cx);
+        let file = FileVm {
+            id: "f1".into(),
+            name: "a.wav".into(),
+            size: "188 KB".into(),
+            stored: None,
+            drive: None,
+            url: None,
+            keep_url: None,
+        };
+        let riff = pf_core::RiffVm {
+            blob: "riff-take-1".into(),
+            ext: "mp3".into(),
+            length: 2.0,
+            peaks: vec![0.5],
+            url: String::new(),
+        };
+        let settle = |cx: &mut TestAppContext| {
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(20));
+                cx.run_until_parked();
+            }
+        };
+        h.window
+            .update(cx, |s, _, cx| {
+                s.files_ui.data.insert("f1".into(), Data::Bytes(wav().into()));
+                s.player_keep("riff-take-1", vec![vec![0.25; 96_000]]);
+                s.riff_press(&riff, cx);
+                assert!(s.player_riff_sounding());
+                s.play(None, &file, cx);
+            })
+            .unwrap();
+        settle(cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                assert!(s.files_ui.sound.is_some(), "{:?}", s.files_ui.cards.notes);
+                assert!(!s.player_riff_sounding(), "the file stopped the riff");
+                s.riff_press(&riff, cx);
+                assert!(s.player_riff_sounding());
+                assert!(
+                    s.files_ui.sound.as_ref().is_none_or(|(_, x)| {
+                        s.voice_ui
+                            .cue_out
+                            .as_ref()
+                            .is_some_and(|o| o.state(*x).is_none_or(|p| p.paused))
+                    }),
+                    "the riff stopped the file"
+                );
+            })
+            .unwrap();
+    }
+}

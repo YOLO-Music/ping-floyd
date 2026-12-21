@@ -1405,6 +1405,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     /// Back to nothing: a leave, or a join to another room.
     fn reset(&mut self) {
         self.link = Link::Down;
+        self.file_asks.clear();
         self.ghost_timer = None;
         self.deadlines.clear();
         self.typing.clear();
@@ -1534,6 +1535,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     fn closed(&mut self) {
         self.link = Link::Down;
         self.jam.offline();
+        // no answer can come for these now: the riff offers Retry, a file goes peer to peer
+        for (_, id) in std::mem::take(&mut self.file_asks) {
+            self.event(Event::FileRefused {
+                id,
+                text: "The connection to the room was lost.".into(),
+            });
+        }
         let Some(req) = &self.req else { return };
         if !self.joined
             && let Some(p) = self.private.clone()

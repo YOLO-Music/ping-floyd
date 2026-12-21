@@ -52,6 +52,8 @@ pub struct SlotVm {
 #[allow(clippy::struct_excessive_bools)] // a strip's lamps, as the UI draws them
 pub struct StripVm {
     pub id: StripId,
+    /// Its name that outlasts a restart (`id` doesn't): what the jam room's arms are saved under.
+    pub arm: String,
     /// Its place, from 1: `Input N` in every label.
     pub number: usize,
     /// Its own name, else what it is (Voice, Instrument, the app's name).
@@ -71,6 +73,10 @@ pub struct StripVm {
     pub track: Track,
     /// `Voice track` or `Instrument track`.
     pub track_text: String,
+    /// The only input and a plain mic: no fader of its own, its Mute is the call's.
+    pub lone: bool,
+    /// Why Hear should be off, on a DAW strip with it on.
+    pub hear_warning: Option<String>,
     pub fader_db: f32,
     pub fader_max_db: f32,
     pub fader_text: String,
@@ -170,11 +176,15 @@ pub struct MixerVm {
     pub strips: Vec<StripVm>,
     /// The jam's Mix mode racks that run (the rest of the 16 strips), stem `n` the `n`th.
     pub jam: Vec<JamStripVm>,
+    /// Jam tracks (ids) whose rack is off because all 16 strips are taken.
+    pub jam_over: Vec<String>,
     pub master: MasterVm,
     /// The slot picker's plug-ins, by name.
     pub plugins: Vec<Plugin>,
     /// Add input is off at the engine's strip limit.
     pub can_add: bool,
+    /// Add input's likely choice, focused so Enter adds it, by the device the strips run on.
+    pub add_guess: AddGuess,
     /// The device picker: every input device the engine listed, the one the strips run on lit.
     pub devices: Vec<DeviceChoiceVm>,
     /// Instead of the chips: still looking, or none listed.
@@ -195,6 +205,10 @@ pub struct MixerVm {
     pub ask_before_load: bool,
     /// The Scenes panel's last word.
     pub scene_status: Option<String>,
+    /// A take is recording: Reset strip and strip presets wait for its end.
+    pub taking: bool,
+    /// The lone strip was muted: the app mutes the voice channel, then sends [`super::MixerCommand::CallMuted`].
+    pub mute_the_call: bool,
     /// The audio engine can't run: why, over the console, with Retry.
     pub engine_problem: Option<String>,
     /// Who the Song plays for (the Song strip's and the jam bar's pick).
@@ -205,6 +219,15 @@ pub struct MixerVm {
     pub can_play_all: bool,
     /// The instrument track carries something (a Low latency strip or the track bus sends): the call sends it.
     pub instrument_sends: bool,
+}
+
+/// What Add input is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AddGuess {
+    #[default]
+    Voice,
+    Instrument,
+    Daw,
 }
 
 impl Revised for MixerVm {
@@ -282,7 +305,7 @@ impl Mixer {
             .enumerate()
             .map(|(i, s)| self.strip_vm(i, s, max, count))
             .collect();
-        let instrument_strips = strips.iter().filter(|s| s.low_latency).count();
+        let instrument_strips = strips.iter().filter(|s| s.track == Track::Instrument).count();
         let (devices, devices_text) = self.devices_vm();
         let (scenes, presets) = self.scenes_vm();
         MixerVm {
@@ -296,13 +319,16 @@ impl Mixer {
                 },
                 voice_strips: count - instrument_strips,
                 instrument_strips,
-                fader_note: if instrument_strips > 0 {
+                fader_note: if strips.iter().any(|s| s.low_latency) {
                     "Faders reach +18 dB while a Low latency strip is in the mix".into()
                 } else {
                     "Faders reach +6 dB".into()
                 },
             },
             strips,
+            jam_over: (self.jam.iter().skip(self.jam_shown().len()))
+                .map(|s| s.input.id.clone())
+                .collect(),
             jam: (self.jam_shown().iter().enumerate())
                 .map(|(k, s)| JamStripVm {
                     id: s.id,
@@ -321,6 +347,11 @@ impl Mixer {
                 p
             },
             can_add: count < super::MAX_STRIPS,
+            add_guess: match self.current_device() {
+                Some(d) if super::device::is_cable(&d.name) => AddGuess::Daw,
+                Some(d) if super::device::is_interface(&d.name) => AddGuess::Instrument,
+                _ => AddGuess::Voice,
+            },
             cable_links: self.devices.is_some()
                 && !self
                     .listed()
@@ -340,6 +371,8 @@ impl Mixer {
             presets,
             ask_before_load: self.ask_before_load(),
             scene_status: self.scene_status.clone(),
+            taking: self.taking.0,
+            mute_the_call: self.mute_the_call(),
             engine_problem: self.engine_problem.clone(),
             plays_for: self.plays_for,
             can_play_call: self.strips.iter().any(super::Strip::low_latency),
@@ -384,11 +417,33 @@ impl Mixer {
         }
     }
 
+    /// A DAW strip played to you anyway (Hear or Solo): its cable's other end is where you hear (it feeds back), or
+    /// the DAW already plays on this device (heard twice).
+    fn hear_warning(&self, s: &Strip) -> Option<String> {
+        if !s.daw() || !(s.listen || s.solo) {
+            return None;
+        }
+        let off = if s.listen { "Hear" } else { "Solo" };
+        let Some(super::AuxSource::Device(cable)) = s.aux() else {
+            return Some(format!("Heard twice? Your DAW already plays here: turn {off} off"));
+        };
+        let list = self.listed();
+        let end = super::device::cable_end(&list.iter().find(|d| d.id == cable)?.name);
+        // where it plays: the output picked or stood in for, else the strips' own device, else the system's
+        let out = (self.output_device())
+            .and_then(|id| list.iter().find(|d| d.id == id))
+            .or_else(|| self.current_device().filter(|d| d.outputs >= 2))
+            .or_else(|| list.iter().find(|d| d.default_output))?;
+        (out.name.to_lowercase().contains(&end)).then(|| format!("Feeds back: turn {off} off"))
+    }
+
+    #[allow(clippy::too_many_lines)] // one strip's view, field by field
     fn strip_vm(&self, i: usize, s: &Strip, max: f32, count: usize) -> StripVm {
         let number = i + 1;
         let low = s.low_latency();
         let name = s.input.name.clone().unwrap_or_else(|| match &s.input.app {
             Some(app) => app.clone(),
+            None if s.vocal() => "Vocal".into(),
             None if low => "Instrument".into(),
             None if s.daw() => "DAW".into(),
             None => "Voice".into(),
@@ -409,6 +464,9 @@ impl Mixer {
         let slots_shown = shown(s);
         StripVm {
             id: s.id,
+            arm: (s.input.rest.get("arm").and_then(serde_json::Value::as_str))
+                .unwrap_or_default()
+                .to_owned(),
             number,
             name,
             color,
@@ -423,8 +481,10 @@ impl Mixer {
             can_low_latency: s.input.app.is_none() && !s.daw(),
             daw: s.daw(),
             cable: matches!(s.aux(), Some(super::AuxSource::Device(_))),
-            track: if low { Track::Instrument } else { Track::Voice },
-            track_text: if low { "Instrument track" } else { "Voice track" }.into(),
+            track: if self.on_instrument(s) { Track::Instrument } else { Track::Voice },
+            track_text: if self.on_instrument(s) { "Instrument track" } else { "Voice track" }.into(),
+            lone: self.lone_plain(),
+            hear_warning: self.hear_warning(s),
             fader_db,
             fader_max_db: max,
             fader_text: db_text(fader_db),

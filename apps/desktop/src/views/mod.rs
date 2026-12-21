@@ -7,10 +7,14 @@ mod chat;
 mod demo;
 pub mod ears;
 mod frame;
+#[cfg(test)]
+mod harness;
 mod host;
 pub mod jam;
 mod join;
 mod lite;
+#[cfg(test)]
+mod mixer_tests;
 mod overlay;
 mod rail;
 mod room;
@@ -521,6 +525,16 @@ impl Shell {
             .detach();
         cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
             .detach();
+        cx.subscribe(&jam, |s, _, _: &jam::mix::Rescan, _| {
+            let m = s.mixer.clone();
+            if !m.mute_audio {
+                // off the UI thread: it waits on a child process per bundle
+                std::thread::spawn(move || {
+                    let _ = m.commands.send(pf_core::MixerCommand::Plugins(m.engine.scan(true)));
+                });
+            }
+        })
+        .detach();
         cx.subscribe(&jam, |s, _, _: &jam::rec::StopAsk, cx| {
             s.ask_stop_take(cx);
             // the song's ← asked: in its own window when it's out
@@ -751,6 +765,7 @@ impl Shell {
         }
         if matches!(v.phase, Phase::Idle | Phase::Failed(_) | Phase::Removed(_)) {
             self.left_voice();
+            self.riff_drop_recording(); // nothing keeps recording behind the join screen
             self.joining = None;
             self.current = None;
             self.entered = false;
@@ -895,6 +910,8 @@ impl Shell {
             cx.notify();
             return;
         }
+        // a join clears Mute, so a running riff ends here whatever asked for it
+        self.riff_stop(cx);
         self.notice = None;
         self.info = None;
         // from inside a room the app stays up with a "Connecting to …" pill (never the join card)
@@ -1086,6 +1103,7 @@ impl Render for Shell {
     #[allow(clippy::too_many_lines)] // the window's element tree
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.baby_frame();
+        self.riff_only_on_screen(cx);
         if let Some(said) = self.announcer.take_unsaid() {
             crate::platform::announce(window, &said);
         }

@@ -131,6 +131,11 @@ impl JamView {
             .id("jam-naming")
             .flex_1()
             .min_w(u(80.))
+            // the field is taller than a track head's name line: it overlaps rather than push the keys down
+            .h(u(24.))
+            .flex()
+            .flex_col()
+            .justify_center()
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
                     s.naming = None;
@@ -236,7 +241,7 @@ impl JamView {
     }
 
     /// + Track (today's addTrackItems): an audio track, or an instrument track playing a built-in sound.
-    // shortcut: no VST3 instruments yet (the engine plays no plug-in sound) and no input choice; add with it.
+    // shortcut: no VST3 instruments yet (the engine plays no plug-in sound); add with it.
     pub(super) fn add_track_menu(&mut self, e: &ClickEvent, w: &mut gpui::Window, cx: &mut Context<Self>) {
         let me = cx.weak_entity();
         let add = |label: &'static str, sound: Option<&'static str>| {
@@ -249,13 +254,25 @@ impl JamView {
                 me.update(cx, |s, _| s.send(JamCmd::Op(op))).ok();
             })
         };
-        let items = vec![
+        let mut items = vec![
             add("Audio track", None),
             add("Keys", Some("keys")),
             add("Bass", Some("bass")),
             add("Pad", Some("pad")),
             add("Drums", Some("drums")),
         ];
+        // an audio track with its input picked and armed
+        for (key, name) in self.player.strips() {
+            let me = cx.weak_entity();
+            items.push(MenuItem::new(format!("Audio track, record {name}"), move |_, cx| {
+                me.update(cx, |s, _| {
+                    let had = (s.song.iter().flat_map(|s| &s.tracks)).map(|t| t.id.clone()).collect();
+                    s.rec.arm_next = Some((key.clone(), had));
+                    s.send(JamCmd::Op(json!({ "do": "addtrack" })));
+                })
+                .ok();
+            }));
+        }
         self.open_menu("Add a track", e.position(), items, w, cx);
     }
 }

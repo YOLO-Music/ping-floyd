@@ -8,7 +8,7 @@ use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _,
     Styled as _, Window, div, px, rgb,
 };
-use pf_core::{CallVm, Command, MixerCommand, PeopleVm};
+use pf_core::{CallVm, Command, MixerCommand, MixerVm, PeopleVm};
 use pf_proto::Voice;
 use tokio::sync::{mpsc, watch};
 
@@ -37,6 +37,34 @@ pub(crate) struct Friends {
     pub call: CallVm,
 }
 
+/// Carries a lone strip's own Mute to the voice channel's (parity "A lone plain input"): mutes the channel you're
+/// in, and only once it is muted lets the strip's Mute go. Runs for the app's life, the mixer open or not.
+pub async fn carry_mute(
+    mut vm: watch::Receiver<MixerVm>,
+    mut friends: FriendsLink,
+    mixer: mpsc::UnboundedSender<MixerCommand>,
+) {
+    loop {
+        let asked = vm.borrow_and_update().mute_the_call;
+        let call = friends.room.borrow_and_update().call.clone();
+        if asked && call.voice.is_some() {
+            let _ = if call.muted {
+                mixer.send(MixerCommand::CallMuted).map_err(drop)
+            } else {
+                let (muted, deafened) = (true, call.deafened);
+                friends.commands.send(Command::SetMic { muted, deafened }).map_err(drop)
+            };
+        }
+        let changed = tokio::select! {
+            r = vm.changed() => r,
+            r = friends.room.changed() => r,
+        };
+        if changed.is_err() {
+            break;
+        }
+    }
+}
+
 impl MixerWindow {
     /// Follows who is here and our call while the window is open.
     pub(crate) fn follow_friends(link: &FriendsLink, cx: &mut Context<Self>) {
@@ -63,6 +91,11 @@ impl MixerWindow {
 
     fn to_core(&self, c: Command) {
         let _ = self.link.commands.send(c); // the Store runs until quit
+    }
+
+    /// The call's Mute: To call's lamp, and a lone plain input's.
+    pub(crate) fn toggle_call_mute(&mut self) {
+        self.to_core(self.friends.call.toggle_mute());
     }
 
     /// The top row: where friends play, Mute instr. and Deafen.
@@ -302,4 +335,41 @@ fn radio(id: impl Into<gpui::ElementId>, label: String, picked: bool) -> gpui::S
         .text_size(gpui::rems(11. / 16.))
         .bg(rgb(if picked { BLUE } else { pal().row }))
         .text_color(rgb(if picked { pal().bg } else { pal().text }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_carried_mute_mutes_the_channel_before_the_strip_lets_go() {
+        let (vm, vm_rx) = watch::channel(MixerVm::default());
+        let (room, room_rx) = watch::channel(pf_core::RoomVm::default());
+        let (commands, mut to_store) = mpsc::unbounded_channel();
+        let (mixer, mut to_mixer) = mpsc::unbounded_channel();
+        let friends = FriendsLink {
+            commands,
+            people: watch::channel(PeopleVm::default()).1,
+            room: room_rx,
+        };
+        tokio::spawn(carry_mute(vm_rx, friends, mixer));
+        vm.send_modify(|v| v.mute_the_call = true);
+        tokio::task::yield_now().await;
+        assert!(
+            to_store.try_recv().is_err() && to_mixer.try_recv().is_err(),
+            "out of voice it waits"
+        );
+        room.send_modify(|r| r.call.voice = Some("general".into()));
+        let asked = to_store.recv().await.unwrap();
+        assert!(matches!(
+            asked,
+            Command::SetMic {
+                muted: true,
+                deafened: false
+            }
+        ));
+        assert!(to_mixer.try_recv().is_err(), "not before the channel is muted");
+        room.send_modify(|r| r.call.muted = true);
+        assert_eq!(to_mixer.recv().await, Some(MixerCommand::CallMuted));
+    }
 }

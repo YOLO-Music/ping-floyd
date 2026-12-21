@@ -588,6 +588,7 @@ impl Shell {
             voice = voice.child(hint);
         }
         voice = voice
+            .child(quiet("open-mixer", "Open the mixer").on_click(click(this, Self::show_mixer)))
             .child(switch(
                 "max-all",
                 "Max everything",
@@ -634,8 +635,6 @@ impl Shell {
             }
             voice = voice.child("Overlay corner").child(corners);
         }
-        // shortcut: the failed state's release-page link (`UpdateState::Failed.download`, #960) lands with that branch;
-        // then open it with `cx.open_url`.
         let t = this.clone();
         let updates = card("Updates")
             .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
@@ -650,6 +649,17 @@ impl Shell {
             .child(voice)
             .child(updates)
             .into_any_element()
+    }
+
+    /// Opens the mixer, or raises it when it's open (the Mixer button by your name closes it instead).
+    fn show_mixer(&mut self, cx: &mut Context<Self>) {
+        if let Some(h) = self.mixer_window
+            && h.update(cx, |_, window, _| window.activate_window()).is_ok()
+        {
+            return;
+        }
+        self.mixer_window = None;
+        self.toggle_mixer(cx);
     }
 
     fn channels_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
