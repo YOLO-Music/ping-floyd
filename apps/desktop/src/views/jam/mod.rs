@@ -94,7 +94,9 @@ fn color_of(t: &model::Track, i: usize) -> u32 {
     let by =
         t.by.bytes()
             .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
-    COLORS[t.color.unwrap_or(by.wrapping_add(i)) % COLORS.len()]
+    // by the track's id, not its place: it keeps its colour when a track above moves or goes
+    let n = t.id.as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(i);
+    COLORS[t.color.unwrap_or(by.wrapping_add(n)) % COLORS.len()]
 }
 
 /// `hex` at `a` (0–1) opacity.
@@ -226,8 +228,8 @@ enum Ask {
     Note(Value),
     /// A track: its delete op, and your uploads into it seen since it was asked (by id).
     Track(Value, BTreeSet<String>),
-    /// A take folder's pass: the op and its number.
-    Lane(Value, usize),
+    /// A take folder's pass: its op and the take itself, found again by its file and place in it.
+    Lane(Value, model::Lane),
 }
 
 /// How long the tick on a region saved for everyone stays.
@@ -610,6 +612,8 @@ impl JamView {
             self.bounces.due.clear(); // they'd be tagged with the new song when they flush
             self.mix.dry.clear(); // flips are per song (the core starts each song Wet)
             self.mix.dry_sent.clear();
+            self.mix.adding = None;
+            self.reset_note_box(cx);
             self.transport = Transport::default();
             self.cycle = None;
             self.cycle_on = false;
@@ -2320,11 +2324,44 @@ impl JamView {
         })
     }
 
+    /// Where the take a delete was asked about is now (its number and region); none once it's gone.
+    fn lane_now(&self, op: &Value, take: &model::Lane) -> Option<(usize, &model::Clip)> {
+        let mut clips = self.song.as_deref()?.clips();
+        let c = clips.find(|(_, _, c)| c.id == op["clip"])?.2;
+        Some((lane_of(c, take)?, c))
+    }
+
+    /// A header's ⇱: the whole track dragged out as a file.
+    fn track_grip(&self, t: &model::Track) -> Option<gpui::Stateful<gpui::Div>> {
+        if t.clips.is_empty() {
+            return None;
+        }
+        let (out, song) = (self.drag_out.as_ref()?, self.src.as_ref()?);
+        let r = drag::Region {
+            song: song.clone(),
+            track: model::track_raw(song, &t.id)?,
+            clip: Value::Null,
+        };
+        let tip = "Drag the whole track out as a file (your live inserts aren't included)";
+        let grip = drag::grip(out, SharedString::from(format!("jam-track-out-{}", t.id)), r, false, "");
+        Some(grip.flex_none().tooltip(crate::views::people::tip(tip.to_owned())))
+    }
+
     fn render_ask(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let mut allowed = true;
         let q = match self.ask.as_ref()? {
-            Ask::Takes(ops) if ops.len() == 1 => "Delete this take for everyone?".to_owned(),
-            Ask::Takes(ops) => format!("Delete these {} takes for everyone?", ops.len()),
+            Ask::Takes(ops) => {
+                let ids: Vec<&Value> = ops.iter().map(|o| &o["clip"]).collect();
+                let by = (self.song.iter().flat_map(|s| s.clips()))
+                    .filter(|(_, _, c)| ids.contains(&&c.id))
+                    .map(|(_, _, c)| c.by.as_str());
+                let whose = whose(by, &self.vm.me);
+                if ops.len() == 1 {
+                    format!("Delete this take{whose} for everyone?")
+                } else {
+                    format!("Delete these {} takes{whose} for everyone?", ops.len())
+                }
+            }
             Ask::Song(_) => "Delete this song for everyone? Its takes and its chat go too.".to_owned(),
             Ask::Note(_) => "Delete this note for everyone?".to_owned(),
             Ask::Track(op, seen) => {
@@ -2333,7 +2370,12 @@ impl JamView {
                 allowed = !self.track_recording(t);
                 track_question(&t.name, !t.clips.is_empty(), seen.len(), !allowed)
             }
-            Ask::Lane(_, k) => format!("Delete Take {} of this folder for everyone?", k + 1),
+            Ask::Lane(op, take) => {
+                let (k, c) = self.lane_now(op, take)?;
+                let by = if take.by.is_empty() { &c.by } else { &take.by };
+                let whose = whose(std::iter::once(by.as_str()), &self.vm.me);
+                format!("Delete Take {}{whose} of this folder for everyone?", k + 1)
+            }
         };
         Some(
             div()
@@ -2359,7 +2401,14 @@ impl JamView {
                                     s.ops(ops);
                                 }
                                 Some(Ask::Song(id)) => s.send(JamCmd::Delete(id)),
-                                Some(Ask::Lane(op, _) | Ask::Note(op) | Ask::Track(op, _)) => s.send(JamCmd::Op(op)),
+                                // the room takes a take by its place: looked up again just before sending
+                                Some(Ask::Lane(mut op, take)) => {
+                                    if let Some(k) = s.lane_now(&op, &take).map(|l| l.0) {
+                                        op["lane"] = json!(k);
+                                        s.send(JamCmd::Op(op));
+                                    }
+                                }
+                                Some(Ask::Note(op) | Ask::Track(op, _)) => s.send(JamCmd::Op(op)),
                                 None => {}
                             }
                             cx.notify();
@@ -3204,6 +3253,7 @@ impl JamView {
                                     )
                                     .children(ring)
                                     .children(rec)
+                                    .children(self.track_grip(t))
                                     .children((!ro).then(|| {
                                         btn(
                                             SharedString::from(format!("jam-more-{tid}")),
@@ -3239,7 +3289,13 @@ impl JamView {
                                             .child(db_text),
                                     )
                                     .child(pan)
-                                    .child(pan_label),
+                                    .child(pan_label)
+                                    // no room on a small head
+                                    .children(
+                                        (r.base >= model::row_h(TrackSize::M))
+                                            .then(|| self.head_inserts(t, cx))
+                                            .flatten(),
+                                    ),
                             ),
                     ),
             );
@@ -3425,6 +3481,7 @@ impl JamView {
                         if !self.read_only() && self.src.as_ref().is_some_and(|src| lane_mine(src, c, k, self.vm.admin))
                         {
                             let (op, ly) = (dellane_op(t, c, k), top + r.base + row as f32 * LANE_H);
+                            let take = c.lanes[k].clone();
                             out.push(
                                 div()
                                     .id(SharedString::from(format!("jam-lane-del-{}-{k}", c.key)))
@@ -3443,7 +3500,7 @@ impl JamView {
                                     .hover(|d| d.text_color(rgb(pal().error)))
                                     .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.ask = Some(Ask::Lane(s.asked(op.clone()), k));
+                                        s.ask = Some(Ask::Lane(s.asked(op.clone()), take.clone()));
                                         cx.notify();
                                     }))
                                     .child("×")
@@ -3473,6 +3530,21 @@ fn slots(rows: &[Row], lifted: Option<(usize, f32, f32)>) -> Vec<f32> {
     }
     out[f] = py - g;
     out
+}
+
+/// The pass of `c` holding `take`: loop passes share a file, so its place in the file tells them apart.
+fn lane_of(c: &model::Clip, take: &model::Lane) -> Option<usize> {
+    (c.lanes.iter())
+        .position(|l| l.blob == take.blob && (l.at - take.at).abs() < 0.5 && (l.start - take.start).abs() < 0.5)
+}
+
+/// " by Ann" for takes someone else made (an admin may delete them), else nothing.
+fn whose<'a>(by: impl Iterator<Item = &'a str>, me: &str) -> String {
+    let others: BTreeSet<&str> = by.filter(|b| !b.is_empty() && *b != me).collect();
+    if others.is_empty() {
+        return String::new();
+    }
+    format!(" by {}", others.into_iter().collect::<Vec<_>>().join(", "))
 }
 
 /// Where the lifted track `r` is in `song` now; none once it's gone.
@@ -4343,6 +4415,24 @@ mod reorder_tests {
         assert_eq!(track_question("Gtr", false, 0, false), "Delete “Gtr” for everyone?");
         assert!(track_question("Gtr", true, 1, false).contains("and its takes for everyone? A take of yours"));
         assert!(track_question("Gtr", true, 0, true).contains("being recorded on"));
+    }
+
+    #[test]
+    fn a_take_is_found_again_by_its_file_and_named_when_it_isnt_yours() {
+        let clip = |ats: &[u32]| {
+            let lanes: Vec<Value> = (ats.iter())
+                .map(|at| json!({ "start": 0, "length": 10, "blob": "loop", "in": at }))
+                .collect();
+            let t =
+                json!({ "id": 1, "clips": [{ "id": 2, "start": 0, "length": 10, "blob": "loop", "lanes": lanes }] });
+            Song::from_json(&json!({ "id": "s", "bpm": 120, "beats": 4, "tracks": [t] }))
+        };
+        let was = clip(&[0, 10, 20]);
+        let take = was.tracks[0].clips[0].lanes[1].clone();
+        assert_eq!(lane_of(&clip(&[10, 20]).tracks[0].clips[0], &take), Some(0));
+        assert_eq!(lane_of(&clip(&[0, 20]).tracks[0].clips[0], &take), None);
+        assert_eq!(whose(["ann", "bob", "ann"].into_iter(), "bob"), " by ann");
+        assert_eq!(whose(["bob"].into_iter(), "bob"), "");
     }
 
     #[test]

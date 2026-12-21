@@ -43,6 +43,8 @@ pub(super) enum Mode {
 
 /// The Notes panel's state in the view.
 pub(super) struct NotesState {
+    /// The song the box's mode was set in.
+    song: Option<String>,
     pub filter: Filter,
     pub input: gpui::Entity<TextInput>,
     pub mode: Mode,
@@ -72,6 +74,7 @@ impl NotesState {
             filter: Filter::Open,
             input,
             mode: Mode::New,
+            song: None,
             lyrics,
             editing: None,
         }
@@ -111,10 +114,18 @@ impl JamView {
 
     fn set_mode(&mut self, mode: Mode, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.nt.mode = mode;
+        self.nt.song.clone_from(&self.song_id);
         self.nt.input.update(cx, |t, cx| t.set_text(text, cx));
         let h = gpui::Focusable::focus_handle(self.nt.input.read(cx), cx);
         window.focus(&h, cx);
         cx.notify();
+    }
+
+    /// Another song: the box forgets what it was editing, and its text.
+    pub(super) fn reset_note_box(&mut self, cx: &mut Context<Self>) {
+        if !matches!(std::mem::take(&mut self.nt.mode), Mode::New) {
+            self.nt.input.update(cx, |t, cx| t.set_text("", cx));
+        }
     }
 
     /// N or a menu's "Add note": the Notes panel with its box focused, for `span` (else the cycle or the playhead).
@@ -160,9 +171,10 @@ impl JamView {
                 }
                 op
             }
-            Mode::Reply(id) => json!({ "do": "comment", "comment": id, "reply": text }),
-            Mode::Edit(id) => json!({ "do": "comment", "comment": id, "text": text }),
-            Mode::Rename(id) => json!({ "do": "marker", "marker": id, "name": text }),
+            // these name a note or marker by an id every song counts from 1: the op names its song
+            Mode::Reply(id) => json!({ "do": "comment", "song": self.nt.song, "comment": id, "reply": text }),
+            Mode::Edit(id) => json!({ "do": "comment", "song": self.nt.song, "comment": id, "text": text }),
+            Mode::Rename(id) => json!({ "do": "marker", "song": self.nt.song, "marker": id, "name": text }),
         };
         self.send(JamCmd::Op(op));
         // deferred: the box is still inside its own submit
