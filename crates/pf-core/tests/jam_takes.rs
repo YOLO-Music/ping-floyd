@@ -360,6 +360,53 @@ fn beside(p: &Path, ext: &str) -> PathBuf {
     s.into()
 }
 
+/// #1363's review: a take whose length can't be read was deleted as "Stopped before the take began."
+#[test]
+fn a_take_whose_length_cant_be_read_is_never_deleted() {
+    let d = dir("unreadable");
+    std::fs::create_dir_all(&d).unwrap();
+    let take = |id: &str, ext: &str| {
+        let s = Sidecar {
+            ext: ext.into(),
+            ..sidecar(id, false)
+        };
+        write_sidecar(&d, &s).unwrap();
+        take_file(&d, id, ext).unwrap()
+    };
+    // no `.done` and no `.rec`, but its header says how long it is: placed where it started
+    let plain = take("t7", "flac");
+    flac(&plain, 30_000);
+    // seconds of audio whose header says 0, with the engine's `.rec`; and a WAV with no header
+    let zero = take("t8", "flac");
+    flac(&zero, 0);
+    let mut b = std::fs::read(&zero).unwrap();
+    b.resize(200_000, 1);
+    std::fs::write(&zero, b).unwrap();
+    let rec =
+        json!({ "at": 48_480, "head": 0, "frames": 0, "latency": 480.0, "cycle": null, "dropped": 0, "error": null });
+    std::fs::write(beside(&zero, "rec"), rec.to_string()).unwrap();
+    let junk = take("t9", "wav");
+    std::fs::write(&junk, vec![1u8; 5_000]).unwrap();
+    // and an armed take whose file never got past its header goes, as before
+    let empty = take("ta", "flac");
+    flac(&empty, 0);
+
+    let (b, fx) = launch(&d, 1_000);
+    let up = uploads(&fx);
+    assert_eq!(
+        (up.len(), &up[0]["start"], &up[0]["length"]),
+        (1, &json!(48_000.0), &json!(30_000.0)),
+        "{fx:?}"
+    );
+    for (id, p) in [("t8", &zero), ("t9", &junk)] {
+        assert!(p.exists() && sidecar_file(&d, id).unwrap().exists(), "{id} is kept");
+    }
+    assert!(beside(&zero, "rec").exists(), "with its place");
+    assert!(!empty.exists());
+    drop(b);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn a_flac_take_cut_off_with_the_app_is_placed_by_what_the_engine_kept() {
     let d = dir("flac-quit");

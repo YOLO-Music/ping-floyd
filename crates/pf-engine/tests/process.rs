@@ -1919,3 +1919,90 @@ fn a_rebounce_waiting_for_an_engine_that_cannot_spawn_fails_at_once() {
     let why = std::fs::read_to_string(dir.join("r.wav.err")).unwrap();
     assert!(why.contains("won't restart"), "{why}");
 }
+
+// ---- a take and the device under it (#1363's review) ----
+
+fn arm(jam: &pf_engine::JamHandle, take: &std::path::Path) {
+    jam.send(&Request::JamArm {
+        takes: vec![JamArmTake {
+            strip: 0,
+            path: take.to_path_buf(),
+            dry: false,
+        }],
+        adjust: 0.0,
+    });
+    jam.send(&Request::JamRecord { on: true, until: None });
+}
+
+/// The app records only while the engine says a device runs: with none a take waits for ever, unrecorded.
+#[test]
+fn the_engine_says_whether_a_device_runs_through_an_open_an_unplug_and_a_crash() {
+    use pf_engine::DeviceState::{Closed, Opening, Running};
+    let (client, notices, _call) = start("device", &[]);
+    let dir = state_dir("device");
+    let jam = client.jam();
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    assert!(until(1, || jam.device() == Some(Closed)), "up, no device");
+    let lost = dir.join("lost.flac");
+    arm(&jam, &lost);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        !jam.position().1 && !lost.with_extension("flac.done").exists(),
+        "nothing plays, nothing is told: why Record must ask first"
+    );
+    jam.send(&Request::JamStop);
+
+    open(&client, "null-slow-open");
+    assert_eq!(jam.device(), Some(Opening), "at once");
+    assert!(until(1, || jam.device() == Some(Running)));
+
+    // unplugged mid-take: by the time the take is closed, the app reads that no device is coming back
+    open(&client, "null-ends-once");
+    let take = dir.join("t.flac");
+    arm(&jam, &take);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let d = done_of(&take);
+    assert_eq!(jam.device(), Some(Closed));
+    assert!(d.frames > 0 && d.error.is_none(), "what was played is kept: {d:?}");
+
+    // a crash with a device open: never still "running" on the dead engine's word
+    open_null(&client);
+    assert!(until(1, || jam.device() == Some(Running)));
+    kill(client.engine_pid().unwrap());
+    assert!(until(1, || jam.device() != Some(Running)));
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    assert!(until(1, || jam.device() == Some(Running)), "opened again");
+    client.send(&Request::Close);
+    assert!(until(1, || jam.device() == Some(Closed)));
+}
+
+/// A driver reset mid-song sent the song, and the take's next piece, back to the top: the new device's callback had
+/// written its own 0 over the playhead before it was read.
+#[test]
+fn after_a_driver_reset_the_song_and_the_takes_next_piece_go_on_where_they_were() {
+    const FROM: f64 = 480_000.0;
+    let (client, notices, _call) = start("resetplay", &[]);
+    let dir = state_dir("resetplay");
+    let jam = client.jam();
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-resets-once");
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let (first, next) = (dir.join("a.flac"), dir.join("b.flac"));
+    arm(&jam, &first);
+    jam.send(&Request::JamPlay { from: FROM, lead: 0.0 });
+    let a = done_of(&first);
+    assert_ne!(jam.device(), Some(pf_engine::DeviceState::Closed), "it's coming back");
+    arm(&jam, &next); // as the app does
+    assert!(until(1, || jam.position().1));
+    std::thread::sleep(Duration::from_millis(300));
+    jam.send(&Request::JamStop);
+    let b = done_of(&next);
+    assert_eq!(a.at as f64, FROM);
+    assert!(b.at >= a.at + a.frames / 2, "went on: {a:?} then {b:?}");
+    assert!(b.frames > 0 && jam.position().0 > FROM);
+}

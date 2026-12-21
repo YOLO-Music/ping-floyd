@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
 use pf_core::jam::together::Grid;
 use pf_core::{MixerCommand, MixerVm, StripVm};
-use pf_engine::{JamArmTake, JamHandle, JamPiece, JamRender, JamTrack, Request};
+use pf_engine::{DeviceState, JamArmTake, JamHandle, JamPiece, JamRender, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
@@ -146,9 +146,9 @@ impl Player {
         });
     }
 
-    /// Whether an engine runs to record with (none between a crash and the restart).
-    pub fn can_record(&self) -> bool {
-        self.engine.as_ref().is_some_and(JamHandle::running)
+    /// The engine's device; `None` with no engine (none between a crash and the restart).
+    pub fn device_state(&self) -> Option<DeviceState> {
+        self.engine.as_ref().and_then(JamHandle::device)
     }
 
     /// The mixer's strips as (key, name), in the engine's order.
@@ -226,9 +226,11 @@ impl Player {
         std::mem::replace(&mut self.ended, n) != n
     }
 
-    /// The engine the transport plays on still runs: none ended that [`Self::engine_died`] hasn't told yet.
-    pub fn engine_up(&self) -> bool {
-        self.can_record() && self.engine.as_ref().is_some_and(|e| e.ended() == self.ended)
+    /// The engine the transport plays on still runs (none ended that [`Self::engine_died`] hasn't told yet), with a
+    /// device or one coming back: a take cut short goes on there.
+    pub fn goes_on(&self) -> bool {
+        self.device_state().is_some_and(|d| d != DeviceState::Closed)
+            && self.engine.as_ref().is_some_and(|e| e.ended() == self.ended)
     }
 
     /// Where the engine plays, while it plays (a device that isn't open never does).
@@ -337,7 +339,7 @@ mod tests {
         let said = notices.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
         assert!(matches!(said, pf_engine::Notice::SpawnFailed(_)), "{said:?}");
         let player = Player::new(Some(client.jam()), None, None);
-        assert!(!player.can_record() && !player.engine_up());
+        assert!(player.device_state().is_none() && !player.goes_on());
         drop(client);
         let _ = std::fs::remove_dir_all(state_dir);
     }

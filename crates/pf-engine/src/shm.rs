@@ -28,7 +28,7 @@ pub const PRIME_FRAMES: usize = 720;
 /// (pf-rtc's `STALL`, checked the same way).
 pub const STALL_FRAMES: usize = 4_800;
 /// Layout version and size, so an engine from another build refuses the mapping instead of misreading it.
-pub(crate) const MAGIC: u32 = 0x7066_0003 ^ (size_of::<Shared>() as u32);
+pub(crate) const MAGIC: u32 = 0x7066_0004 ^ (size_of::<Shared>() as u32);
 
 /// The shared block. All-zero is its valid empty state (a fresh mapping is zeroed).
 #[repr(C)]
@@ -61,6 +61,9 @@ pub(crate) struct Shared {
     pub(crate) jam_pos: AtomicU64,
     /// Engine → app: 1 while the jam song plays.
     pub(crate) jam_playing: AtomicU32,
+    /// Engine → app: whether a device runs ([`DEVICE_CLOSED`], [`DEVICE_OPENING`], [`DEVICE_RUNNING`]). The client sets it
+    /// for each engine it starts, so a dead one's never stays.
+    pub(crate) device: AtomicU32,
     /// Engine → app: the backing track's playhead (samples at 48 kHz), its length once loaded, 1 while it plays,
     /// its status (`backing::NONE`, `LOADING`, `READY`, `FAILED`) and its peak since the app last took it (f32 bits).
     pub(crate) backing_pos: AtomicU64,
@@ -93,6 +96,11 @@ pub(crate) struct Voice {
 pub(crate) const OFF: u32 = 0;
 pub(crate) const PLAY: u32 = 1;
 pub(crate) const PAUSE: u32 = 2;
+
+/// [`Shared::device`]: none; one asked for and not running yet; one runs with the strips and the jam on it.
+pub(crate) const DEVICE_CLOSED: u32 = 0;
+pub(crate) const DEVICE_OPENING: u32 = 1;
+pub(crate) const DEVICE_RUNNING: u32 = 2;
 
 /// A single-producer, single-consumer ring of `f32` samples. Positions only grow (wrapping); the writer owns
 /// `write`, the reader `read`. Samples go in as bits through relaxed atomics, published by the release store of

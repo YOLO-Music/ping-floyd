@@ -325,6 +325,8 @@ pub(crate) struct Control {
     ahead: [u64; STEMS],
     /// The last seek or play's playhead.
     at: u64,
+    /// Where the song goes on once a device opens: where the last one left it, or a seek or play sent since.
+    pos: u64,
 }
 
 impl Control {
@@ -367,6 +369,7 @@ impl Control {
             stem_strips: [None; STEMS],
             ahead: [0; STEMS],
             at: 0,
+            pos: 0,
         })
     }
 
@@ -589,9 +592,9 @@ impl Control {
         }
     }
 
-    /// A new device's player, given the song, the cycle and the playhead `pos` where the last one left them, and
-    /// how late the device is.
-    pub(crate) fn opened(&mut self, ends: Ends, pos: u64, latency: Latency) {
+    /// A new device's player, given the song, the cycle and the playhead where the last one left them, and how late
+    /// the device is.
+    pub(crate) fn opened(&mut self, ends: Ends, latency: Latency) {
         self.ends = Some(ends);
         self.latency = latency;
         if let Some(s) = self.song.clone() {
@@ -602,7 +605,7 @@ impl Control {
         self.send(Msg::Group(self.group));
         self.send(Msg::Late(self.output().round() as u64));
         self.send_ahead(true);
-        let pos = pos as f64;
+        let pos = self.pos as f64;
         self.send(if self.playing {
             Msg::Play(pos, 0.0)
         } else {
@@ -617,9 +620,10 @@ impl Control {
         }
     }
 
-    /// The device closed: its player went with it, and a take ends there.
-    pub(crate) fn closed(&mut self) {
+    /// The device closed: its player went with it, and a take ends there. `pos`: the playhead it left, if one ran.
+    pub(crate) fn closed(&mut self, pos: Option<u64>) {
         self.ends = None;
+        self.pos = pos.unwrap_or(self.pos);
         self.rec.on.store(false, Release);
         self.finish();
     }
@@ -645,6 +649,9 @@ impl Control {
         if let Msg::Seek(to) | Msg::Play(to, _) | Msg::PlayAt(to, _) = m {
             self.at = sample(to);
             jump = Some(self.at);
+            if self.ends.is_none() {
+                self.pos = self.at;
+            }
         }
         if matches!(
             m,
@@ -770,10 +777,7 @@ impl TakeOut {
         }
         done.frames = self.written + self.lag as u64;
         done.error = self.error.take();
-        if let Err(e) = write_done(&self.path, &done) {
-            eprintln!("jam: {}: {e}", self.path.display()); // stderr is engine.log
-        }
-        let _ = std::fs::remove_file(rec_file(&self.path));
+        tell_done(&self.path, &done);
     }
 }
 
@@ -802,6 +806,14 @@ fn write_done(path: &Path, done: &JamTakeDone) -> std::io::Result<()> {
     write_json(&beside(path, "done"), done)
 }
 
+/// `<file>.done`, then its `.rec` goes. A full disk keeps the `.rec`: the app lands the take by it at its next launch.
+fn tell_done(path: &Path, done: &JamTakeDone) {
+    match write_done(path, done) {
+        Ok(()) => drop(std::fs::remove_file(rec_file(path))),
+        Err(e) => eprintln!("jam: {}: {e}", path.display()), // stderr is engine.log
+    }
+}
+
 /// On the app's side, before the engine is told: `<file>.rec` says the take isn't over, so one the engine never opens
 /// is told by [`recover`] too.
 pub(crate) fn mark_armed(path: &Path) {
@@ -814,8 +826,9 @@ pub(crate) fn mark_armed(path: &Path) {
 /// it began tapping with the length its FLAC's header has (every whole frame written), empty if it never tapped, or
 /// an error if no engine opened it.
 pub(crate) fn recover(path: &Path) {
-    let rec = rec_file(path);
-    let Ok(kept) = std::fs::read(&rec) else { return };
+    let Ok(kept) = std::fs::read(rec_file(path)) else {
+        return;
+    };
     let place = serde_json::from_slice::<Option<JamTakeDone>>(&kept).ok().flatten();
     let done = place.map_or(
         JamTakeDone {
@@ -832,10 +845,7 @@ pub(crate) fn recover(path: &Path) {
             ..d
         },
     );
-    if let Err(e) = write_done(path, &done) {
-        eprintln!("jam: {}: {e}", path.display());
-    }
-    let _ = std::fs::remove_file(rec);
+    tell_done(path, &done);
 }
 
 /// The take writer: empties the rings into the files every [`WRITE_EVERY`], and once told the take is over (and
@@ -1921,7 +1931,7 @@ mod tests {
             output: 0,
             measured: 0.0,
         };
-        c.opened(e, 0, latency);
+        c.opened(e, latency);
         assert_eq!(c.measured(128.0), 28.0, "the round trip less the driver's report");
         c.chain(1, 64);
         let take = |strip, name: &str| JamArmTake {
@@ -1969,7 +1979,7 @@ mod tests {
             output: 40,
             measured: 0.0,
         };
-        c.opened(e, 0, latency);
+        c.opened(e, latency);
         let take = |strip, name: &str| JamArmTake {
             strip,
             path: dir.join(name),
@@ -2012,7 +2022,7 @@ mod tests {
             output: 40,
             measured: 0.0,
         };
-        c.opened(e, 0, latency);
+        c.opened(e, latency);
         p.begin();
         assert_eq!(p.late, 70, "the playhead is the monitor device's late");
         let take = |strip, name: &str| JamArmTake {
@@ -2055,9 +2065,9 @@ mod tests {
         let path = dir.join("t.flac");
         let mut c = Control::start().unwrap();
         let (e, _gone) = c.player();
-        c.opened(e, 0, super::Latency::default());
+        c.opened(e, super::Latency::default());
         c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
-        c.closed();
+        c.closed(Some(9_600));
         c.arm(
             vec![JamArmTake {
                 strip: 0,
@@ -2070,7 +2080,7 @@ mod tests {
         );
         c.request(Request::JamRecord { on: true, until: None });
         let (e, mut p) = c.player();
-        c.opened(e, 9_600, super::Latency::default());
+        c.opened(e, super::Latency::default());
         let (taps, on) = assert_no_alloc(|| p.begin());
         assert!(taps.is_some_and(|t| t.len() == 1) && on, "armed and tapping");
         assert_eq!(p.rec.at.load(Relaxed), 9_600);
@@ -2172,7 +2182,7 @@ mod tests {
         };
         let mut c = Control::start().unwrap();
         let (e, mut p) = c.player();
-        c.opened(e, 0, latency);
+        c.opened(e, latency);
         arm(&mut c, "a.flac");
         c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
         for _ in 0..3 {
@@ -2184,11 +2194,11 @@ mod tests {
             });
             drop(taps);
         }
-        c.closed();
+        c.closed(Some(640));
         let first = done_of(&dir.join("a.flac"));
         arm(&mut c, "b.flac");
         let (e, mut p) = c.player();
-        c.opened(e, 640, latency);
+        c.opened(e, latency);
         let mut blocks = 0;
         loop {
             let (taps, on) = assert_no_alloc(|| {
@@ -2212,6 +2222,40 @@ mod tests {
         assert_eq!((first.at, first.dropped), (0, 384), "{first:?}");
         // from 640 to the stop at 1 100 is 460 frames: the fourth block's edge
         assert_eq!((second.at, second.dropped, blocks), (640, 512, 4), "{second:?}");
+    }
+
+    /// #1363's review: a `.done` that can't be written (a full disk; here a folder in its place) keeps the `.rec`, by
+    /// which the app lands the take later, whether the engine closes it or the client after a crash.
+    #[test]
+    fn a_take_whose_done_cant_be_written_keeps_its_rec() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let place = JamTakeDone {
+            at: 4_800,
+            head: 0,
+            frames: 0,
+            latency: 0.0,
+            cycle: None,
+            dropped: 0,
+            error: None,
+        };
+        let mut left = Vec::new();
+        for crashed in [false, true] {
+            let path = dir.join(format!("{crashed}.flac"));
+            std::fs::create_dir_all(beside(&path, "done").join("x")).unwrap();
+            let out = TakeOut::open(rtrb::RingBuffer::new(2).1, path.clone(), true, 0);
+            out.keep_place(Some(&place));
+            if crashed {
+                drop(out);
+                recover(&path);
+            } else {
+                out.close(place.clone());
+            }
+            left.push(rec_file(&path).exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(left, [true, true]);
     }
 
     /// #1121: a dry copy's file starts with its lag of silence, then what was tapped; its `.done` counts both.

@@ -18,7 +18,7 @@ use pf_core::jam::record::{self, Transport};
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::take::Sidecar;
 use pf_core::{MixerCommand, StripVm};
-use pf_engine::{JamArmTake, JamTakeDone};
+use pf_engine::{DeviceState, JamArmTake, JamTakeDone};
 use serde_json::Value;
 
 use super::model::Track;
@@ -30,7 +30,6 @@ const REC: u32 = 0x00f3_8ba8;
 /// How long the room has to give the lock, and the engine to close a take's files.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const DONE_WAIT: Duration = Duration::from_secs(15);
-const NO_ENGINE: &str = "Recording needs the audio engine, and it isn't running now.";
 /// An armed strip this long silent says No signal (today's 3 s).
 const QUIET: Duration = Duration::from_secs(3);
 /// Its level under this (RMS, about −60 dBFS) is silence.
@@ -143,7 +142,31 @@ enum Next {
     Over,
 }
 
-/// `ended`: every file of the take is closed. `up`: the engine it plays on still runs; not, the next
+/// Why Record can't start now: only a running device records (#1281).
+fn cant_record(device: Option<DeviceState>) -> Option<&'static str> {
+    match device {
+        Some(DeviceState::Running) => None,
+        Some(DeviceState::Opening) => Some("The audio device is still opening: press Record again in a moment."),
+        Some(DeviceState::Closed) => {
+            Some("Recording needs an audio device, and none is running: pick one in the mixer.")
+        }
+        None => Some("Recording needs the audio engine, and it isn't running now."),
+    }
+}
+
+/// What to say when the transport must stop: the engine died, or a take's device went and isn't coming back.
+fn cut_off(died: bool, recording: bool, device: Option<DeviceState>) -> Option<&'static str> {
+    match (died, recording) {
+        (true, true) => Some("The audio engine stopped while you recorded: the take so far is kept."),
+        (true, false) => Some("The audio engine stopped: press Play to go on."),
+        (false, true) if device == Some(DeviceState::Closed) => {
+            Some("The audio device stopped while you recorded: the take so far is kept. Pick a device in the mixer.")
+        }
+        _ => None,
+    }
+}
+
+/// `ended`: every file of the take is closed. `up`: the device it plays on runs or is coming back; not, the next
 /// `engine_check` stops the song and the take, and a new piece would never record (#1281).
 fn next(ended: bool, playing: bool, up: bool, until: Option<f64>, now: f64) -> Next {
     match until {
@@ -302,8 +325,8 @@ impl JamView {
 
     fn rec_start(&mut self, cx: &mut Context<Self>) {
         let say = |s: &mut Self, m: &str| s.status = Some(m.to_owned());
-        if !self.player.can_record() {
-            return say(self, NO_ENGINE);
+        if let Some(no) = cant_record(self.player.device_state()) {
+            return say(self, no);
         }
         if self.read_only() {
             return say(self, "Offline: recording waits for the room.");
@@ -371,8 +394,8 @@ impl JamView {
             self.send(JamCmd::Unlock);
             return Phase::Idle;
         };
-        if !self.player.can_record() {
-            self.status = Some(NO_ENGINE.into()); // it stopped while we waited for the lock
+        if let Some(no) = cant_record(self.player.device_state()) {
+            self.status = Some(no.into()); // it stopped while we waited for the lock
             self.send(JamCmd::Unlock);
             return Phase::Idle;
         }
@@ -524,21 +547,23 @@ impl JamView {
         }
     }
 
-    /// The engine died and comes back stopped (#1245's leftovers): the transport stops where it was, as today's, and
-    /// a take under way ends with what reached the disk (the client wrote its `.done`) and lands.
+    /// The engine died and comes back stopped (#1245's leftovers), or a take's device went: the transport stops where
+    /// it was, as today's, and a take under way ends with what reached the disk (its `.done`) and lands.
     pub(super) fn engine_check(&mut self) {
-        if !self.player.engine_died() {
-            return;
-        }
         let recording = matches!(self.rec.phase, Phase::Recording { .. });
+        let died = self.player.engine_died();
+        let Some(why) = cut_off(died, recording, self.player.device_state()) else {
+            return;
+        };
         if self.transport.playing() {
             let at = self.now();
             self.transport.stop(Instant::now(), self.loop_span());
             self.transport.pos = at;
-            self.status = Some("The audio engine stopped: press Play to go on.".into());
+            self.status = Some(why.into());
         }
         if recording {
-            self.status = Some("The audio engine stopped while you recorded: the take so far is kept.".into());
+            self.player.stop(); // the engine doesn't play on by itself once a device opens
+            self.status = Some(why.into());
             self.rec_stopped();
         }
     }
@@ -596,7 +621,7 @@ impl JamView {
                 let next = next(
                     ended,
                     self.transport.playing(),
-                    self.player.engine_up(),
+                    self.player.goes_on(),
                     until,
                     self.now(),
                 );
@@ -1005,11 +1030,49 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn record_needs_a_running_device_and_says_what_is_missing() {
+        use super::{DeviceState as D, cant_record};
+        assert_eq!(cant_record(Some(D::Running)), None);
+        let why = |d| cant_record(d).unwrap();
+        assert!(why(Some(D::Opening)).contains("still opening"));
+        assert!(why(Some(D::Closed)).contains("needs an audio device"));
+        assert!(why(None).contains("needs the audio engine"));
+    }
+
+    #[test]
+    fn a_take_stops_when_its_device_goes_for_good_but_not_while_it_comes_back() {
+        use super::{DeviceState as D, cut_off};
+        assert!(
+            cut_off(false, true, Some(D::Closed))
+                .unwrap()
+                .contains("device stopped")
+        );
+        assert!(cut_off(true, true, None).unwrap().contains("engine stopped while"));
+        assert!(cut_off(true, false, Some(D::Opening)).unwrap().contains("press Play"));
+        for d in [Some(D::Opening), Some(D::Running), None] {
+            assert_eq!(
+                cut_off(false, true, d),
+                None,
+                "{d:?}: a reset, or the engine's end not counted yet"
+            );
+        }
+        assert_eq!(
+            cut_off(false, false, Some(D::Closed)),
+            None,
+            "no take: the playhead runs on the clock"
+        );
+    }
+
+    #[test]
     fn a_take_cut_short_goes_on_only_on_an_engine_that_still_runs() {
         use super::{Next, next};
         for until in [None, Some(100.0)] {
-            assert_eq!(next(true, true, true, until, 50.0), Next::GoOn, "the device closed");
-            assert_eq!(next(true, true, false, until, 50.0), Next::Wait, "the engine died");
+            assert_eq!(next(true, true, true, until, 50.0), Next::GoOn, "the device reopens");
+            assert_eq!(
+                next(true, true, false, until, 50.0),
+                Next::Wait,
+                "the engine or the device is gone"
+            );
             assert_eq!(next(false, true, true, until, 50.0), Next::Wait, "still going");
         }
         assert_eq!(next(true, true, true, Some(100.0), 100.0), Next::Over, "the punch-out");

@@ -34,6 +34,7 @@ use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
 use crate::jam;
 use crate::null::Null;
 use crate::os::{self, Mapping};
+use crate::shm::{DEVICE_CLOSED, DEVICE_OPENING, DEVICE_RUNNING};
 use crate::wire::{
     self, AuxSource, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec,
     LIVE_PLUGINS, LivePlugin, LivePlugins, OutputSpec, Request, SlotSpec, StripSpec,
@@ -332,8 +333,8 @@ impl Host {
     fn handle(&mut self, request: Request) {
         match request {
             Request::Devices { backend } => self.slow(|h| h.devices(backend)),
-            Request::Open { device } => self.slow(|h| h.open(&device)),
-            Request::OpenInput { input } => self.slow(|h| h.open_input(&input)),
+            Request::Open { device } => self.opens(|h| h.open(&device)),
+            Request::OpenInput { input } => self.opens(|h| h.open_input(&input)),
             Request::Measure { output, input } => {
                 if self.run.is_some() {
                     self.probe.ask(output, input);
@@ -344,6 +345,7 @@ impl Host {
             }
             Request::Close => {
                 self.opening = None;
+                self.shared.device.store(DEVICE_CLOSED, Release);
                 self.slow(Self::close);
             }
             Request::Strips { strips } => self.set_strips(strips),
@@ -455,6 +457,21 @@ impl Host {
         self.shared.slow.store(1, Release);
         f(self);
         self.shared.slow.store(0, Release);
+    }
+
+    /// Opens a device with `f`, telling the app meanwhile and how it went.
+    fn opens(&mut self, f: impl FnOnce(&mut Self)) {
+        self.shared.device.store(DEVICE_OPENING, Release);
+        self.slow(f);
+        let next = |m: &Result<Request, String>| matches!(m, Ok(Request::Open { .. } | Request::OpenInput { .. }));
+        let now = if self.run.is_some() {
+            DEVICE_RUNNING
+        } else if self.deferred.iter().any(next) {
+            DEVICE_OPENING // cancelled by the one sent after it
+        } else {
+            DEVICE_CLOSED
+        };
+        self.shared.device.store(now, Release);
     }
 
     fn devices(&mut self, kind: BackendKind) {
@@ -715,7 +732,7 @@ impl Host {
                 self.send(Command::Direct { on: self.direct });
                 self.track_delay(latency.take + latency.measured);
                 if let Some(ends) = jam_ends {
-                    self.jam.opened(ends, self.shared.jam_pos.load(Relaxed), latency);
+                    self.jam.opened(ends, latency);
                 }
             }
             (Ok(_), None) => self.fail("open", None, "the backend opened without a callback".into()),
@@ -725,11 +742,12 @@ impl Host {
 
     /// Stops the device; its engine and inserts go with it, and the plug-ins behind them once they're gone.
     fn close(&mut self) {
-        self.run = None;
+        // where the song was, before another device's callback writes its own (#1363's review)
+        let pos = self.run.take().map(|_| self.shared.jam_pos.load(Relaxed));
         // after the device: its callback held their readers and writer
         self.sides = [const { None }; AUX];
         self.out_side = None;
-        self.jam.closed();
+        self.jam.closed(pos);
         // nothing plays now: the app reads a stopped song until a device runs it again (#1245)
         self.shared.jam_playing.store(0, Relaxed);
         self.probe.ask.store(0, Relaxed);
@@ -1254,6 +1272,10 @@ impl Host {
             return;
         }
         if let Some((stopped, name, api)) = stopped {
+            // before its takes are closed: the app carries a take on only when the device comes back
+            let back = self.opening.is_some() && stopped.reopens_by_itself();
+            let device = if back { DEVICE_OPENING } else { DEVICE_CLOSED };
+            self.shared.device.store(device, Release);
             self.slow(Self::close);
             match self.opening.clone() {
                 Some(again) if stopped.reopens_by_itself() => self.handle(again), // its driver reset
