@@ -726,7 +726,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Command::Typing { channel } => self.send(&ClientMsg::Typing { channel }),
             Command::SetVoice(channel) => {
                 self.voice.clone_from(&channel);
-                self.send_voice();
+                self.send_voice(None);
                 let fx = self.jam.voice_asked(channel, self.clock.now_ms());
                 self.jam_effects(fx);
             }
@@ -840,11 +840,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.send(&ClientMsg::Profile { profile });
     }
 
-    fn send_voice(&mut self) {
+    fn send_voice(&mut self, click: Option<pf_proto::ClickState>) {
         let msg = ClientMsg::Voice {
             joined: self.voice.is_some(),
             channel: self.voice.clone(),
-            click: None,
+            click,
         };
         self.send(&msg);
     }
@@ -1398,7 +1398,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     /// of us.
     fn hang_up(&mut self) {
         if self.voice.take().is_some() {
-            self.send_voice();
+            self.send_voice(None);
         }
     }
 
@@ -1636,7 +1636,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             // our account joined voice on another device: out of voice here, still in the room
             ServerMsg::Moved => {
                 self.voice = None;
-                self.send_voice();
+                self.send_voice(None);
                 self.event(Event::Moved);
             }
             ServerMsg::Open { open } => self.room.open = open,
@@ -1880,7 +1880,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.send_reads();
         // the room forgot (or never had) our voice, mute and status: say them again
         if back && !lite {
-            self.send_voice();
+            let click = (self.voice.is_some())
+                .then(|| self.jam.click_back(self.clock.now_ms()))
+                .flatten();
+            self.send_voice(click);
             if let (Some((muted, deafened)), true) = (self.mic, self.voice.is_some()) {
                 self.send(&ClientMsg::Mic { muted, deafened });
             }

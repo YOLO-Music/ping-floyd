@@ -309,6 +309,31 @@ async fn leaving_the_room_or_switching_leaves_voice_first() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_reconnect_hands_the_room_our_running_click() {
+    let (mut core, mut net, _) = start();
+    let mut s = joined(&mut core, &mut net).await;
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    next_json(&mut s).await;
+    s.to_client
+        .send(json!({"t":"click","id":2,"bpm":120,"beats":4,"at":1000}).to_string())
+        .unwrap();
+    s.to_client.send(members(&[(5, "alice", json!("lounge"))])).unwrap();
+    core.people.wait_for(|p| p.members.len() == 1).await.unwrap();
+    drop(s);
+    let mut s = net.accept().await.unwrap();
+    next_json(&mut s).await;
+    s.to_client.send(welcome(5, "s2", true)).unwrap();
+    let mut said = next_json(&mut s).await;
+    while said["t"] != "voice" {
+        said = next_json(&mut s).await;
+    }
+    assert_eq!(
+        (&said["click"]["bpm"], &said["click"]["id"]),
+        (&json!(120.0), &json!(2))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_id_clears_everything_and_says_so() {
     let (mut core, mut net, _) = start();
     let s = joined(&mut core, &mut net).await;
