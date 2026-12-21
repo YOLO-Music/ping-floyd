@@ -34,6 +34,7 @@ use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
 use crate::jam;
 use crate::null::Null;
 use crate::os::{self, Mapping};
+use crate::shm::{DEVICE_CLOSED, DEVICE_OPENING, DEVICE_RUNNING};
 use crate::wire::{
     self, AuxSource, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec,
     LIVE_PLUGINS, LivePlugin, LivePlugins, OutputSpec, Request, SlotSpec, StripSpec,
@@ -332,8 +333,8 @@ impl Host {
     fn handle(&mut self, request: Request) {
         match request {
             Request::Devices { backend } => self.slow(|h| h.devices(backend)),
-            Request::Open { device } => self.slow(|h| h.open(&device)),
-            Request::OpenInput { input } => self.slow(|h| h.open_input(&input)),
+            Request::Open { device } => self.opens(|h| h.open(&device)),
+            Request::OpenInput { input } => self.opens(|h| h.open_input(&input)),
             Request::Measure { output, input } => {
                 if self.run.is_some() {
                     self.probe.ask(output, input);
@@ -344,6 +345,7 @@ impl Host {
             }
             Request::Close => {
                 self.opening = None;
+                self.shared.device.store(DEVICE_CLOSED, Release);
                 self.slow(Self::close);
             }
             Request::Strips { strips } => self.set_strips(strips),
@@ -455,6 +457,21 @@ impl Host {
         self.shared.slow.store(1, Release);
         f(self);
         self.shared.slow.store(0, Release);
+    }
+
+    /// Opens a device with `f`, telling the app meanwhile and how it went.
+    fn opens(&mut self, f: impl FnOnce(&mut Self)) {
+        self.shared.device.store(DEVICE_OPENING, Release);
+        self.slow(f);
+        let next = |m: &Result<Request, String>| matches!(m, Ok(Request::Open { .. } | Request::OpenInput { .. }));
+        let now = if self.run.is_some() {
+            DEVICE_RUNNING
+        } else if self.deferred.iter().any(next) {
+            DEVICE_OPENING // cancelled by the one sent after it
+        } else {
+            DEVICE_CLOSED
+        };
+        self.shared.device.store(now, Release);
     }
 
     fn devices(&mut self, kind: BackendKind) {
@@ -633,6 +650,7 @@ impl Host {
             let mut make = || -> Box<dyn AudioCallback> {
                 let (engine, mut c) = Engine::new();
                 let outs = [c.take_call_out(), c.take_instrument_out()];
+                let racks = c.take_jam_out();
                 controller = Some(c);
                 let (ends, player) = jam.player();
                 jam_ends = Some(ends);
@@ -644,6 +662,7 @@ impl Host {
                     Arc::clone(probe),
                 )
                 .with_jam(player)
+                .with_racks(racks)
                 .with_backing(backing.player(shared))
                 .with_track_send(Arc::clone(track_send));
                 let (edge, p) = edge::edge(Box::new(callback));
@@ -715,7 +734,7 @@ impl Host {
                 self.send(Command::Direct { on: self.direct });
                 self.track_delay(latency.take + latency.measured);
                 if let Some(ends) = jam_ends {
-                    self.jam.opened(ends, self.shared.jam_pos.load(Relaxed), latency);
+                    self.jam.opened(ends, latency);
                 }
             }
             (Ok(_), None) => self.fail("open", None, "the backend opened without a callback".into()),
@@ -725,11 +744,12 @@ impl Host {
 
     /// Stops the device; its engine and inserts go with it, and the plug-ins behind them once they're gone.
     fn close(&mut self) {
-        self.run = None;
+        // where the song was, before another device's callback writes its own (#1363's review)
+        let pos = self.run.take().map(|_| self.shared.jam_pos.load(Relaxed));
         // after the device: its callback held their readers and writer
         self.sides = [const { None }; AUX];
         self.out_side = None;
-        self.jam.closed();
+        self.jam.closed(pos);
         // nothing plays now: the app reads a stopped song until a device runs it again (#1245)
         self.shared.jam_playing.store(0, Relaxed);
         self.probe.ask.store(0, Relaxed);
@@ -945,12 +965,37 @@ impl Host {
             }
             strips.push(strip);
         }
+        // a Send, Mute or fader moved while plug-ins loaded: the new layout starts with it, never with an older mix
+        self.newest_mixes();
+        let strips = (strips.into_iter().zip(&self.strips))
+            .map(|(strip, spec)| strip.with_mix(spec.mix.to_mix()))
+            .collect();
         if let Some(graph) = Graph::try_new(strips) {
             self.send(Command::Graph(Box::new(graph))); // never past MAX_STRIPS: checked before anything loads
         }
         self.write_live(None);
         for (strip, slot, uid, state) in tell {
             self.emit_state(strip, slot, uid, state);
+        }
+    }
+
+    /// The mixes that wait their turn, up to the next layout's, into the strips' specs. They're still handled in order.
+    // shortcut: the layout running now keeps its mix until the plug-ins have loaded; load them off the main thread if
+    // a Mute during a slow load matters
+    fn newest_mixes(&mut self) {
+        while let Ok(message) = self.rx.try_recv() {
+            self.deferred.push_back(message);
+        }
+        for message in &self.deferred {
+            match message {
+                Ok(Request::Strips { .. }) => break,
+                Ok(Request::Mix { strip, mix }) => {
+                    if let Some(s) = self.strips.get_mut(*strip) {
+                        s.mix = *mix;
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1254,6 +1299,10 @@ impl Host {
             return;
         }
         if let Some((stopped, name, api)) = stopped {
+            // before its takes are closed: the app carries a take on only when the device comes back
+            let back = self.opening.is_some() && stopped.reopens_by_itself();
+            let device = if back { DEVICE_OPENING } else { DEVICE_CLOSED };
+            self.shared.device.store(device, Release);
             self.slow(Self::close);
             match self.opening.clone() {
                 Some(again) if stopped.reopens_by_itself() => self.handle(again), // its driver reset
@@ -1432,10 +1481,11 @@ impl Host {
 
     /// The track bus waits the device's round trip (`frames`: input plus output) before it goes to friends.
     // shortcut: a rack's own latency isn't added (the guitar is that much later still); add it if anyone hears it
-    fn track_delay(&self, frames: f64) {
+    fn track_delay(&mut self, frames: f64) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to the line's frames
         let frames = frames.clamp(0.0, MAX_TRACK_DELAY as f64) as usize;
         self.track_send.delay.store(frames, Relaxed);
+        self.emit(&EngineEvent::TrackDelay { frames: frames as u32 });
     }
 
     /// What Measure found each device's report misses ([`ROUND_TRIPS`]); none when it can't be read.

@@ -70,6 +70,9 @@ pub struct StripVm {
     pub daw: bool,
     /// A DAW strip on a virtual cable (an aux slot), not on the device.
     pub cable: bool,
+    /// The listed device it's on (one of [`MixerVm::devices`]), for [`super::MixerCommand::StripDevice`]; `None` for an
+    /// app or a cable, or while it isn't plugged in.
+    pub source_id: Option<String>,
     pub track: Track,
     /// `Voice track` or `Instrument track`.
     pub track_text: String,
@@ -213,6 +216,8 @@ pub struct MixerVm {
     pub engine_problem: Option<String>,
     /// Who the Song plays for (the Song strip's and the jam bar's pick).
     pub plays_for: super::PlaysFor,
+    /// "In sync (+N ms)", while the song plays Into the call: it goes that much later, in line with your playing.
+    pub in_sync: Option<String>,
     /// Into the call needs a Low latency strip (the engine delays the song by its round trip).
     pub can_play_call: bool,
     /// Everyone needs a voice channel.
@@ -375,6 +380,8 @@ impl Mixer {
             mute_the_call: self.mute_the_call(),
             engine_problem: self.engine_problem.clone(),
             plays_for: self.plays_for,
+            in_sync: (self.track_delay.filter(|_| self.plays_for == super::PlaysFor::Call))
+                .map(|f| format!("In sync (+{:.0} ms)", f64::from(f) / 48.0)),
             can_play_call: self.strips.iter().any(super::Strip::low_latency),
             can_play_all: self.held.1,
             instrument_sends: self.instrument_sends(),
@@ -424,7 +431,7 @@ impl Mixer {
             return None;
         }
         let off = if s.listen { "Hear" } else { "Solo" };
-        let Some(super::AuxSource::Device(cable)) = s.aux() else {
+        let Some(super::AuxSource::Device { id: cable, .. }) = s.aux() else {
             return Some(format!("Heard twice? Your DAW already plays here: turn {off} off"));
         };
         let list = self.listed();
@@ -480,7 +487,8 @@ impl Mixer {
             low_latency: low,
             can_low_latency: s.input.app.is_none() && !s.daw(),
             daw: s.daw(),
-            cable: matches!(s.aux(), Some(super::AuxSource::Device(_))),
+            cable: matches!(s.aux(), Some(super::AuxSource::Device { .. })),
+            source_id: self.strip_device(s).filter(|_| s.aux().is_none()).map(|d| d.id.clone()),
             track: if self.on_instrument(s) { Track::Instrument } else { Track::Voice },
             track_text: if self.on_instrument(s) { "Instrument track" } else { "Voice track" }.into(),
             lone: self.lone_plain(),
@@ -517,7 +525,13 @@ impl Mixer {
             // why its app doesn't play, else the hint for a cut built-in: where its kind went
             note: match self.aux_slot(s) {
                 k if k < super::AUX => self.app_problems[k].clone(),
-                _ if s.aux().is_some() => Some("Four apps or cables already play: remove one to hear this one".into()),
+                _ if self.aux_of(s).is_some() => {
+                    Some("Four apps, cables or other devices already play: remove one to hear this one".into())
+                }
+                _ if self.missing(s) => Some(format!(
+                    "{} isn't plugged in: silent until it is, or pick another input",
+                    s.input.label.as_deref().unwrap_or_default()
+                )),
                 _ => None,
             }
             .or_else(|| {

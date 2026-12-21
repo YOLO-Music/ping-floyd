@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::views::ears::{FLOOR_DB, Track};
 use pf_core::{AudioQuality, CallEvent, Command, Gains, VoiceBuffer};
 use pf_engine::{
     BackendKind, CallReader, Client, Config as EngineConfig, DeviceSpec, EngineEvent, FRIENDS, FriendWriter, Friends,
@@ -30,8 +31,12 @@ const _: () = {
 const SPEAKING: f32 = 0.02;
 /// How long the ring stays lit after the last loud peak.
 const HOLD: Duration = Duration::from_millis(300);
-/// How often the peaks are read.
-const METER: Duration = Duration::from_millis(50);
+/// How often the peaks are read: the meters' 30 Hz (ADR-026).
+const METER: Duration = Duration::from_millis(33);
+
+/// The level of each friend's voice and instrument as they send it (before our fader), in dB down to the meters'
+/// floor. An Instrument key: that friend sends an instrument track, silent or not.
+pub type FriendLevels = BTreeMap<(MemberId, Track), f32>;
 
 /// The engine binary beside ours (`pf-engine.exe` on Windows).
 #[must_use]
@@ -385,6 +390,9 @@ impl Taps {
 pub struct CallView {
     /// Who is talking now (us too).
     pub speaking: watch::Receiver<BTreeSet<MemberId>>,
+    /// The friends' meters, at 30 Hz while anything sounds. Clone it for another window: the engine's peaks have this
+    /// one reader.
+    pub levels: watch::Receiver<FriendLevels>,
     /// Each friend's link, from the calls' stats; a friend without one has no call yet.
     pub links: watch::Receiver<BTreeMap<MemberId, Link>>,
     /// Sounds on the monitor pair: cues, the chat's sounds, riffs, the soundboard, file audio.
@@ -530,6 +538,7 @@ pub fn spawn(
     mixer: watch::Receiver<pf_core::MixerVm>,
 ) -> CallView {
     let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
+    let (levels_tx, levels) = watch::channel(FriendLevels::new());
     let (links_tx, links) = watch::channel(BTreeMap::new());
     let hold = Hold(Arc::new(Mutex::new(Held {
         call: false,
@@ -577,6 +586,7 @@ pub fn spawn(
         buffer: Buffer::Lowest,
         loud: BTreeMap::new(),
         speaking: speaking_tx,
+        levels: levels_tx,
         links: links_tx,
         commands,
         media,
@@ -584,7 +594,26 @@ pub fn spawn(
     let guard = runtime.enter();
     tokio::spawn(bridge.run(events, mixer));
     drop(guard);
-    CallView { speaking, links, cues }
+    CallView {
+        speaking,
+        levels,
+        links,
+        cues,
+    }
+}
+
+/// Which of a friend's faders a track's level belongs to; a share has its own volume and no meter.
+fn metered(kind: TrackKind) -> Option<Track> {
+    match kind {
+        TrackKind::Voice => Some(Track::Voice),
+        TrackKind::Instrument => Some(Track::Instrument),
+        TrackKind::Share => None,
+    }
+}
+
+/// A peak in dB, from the meters' floor to 0.
+fn db(peak: f32) -> f32 {
+    (20.0 * peak.log10()).clamp(FLOOR_DB, 0.0) // log10(0) is −∞: the floor
 }
 
 #[allow(clippy::struct_excessive_bools, reason = "independent switches")]
@@ -618,6 +647,7 @@ struct Bridge {
     /// When each one's peak was last loud.
     loud: BTreeMap<MemberId, Instant>,
     speaking: watch::Sender<BTreeSet<MemberId>>,
+    levels: watch::Sender<FriendLevels>,
     links: watch::Sender<BTreeMap<MemberId, Link>>,
     commands: mpsc::UnboundedSender<Command>,
     /// Our share and camera in, friends' out (#1002).
@@ -835,19 +865,27 @@ impl Bridge {
         }
     }
 
-    /// Lights the rings: each friend's voice slot's peak (before their gain: their ring shows they talk even
+    /// Feeds the friends' meters and lights the rings: each friend's voice slot's peak (before their gain: their ring shows they talk even
     /// when you turned them down), and our own call bus while we send.
     fn meter(&mut self) {
         let now = Instant::now();
         let owners = lock(&self.owners).clone();
+        let mut levels = FriendLevels::new();
         for (slot, owner) in owners.iter().enumerate() {
             let peak = self.friends.take_peak(slot);
-            if let Some((id, TrackKind::Voice)) = owner
-                && peak > SPEAKING
-            {
+            let Some((id, kind)) = owner else { continue };
+            if *kind == TrackKind::Voice && peak > SPEAKING {
                 self.loud.insert(id.clone(), now);
             }
+            if let Some(track) = metered(*kind) {
+                levels.insert((id.clone(), track), db(peak));
+            }
         }
+        self.levels.send_if_modified(|l| {
+            let changed = *l != levels;
+            *l = levels;
+            changed
+        });
         let ours = self.engine.call_peak();
         if let Some(me) = &self.me
             && ours > SPEAKING
@@ -870,6 +908,15 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn a_friends_meter_reads_their_voice_or_instrument_from_the_floor_up() {
+        assert_eq!([0.0, 1e-9, 1.0, 3.0].map(db), [FLOOR_DB, FLOOR_DB, 0.0, 0.0]);
+        assert!((db(0.5) + 6.02).abs() < 0.01);
+        assert_eq!(metered(TrackKind::Instrument), Some(Track::Instrument));
+        assert_eq!(metered(TrackKind::Voice), Some(Track::Voice));
+        assert_eq!(metered(TrackKind::Share), None);
+    }
 
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<VecDeque<f32>>>);

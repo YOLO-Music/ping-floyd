@@ -163,6 +163,82 @@ fn next_calls_next_both_ways_with_an_instrument_track() {
     hang_up(&runtime, &stop, relays, vec![a, b]);
 }
 
+/// An older app's second audio track comes with no label: it plays beside the voice. And an instrument track with
+/// nothing to send (every Send off) sends nothing, then goes on, on the same connection.
+#[test]
+fn an_unlabelled_second_track_plays_and_one_turned_off_sends_nothing_without_a_new_offer() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tracks_tx, tracks) = mpsc::channel();
+    let (a, a_out) = side(1, 440.0, &stop, tracks_tx.clone());
+    let (b, b_out) = side(2, 880.0, &stop, tracks_tx);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let open = Arc::new(AtomicBool::new(true));
+    let (seen_tx, seen) = mpsc::channel();
+    let relays = vec![
+        relay(&runtime, a_out, 1, None, (&open, &stop), Some(seen_tx)),
+        relay(&runtime, b_out, 2, Some(Arc::clone(&a)), (&open, &stop), None),
+    ];
+    // a's side of the room: everything but its labels; counts its offers
+    let offers = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (to, count) = (Arc::clone(&b), Arc::clone(&offers));
+    let room = std::thread::spawn(move || {
+        while let Ok(s) = seen.recv() {
+            if offer(&s) {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+            match s {
+                Seen::Signal(Signal::Label { .. }) => {}
+                Seen::Signal(data) => {
+                    let from = MemberId(1);
+                    let _ = to.send(Input::Server(ServerMsg::Signal { from, data }));
+                }
+                _ => {}
+            }
+        }
+    });
+    let (instrument, bus) = RingBuffer::new(FRAME * CHANNELS * 10);
+    tone(instrument, 660.0, Arc::clone(&stop));
+    a.send(Input::Instrument(Box::new(bus))).unwrap();
+    a.send(Input::Members(vec![MemberId(2)])).unwrap();
+    b.send(Input::Members(vec![MemberId(1)])).unwrap();
+    let mut second = loop {
+        let (at, _, kind, incoming) = tracks.recv_timeout(Duration::from_secs(20)).expect("a track");
+        if (at, kind) == (2, TrackKind::Instrument) {
+            break incoming;
+        }
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let heard = median_level(&listen(&mut second), 660.0);
+    assert!(heard > 0.15, "{heard}");
+    let before = offers.load(Ordering::Relaxed);
+    for (on, what) in [(false, "off"), (true, "on")] {
+        a.send(Input::Sending {
+            voice: true,
+            instrument: on,
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let old = second.frames();
+        second.read(&mut vec![0.0; old * CHANNELS]);
+        let heard = listen(&mut second);
+        let level = if heard.is_empty() {
+            0.0
+        } else {
+            median_level(&heard, 660.0)
+        };
+        assert_eq!(level > 0.15, on, "{what}: {level}");
+        assert!(on || level < 0.001, "{what}: {level}");
+    }
+    assert_eq!(offers.load(Ordering::Relaxed), before, "no renegotiation");
+    // the relay lets go of `seen`, so the room ends, and lets go of b
+    hang_up(&runtime, &stop, relays, vec![a]);
+    room.join().unwrap();
+    hang_up(&runtime, &stop, vec![], vec![b]);
+}
+
 /// What a side did, for the tests that watch its signalling.
 #[derive(Debug)]
 enum Seen {

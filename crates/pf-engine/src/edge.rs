@@ -298,13 +298,15 @@ impl AudioCallback for Edge {
 struct Feed {
     ring: Producer<f32>,
     first: usize,
+    /// `first` alone, on both sides.
+    mono: bool,
 }
 
 impl AudioCallback for Feed {
     fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
         output.silence();
         let l = input.channel(self.first);
-        let r = input.channel(self.first + 1).or(l);
+        let r = input.channel(self.first + 1).filter(|_| !self.mono).or(l);
         push(&mut self.ring, l, r, input.frames());
     }
 }
@@ -386,13 +388,14 @@ pub(crate) fn start_in(source: &AuxSource) -> Result<(Side, Steer), String> {
             backend,
             id,
             first_input,
+            mono,
         } => {
-            let first = *first_input;
+            let (first, mono) = (*first_input, *mono);
             let mut reader = None;
             let mut make = || -> Box<dyn AudioCallback> {
                 let (ring, r) = RingBuffer::new(2 * RING_FRAMES);
                 reader = Some(r);
-                Box::new(Feed { ring, first })
+                Box::new(Feed { ring, first, mono })
             };
             let (opened, name, api) = open_side(*backend, id, true, &mut make)?;
             let writes = block(&opened);
@@ -552,6 +555,21 @@ mod tests {
         };
         let (side, _ring) = super::start_out(&spec, 64).unwrap();
         assert_eq!(side.late(), steered(64, 128) as f64, "written 64 at a time, read 128");
+    }
+
+    /// A strip on one input of a second device plays it on both sides; a pair keeps its sides.
+    #[test]
+    fn a_second_devices_pair_or_one_input_is_read() {
+        let mut input = vec![0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.4, 0.4]; // four inputs, two frames
+        for (first, mono, want) in [(2, false, [0.3, 0.4]), (3, true, [0.4, 0.4]), (3, false, [0.4, 0.4])] {
+            let (ring, mut r) = RingBuffer::new(8);
+            let mut out = vec![0.0; 4];
+            super::Feed { ring, first, mono }.process(
+                &Planar::try_new(&mut input, 2).unwrap(),
+                &mut Planar::try_new(&mut out, 2).unwrap(),
+            );
+            assert_eq!([r.pop().unwrap(), r.pop().unwrap()], want, "{first} {mono}");
+        }
     }
 
     /// Any input records (#1125): a take from an aux source is placed by how long the ring holds it back, on

@@ -112,7 +112,8 @@ mod native {
 
     /// What the engine left of a take the app never landed (it quit mid-take, or before reading the `.done`): its
     /// `<file>.done`, else its `<file>.rec` with the frames its FLAC's header has (every whole frame on disk), as
-    /// the engine's restart does (no frames: it never tapped). `None`: neither file (an older take).
+    /// the engine's restart does (no frames: it never tapped). `None`: neither file (an older take), or its
+    /// length can't be read.
     pub fn kept_take(p: &Path) -> Option<Placed> {
         if let Some(d) = fs::read(beside(p, "done"))
             .ok()
@@ -121,11 +122,17 @@ mod native {
             return Some(d);
         }
         let rec: Option<Placed> = serde_json::from_slice(&fs::read(beside(p, "rec")).ok()?).ok()?;
+        let Some(r) = rec else { return Some(Placed::default()) };
         #[allow(clippy::cast_precision_loss)] // samples: far under 2^53
-        Some(rec.map_or_else(Placed::default, |r| Placed {
-            frames: pf_files::flac_length(p).unwrap_or(0) as f64,
-            ..r
-        }))
+        take_frames(p).map(|n| Placed { frames: n as f64, ..r })
+    }
+
+    /// A take file's frames, from its header; `None`: it can't be read, or it says 0 over seconds of audio.
+    pub fn take_frames(p: &Path) -> Option<u64> {
+        if p.extension().is_some_and(|x| x == "wav") {
+            return wav_frames(p);
+        }
+        pf_files::flac_length(p).filter(|n| *n > 0 || size(p).is_some_and(|b| b < 1 << 16))
     }
 
     /// The engine's `<file>.done` and `<file>.rec`, once the take's sidecar holds what they said.
@@ -211,6 +218,9 @@ mod web {
     }
     pub fn drop_sidecar(_: &Path, _: &str) {}
     pub fn wav_frames(_: &Path) -> Option<u64> {
+        None
+    }
+    pub fn take_frames(_: &Path) -> Option<u64> {
         None
     }
     pub fn kept_take(_: &Path) -> Option<Placed> {
