@@ -23,9 +23,14 @@ pub(super) enum Naming {
 pub(super) fn name_input(cx: &mut Context<JamView>) -> Entity<TextInput> {
     let me = cx.weak_entity();
     cx.new(|cx| {
-        TextInput::new("Name", "", cx).on_submit(move |t, _, cx| {
+        TextInput::new("Name", "", cx).on_submit(move |t, window, cx| {
             let t = t.to_owned();
-            me.update(cx, |s, cx| s.name_submit(&t, cx)).ok();
+            // the box goes: the room takes the keys back
+            me.update(cx, |s, cx| {
+                window.focus(&s.focus, cx);
+                s.name_submit(&t, cx);
+            })
+            .ok();
         })
     })
 }
@@ -127,6 +132,11 @@ impl JamView {
             .id("jam-naming")
             .flex_1()
             .min_w(u(80.))
+            // the field is taller than a track head's name line: it overlaps rather than push the keys down
+            .h(u(24.))
+            .flex()
+            .flex_col()
+            .justify_center()
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
                     s.naming = None;

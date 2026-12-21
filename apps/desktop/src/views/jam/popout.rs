@@ -4,12 +4,17 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, Focusable as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, WindowBounds, WindowHandle, WindowOptions, div, px,
-    size,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, px, size,
 };
 
 use super::JamView;
+use crate::mixer::{main_window, to_main};
+use crate::views::{
+    ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, Shell, UnreadNext,
+    UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
+};
 
 /// Asks the shell to move the open song into its own window.
 pub struct PopOut;
@@ -24,7 +29,17 @@ pub struct JamWindow {
     jam: Entity<JamView>,
     /// The shell's question asked from here (Stop recording?), drawn over this window.
     ask: Ask,
+    /// The window's own: the app's shortcuts are handled on it, around the jam room's.
+    focus: FocusHandle,
     _left: Subscription,
+    _away: Subscription,
+}
+
+/// Runs `f` on the main window's view, where push-to-talk lives.
+fn shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Context<Shell>)) {
+    if let Some(main) = main_window(cx) {
+        let _ = main.update(cx, |s, _, cx| f(s, cx));
+    }
 }
 
 /// Opens `jam` in its own window; `closed` runs once it's gone (by its close button or by leaving the song), and
@@ -66,6 +81,13 @@ pub fn open(
         });
         window.focus(&jam.focus_handle(cx), cx);
         cx.new(|cx| JamWindow {
+            focus: cx.focus_handle(),
+            // a held push-to-talk key lets go when this window loses the focus (its key-up would never come)
+            _away: cx.observe_window_activation(window, |_, w, cx| {
+                if !w.is_window_active() {
+                    shell(cx, Shell::ptt_release);
+                }
+            }),
             // leaving the song (its ← or a delete) takes the window with it
             _left: cx.observe_in(&jam, window, move |_, jam, window, cx| {
                 if jam.read(cx).popped && !jam.read(cx).has_song() {
@@ -82,7 +104,30 @@ pub fn open(
 impl Render for JamWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ask = (self.ask)(window, cx);
+        // shortcuts and keys need a focused element: a name box or a menu that went takes the focus with it
+        if window.focused(cx).is_none() {
+            window.focus(&self.jam.focus_handle(cx), cx);
+        }
         div()
+            .track_focus(&self.focus)
+            // Tab and Shift+Tab move here, the app's other shortcuts act on the main window (as the mixer's does)
+            .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
+            .on_action(to_main::<ZoomIn>(false))
+            .on_action(to_main::<ZoomOut>(false))
+            .on_action(to_main::<ZoomReset>(false))
+            .on_action(to_main::<ChannelPrev>(false))
+            .on_action(to_main::<ChannelNext>(false))
+            .on_action(to_main::<UnreadPrev>(false))
+            .on_action(to_main::<UnreadNext>(false))
+            .on_action(to_main::<OpenSwitcher>(true))
+            .on_action(to_main::<OpenShortcuts>(true))
+            .on_action(to_main::<OpenSettings>(true))
+            .capture_key_down(|e: &KeyDownEvent, w, cx| {
+                let typing = w.context_stack().iter().any(|c| c.contains("TextInput"));
+                shell(cx, |s, _| s.ptt_down(e, typing));
+            })
+            .capture_key_up(|e, _, cx| shell(cx, |s, cx| s.ptt_up(e, cx)))
             .size_full()
             .relative()
             .flex()
