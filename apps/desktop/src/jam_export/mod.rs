@@ -4,7 +4,7 @@
 //! Every track goes through its inserts, as you hear it. The jam UI's transport opens it:
 //!
 //! ```ignore
-//! let pop = cx.new(|cx| ExportPopover::new(ExportFor { song, cycle, loop_on, solo, dir, heard, bounce }, cx));
+//! let pop = cx.new(|cx| ExportPopover::new(ExportFor { song, cycle, loop_on, dir, heard, bounce }, cx));
 //! cx.subscribe(&pop, |_, _, _: &DismissEvent, cx| { /* close it */ }).detach();
 //! ```
 //!
@@ -41,11 +41,9 @@ pub struct ExportFor {
     pub cycle: (f64, f64),
     /// Loop is on: Cycle is picked when it opens.
     pub loop_on: bool,
-    /// Your solo (track ids): the mixdown plays as you hear it.
-    pub solo: Vec<Value>,
     /// The jam folder (the file cache is under it).
     pub dir: PathBuf,
-    /// Your racks and Dry flips, asked for when an Export starts.
+    /// Your racks, Dry flips and solo, asked for when an Export starts.
     pub heard: Box<dyn Fn(&App) -> Heard>,
     /// The song takes a new track (not read-only): "Bounce to a new track" shows.
     pub bounce: bool,
@@ -162,7 +160,6 @@ impl ExportPopover {
             jobs,
             from,
             to,
-            solo: self.of.solo.clone(),
             heard: (self.of.heard)(cx),
             tail: !self.use_cycle,
             format: if bounce { Format::Flac } else { self.format },

@@ -561,7 +561,6 @@ impl JamView {
             song,
             cycle: (a / bar + 1.0, b / bar + 1.0),
             loop_on: self.cycle_on && self.cycle.is_some(),
-            solo: self.solo_ids(),
             dir,
         };
         let pop = cx.new(|cx| ExportPopover::new(of, cx));
@@ -588,12 +587,13 @@ impl JamView {
         cx.notify();
     }
 
-    /// Your racks and Dry flips as they play now, for an Export (also a whole track dragged out).
+    /// Your racks, Dry flips and solo as they play now, for an Export (also a whole track dragged out).
     pub(super) fn heard(&self) -> crate::jam_export::Heard {
         let racks = self.player.racks(self.mix.first);
         crate::jam_export::Heard {
             racks,
             dry: self.mix.dry_sent.clone(),
+            solo: self.solo_ids(),
         }
     }
 

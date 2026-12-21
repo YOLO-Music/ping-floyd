@@ -15,13 +15,15 @@ use tokio::sync::mpsc;
 
 use super::decode::load;
 
-/// What you hear beside the song itself: your racks and your Dry flips.
+/// What you hear beside the song itself: your racks, your Dry flips and your solo.
 #[derive(Clone, Default)]
 pub struct Heard {
     /// The inserts each track plays through (its id as JSON text).
     pub racks: Vec<(String, Rack)>,
     /// The regions playing their dry copy (ids).
     pub dry: Vec<Value>,
+    /// Your solo (track ids): the mixdown plays only those.
+    pub solo: Vec<Value>,
 }
 
 /// What an Export was asked to do.
@@ -30,7 +32,6 @@ pub struct Ask {
     pub jobs: Vec<Job>,
     pub from: u64,
     pub to: u64,
-    pub solo: Vec<Value>,
     pub heard: Heard,
     /// The inserts' tails ring on past `to`, up to 10 s (the song); a Cycle is cut at its end.
     pub tail: bool,
@@ -123,7 +124,7 @@ fn work(
         let mut p = parts_dry(
             &ask.song,
             job.only.as_ref(),
-            &ask.solo,
+            &ask.heard.solo,
             &ask.heard.dry,
             ask.from,
             ask.to,
@@ -292,7 +293,6 @@ mod tests {
             song,
             from: 0,
             to: 7200,
-            solo: vec![],
             heard: Heard::default(),
             tail: true,
             format: Format::Wav16,
@@ -402,7 +402,6 @@ mod tests {
                 song: song.clone(),
                 from: 0,
                 to: 4800,
-                solo: vec![],
                 heard,
                 tail,
                 format: Format::Flac,
@@ -418,6 +417,7 @@ mod tests {
         let echo = |dry: Vec<Value>| Heard {
             racks: vec![("1".into(), rack(0))],
             dry,
+            solo: vec![],
         };
 
         let song_out = export(echo(vec![]), true).unwrap();
@@ -433,9 +433,15 @@ mod tests {
         );
         near(export(echo(vec![json!(7)]), false).unwrap()[0][100], 0.625); // its dry copy
 
+        let solo = Heard {
+            solo: vec![json!(2)],
+            ..echo(vec![])
+        };
+        near(export(solo, true).unwrap()[0][100], 0.5); // only the plain one
+
         let crash = Heard {
             racks: vec![("1".into(), rack(1))],
-            dry: vec![],
+            ..Heard::default()
         };
         assert_eq!(
             export(crash, true).unwrap_err().to_string(),
