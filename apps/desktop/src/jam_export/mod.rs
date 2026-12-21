@@ -1,9 +1,10 @@
 //! The jam room's Export popover (#1007), a view of its own: Mixdown or Stems, Song or Cycle, WAV 24/16 or MP3
-//! 320/256/192/128, Normalize to −1 dBFS, then the save dialog (a folder for stems), its progress, the result with
-//! Show in folder, and a clipping warning. The jam UI's transport opens it:
+//! 320/256/192/128, Normalize to −1 dBFS, then the save dialog (a folder for stems), its progress with Cancel, the
+//! result with Show in folder, and a clipping warning; or "Bounce to a new track": the mixdown back into the song.
+//! Every track goes through its inserts, as you hear it. The jam UI's transport opens it:
 //!
 //! ```ignore
-//! let pop = cx.new(|cx| ExportPopover::new(ExportFor { song, cycle, loop_on, solo, dir }, cx));
+//! let pop = cx.new(|cx| ExportPopover::new(ExportFor { song, cycle, loop_on, solo, dir, heard, bounce }, cx));
 //! cx.subscribe(&pop, |_, _, _: &DismissEvent, cx| { /* close it */ }).detach();
 //! ```
 //!
@@ -14,6 +15,7 @@ mod run;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use gpui::{
     App, Context, DismissEvent, ElementId, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -24,6 +26,7 @@ use pf_core::jam::export::{Format, cycle, file_name, jobs, song_end};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+pub use run::Heard;
 pub(crate) use run::downloads;
 use run::{Ask, Dest, Note, done_text};
 
@@ -42,6 +45,20 @@ pub struct ExportFor {
     pub solo: Vec<Value>,
     /// The jam folder (the file cache is under it).
     pub dir: PathBuf,
+    /// Your racks and Dry flips, asked for when an Export starts.
+    pub heard: Box<dyn Fn(&App) -> Heard>,
+    /// The song takes a new track (not read-only): "Bounce to a new track" shows.
+    pub bounce: bool,
+}
+
+/// "Bounce to a new track" is done: the mixdown's file, to import at sample `start`.
+pub struct Bounced {
+    /// "Mixdown.flac", in a folder of its own.
+    pub path: PathBuf,
+    /// Where its first sample goes.
+    pub start: u64,
+    /// It went over full scale and was cut there.
+    pub clipped: bool,
 }
 
 /// The formats offered, in order.
@@ -72,12 +89,15 @@ pub struct ExportPopover {
     format: Format,
     normalize: bool,
     status: Status,
+    /// Stops the work under way.
+    cancel: Arc<AtomicBool>,
     focus: FocusHandle,
     /// Not drawn yet: it takes focus on the first draw.
     opened: bool,
 }
 
 impl EventEmitter<DismissEvent> for ExportPopover {}
+impl EventEmitter<Bounced> for ExportPopover {}
 
 impl Focusable for ExportPopover {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -95,6 +115,7 @@ impl ExportPopover {
             format: Format::Wav24,
             normalize: false,
             status: Status::Idle,
+            cancel: Arc::default(),
             focus: cx.focus_handle(),
             opened: true,
         }
@@ -106,7 +127,8 @@ impl ExportPopover {
         cx.notify();
     }
 
-    fn busy(&self) -> bool {
+    /// Exporting (or its save dialog is up): it stays open.
+    pub fn busy(&self) -> bool {
         matches!(self.status, Status::Busy(_))
     }
 
@@ -119,33 +141,47 @@ impl ExportPopover {
         }
     }
 
-    /// Export: the save dialog (a folder for stems), then the work on its own thread.
-    fn go(&mut self, cx: &mut Context<Self>) {
+    /// Export: the save dialog (a folder for stems), then the work on its own thread. `bounce`: the mixdown as a FLAC
+    /// for a new track instead, no dialog.
+    fn go(&mut self, bounce: bool, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
         let (from, to) = self.range();
-        let jobs = match jobs(&self.of.song, self.stems, from, to) {
+        let stems = self.stems && !bounce;
+        let mut jobs = match jobs(&self.of.song, stems, from, to) {
             Ok(j) => j,
             Err(e) => return self.say(Status::Failed(e.to_string()), cx),
         };
+        if bounce {
+            jobs[0].name = "Mixdown".into(); // the new track's name
+        }
+        self.cancel = Arc::default();
         let ask = Ask {
             song: self.of.song.clone(),
             jobs,
             from,
             to,
             solo: self.of.solo.clone(),
-            format: self.format,
+            heard: (self.of.heard)(cx),
+            tail: !self.use_cycle,
+            format: if bounce { Format::Flac } else { self.format },
             normalize: self.normalize,
             dir: self.of.dir.clone(),
+            cancel: self.cancel.clone(),
         };
-        let (stems, name) = (
-            self.stems,
-            format!("{}.{}", file_name(&ask.jobs[0].name), self.format.ext()),
-        );
+        let name = format!("{}.{}", file_name(&ask.jobs[0].name), ask.format.ext());
+        // the import reads it from here until it's in the room; pruned with the pasted regions
+        let keep = bounce.then(|| {
+            let ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis());
+            ask.dir.join("paste").join(format!("bounce-{ms}"))
+        });
         self.say(Status::Busy("Exporting…".into()), cx);
         cx.spawn(async move |this, cx| {
-            let dest = if stems {
+            let dest = if let Some(dir) = keep {
+                (std::fs::create_dir_all(&dir).map_err(|e| format!("Export failed: {e}")))
+                    .map(|()| Some(Dest::Folder(dir)))
+            } else if stems {
                 let opts = PathPromptOptions {
                     files: false,
                     directories: true,
@@ -167,6 +203,22 @@ impl ExportPopover {
             run::start(ask, dest, tx);
             while let Some(n) = notes.recv().await {
                 let s = match n {
+                    Note::Done { saved, clipped } if bounce => {
+                        let path = saved.into_iter().next_back().unwrap_or_default();
+                        this.update(cx, |p, cx| {
+                            p.status = Status::Idle;
+                            cx.emit(Bounced {
+                                path,
+                                start: from,
+                                clipped,
+                            });
+                            cx.emit(DismissEvent);
+                        })
+                        .ok();
+                        return;
+                    }
+                    Note::Canceled { saved: 0 } => Status::Idle,
+                    Note::Canceled { saved } => Status::Failed(format!("Canceled: {saved} of the stems are saved.")),
                     Note::Doing(t) => Status::Busy(t),
                     Note::Done { saved, clipped } => Status::Saved {
                         text: done_text(&saved, clipped),
@@ -195,6 +247,47 @@ impl ExportPopover {
             .ok();
         })
         .detach();
+    }
+
+    /// Export…, and beside it Bounce to a new track, or Cancel while it works.
+    fn buttons(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let go = focus_ring(div().id("export-go"))
+            .role(Role::Button)
+            .aria_label("Export")
+            .aria_disabled(self.busy())
+            .focusable()
+            .tab_stop(true)
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(if self.busy() { pal().row } else { pal().accent }))
+            .text_color(rgb(pal().on_accent))
+            .child(if self.stems { "Export stems…" } else { "Export…" })
+            .on_click(cx.listener(|p, _, _, cx| p.go(false, cx)));
+        let second = |id: &'static str, label: &'static str| {
+            focus_ring(div().id(id))
+                .role(Role::Button)
+                .aria_label(label)
+                .focusable()
+                .tab_stop(true)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(pal().row))
+                .child(label)
+        };
+        let other = if self.busy() {
+            // the save dialog may still be up: its own Cancel is there
+            Some(second("export-cancel", "Cancel").on_click(cx.listener(|p, _, _, cx| {
+                p.cancel.store(true, Relaxed);
+                p.say(Status::Busy("Canceling…".into()), cx);
+            })))
+        } else {
+            (self.of.bounce).then(|| {
+                second("export-bounce", "Bounce to a new track").on_click(cx.listener(|p, _, _, cx| p.go(true, cx)))
+            })
+        };
+        div().flex().gap_2().child(go).children(other)
     }
 
     /// The line under the controls: progress, the result with Show in folder, or what went wrong.
@@ -364,19 +457,6 @@ impl Render for ExportPopover {
                     cx.notify();
                 }
             }));
-        let go = focus_ring(div().id("export-go"))
-            .role(Role::Button)
-            .aria_label("Export")
-            .aria_disabled(self.busy())
-            .focusable()
-            .tab_stop(true)
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .bg(rgb(if self.busy() { pal().row } else { pal().accent }))
-            .text_color(rgb(pal().on_accent))
-            .child(if self.stems { "Export stems…" } else { "Export…" })
-            .on_click(cx.listener(|p, _, _, cx| p.go(cx)));
         let close = focus_ring(div().id("export-close"))
             .role(Role::Button)
             .aria_label("Close")
@@ -388,6 +468,7 @@ impl Render for ExportPopover {
         let status = self.status_line(cx);
         div()
             .id("export-pop")
+            .occlude() // a click on it is never the timeline's behind it
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label("Export")
@@ -409,7 +490,7 @@ impl Render for ExportPopover {
             .child(row("Range", range))
             .child(row("Format", formats))
             .child(norm)
-            .child(go)
+            .child(self.buttons(cx))
             .children(status)
     }
 }

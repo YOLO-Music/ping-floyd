@@ -355,7 +355,16 @@ pub(crate) mod tests {
     fn a_failed_or_non_finite_block_goes_out_as_silence() {
         let fake = ComWrapper::new(FakeProcessor::default());
         let (_, from_ring) = rtrb::RingBuffer::new(8);
-        let mut p = Processor::new(fake.to_com_ptr().unwrap(), 2, 2, 48_000.0, 128, 0, from_ring, Arc::new(()));
+        let mut p = Processor::new(
+            fake.to_com_ptr().unwrap(),
+            2,
+            2,
+            48_000.0,
+            128,
+            0,
+            from_ring,
+            Arc::new(()),
+        );
         let input = [0.5f32; 128];
         let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
         p.process(&[&input], &mut [&mut l, &mut r]).unwrap();
