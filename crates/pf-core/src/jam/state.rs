@@ -959,7 +959,10 @@ impl JamState {
                 self.locks.retain(|l| Some(&l.id) != me.as_ref());
                 self.unlock_owed = true;
                 self.touch();
-                self.direct(json!({ "t": "jam", "do": "unlock" }), now, &mut fx);
+                // offline, `welcome` sends it: nothing to say over what the take said
+                if self.online {
+                    self.direct(json!({ "t": "jam", "do": "unlock" }), now, &mut fx);
+                }
             }
             JamCmd::Layout(l) => {
                 self.layout = l.clone();

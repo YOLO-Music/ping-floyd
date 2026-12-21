@@ -621,6 +621,7 @@ fn a_take_that_ends_offline_leaves_no_lock_behind() {
     assert_eq!(r.jam.my_take().as_deref(), Some("s1"));
     r.jam.offline();
     r.cmd(JamCmd::Unlock);
+    assert_eq!(r.jam.vm().status, None, "nothing over what the take itself says");
     assert_eq!(
         r.jam.my_take(),
         None,
