@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AppContext as _, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb,
 };
+use pf_core::MAX_STRIPS;
 use pf_core::{JamRack, JamStripVm, MixerCommand, MixerVm, Plugin, SlotAt, StripId};
 use serde_json::Value;
 
@@ -468,7 +469,15 @@ impl JamView {
         } else if self.rec.busy() {
             // loading a rack changes the engine's strips
             self.status = Some("A take is under way: add the insert once it's done.".into());
+        } else if self.player.strips().len() + self.mix.racks.len() + self.mix.over.len() >= MAX_STRIPS {
+            // taking one anyway would switch the last track's inserts off
+            self.status = Some(format!(
+                "All {MAX_STRIPS} strips are taken: remove an input, or another track's inserts, first."
+            ));
         } else {
+            if !(self.player.tracks().iter()).any(|t| t.id.to_string().as_str() == track && !t.pieces.is_empty()) {
+                self.status = Some("The insert goes on once the track's takes have loaded.".into());
+            }
             self.mix.adding = Some((track.to_owned(), uid));
             self.mix_sync();
         }
@@ -483,7 +492,7 @@ impl JamView {
                 ibtn(
                     "jam-mode-jam",
                     "audio-lines",
-                    "Jam: the song as everyone hears it",
+                    "Jam: the song, with your own inserts",
                     !on,
                     LIT,
                 )

@@ -247,7 +247,7 @@ impl Mixer {
         input.muted = old.muted;
         input.key = low.then(new_key);
         // what it is, not how it sounds
-        for k in ["music", "cable", "vocal", "recordDry"] {
+        for k in ["arm", "music", "cable", "vocal", "recordDry"] {
             if let Some(v) = old.rest.get(k) {
                 input.rest.insert(k.into(), v.clone());
             }

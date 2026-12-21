@@ -2374,13 +2374,23 @@ impl JamView {
             return None;
         }
         let (out, song) = (self.drag_out.as_ref()?, self.src.as_ref()?);
-        let r = drag::Region {
-            song: song.clone(),
-            track: model::track_raw(song, &t.id)?,
-            clip: Value::Null,
+        let (song, id) = (song.clone(), t.id.clone());
+        let of = move || {
+            Some(drag::Region {
+                track: model::track_raw(&song, &id)?,
+                song: song.clone(),
+                clip: Value::Null,
+            })
         };
         let tip = "Drag the whole track out as a file (your live inserts aren't included)";
-        let grip = drag::grip(out, SharedString::from(format!("jam-track-out-{}", t.id)), r, false, "");
+        let label = format!("Drag {} out as a file", t.name);
+        let grip = drag::grip(
+            out,
+            SharedString::from(format!("jam-track-out-{}", t.id)),
+            label,
+            of,
+            false,
+        );
         Some(grip.flex_none().tooltip(crate::views::people::tip(tip.to_owned())))
     }
 
@@ -2953,8 +2963,14 @@ impl JamView {
                     track,
                     clip: first.raw.clone(),
                 };
+                let bar = pf_core::jam::export::region(&r.song, &r.track, &r.clip).0;
+                let label = format!(
+                    "Drag the take by {} at {} out as a file",
+                    first.by,
+                    bar.rsplit(" - ").next().unwrap_or_default()
+                );
                 // the engine and the call run off the UI thread here: a drag's modal loop pauses neither
-                drag::grip(out, "jam-grip", r, false, &first.by)
+                drag::grip(out, "jam-grip", label, move || Some(r.clone()), false)
                     .bg(rgb(pal().row))
                     .rounded_sm()
             }),

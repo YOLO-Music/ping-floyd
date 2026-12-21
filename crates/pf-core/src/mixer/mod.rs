@@ -72,7 +72,7 @@ impl NoiseMode {
 /// A gate's threshold until one is set (mixer.js).
 pub const GATE_DB: f32 = -50.0;
 /// Most strips one engine runs (pf-audio's `MAX_STRIPS`).
-const MAX_STRIPS: usize = 16;
+pub const MAX_STRIPS: usize = 16;
 /// The engine's aux slots (pf-engine's `AUX`): at most this many apps play at once (Add app).
 const AUX: usize = 4;
 /// How long a device with no mic on it stays open once nothing holds it (today's `rtc.grace`).
@@ -816,6 +816,7 @@ impl Mixer {
             plays_was: None,
         };
         m.reread(st);
+        let unnamed = inputs.is_empty() || inputs.iter().any(|i| !i.rest.contains_key("arm"));
         for input in inputs {
             m.push(input, st);
         }
@@ -823,6 +824,9 @@ impl Mixer {
             m.push(new_input(String::new(), String::new(), false), st);
         }
         m.settle_lone();
+        if unnamed {
+            m.save_inputs(st); // kept at once, or the next launch would name them anew
+        }
         m
     }
 
@@ -842,6 +846,8 @@ impl Mixer {
             latency: 0,
         };
         self.next += 1;
+        // the strip's id restarts with each launch: what outlasts it, for the jam room's arms
+        strip.input.rest.entry("arm").or_insert_with(|| new_key().into());
         let rack: RackFile = strip
             .rack_key()
             .and_then(|k| st.get(&k))

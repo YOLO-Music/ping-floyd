@@ -96,6 +96,13 @@ fn hear(h: &mut (Instant, bool), loud: bool, now: Instant) -> bool {
     std::mem::replace(&mut h.1, quiet) != quiet
 }
 
+/// Takes out the arms whose strip the mixer no longer has: true when there were any.
+fn drop_gone(arms: &mut Vec<(String, Option<Value>)>, strips: &[(String, String)]) -> bool {
+    let n = arms.len();
+    arms.retain(|a| strips.iter().any(|s| s.0 == a.0));
+    arms.len() != n
+}
+
 fn kept(dir: &std::path::Path) -> Kept {
     std::fs::read(dir.join("rec.json"))
         .ok()
@@ -311,6 +318,15 @@ impl JamView {
         };
         if self.mix.on {
             self.set_mix(false, cx); // a take is recorded against the song as everyone hears it: back to Jam
+        }
+        // an armed input that isn't there any more: say so, never record another in its place
+        let strips = self.player.strips();
+        if !strips.is_empty() && drop_gone(&mut self.rec.arms, &strips) {
+            self.rec_save();
+            return say(
+                self,
+                "An input you armed is no longer in the mixer: nothing was recorded. Press R on the one to record.",
+            );
         }
         if self.armed().is_empty() {
             // nothing armed: the first strip, onto a new track (today's default arm)
@@ -1057,6 +1073,18 @@ mod tests {
 
 #[cfg(test)]
 mod unroute_tests {
+    #[test]
+    fn an_arm_on_a_strip_that_is_gone_is_dropped_and_said() {
+        let mut arms = vec![("a".to_owned(), None), ("0".to_owned(), None)];
+        let strips = [
+            ("b".to_owned(), "Mic".to_owned()),
+            ("a".to_owned(), "Guitar".to_owned()),
+        ];
+        assert!(super::drop_gone(&mut arms, &strips));
+        assert_eq!(arms, [("a".to_owned(), None)]);
+        assert!(!super::drop_gone(&mut arms, &strips));
+    }
+
     use super::unroute;
     use serde_json::json;
 
