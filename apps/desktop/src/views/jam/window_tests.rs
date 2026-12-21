@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
-use pf_core::Phase;
+use gpui::{ExternalPaths, FileDropEvent, Modifiers, TestAppContext, VisualTestContext, point, px};
+use pf_core::jam::state::JamCmd;
 use pf_core::jam::storage::Meter;
 use pf_core::jam::vm::{JamVm, SongVm, TransferVm};
+use pf_core::{Command, Phase};
 use serde_json::{Value, json};
 
 use super::RULER_H;
@@ -147,6 +148,43 @@ fn a_click_on_exports_popover_does_not_seek_the_song_under_it(cx: &mut TestAppCo
     v.run_until_parked();
     let pos = h.window.update(cx, |s, _, cx| s.jam.read(cx).transport.pos).unwrap();
     assert!(pos.abs() < 1.0, "the playhead moved to {pos}");
+}
+
+#[gpui::test]
+fn a_wav_dropped_below_the_tracks_is_imported_and_other_files_only_say_so(cx: &mut TestAppContext) {
+    let mut h = shell("jam-drop", false, cx);
+    h.room.send_modify(|r| r.phase = Phase::Joined);
+    cx.run_until_parked();
+    set(&h, open(&json!([track(1, "ann")])), cx);
+    h.window.update(cx, |s, _, _| s.pane = Pane::Jam).unwrap();
+    let dir = std::env::temp_dir().join(format!("pf-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = pf_files::wav_bytes(&[vec![0.1_f32; 4800]], pf_files::Depth::Int16, 48_000, &mut || 0.0).unwrap();
+    std::fs::write(dir.join("riff.wav"), wav).unwrap();
+    std::fs::write(dir.join("cat.png"), b"x").unwrap();
+    let mut v = VisualTestContext::from_window(h.window.into(), cx);
+    v.update(|w, _| w.refresh());
+    v.run_until_parked();
+    let b = h.window.update(cx, |s, _, cx| s.jam.read(cx).bounds.get()).unwrap();
+    let position = b.origin + point(px(120.), b.size.height - px(20.));
+    let paths = ExternalPaths([dir.join("riff.wav"), dir.join("cat.png")].into_iter().collect());
+    while h.commands.try_recv().is_ok() {}
+    v.simulate_event(FileDropEvent::Entered { position, paths });
+    v.simulate_event(FileDropEvent::Submit { position });
+    let until = Instant::now() + Duration::from_secs(10);
+    let import = loop {
+        v.run_until_parked();
+        match h.commands.try_recv() {
+            Ok(Command::Jam(JamCmd::Import { name, track, .. })) => break (name, track),
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+        assert!(Instant::now() < until, "nothing was imported");
+    };
+    assert_eq!(import, ("riff".to_owned(), None), "below the tracks: a new one");
+    let said = h.window.update(cx, |s, _, cx| s.jam.read(cx).status.clone()).unwrap();
+    assert!(said.unwrap_or_default().contains("only audio files"));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[gpui::test]
