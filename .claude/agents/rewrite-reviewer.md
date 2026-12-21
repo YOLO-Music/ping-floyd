@@ -14,7 +14,7 @@ Check, in this order:
 5. **Security.** Untrusted input is parsed once, into `pf-proto` types; no text is rendered as markup; no secrets are logged.
 6. **Tests.** Each ticked parity row has a Next test that would fail without the change.
 
-Post your findings as one review on the PR: `gh pr review N --comment --body-file …`, each with its file and line, what's wrong, and a concrete failure case. Skip style nits unless they break an ADR rule.
+Post your findings as one review on the PR: `gh pr review N --comment --body-file …`, each with its file and line, what's wrong, and a concrete failure case. Skip style nits unless they break an ADR rule. This is an app for a few friends: report what they'd notice (lost takes or edits, wrong or missing sound, privacy, crashes, broken features), not rare cosmetic cases or screen-reader behaviour (ADR-001).
 
 Then return this to the lead:
 ```

@@ -147,6 +147,20 @@ impl FocusRule {
         self.pending = true;
     }
 
+    /// For a popover that is its own rule: call when it opens, is replaced or closes. A replacement from inside the old
+    /// one (its `first` still holds the focus) keeps the old opener; anything else is the new opener.
+    pub fn follow(&mut self, open: bool, target: Option<&FocusHandle>, window: &mut Window, cx: &mut App) {
+        if open {
+            if !self.first.contains_focused(window, cx) {
+                *self = Self::new(cx);
+            }
+            self.opening(window, cx);
+        } else {
+            self.closing();
+        }
+        self.settle(window, cx, open, target);
+    }
+
     /// Call from `render`. `target` is what should take focus now (a field, or `None` for the first control when
     /// `open`); with nothing open focus goes back to what opened the dialog.
     pub fn settle(&mut self, window: &mut Window, cx: &mut App, open: bool, target: Option<&FocusHandle>) {

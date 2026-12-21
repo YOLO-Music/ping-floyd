@@ -89,75 +89,128 @@ pub fn null_device() -> DeviceSpec {
     }
 }
 
+/// One of the engine's rings (a fake one in tests).
+trait Ring: Send {
+    fn available(&self) -> usize;
+    fn read(&mut self, out: &mut [f32]) -> usize;
+}
+
+impl Ring for CallReader {
+    fn available(&self) -> usize {
+        Self::available(self)
+    }
+
+    fn read(&mut self, out: &mut [f32]) -> usize {
+        Self::read(self, out)
+    }
+}
+
 /// The engine's call bus as what a call sends. Shared, so calls restarted for another room read the same ring, and
 /// a riff recording copies it (the engine's callback never sees the lock).
 #[derive(Clone)]
-struct Bus(Arc<Mutex<Tap>>);
-
-struct Tap {
-    reader: CallReader,
-    /// What was read while a riff records.
-    copy: Option<Vec<f32>>,
-    /// When the calls last asked for a frame.
-    called: Option<Instant>,
+struct Bus {
+    tap: Arc<Mutex<Tap>>,
+    /// Muted or deafened, as the calls are told: a riff's copy is silent from then on.
+    muted: Arc<AtomicBool>,
 }
 
-/// Calls ask every 10 ms: quiet this long, nobody is in one and a recording reads the ring itself.
-const CALLS_IDLE: Duration = Duration::from_millis(100);
+struct Tap {
+    reader: Box<dyn Ring>,
+    /// What went out while a riff records.
+    copy: Option<Vec<f32>>,
+    /// Calls that read this ring now ([`InCall`]); with none, a recording reads it itself.
+    calls: usize,
+    /// When the last one let go.
+    left: Option<Instant>,
+}
+
+/// After a call, the mic may still hold a friend's last words with nothing to cancel them: a riff is silent this long.
+const ECHO_TAIL: Duration = Duration::from_millis(300);
 
 impl Bus {
-    fn new(reader: CallReader) -> Self {
-        Self(Arc::new(Mutex::new(Tap {
-            reader,
-            copy: None,
-            called: None,
-        })))
+    fn new(reader: impl Ring + 'static, muted: Arc<AtomicBool>) -> Self {
+        Self {
+            tap: Arc::new(Mutex::new(Tap {
+                reader: Box::new(reader),
+                copy: None,
+                calls: 0,
+                left: None,
+            })),
+            muted,
+        }
     }
 
     /// Drops what waited in the ring while nobody read it.
     fn flush(&self) {
-        let mut t = lock(&self.0);
+        let mut t = lock(&self.tap);
         let mut stale = [0.0; SAMPLES];
         while t.reader.read(&mut stale) > 0 {}
     }
 
     /// Starts copying (`true`) or stops.
     fn record(&self, on: bool) {
-        let idle = lock(&self.0).called.is_none_or(|at| at.elapsed() > CALLS_IDLE);
+        let idle = lock(&self.tap).calls == 0;
         if on && idle {
             self.flush();
         }
-        lock(&self.0).copy = on.then(Vec::new);
+        lock(&self.tap).copy = on.then(Vec::new);
     }
 
     /// What came since the last take, reading the ring when no call does.
     fn take(&self) -> Vec<f32> {
-        let mut t = lock(&self.0);
-        let Tap { reader, copy, called } = &mut *t;
+        let mut t = lock(&self.tap);
+        let Tap {
+            reader,
+            copy,
+            calls,
+            left,
+        } = &mut *t;
         let Some(copy) = copy else { return Vec::new() };
-        if called.is_none_or(|at| at.elapsed() > CALLS_IDLE) {
+        if *calls == 0 {
+            let silent = self.muted.load(Ordering::Relaxed) || left.is_some_and(|at| at.elapsed() < ECHO_TAIL);
             let mut chunk = [0.0; SAMPLES];
             loop {
                 let n = reader.read(&mut chunk);
                 if n == 0 {
                     break;
                 }
-                copy.extend_from_slice(&chunk[..n]);
+                copy.extend(chunk[..n].iter().map(|s| if silent { 0.0 } else { *s }));
             }
         }
         std::mem::take(copy)
     }
 }
 
-impl Source for Bus {
+/// A bus while a call reads it: a recording then gets only what the call sent, never the ring (which can hold
+/// friends' voices from the speakers, not yet cancelled).
+struct InCall(Bus);
+
+impl InCall {
+    fn new(bus: Bus) -> Self {
+        lock(&bus.tap).calls += 1;
+        Self(bus)
+    }
+}
+
+impl Drop for InCall {
+    fn drop(&mut self) {
+        let mut t = lock(&self.0.tap);
+        t.calls -= 1;
+        t.left = Some(Instant::now());
+    }
+}
+
+impl Source for InCall {
     fn read_frame(&mut self, out: &mut [f32; SAMPLES]) -> bool {
-        let mut t = lock(&self.0);
-        t.called = Some(Instant::now());
-        let got = t.reader.available() >= SAMPLES && t.reader.read(out) == SAMPLES;
-        if got && let Some(copy) = &mut t.copy {
-            copy.extend_from_slice(out);
+        let mut t = lock(&self.0.tap);
+        t.reader.available() >= SAMPLES && t.reader.read(out) == SAMPLES
+    }
+
+    fn sent(&mut self, frame: &[i16; SAMPLES]) {
+        let muted = self.0.muted.load(Ordering::Relaxed);
+        if let Some(copy) = &mut lock(&self.0.tap).copy {
+            copy.extend(frame.iter().map(|s| if muted { 0.0 } else { f32::from(*s) / 32_767.0 }));
         }
-        got
     }
 }
 
@@ -492,8 +545,9 @@ pub fn spawn(
         cues: 0,
         tell: Box::new(in_call),
     })));
-    let bus = taps.bus.map(Bus::new);
-    let instrument = taps.instrument.map(Bus::new);
+    let muted = Arc::<AtomicBool>::default();
+    let bus = taps.bus.map(|r| Bus::new(r, Arc::clone(&muted)));
+    let instrument = taps.instrument.map(|r| Bus::new(r, Arc::clone(&muted)));
     let cues = Cues {
         voices: engine.voices(),
         hold: hold.clone(),
@@ -518,14 +572,14 @@ pub fn spawn(
         instrument,
         instrument_sends: false,
         instrument_added: false,
-        reference: taps.reference.map(Bus::new),
+        reference: taps.reference.map(|r| Bus::new(r, Arc::default())),
         speakers: taps.speakers,
         hold,
         owners: Arc::new(Mutex::new(Default::default())),
         mode,
         calls: None,
         me: None,
-        muted: false,
+        muted,
         gains: BTreeMap::new(),
         quality: Quality::Max,
         max_all: false,
@@ -564,7 +618,8 @@ struct Bridge {
         Vec<pf_proto::IceServer>,
     )>,
     me: Option<MemberId>,
-    muted: bool,
+    /// Muted or deafened; the buses share it, so a riff goes silent with the calls.
+    muted: Arc<AtomicBool>,
     gains: BTreeMap<MemberId, Gains>,
     quality: Quality,
     max_all: bool,
@@ -645,7 +700,7 @@ impl Bridge {
                 self.input(Input::Server(pf_proto::ServerMsg::Signal { from, data }));
             }
             CallEvent::Muted(muted) => {
-                self.muted = muted;
+                self.muted.store(muted, Ordering::Relaxed);
                 self.sending();
             }
             CallEvent::Gains(gains) => {
@@ -682,8 +737,8 @@ impl Bridge {
         let config = Config {
             me: me.clone(),
             ice_servers: ice_servers.clone(),
-            voice: Box::new(bus),
-            reference: self.reference.clone().map(|r| Box::new(r) as Box<dyn Source>),
+            voice: Box::new(InCall::new(bus)),
+            reference: (self.reference.clone()).map(|r| Box::new(InCall::new(r)) as Box<dyn Source>),
             received: Box::new(move |from, kind| {
                 let Some(writer) = friends.claim() else {
                     tracing::warn!("no engine slot left for {}'s {kind:?}", from.0);
@@ -730,12 +785,13 @@ impl Bridge {
         {
             // what waited in the ring while nobody read it is stale: friends start from now
             bus.flush();
-            self.input(Input::Instrument(Box::new(bus)));
+            self.input(Input::Instrument(Box::new(InCall::new(bus))));
             self.instrument_added = true;
         }
+        let muted = self.muted.load(Ordering::Relaxed);
         self.input(Input::Sending {
-            voice: !self.muted,
-            instrument: !self.muted && self.instrument_sends,
+            voice: !muted,
+            instrument: !muted && self.instrument_sends,
         });
     }
 
@@ -804,7 +860,7 @@ impl Bridge {
         let ours = self.engine.call_peak();
         if let Some(me) = &self.me
             && ours > SPEAKING
-            && !self.muted
+            && !self.muted.load(Ordering::Relaxed)
         {
             self.loud.insert(me.clone(), now);
         }
@@ -823,6 +879,114 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Mutex<VecDeque<f32>>>);
+
+    impl Ring for Fake {
+        fn available(&self) -> usize {
+            lock(&self.0).len()
+        }
+
+        fn read(&mut self, out: &mut [f32]) -> usize {
+            let mut q = lock(&self.0);
+            let n = out.len().min(q.len());
+            for (o, s) in out.iter_mut().zip(q.drain(..n)) {
+                *o = s;
+            }
+            n
+        }
+    }
+
+    /// #1357's review: on speakers the mic hears the friends too, and a riff kept them. Speech-band noise played and
+    /// heard back 30 ms later at −6 dB, through a real call thread in voice mode.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_riff_in_a_call_holds_the_mic_after_echo_cancelling() {
+        let (mic, speakers) = (Fake::default(), Fake::default());
+        let bus = Bus::new(mic.clone(), Arc::default());
+        let (calls, _out) = Calls::start(Config {
+            me: MemberId(1),
+            ice_servers: Vec::new(),
+            voice: Box::new(InCall::new(bus.clone())),
+            reference: Some(Box::new(InCall::new(Bus::new(speakers.clone(), Arc::default())))),
+            received: Box::new(|_, _| Box::new(Nowhere)),
+            mode: Mode::Voice,
+            field_trials: pf_rtc::FIELD_TRIALS.into(),
+            loopback: true,
+        })
+        .unwrap();
+        bus.record(true);
+        let mut echo = VecDeque::from(vec![0f32; 2 * 1440]);
+        let (mut seed, mut lp, mut raw) = (1u32, 0f32, Vec::new());
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        for _ in 0..500 {
+            tick.tick().await;
+            for _ in 0..SAMPLES / 2 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                lp += 0.3 * ((seed >> 9) as f32 / (1 << 23) as f32 * 2.0 - 1.0 - lp);
+                echo.extend([lp * 0.25; 2]);
+                lock(&speakers.0).extend([lp * 0.5; 2]);
+            }
+            let heard: Vec<f32> = echo.drain(..SAMPLES).collect();
+            lock(&mic.0).extend(&heard);
+            raw.extend(heard);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let riff = bus.take();
+        calls.close().await;
+        assert!(
+            riff.len() >= raw.len() - 10 * SAMPLES,
+            "{} of {}",
+            riff.len(),
+            raw.len()
+        );
+        let last = |x: &[f32]| x[x.len() - 100 * SAMPLES..].iter().map(|s| s * s).sum::<f32>();
+        let less = 10.0 * (last(&raw) / last(&riff).max(1e-9)).log10();
+        assert!(less > 15.0, "only {less:.1} dB of the friend's voice removed");
+    }
+
+    /// The call reads the ring in between: nothing raw reaches the riff then, nor just after the call.
+    #[test]
+    fn a_riff_never_reads_the_ring_itself_while_a_call_does_or_just_after() {
+        let ring = Fake::default();
+        let bus = Bus::new(ring.clone(), Arc::default());
+        bus.record(true);
+        lock(&ring.0).extend([0.5; 4]);
+        assert_eq!(bus.take(), [0.5; 4], "no call: the ring itself");
+        let call = InCall::new(bus.clone());
+        lock(&ring.0).extend([0.5; 4]);
+        assert!(bus.take().is_empty(), "the call thread is late, not gone");
+        drop(call);
+        assert_eq!(bus.take(), [0.0; 4]);
+        lock(&bus.tap).left = Instant::now().checked_sub(ECHO_TAIL);
+        lock(&ring.0).extend([0.5; 4]);
+        assert_eq!(bus.take(), [0.5; 4]);
+    }
+
+    /// #1357's review: Mute came by a UI timer, up to 100 ms late, and a quick Stop kept that tail.
+    #[test]
+    fn mute_silences_a_riff_from_the_very_next_frame() {
+        let (ring, muted) = (Fake::default(), Arc::<AtomicBool>::default());
+        let bus = Bus::new(ring.clone(), Arc::clone(&muted));
+        bus.record(true);
+        let mut call = InCall::new(bus.clone());
+        call.sent(&[i16::MAX; SAMPLES]);
+        muted.store(true, Ordering::Relaxed);
+        call.sent(&[i16::MAX; SAMPLES]);
+        muted.store(false, Ordering::Relaxed);
+        call.sent(&[i16::MAX; SAMPLES]);
+        let riff = bus.take();
+        assert!(riff[..SAMPLES].iter().all(|s| *s > 0.99), "before Mute");
+        assert!(riff[SAMPLES..2 * SAMPLES].iter().all(|s| *s == 0.0), "muted");
+        assert!(riff[2 * SAMPLES..].iter().all(|s| *s > 0.99), "after Unmute");
+
+        // out of a call too, where it reads the ring
+        drop(call);
+        lock(&bus.tap).left = None;
+        muted.store(true, Ordering::Relaxed);
+        lock(&ring.0).extend([0.5; 4]);
+        assert_eq!(bus.take(), [0.0; 4]);
+    }
 
     #[test]
     fn the_device_is_let_go_once_after_the_last_sounds_linger_and_a_paused_one_lets_go_at_once() {

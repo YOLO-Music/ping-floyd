@@ -79,15 +79,27 @@ impl Backend for Asio {
     ) -> Result<Box<dyn Stream>, Error> {
         // Every early return below drops it, freeing the slot again.
         let slot = OneStream::take()?;
-        com_on_caller();
-        let (_, clsid) = ffi::installed()
-            .into_iter()
-            .find(|(name, _)| *name == device.0)
-            .ok_or(Error::DeviceGone)?;
-        let driver = Driver::load(&clsid)?;
-        driver.init()?;
-        start(driver, &device.0, config, callback, slot)
+        start(load(&device.0)?, &device.0, config, callback, slot)
     }
+}
+
+/// Loads and starts up the driver called `name`; the caller holds the slot.
+fn load(name: &str) -> Result<Driver, Error> {
+    com_on_caller();
+    let (_, clsid) = ffi::installed()
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .ok_or(Error::DeviceGone)?;
+    let driver = Driver::load(&clsid)?;
+    driver.init()?;
+    Ok(driver)
+}
+
+/// One driver as [`Asio::devices`] lists it, loading no other.
+#[cfg(test)]
+pub(super) fn listed(name: &str) -> Result<DeviceInfo, Error> {
+    let _slot = OneStream::take()?;
+    describe(&load(name)?, name.into())
 }
 
 /// Makes an initialized driver's buffers for `config` and starts it calling `callback`.
