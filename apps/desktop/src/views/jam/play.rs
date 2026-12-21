@@ -226,6 +226,11 @@ impl Player {
         std::mem::replace(&mut self.ended, n) != n
     }
 
+    /// [`Self::engine_died`] will say so at its next ask.
+    pub fn engine_down(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| e.ended() != self.ended)
+    }
+
     /// Where the engine plays, while it plays (a device that isn't open never does).
     pub fn playing_at(&self) -> Option<f64> {
         let (at, on) = self.engine.as_ref()?.position();

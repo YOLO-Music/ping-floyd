@@ -555,8 +555,10 @@ impl JamView {
                 self.rec_landed(&mut takes);
                 let ended = !takes.is_empty() && takes.iter().all(|t| t.done);
                 // cut short (#1227, #1245): the song plays on, so the take goes on into new files, held by the engine
-                // until the device is back; each piece lands where it was played, a punch's up to its punch-out
-                let cut_short = self.transport.playing() && until.is_none_or(|u| self.now() < u);
+                // until the device is back; each piece lands where it was played, a punch's up to its punch-out.
+                // Not after an engine that died since this tick's check: the next stops the song and the take (#1281)
+                let cut_short =
+                    self.transport.playing() && !self.player.engine_down() && until.is_none_or(|u| self.now() < u);
                 match (ended, cut_short, self.song.clone(), self.dir.clone()) {
                     (true, true, Some(song), Some(dir)) => {
                         // a strip's pieces onto a new track all land on the one its first made
