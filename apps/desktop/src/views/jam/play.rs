@@ -187,7 +187,7 @@ impl Player {
         let vm = self.strips.as_ref()?.borrow();
         (vm.strips.iter().find(|s| s.low_latency))
             .or(vm.strips.first())
-            .map(|s| s.id.0.to_string())
+            .map(|s| s.arm.clone()) // the arms' key, not the id: an id arms nothing and the take is lost
     }
 
     /// The device the strips run on (its name), if one is picked.
@@ -356,6 +356,7 @@ mod tests {
             .clone();
         let strip = |id, low_latency| StripVm {
             id: pf_core::StripId(id),
+            arm: format!("arm-{id}"),
             low_latency,
             ..one.clone()
         };
@@ -368,9 +369,9 @@ mod tests {
         };
         assert_eq!(
             picks(vec![strip(1, false), strip(2, true), strip(3, true)]).as_deref(),
-            Some("2")
+            Some("arm-2")
         );
-        assert_eq!(picks(vec![strip(1, false), strip(2, false)]).as_deref(), Some("1"));
+        assert_eq!(picks(vec![strip(1, false), strip(2, false)]).as_deref(), Some("arm-1"));
         assert_eq!(picks(vec![]), None);
     }
 
