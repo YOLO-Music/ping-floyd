@@ -733,6 +733,8 @@ pub struct Mixer {
     held: (bool, bool, bool),
     /// A jam take is under way, and a Shared switch came during it: the device reopens when it ends.
     taking: (bool, bool),
+    /// The devices listed during the take: they count once it ends, so no strip changes its mic mid-take.
+    held_list: Option<Vec<AudioDevice>>,
     /// Frames per callback the device opens with. Saved under `buffer`.
     buffer: u32,
     /// The inputs (as listed) whose Windows device the user chose to run shared. Saved under `shared`.
@@ -829,6 +831,7 @@ impl Mixer {
             sent: Sent::default(),
             held: (false, false, false),
             taking: (false, false),
+            held_list: None,
             buffer_note: None,
             idle: None,
             call_let_go: false,
@@ -1323,7 +1326,6 @@ impl Mixer {
             | C::Closed
             | C::InCall(_)
             | C::Jam(_)
-            | C::Taking(_)
             | C::Measure
             | C::Retry
             | C::Sleep
@@ -1332,7 +1334,8 @@ impl Mixer {
             | C::TrackDelay(_)
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
-            C::Devices(_)
+            C::Taking(_)
+            | C::Devices(_)
             | C::DevicesFailed
             | C::Device(_)
             | C::Channel { .. }
@@ -1549,13 +1552,6 @@ impl Mixer {
             C::Jam(on) => {
                 self.call_let_go = false;
                 self.held.2 = on;
-                self.reopen().into_iter().collect()
-            }
-            C::Taking(on) => {
-                self.taking.0 = on;
-                if on || !std::mem::take(&mut self.taking.1) {
-                    return vec![];
-                }
                 self.reopen().into_iter().collect()
             }
             C::Measure => {

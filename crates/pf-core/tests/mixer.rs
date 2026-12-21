@@ -2606,6 +2606,46 @@ fn a_strip_on_the_default_input_follows_it() {
     assert_eq!(m.vm().strips[0].note, None);
 }
 
+/// #1375's review: a device plugged in (or the running one stopping) during a take changes nothing until the take ends.
+#[test]
+fn a_device_list_waits_for_the_takes_end() {
+    let st = MemStorage::default();
+    let mic = |id: &str, name: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 2, 2, None)
+    };
+    let (yeti, solo) = ("Microphone (Yeti)", "Analogue 1 + 2 (Scarlett Solo USB)");
+    st.set(
+        "inputs",
+        &json!([{ "id": "s1", "label": solo, "type": "guitar", "key": "g" }, { "id": "y1", "label": yeti }])
+            .to_string(),
+    );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(C::Devices(vec![mic("y1", yeti)]), &st);
+    m.sync();
+    m.apply(C::Taking(true), &st);
+    let both = vec![mic("y1", yeti), mic("s1", solo)];
+    assert_eq!(
+        m.apply(C::Devices(both.clone()), &st),
+        [],
+        "the guitar's strip never gets the Yeti"
+    );
+    assert_eq!(m.sync(), []);
+    let out = m.apply(C::Taking(false), &st);
+    assert_eq!(strips(&out)[0].input, EngineInput::Stereo(0), "{out:?}");
+    assert!(
+        out.iter()
+            .any(|c| matches!(c, EngineChange::Open(o) if o.label == solo))
+    );
+    // the device stopped: nothing opens under the take, so the jam room sees it closed and stops the take
+    m.apply(C::Taking(true), &st);
+    m.apply(C::DeviceProblem("It was unplugged".into()), &st);
+    assert_eq!(m.apply(C::Devices(both), &st), []);
+    let out = m.apply(C::Taking(false), &st);
+    assert!(out.iter().any(|c| matches!(c, EngineChange::Open(_))), "{out:?}");
+}
+
 /// Any pair, on a second device too: a strip's input there, and where friends play.
 #[test]
 fn a_strip_and_friends_take_any_pair_of_a_second_device() {

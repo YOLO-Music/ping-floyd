@@ -55,6 +55,22 @@ impl Mixer {
                 self.devices.get_or_insert_default();
                 vec![]
             }
+            MixerCommand::Taking(on) => {
+                self.taking.0 = on;
+                if on {
+                    return vec![];
+                }
+                let held = std::mem::take(&mut self.taking.1);
+                match self.held_list.take() {
+                    Some(list) => self.picker_command(MixerCommand::Devices(list), st), // it reopens too
+                    None if held => self.reopen(),
+                    None => vec![],
+                }
+            }
+            MixerCommand::Devices(list) if self.taking.0 => {
+                self.held_list = Some(list);
+                vec![]
+            }
             MixerCommand::Devices(list) => {
                 let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
                 self.devices = Some(list);
@@ -62,11 +78,7 @@ impl Mixer {
                 // one unplugged, or back
                 let now = self.strips.iter().map(|s| self.engine_strip(s).input);
                 let mut out = if now.eq(was) { vec![] } else { vec![self.layout()] };
-                if self.taking.0 && self.device.asked.is_some() {
-                    self.taking.1 = true; // a take under way keeps its device
-                } else {
-                    out.extend(self.reopen()); // and the device's channel counts are known now: open them
-                }
+                out.extend(self.reopen()); // and the device's channel counts are known now: open them
                 out
             }
             MixerCommand::StripDevice { strip, id } => self.pick_strip_device(strip, &id, st),
