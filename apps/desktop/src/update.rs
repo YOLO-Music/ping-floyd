@@ -148,6 +148,8 @@ pub struct UpdateBox {
     pub text: String,
     /// The button's label, if any.
     pub button: Option<&'static str>,
+    /// The release page, for a copy that can't update itself.
+    pub link: Option<String>,
 }
 
 impl UpdateBox {
@@ -162,7 +164,11 @@ impl UpdateBox {
             UpdateState::Ready { version } => (format!("Version {version} is ready."), Some("Restart to update")),
             UpdateState::Failed { reason, .. } => (format!("Couldn't update: {reason}"), Some("Check for updates")),
         };
-        Self { text, button }
+        let link = match state {
+            UpdateState::Failed { download, .. } => download.clone(),
+            _ => None,
+        };
+        Self { text, button, link }
     }
 }
 
@@ -194,6 +200,22 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
                 .bg(rgb(crate::palette::pal().row))
                 .on_click(move |_, w, cx| on_press(w, cx))
                 .child(label),
+        );
+    }
+    if let Some(url) = b.link {
+        col = col.child(
+            div()
+                .id("update-download")
+                .role(Role::Link)
+                .aria_label("Download from the release page")
+                .focusable()
+                .tab_stop(true)
+                .self_center()
+                .cursor_pointer()
+                .underline()
+                .text_color(rgb(crate::palette::pal().accent))
+                .on_click(move |_, _, cx| crate::platform::open_url(&url, cx))
+                .child("Download from the release page"),
         );
     }
     col
@@ -238,6 +260,13 @@ mod tests {
         assert_eq!(b[3].text, "Downloading the update… 42%");
         assert_eq!(b[4].text, "Version 1.2.3 is ready.");
         assert_eq!(b[5].text, "Couldn't update: offline");
+        assert_eq!(b[5].link, None);
+        let page = "https://github.com/YOLO-Music/ping-floyd/releases";
+        let cant = UpdateState::Failed {
+            reason: "this copy can't update itself".into(),
+            download: Some(page.into()),
+        };
+        assert_eq!(UpdateBox::of(&cant).link.as_deref(), Some(page));
     }
 
     #[test]
