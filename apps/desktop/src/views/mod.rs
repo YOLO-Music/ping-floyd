@@ -836,7 +836,12 @@ impl Shell {
                 }
                 self.jam.update(cx, |j, cx| j.event(e, cx));
             }
-            Event::Sound { url, .. } => self.board_play(url, cx),
+            // friends' sounds only while "Soundboard sounds from friends" is on; your own always play
+            Event::Sound { from, url, .. } => {
+                if self.room.me == Some(from) || self.notify_ui.core.switch(pf_core::notify::Switch::BoardSound) {
+                    self.board_play(url, cx);
+                }
+            }
             Event::Moved => {}
             Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
