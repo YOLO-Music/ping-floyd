@@ -18,7 +18,7 @@ use super::people::{avatar, font_family, next_midnight, now_ms, styled_name};
 use crate::me::avatar_from;
 use crate::palette::pal;
 use crate::widgets::MenuItem;
-use crate::widgets::a11y::{focus_ring, toggle};
+use crate::widgets::a11y::focus_ring;
 
 /// A dialog of ours that saves when it closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -714,14 +714,19 @@ impl Shell {
                     })),
                 )
             });
-        let daw =
-            toggle("show-daw", "Show the DAW you're in", me.status.show_daw).on_click(cx.listener(|s, _, _, cx| {
+        let daw = super::settings::switch(
+            "show-daw",
+            "Show the DAW you're in",
+            "",
+            me.status.show_daw,
+            Box::new(cx.listener(|s, _, _, cx| {
                 let st = s.my_status();
                 st.show_daw = !st.show_daw;
                 s.save_me();
                 s.send_status(false);
                 cx.notify();
-            }));
+            })),
+        );
         div()
             .id("profile-body")
             .flex()
