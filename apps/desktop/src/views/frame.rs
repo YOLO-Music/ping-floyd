@@ -236,6 +236,7 @@ impl Shell {
         let mut me_panel = div().flex().flex_col().bg(rgb(p.deep));
         if let Some(channel) = self.me_in_voice() {
             let mixer_btn = icon_btn("mixer", "sliders-vertical", "Mixer", None)
+                .debug_selector(|| "mixer-button".into())
                 .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx)));
             let leave_btn = icon_btn("leave-voice", "phone-off", "Leave voice", Some(true))
                 .on_click(cx.listener(|s, _, _, _| s.send_command(Command::SetVoice(None))));
@@ -314,6 +315,7 @@ impl Shell {
             // out of voice the mixer is opened from here (in voice, from the voice panel above)
             row = row.child(
                 icon_btn("mixer", "sliders-vertical", "Mixer", None)
+                    .debug_selector(|| "mixer-button".into())
                     .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx))),
             );
         }

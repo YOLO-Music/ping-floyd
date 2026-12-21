@@ -617,7 +617,11 @@ impl MixerWindow {
             );
         }
         self.auto_db = levels.auto_db;
-        let sent = if self.friends.call.muted { 0.0 } else { levels.call };
+        let sent = if self.friends.call.muted || self.friends.call.deafened {
+            0.0
+        } else {
+            levels.call
+        };
         self.master.feed(sent, now, calm);
         self.reduction = levels.protect_db;
         self.song_tick(now, calm);
@@ -762,8 +766,10 @@ pub(crate) fn lamp(
     on: bool,
     color: u32,
 ) -> gpui::Stateful<gpui::Div> {
+    let named = label.clone();
     div()
         .id(id)
+        .debug_selector(move || named)
         .role(Role::Switch)
         .aria_label(label)
         .aria_toggled(if on {
@@ -826,8 +832,10 @@ pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Sta
 }
 
 fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+    let named = label.clone();
     let chip = div()
         .id(id)
+        .debug_selector(move || named) // tests find it by its name
         .role(Role::Button)
         .aria_label(label)
         .focusable()

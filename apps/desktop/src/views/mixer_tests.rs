@@ -234,3 +234,60 @@ fn a_short_window_scrolls_rather_than_squashing_the_fader_under_open_settings(cx
     click(&mut v, "name-0");
     assert_eq!(fader(&mut v), full);
 }
+
+#[gpui::test]
+fn the_button_by_your_name_and_the_one_in_a_call_open_it_and_leaving_keeps_it(cx: &mut TestAppContext) {
+    let mut h = shell("mixer-button", false, cx);
+    cx.run_until_parked();
+    h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+    cx.run_until_parked();
+    let mut main = VisualTestContext::from_window(h.window.into(), cx);
+    for voice in [None, Some("general".to_owned())] {
+        h.room.send_modify(|r| r.call.voice.clone_from(&voice));
+        main.run_until_parked();
+        click(&mut main, "mixer-button");
+        let mixer = h.window.update(&mut main, |s, _, _| s.mixer_window.unwrap()).unwrap();
+        // joining or leaving a voice channel leaves the window as it is
+        h.room
+            .send_modify(|r| r.call.voice = voice.is_none().then(|| "general".into()));
+        main.run_until_parked();
+        assert!(mixer.update(&mut main, |_, _, _| ()).is_ok(), "{voice:?}");
+        h.room.send_modify(|r| r.call.voice.clone_from(&voice));
+        main.run_until_parked();
+        click(&mut main, "mixer-button");
+        assert!(mixer.update(&mut main, |_, _, _| ()).is_err(), "{voice:?}");
+    }
+    let _ = h.commands.try_recv();
+}
+
+#[gpui::test]
+fn a_muted_instrument_says_so_and_unmutes_and_the_x_removes_a_strip(cx: &mut TestAppContext) {
+    let h = shell("mixer-strip", false, cx);
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let add = C::AddInput {
+        id: String::new(),
+        label: String::new(),
+        low_latency: true,
+    };
+    m.apply(add, &st);
+    let strip = m.vm().strips[1].id;
+    m.apply(C::Mute { strip, on: true }, &st);
+    let (_vm, rx) = watch::channel(m.vm());
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    click(&mut v, "Unmute input 2");
+    click(&mut v, "Remove input 2");
+    let got: Vec<C> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+    assert!(got.contains(&C::Mute { strip, on: false }), "{got:?}");
+    assert!(got.contains(&C::Remove(strip)), "{got:?}");
+}
