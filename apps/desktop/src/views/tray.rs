@@ -186,12 +186,13 @@ impl Shell {
     }
 
     /// The window's close button (and ⌘W): `true` lets it close (and the app quit).
-    fn close_main(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn close_main(&mut self, cx: &mut Context<Self>) -> bool {
         let ready = matches!(self.update, UpdateState::Ready { .. });
         match on_close(self.prefs.close_quits, ready, self.room.call.voice.is_some()) {
             Close::Quit => return true,
             Close::Restart => self.updater.restart_to_update(),
             Close::Hide => {
+                self.riff_stop(cx); // a hidden window draws nothing: the rule in riff.rs can't see it
                 platform::hide_app(cx);
                 self.tray_hint(cx);
             }
