@@ -199,6 +199,12 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
             break; // it asked, but nothing moved: what came out is in time
         }
         run_through(task, chain)?;
+        if let Some((_, slot)) = (instances.iter().zip(&task.slots)).find(|(i, _)| i.silenced_blocks() > 0) {
+            return Err(format!(
+                "{} stopped working partway, so part of it is silent",
+                slot.name
+            ));
+        }
         // one whose latency changed after all (a model that loaded late): the whole file came out of time
         let asked = (instances.iter_mut()).fold(false, |asked, i| i.needs_reactivation() || asked);
         if !asked {

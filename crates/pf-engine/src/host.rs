@@ -1713,7 +1713,7 @@ fn load_vst3(bundle: &Path, class: &str, component: &[u8], controller: &[u8]) ->
         };
         plugin.set_state(&state).map_err(|e| e.to_string())?;
     }
-    Ok(Box::new(Vst3(plugin)))
+    Ok(Box::new(Vst3(plugin, Arc::default())))
 }
 
 #[cfg(target_os = "macos")]
@@ -1727,7 +1727,7 @@ fn load_au(kind: u32, sub: u32, maker: u32, state: &[u8]) -> Result<Box<dyn Inst
         };
         plugin.set_state(&state).map_err(|e| e.to_string())?;
     }
-    Ok(Box::new(crate::insert::Au(plugin)))
+    Ok(Box::new(crate::insert::Au(plugin, Arc::default())))
 }
 
 #[cfg(not(target_os = "macos"))]

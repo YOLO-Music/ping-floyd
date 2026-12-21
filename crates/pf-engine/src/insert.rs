@@ -2,8 +2,8 @@
 //! [`Insert`], wrapped so the crash marker in shared memory names the instance while it runs.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{Relaxed, Release};
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 use pf_audio::{Insert, Planar, SampleRate};
 use pf_plugins::{Plugin, PluginState, Processor};
@@ -23,6 +23,8 @@ pub(crate) trait Instance {
     fn offline(&mut self) {}
     /// It asked to be set up again (its latency or buses changed) since the last look.
     fn needs_reactivation(&mut self) -> bool;
+    /// Blocks its processors put out as silence because the plug-in failed, since it loaded.
+    fn silenced_blocks(&self) -> u64;
     /// Its state, if it keeps one.
     fn state(&self) -> Option<PluginState>;
     /// Opens its editor window.
@@ -30,16 +32,14 @@ pub(crate) trait Instance {
 }
 
 /// A processor's insert, its latency as the instance reports it now.
-fn insert<P: Run + 'static>(processor: P, latency: u32, token: Arc<()>) -> Box<dyn Insert> {
-    Box::new(PluginInsert::new(
-        processor,
-        Arc::new(AtomicUsize::new(latency as usize)),
-        token,
-    ))
+fn insert<P: Run + 'static>(processor: P, latency: u32, token: Arc<()>, silenced: &Arc<AtomicU64>) -> Box<dyn Insert> {
+    let mut insert = PluginInsert::new(processor, Arc::new(AtomicUsize::new(latency as usize)), token);
+    insert.silenced = Arc::clone(silenced);
+    Box::new(insert)
 }
 
-/// A VST3 plug-in.
-pub(crate) struct Vst3(pub(crate) Plugin);
+/// A VST3 plug-in, and its [`Instance::silenced_blocks`].
+pub(crate) struct Vst3(pub(crate) Plugin, pub(crate) Arc<AtomicU64>);
 
 impl Instance for Vst3 {
     fn offline(&mut self) {
@@ -51,11 +51,15 @@ impl Instance for Vst3 {
             .0
             .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
             .map_err(|e| e.to_string())?;
-        Ok(insert(processor, self.0.latency_frames(), token))
+        Ok(insert(processor, self.0.latency_frames(), token, &self.1))
     }
 
     fn needs_reactivation(&mut self) -> bool {
         self.0.take_restart_flags().needs_reactivation()
+    }
+
+    fn silenced_blocks(&self) -> u64 {
+        self.1.load(Relaxed)
     }
 
     fn state(&self) -> Option<PluginState> {
@@ -69,7 +73,7 @@ impl Instance for Vst3 {
 
 /// An Audio Unit (Mac).
 #[cfg(target_os = "macos")]
-pub(crate) struct Au(pub(crate) pf_plugins::mac::AuPlugin);
+pub(crate) struct Au(pub(crate) pf_plugins::mac::AuPlugin, pub(crate) Arc<AtomicU64>);
 
 #[cfg(target_os = "macos")]
 impl Instance for Au {
@@ -78,11 +82,15 @@ impl Instance for Au {
             .0
             .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
             .map_err(|e| e.to_string())?;
-        Ok(insert(processor, self.0.latency_frames(), token))
+        Ok(insert(processor, self.0.latency_frames(), token, &self.1))
     }
 
     fn needs_reactivation(&mut self) -> bool {
         self.0.take_restart_flags().needs_reactivation()
+    }
+
+    fn silenced_blocks(&self) -> u64 {
+        self.1.load(Relaxed)
     }
 
     fn state(&self) -> Option<PluginState> {
@@ -126,11 +134,19 @@ impl Insert for Marked {
 /// failed block is silence).
 pub(crate) trait Run: Send {
     fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error>;
+    /// Blocks it put out as silence because the plug-in failed.
+    fn silenced(&self) -> u64 {
+        0
+    }
 }
 
 impl Run for Processor {
     fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error> {
         self.process(input, output)
+    }
+
+    fn silenced(&self) -> u64 {
+        self.silenced_blocks()
     }
 }
 
@@ -138,6 +154,10 @@ impl Run for Processor {
 impl Run for pf_plugins::mac::AuProcessor {
     fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error> {
         self.process(input, output)
+    }
+
+    fn silenced(&self) -> u64 {
+        self.silenced_blocks()
     }
 }
 
@@ -156,6 +176,8 @@ pub(crate) struct PluginInsert<P> {
     ring: Vec<f32>,
     pos: usize,
     bypassed: bool,
+    /// Counts the processor's failed blocks.
+    silenced: Arc<AtomicU64>,
     _token: Arc<()>,
 }
 
@@ -168,6 +190,7 @@ impl<P> PluginInsert<P> {
             latency,
             pos: 0,
             bypassed: false,
+            silenced: Arc::default(),
             _token: token,
         }
     }
@@ -188,7 +211,9 @@ impl<P: Run> Insert for PluginInsert<P> {
         r_in[..n].copy_from_slice(r);
         // An error leaves what the plug-in wrote; nothing to log from here (ADR-032).
         let mut outs = [l, r];
+        let before = self.processor.silenced();
         let _ = self.processor.run(&[&l_in[..n], &r_in[..n]], &mut outs);
+        (self.silenced).fetch_add(self.processor.silenced() - before, Relaxed);
         // Soft bypass (pf_audio::Insert): the plug-in still ran, so its tails die out, but the block is the dry
         // input delayed by the plug-in's latency, so bypassing never moves the strip's timing.
         let [l, r] = outs;
@@ -271,7 +296,7 @@ impl TestInstance {
                 }
             }
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
-            "abort" | "echo" | "latency" | "late" | "hang-audio" | "hang-editor" | "modal" => {}
+            "abort" | "echo" | "latency" | "late" | "fails" | "hang-audio" | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -303,6 +328,10 @@ impl Instance for TestInstance {
                 _token: token,
             }),
         })
+    }
+
+    fn silenced_blocks(&self) -> u64 {
+        u64::from(self.class == "fails") // from its first block
     }
 
     fn needs_reactivation(&mut self) -> bool {

@@ -2283,6 +2283,7 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
             one("no-such"),
             off,
             one("late"),
+            one("fails"),
         ],
     });
     let pid = client.engine_pid();
@@ -2307,6 +2308,10 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     let [l, _] = (jam.rack(5).unwrap().render(&step, 0, &dir, &never)).unwrap().unwrap();
     assert_eq!((l.len(), l[0], l[100]), (10_000, 64.0, 164.0));
 
+    assert_eq!(
+        run(6, 0, &never).unwrap_err(),
+        "fails stopped working partway, so part of it is silent"
+    );
     assert_eq!(run(1, 0, &never).unwrap_err(), "a plug-in crashed");
     assert!(run(3, 0, &never).unwrap_err().starts_with("no-such won't load"));
 
