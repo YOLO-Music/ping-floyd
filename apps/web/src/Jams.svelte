@@ -11,6 +11,7 @@
   import Icon from './Icon.svelte';
 
   const jam = $derived(core.jam);
+  const chatOf = (id) => core.chat.songs.find((c) => c.name === `jam:${id}`);
   let name = $state('');
   let sheet = $state(null); // a phone's song sheet: the song
   const ago = (ms) => new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
@@ -40,7 +41,7 @@
         <li class="song-li" use:longpress={() => ui.phone && (sheet = s)}>
           <button class="song-row" class:news={s.news} onclick={() => send('jam', { Open: s.id })}>
             <Icon name="music" />
-            <span class="song-name">{s.name}{#if s.news}<i class="new-dot" role="img" aria-label="Changed since you looked"></i>{/if}</span>
+            <span class="song-name">{s.name}{#if chatOf(s.id)?.mentions}<span class="badge">{chatOf(s.id).mentions}</span>{/if}{#if s.news || chatOf(s.id)?.unread}<i class="new-dot" role="img" aria-label={s.news ? 'Changed since you looked' : 'Unread messages'}></i>{/if}</span>
             <span class="hint">{s.by} · {s.tracks} {s.tracks === 1 ? 'track' : 'tracks'} · {ago(s.changed)}</span>
             <Icon name="chevron-right" />
           </button>

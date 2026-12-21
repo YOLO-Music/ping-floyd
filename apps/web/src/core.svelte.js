@@ -84,7 +84,7 @@ function onEvent({ t, c }) {
 // on its way to Discord's page (the button stays busy while the page goes)
 // `dialog` is the account dialog ('in' | 'manage' | null), `ask` the core's yes/no question ('addRooms' | 'removeSecrets',
 // with `someStay`), `recovery` the code to show once.
-export const signin = $state({ error: '', notListed: '', going: false, dialog: null, ask: null, someStay: false, recovery: null });
+export const signin = $state({ error: '', notListed: '', going: false, dialog: null, ask: null, someStay: false, recovery: null, card: null });
 // the account's settings came down: the page reloads once the account is idle (after its toast, which waits for the reload)
 let reloading = false;
 // back from Discord: the flow to finish once the account's launch is done (a launch that reloads carries it over)
@@ -176,7 +176,14 @@ export async function start() {
   chain.set({ trim: mixer.auto ? 0 : mixer.trim, pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, send: mixer.send, sink: localStorage.outId ?? '' });
   app.setSpeaker(iphone && speaker.on);
   refreshLater();
+  app.setNoise(mixer.noise);
   app.setInputDevice(localStorage.micId ?? '');
+  // an unplugged mic mid-call: take the one the browser falls back to, and say so (its track ends a moment after)
+  navigator.mediaDevices?.addEventListener('devicechange', () =>
+    setTimeout(async () => {
+      if (app.micLost() && (await setInputDevice(localStorage.micId ?? ''))) notice("Your microphone isn't plugged in: using the default one.");
+    }, 300)
+  );
   app.setOutputDevice(localStorage.outId ?? '');
   // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
   addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
@@ -245,6 +252,7 @@ export const mixer = $state({
   gate: localStorage.gate === 'on',
   threshold: num('threshold', -50, -100, 0),
   protect: localStorage.protect !== 'off',
+  noise: localStorage.noise !== 'off',
   /** Protect's gain reduction now (dB, 0 or less) and why a worklet didn't load ('' when it did); Hear and Solo are never kept (feedback) */
   reduction: 0,
   gateError: '',
@@ -274,8 +282,9 @@ export function setRider(db) {
 /** The mixer's own settings, each kept and applied live (the graph in mic-chain.js; none of them rebuilds the sent track). */
 export function setMix(patch) {
   Object.assign(mixer, patch);
-  for (const [k, v] of Object.entries(patch)) if (['gate', 'protect', 'send'].includes(k)) put(k, v ? 'on' : 'off'); else if (['pan', 'threshold'].includes(k)) put(k, v);
+  for (const [k, v] of Object.entries(patch)) if (['gate', 'protect', 'send', 'noise'].includes(k)) put(k, v ? 'on' : 'off'); else if (['pan', 'threshold'].includes(k)) put(k, v);
   chain.set({ pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, listen: mixer.listen, solo: mixer.solo, send: mixer.send });
+  if ('noise' in patch) app.setNoise(mixer.noise).then(() => chain.sync(), (e) => notice(`Microphone: ${e?.message || e}`));
 }
 /** The mic's RMS now, 0 to 1, after the gain (what the auto level rides). */
 export const micRms = () => chain.level().rms;
