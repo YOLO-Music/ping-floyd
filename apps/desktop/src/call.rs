@@ -124,8 +124,9 @@ struct Tap {
     left: Option<Instant>,
 }
 
-/// After a call, the mic may still hold a friend's last words with nothing to cancel them: a riff is silent this long.
-const ECHO_TAIL: Duration = Duration::from_millis(300);
+/// After a call, the mic may still hold a friend's last words with nothing to cancel them: a riff is silent this
+/// long (a Bluetooth speaker plays a good part of a second late).
+const ECHO_TAIL: Duration = Duration::from_secs(1);
 
 impl Bus {
     fn new(reader: impl Ring + 'static, muted: Arc<AtomicBool>) -> Self {
