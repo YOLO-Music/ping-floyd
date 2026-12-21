@@ -529,6 +529,11 @@ try {
   check('Adjust: a chip that closes and opens the settings (Auto level, Pan, Gate, Solo) under Trim', await a.until(`return $('.mixer .chip[aria-controls=adjust]').getAttribute('aria-expanded') === 'false' && !$('.mixer #pan')`));
   await a.evaluate(`${mxChip('Adjust')}.click()`);
   check('Adjust: opens them again', await a.until(`return !!$('.mixer #pan') && !!$('.mixer #adjust')`));
+  const swapsNoise = await a.evaluate(`return __swaps`);
+  await mxPress('Noise suppression');
+  check('Noise suppression: off for an instrument, kept; the mic is opened again and the voice keeps flowing', (await a.until(`return localStorage.noise === 'off'`)) && (await mxPressed('Noise suppression')) === 'false' && (await flow(b)).recv > 50, String(swapsNoise));
+  await mxPress('Noise suppression');
+  await a.until(`return localStorage.noise === 'on'`);
   const swapsSend = await a.evaluate(`return __swaps`);
   await mxPress('Send');
   check('Send: off keeps the mic from friends (the sent track swaps to the silent graph), kept, and says Hear still plays it', (await a.until(`return localStorage.send === 'off' && __swaps > ${swapsSend} && $('.mixer .card[aria-label=Voice] .hint:last-child')?.textContent.startsWith('Send is off')`)) && (await mxPressed('Send')) === 'false');
@@ -787,6 +792,12 @@ try {
   const swh = await a.evaluate(`const r = await fetch('/sw.js'); return r.headers.get('cache-control') + ' ' + (r.headers.get('content-type') ?? '')`);
   check('/sw.js is served no-cache as JavaScript', /no-cache.*javascript/.test(swh), swh);
   check('away with permission: a browser notification (no toast)', await a.until(`return __notes.some((n) => /bob in #general/.test(n.title) && n.body === 'again') && !$('.toast-card')`), await a.evaluate(`return JSON.stringify(__notes)`));
+  await more('Notifications');
+  await a.until(`return !!$('.sheet .sheet-title')`);
+  await a.evaluate(`$$('.sheet .chip').find((c) => /Send a test notification/.test(c.textContent)).click()`);
+  check('Send a test notification shows one', await a.until(`return __notes.some((n) => n.body === 'Notifications work.')`), await a.evaluate(`return JSON.stringify(__notes)`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
   await a.evaluate(`navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open', target: { kind: 'channel', to: 'general' } } }))`);
   check('a click on a system notification (the worker message) opens its channel', await a.until(`return $('.tab[aria-current]').textContent === 'Chat'`));
   // mute the room for an hour: no more alerts, the title goes amber, Unmute puts it back
@@ -840,6 +851,19 @@ try {
 
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
+  await a.evaluate(`$('[aria-label="Join another room"]').click()`);
+  check('leaving a room mid-call asks first', await a.until(`return /^Leave .+\\?$/.test($('dialog.sheet h2')?.textContent ?? '') && /leave the call too/.test($('dialog.sheet').textContent)`), await a.evaluate(`return $('dialog.sheet')?.textContent ?? 'no sheet'`));
+  await a.evaluate(`$$('dialog.sheet button').find((x) => x.textContent.trim() === 'Stay').click()`);
+  check('…and Stay keeps you in the room and the call', await a.until(`return !$('.sheet') && !!$('.voice-bar') && !$('.join-card')`));
+
+  // the mic is unplugged mid-call (CDP has no unplugging: its track is stopped, then the devices "change")
+  await a.evaluate(`const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.__mics = []; navigator.mediaDevices.getUserMedia = async (c) => { const s = await gum(c); window.__mics.push(s); return s; }; const sel = window.__mics`);
+  await a.evaluate(`$('.voice-bar .leave').click()`);
+  await a.until(`return !$('.voice-bar .leave')`);
+  await a.evaluate(`$('.voice-card .join-voice').click()`);
+  await a.until(`return __mics.length === 1 && !!$('.voice-bar .leave')`, 15000);
+  await a.evaluate(`__mics[0].getTracks().forEach((t) => t.stop()); navigator.mediaDevices.dispatchEvent(new Event('devicechange'))`);
+  check('an unplugged mic mid-call: another one is opened and it says so', await a.until(`return __mics.length === 2 && __mics[1].getTracks()[0].readyState === 'live' && /isn't plugged in/.test(document.body.textContent)`, 10000), await a.evaluate(`return __mics.length + ' ' + ($('.toast')?.textContent ?? '')`));
 
   // --- Jams (#1125): songs, scheduled jams, a song's mix; Room settings for an admin ---
   const { client } = createRequire(import.meta.url)('../../../server/test-client.js');
@@ -884,10 +908,36 @@ try {
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
   await a.tap('.transport button.primary');
-  check('Play: the mix plays and the playhead moves', await a.until(`return $('.transport button.primary').getAttribute('aria-label') === 'Pause' && parseFloat($('.playhead').value) > 0.3`, 12000), await a.evaluate(`return [$('.transport button.primary').getAttribute('aria-label'), $('.playhead').value, $('.lcd').textContent, $('.song .warn')?.textContent].join(' | ')`));
+  check('Play: the mix plays and the playhead moves', await a.until(`return $('.transport button.primary').getAttribute('aria-label') === 'Pause' && parseFloat($('.playhead').ariaValueNow) > 0.3`, 12000), await a.evaluate(`return [$('.transport button.primary').getAttribute('aria-label'), $('.playhead').value, $('.lcd').textContent, $('.song .warn')?.textContent].join(' | ')`));
   await a.tap('.transport button.primary');
-  const held = await a.evaluate(`const v = $('.playhead').value; await new Promise((r) => setTimeout(r, 600)); return [$('.transport button.primary').getAttribute('aria-label'), v === $('.playhead').value]`);
+  const held = await a.evaluate(`const v = $('.playhead').ariaValueNow; await new Promise((r) => setTimeout(r, 600)); return [$('.transport button.primary').getAttribute('aria-label'), v === $('.playhead').ariaValueNow]`);
   check('Pause: the playhead stays where it was', held[0] === 'Play' && held[1], held.join());
+  // the timeline, to look and listen: a lane per track, its takes with waveforms, solo, loop, click, the bar and beat
+  const home = "$('.playhead').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))";
+  check('timeline: the take is a region on its lane with a waveform; the ruler numbers the bars', await a.until(`const p = $('.lane .region svg path'); return !!p && p.getAttribute('d').length > 50 && $$('.ruler .num').length >= 4 && !!$('.region-name')`, 15000), await a.evaluate(`return $('.lane')?.innerHTML.slice(0, 200)`));
+  await click(a, '[aria-label="Solo Bass"]');
+  await a.evaluate(`${home}; for (const shiftKey of [true, false]) $('.playhead').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey, bubbles: true }))`);
+  check('timeline: Solo presses; Shift + → is a bar and → a beat, the display says 2.2', await a.until(`return $('[aria-label="Solo Bass"]').ariaPressed === 'true' && $('.barbeat').textContent === '2.2' && $('.playhead').ariaValueText === 'bar 2 beat 2'`), await a.evaluate(`return $('.barbeat').textContent`));
+  await click(a, '[aria-label="Solo Bass"]');
+  await click(a, '[aria-label=Loop]');
+  check('timeline: Loop turns on, its brace on the ruler, kept for this song', await a.until(`return !!$('.brace.on') && Object.keys(localStorage).some((k) => k.startsWith('jamLoop:'))`));
+  await click(a, '[aria-label=Click]');
+  await a.evaluate(home);
+  const beeps = await a.evaluate(`return __oscn`);
+  await a.tap('.transport button.primary');
+  check('timeline: with Click on, Play schedules the metronome', await a.until(`return __oscn >= ${beeps} + 4`, 12000), String(beeps));
+  await a.tap('.transport button.primary');
+  await click(a, '[aria-label=Click]');
+  await click(a, '[aria-label=Loop]');
+  await a.evaluate(home);
+  await a.shot('web-phone-song');
+  await a.evaluate(`$('.playhead').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`); // a beat in, for the marker below
+  check('timeline: nothing to record with, and the page is no wider than the phone', await a.evaluate(`return !$$('.song button').some((x) => /^(Record|Import|Export|Punch)/.test(x.getAttribute('aria-label') ?? x.textContent.trim())) && document.documentElement.scrollWidth <= innerWidth`));
+  await click(a, '.jam-voice button');
+  check("the song's own voice: Join puts you in it, named after the song, and says who's there", await a.until(`return /In it: ann/.test($('.jam-voice').textContent) && $('.jam-voice button').getAttribute('aria-pressed') === 'true' && !!$('.voice-bar .leave') && !!$('.song')`, 15000), await a.evaluate(`return $('.jam-voice')?.textContent`));
+  await a.shot('web-phone-song-voice');
+  await click(a, '.jam-voice button');
+  check('…and Leave takes you out', await a.until(`return !$('.voice-bar .leave') && /Talk while you listen/.test($('.jam-voice')?.textContent ?? '')`, 10000));
   check('the transport and the playhead are finger-sized', await a.evaluate(`return $$('.transport button, .playhead').every((e) => e.getBoundingClientRect().height >= 44)`));
   await fill(a, '.song-chat input', 'nice bass');
   await a.evaluate(`$('.song-chat button[type=submit]').click()`);
@@ -920,9 +970,9 @@ try {
   await click(a, '[aria-label="Rename Marker 1"]');
   await noteSend('Chorus');
   check('Markers: rename', await a.until(`return /Chorus/.test($('.marker')?.textContent ?? '')`, 10000));
-  await a.evaluate(`const r = $('.playhead'); r.value = 0; r.dispatchEvent(new Event('change', { bubbles: true }))`);
+  await a.evaluate(`$('.playhead').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))`);
   await click(a, '.marker .chip');
-  check('Markers: tapping one moves the playhead to it', await a.until(`return parseFloat($('.playhead').value) > 0`));
+  check('Markers: tapping one moves the playhead to it', await a.until(`return parseFloat($('.playhead').ariaValueNow) > 0`));
   await click(a, '[aria-label="Delete Chorus"]');
   check('Markers: delete asks first', await a.evaluate(`return /Delete Chorus\?/.test($('.notes .confirm-bar')?.textContent ?? '')`));
   await clickText(a, '.notes .confirm-bar button', 'Delete');
@@ -930,15 +980,29 @@ try {
   await click(a, '.note .chips-row button:nth-last-child(1)');
   await clickText(a, '.notes .confirm-bar button', 'Delete');
   check('Notes: delete asks first, then it goes', await a.until(`return !$('.note') && /No open notes/.test($('.notes').textContent)`, 10000));
+  await kim.send({ t: 'jam', do: 'comment', song: fixture.id, at: 0, text: 'kim says louder' });
+  check("Notes: an admin can edit and delete someone else's note", await a.until(`return /kim says louder/.test($('.note')?.textContent ?? '') && ['Edit', 'Delete'].every((w) => $$('.note .chips-row button').some((x) => x.textContent.trim() === w))`, 10000), await a.evaluate(`return $('.note')?.textContent ?? 'no note'`));
+  await click(a, '.note .chips-row button:nth-last-child(1)');
+  await clickText(a, '.notes .confirm-bar button', 'Delete');
+  await a.until(`return !$('.note')`, 10000);
   await click(a, '.song-head button');
   check('Back again: Close, the list is back', await a.until(`return !!$('.songs') && !$('.song')`));
+  await kim.send({ t: 'chat', channel: `jam:${fixture.id}`, text: 'listen to this @ann' });
+  const fixtureRow = "$$('.song-li').find((l) => l.textContent.includes('Fixture'))";
+  check("a song's unread chat shows in the list, with the count of your mentions", await a.until(`const r = ${fixtureRow}; return r.querySelector('.badge')?.textContent === '1' && !!r.querySelector('[aria-label="Unread messages"], [aria-label="Changed since you looked"]')`, 10000), await a.evaluate(`return ${fixtureRow}.textContent`));
+  await a.evaluate(`${fixtureRow}.querySelector('.more').click()`);
+  await a.until(`return !!$('.sheet .rows button')`);
+  await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim() === 'Open').click()`);
+  await a.until(`return !!$('.song')`, 10000);
+  await a.evaluate(`$('.song-head button').click()`);
+  check('…and opening the song reads it', await a.until(`const r = ${fixtureRow}; return !!r && !r.querySelector('.badge')`, 10000), await a.evaluate(`return ${fixtureRow}?.textContent`));
   // a `jam:<song>@<bar>` link in a text channel opens that song with the playhead at the bar
   await a.evaluate(`$$('.tabs .tab')[0].click()`);
   await a.until(`return !!$('.composer textarea')`);
   await a.evaluate(`const i = $('.composer textarea'); i.value = 'listen jam:${fixture.id}@2 please'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   check('jam link: the message shows an "Open at bar 2" chip', await a.until(`return $$('.msg .chip').some((c) => c.textContent.trim() === 'Open at bar 2')`, 10000));
   await a.evaluate(`$$('.msg .chip').find((c) => c.textContent.trim() === 'Open at bar 2').click()`);
-  check('jam link: tapping it opens the song on the Jams tab with the playhead at bar 2 (100 bpm: 2.4 s)', await a.until(`return !!$('.song') && Math.abs(parseFloat($('.playhead').value) - 2.4) < 0.1`, 15000), await a.evaluate(`return $('.playhead')?.value ?? 'no song'`));
+  check('jam link: tapping it opens the song on the Jams tab with the playhead at bar 2 (100 bpm: 2.4 s)', await a.until(`return !!$('.song') && Math.abs(parseFloat($('.playhead').ariaValueNow) - 2.4) < 0.1`, 15000), await a.evaluate(`return $('.playhead')?.value ?? 'no song'`));
   await click(a, '.song-head button');
   // scheduled jams: a phone schedules, a computer answers
   await click(a, '.schedule h3 button');
@@ -1052,6 +1116,12 @@ try {
   // --- Settings (#1003) ---
   await more('Settings');
   check('⋯ → Settings: profile, appearance, audio and notifications, as segments, chips and swatches (no dropdown)', await a.until(`const t = $('.sheet')?.textContent ?? ''; return /Profile/.test(t) && /Appearance/.test(t) && /Audio/.test(t) && !$('.sheet select') && $$('.sheet .theme-chip').length === 8`));
+  await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.includes("What's new")).click()`);
+  check("Settings: What's new opens the release notes any time", await a.until(`return $$('dialog.sheet .whats-new-rel .notes li').length > 0`, 10000), await a.evaluate(`return $('dialog.sheet')?.textContent.slice(0, 200)`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await more('Settings');
+  await a.until(`return !!$('.theme-chip')`);
   check('no Check for updates, Host or zoom in the browser', await a.evaluate(`return !/Check for updates|Host|Zoom/.test($('.sheet').textContent)`));
   await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Light')).click()`);
   check('Light theme: the page repaints and the choice is kept (localStorage.theme)', await a.until(`return localStorage.theme === 'light' && document.documentElement.style.getPropertyValue('--bg') === '#ffffff' && getComputedStyle(document.body).backgroundColor !== 'rgb(30, 31, 34)'`));
@@ -1379,6 +1449,12 @@ try {
   check('release page: its CSP lets only GitHub\'s API and raw text out', await st.evaluate(`return /connect-src 'self' https:\\/\\/api.github.com https:\\/\\/raw.githubusercontent.com/.test($('meta[http-equiv]').content) && !/unsafe-inline/.test($('meta[http-equiv]').content)`));
 
   // a room's menu in the rail and a voice channel's in the drawer: a long press, a bottom sheet
+  // the song's voice was left: back in the Lounge for the menus below
+  await a.evaluate(`$$('.tabs .tab')[1].click()`);
+  await a.until(`return !!$('.voice-card .join-voice')`);
+  await a.evaluate(`$('.voice-card .join-voice').click()`);
+  await a.until(`return !!$('.voice-bar .leave')`, 15000);
+  await a.evaluate(`$$('.tabs .tab')[0].click()`);
   await a.tap('.menu-btn');
   await a.until(`return !!$('.drawer.open')`);
   const hold = async (sel) => {
@@ -1671,7 +1747,7 @@ try {
   await d.go(NSITE);
   check(
     'a private server, signed out: Sign in with Discord (blurple) leads, the room fields folded under "Join a room another way"',
-    await d.until(`const b = $('.discord-btn'); return b && getComputedStyle(b).backgroundColor === 'rgb(88, 101, 242)' && !$('.join-card input') && $$('.join-card button').map((x) => x.textContent.trim()).join() === 'Sign in with Discord,Join a room another way'`, 15000)
+    await d.until(`const b = $('.discord-btn'); return b && getComputedStyle(b).backgroundColor === 'rgb(88, 101, 242)' && !$('.join-card input') && $$('.join-card button').map((x) => x.textContent.trim()).join() === 'Sign in with Discord,Join a room another way,Sign in with a username'`, 15000)
   );
   await d.shot('web-signin');
   await d.tap('.who .text-link');
