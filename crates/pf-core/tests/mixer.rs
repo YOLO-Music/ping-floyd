@@ -2646,6 +2646,45 @@ fn a_device_list_waits_for_the_takes_end() {
     assert!(out.iter().any(|c| matches!(c, EngineChange::Open(_))), "{out:?}");
 }
 
+/// #1375's review: of two mics alike, "2- …" is the other one, not the first come back.
+#[test]
+fn two_mics_alike_are_told_apart() {
+    let st = MemStorage::default();
+    let mic = |id: &str, name: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 2, 2, None)
+    };
+    let (one, two) = ("Microphone (USB Audio Device)", "Microphone (2- USB Audio Device)");
+    let load = |id: &str| {
+        st.set("inputs", &json!([{ "id": id, "label": one }]).to_string());
+        let mut m = Mixer::load(&st);
+        m.apply(C::Shown, &st);
+        m
+    };
+    // the first is unplugged: the second was beside it, so it isn't it
+    let mut m = load("a");
+    m.apply(C::Devices(vec![mic("a", one), mic("b", two)]), &st);
+    m.apply(C::Devices(vec![mic("b", two)]), &st);
+    assert!(m.vm().strips[0].note.as_ref().unwrap().contains("isn't plugged in"));
+    // two could be it: neither is taken
+    let three = "Microphone (3- USB Audio Device)";
+    m.apply(C::Devices(vec![mic("b", two), mic("c", three)]), &st);
+    assert!(m.vm().strips[0].note.is_some());
+    // an unknown id (another computer's settings): its exact name, though "2- …" is longer
+    let mut m = load("gone");
+    m.apply(C::Devices(vec![mic("b", two), mic("a", one)]), &st);
+    let vm = m.vm();
+    assert_eq!(vm.strips[0].note, None);
+    assert_eq!(vm.devices.iter().find(|d| d.picked).map(|d| d.id.as_str()), Some("a"));
+    // alone under a new number: it came back
+    let mut m = load("gone");
+    let out = m.apply(C::Devices(vec![mic("b", two)]), &st);
+    assert!(
+        out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.label == two)),
+        "{out:?}"
+    );
+}
+
 /// Any pair, on a second device too: a strip's input there, and where friends play.
 #[test]
 fn a_strip_and_friends_take_any_pair_of_a_second_device() {

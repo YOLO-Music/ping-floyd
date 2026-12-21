@@ -73,6 +73,12 @@ impl Mixer {
             }
             MixerCommand::Devices(list) => {
                 let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
+                let inputs: Vec<_> = list.iter().filter(|d| d.inputs > 0).collect();
+                for (a, b) in inputs.iter().flat_map(|a| inputs.iter().map(move |b| (a, b))) {
+                    if a.id != b.id && unnumbered(&a.name) == unnumbered(&b.name) {
+                        self.twins.insert((a.name.clone(), b.id.clone()));
+                    }
+                }
                 self.devices = Some(list);
                 self.aux_back(st);
                 // one unplugged, or back
@@ -241,16 +247,21 @@ impl Mixer {
         out
     }
 
-    /// The listed input device `id` or `label` names: by id, else by the longest name in the label (a browser's label
-    /// adds to it, and a replugged one can come back as "2- …" on a new id).
+    /// The listed input device `id` or `label` names: by id, else by its name, else the only one named so but for the
+    /// number Windows gives a replugged one ("2- …", on a new id), unless it was connected beside the missing one.
     fn find_input(&self, id: &str, label: &str) -> Option<&AudioDevice> {
-        let inputs = || self.listed().iter().filter(|d| d.inputs > 0);
-        let label = plain(label);
-        inputs().find(|d| !id.is_empty() && d.id == id).or_else(|| {
-            inputs()
-                .filter(|d| !d.name.is_empty() && label.contains(&plain(&d.name)))
-                .max_by_key(|d| d.name.len())
-        })
+        let inputs = || self.listed().iter().filter(|d| d.inputs > 0 && !d.name.is_empty());
+        let exact = || inputs().filter(|d| names(label, &d.name)).max_by_key(|d| d.name.len());
+        let again = || {
+            let bare = unnumbered(label);
+            let mut like = inputs().filter(|d| names(&bare, &unnumbered(&d.name)));
+            let beside = |d: &AudioDevice| (self.twins.iter()).any(|(name, id)| *id == d.id && names(label, name));
+            like.next().filter(|d| like.next().is_none() && !beside(d))
+        };
+        (self.listed().iter())
+            .find(|d| d.inputs > 0 && !id.is_empty() && d.id == id)
+            .or_else(exact)
+            .or_else(again)
     }
 
     /// The listed device a strip on a device asks for.
@@ -467,18 +478,14 @@ impl Mixer {
     }
 }
 
-/// A device's name to compare: without case, a browser's "Default - " and the number Windows puts before a device it
-/// saw on another port ("Microphone (2- Scarlett Solo USB)").
-fn plain(name: &str) -> String {
-    let n = name.to_lowercase();
-    let n = n
-        .trim_start_matches("default - ")
-        .trim_start_matches("communications - ");
-    let numbered = n.split_once('(').and_then(|(kind, own)| {
+/// A device's name without the number Windows puts before a device it saw on another port ("Microphone (2- Scarlett Solo
+/// USB)").
+fn unnumbered(name: &str) -> String {
+    let numbered = name.split_once('(').and_then(|(kind, own)| {
         let (digits, rest) = own.split_once("- ")?;
         (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{kind}({rest}"))
     });
-    numbered.unwrap_or_else(|| n.to_owned())
+    numbered.unwrap_or_else(|| name.to_owned())
 }
 
 /// Saved on the system's default input (today's "default"), so it follows it.

@@ -735,6 +735,9 @@ pub struct Mixer {
     taking: (bool, bool),
     /// The devices listed during the take: they count once it ends, so no strip changes its mic mid-take.
     held_list: Option<Vec<AudioDevice>>,
+    /// Devices whose names differ only by Windows' number, seen connected together: (a name, the other's id). Neither is
+    /// the other come back.
+    twins: std::collections::HashSet<(String, String)>,
     /// Frames per callback the device opens with. Saved under `buffer`.
     buffer: u32,
     /// The inputs (as listed) whose Windows device the user chose to run shared. Saved under `shared`.
@@ -832,6 +835,7 @@ impl Mixer {
             held: (false, false, false),
             taking: (false, false),
             held_list: None,
+            twins: std::collections::HashSet::new(),
             buffer_note: None,
             idle: None,
             call_let_go: false,
