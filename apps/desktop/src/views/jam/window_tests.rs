@@ -1,12 +1,14 @@
 //! The jam room in a real window (views/harness.rs): what a friend would notice.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::TestAppContext;
 use pf_core::jam::storage::Meter;
 use pf_core::jam::vm::{JamVm, SongVm, TransferVm};
 use serde_json::{Value, json};
 
+use super::rec::ArmNext;
 use crate::views::harness::{Harness, shell};
 
 fn open(tracks: &Value) -> JamVm {
@@ -41,20 +43,77 @@ fn set(h: &Harness, vm: JamVm, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-#[gpui::test]
-fn a_track_added_with_an_input_comes_armed(cx: &mut TestAppContext) {
-    let h = shell("jam-arm-new", false, cx);
-    set(&h, open(&json!([{ "id": 1, "name": "Vocal", "clips": [] }])), cx);
+fn asked(h: &Harness, cx: &mut TestAppContext) {
     h.window
         .update(cx, |s, _, cx| {
-            s.jam
-                .update(cx, |j, _| j.rec.arm_next = Some(("mic".into(), vec![json!(1)])));
+            s.jam.update(cx, |j, _| {
+                let until = Instant::now() + Duration::from_secs(15);
+                j.rec.arm_next = Some(ArmNext {
+                    key: "mic".into(),
+                    had: vec![json!(1)],
+                    until,
+                });
+            });
         })
         .unwrap();
-    let two = json!([{ "id": 1, "name": "Vocal", "clips": [] }, { "id": 2, "name": "Track 2", "clips": [] }]);
-    set(&h, open(&two), cx);
-    let arms = h.window.update(cx, |s, _, cx| s.jam.read(cx).rec.arms.clone()).unwrap();
-    assert_eq!(arms, vec![("mic".to_owned(), Some(json!(2)))]);
+}
+
+fn arms(h: &Harness, cx: &mut TestAppContext) -> Vec<(String, Option<Value>)> {
+    h.window.update(cx, |s, _, cx| s.jam.read(cx).rec.arms.clone()).unwrap()
+}
+
+fn track(id: u32, by: &str) -> Value {
+    json!({ "id": id, "name": "Track", "by": by, "clips": [] })
+}
+
+#[gpui::test]
+fn a_track_added_with_an_input_comes_armed_once_the_room_has_it(cx: &mut TestAppContext) {
+    let h = shell("jam-arm-new", false, cx);
+    set(&h, open(&json!([track(1, "")])), cx);
+    asked(&h, cx);
+    // shown at once with a guessed id: not armed yet
+    let mut guessed = open(&json!([track(1, ""), track(2, "")]));
+    guessed.open.as_mut().unwrap().pending = 1;
+    set(&h, guessed, cx);
+    assert_eq!(arms(&h, cx), Vec::new());
+    // a friend's add reached the room first and has that id: ours is the next
+    set(&h, open(&json!([track(1, ""), track(2, "Bob"), track(3, "")])), cx);
+    assert_eq!(arms(&h, cx), vec![("mic".to_owned(), Some(json!(3)))]);
+}
+
+#[gpui::test]
+fn a_refused_track_with_an_input_arms_nothing_in_another_song(cx: &mut TestAppContext) {
+    let h = shell("jam-arm-refused", false, cx);
+    set(&h, open(&json!([track(1, "")])), cx);
+    asked(&h, cx);
+    let mut other = open(&json!([track(7, "")]));
+    other.open.as_mut().unwrap().id = "s2".into();
+    set(&h, other, cx);
+    assert_eq!(arms(&h, cx), Vec::new());
+}
+
+#[gpui::test]
+fn every_loop_and_punch_bar_typed_counts(cx: &mut TestAppContext) {
+    let h = shell("jam-bars", false, cx);
+    set(&h, open(&json!([track(1, "")])), cx);
+    h.window
+        .update(cx, |s, w, cx| s.jam.update(cx, |j, cx| j.toggle_bars(w, cx)))
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, cx| {
+                let inputs = j.bars.as_ref().unwrap().inputs.clone();
+                for (field, text) in inputs.iter().zip(["nan", "8", "5", "9"]) {
+                    field.update(cx, |t, cx| t.set_text(text, cx));
+                }
+                j.bars_apply(cx);
+                let bar = j.song.as_ref().unwrap().bar();
+                assert_eq!(j.cycle, Some((0.0, 8.0 * bar)), "nan is refused, the rest taken");
+                assert_eq!(j.rec.range, Some((4.0 * bar, 8.0 * bar)));
+            });
+        })
+        .unwrap();
 }
 
 #[gpui::test]

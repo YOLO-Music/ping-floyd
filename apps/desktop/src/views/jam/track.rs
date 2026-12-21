@@ -1,5 +1,7 @@
 //! A track's looks and sound for everyone (today's jam-rows.ts): its colour chip and Stereo or mono.
 
+use std::time::{Duration, Instant};
+
 use gpui::{
     ClickEvent, Context, CursorStyle, Entity, KeyDownEvent, Role, SharedString, Styled, Window, div, prelude::*, rgb,
 };
@@ -8,6 +10,7 @@ use pf_core::jam::vm::TrackSize;
 use serde_json::{Value, json};
 
 use super::model::{Song, Track, height_key, row_h};
+use super::rec::ArmNext;
 use super::{Ask, COLORS, JamView, LIT, color_of, lamp, u};
 use crate::widgets::MenuItem;
 use crate::widgets::TextInput;
@@ -251,7 +254,11 @@ impl JamView {
                     Some(kind) => json!({ "do": "addtrack", "sound": { "kind": kind } }),
                     None => json!({ "do": "addtrack" }),
                 };
-                me.update(cx, |s, _| s.send(JamCmd::Op(op))).ok();
+                me.update(cx, |s, _| {
+                    s.rec.arm_next = None; // this track is a plain one
+                    s.send(JamCmd::Op(op));
+                })
+                .ok();
             })
         };
         let mut items = vec![
@@ -265,9 +272,18 @@ impl JamView {
         for (key, name) in self.player.strips() {
             let me = cx.weak_entity();
             items.push(MenuItem::new(format!("Audio track, record {name}"), move |_, cx| {
-                me.update(cx, |s, _| {
+                me.update(cx, |s, cx| {
+                    if s.rec.busy() {
+                        s.status = Some("The arms wait for the take.".into());
+                        return cx.notify();
+                    }
                     let had = (s.song.iter().flat_map(|s| &s.tracks)).map(|t| t.id.clone()).collect();
-                    s.rec.arm_next = Some((key.clone(), had));
+                    let until = Instant::now() + Duration::from_secs(15);
+                    s.rec.arm_next = Some(ArmNext {
+                        key: key.clone(),
+                        had,
+                        until,
+                    });
                     s.send(JamCmd::Op(json!({ "do": "addtrack" })));
                 })
                 .ok();

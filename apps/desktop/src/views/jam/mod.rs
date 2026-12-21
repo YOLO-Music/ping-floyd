@@ -650,6 +650,7 @@ impl JamView {
             self.player.solo(Vec::new());
             self.rec.range = None;
             self.rec.punch = false;
+            self.rec.arm_next = None;
             self.export = None;
             self.menu = None;
             let id = self.song_id.clone();
@@ -680,8 +681,8 @@ impl JamView {
                 self.reorder = None; // the lifted track is gone
             }
             self.prune_arms();
-            self.arm_new();
         }
+        self.arm_new(&v);
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
             note_uploads(seen, &v.transfers, id, &op["track"]);
         }
@@ -2747,7 +2748,7 @@ impl JamView {
             self.bars.is_some(),
             LIT,
         )
-        .on_click(cx.listener(|s, _, _, cx| s.toggle_bars(cx)));
+        .on_click(cx.listener(|s, _, w, cx| s.toggle_bars(w, cx)));
         let click_well = bar_well()
             .children(click)
             .children(count_in)
