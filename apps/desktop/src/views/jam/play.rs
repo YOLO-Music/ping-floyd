@@ -182,6 +182,14 @@ impl Player {
         Some((i, s.clone()))
     }
 
+    /// The strip Record takes with none armed: the first Low latency one, else the first.
+    pub fn default_strip(&self) -> Option<String> {
+        let vm = self.strips.as_ref()?.borrow();
+        (vm.strips.iter().find(|s| s.low_latency))
+            .or(vm.strips.first())
+            .map(|s| s.id.0.to_string())
+    }
+
     /// The device the strips run on (its name), if one is picked.
     pub fn device(&self) -> Option<String> {
         let vm = self.strips.as_ref()?.borrow();
@@ -337,6 +345,33 @@ mod tests {
             { "id": 1, "gain": gain, "mute": mute, "clips": [{ "id": 2, "blob": "b1", "ext": "wav", "start": start, "in": 0, "length": 480 }] },
             { "id": 3, "clips": [{ "id": 4, "blob": "b2", "ext": "wav", "start": 0, "in": 0, "length": 480 }] },
         ] })
+    }
+
+    /// Record with nothing armed takes the first Low latency strip, else the first (today's default arm).
+    #[test]
+    fn nothing_armed_records_the_first_low_latency_strip() {
+        let one = pf_core::Mixer::load(&pf_core::testing::MemStorage::default())
+            .vm()
+            .strips[0]
+            .clone();
+        let strip = |id, low_latency| StripVm {
+            id: pf_core::StripId(id),
+            low_latency,
+            ..one.clone()
+        };
+        let picks = |strips| {
+            let vm = MixerVm {
+                strips,
+                ..MixerVm::default()
+            };
+            Player::new(None, None, Some(watch::channel(vm).1)).default_strip()
+        };
+        assert_eq!(
+            picks(vec![strip(1, false), strip(2, true), strip(3, true)]).as_deref(),
+            Some("2")
+        );
+        assert_eq!(picks(vec![strip(1, false), strip(2, false)]).as_deref(), Some("1"));
+        assert_eq!(picks(vec![]), None);
     }
 
     /// #1281: a handle to a client whose engine isn't up took Record, and the whole take was lost.

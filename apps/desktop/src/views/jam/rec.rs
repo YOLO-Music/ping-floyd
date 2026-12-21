@@ -336,8 +336,9 @@ impl JamView {
             self.set_mix(false, cx); // a take is recorded against the song as everyone hears it: back to Jam
         }
         if self.armed().is_empty() {
-            // nothing armed: the first strip, onto a new track (today's default arm)
-            let Some((key, _)) = self.player.strips().into_iter().next() else {
+            // nothing armed: the first Low latency strip (what you hear is what you record), else the first, onto a
+            // new track (today's default arm)
+            let Some(key) = self.player.default_strip() else {
                 return say(self, "Add an input in the mixer to record.");
             };
             self.rec.arms = vec![(key, None)];

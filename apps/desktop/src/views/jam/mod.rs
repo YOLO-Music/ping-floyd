@@ -2438,6 +2438,10 @@ impl JamView {
                 .flex_none()
                 .into_any_element(),
             );
+            if let Some(text) = v.in_sync {
+                let note = div().flex_none().text_xs().text_color(rgb(pal().muted)).child(text);
+                out.push(note.into_any_element());
+            }
         }
         out.push(
             lamp(

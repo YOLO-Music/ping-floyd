@@ -337,9 +337,9 @@ impl AudioCallback for Callback {
             }
             // the song's tracks with a rack are heard through their strips: here for friends only
             if let Ok(chunk) = self.racks.read_chunk(self.racks.slots().min(2 * n)) {
-                let (a, b) = chunk.as_slices();
+                let parts = chunk.as_slices();
                 let (tl, tr) = self.track[..2 * n].split_at_mut(n);
-                for (i, s) in a.iter().chain(b).enumerate().filter(|_| !private) {
+                for (i, s) in parts.0.iter().chain(parts.1).enumerate().filter(|_| !private) {
                     if i % 2 == 0 {
                         tl[i / 2] += s;
                     } else {

@@ -584,6 +584,7 @@ impl Shell {
         let mut cue_out = None;
         if let Some(crate::call::CallView {
             mut speaking,
+            mut levels,
             mut links,
             cues,
         }) = w.call
@@ -593,6 +594,15 @@ impl Shell {
                 while speaking.changed().await.is_ok() {
                     let v = speaking.borrow_and_update().clone();
                     if this.update(cx, |s, cx| s.set_speaking(v, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            cx.spawn(async move |this, cx| {
+                while levels.changed().await.is_ok() {
+                    let v = levels.borrow_and_update().clone();
+                    if this.update(cx, |s, cx| s.set_levels(v, cx)).is_err() {
                         break;
                     }
                 }

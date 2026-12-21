@@ -2166,3 +2166,44 @@ fn the_app_is_told_how_late_the_song_goes_into_the_call() {
         "{seen:?}"
     );
 }
+
+/// Parity: a busy app leaves no gap for friends. The engine is its own process on the device's clock, and the calls
+/// read its bus on their own thread, so stalls of the app's main thread touch neither.
+#[test]
+fn a_stalled_app_leaves_no_gap_on_the_call() {
+    let (client, notices, mut reader) = start("stalls", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    std::thread::sleep(Duration::from_millis(300));
+    let calls = std::thread::spawn(move || {
+        let mut buf = vec![0.0; 48_000];
+        let _ = reader.read(&mut buf);
+        let (mut run, mut longest, mut frames) = (0, 0, 0);
+        let end = Instant::now() + Duration::from_millis(1_500);
+        while Instant::now() < end {
+            let n = reader.read(&mut buf);
+            for l in buf[..n].iter().step_by(2) {
+                run = if l.abs() < 1e-4 { run + 1 } else { 0 };
+                longest = longest.max(run);
+                frames += 1;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (longest, frames)
+    });
+    for _ in 0..5 {
+        let busy = Instant::now();
+        while busy.elapsed() < Duration::from_millis(200) {
+            std::hint::spin_loop();
+        }
+        client.send(&Request::Strips {
+            strips: vec![strip(vec![])],
+        });
+    }
+    let (longest, frames) = calls.join().unwrap();
+    assert!(longest < 32, "{longest} silent frames in a row");
+    assert!(frames > 60_000, "{frames} frames of 72,000");
+}
