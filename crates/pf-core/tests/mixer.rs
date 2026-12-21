@@ -2219,9 +2219,14 @@ fn a_lone_plain_input_stays_at_0_db_and_unmuted() {
     m.apply(C::Fader { strip: s, db: -12.0 }, &st);
     m.apply(C::Mute { strip: s, on: true }, &st);
     let other = m.vm().strips[1].id;
-    m.apply(C::Remove(other), &st);
-    let v = &m.vm().strips[0];
-    assert_eq!((v.fader_text.as_str(), v.mute), ("0.0 dB", false));
+    let out = m.apply(C::Remove(other), &st);
+    // a muted mic never goes on air by itself: its Mute holds until the call's is on
+    assert!(strips(&out)[0].mix.mute);
+    assert!(m.vm().mute_the_call && m.vm().strips[0].mute);
+    assert_eq!(m.vm().strips[0].fader_text, "0.0 dB");
+    let out = m.apply(C::CallMuted, &st);
+    assert!(!strips(&out)[0].mix.mute);
+    assert!(!m.vm().mute_the_call && !m.vm().strips[0].mute);
 }
 
 #[test]
@@ -2263,6 +2268,16 @@ fn add_input_guesses_by_the_device_and_a_vocal_is_voice_until_it_has_an_amp() {
         &st,
     );
     assert!(strips(&out)[1].instrument, "an amp moves it to the instrument track");
+    // the amp dragged off it, back, and copied onto it: its track follows every time
+    let mic = SlotAt {
+        strip: vm.strips[0].id,
+        slot: 0,
+    };
+    let drag = |m: &mut Mixer, from, to, copy| m.apply(C::MoveInsert { from, to, copy }, &st);
+    let out = drag(&mut m, amp, mic, false);
+    assert!(!strips(&out)[1].instrument);
+    let out = drag(&mut m, mic, amp, true);
+    assert!(strips(&out)[1].instrument);
     let out = m.apply(C::Place { at: amp, uid: None }, &st);
     assert!(!strips(&out)[1].instrument);
 }
@@ -2309,6 +2324,8 @@ fn reset_strip_keeps_its_source_name_and_colour_and_a_take_refuses_reset_and_sce
     assert!(m.apply(C::ResetStrip(s), &st).is_empty());
     assert!(m.apply(C::Scene(S::Load(scene)), &st).is_empty());
     assert_eq!(m.vm().scene_status.as_deref(), Some("Stop the take first"));
+    assert!(m.apply(C::ResetStrip(StripId(0)), &st).is_empty(), "a mic strip too");
+    assert!(m.vm().taking);
     m.apply(C::Taking(false), &st);
     m.apply(C::ResetStrip(s), &st);
     let v = &m.vm().strips[1];
