@@ -1,11 +1,75 @@
-//! The mixer's own window, opened by its button.
+//! The mixer's own window as a friend uses it: opened and closed by its button, the keyboard, a dragged strip, a short
+//! window.
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 use pf_core::testing::MemStorage;
-use pf_core::{Mixer, MixerCommand as C, StripId};
+use pf_core::{Mixer, MixerCommand as C, MixerVm, SlotAt, StripId};
 use tokio::sync::{mpsc, watch};
 
-use super::harness::shell;
+use super::harness::{Harness, shell};
+
+struct Open {
+    h: Harness,
+    sent: mpsc::UnboundedReceiver<C>,
+    _vm: watch::Sender<MixerVm>,
+}
+
+/// Two mic strips, the second with a plug-in in its first slot.
+fn two_strips() -> MixerVm {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: false,
+        },
+        &st,
+    );
+    let at = SlotAt {
+        strip: m.vm().strips[1].id,
+        slot: 0,
+    };
+    m.apply(
+        C::Place {
+            at,
+            uid: Some("VST3-x".into()),
+        },
+        &st,
+    );
+    m.vm()
+}
+
+/// The shell with its mixer wired to us, and the Mixer button pressed.
+fn open(name: &str, cx: &mut TestAppContext) -> Open {
+    let h = shell(name, false, cx);
+    cx.update(super::bind_keys);
+    let (commands, sent) = mpsc::unbounded_channel();
+    let (vm, rx) = watch::channel(two_strips());
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    Open { h, sent, _vm: vm }
+}
+
+impl Open {
+    fn window(&self, cx: &mut TestAppContext) -> gpui::WindowHandle<crate::mixer::MixerWindow> {
+        self.h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap()
+    }
+
+    fn sent(&mut self) -> Vec<C> {
+        std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
+    }
+}
 
 fn click(cx: &mut VisualTestContext, what: &'static str) {
     let at = cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
@@ -44,4 +108,129 @@ fn reset_strip_is_pressed_twice_on_a_mic_too_and_says_why_it_waits_for_a_take(cx
     tx.send(vm).unwrap();
     v.run_until_parked();
     assert!(v.debug_bounds("take-first").is_some());
+}
+
+#[gpui::test]
+fn the_button_opens_and_closes_it_and_every_close_lets_go(cx: &mut TestAppContext) {
+    let mut o = open("mixer-close", cx);
+    let mixer = o.window(cx);
+    assert!(o.sent().contains(&C::Shown));
+    // meters at 30 a second, no more
+    let frames = Rc::new(Cell::new(0));
+    let counted = frames.clone();
+    let entity = mixer.entity(cx).unwrap();
+    let watching = cx.update(|cx| cx.observe(&entity, move |_, _| counted.set(counted.get() + 1)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!((25..=31).contains(&frames.get()), "{} frames", frames.get());
+    drop((watching, entity));
+
+    o.h.window.update(cx, |s, _, cx| s.toggle_mixer(cx)).unwrap();
+    cx.run_until_parked();
+    assert!(mixer.update(cx, |_, _, _| ()).is_err(), "the button closes it");
+    assert_eq!(o.sent(), [C::Closed]);
+
+    // by its own title bar (its ×, Alt+F4), with a strip's settings open
+    o.h.window.update(cx, |s, _, cx| s.toggle_mixer(cx)).unwrap();
+    cx.run_until_parked();
+    let mixer = o.window(cx);
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    click(&mut v, "name-0");
+    mixer.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(o.sent(), [C::Shown, C::Closed]);
+    // and the button opens a new one
+    o.h.window.update(cx, |s, _, cx| s.toggle_mixer(cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(o.sent(), [C::Shown]);
+}
+
+#[gpui::test]
+fn the_keyboard_stays_in_an_open_popover_and_goes_back_to_what_opened_it(cx: &mut TestAppContext) {
+    let o = open("mixer-keys", cx);
+    let mixer = o.window(cx);
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    let shown = |v: &mut VisualTestContext| {
+        mixer
+            .update(v, |m, window, cx| {
+                (m.open.is_some(), m.focus.first.contains_focused(window, cx))
+            })
+            .unwrap()
+    };
+    click(&mut v, "name-0");
+    assert_eq!(shown(&mut v), (true, true));
+    for key in std::iter::repeat_n("tab", 40).chain(std::iter::repeat_n("shift-tab", 40)) {
+        v.simulate_keystrokes(key);
+        assert!(shown(&mut v).1, "{key} left the settings");
+    }
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    assert!(!shown(&mut v).0);
+    v.simulate_keystrokes("enter"); // on what opened it
+    v.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    v.run_until_parked();
+    assert!(shown(&mut v).0);
+    v.simulate_keystrokes("escape");
+
+    // a slot's menu: the arrows wrap inside it
+    click(&mut v, "menu-1-0");
+    assert_eq!(shown(&mut v), (true, true));
+    for key in std::iter::repeat_n("down", 12).chain(std::iter::repeat_n("up", 12)) {
+        v.simulate_keystrokes(key);
+        assert!(shown(&mut v).1, "{key} left the menu");
+    }
+}
+
+#[gpui::test]
+fn a_strip_moves_by_its_grip_and_escape_puts_a_dragged_one_back(cx: &mut TestAppContext) {
+    let mut o = open("mixer-reorder", cx);
+    let mixer = o.window(cx);
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    let moves = |o: &mut Open| -> Vec<C> { o.sent().into_iter().filter(|c| matches!(c, C::Move { .. })).collect() };
+    let first = StripId(0);
+    let drag = |v: &mut VisualTestContext, escape: bool| {
+        let from = v.debug_bounds("grip-0").unwrap().center();
+        let to = v.debug_bounds("name-1").unwrap().center();
+        v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        v.simulate_mouse_move(
+            from + gpui::point(px(10.), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        v.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        if escape {
+            v.simulate_keystrokes("escape");
+        }
+        v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        v.run_until_parked();
+    };
+    drag(&mut v, true);
+    assert_eq!(moves(&mut o), [], "Escape put it back");
+    drag(&mut v, false);
+    assert_eq!(moves(&mut o), [C::Move { strip: first, to: 1 }]);
+
+    // left and right on the grip, which keeps the focus
+    click(&mut v, "grip-0");
+    v.simulate_keystrokes("right");
+    v.simulate_keystrokes("right");
+    let to = 1;
+    assert_eq!(
+        moves(&mut o),
+        [C::Move { strip: first, to }, C::Move { strip: first, to }]
+    );
+}
+
+#[gpui::test]
+fn a_short_window_scrolls_rather_than_squashing_the_fader_under_open_settings(cx: &mut TestAppContext) {
+    let o = open("mixer-short", cx);
+    let mixer = o.window(cx);
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    v.simulate_resize(size(px(900.), px(640.)));
+    v.run_until_parked();
+    let fader = |v: &mut VisualTestContext| v.debug_bounds("fader-0").unwrap().size.height;
+    let full = px(crate::widgets::fader::FADER_H);
+    click(&mut v, "name-0");
+    assert_eq!(fader(&mut v), full);
 }
