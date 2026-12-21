@@ -1120,6 +1120,7 @@ fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops(
     let mut played = client.played_reader().unwrap();
     let jam = client.jam();
     jam.send(&Request::JamSong {
+        private: false,
         tracks: vec![JamTrack {
             gain: 1.0,
             pan: 0.0,
@@ -1190,6 +1191,7 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
         strips: vec![strip(vec![])],
     });
     jam.send(&Request::JamSong {
+        private: false,
         tracks: vec![JamTrack {
             gain: 1.0,
             pan: 0.0,
@@ -1325,6 +1327,7 @@ fn a_punched_take_ends_by_itself_and_its_dry_copy_lines_up() {
         strips: vec![strip(vec![Some(test_plugin("latency", &LATE.to_le_bytes()))])],
     });
     jam.send(&Request::JamSong {
+        private: false,
         tracks: vec![JamTrack {
             gain: 1.0,
             pan: 0.0,
@@ -1655,6 +1658,7 @@ fn a_stem_track_plays_through_its_jam_strip_only() {
         strips: vec![strip(vec![]), rack],
     });
     jam.send(&Request::JamSong {
+        private: false,
         tracks: vec![JamTrack {
             gain: 1.0,
             pan: 0.0,
@@ -2005,4 +2009,68 @@ fn after_a_driver_reset_the_song_and_the_takes_next_piece_go_on_where_they_were(
     assert_eq!(a.at as f64, FROM);
     assert!(b.at >= a.at + a.frames / 2, "went on: {a:?} then {b:?}");
     assert!(b.frames > 0 && jam.position().0 > FROM);
+}
+
+/// #1368's review: one track with a rack kept the whole song from friends in Jam mode. Into the call carries both
+/// tracks once each, the racked one as its strip plays it (here 6 dB down); private (Mix mode) neither.
+#[test]
+fn into_the_call_carries_a_song_with_one_racked_track_and_mix_mode_none_of_it() {
+    let (mut client, notices, mut voice) = start("racksend", &[]);
+    let dir = state_dir("racksend");
+    let mut instrument = client.instrument_reader().unwrap();
+    let jam = client.jam();
+    let track = |name: &str, level: f32, stem| {
+        let path = dir.join(name);
+        let wav = pf_files::wav_bytes(&[vec![level; 480_000]], pf_files::Depth::Int24, 48_000, &mut || 0.0);
+        std::fs::write(&path, wav.unwrap()).unwrap();
+        JamTrack {
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            stem,
+            pieces: vec![JamPiece {
+                path,
+                start: 0.0,
+                at: 0.0,
+                len: 480_000.0,
+                gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+            }],
+        }
+    };
+    let tracks = vec![track("dry.wav", 0.125, None), track("racked.wav", 0.5, Some(0))];
+    let mut rack = strip(vec![]);
+    rack.input = InputSpec::Jam(0);
+    rack.mix.listen = true;
+    rack.mix.fader_db = -6.0206;
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![]), rack],
+    });
+    client.send(&Request::TrackSend { on: true });
+    let song = |private| Request::JamSong {
+        tracks: tracks.clone(),
+        private,
+    };
+    jam.send(&song(false));
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let mut level = |want: f32| {
+        until(3, || {
+            let _ = call_peak(&mut instrument, Duration::from_millis(20)); // what's queued from before
+            (call_peak(&mut instrument, Duration::from_millis(100)) - want).abs() < 0.01
+        })
+    };
+    assert!(level(0.375), "0.125 dry, and 0.5 through its rack at half");
+    assert!(
+        (call_peak(&mut voice, Duration::from_millis(200)) - TONE).abs() < 0.01,
+        "the voice track has only the voice"
+    );
+    jam.send(&song(true));
+    assert!(level(0.0), "Mix mode is yours alone");
+    assert!(client.monitor_peak() > 0.2, "and still heard");
+    jam.send(&song(false));
+    assert!(level(0.375), "back in Jam mode");
 }

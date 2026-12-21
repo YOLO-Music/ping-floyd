@@ -1213,6 +1213,7 @@ mod tests {
     fn a_restart_sends_the_last_jam_song_and_cycle_but_not_the_transport() {
         let mut state = State::default();
         let song = |gain| Request::JamSong {
+            private: false,
             tracks: vec![crate::wire::JamTrack {
                 gain,
                 pan: 0.0,

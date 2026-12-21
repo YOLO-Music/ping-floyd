@@ -131,6 +131,9 @@ pub enum Request {
     JamSong {
         /// Its tracks.
         tracks: Vec<JamTrack>,
+        /// Only you hear it, whatever [`Request::TrackSend`] says: Mix mode.
+        #[serde(default)]
+        private: bool,
     },
     /// Plays the song from sample `from` (48 kHz), after `lead` samples of count-in (the click alone, the
     /// playhead held at `from`).
@@ -353,7 +356,7 @@ pub struct JamTrack {
     pub mute: bool,
     /// What it plays.
     pub pieces: Vec<JamPiece>,
-    /// Mix mode: played into stem `n` (an [`InputSpec::Jam`] strip's input, its rack) instead of the monitor pair.
+    /// A track with a rack: played into stem `n` (an [`InputSpec::Jam`] strip's input, its rack) instead of the monitor pair.
     #[serde(default)]
     pub stem: Option<usize>,
 }
@@ -900,6 +903,7 @@ mod tests {
                 backend: BackendKind::Null,
             },
             Request::JamSong {
+                private: false,
                 tracks: vec![super::JamTrack {
                     gain: 0.5,
                     pan: -0.25,

@@ -173,6 +173,8 @@ pub struct Engine {
     call: Producer<f32>,
     /// The instrument track: the strips marked [`Strip::on_instrument_track`], a second call bus.
     instrument: Producer<f32>,
+    /// The jam tracks' racks as heard, for whoever sends the song on ([`Controller::take_jam_out`]).
+    jam: Producer<f32>,
     meters: Arc<Meters>,
     pending: Option<Edit>,
     monitor_on: bool,
@@ -201,6 +203,7 @@ pub struct Controller {
     garbage: Consumer<Garbage>,
     call: Consumer<f32>,
     instrument: Consumer<f32>,
+    jam: Consumer<f32>,
     meters: Arc<Meters>,
     protect: ProtectParams,
 }
@@ -214,6 +217,7 @@ impl Engine {
         let (garbage, garbage_out) = RingBuffer::new(GARBAGE);
         let (call, call_out) = RingBuffer::new(2 * CALL_FRAMES);
         let (instrument, instrument_out) = RingBuffer::new(2 * CALL_FRAMES);
+        let (jam, jam_out) = RingBuffer::new(2 * CALL_FRAMES);
         let meters = Arc::new(Meters::default());
         let protect = ProtectParams::default();
         let rate = SampleRate::ENGINE.0 as f32;
@@ -226,6 +230,7 @@ impl Engine {
             garbage,
             call,
             instrument,
+            jam,
             meters: Arc::clone(&meters),
             pending: None,
             monitor_on: false,
@@ -248,6 +253,7 @@ impl Engine {
             garbage: garbage_out,
             call: call_out,
             instrument: instrument_out,
+            jam: jam_out,
             meters,
             protect,
         };
@@ -416,12 +422,10 @@ impl Engine {
         let instrument_peak = peak(instrument);
         finish(&mut self.instrument_protect, instrument, frames);
         // Nobody may read it (no strip on it, or a core without the track): a full ring drops quietly.
-        if self.instrument.slots() >= instrument.len() {
-            let (l, r) = instrument.split_at(frames);
-            for (a, b) in l.iter().zip(r) {
-                let _ = self.instrument.push(*a);
-                let _ = self.instrument.push(*b);
-            }
+        put(&mut self.instrument, instrument);
+        guard(jam, GUARD);
+        if self.graph.strips.iter().any(|s| s.jam) {
+            put(&mut self.jam, jam);
         }
         guard(call, GUARD);
         let call_peak = peak(call);
@@ -430,13 +434,7 @@ impl Engine {
         } else {
             finish(&mut self.call_protect, call, frames);
         }
-        if self.call.slots() >= call.len() {
-            let (l, r) = call.split_at(frames);
-            for (a, b) in l.iter().zip(r) {
-                let _ = self.call.push(*a);
-                let _ = self.call.push(*b);
-            }
-        } else {
+        if !put(&mut self.call, call) {
             self.meters.dropped(frames);
         }
 
@@ -467,6 +465,19 @@ impl Engine {
             }
         }
     }
+}
+
+/// `bus` (left, then right) into `ring`, interleaved; false, and nothing of it, when it doesn't fit.
+fn put(ring: &mut Producer<f32>, bus: &[f32]) -> bool {
+    if ring.slots() < bus.len() {
+        return false;
+    }
+    let (l, r) = bus.split_at(bus.len() / 2);
+    for (a, b) in l.iter().zip(r) {
+        let _ = ring.push(*a);
+        let _ = ring.push(*b);
+    }
+    true
 }
 
 /// A call bus's last stages, as today's `makeBus`: Protect, then the soft clip WebRTC's 16 bits need (pf-dsp).
@@ -587,6 +598,12 @@ impl Controller {
     /// [`Controller::take_call_out`] does the call bus's.
     pub fn take_instrument_out(&mut self) -> Consumer<f32> {
         std::mem::replace(&mut self.instrument, RingBuffer::new(0).1)
+    }
+
+    /// Hands over the reader of the jam tracks' racks ([`Strip::on_jam_track`]) as they're heard (interleaved stereo
+    /// at 48 kHz, no block while there are none).
+    pub fn take_jam_out(&mut self) -> Consumer<f32> {
+        std::mem::replace(&mut self.jam, RingBuffer::new(0).1)
     }
 }
 

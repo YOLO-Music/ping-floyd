@@ -48,6 +48,8 @@ pub(crate) struct Song {
     tracks: Vec<Track>,
     /// Some track plays into a stem.
     stems: bool,
+    /// Never sent to friends, whatever the track Send says ([`Request::JamSong`]).
+    private: bool,
 }
 
 struct Track {
@@ -296,7 +298,7 @@ struct Finish {
 /// The jam song on the engine's main thread: the loader thread's ends, the running callback's player, and what a
 /// reopened device's player gets again (the song, the cycle, the playhead and whether it plays).
 pub(crate) struct Control {
-    load: Sender<Vec<JamTrack>>,
+    load: Sender<(Vec<JamTrack>, bool)>,
     loaded: Receiver<Arc<Song>>,
     ends: Option<Ends>,
     song: Option<Arc<Song>>,
@@ -332,18 +334,20 @@ pub(crate) struct Control {
 impl Control {
     /// Starts the loader thread: files are decoded there, never on the main thread (the watchdog) or the audio one.
     pub(crate) fn start() -> std::io::Result<Self> {
-        let (load, songs) = mpsc::channel::<Vec<JamTrack>>();
+        let (load, songs) = mpsc::channel::<(Vec<JamTrack>, bool)>();
         let (done, loaded) = mpsc::channel();
         let pool = Pool::start()?;
         std::thread::Builder::new()
             .name("pf-engine-jam".into())
             .spawn(move || {
                 let mut files = Loader::new(Some(pool));
-                while let Ok(mut tracks) = songs.recv() {
+                while let Ok(mut next) = songs.recv() {
                     while let Ok(newer) = songs.try_recv() {
-                        tracks = newer; // only the newest is worth decoding
+                        next = newer; // only the newest is worth decoding
                     }
-                    if done.send(Arc::new(files.song(&tracks))).is_err() {
+                    let mut song = files.song(&next.0);
+                    song.private = next.1;
+                    if done.send(Arc::new(song)).is_err() {
                         return;
                     }
                 }
@@ -542,8 +546,8 @@ impl Control {
     /// A `Jam…` request; others are ignored.
     pub(crate) fn request(&mut self, request: Request) {
         match request {
-            Request::JamSong { tracks } => {
-                let _ = self.load.send(tracks); // the loader lives as long as the process
+            Request::JamSong { tracks, private } => {
+                let _ = self.load.send((tracks, private)); // the loader lives as long as the process
             }
             Request::JamPlay { from, lead } => {
                 self.playing = true;
@@ -1026,6 +1030,11 @@ impl Player {
         self.song.as_ref().is_some_and(|s| s.stems)
     }
 
+    /// Whether only we hear the song (Mix mode).
+    pub(crate) fn is_private(&self) -> bool {
+        self.song.as_ref().is_some_and(|s| s.private)
+    }
+
     /// A block's start: the messages, then whether the armed strips are tapped this block (a take records while
     /// the song plays, its count-in too), and taps new since the last block for the engine.
     pub(crate) fn begin(&mut self) -> (Option<Vec<Tap>>, bool) {
@@ -1499,6 +1508,7 @@ mod tests {
         assert!(
             ends.tx
                 .push(Msg::Song(Arc::new(Song {
+                    private: false,
                     tracks: vec![t],
                     stems: false
                 })))
@@ -1523,6 +1533,7 @@ mod tests {
         ramped.stem = Some(1);
         let plain = track(vec![piece(vec![vec![0.25; 100]], 0, 0, 100)]);
         let song = Song {
+            private: false,
             tracks: vec![ramped, plain],
             stems: true,
         };
@@ -1569,6 +1580,7 @@ mod tests {
         let mut t = track(vec![piece(vec![vec![0.5; 8]], 0, 0, 8)]);
         t.stem = Some(0);
         let song = Song {
+            private: false,
             tracks: vec![t],
             stems: true,
         };
@@ -1587,6 +1599,7 @@ mod tests {
         assert!(
             ends.tx
                 .push(Msg::Song(Arc::new(Song {
+                    private: false,
                     tracks: vec![t],
                     stems: false
                 })))
@@ -1601,6 +1614,7 @@ mod tests {
         assert!(
             ends.tx
                 .push(Msg::Song(Arc::new(Song {
+                    private: false,
                     tracks: vec![t, loud],
                     stems: false
                 })))
@@ -1736,6 +1750,7 @@ mod tests {
         assert!(
             ends.tx
                 .push(Msg::Song(Arc::new(Song {
+                    private: false,
                     tracks: vec![t],
                     stems: false
                 })))

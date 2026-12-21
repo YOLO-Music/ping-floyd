@@ -353,6 +353,7 @@ impl JamView {
 
     pub(super) fn set_mix(&mut self, on: bool, cx: &mut Context<Self>) {
         self.mix.on = on;
+        self.player.private(on);
         self.dry_sync();
         self.mix.meters.fill_with(Meter::default); // no stale peak from the last time it showed
         self.mix.picking = None;

@@ -650,6 +650,7 @@ impl Host {
             let mut make = || -> Box<dyn AudioCallback> {
                 let (engine, mut c) = Engine::new();
                 let outs = [c.take_call_out(), c.take_instrument_out()];
+                let racks = c.take_jam_out();
                 controller = Some(c);
                 let (ends, player) = jam.player();
                 jam_ends = Some(ends);
@@ -661,6 +662,7 @@ impl Host {
                     Arc::clone(probe),
                 )
                 .with_jam(player)
+                .with_racks(racks)
                 .with_backing(backing.player(shared))
                 .with_track_send(Arc::clone(track_send));
                 let (edge, p) = edge::edge(Box::new(callback));

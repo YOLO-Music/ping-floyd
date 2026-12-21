@@ -28,6 +28,8 @@ pub struct Player {
     solo: Vec<serde_json::Value>,
     /// Mix mode: each track (its id as JSON text) with a rack plays into this stem.
     stems: Vec<(String, usize)>,
+    /// Mix mode: the song never goes to friends.
+    private: bool,
     /// The song the plan is of (its id).
     song: String,
     /// The engines that had ended by themselves when the transport last looked.
@@ -80,10 +82,21 @@ impl Player {
                 j
             })
             .collect();
-        self.send(&Request::JamSong { tracks });
+        self.send(&Request::JamSong {
+            tracks,
+            private: self.private,
+        });
     }
 
-    /// Mix mode's stems (track id as JSON text, stem): the song goes again when they changed.
+    /// Whether only you hear the song (Mix mode), whatever Plays for says.
+    pub fn private(&mut self, on: bool) {
+        if on != self.private {
+            self.private = on;
+            self.send_song();
+        }
+    }
+
+    /// The racks' stems (track id as JSON text, stem): the song goes again when they changed.
     pub fn stems(&mut self, stems: Vec<(String, usize)>) {
         if stems != self.stems {
             self.stems = stems;
