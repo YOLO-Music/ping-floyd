@@ -116,8 +116,7 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(room.clone()),
             )
