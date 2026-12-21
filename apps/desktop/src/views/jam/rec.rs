@@ -477,6 +477,7 @@ impl JamView {
             punch: self.rec.range.filter(|_| self.rec.punch).map(span),
         };
         let st = record::start(&t);
+        tracing::info!(now = t.now, playing = t.playing, from = st.from, lead = st.lead, cut = ?st.cut.map(|c| (c.start, c.end)), "take starts");
         // the count-in and pre-roll click whether Click is on or not, up to the record point
         self.rec.click_until = st.cut.map(|c| c.start).filter(|p| st.restart && *p > st.from);
         if let Err(e) = std::fs::create_dir_all(dir.join("takes")) {
@@ -643,6 +644,7 @@ impl JamView {
             let _ = std::fs::remove_file(&f);
             match serde_json::from_slice::<JamTakeDone>(&b) {
                 Ok(d) => {
+                    tracing::info!(at = d.at, head = d.head, frames = d.frames, latency = d.latency, cycle = ?d.cycle, dropped = d.dropped, "take landed");
                     if let Some(e) = &d.error {
                         let what = if t.dry { "A take's dry copy" } else { "A take" };
                         self.status = Some(format!("{what} couldn't be saved: {e}"));
