@@ -453,8 +453,6 @@ impl App {
         self.calls.set_speaker(on);
     }
 
-    /// Settings: the microphone (a `deviceId`; empty: the default): the next join opens it, a call in progress
-    /// switches to it now; a refusal rejects, the old mic stays.
     /// The browser's noise suppression on the mic; in a call the mic is opened again with it.
     #[wasm_bindgen(js_name = setNoise)]
     pub fn set_noise(&self, on: bool) -> js_sys::Promise {
@@ -462,6 +460,8 @@ impl App {
         wasm_bindgen_futures::future_to_promise(async move { calls.set_noise(on).await.map(|()| JsValue::UNDEFINED) })
     }
 
+    /// Settings: the microphone (a `deviceId`; empty: the default): the next join opens it, a call in progress
+    /// switches to it now; a refusal rejects, the old mic stays.
     #[wasm_bindgen(js_name = setInputDevice)]
     pub fn set_input_device(&self, id: String) -> js_sys::Promise {
         let calls = self.calls.clone();

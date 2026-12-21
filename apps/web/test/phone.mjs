@@ -783,6 +783,8 @@ try {
   await a.until(`return !!$('.sheet .sheet-title')`);
   await a.evaluate(`$$('.chip').find((c) => /Allow in this browser/.test(c.textContent)).click()`);
   check('Allow in this browser (a tap) asks once', await a.until(`return __asked === 1`));
+  await a.evaluate(`$$('.sheet .chip').find((c) => /Send a test notification/.test(c.textContent)).click()`);
+  check('Send a test notification shows one', await a.until(`return __notes.some((n) => n.body === 'Notifications work.')`), await a.evaluate(`return JSON.stringify(__notes)`));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
   await a.tap('.tab:nth-child(4)');
@@ -792,12 +794,6 @@ try {
   const swh = await a.evaluate(`const r = await fetch('/sw.js'); return r.headers.get('cache-control') + ' ' + (r.headers.get('content-type') ?? '')`);
   check('/sw.js is served no-cache as JavaScript', /no-cache.*javascript/.test(swh), swh);
   check('away with permission: a browser notification (no toast)', await a.until(`return __notes.some((n) => /bob in #general/.test(n.title) && n.body === 'again') && !$('.toast-card')`), await a.evaluate(`return JSON.stringify(__notes)`));
-  await more('Notifications');
-  await a.until(`return !!$('.sheet .sheet-title')`);
-  await a.evaluate(`$$('.sheet .chip').find((c) => /Send a test notification/.test(c.textContent)).click()`);
-  check('Send a test notification shows one', await a.until(`return __notes.some((n) => n.body === 'Notifications work.')`), await a.evaluate(`return JSON.stringify(__notes)`));
-  await a.key('Escape');
-  await a.until(`return !$('.sheet')`);
   await a.evaluate(`navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open', target: { kind: 'channel', to: 'general' } } }))`);
   check('a click on a system notification (the worker message) opens its channel', await a.until(`return $('.tab[aria-current]').textContent === 'Chat'`));
   // mute the room for an hour: no more alerts, the title goes amber, Unmute puts it back
@@ -1640,8 +1636,9 @@ try {
   await a.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
   check('web app: a new deploy during a call shows "New version. Tap to reload"', await a.until(`return $('.web-update')?.textContent === 'New version. Tap to reload'`));
   await b.send('Page.bringToFront'); // a hidden tab checks only once it is seen again
+  await b.send('Network.clearBrowserCache'); // wrangler dev can keep a rewritten asset's old ETag: the reload would get the cached page
   await b.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
-  check('web app: a new deploy out of a call reloads and rejoins', await b.until(`return $('meta[name=build]').content === 'two' && !!$('.top')`, 20000), await b.evaluate(`return JSON.stringify({ build: $('meta[name=build]')?.content, button: $('.web-update')?.textContent, voice: !!$('.voice-bar'), top: !!$('.top'), join: $('.join-status')?.textContent, live: (await (await fetch('/', { cache: 'no-store' })).text()).match(/name="build" content="([^"]+)"/)?.[1] })`));
+  check('web app: a new deploy out of a call reloads and rejoins', await b.until(`return $('meta[name=build]').content === 'two' && !!$('.top')`, 20000), await b.evaluate(`return JSON.stringify({ seen: document.visibilityState, build: $('meta[name=build]')?.content, button: $('.web-update')?.textContent, voice: !!$('.voice-bar'), top: !!$('.top'), join: $('.join-status')?.textContent, live: (await (await fetch('/', { cache: 'no-store' })).text()).match(/name="build" content="([^"]+)"/)?.[1] })`));
   check("What's new: the update shows a quiet pill by the room's name (a first visit showed none); it opens the release notes and goes once seen", (await b.until(`return !!$('.whats-new .chip')`, 15000)) && (await a.evaluate(`return !$('.whats-new')`)));
   await b.evaluate(`$('.whats-new .chip').click()`);
   check("What's new: the notes are the newest release as a list", await b.until(`return $$('dialog.sheet .notes li').length > 0 && /^\\d+\\.\\d+\\.\\d+/.test($('.whats-new-rel h3').textContent) && !$('.whats-new')`, 10000), await b.evaluate(`return $('.sheet')?.textContent.slice(0, 120) ?? ''`));
