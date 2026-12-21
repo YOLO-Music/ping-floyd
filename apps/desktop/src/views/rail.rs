@@ -118,12 +118,10 @@ impl Shell {
         if self.jam.read(cx).taking() {
             return self.ask_stop_take(cx);
         }
-        let unsent = self.riff_unsent();
-        let text = match (self.in_call(), unsent) {
-            (false, false) => return then(self, cx),
-            (true, false) => text,
-            (true, true) => format!("{text} Your unsent riff will be lost."),
-            (false, true) => "Your unsent riff will be lost.".to_owned(),
+        let call = self.in_call().then_some(text);
+        let uploading = self.jam.read(cx).uploading();
+        let Some(text) = leave_question(call, self.riff_unsent(), &uploading) else {
+            return then(self, cx);
         };
         let then = move |s: &mut Self, cx: &mut Context<Self>| {
             s.riff_drop();
@@ -485,6 +483,24 @@ impl Shell {
     }
 }
 
+/// What to ask before leaving or switching rooms, if anything: the call's question, then what would be lost or left
+/// waiting (today's rooms.ts).
+fn leave_question(call: Option<String>, unsent_riff: bool, uploading: &[String]) -> Option<String> {
+    let riff = unsent_riff.then(|| "Your unsent riff will be lost.".to_owned());
+    let takes = match uploading {
+        [] => None,
+        [one] => Some(format!(
+            "Your take “{one}” is still uploading: it waits on this computer until you're back in this room."
+        )),
+        many => Some(format!(
+            "Your takes “{}” are still uploading: they wait on this computer until you're back in this room.",
+            many.join("”, “")
+        )),
+    };
+    let parts: Vec<String> = [call, riff, takes].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,5 +510,21 @@ mod tests {
         let r = |v: &[&str]| rail_icons(&v.iter().map(ToString::to_string).collect::<Vec<_>>());
         assert_eq!(r(&["warehouse", "jam", "w2", "wxyz"]), ["W", "J", "W2", "W3"]);
         assert_eq!(r(&["10.0.0.2"]), ["1"]);
+    }
+
+    #[test]
+    fn leaving_names_the_riff_and_the_takes_still_uploading() {
+        assert_eq!(leave_question(None, false, &[]), None);
+        assert_eq!(
+            leave_question(Some("Leave?".into()), false, &[]).as_deref(),
+            Some("Leave?")
+        );
+        let one = leave_question(Some("Leave?".into()), true, &["Ann 1".into()]).unwrap();
+        assert!(
+            one.starts_with("Leave? Your unsent riff will be lost. Your take “Ann 1” is still uploading"),
+            "{one}"
+        );
+        let two = leave_question(None, false, &["a".into(), "b".into()]).unwrap();
+        assert!(two.starts_with("Your takes “a”, “b” are still uploading"), "{two}");
     }
 }
