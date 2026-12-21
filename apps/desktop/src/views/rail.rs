@@ -107,7 +107,7 @@ impl Shell {
         self.ask("Stop recording? The take so far is kept.", "Stop", stop, cx);
     }
 
-    /// Runs `then` now, or after Yes when there is something to lose.
+    /// Runs `then` now, or after Yes when there is something to lose. `text` asks about the call.
     fn unless_busy(
         &mut self,
         text: String,
@@ -116,12 +116,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.jam.read(cx).taking() {
-            self.ask_stop_take(cx);
-        } else if self.in_call() {
-            self.ask(text, yes, then, cx);
-        } else {
-            then(self, cx);
+            return self.ask_stop_take(cx);
         }
+        let unsent = self.riff_unsent();
+        let text = match (self.in_call(), unsent) {
+            (false, false) => return then(self, cx),
+            (true, false) => text,
+            (true, true) => format!("{text} Your unsent riff will be lost."),
+            (false, true) => "Your unsent riff will be lost.".to_owned(),
+        };
+        let then = move |s: &mut Self, cx: &mut Context<Self>| {
+            s.riff_drop();
+            then(s, cx);
+        };
+        self.ask(text, yes, then, cx);
     }
 
     /// A rail click: switch to a saved room with its password.

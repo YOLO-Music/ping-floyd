@@ -1437,6 +1437,11 @@ fn a_take_cut_by_an_engine_kill_still_lands_and_a_close_stops_the_song() {
     assert_eq!(jam.ended(), 0);
     kill(client.engine_pid().unwrap());
     let d = done_of(&take);
+    assert_eq!(
+        jam.ended(),
+        1,
+        "told by the time the take is closed, so the app doesn't arm the next piece"
+    );
     let audio = pf_files::decode(std::fs::read(&take).unwrap(), Some("flac")).unwrap();
     assert_eq!((d.at, d.head, d.error.as_deref()), (4_800, 0, None), "{d:?}");
     assert!(

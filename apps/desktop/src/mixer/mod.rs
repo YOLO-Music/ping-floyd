@@ -48,6 +48,8 @@ const FRAME: Duration = Duration::from_millis(33);
 const CLIP_RAW: f32 = 0.988_553;
 /// How long a strip's Trim slot says Clipping after the last one, and how often a screen reader hears it at most.
 const CLIP_HOLD: Duration = Duration::from_secs(5);
+/// The trimmed input peaking past this turns the Trim slot amber (today's).
+const HOT_DB: f64 = -6.0;
 /// What the trim's popover says while the interface clips (today's).
 pub(crate) const CLIP_SAY: &str = "Your interface's input is clipping before the app: turn its gain knob down (or the mic level in your computer's sound settings).";
 
@@ -126,6 +128,8 @@ pub struct MixerWindow {
     /// When each strip's input last clipped (before its trim), and when that was last said.
     clips: std::collections::HashMap<StripId, Instant>,
     clip_said: Option<Instant>,
+    /// When each strip's trimmed input last ran hot.
+    hot: std::collections::HashMap<StripId, Instant>,
     /// The gain each strip's Auto level applies now, dB.
     pub(crate) auto_db: Vec<f32>,
     pub(crate) master: Meter,
@@ -156,8 +160,13 @@ pub struct MixerWindow {
     moved: Option<String>,
     /// The same words for the OS to speak.
     voice: Announcer,
-    /// Popovers take the focus when they open and give it back when they close.
+    /// Popovers take the focus when they open and give it back when they close; Add input's chooser and the Scenes
+    /// panel each have their own, as either can be open beside a popover.
     pub(crate) focus: FocusRule,
+    pub(crate) adding_focus: FocusRule,
+    scenes_focus: FocusRule,
+    /// Where the focus rests when it is on no control, so the keys still reach the window.
+    root: gpui::FocusHandle,
     /// What was open at the last draw.
     pub(crate) shown: Shown,
     /// Add input's button: it isn't drawn while its chooser is, so its handle is kept here.
@@ -182,11 +191,6 @@ pub struct MixerWindow {
 
 /// What's open: a popover, Add input's chooser, the Scenes panel.
 pub(crate) type Shown = (Option<Open>, bool, bool);
-
-/// The strip a popover belongs to.
-fn strip_of(o: Option<Open>) -> Option<StripId> {
-    o.map(|(Open::Settings(id) | Open::Actions(SlotAt { strip: id, .. }) | Open::Picker(SlotAt { strip: id, .. }))| id)
-}
 
 /// The app's main window, for what is pressed or set here but lives there.
 pub(crate) fn main_window(cx: &App) -> Option<WindowHandle<Shell>> {
@@ -282,6 +286,7 @@ pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHan
 }
 
 impl MixerWindow {
+    #[allow(clippy::too_many_lines)] // the window's wiring, one step after another
     fn new(w: MixerWiring, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut vm = w.vm;
         let first = vm.borrow_and_update().clone();
@@ -332,10 +337,13 @@ impl MixerWindow {
         })
         .detach();
         // a held push-to-talk key lets go when this window loses the focus (its key-up would never come)
+        // (and a drag the OS took the mouse from stops scrolling the lane)
         cx.observe_window_activation(window, |m, w, cx| {
-            if !w.is_window_active()
-                && let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade)
-            {
+            if w.is_window_active() {
+                return;
+            }
+            m.edge = 0.0;
+            if let Some(s) = m.ptt.as_ref().and_then(WeakEntity::upgrade) {
                 s.update(cx, crate::views::Shell::ptt_release);
             }
         })
@@ -351,6 +359,7 @@ impl MixerWindow {
             inputs: vec![meter::SILENT_DB; n],
             clips: std::collections::HashMap::new(),
             clip_said: None,
+            hot: std::collections::HashMap::new(),
             auto_db: vec![0.0; n],
             master: Meter::default(),
             reduction: 0.0,
@@ -371,8 +380,11 @@ impl MixerWindow {
             moved: None,
             voice: Announcer::default(),
             focus: FocusRule::new(cx),
+            adding_focus: FocusRule::new(cx),
+            scenes_focus: FocusRule::new(cx),
+            root: cx.focus_handle(),
             shown: Shown::default(),
-            add_focus: cx.focus_handle(),
+            add_focus: cx.focus_handle().tab_stop(true),
             edge: 0.0,
             drops: (0, 0, 0),
             help_low: false,
@@ -544,10 +556,9 @@ impl MixerWindow {
         {
             self.open = None;
         }
-        if vm.engine_problem != self.vm.engine_problem
-            && let Some(p) = vm.engine_problem.clone()
-        {
-            self.say(p, cx);
+        let news = news(&self.vm, &vm);
+        if !news.is_empty() {
+            self.say(news.join(" "), cx);
         }
         self.vm = vm;
         cx.notify();
@@ -565,7 +576,11 @@ impl MixerWindow {
         // by strip, so a move or a removal never hands the warning to another; an app strip has no interface
         let mut first = None;
         self.clips.retain(|_, t| now.duration_since(*t) < CLIP_HOLD);
+        self.hot.retain(|_, t| now.duration_since(*t) < CLIP_HOLD);
         for (s, p) in self.vm.strips.iter().zip(&levels.inputs) {
+            if s.record_dry.is_some() && runs_hot(meter::dbfs(*p), s.trim_db) {
+                self.hot.insert(s.id, now);
+            }
             if *p >= CLIP_RAW && s.record_dry.is_some() {
                 self.clips.insert(s.id, now);
                 first = first.or(Some(s.number));
@@ -623,6 +638,11 @@ impl MixerWindow {
         self.clips.get(&id).is_some_and(|t| now.duration_since(*t) < CLIP_HOLD)
     }
 
+    /// Strip `id`'s trimmed input ran hot within the hold: its Trim slot is amber.
+    pub(crate) fn hot(&self, id: StripId, now: Instant) -> bool {
+        self.hot.get(&id).is_some_and(|t| now.duration_since(*t) < CLIP_HOLD)
+    }
+
     /// A status line for a screen reader to catch once: it goes after a few seconds (unless a newer one replaced it).
     fn say(&mut self, text: String, cx: &mut Context<Self>) {
         self.voice.say(&text);
@@ -647,6 +667,33 @@ impl MixerWindow {
         self.name = None;
         cx.notify();
     }
+}
+
+/// Whether an input peaking at `input_db` runs hot once trimmed.
+fn runs_hot(input_db: f64, trim_db: f32) -> bool {
+    input_db + f64::from(trim_db) > HOT_DB
+}
+
+/// The errors and warnings `new` shows that `old` didn't.
+fn news(old: &MixerVm, new: &MixerVm) -> Vec<String> {
+    let mut out = Vec::new();
+    if new.engine_problem != old.engine_problem {
+        out.extend(new.engine_problem.clone());
+    }
+    for s in &new.strips {
+        let was = old.strips.iter().find(|o| o.id == s.id);
+        if let Some(note) = &s.note
+            && was.and_then(|o| o.note.as_ref()) != Some(note)
+        {
+            out.push(format!("Input {}: {note}", s.number));
+        }
+        if let Some(p) = s.device.as_ref().and_then(|d| d.problem.as_ref())
+            && was.and_then(|o| o.device.as_ref()?.problem.as_ref()) != Some(p)
+        {
+            out.push(format!("Input {}: {p}", s.number));
+        }
+    }
+    out
 }
 
 /// A click handler that sends `c`.
@@ -773,28 +820,27 @@ impl Render for MixerWindow {
             #[allow(clippy::cast_precision_loss)] // a percentage
             window.set_rem_size(px(16. * zoom as f32 / 100.));
         }
+        // on open, or when what had the focus is no longer drawn (a removed strip)
+        if !self.root.contains_focused(window, cx) {
+            window.focus(&self.root, cx);
+        }
         let shown = (self.open, self.adding, self.scenes.is_some());
         if shown != self.shown {
             let old = std::mem::replace(&mut self.shown, shown);
-            let popover = shown.0.is_some() && shown.0 != old.0;
-            let scenes = shown.2 && !old.2;
-            let opened = popover || scenes || (shown.1 && !old.1);
-            if opened {
-                // another strip's popover: closing it goes back to what opened this one
-                if strip_of(shown.0) != strip_of(old.0) {
-                    self.focus = FocusRule::new(cx);
-                }
-                self.focus.opening(window, cx);
-            } else {
-                self.focus.closing();
+            if shown.2 != old.2 {
+                let field = self.scenes.as_ref().map(|s| s.field.focus_handle(cx));
+                self.scenes_focus.follow(shown.2, field.as_ref(), window, cx);
             }
-            // a text field takes the focus where there is one, else the popover itself (Tab goes on inside it)
-            let field = match (&self.scenes, &self.name) {
-                (Some(s), _) if scenes => Some(s.field.focus_handle(cx)),
-                (_, Some((_, f))) if popover && matches!(shown.0, Some(Open::Settings(_))) => Some(f.focus_handle(cx)),
-                _ => None,
-            };
-            self.focus.settle(window, cx, opened, field.as_ref());
+            if shown.1 != old.1 {
+                self.adding_focus.follow(shown.1, None, window, cx);
+            }
+            if shown.0 != old.0 {
+                // the settings start in the name field, the others on the popover itself (Tab goes on inside it)
+                let field = (self.name.as_ref())
+                    .filter(|_| matches!(shown.0, Some(Open::Settings(_))))
+                    .map(|(_, f)| f.focus_handle(cx));
+                self.focus.follow(shown.0.is_some(), field.as_ref(), window, cx);
+            }
         }
         let this = cx.weak_entity();
         let strips: Vec<_> = (0..self.vm.strips.len())
@@ -807,15 +853,18 @@ impl Render for MixerWindow {
                 .id("add-chooser")
                 .role(Role::Dialog)
                 .aria_label("Add input")
-                .track_focus(&self.focus.first)
                 .flex()
                 .flex_col()
                 .gap_1()
-                .w(gpui::rems(140. / 16.))
+                .w(gpui::rems(180. / 16.))
                 .p_2()
                 .bg(rgb(pal().panel))
                 .child("What is it for?")
-                .child(chip("add-voice", "Add a voice input".into(), "Voice".into()).on_click(add_input(&this, false)))
+                .child(
+                    chip("add-voice", "Add a voice input".into(), "Voice".into())
+                        .track_focus(&self.adding_focus.first) // the likely choice: Enter adds it
+                        .on_click(add_input(&this, false)),
+                )
                 .child(
                     chip(
                         "add-instrument",
@@ -861,6 +910,9 @@ impl Render for MixerWindow {
         };
         let mixer = div()
             .id("mixer")
+            .role(Role::Group)
+            .aria_label("Mixer")
+            .track_focus(&self.root)
             .flex_1()
             .min_h(px(0.))
             .flex()
@@ -1307,12 +1359,21 @@ mod tests {
     }
 
     #[test]
-    fn a_popover_belongs_to_its_strip() {
-        let id = StripId(3);
-        let at = SlotAt { strip: id, slot: 1 };
-        for open in [Open::Settings(id), Open::Actions(at), Open::Picker(at)] {
-            assert_eq!(strip_of(Some(open)), Some(id));
-        }
-        assert_eq!(strip_of(None), None);
+    fn a_trimmed_input_runs_hot_past_minus_six() {
+        assert!(!runs_hot(-6.0, 0.0));
+        assert!(runs_hot(-5.9, 0.0));
+        assert!(runs_hot(-12.0, 6.5));
+        assert!(!runs_hot(-3.0, -12.0));
+    }
+
+    #[test]
+    fn a_warning_is_news_once_when_it_appears() {
+        let quiet = pf_core::Mixer::load(&pf_core::testing::MemStorage::default()).vm();
+        let mut bad = quiet.clone();
+        bad.engine_problem = Some("No engine.".into());
+        bad.strips[0].note = Some("Its app is closed".into());
+        assert_eq!(news(&quiet, &bad), ["No engine.", "Input 1: Its app is closed"]);
+        assert_eq!(news(&bad, &bad), [] as [String; 0]);
+        assert_eq!(news(&bad, &quiet), [] as [String; 0]);
     }
 }

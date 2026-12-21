@@ -504,6 +504,24 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
     }
 
+    /// Sends a chat file's or a riff's ask with its own `req`; with no connection it's refused at once (a file then
+    /// goes peer to peer rather than waiting for an answer that can't come).
+    fn ask_ticket(&mut self, id: String, mut ask: serde_json::Value) {
+        self.file_req += 1;
+        if let Some(o) = ask.as_object_mut() {
+            o.insert("req".into(), self.file_req.into());
+        }
+        if let Link::Up { conn, .. } = &self.link {
+            self.file_asks.push((self.file_req, id));
+            let _ = conn.tx.send(ask.to_string());
+        } else {
+            self.event(Event::FileRefused {
+                id,
+                text: "You're not connected to the room.".into(),
+            });
+        }
+    }
+
     /// The room's answer to a chat file's ask (`jamTicket` with our `req`): true when it was one.
     fn file_ticket(&mut self, text: &str) -> bool {
         if self.file_asks.is_empty() || !text.contains("jamTicket") {
@@ -764,25 +782,26 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 w,
                 h,
             } => {
-                self.file_req += 1;
-                self.file_asks.push((self.file_req, id));
-                let mut f = serde_json::json!({
-                    "t": "jam", "do": "file", "req": self.file_req, "channel": channel, "size": size, "text": text,
-                });
+                let mut f =
+                    serde_json::json!({"t": "jam", "do": "file", "channel": channel, "size": size, "text": text});
                 if let (Some(image), Some(o)) = (image, f.as_object_mut()) {
                     o.insert("image".into(), image.into());
                     o.insert("w".into(), w.into());
                     o.insert("h".into(), h.into());
                 }
-                if let Link::Up { conn, .. } = &self.link {
-                    let _ = conn.tx.send(f.to_string());
-                } else if let Some((_, id)) = self.file_asks.pop() {
-                    // no connection: it goes peer to peer rather than waiting for an answer that can't come
-                    self.event(Event::FileRefused {
-                        id,
-                        text: "You're not connected to the room.".into(),
-                    });
-                }
+                self.ask_ticket(id, f);
+            }
+            Command::StoreRiff {
+                id,
+                channel,
+                size,
+                length,
+                peaks,
+            } => {
+                let f = serde_json::json!({
+                    "t": "jam", "do": "riff", "channel": channel, "size": size, "length": length, "peaks": peaks,
+                });
+                self.ask_ticket(id, f);
             }
             Command::Schedule(c) => self.schedule_command(c),
             Command::Jam(c) => {

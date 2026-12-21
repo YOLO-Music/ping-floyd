@@ -390,6 +390,32 @@ fn line(e: &Edit, mark: Mark) -> Edit {
     Edit::new(&value, shift(start), shift(end))
 }
 
+/// A link from the link dialog: `[text](url)`, or the bare url when there's no other text; `None`: not a web address.
+pub fn md_link(text: &str, url: &str) -> Option<String> {
+    let mut u = url.trim().to_owned();
+    let has_scheme = u.split_once(':').is_some_and(|(s, _)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-_".contains(c))
+    });
+    if !u.is_empty() && !has_scheme {
+        u.insert_str(0, "https://"); // example.com
+    }
+    let lower = u.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))?;
+    if rest.is_empty() || rest.contains(|c: char| c.is_whitespace() || c == ')') {
+        return None;
+    }
+    let t = text.replace([']', '\n'], " ");
+    let t = t.trim();
+    Some(if t.is_empty() || t == u {
+        u
+    } else {
+        format!("[{t}]({u})")
+    })
+}
+
 /// Enter in a list item: the next item (a numbered one counts on); on an empty one the list ends (its mark goes).
 /// `None`: not in a list, so Enter does what it always does.
 pub fn enter(e: &Edit) -> Option<Edit> {
@@ -570,5 +596,25 @@ mod tests {
         assert!(enter_sends("hi", 2));
         assert!(!enter_sends("```\ncode", 8));
         assert!(enter_sends("```a```", 7));
+    }
+
+    #[test]
+    fn a_link_is_a_web_address_with_its_text() {
+        assert_eq!(
+            md_link("see]this", " example.com/a ").as_deref(),
+            Some("[see this](https://example.com/a)")
+        );
+        assert_eq!(md_link("", "HTTP://x.io").as_deref(), Some("HTTP://x.io"));
+        assert_eq!(md_link("https://x.io", "https://x.io").as_deref(), Some("https://x.io"));
+        for bad in [
+            "",
+            "javascript:alert(1)",
+            "https://",
+            "two words",
+            "https://a)b",
+            "pf:x/y",
+        ] {
+            assert_eq!(md_link("t", bad), None, "{bad}");
+        }
     }
 }

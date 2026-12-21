@@ -8,7 +8,7 @@ use pf_audio::BufferSize;
 const SIZES: [BufferSize; 3] = [BufferSize::F64, BufferSize::F128, BufferSize::F256];
 
 /// A device's own fixed period: as one of [`SIZES`] when it is one, else [`BufferSize::Device`].
-fn own(frames: u32) -> Option<BufferSize> {
+pub(crate) fn own(frames: u32) -> Option<BufferSize> {
     let n = NonZeroU32::new(frames)?;
     Some(
         SIZES

@@ -860,8 +860,8 @@ impl Shell {
                     }),
             );
         }
-        // shortcut: the join and soundboard switches are stored (today's keys, synced) but nothing reads them until the
-        // voice cues' rules and the desktop soundboard take them
+        // shortcut: the join switch is stored (today's key, synced) but nothing reads it until the voice cues' rules
+        // take it
         for (i, &sw) in Switch::ALL.iter().enumerate() {
             let head = match sw {
                 Switch::MessageSound => Some("Sounds"),
