@@ -31,6 +31,7 @@ jobs:
       - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev # ALSA headers for midir (pf-midi)
       # pf-desktop (GPUI) is linted and tested on Windows and Mac below; Linux has no GPUI target here
       - run: cargo clippy --workspace --exclude pf-desktop --all-targets -- -D warnings
       # the pf-proto tests export the TypeScript types into server/gen (.cargo/config.toml): start clean so drift shows

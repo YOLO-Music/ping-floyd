@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use pf_engine::{
     AuxSource, BackendKind, CallReader, Client, Config, DeviceSpec, EngineEvent, InputPick, InputSpec, InsertSpec,
-    JamArmTake, JamPiece, JamTakeDone, JamTrack, MixSpec, Notice, OutputSpec, Request, SlotSpec, StripSpec,
+    JamArmTake, JamPiece, JamTakeDone, JamTrack, Kind, MixSpec, Notice, OutputSpec, Request, SlotSpec, StripSpec,
 };
 
 /// The null device's tone on input 1 is 0.25 (−12 dBFS); through a strip at 0 dB it reaches the call bus as is.
@@ -1813,6 +1813,48 @@ fn rebounces_queued_behind_one_that_kills_the_engine_finish_on_the_next() {
     ] {
         assert!(!dir.join(left).exists(), "{left}");
     }
+}
+
+/// Waits up to 3 s for a 200 ms window of what the output pair played to peak at `want`; that window's peak.
+fn played_settles(reader: &mut CallReader, want: f32) -> f32 {
+    let end = Instant::now() + Duration::from_secs(3);
+    loop {
+        let peak = call_peak(reader, Duration::from_millis(200));
+        if (peak - want).abs() < 0.01 || Instant::now() > end {
+            return peak;
+        }
+    }
+}
+
+/// The soundboard's path (#998) on the engine's voices: three board sounds mix on the output pair ("Play friends
+/// through"), the oldest stops by its handle and its end is told, Deafen holds the rest silent and lets them play on.
+#[test]
+fn board_sounds_mix_on_the_output_pair_stop_by_handle_and_deafen_holds_them() {
+    let (mut client, notices, _call) = start("voices", &[]);
+    let mut played = client.played_reader().unwrap();
+    let voices = client.voices();
+    let ended = voices.ended();
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let long = vec![0.125_f32; 10 * 48_000];
+    let sounds: Vec<_> = (0..3).map(|_| voices.play(Kind::Board, &[&long]).unwrap()).collect();
+    assert!(
+        (played_settles(&mut played, 0.375) - 0.375).abs() < 0.01,
+        "three at once"
+    );
+    voices.stop(sounds[0]);
+    assert_eq!(ended.recv_timeout(Duration::from_secs(1)), Ok(sounds[0]));
+    assert!(
+        (played_settles(&mut played, 0.25) - 0.25).abs() < 0.01,
+        "the oldest stopped"
+    );
+    voices.deafen(true);
+    assert_eq!(played_settles(&mut played, 0.0), 0.0, "Deafen holds them");
+    assert!(voices.state(sounds[1]).is_some_and(|p| p.paused));
+    voices.deafen(false);
+    assert!((played_settles(&mut played, 0.25) - 0.25).abs() < 0.01, "on again");
+    voices.stop_kind(Kind::Board);
+    assert_eq!(played_settles(&mut played, 0.0), 0.0, "Leave stops them");
 }
 
 #[test]

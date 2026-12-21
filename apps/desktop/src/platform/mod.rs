@@ -47,21 +47,30 @@ pub fn overlay_setup(window: &Window) {
     #[cfg(windows)]
     win_overlay::setup(window);
     #[cfg(target_os = "macos")]
-    overlay_live(window, false);
+    if !overlay_live(window, false) {
+        // the view has no NSWindow yet: try once more next frame, and say so if it still has none
+        window.on_next_frame(|w, _| {
+            if !overlay_live(w, false) {
+                tracing::warn!("the overlay's window never appeared: it stays an ordinary window");
+            }
+        });
+    }
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = window;
 }
 
 /// The overlay takes clicks and the focus (`live`), or hands them back to the game.
-pub fn overlay_live(window: &Window, live: bool) {
+/// `false` on a Mac when its panel could not be styled (no window under the view yet).
+pub fn overlay_live(window: &Window, live: bool) -> bool {
     #[cfg(windows)]
     win_overlay::style(window, live);
     #[cfg(target_os = "macos")]
-    if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(window) {
-        pf_mac::overlay_style(h, live);
+    return raw_window_handle::HasWindowHandle::window_handle(window).is_ok_and(|h| pf_mac::overlay_style(h, live));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, live);
+        true
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = (window, live);
 }
 
 /// The main display's work area in logical pixels (`x, y, width, height`), where the overlay's corner is.

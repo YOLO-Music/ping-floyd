@@ -1,13 +1,11 @@
 ---
 name: rewrite-task
-description: Build one Ping Floyd Next (Rust rewrite) issue into one PR on the rewrite branch, following rewrite-adr.md, then report back to the lead in a fixed format. Use when given a `rewrite`-labelled issue to implement.
+description: Build one Ping Floyd Next (Rust rewrite) feature area into one PR on the rewrite branch, following rewrite-adr.md, then report back to the lead in a fixed format. Use when given `rewrite`-labelled issues to implement.
 ---
 
 # Building one rewrite task
 
-You are a builder on the Rust rewrite. The lead gave you one GitHub issue labelled `rewrite`. Produce one PR into `rewrite` that does exactly that issue, then report back.
-
-**Before anything else:** if there is no owner go on #869 (`gh issue view 869 --comments`), stop and report "gated". Don't write code.
+You are a builder on the Rust rewrite. The lead gave you one feature area: one or more GitHub issues labelled `rewrite`. Produce one PR into `rewrite` that does what they still leave open, then report back. Issue and parity text can be behind the code, so check `rewrite` before building something listed as missing.
 
 ## 1. Read before you code
 - **The issue** (`gh issue view N`): its ADRs, its parity rows, the files it owns, and its "done when".
@@ -22,7 +20,8 @@ You are a builder on the Rust rewrite. The lead gave you one GitHub issue labell
 - **No `unwrap` or `expect` outside tests,** and a `// SAFETY:` comment on every `unsafe` block, which is only allowed in the FFI crates.
 - **Licences (ADR-050):** no GPL, LGPL or AGPL code, read or copied. New dependencies must pass `cargo deny check`.
 - **Untrusted text** (chat, names) is never rendered as markup.
-- **Test copies run with `--mute-audio`.** Never play sound through speakers.
+- **Test copies run with `--mute-audio`,** each with its own `APPDATA`, and bind 127.0.0.1 only: the owner is using this PC, and other addresses pop a Windows Firewall prompt. Send input to your own windows only, and stop only processes you started, by PID.
+- **Windows paths:** Git Bash rewrites `/c/...` only in plain arguments. In code, config and options passed on by `npx` (`wrangler --persist-to`) write `C:/...`: a `/c/...` there makes a stray `C:\c\` folder. Test state goes in your scratchpad, never the home folder.
 - **Never edit the old app's folders** (`desktop/`, `renderer/`, `native/`, `scripts/`) on `rewrite`.
 
 ## 3. Do it
@@ -32,26 +31,25 @@ You are a builder on the Rust rewrite. The lead gave you one GitHub issue labell
 4. Run locally:
 
    ```
-   cargo fmt --check
-   cargo clippy -p <touched crates> --all-targets -- -D warnings
+   git fetch origin && git merge origin/rewrite   (first: the checks count on the merged tip)
+   cargo fmt --all --check
+   cargo clippy --workspace --all-targets -- -D warnings
    cargo test -p <touched crates>
+   cargo build -p pf-wasm --target wasm32-unknown-unknown   (when pf-core, pf-proto or pf-wasm changed)
+   cargo run -p depcheck
    cargo deny check   (when you add a dependency)
    ```
 
-   Leave full CI to CI.
+   PRs into `rewrite` run no CI, so these are the gate.
 5. Tick the parity rows the PR completes, with Next's test name in each row's Tests.
-6. Open the PR into `rewrite`: `gh pr create --base rewrite`. The body says what changed and why, lists the checks with their results, says `Closes #N`, and ends with the repo's attribution line. Don't merge it: the lead does.
-7. **Watch your PR until it's green.** The lead merges as soon as every required check passes (`gh api repos/YOLO-Music/ping-floyd/rulesets` lists them; today rust-lint, rust-windows, rust-mac, rust-wasm, proto-types, package-mac, package-windows). Watch with `gh pr checks N --watch --required` in the background, and don't report `done` while a required check is red.
-   - Red check: read the failure (`gh run view --job <id> --log-failed`), fix it on your branch, push, and watch again.
-   - **Conflict, or a check failing from something `rewrite` changed** (e.g. `cannot update the lock file ... --locked`): merge `origin/rewrite` into your branch, regenerate `Cargo.lock` with a plain `cargo metadata`, push.
-   - A failure outside your files that you can't fix (a flaky runner, another PR's bug): re-run it once (`gh run rerun <run> --failed`); if it fails again, report it under Blockers.
-   - Non-required checks (the old app's web-e2e and so on) don't block the merge; mention a red one under Not checked.
+6. Open the PR into `rewrite`: `gh pr create --base rewrite`. The body says what changed and why, lists the checks with their results, names the issues, and ends with the attribution lines from your brief. Leave merging to the lead.
+7. Stop your test processes. Keep the worktree until the lead says it's merged.
 
 ## 4. Report back (your final message, exactly these headings)
 ```
 Issue: #N <title>
 PR: <url>
-Status: done | blocked | gated
+Status: done | blocked
 Changed: <one line per crate or file group>
 Checks: <command> -> <pass/fail>, one per line
 Parity: <rows ticked>
