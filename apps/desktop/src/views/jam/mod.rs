@@ -1572,6 +1572,7 @@ impl JamView {
         self.open_menu("Take", e.position, items, window, cx);
     }
 
+    #[allow(clippy::too_many_lines)] // one branch per thing being dragged
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.lcd_move(e, cx) {
             return;
