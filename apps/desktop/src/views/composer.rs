@@ -10,7 +10,7 @@ use gpui::{
     Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div,
     prelude::FluentBuilder as _, rgb,
 };
-use pf_core::chat::compose::{Mark, Marks};
+use pf_core::chat::compose::{self, Edit, Mark, Marks};
 use pf_core::chat::drafts::{Drafts, Recall, down_moves, right_edits, slow_down_restores, up_recalls};
 use pf_core::chat::suggest;
 use pf_core::helpers::emoji::{self, Emoji};
@@ -58,6 +58,7 @@ pub(super) struct Compose {
     /// ↑ recall, while the box shows one of your messages.
     recall: Option<Recall>,
     picker: Option<Picker>,
+    link: Option<LinkAsk>,
     /// The last text sent and when: a "Slow down" refusal puts it back.
     last_sent: Option<(String, Instant)>,
     /// Message bodies' pictures, spoilers and viewer.
@@ -83,6 +84,7 @@ impl Compose {
             file,
             recall: None,
             picker: None,
+            link: None,
             last_sent: None,
             rich,
         }
@@ -126,6 +128,25 @@ fn on_menu(this: &WeakEntity<Shell>, which: Which) -> impl Fn(Point<Pixels>, Wor
     }
 }
 
+fn on_link(this: &WeakEntity<Shell>, which: Which) -> impl Fn(&mut Window, &mut App) + 'static {
+    let this = this.clone();
+    move |window, cx| {
+        let this = this.clone();
+        window.defer(cx, move |w, cx| {
+            this.update(cx, |s, cx| s.link_dialog(which, w, cx)).ok();
+        });
+    }
+}
+
+/// The open link dialog: the selection it replaces, its two fields and whether the address was refused.
+struct LinkAsk {
+    which: Which,
+    at: Edit,
+    text: Entity<TextInput>,
+    url: Entity<TextInput>,
+    refused: bool,
+}
+
 /// The message box and the edit box.
 pub(super) fn boxes(this: &WeakEntity<Shell>, cx: &mut Context<Shell>) -> (Entity<Editor>, Entity<Editor>) {
     let message = cx.new(|cx| {
@@ -140,11 +161,13 @@ pub(super) fn boxes(this: &WeakEntity<Shell>, cx: &mut Context<Shell>) -> (Entit
             .on_submit(later(this, |s, _, cx| s.send_typed(cx)))
             .on_change(later(this, Shell::typed))
             .on_menu(on_menu(this, Which::Message))
+            .on_link(on_link(this, Which::Message))
     });
     let edit = cx.new(|cx| {
         Editor::new("Edit message", "", cx)
             .on_submit(later(this, |s, _, cx| s.save_edit(cx)))
             .on_menu(on_menu(this, Which::Edit))
+            .on_link(on_link(this, Which::Edit))
     });
     (message, edit)
 }
@@ -352,6 +375,81 @@ impl Shell {
         self.open_menu("Message box", at, items, window, cx);
     }
 
+    /// Ctrl+K or the Aa bar's Link: the text to show (the selection) and the address.
+    fn link_dialog(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.editor(which).read(cx).edit();
+        let sel = &at.value[at.start..at.end];
+        let is_url = (sel.trim().starts_with("https://") || sel.trim().starts_with("http://"))
+            && !sel.trim().contains(char::is_whitespace);
+        let (shown, address) = if is_url { ("", sel.trim()) } else { (sel, "") };
+        let this = cx.weak_entity();
+        let field = |label: &'static str, hint: &'static str, value: &str, cx: &mut Context<Self>| {
+            let this = this.clone();
+            let input = cx.new(|cx| {
+                TextInput::new(label, hint, cx).on_submit(move |_, window, cx| {
+                    let this = this.clone();
+                    window.defer(cx, move |w, cx| {
+                        this.update(cx, |s, cx| s.add_link(w, cx)).ok();
+                    });
+                })
+            });
+            input.update(cx, |t, cx| t.set_text(value, cx));
+            input
+        };
+        let text = field("Text to show", "Text to show", shown, cx);
+        let url = field("Address", "https://", address, cx);
+        let first = if shown.is_empty() { &text } else { &url }.clone();
+        self.compose.link = Some(LinkAsk {
+            which,
+            at,
+            text,
+            url,
+            refused: false,
+        });
+        self.open_modal("Add a link", |s, _, cx| s.link_body(cx), window, cx);
+        window.focus(&first.focus_handle(cx), cx);
+    }
+
+    fn link_body(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(l) = &self.compose.link else {
+            return div().into_any_element();
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(l.text.clone())
+            .child(l.url.clone())
+            .children(l.refused.then(|| {
+                div()
+                    .id("link-error")
+                    .role(Role::Alert)
+                    .aria_label("That isn’t a web address")
+                    .text_color(rgb(pal().error))
+                    .child("That isn’t a web address")
+            }))
+            .child(super::button("link-add", "Add link").on_click(cx.listener(|s, _, w, cx| s.add_link(w, cx))))
+            .into_any_element()
+    }
+
+    fn add_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(l) = &mut self.compose.link else { return };
+        let Some(md) = compose::md_link(l.text.read(cx).text(), l.url.read(cx).text()) else {
+            l.refused = true;
+            let url = l.url.focus_handle(cx);
+            window.focus(&url, cx);
+            return cx.notify();
+        };
+        let (which, at) = (l.which, l.at.clone());
+        self.compose.link = None;
+        let ed = self.editor(which);
+        let value = format!("{}{md}{}", &at.value[..at.start], &at.value[at.end..]);
+        let caret = at.start + md.len();
+        self.close_modal(window, cx);
+        ed.update(cx, |e, cx| e.apply(Edit::new(&value, caret, caret), window, cx));
+        window.focus(&ed.focus_handle(cx), cx);
+    }
+
     /// The emoji picker: into the box, or a reaction to `key`.
     pub(super) fn open_picker(&mut self, react: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
@@ -487,7 +585,7 @@ impl Shell {
 
     /// The message box with its Aa and emoji buttons and, while open, the formatting bar over it.
     pub(super) fn render_composer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut col = div().flex().flex_col();
+        let mut col = div().flex().flex_col().children(self.riff_bar(cx));
         if self.compose.bar {
             let active = self.message.read(cx).active();
             col = col.child(format_bar("format-bar", &self.message, active));
@@ -496,6 +594,14 @@ impl Shell {
         let clip = box_btn("file-btn", "Send a file", false)
             .child(crate::widgets::icon("paperclip", 20., rgb(p.muted)))
             .on_click(cx.listener(|_, _, _, cx| Shell::pick_files(cx)));
+        let recording = self.riff_recording();
+        let mic = box_btn("riff-btn", "Record a riff", recording)
+            .child(crate::widgets::icon(
+                "mic",
+                20.,
+                rgb(if recording { p.text } else { p.muted }),
+            ))
+            .on_click(cx.listener(|s, _, _, cx| s.riff_button(cx)));
         let gif = box_btn("gif-btn", "GIF", false)
             .font_weight(gpui::FontWeight::BOLD)
             .child("GIF")
@@ -559,6 +665,7 @@ impl Shell {
                 .child(smiley)
                 .child(gif)
                 .child(clip)
+                .child(mic)
                 .children(cmds)
                 .children(picker),
         )

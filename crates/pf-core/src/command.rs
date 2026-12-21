@@ -64,6 +64,16 @@ pub enum Command {
         w: Option<u32>,
         h: Option<u32>,
     },
+    /// Ask the room to take a riff (jam `riff`), answered as [`Command::StoreFile`] is; the MP3 goes to the ticket's URL.
+    StoreRiff {
+        id: String,
+        channel: String,
+        size: u32,
+        /// Seconds.
+        length: f64,
+        /// The waveform, 0 to 1.
+        peaks: Vec<f64>,
+    },
     /// Post a poll: 2 to 10 options; `hours` closes it after that long.
     SendPoll {
         channel: String,
