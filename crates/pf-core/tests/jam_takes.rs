@@ -232,6 +232,20 @@ fn a_kept_song_opens_offline_read_only_and_says_whats_new_since_you_closed_it() 
             .any(|e| matches!(e, JamEvent::Fetch { file, url, .. } if file.blob == "b9" && url == "http://127.0.0.1:8787/room/t/jam/blob/b9?key=")),
         "{fx:?}"
     );
+    // until it lands the view model says so (the screen looks at no disk), then not
+    let coming = |b: &JamState| b.vm().open.as_ref().unwrap().coming.iter().cloned().collect::<Vec<_>>();
+    assert_eq!(coming(&b), ["b9"]);
+    let landed = cache_file(&d, "b9", "flac").unwrap();
+    std::fs::create_dir_all(landed.parent().unwrap()).unwrap();
+    std::fs::write(landed, b"x").unwrap();
+    b.command(
+        JamCmd::Fetched {
+            blob: "b9".into(),
+            ok: true,
+        },
+        4_200,
+    );
+    assert_eq!(coming(&b), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(&d);
 }
 

@@ -363,7 +363,10 @@ async fn next_and_todays_app_edit_one_song() {
     );
     assert!(peak_file(&theirs, &blob).unwrap().exists(), "the download's peaks");
     let refused = answer(get(format!("{blob_url}?key=nope")), &theirs, &std::sync::Arc::default());
-    assert_eq!(refused, Some(JamCmd::Fetched { blob, ok: false }));
+    assert!(
+        matches!(&refused, Some(JamCmd::FetchFailed { blob: b, .. }) if *b == blob),
+        "{refused:?}"
+    );
     b.send(&json!({ "t": "jam", "do": "open", "song": song }));
     let theirs = b.next("jamSong", |m| m["song"]["id"] == song.as_str()).await;
     assert_eq!(without_mine(theirs["song"].clone()), without_mine(shown(&vm)));
