@@ -86,8 +86,7 @@ impl Shell {
 
     /// Mute or Unmute (here and in the tray); unmuting also undeafens, as today.
     pub(super) fn toggle_mute(&mut self) {
-        let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
-        self.set_mic(!muted, deafened && !muted);
+        self.send_command(self.room.call.toggle_mute());
     }
 
     /// Deafen or Undeafen (here and in the tray).

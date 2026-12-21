@@ -690,6 +690,15 @@ impl MixerWindow {
                     let muted = if s.send { MUTED } else { MUTED_AND_OFF };
                     d.child(tag(("t-muted", id.0), format!("Input {n}: {muted}"), "Muted", AMBER))
                 })
+                // Hear is right there on a compact strip, so its warning is too
+                .when_some(s.hear_warning.clone(), |d, warning| {
+                    let short = if warning.starts_with("Feeds") {
+                        "Feedback"
+                    } else {
+                        "Twice?"
+                    };
+                    d.child(tag(("t-hear", id.0), format!("Input {n}: {warning}"), short, AMBER))
+                })
                 .when(s.solo, |d| {
                     d.child(tag(
                         ("t-solo", id.0),

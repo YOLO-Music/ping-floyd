@@ -287,7 +287,14 @@ pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHan
         titlebar: Some(crate::widgets::title_bar::options("Mixer")),
         ..Default::default()
     };
-    cx.open_window(opts, move |window, cx| cx.new(|cx| MixerWindow::new(w, window, cx)))
+    let commands = w.commands.clone();
+    let opened = cx.open_window(opts, move |window, cx| cx.new(|cx| MixerWindow::new(w, window, cx)));
+    cx.spawn(async move |_| {
+        // no window, so nothing to close later: let the device go now
+        opened.await.inspect_err(|_| {
+            let _ = commands.send(MixerCommand::Closed);
+        })
+    })
 }
 
 impl MixerWindow {

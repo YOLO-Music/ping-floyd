@@ -415,27 +415,24 @@ impl Mixer {
         }
     }
 
-    /// A DAW strip's Hear turned on anyway: its cable's other end is the output (it feeds back), or the DAW
-    /// already plays on this device (heard twice).
+    /// A DAW strip played to you anyway (Hear or Solo): its cable's other end is where you hear (it feeds back), or
+    /// the DAW already plays on this device (heard twice).
     fn hear_warning(&self, s: &Strip) -> Option<String> {
-        if !s.daw() || !s.listen {
+        if !s.daw() || !(s.listen || s.solo) {
             return None;
         }
+        let off = if s.listen { "Hear" } else { "Solo" };
         let Some(super::AuxSource::Device(cable)) = s.aux() else {
-            return Some("Heard twice? Your DAW already plays here: turn Hear off".into());
+            return Some(format!("Heard twice? Your DAW already plays here: turn {off} off"));
         };
         let list = self.listed();
-        let name = &list.iter().find(|d| d.id == cable)?.name;
-        // "CABLE Output" plays what goes into "CABLE Input"; BlackHole has one name for both ends
-        let end = name
-            .split(" (")
-            .next()?
-            .to_lowercase()
-            .replace("cable output", "cable input");
+        let end = super::device::cable_end(&list.iter().find(|d| d.id == cable)?.name);
+        // where it plays: the output picked or stood in for, else the strips' own device, else the system's
         let out = (self.output_device())
             .and_then(|id| list.iter().find(|d| d.id == id))
+            .or_else(|| self.current_device().filter(|d| d.outputs >= 2))
             .or_else(|| list.iter().find(|d| d.default_output))?;
-        (out.name.to_lowercase().contains(&end)).then(|| "Feeds back: turn Hear off".into())
+        (out.name.to_lowercase().contains(&end)).then(|| format!("Feeds back: turn {off} off"))
     }
 
     #[allow(clippy::too_many_lines)] // one strip's view, field by field
