@@ -169,6 +169,12 @@ fn listen_and_solo_drive_the_monitor_and_are_never_saved() {
     }));
     m.apply(C::Solo { strip: s, on: true }, &st);
     assert!(Mixer::load(&st).vm().strips.iter().all(|s| !s.listen && !s.solo));
+    // Deafen silences Solo and Hear; they come back after it
+    let monitor = |on| EngineChange::Monitor { on, first_output: 0 };
+    assert_eq!(m.apply(C::Deafened(true), &st), [monitor(false)]);
+    assert!(m.apply(C::Listen { strip: s, on: true }, &st).contains(&monitor(false)));
+    assert_eq!(m.apply(C::Deafened(false), &st), [monitor(true)]);
+    m.apply(C::Listen { strip: s, on: false }, &st);
     let out = m.apply(C::Mute { strip: s, on: true }, &st);
     assert!(matches!(out[0], EngineChange::Mix { mix, .. } if mix.mute && mix.send && mix.solo));
     m.apply(C::Pan { strip: s, pan: -0.3 }, &st);
@@ -2405,6 +2411,18 @@ fn hear_on_a_daw_strip_warns_of_feedback_into_its_cable_or_of_hearing_twice() {
     for (input, output) in [
         ("CABLE-A Output (VB-Audio Cable A)", "CABLE-A Input (VB-Audio Cable A)"),
         (
+            "CABLE Output (VB-Audio Virtual Cable)",
+            "CABLE In 16 Ch (VB-Audio Virtual Cable)",
+        ),
+        (
+            "Voicemeeter Out B2 (VB-Audio Voicemeeter VAIO)",
+            "Voicemeeter AUX Input (VB-Audio Voicemeeter VAIO)",
+        ),
+        (
+            "Voicemeeter Out B3 (VB-Audio Voicemeeter VAIO)",
+            "Voicemeeter VAIO3 Input (VB-Audio Voicemeeter VAIO)",
+        ),
+        (
             "Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)",
             "Voicemeeter Input (VB-Audio Voicemeeter VAIO)",
         ),
@@ -2417,7 +2435,15 @@ fn hear_on_a_daw_strip_warns_of_feedback_into_its_cable_or_of_hearing_twice() {
         );
         m.apply(C::AddDaw, &st);
         let s = m.vm().strips[1].id;
+        assert!(!m.vm().strips[1].listen, "Hear starts off");
+        assert!(
+            m.vm().strips[1]
+                .hear_why
+                .as_deref()
+                .is_some_and(|w| w.contains("feed back"))
+        );
         m.apply(C::Listen { strip: s, on: true }, &st);
+        assert_eq!(m.vm().strips[1].hear_why, None);
         let warning = m.vm().strips[1].hear_warning.clone();
         assert_eq!(warning.as_deref(), Some("Feeds back: turn Hear off"), "{input}");
     }
@@ -2662,19 +2688,18 @@ fn a_strip_preset_saved_with_looks_leaves_a_lone_mic_at_0_db() {
 }
 
 #[test]
-fn the_mute_button_undeafens_on_unmute() {
-    let call = pf_core::CallVm {
-        muted: true,
-        deafened: true,
-        ..Default::default()
-    };
-    assert!(matches!(
-        call.toggle_mute(),
-        pf_core::Command::SetMic {
-            muted: false,
-            deafened: false
-        }
-    ));
+fn the_mute_button_never_changes_deafen() {
+    for (muted, deafened) in [(false, false), (true, false), (false, true), (true, true)] {
+        let call = pf_core::CallVm {
+            muted,
+            deafened,
+            ..Default::default()
+        };
+        let pf_core::Command::SetMic { muted: m, deafened: d } = call.toggle_mute() else {
+            panic!("Mute sends SetMic");
+        };
+        assert_eq!((m, d), (!muted, deafened));
+    }
 }
 
 #[test]
@@ -2706,4 +2731,29 @@ fn a_saved_input_without_an_arm_name_gets_one_at_once() {
     let arm = Mixer::load(&st).vm().strips[0].arm.clone();
     assert!(!arm.is_empty());
     assert_eq!(Mixer::load(&st).vm().strips[0].arm, arm);
+}
+
+#[test]
+fn a_strip_preset_never_turns_a_mic_into_a_daw_or_back() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    st.set(
+        "inputs",
+        r#"[{"id":"mic","key":"k1"},{"id":"cable","key":"k2","music":true,"cable":true}]"#,
+    );
+    let mut m = Mixer::load(&st);
+    for (from, onto, daw) in [(0, 1, true), (1, 0, false)] {
+        let (from, onto_id) = (m.vm().strips[from].id, m.vm().strips[onto].id);
+        let name = format!("from {onto}");
+        let cmd = S::SavePreset {
+            strip: from,
+            name: name.clone(),
+            looks: false,
+            at: 1,
+        };
+        m.apply(C::Scene(cmd), &st);
+        let id = m.vm().presets.iter().find(|p| p.name == name).unwrap().id.clone();
+        m.apply(C::Scene(S::LoadPreset { strip: onto_id, id }), &st);
+        assert_eq!(m.vm().strips[onto].daw, daw);
+    }
 }

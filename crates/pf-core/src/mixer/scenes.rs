@@ -416,6 +416,11 @@ impl Mixer {
         let Some(mut input) = input_of(&onto.input) else {
             return vec![];
         };
+        // what it is, not how it sounds: a preset never turns a mic into a DAW or back
+        input.rest.remove("music");
+        if let Some(v) = self.strips[i].input.rest.get("music") {
+            input.rest.insert("music".into(), v.clone());
+        }
         let mut missing = false;
         for (from, to, old) in &onto.racks {
             let copied = !Self::copy_racks(id, &[(from.clone(), to.clone())], st);
