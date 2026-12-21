@@ -612,6 +612,7 @@ impl JamView {
             self.bounces.due.clear(); // they'd be tagged with the new song when they flush
             self.mix.dry.clear(); // flips are per song (the core starts each song Wet)
             self.mix.dry_sent.clear();
+            self.mix.adding = None;
             self.transport = Transport::default();
             self.cycle = None;
             self.cycle_on = false;
@@ -3241,7 +3242,13 @@ impl JamView {
                                             .child(db_text),
                                     )
                                     .child(pan)
-                                    .child(pan_label),
+                                    .child(pan_label)
+                                    // no room on a small head
+                                    .children(
+                                        (r.base >= model::row_h(TrackSize::M))
+                                            .then(|| self.head_inserts(t, cx))
+                                            .flatten(),
+                                    ),
                             ),
                     ),
             );

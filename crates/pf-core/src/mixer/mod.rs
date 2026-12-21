@@ -331,7 +331,7 @@ pub enum MixerCommand {
     AddDaw,
     /// Scenes and strip presets.
     Scene(SceneCommand),
-    /// The jam room's Mix mode: a rack per track of `song` (empty: Mix off). Each is strip `n` of the jam's,
+    /// The jam room's racks: one per track of `song` that is kept or has saved inserts (empty: none). Each is strip `n` of the jam's,
     /// after the mixer's own while there's room (16 in all), its slots saved as `rack:jam-<song>-<track>`.
     JamRacks {
         song: String,
@@ -354,6 +354,8 @@ pub struct JamRack {
     pub gain_db: f32,
     /// −1 (left) to 1 (right).
     pub pan: f32,
+    /// Load its rack even with no saved insert (Mix shows every track; an insert being added).
+    pub keep: bool,
 }
 
 /// A strip's mix as the engine takes it.
@@ -888,7 +890,14 @@ impl Mixer {
 
     /// The racks for `tracks` of `song`: a kept track keeps its strip (its plug-ins run on), a new one loads its
     /// saved rack.
-    fn jam_racks(&mut self, song: &str, tracks: Vec<JamRack>, st: &impl Storage) -> Vec<EngineChange> {
+    fn jam_racks(&mut self, song: &str, mut tracks: Vec<JamRack>, st: &impl Storage) -> Vec<EngineChange> {
+        // Jam runs only the tracks that have inserts: a strip is one of 16
+        tracks.retain(|t| {
+            t.keep
+                || (st.get(&format!("rack:jam-{song}-{}", t.track)))
+                    .and_then(|f| serde_json::from_str::<RackFile>(&f).ok())
+                    .is_some_and(|f| f.slots.iter().any(Option::is_some))
+        });
         let same = self.jam.len() == tracks.len()
             && (self.jam.iter().zip(&tracks))
                 .all(|(s, t)| s.input.key.as_deref() == Some(&format!("jam-{song}-{}", t.track)));

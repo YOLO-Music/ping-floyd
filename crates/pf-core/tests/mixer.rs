@@ -1648,6 +1648,7 @@ fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_tr
         name: format!("Track {track}"),
         gain_db: -6.0,
         pan: 0.5,
+        keep: true,
     };
     let out = m.apply(
         C::JamRacks {
@@ -1722,6 +1723,7 @@ fn jam_dry_flips_are_kept_in_the_racks_file_across_a_song_close() {
                 name: "A".into(),
                 gain_db: 0.0,
                 pan: 0.0,
+                keep: true,
             }]
         } else {
             vec![]
@@ -1769,6 +1771,7 @@ fn jam_racks_past_sixteen_strips_neither_run_nor_take_slots_and_a_volume_is_a_mi
             name: String::new(),
             gain_db: 0.0,
             pan: 0.0,
+            keep: true,
         })
         .collect();
     let out = m.apply(
@@ -2131,4 +2134,44 @@ fn a_starter_of_a_play_for_everyone_follows_it_too() {
     assert_eq!(m.vm().plays_for, PlaysFor::Everyone);
     m.apply(C::Together(false), &st);
     assert_eq!(m.vm().plays_for, PlaysFor::Me);
+}
+
+#[test]
+fn a_jam_rack_not_kept_loads_only_when_it_has_saved_inserts() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme")]), &st);
+    let rack = |track: &str, keep| pf_core::JamRack {
+        track: track.into(),
+        name: String::new(),
+        gain_db: 0.0,
+        pan: 0.0,
+        keep,
+    };
+    let jam = |tracks| C::JamRacks {
+        song: "s1".into(),
+        tracks,
+    };
+    m.apply(jam(vec![rack("a", true), rack("b", false)]), &st);
+    assert_eq!(m.vm().jam.len(), 1);
+    let at = pf_core::SlotAt {
+        strip: m.vm().jam[0].id,
+        slot: 0,
+    };
+    m.apply(
+        C::Place {
+            at,
+            uid: Some("VST3-fuzz".into()),
+        },
+        &st,
+    );
+    m.apply(jam(Vec::new()), &st);
+    m.apply(jam(vec![rack("a", false), rack("b", false)]), &st);
+    let vm = m.vm();
+    assert_eq!(vm.jam.iter().map(|r| r.track.as_str()).collect::<Vec<_>>(), ["a"]);
+    let many = (0..20).map(|i| rack(&i.to_string(), true)).collect();
+    m.apply(jam(many), &st);
+    let vm = m.vm();
+    assert_eq!(vm.jam.len() + vm.jam_over.len(), 20);
+    assert!(!vm.jam_over.is_empty());
 }

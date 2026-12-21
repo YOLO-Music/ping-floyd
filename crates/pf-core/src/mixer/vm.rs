@@ -170,6 +170,8 @@ pub struct MixerVm {
     pub strips: Vec<StripVm>,
     /// The jam's Mix mode racks that run (the rest of the 16 strips), stem `n` the `n`th.
     pub jam: Vec<JamStripVm>,
+    /// Jam tracks (ids) whose rack is off because all 16 strips are taken.
+    pub jam_over: Vec<String>,
     pub master: MasterVm,
     /// The slot picker's plug-ins, by name.
     pub plugins: Vec<Plugin>,
@@ -303,6 +305,9 @@ impl Mixer {
                 },
             },
             strips,
+            jam_over: (self.jam.iter().skip(self.jam_shown().len()))
+                .map(|s| s.input.id.clone())
+                .collect(),
             jam: (self.jam_shown().iter().enumerate())
                 .map(|(k, s)| JamStripVm {
                     id: s.id,
