@@ -2,8 +2,9 @@
 //! A scrub sends one `edit` op when the button goes up; the display follows the pointer meanwhile.
 
 use gpui::{
-    AppContext as _, Context, CursorStyle, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AppContext as _, Context, CursorStyle, Entity, Focusable as _, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div,
 };
 use pf_core::jam::state::JamCmd;
 
@@ -214,8 +215,10 @@ fn bar_end(range: (f64, f64), end: bool, v: f64, inclusive: bool, step: f64, bar
 
 /// The ⚙ row while open: Loop from and through, Punch in and out, and the numbers last written into them.
 pub(super) struct Bars {
-    inputs: [Entity<TextInput>; 4],
+    pub(super) inputs: [Entity<TextInput>; 4],
     shown: std::cell::Cell<[f64; 4]>,
+    /// Leaving a field applies it, as Enter does.
+    _left: [Subscription; 4],
 }
 
 impl JamView {
@@ -226,7 +229,7 @@ impl JamView {
         [cycle, punch]
     }
 
-    pub(super) fn toggle_bars(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_bars(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         if self.bars.take().is_some() {
             return;
@@ -238,43 +241,60 @@ impl JamView {
             "Punch in at bar",
             "Punch out at bar",
         ];
-        let mut i = 0;
         let inputs = inputs.map(|label| {
-            let (me, at) = (me.clone(), i);
-            i += 1;
+            let me = me.clone();
             cx.new(|cx| {
-                TextInput::new(label, "", cx).on_submit(move |t, _, cx| {
-                    let t = t.to_owned();
-                    me.update(cx, |s, cx| s.bars_submit(at, &t, cx)).ok();
+                TextInput::new(label, "", cx).on_submit(move |_, _, cx| {
+                    let me = me.clone();
+                    // after the key press: the field being submitted can't be read yet
+                    cx.defer(move |cx| {
+                        me.update(cx, Self::bars_apply).ok();
+                    });
                 })
             })
+        });
+        let left = inputs.each_ref().map(|i| {
+            let f = i.read(cx).focus_handle(cx);
+            cx.on_blur(&f, window, |s, _, cx| s.bars_apply(cx))
         });
         self.bars = Some(Bars {
             inputs,
             shown: std::cell::Cell::new([0.0; 4]),
+            _left: left,
         });
     }
 
-    fn bars_submit(&mut self, at: usize, text: &str, cx: &mut Context<Self>) {
-        cx.notify();
-        let Some(s) = self.song.clone() else { return };
-        let Ok(v) = text.trim().parse::<f64>() else {
-            self.status = Some("Type a bar number.".into());
+    /// Applies every field that was changed since it was written (Enter in one, or leaving it).
+    pub(super) fn bars_apply(&mut self, cx: &mut Context<Self>) {
+        let (Some(b), Some(s)) = (&self.bars, self.song.clone()) else {
             return;
         };
+        let shown = b.shown.get();
+        let typed: Vec<(usize, String)> = (b.inputs.iter().enumerate())
+            .map(|(i, f)| (i, f.read(cx).text().trim().to_owned()))
+            .filter(|(i, t)| *t != shown[*i].to_string())
+            .collect();
+        if typed.is_empty() {
+            return;
+        }
+        cx.notify();
+        b.shown.set([0.0; 4]); // written again, as it was taken
         if self.rec.busy() {
             self.status = Some("The bars wait until the take ends.".into());
             return;
         }
-        let [cycle, punch] = self.bar_ranges(&s);
         let bar = s.bar();
-        if at < 2 {
-            self.cycle = Some(bar_end(cycle, at == 1, v.round(), true, bar, bar));
-        } else {
-            self.rec.range = Some(bar_end(punch, at == 3, v, false, s.beat(), bar));
-        }
-        if let Some(b) = &self.bars {
-            b.shown.set([0.0; 4]); // written again, as it was taken
+        for (at, text) in typed {
+            let Some(v) = text.parse::<f64>().ok().filter(|v| v.is_finite()) else {
+                self.status = Some("Type a bar number.".into());
+                continue;
+            };
+            let [cycle, punch] = self.bar_ranges(&s);
+            if at < 2 {
+                self.cycle = Some(bar_end(cycle, at == 1, v.round(), true, bar, bar));
+            } else {
+                self.rec.range = Some(bar_end(punch, at == 3, v, false, s.beat(), bar));
+            }
         }
     }
 

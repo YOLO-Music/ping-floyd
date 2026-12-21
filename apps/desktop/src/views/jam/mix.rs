@@ -21,6 +21,8 @@ use crate::palette::pal;
 use crate::widgets::MenuItem;
 use crate::widgets::fader::{FADER_H, fader, scale};
 
+const LOOKING: &str = "Looking for plug-ins: they show here once found.";
+
 /// "Rescan plug-ins" picked in the song: the shell runs it.
 pub struct Rescan;
 
@@ -161,6 +163,9 @@ impl JamView {
                 }
             }
             self.mix.racks.clone_from(&v.jam);
+            if !v.plugins.is_empty() && self.status.as_deref() == Some(LOOKING) {
+                self.status = None;
+            }
             self.mix.plugins.clone_from(&v.plugins);
             self.mix.meters.resize_with(v.jam.len(), Meter::default);
             let stems = (self.mix.racks.iter().enumerate())
@@ -481,7 +486,7 @@ impl JamView {
 
     /// The mixer's Rescan from here (the shell has the engine).
     fn rescan(&mut self, cx: &mut Context<Self>) {
-        self.status = Some("Looking for plug-ins: they show here once found.".into());
+        self.status = Some(LOOKING.into());
         cx.emit(Rescan);
         cx.notify();
     }

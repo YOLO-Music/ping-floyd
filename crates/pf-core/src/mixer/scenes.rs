@@ -125,6 +125,7 @@ impl Mixer {
     /// The saved scenes and strip presets again (after a change, and at load).
     pub(super) fn reread(&mut self, st: &impl Storage) {
         self.scenes = scenes_from(st.get("scenes").as_deref());
+        self.name_scene_strips(st);
         self.presets = presets_from(st.get("stripPresets").as_deref());
     }
 
@@ -192,6 +193,31 @@ impl Mixer {
                 &format!("presetRacks:{id}"),
                 &serde_json::json!({ "racks": racks }).to_string(),
             );
+        }
+    }
+
+    /// Scenes saved before strips had an `arm` name get theirs once and keep it: else every load named them anew, and
+    /// the jam room's arms went with the old names.
+    fn name_scene_strips(&mut self, st: &impl Storage) {
+        let mut named = false;
+        for scene in &mut self.scenes {
+            let Json::Obj(fields) = scene else { continue };
+            let Some((_, Json::Arr(inputs))) = fields.iter_mut().find(|f| f.0 == "inputs") else {
+                continue;
+            };
+            for input in inputs {
+                if let Json::Obj(i) = input
+                    && !i.iter().any(|f| f.0 == "arm")
+                {
+                    i.push(("arm".into(), Json::Str(super::new_key())));
+                    named = true;
+                }
+            }
+        }
+        // stored only if all of them still fit: `list_text` would drop the last scene
+        let text = Json::Arr(self.scenes.clone()).stringify();
+        if named && text.encode_utf16().count() <= SCENES_CHARS {
+            st.set("scenes", &text);
         }
     }
 

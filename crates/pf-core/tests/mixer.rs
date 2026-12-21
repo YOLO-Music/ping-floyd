@@ -2725,6 +2725,22 @@ fn a_strips_arm_name_outlasts_a_restart_and_a_move() {
 }
 
 #[test]
+fn a_scene_from_before_arm_names_gives_its_strips_theirs_once() {
+    let st = MemStorage::default();
+    st.set(
+        "scenes",
+        r#"[{"id":"00000000-0000-4000-a000-000000000001","name":"Gig","at":1,"inputs":[{"id":""}]}]"#,
+    );
+    let mut m = Mixer::load(&st);
+    let load = pf_core::SceneCommand::Load("00000000-0000-4000-a000-000000000001".into());
+    scene(&mut m, &st, load.clone());
+    let arm = m.vm().strips[0].arm.clone();
+    let mut m = Mixer::load(&st);
+    scene(&mut m, &st, load);
+    assert_eq!(m.vm().strips[0].arm, arm);
+}
+
+#[test]
 fn a_saved_input_without_an_arm_name_gets_one_at_once() {
     let st = MemStorage::default();
     st.set("inputs", r#"[{"id":""}]"#);
