@@ -83,22 +83,42 @@ pub fn start(ask: Ask, dest: Dest, tx: mpsc::UnboundedSender<Note>) {
     });
 }
 
-/// A folder for the inserts' files, gone with it.
-struct Scratch(PathBuf);
+/// A folder for the inserts' files (`<jam>/export/<n>`), gone with it. `<n>.lock` beside it is locked meanwhile, so
+/// another copy of the app never clears it.
+struct Scratch {
+    dir: PathBuf,
+    _lock: std::fs::File,
+}
 
 impl Scratch {
-    fn new() -> std::io::Result<Self> {
+    fn new(jam: &Path) -> std::io::Result<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let n = NEXT.fetch_add(1, Relaxed);
-        let dir = std::env::temp_dir().join(format!("pf-export-{}-{n}", std::process::id()));
+        let base = jam.join("export");
+        std::fs::create_dir_all(&base)?;
+        let dir = base.join(format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+        let lock = std::fs::File::create(dir.with_extension("lock"))?;
+        lock.lock()?;
         std::fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
+        Ok(Self { dir, _lock: lock })
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0); // the system's temp folder: swept in time if it can't go now
+        let _ = std::fs::remove_dir_all(&self.dir); // what can't go now goes at the next launch
+        let _ = std::fs::remove_file(self.dir.with_extension("lock"));
+    }
+}
+
+/// At launch: what an Export left when the app quit under it goes; one that runs in another copy of the app stays.
+pub(super) fn clear_scratch(jam: &Path) {
+    for f in std::fs::read_dir(jam.join("export")).into_iter().flatten().flatten() {
+        let lock = f.path();
+        let ours = lock.extension().is_some_and(|e| e == "lock");
+        if ours && std::fs::File::open(&lock).is_ok_and(|f| f.try_lock().is_ok()) {
+            let _ = std::fs::remove_dir_all(lock.with_extension(""));
+            let _ = std::fs::remove_file(&lock);
+        }
     }
 }
 
@@ -109,7 +129,7 @@ fn work(
     tx: &mpsc::UnboundedSender<Note>,
     saved: &mut Vec<PathBuf>,
 ) -> anyhow::Result<Option<bool>> {
-    let scratch = Scratch::new()?;
+    let scratch = Scratch::new(&ask.dir)?;
     let mut audio: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
     let mut clipped = false;
     let n = ask.jobs.len();
@@ -170,7 +190,7 @@ fn work(
             } else {
                 0
             };
-            let wet = (rack.render(&into, tail, &scratch.0, &ask.cancel))
+            let wet = (rack.render(&into, tail, &scratch.dir, &ask.cancel))
                 .map_err(|e| anyhow::anyhow!("{name}'s effects: {e}"))?;
             let Some(wet) = wet else { return Ok(None) };
             let length = wet[0].len() as u64;
@@ -347,6 +367,23 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 4, "no .part left");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_quit_exports_folder_goes_at_launch_but_never_one_in_use() {
+        let jam = std::env::temp_dir().join(format!("pf-export-scratch-{}", std::process::id()));
+        let left = jam.join("export/1-0");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("rack-in.f32"), b"x").unwrap();
+        std::fs::write(left.with_extension("lock"), b"").unwrap();
+        let running = Scratch::new(&jam).unwrap();
+        clear_scratch(&jam);
+        assert!(!left.exists() && !left.with_extension("lock").exists());
+        assert!(running.dir.exists(), "another copy's");
+        drop(running);
+        assert_eq!(std::fs::read_dir(jam.join("export")).unwrap().count(), 0);
+        clear_scratch(&jam.join("none"));
+        std::fs::remove_dir_all(&jam).unwrap();
     }
 
     /// #1346: an Export sounds as you hear the song: a track's inserts (its volume and pan after them) and Dry flips.
