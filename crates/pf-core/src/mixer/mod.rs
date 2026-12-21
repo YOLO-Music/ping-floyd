@@ -23,7 +23,7 @@ use crate::vm::Revised;
 
 pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
 pub use scenes::{SavedVm, SceneCommand};
-pub use vm::{AudioDeviceVm, GateVm, JamStripVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
+pub use vm::{AddGuess, AudioDeviceVm, GateVm, JamStripVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
 /// Who the Song (the backing track and the jam song) plays for: today's `rtc.playsFor` 'me', 'call', 'all'.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,6 +130,11 @@ pub enum MixerCommand {
         label: String,
         low_latency: bool,
     },
+    /// Add input › Vocal: a mic you sing into, no noise suppression or gate, Low latency on an interface. It goes
+    /// with your voice until an amp is put on it.
+    AddVocal,
+    /// The strip's processing back to a new strip's, fader 0 dB and pan centred; its source, name and colour stay.
+    ResetStrip(StripId),
     /// Its × (never the last strip).
     Remove(StripId),
     /// Move a strip to place `to` (its grip: a drag, ← →, or its menu).
@@ -331,7 +336,7 @@ pub enum MixerCommand {
     AddDaw,
     /// Scenes and strip presets.
     Scene(SceneCommand),
-    /// The jam room's Mix mode: a rack per track of `song` (empty: Mix off). Each is strip `n` of the jam's,
+    /// The jam room's racks: one per track of `song` that is kept or has saved inserts (empty: none). Each is strip `n` of the jam's,
     /// after the mixer's own while there's room (16 in all), its slots saved as `rack:jam-<song>-<track>`.
     JamRacks {
         song: String,
@@ -354,6 +359,8 @@ pub struct JamRack {
     pub gain_db: f32,
     /// −1 (left) to 1 (right).
     pub pan: f32,
+    /// Load its rack even with no saved insert (Mix shows every track; an insert being added).
+    pub keep: bool,
 }
 
 /// A strip's mix as the engine takes it.
@@ -649,6 +656,11 @@ impl Strip {
         self.input.rest.get("music").and_then(Value::as_bool) == Some(true)
     }
 
+    /// Add input › Vocal (today's `vocal`): sent with your voice unless an amp is on it.
+    fn vocal(&self) -> bool {
+        self.input.rest.get("vocal").and_then(Value::as_bool) == Some(true)
+    }
+
     /// Its noise suppression, as saved (a DAW strip's own choice, default Off; else default Standard).
     fn noise(&self) -> NoiseMode {
         let (key, default) = if self.input.music() {
@@ -810,6 +822,7 @@ impl Mixer {
         if m.strips.is_empty() {
             m.push(new_input(String::new(), String::new(), false), st);
         }
+        m.settle_lone();
         m
     }
 
@@ -888,7 +901,14 @@ impl Mixer {
 
     /// The racks for `tracks` of `song`: a kept track keeps its strip (its plug-ins run on), a new one loads its
     /// saved rack.
-    fn jam_racks(&mut self, song: &str, tracks: Vec<JamRack>, st: &impl Storage) -> Vec<EngineChange> {
+    fn jam_racks(&mut self, song: &str, mut tracks: Vec<JamRack>, st: &impl Storage) -> Vec<EngineChange> {
+        // Jam runs only the tracks that have inserts: a strip is one of 16
+        tracks.retain(|t| {
+            t.keep
+                || (st.get(&format!("rack:jam-{song}-{}", t.track)))
+                    .and_then(|f| serde_json::from_str::<RackFile>(&f).ok())
+                    .is_some_and(|f| f.slots.iter().any(Option::is_some))
+        });
         let same = self.jam.len() == tracks.len()
             && (self.jam.iter().zip(&tracks))
                 .all(|(s, t)| s.input.key.as_deref() == Some(&format!("jam-{song}-{}", t.track)));
@@ -982,7 +1002,7 @@ impl Mixer {
                 (Some(c), _) => EngineInput::Mono(c as u16),
             },
             mix: self.engine_mix(s),
-            instrument: s.low_latency(),
+            instrument: self.on_instrument(s),
             gate: s
                 .has_gate()
                 .then(|| (s.input.gate, s.input.threshold.unwrap_or(GATE_DB))),
@@ -1008,7 +1028,7 @@ impl Mixer {
     /// Today's amp None (a hardware amp you already hear): strip `i`'s amp was taken out, so an instrument strip
     /// left with none turns its Hear off; a vocal's (a mic strip) keeps it.
     fn amp_none(&mut self, i: usize) -> Vec<EngineChange> {
-        let Some(s) = self.strips.get(i).filter(|s| s.low_latency() && s.listen) else {
+        let Some(s) = self.strips.get(i).filter(|s| s.low_latency() && !s.vocal() && s.listen) else {
             return vec![];
         };
         if (s.slots.iter().flatten()).any(|x| self.is_amp(&x.saved.uid)) {
@@ -1094,7 +1114,25 @@ impl Mixer {
             || self
                 .strips
                 .iter()
-                .any(|s| s.low_latency() && s.input.send && !s.input.muted)
+                .any(|s| self.on_instrument(s) && s.input.send && !s.input.muted)
+    }
+
+    /// On the instrument track: every Low latency strip, but a vocal only once an amp is on it.
+    fn on_instrument(&self, s: &Strip) -> bool {
+        s.low_latency() && (!s.vocal() || (s.slots.iter().flatten()).any(|x| self.is_amp(&x.saved.uid)))
+    }
+
+    /// A single plain input: its Mute is the call's and its fader stays at 0 dB.
+    fn lone_plain(&self) -> bool {
+        let [s] = self.strips.as_slice() else { return false };
+        !s.low_latency() && s.input.app.is_none() && !s.daw()
+    }
+
+    fn settle_lone(&mut self) {
+        if self.lone_plain() {
+            self.strips[0].input.gain = 1.0;
+            self.strips[0].input.muted = false;
+        }
     }
 
     /// A lone plain mic, nothing on it that adds gain: it goes to friends as captured (today's direct mic, whose
@@ -1313,6 +1351,19 @@ impl Mixer {
                 }
                 return vec![];
             }
+            C::AddVocal => {
+                let low = self.current_device().is_some_and(|d| device::is_interface(&d.name));
+                if !self.add(String::new(), String::new(), low, st) {
+                    return vec![];
+                }
+                if let Some(s) = self.strips.last_mut() {
+                    s.input.rest.insert("vocal".into(), true.into());
+                    s.input.rest.insert("ns".into(), "off".into());
+                    s.input.rest.insert("nsMusic".into(), "off".into());
+                }
+                vec![self.layout()]
+            }
+            C::ResetStrip(id) => return self.reset_strip(id, st),
             C::AddInput { id, label, low_latency } => {
                 if !self.add(id, label, low_latency, st) {
                     return vec![];
@@ -1325,6 +1376,7 @@ impl Mixer {
                     if let Some(k) = gone.rack_key() {
                         st.remove(&k);
                     }
+                    self.settle_lone();
                     vec![self.layout(), self.monitor_change()]
                 }
                 _ => return vec![],
@@ -1347,6 +1399,7 @@ impl Mixer {
                 if on {
                     s.input.muted = false;
                 }
+                self.settle_lone();
                 vec![self.layout()]
             }
             C::Gate { strip, on } => return self.gate(strip, st, |i| i.gate = on),
@@ -1381,6 +1434,7 @@ impl Mixer {
                 let color = color.filter(|c| COLORS.iter().any(|(n, _)| n == c));
                 return self.looks(strip, st, |i| i.color = color);
             }
+            C::Fader { .. } | C::Mute { .. } if self.lone_plain() => return vec![],
             mix => return self.mix(&mix, st),
         };
         self.save_inputs(st);
@@ -1638,6 +1692,7 @@ impl Mixer {
         vec![]
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per command
     fn slot_command(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         use MixerCommand as C;
         let find = |m: &Self, at: SlotAt| m.slot_at(at.strip).filter(|_| at.slot < SLOTS);
@@ -1663,6 +1718,9 @@ impl Mixer {
                 }];
                 if emptied && old.is_some_and(|x| self.is_amp(&x.saved.uid)) {
                     out.extend(self.amp_none(i));
+                }
+                if self.strips.get(i).is_some_and(Strip::vocal) {
+                    out.push(self.layout());
                 }
                 out
             }

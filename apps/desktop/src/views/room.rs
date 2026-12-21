@@ -76,17 +76,7 @@ impl Shell {
             .cloned();
         self.read_dm_if_seen(window);
         self.events_if_wanted(window, cx);
-        let chat = match dm {
-            Some(d) => self.render_dm(&d, cx).into_any_element(),
-            None => chat.into_any_element(),
-        };
-        // the call or the chat, as in Discord; the jam room takes the column when it is open
-        // one view in one window: while the song is in its own, the room shows the chat
-        let main = if self.pane == super::Pane::Jam && self.jam_window.is_none() {
-            div().size_full().child(self.jam.clone()).into_any_element()
-        } else {
-            self.render_call(window, cx).map_or(chat, IntoElement::into_any_element)
-        };
+        let main = self.main_column(chat, dm, window, cx);
         let narrow = window.viewport_size().width < window.rem_size() * 64.;
         let sidebar = self.render_sidebar(cx);
         let sidebar = if narrow { sidebar.w(gpui::rems(11.)) } else { sidebar };
@@ -108,5 +98,42 @@ impl Shell {
             .children(members)
             .children(dialogs)
             .children(card)
+    }
+
+    /// What the middle column shows: the chat, a DM, the call or the jam room. The message box draws the riff bar;
+    /// every other view gets it at the bottom, so a recording is never unseen.
+    fn main_column(
+        &mut self,
+        chat: gpui::Div,
+        dm: Option<pf_core::DmVm>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let mut in_chat = dm.is_none();
+        let chat = match dm {
+            Some(d) => self.render_dm(&d, cx).into_any_element(),
+            None => chat.into_any_element(),
+        };
+        // the call or the chat, as in Discord; the jam room takes the column when it is open
+        // one view in one window: while the song is in its own, the room shows the chat
+        let main = if self.pane == super::Pane::Jam && self.jam_window.is_none() {
+            in_chat = false;
+            div().size_full().child(self.jam.clone()).into_any_element()
+        } else if let Some(call) = self.render_call(window, cx) {
+            in_chat = false;
+            call.into_any_element()
+        } else {
+            chat
+        };
+        match (!in_chat).then(|| self.riff_bar(cx)).flatten() {
+            Some(bar) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h(px(0.)).child(main))
+                .child(bar)
+                .into_any_element(),
+            None => main,
+        }
     }
 }

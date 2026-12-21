@@ -7,6 +7,7 @@ use gpui::{
     Context, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div, rgb,
 };
 use pf_core::{Command, RiffVm};
+use pf_engine::Kind;
 
 use super::player::riff_card;
 use super::{Shell, button, pal};
@@ -40,10 +41,11 @@ struct Take {
     id: String,
     channel: String,
     room: Option<String>,
-    card: RiffVm,
-    /// The MP3, once encoded.
-    mp3: Option<Arc<Vec<u8>>>,
+    /// Its card and MP3, once encoded.
+    ready: Option<(RiffVm, Arc<Vec<u8>>)>,
     sending: bool,
+    /// The last send didn't arrive: the button says Retry.
+    failed: bool,
 }
 
 /// `n` peaks (0 to 1, two decimals): each slice's largest sample of either channel.
@@ -58,6 +60,33 @@ fn peaks(channels: &[Vec<f32>], n: usize) -> Vec<f64> {
             (f64::from(p.min(1.0)) * 100.0).round() / 100.0
         })
         .collect()
+}
+
+/// A take ready to play and send.
+struct Made {
+    card: RiffVm,
+    channels: Vec<Vec<f32>>,
+    mp3: Vec<u8>,
+}
+
+/// The recording's samples as a take, or why there isn't one.
+fn make(mut samples: Vec<f32>, id: String) -> Result<Made, String> {
+    samples.truncate(SECONDS * RATE * 2);
+    // under half a second
+    if samples.len() < RATE {
+        return Err("Too short: record at least half a second.".into());
+    }
+    let channels = channels(&samples);
+    let mp3 = pf_files::encode_mp3(&channels, RATE as u32, KBPS, &mut |_| {})
+        .map_err(|e| format!("Couldn't make the riff: {e}"))?;
+    let card = RiffVm {
+        blob: id,
+        ext: "mp3".into(),
+        length: channels[0].len() as f64 / RATE as f64,
+        peaks: peaks(&channels, PEAKS),
+        url: String::new(),
+    };
+    Ok(Made { card, channels, mp3 })
 }
 
 /// Interleaved stereo as one channel when both sides are the same (a mono source: a mono MP3), else two.
@@ -81,9 +110,36 @@ impl Shell {
         self.riffs.rec.is_some()
     }
 
+    /// A kick, a lost or a refused room: the recording goes, a finished take waits for that room.
+    pub(super) fn riff_drop_recording(&mut self) {
+        self.riffs.rec = None;
+    }
+
+    /// The rule: a riff records only while its bar is on screen; anything that takes it off stops it and keeps the take.
+    pub(super) fn riff_only_on_screen(&mut self, cx: &mut Context<Self>) {
+        if !(self.entered && !self.adding && self.settings_ui.is_none()) {
+            self.riff_stop(cx);
+        }
+    }
+
     pub(super) fn riff_drop(&mut self) {
         self.riffs.rec = None;
-        self.riffs.take = None;
+        self.riff_forget();
+    }
+
+    /// Lets go of the take and its samples.
+    fn riff_forget(&mut self) {
+        if self.riffs.take.take().is_some() {
+            if let Some(out) = &self.voice_ui.cue_out {
+                out.stop_kind(Kind::Riff);
+            }
+            self.player_forget();
+        }
+    }
+
+    /// Mute or Deafen: friends hear nothing, so neither does a riff.
+    fn riff_silent(&self) -> bool {
+        self.room.call.muted || self.room.call.deafened
     }
 
     /// The 🎤 button: start, or stop.
@@ -95,7 +151,11 @@ impl Shell {
             return self.riff_notice("Send or discard the riff you recorded first.", cx);
         }
         let Some(channel) = self.open_name() else { return };
-        if self.room.call.muted {
+        self.riff_start(channel, cx);
+    }
+
+    fn riff_start(&mut self, channel: String, cx: &mut Context<Self>) {
+        if self.riff_silent() {
             return self.riff_notice(
                 "Couldn't record: You're muted, and a riff records what friends would hear. Unmute, then record.",
                 cx,
@@ -127,10 +187,11 @@ impl Shell {
         cx.notify();
     }
 
-    /// Every 100 ms while recording: Mute follows, 60 s ends it, another room drops it. False when done.
+    /// Every 100 ms while recording: 60 s ends it (so does the bar going off screen), another room drops it. False when
+    /// done. Mute and Deafen silence it in the audio path (`call.rs`).
     fn riff_record_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        self.riff_only_on_screen(cx);
         let Some(rec) = &self.riffs.rec else { return false };
-        rec.mix.mute(self.room.call.muted);
         if rec.room != self.current_url {
             self.riffs.rec = None;
         } else if rec.mix.frames() >= SECONDS * RATE {
@@ -143,60 +204,52 @@ impl Shell {
         self.riffs.rec.is_some()
     }
 
-    fn riff_stop(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn riff_stop(&mut self, cx: &mut Context<Self>) {
         let Some(rec) = self.riffs.rec.take() else { return };
-        let mut samples = rec.mix.finish();
-        samples.truncate(SECONDS * RATE * 2);
-        // under half a second
-        if samples.len() < RATE {
-            return self.riff_notice("Too short: record at least half a second.", cx);
-        }
-        let channels = channels(&samples);
+        rec.mix.stop();
         self.riffs.n += 1;
         let id = format!("riff-take-{}", self.riffs.n);
-        let card = RiffVm {
-            blob: id.clone(),
-            ext: "mp3".into(),
-            length: channels[0].len() as f64 / RATE as f64,
-            peaks: peaks(&channels, PEAKS),
-            url: String::new(),
-        };
-        self.player_keep(&id, channels.clone());
         self.riffs.take = Some(Take {
             id: id.clone(),
             channel: rec.channel,
             room: rec.room,
-            card,
-            mp3: None,
+            ready: None,
             sending: false,
+            failed: false,
         });
+        let (mix, blob) = (rec.mix, id.clone());
         cx.spawn(async move |this, cx| {
-            let mp3 = cx
+            // up to 23 MB of samples: split, measured and encoded off the UI thread (ADR-025)
+            let made = cx
                 .background_executor()
-                .spawn(async move { pf_files::encode_mp3(&channels, RATE as u32, KBPS, &mut |_| {}) })
+                .spawn(async move { make(mix.finish(), blob) })
                 .await;
-            this.update(cx, |s, cx| {
-                let Some(take) = s.riffs.take.as_mut().filter(|t| t.id == id) else {
-                    return; // discarded meanwhile
-                };
-                match mp3 {
-                    Ok(bytes) => take.mp3 = Some(Arc::new(bytes)),
-                    Err(e) => {
-                        s.riffs.take = None;
-                        s.notice = Some(format!("Couldn't make the riff: {e}"));
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |s, cx| s.riff_made(&id, made, cx)).ok();
         })
         .detach();
         cx.notify();
     }
 
+    fn riff_made(&mut self, id: &str, made: Result<Made, String>, cx: &mut Context<Self>) {
+        let Some(take) = self.riffs.take.as_mut().filter(|t| t.id == id) else {
+            return; // discarded meanwhile
+        };
+        match made {
+            Ok(m) => {
+                take.ready = Some((m.card, Arc::new(m.mp3)));
+                self.player_keep(id, m.channels);
+            }
+            Err(why) => {
+                self.riffs.take = None;
+                self.notice = Some(why);
+            }
+        }
+        cx.notify();
+    }
+
     fn riff_discard(&mut self, cx: &mut Context<Self>) {
         self.stop_players(None, cx);
-        self.riffs.take = None;
+        self.riff_forget();
         self.focus = Some(super::Focus::Message);
         cx.notify();
     }
@@ -205,17 +258,16 @@ impl Shell {
         let Some(take) = self.riffs.take.as_mut().filter(|t| !t.sending) else {
             return;
         };
-        let Some(size) = take.mp3.as_ref().and_then(|b| u32::try_from(b.len()).ok()) else {
-            return;
-        };
-        take.sending = true;
+        let Some((card, mp3)) = &take.ready else { return };
+        let Ok(size) = u32::try_from(mp3.len()) else { return };
         let ask = Command::StoreRiff {
             id: take.id.clone(),
             channel: take.channel.clone(),
             size,
-            length: take.card.length,
-            peaks: take.card.peaks.clone(),
+            length: card.length,
+            peaks: card.peaks.clone(),
         };
+        take.sending = true;
         self.send_command(ask);
         cx.notify();
     }
@@ -226,7 +278,7 @@ impl Shell {
         let Some(take) = self.riffs.take.as_ref().filter(|t| t.id == id) else {
             return false;
         };
-        let (Ok(url), Some(mp3)) = (answer, take.mp3.clone()) else {
+        let (Ok(url), Some((_, mp3))) = (answer, take.ready.clone()) else {
             self.riff_sent(id, answer.clone().map(drop), cx);
             return true;
         };
@@ -252,11 +304,12 @@ impl Shell {
         };
         match done {
             Ok(()) => {
-                self.riffs.take = None;
+                self.riff_forget();
                 self.focus = Some(super::Focus::Message);
             }
             Err(why) => {
                 take.sending = false;
+                take.failed = true;
                 self.notice = Some(format!("Couldn't send the riff: {why}"));
             }
         }
@@ -266,7 +319,7 @@ impl Shell {
     /// The bar over the message box while recording or holding a take.
     pub(super) fn riff_bar(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         if self.riffs.take.as_ref().is_some_and(|t| t.room != self.current_url) {
-            self.riffs.take = None;
+            self.riff_forget();
         }
         let p = pal();
         let bar = div()
@@ -309,13 +362,13 @@ impl Shell {
             return Some(bar.child(status(text)).child(meter).child(stop));
         }
         let take = self.riffs.take.as_ref()?;
-        let ready = take.mp3.is_some();
-        let text = match (take.sending, ready) {
+        let text = match (take.sending, take.ready.is_some()) {
             (true, _) => "Sending…".into(),
             (false, true) => format!("Riff for #{}", take.channel),
             (false, false) => "Getting it ready…".into(),
         };
-        let card = ready.then(|| take.card.clone());
+        let card = take.ready.as_ref().map(|(card, _)| card.clone());
+        let send = if take.failed { "Retry" } else { "Send" };
         let mut bar = bar.child(status(text));
         if let Some(card) = card {
             bar = bar
@@ -326,7 +379,7 @@ impl Shell {
                         .text_color(rgb(p.text))
                         .on_click(cx.listener(|s, _, _, cx| s.riff_discard(cx))),
                 )
-                .child(button("riff-send", "Send").on_click(cx.listener(|s, _, _, cx| s.riff_send(cx))));
+                .child(button("riff-send", send).on_click(cx.listener(|s, _, _, cx| s.riff_send(cx))));
         }
         Some(bar)
     }
@@ -346,5 +399,201 @@ mod tests {
     fn a_mono_source_makes_one_channel() {
         assert_eq!(channels(&[0.5, 0.5, -0.5, -0.5]), [[0.5, -0.5]]);
         assert_eq!(channels(&[0.5, 0.0]), [[0.5], [0.0]]);
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use gpui::TestAppContext;
+    use pf_core::{Command, Phase, Problem};
+
+    use super::super::harness::{Harness, shell};
+    use super::super::shortcuts::Place;
+    use super::*;
+    use crate::rooms::SavedRoom;
+    use crate::settings_nav::Section;
+
+    /// In `#general` of a room, as after a join.
+    fn enter(h: &Harness, cx: &mut TestAppContext) {
+        cx.run_until_parked(); // the first (empty) room view applies before ours
+        h.window
+            .update(cx, |s, _, _| {
+                s.current_url = Some("ws://x/room/a".into());
+                s.entered = true;
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn deafened_refuses_a_riff(cx: &mut TestAppContext) {
+        let h = shell("deaf", false, cx);
+        enter(&h, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.room.call.deafened = true;
+                s.riff_start("general".into(), cx);
+                assert!(!s.riff_recording());
+                assert!(s.notice.as_deref().unwrap().contains("You're muted"), "{:?}", s.notice);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    #[ignore = "needs the engine built"]
+    fn a_kick_ends_the_recording_even_muted(cx: &mut TestAppContext) {
+        let h = shell("kick", true, cx);
+        enter(&h, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.riff_start("general".into(), cx);
+                assert!(s.riff_recording(), "{:?}", s.notice);
+            })
+            .unwrap();
+        // muted first: a rejoin clears Mute, so the kick itself must end it
+        h.window.update(cx, |s, _, _| s.room.call.muted = true).unwrap();
+        h.room.send_modify(|r| {
+            r.phase = Phase::Removed(Problem {
+                message: "You were kicked.".into(),
+                code: None,
+            });
+        });
+        cx.run_until_parked();
+        h.window.update(cx, |s, _, _| assert!(!s.riff_unsent())).unwrap();
+    }
+
+    #[gpui::test]
+    #[ignore = "needs the engine built"]
+    fn a_refused_send_keeps_the_take_and_offers_retry(cx: &mut TestAppContext) {
+        let mut h = shell("retry", true, cx);
+        enter(&h, cx);
+        h.window
+            .update(cx, |s, _, cx| s.riff_start("general".into(), cx))
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        h.window.update(cx, |s, _, cx| s.riff_stop(cx)).unwrap();
+        cx.run_until_parked(); // encoded
+        h.window
+            .update(cx, |s, _, cx| {
+                s.riff_send(cx);
+                let id = s
+                    .riffs
+                    .take
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("no take: {:?}", s.notice))
+                    .id
+                    .clone();
+                assert!(s.riff_ticket(&id, &Err("The connection to the room was lost.".into()), cx));
+                let take = s.riffs.take.as_ref().unwrap();
+                assert!(take.failed && !take.sending && take.ready.is_some());
+                s.riff_discard(cx);
+                assert!(!s.player_keeps_takes(), "a discarded take's samples are freed");
+            })
+            .unwrap();
+        let sent = std::iter::from_fn(|| h.commands.try_recv().ok());
+        assert_eq!(sent.filter(|c| matches!(c, Command::StoreRiff { .. })).count(), 1);
+    }
+
+    fn recording(h: &Harness, cx: &mut TestAppContext) {
+        h.window
+            .update(cx, |s, _, cx| {
+                s.riff_start("general".into(), cx);
+                assert!(s.riff_recording(), "{:?}", s.notice);
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    fn stopped_and_kept(h: &Harness, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, _| {
+                assert!(!s.riff_recording());
+                assert!(
+                    s.riffs.take.as_ref().is_some_and(|t| t.ready.is_some()),
+                    "{:?}",
+                    s.notice
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    #[ignore = "needs the engine built"]
+    fn a_join_settings_or_the_tray_stop_the_riff_and_keep_the_take(cx: &mut TestAppContext) {
+        let h = shell("cover", true, cx);
+        enter(&h, cx);
+        recording(&h, cx);
+        // the quick switcher, acct.rejoin: every path goes through join, which clears Mute
+        h.window
+            .update(cx, |s, _, cx| s.join("ann", "a", "pw", false, cx))
+            .unwrap();
+        stopped_and_kept(&h, cx);
+        let again = |cx: &mut TestAppContext| {
+            h.window
+                .update(cx, |s, _, cx| {
+                    s.riff_discard(cx);
+                    s.entered = true;
+                })
+                .unwrap();
+            recording(&h, cx);
+        };
+        again(cx);
+        h.window
+            .update(cx, |s, _, cx| s.open_settings(Section::Account, cx))
+            .unwrap();
+        stopped_and_kept(&h, cx);
+        h.window.update(cx, |s, _, cx| s.close_settings(cx)).unwrap();
+        again(cx);
+        // the window's close button hides to the tray
+        h.window.update(cx, |s, _, cx| assert!(!s.close_main(cx))).unwrap();
+        stopped_and_kept(&h, cx);
+    }
+
+    fn take(s: &mut Shell) {
+        s.riffs.take = Some(Take {
+            id: "riff-take-1".into(),
+            channel: "general".into(),
+            room: s.current_url.clone(),
+            ready: None,
+            sending: false,
+            failed: false,
+        });
+    }
+
+    #[gpui::test]
+    fn a_refused_reconnect_keeps_the_finished_take(cx: &mut TestAppContext) {
+        let h = shell("refused", false, cx);
+        enter(&h, cx);
+        h.window.update(cx, |s, _, _| take(s)).unwrap();
+        h.room.send_modify(|r| {
+            r.phase = Phase::Failed(Problem {
+                message: "Wrong password.".into(),
+                code: None,
+            });
+        });
+        cx.run_until_parked();
+        h.window.update(cx, |s, _, _| assert!(s.riffs.take.is_some())).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_switcher_asks_before_another_room_takes_the_riff(cx: &mut TestAppContext) {
+        let mut h = shell("switch", false, cx);
+        enter(&h, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                take(s);
+                s.current = Some("a".into());
+                s.saved.rooms = vec![SavedRoom {
+                    address: "other".into(),
+                    password: "pw".into(),
+                    t: 0,
+                }];
+                s.go_place(Place::Room(0), cx);
+                assert!(s.riffs.take.is_some());
+                assert!(s.confirm.is_some(), "asks first");
+            })
+            .unwrap();
+        let sent = std::iter::from_fn(|| h.commands.try_recv().ok());
+        assert_eq!(sent.filter(|c| matches!(c, Command::Join(_))).count(), 0);
     }
 }

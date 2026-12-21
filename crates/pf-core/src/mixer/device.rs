@@ -326,6 +326,53 @@ fn pair(i: &super::Input) -> bool {
     i.rest.get("music").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
+/// An audio interface by its name (an instrument's input, not a mic you talk into): today's `INTERFACE`.
+pub(super) fn is_interface(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let part = [
+        "focusrite",
+        "scarlett",
+        "clarett",
+        "audient",
+        "presonus",
+        "behringer",
+        "steinberg",
+        "universal audio",
+        "apollo",
+        "babyface",
+        "fireface",
+        "quad cortex",
+        "helix",
+        "line 6",
+        "line6",
+        "tascam",
+        "roland",
+        "m-audio",
+        "komplete",
+        "arturia",
+        "minifuse",
+        "irig",
+        "apogee",
+        "antelope",
+        "analogue",
+        "analog ",
+        "instrument",
+        "hi-z",
+        "hiz",
+    ];
+    // short names only as a whole word ("rme" is in "performer")
+    let word = [
+        "evo", "motu", "volt", "ssl", "rme", "boss", "zoom", "umc", "umc22", "umc202hd", "umc404hd",
+    ];
+    let digits = n.replace(' ', "");
+    part.iter().any(|k| n.contains(k))
+        || n.split(|c: char| !c.is_alphanumeric()).any(|w| word.contains(&w))
+        || digits
+            .as_bytes()
+            .windows(3)
+            .any(|w| w[0].is_ascii_digit() && w[1] == b'+' && w[2].is_ascii_digit())
+}
+
 /// A virtual cable by its name: VB-CABLE's "CABLE Output (VB-Audio Virtual Cable)", `BlackHole 2ch`.
 pub(super) fn is_cable(name: &str) -> bool {
     let n = name.to_lowercase();

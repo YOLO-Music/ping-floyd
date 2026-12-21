@@ -163,9 +163,31 @@ impl Shell {
         now
     }
 
+    /// A riff is sounding now (not paused).
+    #[cfg(test)]
+    pub(super) fn player_riff_sounding(&self) -> bool {
+        let out = self.voice_ui.cue_out.as_ref();
+        self.player
+            .riff
+            .as_ref()
+            .zip(out)
+            .and_then(|((_, s), o)| o.state(*s))
+            .is_some_and(|p| !p.paused)
+    }
+
+    #[cfg(test)]
+    pub(super) fn player_keeps_takes(&self) -> bool {
+        self.player.loads.keys().any(|k| k.starts_with("riff-take-"))
+    }
+
+    /// Frees the recorded take's samples.
+    pub(super) fn player_forget(&mut self) {
+        self.player.loads.retain(|k, _| !k.starts_with("riff-take-"));
+    }
+
     /// Keeps a recorded take's samples under `key`, so its card plays without a download (one take at a time).
     pub(super) fn player_keep(&mut self, key: &str, channels: Vec<Vec<f32>>) {
-        self.player.loads.retain(|k, _| !k.starts_with("riff-take-"));
+        self.player_forget();
         self.player
             .loads
             .insert(key.to_owned(), Load::Ready(Arc::new(channels)));

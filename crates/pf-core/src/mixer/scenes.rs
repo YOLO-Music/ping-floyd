@@ -224,7 +224,56 @@ impl Mixer {
         self.scene_status = Some(format!("Saved {name}"));
     }
 
+    /// Reset strip: see [`super::MixerCommand::ResetStrip`]. A Low latency strip gets a new, empty rack; refused
+    /// during a take, which it would cut.
+    pub(super) fn reset_strip(&mut self, strip: StripId, st: &impl Storage) -> Vec<EngineChange> {
+        let Some(i) = self.at(strip).filter(|i| self.strips[*i].input.app.is_none()) else {
+            return vec![];
+        };
+        let low = self.strips[i].low_latency();
+        if low && self.taking.0 {
+            self.scene_status = Some("Stop the take first".into());
+            return vec![];
+        }
+        if let Some(k) = self.strips[i].rack_key() {
+            st.remove(&k);
+        }
+        let old = &self.strips[i].input;
+        let mut input = super::new_input(old.id.clone(), old.label.clone().unwrap_or_default(), low);
+        input.name.clone_from(&old.name);
+        input.color.clone_from(&old.color);
+        input.channel = old.channel;
+        input.send = old.send;
+        input.muted = old.muted;
+        input.key = low.then(new_key);
+        // what it is, not how it sounds
+        for k in ["music", "cable", "vocal", "recordDry"] {
+            if let Some(v) = old.rest.get(k) {
+                input.rest.insert(k.into(), v.clone());
+            }
+        }
+        if input.rest.contains_key("vocal") {
+            input.rest.insert("ns".into(), "off".into());
+            input.rest.insert("nsMusic".into(), "off".into());
+        }
+        let mut s = self.strip_of(input, st);
+        self.next -= 1;
+        (s.id, s.listen, s.solo) = (self.strips[i].id, self.strips[i].listen, self.strips[i].solo);
+        self.strips[i] = s;
+        self.settle_lone();
+        self.save_inputs(st);
+        self.scene_status = Some(format!("Input {} reset", i + 1));
+        let mut out = vec![self.layout()];
+        out.extend(self.reload(i));
+        out.extend(self.reopen());
+        out
+    }
+
     fn load_scene(&mut self, id: &str, st: &impl Storage) -> Vec<EngineChange> {
+        if self.taking.0 {
+            self.scene_status = Some("Stop the take first".into());
+            return vec![];
+        }
         let Some(scene) = scenes_from(st.get("scenes").as_deref())
             .into_iter()
             .find(|s| id_of(s) == id)
@@ -281,6 +330,7 @@ impl Mixer {
             self.protect = *p;
             st.set("protect", if *p { "on" } else { "off" });
         }
+        self.settle_lone();
         self.save_inputs(st);
         self.last_scene = Some(self.sig());
         let mut said = vec![format!("Loaded {}", name_of(&scene))];
