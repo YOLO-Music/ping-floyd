@@ -2370,6 +2370,54 @@ fn hear_on_a_daw_strip_warns_of_feedback_into_its_cable_or_of_hearing_twice() {
         m.apply(C::Listen { strip: s, on: true }, &st);
         assert_eq!(m.vm().strips[1].hear_warning.as_deref(), warning, "{output}");
     }
+    // Solo plays it to you too
+    let s = m.vm().strips[1].id;
+    m.apply(
+        C::Devices(vec![
+            cable.clone(),
+            device("o", "CABLE Input (VB-Audio Virtual Cable)", true),
+        ]),
+        &st,
+    );
+    m.apply(C::Listen { strip: s, on: false }, &st);
+    m.apply(C::Solo { strip: s, on: true }, &st);
+    assert_eq!(
+        m.vm().strips[1].hear_warning.as_deref(),
+        Some("Feeds back: turn Solo off")
+    );
+    // the other cables and Voicemeeter
+    for (input, output) in [
+        ("CABLE-A Output (VB-Audio Cable A)", "CABLE-A Input (VB-Audio Cable A)"),
+        (
+            "Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)",
+            "Voicemeeter Input (VB-Audio Voicemeeter VAIO)",
+        ),
+    ] {
+        let st = MemStorage::default();
+        let mut m = Mixer::load(&st);
+        m.apply(
+            C::Devices(vec![device("c", input, false), device("o", output, true)]),
+            &st,
+        );
+        m.apply(C::AddDaw, &st);
+        let s = m.vm().strips[1].id;
+        m.apply(C::Listen { strip: s, on: true }, &st);
+        let warning = m.vm().strips[1].hear_warning.clone();
+        assert_eq!(warning.as_deref(), Some("Feeds back: turn Hear off"), "{input}");
+    }
+    // strips on a device with its own outputs are heard there, not on the system's default
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let devices = vec![
+        device("d", "Focusrite USB Audio", false),
+        device("c", "BlackHole 2ch", true),
+    ];
+    m.apply(C::Devices(devices), &st);
+    m.apply(C::Device("d".into()), &st);
+    m.apply(C::AddDaw, &st);
+    let s = m.vm().strips[1].id;
+    m.apply(C::Listen { strip: s, on: true }, &st);
+    assert_eq!(m.vm().strips[1].hear_warning, None);
     let s = m.vm().strips[1].id;
     m.apply(
         C::Name {
@@ -2379,6 +2427,46 @@ fn hear_on_a_daw_strip_warns_of_feedback_into_its_cable_or_of_hearing_twice() {
         &st,
     );
     assert_eq!(m.vm().strips[1].name.len(), 24);
+}
+
+#[test]
+fn a_strip_preset_saved_with_looks_leaves_a_lone_mic_at_0_db() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    second_mic(&mut m, &st);
+    let s = StripId(0);
+    m.apply(C::Fader { strip: s, db: -12.0 }, &st);
+    m.apply(
+        C::Scene(S::SavePreset {
+            strip: s,
+            name: "Quiet".into(),
+            looks: true,
+            at: 1,
+        }),
+        &st,
+    );
+    let id = m.vm().presets[0].id.clone();
+    let other = m.vm().strips[1].id;
+    m.apply(C::Remove(other), &st);
+    m.apply(C::Scene(S::LoadPreset { strip: s, id }), &st);
+    assert_eq!(m.vm().strips[0].fader_text, "0.0 dB");
+}
+
+#[test]
+fn the_mute_button_undeafens_on_unmute() {
+    let call = pf_core::CallVm {
+        muted: true,
+        deafened: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        call.toggle_mute(),
+        pf_core::Command::SetMic {
+            muted: false,
+            deafened: false
+        }
+    ));
 }
 
 #[test]
