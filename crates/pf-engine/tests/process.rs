@@ -2205,3 +2205,59 @@ fn a_stalled_app_leaves_no_gap_on_the_call() {
     assert!(longest < 32, "{longest} silent frames in a row");
     assert!(frames > 60_000, "{frames} frames of 72,000");
 }
+
+/// #1346: an Export runs a track's inserts over its audio in a process of its own.
+#[test]
+fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let (client, _notices, _reader) = start("rack", &["--test-inserts"]);
+    let dir = state_dir("rack");
+    let one = |class: &str| strip(vec![Some(test_plugin(class, &[]))]);
+    let mut off = one("abort");
+    off.slots[0].as_mut().unwrap().bypass = true;
+    client.send(&Request::Strips {
+        strips: vec![one("echo"), one("abort"), one("hang-audio"), one("no-such"), off],
+    });
+    let pid = client.engine_pid();
+    let jam = client.jam();
+    assert!(jam.rack(4).is_none(), "nothing on");
+    assert!(jam.rack(9).is_none(), "no such strip");
+    let never = AtomicBool::new(false);
+    // 1.5 loud: raw floats, so nothing clips on the way
+    let audio = [vec![1.5f32; 10_000], vec![-0.5f32; 10_000]];
+    let run = |k: usize, tail: u64, cancel: &AtomicBool| jam.rack(k).unwrap().render(&audio, tail, &dir, cancel);
+
+    let [l, r] = run(0, 480_000, &never).unwrap().unwrap();
+    assert_eq!(l.len(), 14_800, "the echo's 100 ms, not the silence after it");
+    assert_eq!((l[0], r[0]), (1.5, -0.5));
+    assert_eq!((l[9_999], r[9_999]), (2.25, -0.75));
+    assert_eq!((l[14_799], r[14_799]), (0.75, -0.25));
+    let [l, _] = run(0, 0, &never).unwrap().unwrap();
+    assert_eq!(l.len(), 10_000, "no tail (a Cycle)");
+
+    assert_eq!(run(1, 0, &never).unwrap_err(), "a plug-in crashed");
+    assert!(run(3, 0, &never).unwrap_err().starts_with("no-such won't load"));
+
+    // a plug-in that hangs: Cancel ends it
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let press = std::thread::spawn({
+        let cancel = std::sync::Arc::clone(&cancel);
+        move || {
+            std::thread::sleep(Duration::from_millis(1_500));
+            cancel.store(true, Relaxed);
+        }
+    });
+    let from = Instant::now();
+    assert!(run(2, 0, &cancel).unwrap().is_none());
+    assert!(from.elapsed() < Duration::from_secs(10));
+    press.join().unwrap();
+
+    assert!(
+        client.engine_pid().is_some() && (pid.is_none() || client.engine_pid() == pid),
+        "the engine never noticed"
+    );
+    let left: Vec<_> = (std::fs::read_dir(&dir).unwrap().flatten())
+        .filter(|f| f.file_name().to_string_lossy().starts_with("rack"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
