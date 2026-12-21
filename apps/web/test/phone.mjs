@@ -253,12 +253,12 @@ try {
   check('phone: the scrim closes the drawer', await a.until(`return !$('.drawer.open')`));
 
   // the Voice tab
-  const vc = await a.evaluate(`return $$('.drawer .chan').filter((c) => c.textContent.includes('🔊')).length`);
+  const vc = await a.evaluate(`return $$('.drawer .chan').filter((c) => c.matches('.voice-chan')).length`);
   await a.tap('.tab:nth-child(2)');
   check('Voice tab before joining: a card per voice channel with Join', vc > 0 && (await a.until(`return $$('.voice-card .join-voice').length === ${vc}`)), `${vc} channels`);
   await a.tap('.menu-btn');
   await a.until(`return !!$('.drawer.open')`);
-  await a.evaluate(`$$('.drawer .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  await a.evaluate(`$$('.drawer .chan').find((c) => c.matches('.voice-chan')).click()`);
   check('phone: a voice channel tapped in the drawer only previews it', await a.until(`return $('.voice-card.picked') && document.activeElement === $('.voice-card.picked .join-voice') && !$('.voice-bar')`));
   await a.evaluate(`$('.voice-card.picked .join-voice').click()`);
   check('phone: Join on the card joins it', await a.until(`return !!$('.voice-bar')`));
@@ -266,7 +266,7 @@ try {
   check('the voice bar: Lucide icons in round buttons (Mute, Deafen, Leave), none a text glyph', await a.evaluate(`const b = $$('.voice-bar button'); return b.length >= 3 && b.every((x) => x.querySelector('svg') && !x.textContent.trim() && getComputedStyle(x).borderRadius === '50%' && x.getBoundingClientRect().width >= 44)`));
 
   // --- Web voice audio (pf-wasm's calls): B joins A's call; WebRTC stats, never sound ---
-  await b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  await b.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`);
   await b.until(`return !!$('.voice-card.picked .join-voice')`);
   await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
   // packets sent and received, and the loudest received level, over every live call on the page
@@ -345,8 +345,9 @@ try {
   // a computer in a call: the call view (no chat, no member list), the controls docked under 16:9 tiles that all fit
   check('computer in a call: the call view has no chat and no member list, the dock under the tiles', await b.evaluate(`return !$('.composer') && !$('.members') && !!$('.voice-bar.dock') && $('.voice-bar').getBoundingClientRect().top >= $('.call .grid').getBoundingClientRect().bottom - 1`));
   check('call grid: 16:9 tiles, all in view, as big as fit', await b.until(`const g = $('.call .grid').getBoundingClientRect(); const t = $$('.tile').map((x) => x.getBoundingClientRect()); return t.every((r) => Math.abs(r.width / r.height - 16 / 9) < 0.05 && r.width > 200 && r.right <= g.right + 1 && r.bottom <= g.bottom + 1)`), await b.evaluate(`return $$('.tile').map((x) => x.getBoundingClientRect().width + 'x' + x.getBoundingClientRect().height).join()`));
+  await b.shot('look-computer-call');
   const chatView = () => b.evaluate(`$('.sidebar .chan').click()`).then(() => b.until(`return !!$('.members')`));
-  const callView = () => b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`).then(() => b.until(`return !!$('.call')`));
+  const callView = () => b.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`).then(() => b.until(`return !!$('.call')`));
   await chatView();
   check('computer chat view: chat and members, the controls in the sidebar with your name, no dock', await b.until(`return !!$('.composer') && !!$('.sidebar .voice-bar.side .me-name') && !$('.voice-bar.dock') && !$('.call')`));
   const draft = (v) => b.evaluate(`const t = $('.composer textarea'); t.value = ${JSON.stringify(v)}; t.dispatchEvent(new Event('input', { bubbles: true }))`);
@@ -356,6 +357,7 @@ try {
   check('drafts: a half-typed message survives the call view (saved on this device, its channel marked)', await b.until(`return $('.composer textarea').value === 'half a thought' && /half a thought/.test(localStorage.drafts) && !!$('.sidebar .chan .draft-mark')`));
   await draft('');
   check('drafts: emptied, it is forgotten', await b.until(`return localStorage.drafts === '{}' && !$('.draft-mark')`));
+  await b.shot('look-computer-chat');
   await b.evaluate(`$('.in-voice-list .voice-row').click()`);
   check('quick popover from a voice row: beside the click, the Voice fader and a live meter of what they send', (await b.until(`const d = $('dialog.sheet'); return d?.getAttribute('aria-label') === "ann's volume" && d.getBoundingClientRect().left < 500`)) && (await b.until(`return parseFloat($('.ear-meter i').style.width) > 0`, 8000)), await b.evaluate(`return $('dialog.sheet')?.getBoundingClientRect().left + ' ' + $('.ear-meter i')?.style.width`));
   await b.evaluate(`$('.ears button').click()`);
@@ -438,7 +440,7 @@ try {
   for (const [w, h] of [[744, 1133], [1280, 650]]) {
     await size(w, h);
     await a.until(`return !!$('.sidebar')`);
-    await a.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
+    await a.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`);
     check(`${w}x${h} watching a share: the share, the tile strip and the whole dock are on screen`, await a.until(`const [v, g, d] = ['.stage-share video', '.call .grid', '.voice-bar.dock'].map((x) => $(x)?.getBoundingClientRect()); return !!v && !!g && !!d && v.height > 100 && g.bottom <= d.top + 1 && $$('.voice-bar.dock button').every((x) => { const r = x.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })`), await a.evaluate(`return JSON.stringify(['.stage-share video', '.call .grid', '.voice-bar.dock'].map((x) => { const r = $(x)?.getBoundingClientRect(); return r && [r.left, r.top, r.right, r.bottom].map(Math.round); }))`));
     await a.shot(`call-share-${w}x${h}`);
   }
@@ -817,7 +819,7 @@ try {
   const oscA = await a.evaluate(`return __oscn`);
   await a.evaluate(`$('.voice-bar .leave').click()`);
   check('cues: leaving voice blips (three notes), and nobody else is announced', await a.until(`return __oscn === ${oscA} + 3 && !$('.voice-bar')`), await a.evaluate(`return __oscn`));
-  await b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  await b.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`);
   await b.until(`return !!$('.voice-card.picked .join-voice')`);
   await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
   await b.until(`return !!$('.voice-bar')`);
@@ -1108,6 +1110,7 @@ try {
   await b.evaluate(`$$('.sidebar .chan')[0].click()`);
 
   // GIFs: a bottom sheet; a pick is sent and drawn as the GIF
+  await a.tap('.extras-btn');
   await a.tap('.gif-btn');
   check('GIFs slide up from the bottom (trending first)', await a.until(`const s = $('dialog.sheet'); return s && $$('.gif-pick').length === 6 && Math.abs(s.getBoundingClientRect().bottom - innerHeight) < 2`));
   await a.evaluate(`const i = $('.sheet input'); i.value = 'cats'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
@@ -1404,7 +1407,7 @@ try {
   check("the room's Mark as read clears the DM's unread too", await a.until(`return !$('.sheet') && !(() => { ${dmUnread} })()`, 10000));
   await hold('.voice-chan.here');
   check('phone: a long press on a voice channel opens its menu (Leave voice, Copy link)', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice' && /Copy link/.test($$('.sheet .rows button').at(-1).textContent)`));
-  const chan = (await a.evaluate(`return $('.voice-chan.here').textContent.replace('🔊', '').trim()`));
+  const chan = (await a.evaluate(`return $('.voice-chan.here').textContent.trim()`));
   await a.evaluate(`window.__clip = null; navigator.clipboard.writeText = async (t) => void (__clip = t)`);
   await clickText(a, '.sheet .rows button', 'Copy link');
   check('Copy link: the Clipboard API gets pf:voice:<channel> and a toast says so', await a.until(`return __clip === ${JSON.stringify(`pf:voice:${chan}`)} && $('.toast')?.textContent === 'Link copied.'`), await a.evaluate(`return __clip + ' | ' + $('.toast')?.textContent`));
@@ -1426,6 +1429,71 @@ try {
   check('phone targets (#633): every tap target 44 px or more', small.length === 0, small.join('; '));
   const tiny = await a.evaluate(`return [...new Set($$('body *').filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.className))]`);
   check('the smallest text is 12 px', tiny.length === 0, tiny.join('; '));
+
+  // safe areas and sizes (CDP stands in for the notch and the home bar): on every screen each control that shows is
+  // inside them; SHOTS keeps a picture of each
+  const screen = async (width, height, [top, right, bottom, left]) => {
+    await a.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+    await a.send('Emulation.setSafeAreaInsetsOverride', { insets: { top, right, bottom, left } });
+    await sleep(400);
+  };
+  // controls that show and are under a bar or a notch
+  const under = ([top, right, bottom, left]) => a.evaluate(`return $$('button, textarea, input, h1, h2').filter((e) => { const r = e.getBoundingClientRect(); if (!r.width || !r.height) return false; const x = r.x + r.width / 2, y = r.y + r.height / 2; const at = document.elementFromPoint(x, y); if (!at || !(e === at || e.contains(at))) return false; return x < ${left} || x > innerWidth - ${right} || y < ${top} || y > innerHeight - ${bottom}; }).map((e) => (e.getAttribute('aria-label') || e.textContent || e.className).trim().slice(0, 24))`);
+  const look = async (name, ins) => {
+    const bad = await under(ins);
+    check(`${name}: every control clears the notch and the home bar`, bad.length === 0, bad.join('; '));
+    await a.shot(`look-${name}`);
+  };
+  const press = (sel, text = '') => a.evaluate(`const e = $$(${JSON.stringify(sel)}).find((x) => x.textContent.includes(${JSON.stringify(text)})); e?.click(); return !!e`);
+  for (const [size, w, h, ins] of [['phone', 390, 844, [47, 0, 34, 0]], ['side', 844, 390, [0, 47, 21, 47]]]) {
+    await screen(w, h, ins);
+    for (const [i, tab] of ['chat', 'voice', 'jams', 'people'].entries()) {
+      await press(`.tabs .tab:nth-child(${i + 1})`);
+      await sleep(300);
+      await look(`${size}-${tab}`, ins);
+    }
+    await press('.tabs .tab:nth-child(1)');
+    await sleep(300);
+    const box = await a.evaluate(`const t = $('.composer textarea').getBoundingClientRect(); return [t.width, t.height, $('.composer textarea').scrollHeight - $('.composer textarea').clientHeight]`);
+    check(`${size}: the message box is wide, one line, no scrollbar`, box[0] >= 180 && box[1] <= 48 && box[2] <= 0, JSON.stringify(box));
+    for (const [name, open] of [['drawer', '.menu-btn'], ['more', '.top [aria-label="More"]'], ['search', '.top [aria-label="Search"]']]) {
+      await press(open);
+      await sleep(400);
+      await look(`${size}-${name}`, ins);
+      await a.key('Escape');
+      await sleep(400);
+    }
+    await press('.tabs .tab:nth-child(2)');
+    await press('button.tile-body');
+    await sleep(400);
+    await look(`${size}-ears`, ins);
+    await press('.sheet .profile');
+    await sleep(400);
+    await look(`${size}-card`, ins);
+    await a.key('Escape');
+    await sleep(400);
+    await press('.tabs .tab:nth-child(1)');
+  }
+  for (const [size, w, h] of [['tablet', 834, 1112], ['tablet-side', 1112, 834]]) {
+    const ins = [24, 0, 20, 0];
+    await screen(w, h, ins);
+    await look(`${size}-chat`, ins);
+    await press('.top [aria-label="More"]');
+    await sleep(400);
+    await look(`${size}-more`, ins);
+    await a.key('Escape');
+    await sleep(400);
+    await press('.sidebar .voice-chan');
+    await sleep(600);
+    await look(`${size}-call`, ins);
+    check(`${size}: every button is 44 px or more`, (await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10)).join('; ')`)) === '', await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10)).join('; ')`));
+    await press('.sidebar .chan');
+    await sleep(400);
+  }
+  check('16 px or more in every text field (Safari zooms into less)', await a.evaluate(`return $$('textarea, input:not([type=range]):not([type=file]), select').every((e) => parseFloat(getComputedStyle(e).fontSize) >= 16)`));
+  await screen(390, 844, [0, 0, 0, 0]);
+  await press('.tabs .tab:nth-child(1)');
+  await sleep(300);
 
   // the keyboard: the tabs and voice bar hide
   await a.evaluate(`$('.composer textarea').focus()`);
@@ -1495,8 +1563,9 @@ try {
   fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));
   await a.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
   check('web app: a new deploy during a call shows "New version. Tap to reload"', await a.until(`return $('.web-update')?.textContent === 'New version. Tap to reload'`));
+  await b.send('Page.bringToFront'); // a hidden tab checks only once it is seen again
   await b.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
-  check('web app: a new deploy out of a call reloads and rejoins', await b.until(`return $('meta[name=build]').content === 'two' && !!$('.top')`, 20000));
+  check('web app: a new deploy out of a call reloads and rejoins', await b.until(`return $('meta[name=build]').content === 'two' && !!$('.top')`, 20000), await b.evaluate(`return JSON.stringify({ build: $('meta[name=build]')?.content, button: $('.web-update')?.textContent, voice: !!$('.voice-bar'), top: !!$('.top'), join: $('.join-status')?.textContent, live: (await (await fetch('/', { cache: 'no-store' })).text()).match(/name="build" content="([^"]+)"/)?.[1] })`));
   check("What's new: the update shows a quiet pill by the room's name (a first visit showed none); it opens the release notes and goes once seen", (await b.until(`return !!$('.whats-new .chip')`, 15000)) && (await a.evaluate(`return !$('.whats-new')`)));
   await b.evaluate(`$('.whats-new .chip').click()`);
   check("What's new: the notes are the newest release as a list", await b.until(`return $$('dialog.sheet .notes li').length > 0 && /^\\d+\\.\\d+\\.\\d+/.test($('.whats-new-rel h3').textContent) && !$('.whats-new')`, 10000), await b.evaluate(`return $('.sheet')?.textContent.slice(0, 120) ?? ''`));

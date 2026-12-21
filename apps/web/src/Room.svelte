@@ -168,12 +168,12 @@
     if (r.address === session.address) leaveRoom();
   }
 
-  // the message box on a phone: the app fits above the keyboard (iPhone Safari doesn't shrink the page for it, and scrolls
+  // the message box on a phone or a tablet: the app fits above the keyboard (iPhone Safari doesn't shrink the page for it, and scrolls
   // the page up to show the box: pinned back to the top, else the top bar is off screen and the box sits at the top)
   let height = $state(null);
   $effect(() => {
     const vv = window.visualViewport;
-    if (!vv || !ui.phone || !ui.typing) {
+    if (!vv || !(ui.phone || matchMedia('(pointer: coarse)').matches) || !ui.typing) {
       height = null;
       scrollTo(0, 0); // the keyboard closed: Safari may leave the page scrolled
       return;
@@ -231,7 +231,7 @@
           <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
         {/if}
         <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}><Icon name="phone-down" /></button>
-        {#if side}<span class="voice-status">🔊 {here}</span><span class="me-name">{self.name}</span>{/if}
+        {#if side}<span class="voice-status"><Icon name="volume-2" /> {here}</span><span class="me-name">{self.name}</span>{/if}
       </div>
 {/snippet}
 
@@ -282,7 +282,7 @@
       <ul>
         {#each core.room.voiceChannels as c (c)}
           <li>
-            <button class="chan voice-chan" class:here={here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}>🔊 {c}</button>
+            <button class="chan voice-chan" class:here={here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>
             <ul class="in-voice-list">
               {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}
                 <li>
@@ -307,7 +307,7 @@
       <h1 class="title" class:muted={roomMuted}>{title}</h1>
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
       {#if !ui.phone || ui.tab === 'chat'}
-        <button class="icon" aria-label="Search" onclick={() => (searching = true)}>🔍</button>
+        <button class="icon" aria-label="Search" onclick={() => (searching = true)}><Icon name="search" /></button>
         <button class="icon" aria-label="More" onclick={() => (more = 'menu')}>⋯</button>
       {/if}
     </header>
