@@ -1,6 +1,5 @@
 //! The message box under the open channel (today's composer.ts and chat-send.ts): the markdown editor with its live
-//! look, the Aa formatting bar (also over the edit box), the right-click menu (Cut, Copy, Paste, Select all and the
-//! OS spell checker's fixes), the emoji picker, drafts kept per channel, ↑ recall of your earlier messages, and the
+//! look, the Aa formatting bar (also over the edit box), the right-click menu (Cut, Copy, Paste and Select all), the emoji picker, drafts kept per channel, ↑ recall of your earlier messages, and the
 //! `@ # : /` suggestions (pop.rs). Message bodies' shared state (rich.rs) lives here too.
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -19,7 +18,6 @@ use pf_core::{Command, Phase};
 use super::rich::Rich;
 use super::{Shell, pal};
 use crate::widgets::a11y::focus_ring;
-use crate::widgets::editor::Word;
 use crate::widgets::{Editor, MenuItem, TextInput};
 
 mod pop;
@@ -118,12 +116,12 @@ fn later(
     }
 }
 
-fn on_menu(this: &WeakEntity<Shell>, which: Which) -> impl Fn(Point<Pixels>, Word, &mut Window, &mut App) + 'static {
+fn on_menu(this: &WeakEntity<Shell>, which: Which) -> impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static {
     let this = this.clone();
-    move |at, word, window, cx| {
+    move |at, window, cx| {
         let this = this.clone();
         window.defer(cx, move |w, cx| {
-            this.update(cx, |s, cx| s.open_box_menu(which, at, word, w, cx)).ok();
+            this.update(cx, |s, cx| s.open_box_menu(which, at, w, cx)).ok();
         });
     }
 }
@@ -334,29 +332,11 @@ impl Shell {
         &mut self,
         which: Which,
         at: Point<Pixels>,
-        word: Word,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let ed = self.editor(which);
         let mut items = Vec::new();
-        if let Some((range, word)) = word
-            && let Some(fixes) = ed.read(cx).spelling_fixes(&word)
-        {
-            for fix in fixes {
-                let (ed, range) = (ed.clone(), range.clone());
-                items.push(MenuItem::new(fix.clone(), move |w, cx| {
-                    ed.update(cx, |e, cx| e.replace(range.clone(), &fix, w, cx));
-                }));
-            }
-            let (learn, skip, w1, w2) = (ed.clone(), ed.clone(), word.clone(), word);
-            items.push(MenuItem::new("Learn spelling", move |_, cx| {
-                learn.update(cx, |e, cx| e.learn(&w1, cx));
-            }));
-            items.push(MenuItem::new("Ignore", move |_, cx| {
-                skip.update(cx, |e, cx| e.ignore(&w2, cx));
-            }));
-        }
         let has_sel = !ed.read(cx).selection().is_empty();
         for (label, what, needs_sel) in [
             ("Cut", "cut", true),

@@ -21,7 +21,6 @@ pub mod prefs;
 pub mod rooms;
 pub mod settings_nav;
 pub mod single_instance;
-pub mod speller;
 pub mod update;
 pub mod views;
 pub mod widgets;
