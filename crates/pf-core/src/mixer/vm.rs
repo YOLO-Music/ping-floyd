@@ -203,6 +203,10 @@ pub struct MixerVm {
     pub ask_before_load: bool,
     /// The Scenes panel's last word.
     pub scene_status: Option<String>,
+    /// A take is recording: Reset strip and strip presets wait for its end.
+    pub taking: bool,
+    /// The lone strip was muted: the app mutes the voice channel, then sends [`super::MixerCommand::CallMuted`].
+    pub mute_the_call: bool,
     /// The audio engine can't run: why, over the console, with Retry.
     pub engine_problem: Option<String>,
     /// Who the Song plays for (the Song strip's and the jam bar's pick).
@@ -365,6 +369,8 @@ impl Mixer {
             presets,
             ask_before_load: self.ask_before_load(),
             scene_status: self.scene_status.clone(),
+            taking: self.taking.0,
+            mute_the_call: self.mute_the_call(),
             engine_problem: self.engine_problem.clone(),
             plays_for: self.plays_for,
             can_play_call: self.strips.iter().any(super::Strip::low_latency),
