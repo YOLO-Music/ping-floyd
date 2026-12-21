@@ -81,6 +81,17 @@ export function applyVm(vm) {
   (count || dot ? navigator.setAppBadge(count || undefined) : navigator.clearAppBadge()).catch(() => {});
 }
 
+/** A browser notification now, to see that they get through. */
+export function testNotification() {
+  const o = { body: 'Notifications work.', tag: 'test' };
+  if (reg?.showNotification) return reg.showNotification('Ping Floyd', o).catch(() => toast({ title: 'Ping Floyd', body: "The browser couldn't show it." }));
+  try {
+    new Notification('Ping Floyd', o);
+  } catch {
+    toast({ title: 'Ping Floyd', body: "The browser couldn't show it." });
+  }
+}
+
 /** In a click: asks the browser once; the answer shows in `permission`. */
 export async function askPermission() {
   if (permission.v === 'default') permission.v = await Notification.requestPermission();

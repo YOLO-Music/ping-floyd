@@ -10,7 +10,7 @@
   import LiveTag from './LiveTag.svelte';
   import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
-  import { ui, joinVoice, openEars } from './page.svelte.js';
+  import { ui, joinVoice, openEars, channelName } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import { copyLink } from './clip.js';
   import Sheet from './Sheet.svelte';
@@ -80,7 +80,7 @@
 {/snippet}
 
 {#if here}
-  <section class="call" class:sharing={core.room.call.shares.length > 0} class:alone={!inChannel(here).some((m) => !m.isMe)} aria-label={`In ${here}`}>
+  <section class="call" class:sharing={core.room.call.shares.length > 0} class:alone={!inChannel(here).some((m) => !m.isMe)} aria-label={`In ${channelName(here)}`}>
     <ShareStage />
     {#if !inChannel(here).some((m) => !m.isMe)}<p class="empty waiting" role="status">Waiting for friends to join…</p>{/if}
     <ul class="grid" {@attach fit}>
