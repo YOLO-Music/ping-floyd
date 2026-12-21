@@ -592,7 +592,8 @@ impl MixerWindow {
         )
         .on_click(sends(this, C::Send { strip: id, on: !s.send }));
         // a lone plain input's Mute is the call's
-        let muted = if s.lone { self.friends.call.muted } else { s.mute };
+        let call = &self.friends.call;
+        let muted = if s.lone { call.muted || call.deafened } else { s.mute };
         let mute = lamp(
             ("mute", id.0),
             format!("Input {n} mute"),
@@ -1028,7 +1029,7 @@ impl MixerWindow {
     }
 
     /// A DAW strip's hookup: the signal check (its meter), the steps for the DAW found running, and a warning
-    /// while Hear is on (the DAW already plays on this device).
+    /// while Hear is on (the DAW already plays on this device), or why Hear is off.
     fn daw_help(&self, s: &StripVm, i: usize) -> impl IntoElement + use<> {
         let heard = self.meters.get(i).is_some_and(|m| m.max_db > -50.0);
         let device = if s.cable {
@@ -1080,6 +1081,7 @@ impl MixerWindow {
             .when_some(s.hear_warning.clone(), |d, warning| {
                 d.child(small("daw-hear", AMBER, warning))
             })
+            .when_some(s.hear_why.clone(), |d, why| d.child(small("daw-why", pal().muted, why)))
     }
 
     #[allow(clippy::too_many_lines)] // one slot's row, each state in turn

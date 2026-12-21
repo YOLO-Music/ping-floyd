@@ -84,7 +84,7 @@ impl Shell {
         self.send_command(Command::SetMic { muted, deafened });
     }
 
-    /// Mute or Unmute (here and in the tray); unmuting also undeafens, as today.
+    /// Mute or Unmute (here and in the tray); Deafen stays as it is.
     pub(super) fn toggle_mute(&mut self) {
         self.send_command(self.room.call.toggle_mute());
     }
@@ -285,6 +285,7 @@ impl Shell {
             );
         }
         let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
+        let muted = muted || deafened; // Mute shows lit while deafened, as today
         let mut row = div()
             .flex()
             .items_center()

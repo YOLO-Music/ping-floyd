@@ -38,22 +38,28 @@ pub(crate) struct Friends {
 }
 
 /// Carries a lone strip's own Mute to the voice channel's (parity "A lone plain input"): mutes the channel you're
-/// in, and only once it is muted lets the strip's Mute go. Runs for the app's life, the mixer open or not.
+/// in, and only once it is muted lets the strip's Mute go. Also tells the mixer about Deafen, which silences Hear and
+/// Solo. Runs for the app's life, the mixer open or not.
 pub async fn carry_mute(
     mut vm: watch::Receiver<MixerVm>,
     mut friends: FriendsLink,
     mixer: mpsc::UnboundedSender<MixerCommand>,
 ) {
+    let mut deaf = false;
     loop {
         let asked = vm.borrow_and_update().mute_the_call;
         let call = friends.room.borrow_and_update().call.clone();
+        if call.deafened != deaf {
+            deaf = call.deafened;
+            let _ = mixer.send(MixerCommand::Deafened(deaf));
+        }
         if asked && call.voice.is_some() {
-            let _ = if call.muted {
-                mixer.send(MixerCommand::CallMuted).map_err(drop)
-            } else {
-                let (muted, deafened) = (true, call.deafened);
-                friends.commands.send(Command::SetMic { muted, deafened }).map_err(drop)
-            };
+            // sent even when already muted: a take's Mute would be undone at its end, this one is yours
+            let (muted, deafened) = (true, call.deafened);
+            let _ = friends.commands.send(Command::SetMic { muted, deafened });
+            if call.muted {
+                let _ = mixer.send(MixerCommand::CallMuted);
+            }
         }
         let changed = tokio::select! {
             r = vm.changed() => r,
@@ -371,5 +377,34 @@ mod tests {
         assert!(to_mixer.try_recv().is_err(), "not before the channel is muted");
         room.send_modify(|r| r.call.muted = true);
         assert_eq!(to_mixer.recv().await, Some(MixerCommand::CallMuted));
+    }
+
+    /// Already muted (a take did it, or joining voice mid-take): the strip's Mute still becomes yours, or the take's
+    /// end would unmute.
+    #[tokio::test]
+    async fn a_carried_mute_is_sent_to_a_channel_that_is_already_muted() {
+        let (vm, vm_rx) = watch::channel(MixerVm::default());
+        let (room, room_rx) = watch::channel(pf_core::RoomVm::default());
+        let (commands, mut to_store) = mpsc::unbounded_channel();
+        let (mixer, mut to_mixer) = mpsc::unbounded_channel();
+        let friends = FriendsLink {
+            commands,
+            people: watch::channel(PeopleVm::default()).1,
+            room: room_rx,
+        };
+        room.send_modify(|r| (r.call.voice, r.call.muted) = (Some("general".into()), true));
+        tokio::spawn(carry_mute(vm_rx, friends, mixer));
+        vm.send_modify(|v| v.mute_the_call = true); // the other strip went, leaving a muted mic
+        assert!(matches!(
+            to_store.recv().await,
+            Some(Command::SetMic { muted: true, .. })
+        ));
+        assert_eq!(to_mixer.recv().await, Some(MixerCommand::CallMuted));
+        room.send_modify(|r| r.call.deafened = true);
+        loop {
+            if to_mixer.recv().await == Some(MixerCommand::Deafened(true)) {
+                break;
+            }
+        }
     }
 }

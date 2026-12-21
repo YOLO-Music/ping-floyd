@@ -1409,7 +1409,7 @@ impl MixerWindow {
                     .flex_col()
                     .gap_1()
                     .child({
-                        let muted = self.friends.call.muted;
+                        let muted = self.friends.call.muted || self.friends.call.deafened;
                         lamp("call-mute", "Mute to call".into(), "Mute", muted, look::LED_AMBER)
                             .flex_none()
                             .on_click(cx.listener(|m, _, _, _| m.toggle_call_mute()))
