@@ -250,6 +250,8 @@ pub enum MixerCommand {
     Closed,
     /// A call started (or ended): it holds the device open too.
     InCall(bool),
+    /// The voice channel's Mute is on, as [`MixerVm::mute_the_call`] asked: the lone strip's own Mute goes.
+    CallMuted,
     /// A plug-in's state changed in the engine (a knob in its editor): kept with its slot, if `uid` still sits there.
     SlotState {
         strip: usize,
@@ -1137,8 +1139,13 @@ impl Mixer {
     fn settle_lone(&mut self) {
         if self.lone_plain() {
             self.strips[0].input.gain = 1.0;
-            self.strips[0].input.muted = false;
         }
+    }
+
+    /// A lone plain input's Mute is the call's, but one it had of its own stays until the call is muted
+    /// ([`MixerCommand::CallMuted`]): a muted mic never goes on air by itself.
+    pub(super) fn mute_the_call(&self) -> bool {
+        self.lone_plain() && self.strips[0].input.muted
     }
 
     /// A lone plain mic, nothing on it that adds gain: it goes to friends as captured (today's direct mic, whose
@@ -1370,6 +1377,13 @@ impl Mixer {
                 vec![self.layout()]
             }
             C::ResetStrip(id) => return self.reset_strip(id, st),
+            C::CallMuted => {
+                if !self.mute_the_call() {
+                    return vec![];
+                }
+                self.strips[0].input.muted = false;
+                vec![self.layout()]
+            }
             C::AddInput { id, label, low_latency } => {
                 if !self.add(id, label, low_latency, st) {
                     return vec![];
@@ -1768,11 +1782,16 @@ impl Mixer {
                     let insert = slot.as_ref().map(|s| self.engine_slot(&s.saved));
                     self.st(b).slots[to.slot] = slot;
                     self.save_rack(b, st);
-                    return vec![EngineChange::Place {
+                    let mut out = vec![EngineChange::Place {
                         strip: b,
                         slot: to.slot,
                         insert,
                     }];
+                    // a Vocal's track follows its amp
+                    if self.strips.get(b).is_some_and(Strip::vocal) {
+                        out.push(self.layout());
+                    }
+                    return out;
                 }
                 let change = if a == b {
                     // a drag: the dragged one lands at `to`, the ones between shift over
@@ -1797,7 +1816,11 @@ impl Mixer {
                     }
                 };
                 self.save_rack(a, st);
-                vec![change]
+                let mut out = vec![change];
+                if [a, b].iter().any(|i| self.strips.get(*i).is_some_and(Strip::vocal)) {
+                    out.push(self.layout());
+                }
+                out
             }
             _ => vec![],
         };
