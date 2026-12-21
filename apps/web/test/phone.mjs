@@ -345,11 +345,12 @@ try {
   // a computer in a call: the call view (no chat, no member list), the controls docked under 16:9 tiles that all fit
   check('computer in a call: the call view has no chat and no member list, the dock under the tiles', await b.evaluate(`return !$('.composer') && !$('.members') && !!$('.voice-bar.dock') && $('.voice-bar').getBoundingClientRect().top >= $('.call .grid').getBoundingClientRect().bottom - 1`));
   check('call grid: 16:9 tiles, all in view, as big as fit', await b.until(`const g = $('.call .grid').getBoundingClientRect(); const t = $$('.tile').map((x) => x.getBoundingClientRect()); return t.every((r) => Math.abs(r.width / r.height - 16 / 9) < 0.05 && r.width > 200 && r.right <= g.right + 1 && r.bottom <= g.bottom + 1)`), await b.evaluate(`return $$('.tile').map((x) => x.getBoundingClientRect().width + 'x' + x.getBoundingClientRect().height).join()`));
+  check('computer: the call view is titled with the voice channel and Voice connected; Voice channels sit above Jams; your row has your name and Settings', await b.evaluate(`const h = $$('.sidebar h3').map((x) => x.textContent); return $('.top .title').textContent.trim() === 'lounge' && $('.top .connected')?.textContent === 'Voice connected' && h.indexOf('Voice channels') < h.indexOf('Jams') && !!$('.me-row [aria-label=Settings]') && $('.me-row .me-name').textContent === 'bob'`), await b.evaluate(`return $('.top').textContent + ' | ' + $('.sidebar').textContent`));
   await b.shot('look-computer-call');
   const chatView = () => b.evaluate(`$('.sidebar .chan').click()`).then(() => b.until(`return !!$('.members')`));
   const callView = () => b.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`).then(() => b.until(`return !!$('.call')`));
   await chatView();
-  check('computer chat view: chat and members, the controls in the sidebar with your name, no dock', await b.until(`return !!$('.composer') && !!$('.sidebar .voice-bar.side .me-name') && !$('.voice-bar.dock') && !$('.call')`));
+  check('computer chat view: chat and members, the controls in the sidebar with your name, no dock', await b.until(`return !!$('.composer') && !!$('.sidebar .voice-bar.side') && !!$('.sidebar .me-row .me-name') && !$('.voice-bar.dock') && !$('.call')`));
   const draft = (v) => b.evaluate(`const t = $('.composer textarea'); t.value = ${JSON.stringify(v)}; t.dispatchEvent(new Event('input', { bubbles: true }))`);
   await draft('half a thought');
   await callView();
@@ -506,6 +507,7 @@ try {
   check('Mixer: with Auto level on, the voice still flows to the friend', (await flow(b)).recv > 50);
   await a.evaluate(`$('.mixer .toggle').click()`);
   check('Mixer: Auto level off brings the manual Trim back (+12.0 dB)', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && !$('.mixer #trim').disabled && localStorage.autoLevel === 'off'`));
+  check('Mixer: a title and a close button', await a.evaluate(`return $('.mixer .sheet-title')?.textContent === 'Mixer' && !!$('.mixer [aria-label=Close]')`));
   await mxMore('Scenes');
   check('Mixer: Scenes starts empty, with a name box and Save current', await a.until(`return $('.mixer .chips .empty')?.textContent.includes('No scenes') && !!$('.mixer input[aria-label="Scene name"]')`));
   await a.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'Loud'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
@@ -1011,7 +1013,7 @@ try {
   await fill(a, '.event-form input[aria-label=Title]', 'Friday jam');
   await a.evaluate(`$('.event-form .chips-row button:nth-child(2)').click(); $('.event-form button[type=submit]').click()`);
   check('Schedule a jam: it shows with its time, place and who made it', await a.until(`const e = $('.event'); return e && /Friday jam/.test(e.textContent) && /by ann/.test(e.textContent)`, 10000), await a.evaluate(`return $('.schedule')?.textContent ?? ''`));
-  await clickText(b, '.sidebar .chan', 'Songs and scheduled');
+  await clickText(b, '.sidebar .chan', 'Jam room');
   check('a computer opens Jams in a sheet and sees the jam; answering Going lists them', await b.until(`return /Friday jam/.test($('dialog .event')?.textContent ?? '')`, 10000));
   await clickText(b, 'dialog .event .segment button', 'Going');
   check('RSVP: Going shows for everyone', await a.until(`return /Going: ann, bob/.test($('.event').textContent)`, 10000), await a.evaluate(`return $('.event')?.textContent`));

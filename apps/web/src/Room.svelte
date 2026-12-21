@@ -236,7 +236,7 @@
           <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
         {/if}
         <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}><Icon name="phone-down" /></button>
-        {#if side}<span class="voice-status"><Icon name="volume-2" /> {channelName(here)}</span><span class="me-name">{self.name}</span>{/if}
+        {#if side}<span class="voice-status"><Icon name="volume-2" /> {channelName(here)}</span>{/if}
       </div>
 {/snippet}
 
@@ -258,7 +258,7 @@
       <button class="room-icon add" aria-label="Join another room" onclick={leaveRoom}>+</button>
     </nav>
     <aside class="sidebar">
-      <h2 class="room-name">{session.address}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button></h2>
+      <h2 class="room-name">{session.address}{#if ui.phone}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button>{/if}</h2>
       <WhatsNew />
       <h3>Text channels</h3>
       <ul>
@@ -282,7 +282,6 @@
           {/each}
         </ul>
       {/if}
-      {#if !ui.phone}<h3>Jams</h3><button class="chan" onclick={() => (jams = true)}><Icon name="music" /> Songs and scheduled jams</button>{/if}
       <h3>Voice channels</h3>
       <ul>
         {#each core.room.voiceChannels as c (c)}
@@ -300,7 +299,19 @@
           </li>
         {/each}
       </ul>
+      {#if !ui.phone}<h3>Jams</h3><button class="chan" onclick={() => (jams = true)}><Icon name="guitar" /> Jam room</button>{/if}
       {#if side}{@render voiceBar(true)}{/if}
+      {#if !ui.phone && self}
+        <div class="me-row" class:alone={!side} role="group" aria-label="You">
+          <span class="avatar" style:background={tint(self.name)}>{self.name.slice(0, 1).toUpperCase()}</span>
+          <span class="me-name">{self.name}</span>
+          {#if !here}
+            <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>
+            <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button>
+          {/if}
+          <button class="icon" aria-label="Settings" onclick={() => (more = 'settings')}><Icon name="settings" /></button>
+        </div>
+      {/if}
     </aside>
   </div>
 
@@ -309,12 +320,14 @@
       {#if ui.phone}
         <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}>☰</button>
       {/if}
-      <h1 class="title" class:muted={roomMuted}>{title}</h1>
+      <h1 class="title" class:muted={roomMuted && !calling}>{#if calling}<Icon name="volume-2" /> {channelName(here ?? ui.preview)}{:else}{title}{/if}</h1>
+      {#if calling && here}<span class="connected">Voice connected</span>{/if}
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
       {#if !ui.phone || ui.tab === 'chat'}
         <button class="icon" aria-label="Search" onclick={() => (searching = true)}><Icon name="search" /></button>
         <button class="icon" aria-label="More" onclick={() => (more = 'menu')}>⋯</button>
       {/if}
+      {#if core.notice}<p class="toast" role="status">{core.notice}</p>{/if}
     </header>
 
     <main class="main">

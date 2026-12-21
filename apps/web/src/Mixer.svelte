@@ -82,6 +82,10 @@
 
 <Sheet label="Mixer" {onclose}>
   <div class="mixer">
+    <div class="mixer-head">
+      <h2 class="sheet-title">Mixer</h2>
+      <button class="icon" aria-label="Close" onclick={onclose}><Icon name="x" /></button>
+    </div>
     <div class="seg" role="group" aria-label="View">
       <button aria-pressed={view === 'inputs'} onclick={() => go('inputs')}>Inputs</button>
       <button aria-pressed={view === 'friends'} onclick={() => go('friends')}>Friends</button>
@@ -101,7 +105,7 @@
           <i style:width="{meterPct}%"></i>{#if mixer.gate}<b class="tick" style:left="{thresholdPct}%"></b>{/if}
         </div>
         {#if clipping}<p class="clip-warning" role="alert"><Icon name="triangle-alert" /> Clipping: turn your interface's gain or Trim down.</p>{/if}
-        <div class="row">
+        <div class="row" class:hot={toDb(level) > -6}>
           <label for="trim">Trim</label>
           <input id="trim" type="range" min="-24" max="24" step="0.5" aria-label="Trim" disabled={mixer.auto} value={trimDb} oninput={(e) => setTrim(+e.currentTarget.value)} />
           <output>{trimDb > 0 ? '+' : ''}{trimDb.toFixed(1)} dB</output>
@@ -145,6 +149,7 @@
         <h3>To call</h3>
         <div class="meter" class:clip={clipping} role="meter" aria-label="To call level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}><i style:width="{meterPct}%"></i></div>
         <button class="peak" class:hot={toDb(peak) > -6} title="Highest peak: tap to reset" onclick={() => (peak = 0)}>Peak {text(peak)}</button>
+        <button class="toggle" aria-pressed={self?.muted} onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}><Icon name={self?.muted ? 'mic-off' : 'mic'} /> Mute</button>
         <button class="toggle" aria-pressed={mixer.protect && !mixer.protectError} disabled={!!mixer.protectError} title={mixer.protectError} onclick={() => setMix({ protect: !mixer.protect })}><Icon name="shield-check" /> Protect</button>
         <div class="gr" role="meter" aria-label="Protect gain reduction" aria-valuemin="0" aria-valuemax="20" aria-valuenow={Math.round(-mixer.reduction)}><i style:width="{Math.min(100, -mixer.reduction * 5)}%"></i></div>
         <p class="hint">{mixer.protectError ? `Protect is off: ${mixer.protectError.toLowerCase()}` : mixer.protect ? 'Peaks past full scale are turned down before friends hear them (while Trim, Pan or the Gate have your voice in the mixer)' : 'Off: a hot mix only soft-clips'}</p>
