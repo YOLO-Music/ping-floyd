@@ -1,10 +1,12 @@
 <script>
+  import { version } from './whats-new.js';
   // Settings, the parts that apply to a browser: profile, appearance, audio devices, notifications. Choices are chips,
   // segments and swatches (no dropdowns). Check for updates, Host and zoom are the desktop app's.
   import { core, signin, maxAll, setMaxAll, send, me, setInputDevice, setOutputDevice } from './core.svelte.js';
   import { THEMES, ACCENTS, theme, accent, setTheme, setAccent } from './appearance.js';
   import { PRESENCE, COLORS, FONTS, presence, statusText, profile, setPresence, setStatusText, setProfile, avatar, avatarFrom, setAvatar } from './me.js';
   import AudioQuality from './AudioQuality.svelte';
+  import { ui } from './page.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -168,7 +170,11 @@
   <AudioQuality />
 
   <h3>Notifications</h3>
-  <div class="rows"><button onclick={onnotify}><Icon name="bell" /> Notifications</button></div>
+  <div class="rows">
+    <button onclick={onnotify}><Icon name="bell" /> Notifications</button>
+    <button onclick={() => ((ui.whatsNew = true), onclose())}><Icon name="file-text" /> What's new</button>
+  </div>
+  {#if version()}<p class="hint">Version {version()}</p>{/if}
 </Sheet>
 
 <style>
