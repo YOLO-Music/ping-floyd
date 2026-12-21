@@ -11,8 +11,6 @@ mod lcd;
 mod members;
 mod midi;
 pub(super) mod mix;
-#[cfg(test)]
-mod window_tests;
 mod model;
 mod notes;
 pub mod play;
@@ -21,6 +19,8 @@ pub mod rec;
 pub mod side;
 mod smoke;
 mod track;
+#[cfg(test)]
+mod window_tests;
 mod xfer;
 
 use std::cell::Cell;
@@ -3310,12 +3310,14 @@ impl JamView {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_none() // a tall second line never squeezes the name
                                     .items_center()
                                     .gap_1()
                                     .overflow_hidden()
                                     .child(self.track_name(t, cx))
-                                    .child(
-                                        div()
+                                    .child(match self.track_input(t) {
+                                        Some(input) => input, // armed: what it records, in the maker's place
+                                        None => div()
                                             .flex_1()
                                             .min_w(u(0.))
                                             .text_size(u(11.))
@@ -3324,7 +3326,7 @@ impl JamView {
                                             .whitespace_nowrap()
                                             .text_color(rgb(pal().muted))
                                             .child(who),
-                                    )
+                                    })
                                     .children(ring)
                                     .children(rec)
                                     .children(self.track_grip(t))

@@ -47,7 +47,8 @@ fn a_track_added_with_an_input_comes_armed(cx: &mut TestAppContext) {
     set(&h, open(json!([{ "id": 1, "name": "Vocal", "clips": [] }])), cx);
     h.window
         .update(cx, |s, _, cx| {
-            s.jam.update(cx, |j, _| j.rec.arm_next = Some(("mic".into(), vec![json!(1)])));
+            s.jam
+                .update(cx, |j, _| j.rec.arm_next = Some(("mic".into(), vec![json!(1)])));
         })
         .unwrap();
     let two = json!([{ "id": 1, "name": "Vocal", "clips": [] }, { "id": 2, "name": "Track 2", "clips": [] }]);

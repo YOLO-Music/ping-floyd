@@ -844,10 +844,13 @@ impl JamView {
         )
     }
 
-    /// Beside an armed R: the strip's colour and its input meter (green, amber, red, a peak line, a clip lamp).
-    fn input_meter(&self, key: &str) -> Option<gpui::Div> {
-        const H: f32 = 18.0;
+    /// An armed track's input, on its name line: the strip's colour, name and input meter (green, amber, red, a peak
+    /// line, a clip lamp).
+    pub(super) fn track_input(&self, t: &Track) -> Option<gpui::Div> {
+        const H: f32 = 14.0;
+        let key = &self.rec.arms.iter().find(|a| a.1.as_ref() == Some(&t.id))?.0;
         let (_, v) = self.player.strip_vm(key)?;
+        let name = self.player.strips().into_iter().find(|s| &s.0 == key)?.1;
         let hue = u32::from_str_radix(v.color.trim_start_matches('#'), 16).unwrap_or(0x0089_b4fa);
         let m = self.rec.levels.borrow().get(key).cloned().unwrap_or_default();
         #[allow(clippy::cast_possible_truncation)] // 0 to 1
@@ -888,11 +891,15 @@ impl JamView {
         Some(
             div()
                 .flex()
-                .flex_none()
+                .flex_1()
+                .min_w(u(0.))
+                .justify_end()
                 .items_center()
-                .gap(u(2.))
-                .child(div().size(u(7.)).rounded_full().bg(rgb(hue)))
-                .child(bar),
+                .gap(u(3.))
+                .text_size(u(11.))
+                .child(div().flex_none().size(u(7.)).rounded_full().bg(rgb(hue)))
+                .child(div().overflow_hidden().whitespace_nowrap().child(name))
+                .child(bar.flex_none()),
         )
     }
 
@@ -932,11 +939,6 @@ impl JamView {
             .iter()
             .find(|a| a.1.as_ref() == Some(&t.id))
             .map(|a| a.0.clone());
-        let name = here
-            .as_ref()
-            .and_then(|k| strips.iter().find(|s| &s.0 == k))
-            .map(|s| s.1.clone());
-        let label = name.map_or_else(|| "R".to_owned(), |n| format!("R ← {n}"));
         let (id, track) = (t.id.clone(), t.name.clone());
         // armed: a strip that isn't Low latency gets the amber ! (not mid-take: its fix waits for it), a silent one
         // says No signal
@@ -948,7 +950,7 @@ impl JamView {
             let n = strips.iter().find(|s| &s.0 == k)?.1.clone();
             self.rec_quiet(k, cx).then_some(n)
         });
-        let r = btn(("jam-track-arm", i), label, &format!("Record on {track}…"))
+        let r = btn(("jam-track-arm", i), "R", &format!("Record on {track}…"))
             .aria_toggled(if here.is_some() {
                 gpui::Toggled::True
             } else {
@@ -1009,7 +1011,6 @@ impl JamView {
                 s.open_menu(format!("Record on {track}"), e.position(), items, w, cx);
             }));
         let bang = late.map(|(why, s)| late_bang(&t.name, i, why, &s, cx));
-        let meter = here.as_ref().and_then(|k| self.input_meter(k));
         let rack = here.as_ref().and_then(|k| self.rack_button(k, &t.name, i, cx));
         // today's tiny DRY tag (#639): armed here, and its strip also records a dry copy
         let dry = (here.as_ref())
@@ -1045,7 +1046,6 @@ impl JamView {
                 .items_center()
                 .gap_1()
                 .child(r)
-                .children(meter)
                 .children(rack)
                 .children(dry)
                 .children(bang)
