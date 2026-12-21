@@ -77,6 +77,7 @@ impl MixerWindow {
         let t = this.clone();
         let grip = div()
             .id(("grip", id.0))
+            .debug_selector(move || format!("grip-{}", id.0))
             .role(Role::Button)
             .aria_label(format!("Move input {n}"))
             .aria_keyshortcuts("ArrowLeft ArrowRight")
@@ -120,6 +121,7 @@ impl MixerWindow {
         let t = this.clone();
         let name = div()
             .id(("name", id.0))
+            .debug_selector(move || format!("name-{}", id.0))
             .role(Role::Button)
             .aria_label(format!("Input {n} settings: {}", s.name))
             .focusable()
@@ -548,7 +550,8 @@ impl MixerWindow {
             .child(
                 div()
                     .flex()
-                    .flex_shrink(look::FADER_YIELDS)
+                    .flex_shrink(if self.open.is_some() { 0. } else { look::FADER_YIELDS })
+                    .debug_selector(move || format!("fader-{}", id.0))
                     .h(px(crate::widgets::fader::FADER_H))
                     .min_h(px(crate::widgets::fader::FADER_MIN))
                     .gap(px(look::FADER_GAP))
@@ -1190,6 +1193,7 @@ impl MixerWindow {
                 format!("Input {n} slot {} actions", at.slot + 1),
                 "⋯".into(),
             )
+            .debug_selector(move || format!("menu-{}-{}", at.strip.0, at.slot))
             .flex_none()
             .on_click(cx.listener(move |m, _, _, cx| m.toggle(Open::Actions(at), cx))),
         )
