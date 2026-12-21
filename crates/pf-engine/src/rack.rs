@@ -120,7 +120,7 @@ impl Rack {
         }
         let mut child = command
             .spawn()
-            .map_err(|e| format!("the effects couldn't start ({e})"))?;
+            .map_err(|e| format!("the effects couldn't start ({}: {e})", self.program.0.display()))?;
         let _ = job.assign(&child);
         let end = loop {
             if cancel.load(Relaxed) {
