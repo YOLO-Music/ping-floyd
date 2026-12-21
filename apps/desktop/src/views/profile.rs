@@ -470,7 +470,15 @@ impl Shell {
             })
             .when(!about.is_empty(), |d| d.child(div().child(about)))
             .child(div().flex().flex_wrap().gap_1().children(chip_row))
-            .child(div().flex().gap_2().py_2().child(message).child(more))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .py_2()
+                    .child(message)
+                    .children(self.camera_full_screen(&p.id, cx))
+                    .child(more),
+            )
             .children(voice);
         let card = div()
             .id("person-card")

@@ -328,13 +328,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_box_menu(
-        &mut self,
-        which: Which,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_box_menu(&mut self, which: Which, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let ed = self.editor(which);
         let mut items = Vec::new();
         let has_sel = !ed.read(cx).selection().is_empty();
