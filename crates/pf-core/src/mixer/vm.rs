@@ -52,6 +52,8 @@ pub struct SlotVm {
 #[allow(clippy::struct_excessive_bools)] // a strip's lamps, as the UI draws them
 pub struct StripVm {
     pub id: StripId,
+    /// Its name that outlasts a restart (`id` doesn't): what the jam room's arms are saved under.
+    pub arm: String,
     /// Its place, from 1: `Input N` in every label.
     pub number: usize,
     /// Its own name, else what it is (Voice, Instrument, the app's name).
@@ -462,6 +464,9 @@ impl Mixer {
         let slots_shown = shown(s);
         StripVm {
             id: s.id,
+            arm: (s.input.rest.get("arm").and_then(serde_json::Value::as_str))
+                .unwrap_or_default()
+                .to_owned(),
             number,
             name,
             color,
