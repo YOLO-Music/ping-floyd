@@ -229,6 +229,13 @@ impl Strip {
         }
     }
 
+    /// The mix it starts with instead: one moved since it was made.
+    #[must_use]
+    pub fn with_mix(mut self, mix: Mix) -> Self {
+        self.mix = mix;
+        self
+    }
+
     /// Sends this strip to friends on the instrument track (its own WebRTC track, with each listener's own
     /// volume) instead of the call bus: every Low latency strip does.
     #[must_use]

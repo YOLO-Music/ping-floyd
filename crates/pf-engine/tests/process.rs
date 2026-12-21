@@ -1514,6 +1514,7 @@ fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_devic
             backend: BackendKind::Null,
             id: "null".into(),
             first_input: 0,
+            mono: false,
         }),
     });
     // not on a Mac: listing apps there asks for Screen Recording (a hands-on check there, #959)
@@ -1589,6 +1590,7 @@ fn only_an_aux_strip_opens_the_output_alone_and_records() {
             backend: BackendKind::Null,
             id: "null".into(),
             first_input: 0,
+            mono: false,
         }),
     });
     client.send(&Request::OpenInput {
@@ -2073,4 +2075,94 @@ fn into_the_call_carries_a_song_with_one_racked_track_and_mix_mode_none_of_it() 
     assert!(client.monitor_peak() > 0.2, "and still heard");
     jam.send(&song(false));
     assert!(level(0.375), "back in Jam mode");
+}
+
+/// Parity: strips added, removed and moved leave no gap in what friends hear of the ones that stay.
+#[test]
+fn strips_come_and_go_without_a_gap_on_the_call() {
+    let (client, notices, mut reader) = start("nogap", &["--test-inserts"]);
+    let quiet = || {
+        let mut s = strip(vec![Some(test_plugin("slow-load", &[]))]);
+        s.mix.send = false;
+        s
+    };
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let mut buf = vec![0.0; 48_000];
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = reader.read(&mut buf);
+    // the tone never sits near zero this long: a run of silence is a gap
+    let (mut run, mut longest, mut frames) = (0, 0, 0);
+    let mut listen = |ms: u64| {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            let n = reader.read(&mut buf);
+            for l in buf[..n].iter().step_by(2) {
+                run = if l.abs() < 1e-4 { run + 1 } else { 0 };
+                longest = longest.max(run);
+                frames += 1;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for strips in [
+        vec![strip(vec![]), quiet()],
+        vec![quiet(), strip(vec![])],
+        vec![strip(vec![])],
+    ] {
+        client.send(&Request::Strips { strips });
+        listen(1_000);
+    }
+    assert!(longest < 32, "{longest} silent frames in a row");
+    assert!(frames > 2 * 48_000, "{frames} frames came through");
+}
+
+/// Parity: a Send off pressed while a new strip's plug-in loads is kept, and the new layout never plays the older mix.
+#[test]
+fn a_send_turned_off_while_a_strip_loads_never_reaches_friends() {
+    let (client, notices, mut reader) = start("midload", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let mut off = strip(vec![]).mix;
+    off.send = false;
+    client.send(&Request::Mix { strip: 0, mix: off });
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = call_peak(&mut reader, Duration::from_millis(100));
+    // the new strip is on in its layout, and off again before that layout can run
+    client.send(&Request::Strips {
+        strips: vec![
+            StripSpec {
+                mix: off,
+                ..strip(vec![])
+            },
+            strip(vec![Some(test_plugin("slow-load", &[]))]),
+        ],
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    client.send(&Request::Mix { strip: 1, mix: off });
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(1_200)), 0.0);
+}
+
+/// "In sync (+N ms)": the app hears how late the song goes into the call, on opening and again once measured.
+#[test]
+fn the_app_is_told_how_late_the_song_goes_into_the_call() {
+    let (client, notices, _call) = start("insync", &[]);
+    let told = |n: &Notice| matches!(n, Notice::Engine(EngineEvent::TrackDelay { .. }));
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-loopback");
+    wait_for(&notices, Duration::from_secs(10), told);
+    client.send(&Request::Measure { output: 0, input: 0 });
+    let seen = wait_for(&notices, Duration::from_secs(10), told);
+    assert!(
+        matches!(seen.last(), Some(Notice::Engine(EngineEvent::TrackDelay { frames })) if *frames > 0),
+        "{seen:?}"
+    );
 }

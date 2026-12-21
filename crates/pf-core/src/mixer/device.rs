@@ -50,9 +50,20 @@ impl Mixer {
         match cmd {
             // every device: the strips' are the ones with inputs, friends can play on any with outputs
             MixerCommand::Devices(list) => {
+                let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
                 self.devices = Some(list);
-                self.reopen() // the device's channel counts are known now: open them
+                self.aux_back(st);
+                // one unplugged, or back
+                let now = self.strips.iter().map(|s| self.engine_strip(s).input);
+                let mut out = if now.eq(was) { vec![] } else { vec![self.layout()] };
+                if self.taking.0 && self.device.asked.is_some() {
+                    self.taking.1 = true; // a take under way keeps its device
+                } else {
+                    out.extend(self.reopen()); // and the device's channel counts are known now: open them
+                }
+                out
             }
+            MixerCommand::StripDevice { strip, id } => self.pick_strip_device(strip, &id, st),
             MixerCommand::Device(id) => self.pick_device(&id, st),
             MixerCommand::AddDaw => {
                 if !self.add(String::new(), String::new(), false, st) {
@@ -78,6 +89,13 @@ impl Mixer {
                 out
             }
             MixerCommand::Channel { strip, channel } => self.pick_channel(strip, channel, st),
+            MixerCommand::Output(first) if self.output_device().is_some() => {
+                if first % 2 == 0 && first + 1 < self.outputs_elsewhere() {
+                    self.other_output = first;
+                    st.set("monitorDeviceOutput", &first.to_string());
+                }
+                vec![] // `sync` tells the engine
+            }
             MixerCommand::Output(first) if first % 2 == 0 && first + 1 < self.opened_outputs() => {
                 self.first_output = first;
                 st.set("monitorOutput", &first.to_string());
@@ -85,6 +103,8 @@ impl Mixer {
             }
             MixerCommand::OutputDevice(id) => {
                 st.set("monitorDevice", id.as_deref().unwrap_or_default());
+                self.other_output = 0;
+                st.set("monitorDeviceOutput", "0");
                 self.output_pick = id;
                 vec![] // `sync` tells the engine
             }
@@ -184,9 +204,85 @@ impl Mixer {
         out
     }
 
-    /// A strip's input on the device: one channel, or `None` for In 1 + 2.
+    /// Strip `strip` alone on the device `id`, In 1 + 2 of it: another one than the others' plays in an aux slot,
+    /// unless it's the lead (then the engine moves to it).
+    fn pick_strip_device(&mut self, strip: StripId, id: &str, st: &impl Storage) -> Vec<EngineChange> {
+        let d = self.listed().iter().find(|d| d.id == id && d.inputs > 0).cloned();
+        let i = self.at(strip).filter(|&i| self.strips[i].input.app.is_none());
+        let (Some(d), Some(i)) = (d, i) else {
+            return vec![];
+        };
+        let input = &mut self.strips[i].input;
+        input.rest.remove("cable");
+        input.channel = (d.inputs == 1).then_some(0.0);
+        input.id = d.id;
+        input.label = Some(d.name);
+        self.save_inputs(st);
+        let mut out = vec![self.layout()];
+        out.extend(self.reopen());
+        out
+    }
+
+    /// The listed input device `id` or `label` names: by id, else by the longest name in the label (a browser's label
+    /// adds to it, and a replugged one can come back as "2- …" on a new id).
+    fn find_input(&self, id: &str, label: &str) -> Option<&AudioDevice> {
+        let inputs = || self.listed().iter().filter(|d| d.inputs > 0);
+        let label = plain(label);
+        inputs().find(|d| !id.is_empty() && d.id == id).or_else(|| {
+            inputs()
+                .filter(|d| !d.name.is_empty() && label.contains(&plain(&d.name)))
+                .max_by_key(|d| d.name.len())
+        })
+    }
+
+    /// The listed device a strip on a device asks for.
+    pub(super) fn strip_device(&self, s: &super::Strip) -> Option<&AudioDevice> {
+        self.find_input(&s.input.id, s.input.label.as_deref().unwrap_or_default())
+    }
+
+    /// Its device isn't connected: known by name, and not in the list (an empty one says nothing).
+    pub(super) fn missing(&self, s: &super::Strip) -> bool {
+        s.aux().is_none()
+            && s.input.label.as_ref().is_some_and(|l| !l.is_empty())
+            && self.listed().iter().any(|d| d.inputs > 0)
+            && self.strip_device(s).is_none()
+    }
+
+    /// What a strip plays through an aux slot: its app or cable, or a device beside the one the strips run on.
+    pub(super) fn aux_of(&self, s: &super::Strip) -> Option<AuxSource> {
+        s.aux().or_else(|| {
+            let (own, lead) = (self.strip_device(s)?, self.lead_device()?);
+            (own.id != lead.id).then(|| s.aux_device(&own.id))
+        })
+    }
+
+    /// A relist: a cable back on a new id is found by its name, and a device that wouldn't start is tried again.
+    fn aux_back(&mut self, st: &impl Storage) {
+        let mut moved = false;
+        for i in 0..self.strips.len() {
+            let input = &self.strips[i].input;
+            let Some(id) = input.rest.get("cable").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let now = self.find_input(id, input.label.as_deref().unwrap_or_default());
+            if let Some(now) = now.filter(|d| d.id != id).map(|d| d.id.clone()) {
+                self.strips[i].input.rest.insert("cable".into(), now.into());
+                moved = true;
+            }
+        }
+        if moved {
+            self.save_inputs(st);
+        }
+        for k in 0..self.sent.aux.len() {
+            if self.app_problems[k].is_some() && matches!(self.sent.aux[k], Some(AuxSource::Device { .. })) {
+                self.sent.aux[k] = None; // `sync` sends it again
+            }
+        }
+    }
+
+    /// A strip's input on its device: one channel, or `None` for In 1 + 2.
     fn pick_channel(&mut self, strip: StripId, channel: Option<u16>, st: &impl Storage) -> Vec<EngineChange> {
-        let Some(i) = self.at(strip).filter(|&i| self.strips[i].aux().is_none()) else {
+        let Some(i) = self.at(strip).filter(|&i| self.strips[i].input.app.is_none()) else {
             return vec![];
         };
         self.strips[i].input.channel = channel.map(f64::from);
@@ -203,22 +299,30 @@ impl Mixer {
     pub(super) fn current_device(&self) -> Option<&AudioDevice> {
         let list = self.listed();
         let by_name = |n: &str| list.iter().find(|d| d.name == n);
-        let lead = self.lead().map(|lead| &self.strips[lead].input);
         self.device
             .name
             .as_deref()
             .and_then(by_name)
-            .or_else(|| lead.and_then(|i| list.iter().find(|d| !i.id.is_empty() && d.id == i.id)))
-            .or_else(|| lead.and_then(|i| i.label.as_deref()).and_then(by_name))
+            .or_else(|| self.lead_device())
     }
 
     /// The listed device the lead strip asks for (by id, then name): what the next open is for, whatever the engine
     /// opened last.
-    fn lead_device(&self) -> Option<&AudioDevice> {
-        let list = self.listed();
-        let lead = &self.strips[self.lead()?].input;
-        (list.iter().find(|d| !lead.id.is_empty() && d.id == lead.id))
-            .or_else(|| list.iter().find(|d| Some(d.name.as_str()) == lead.label.as_deref()))
+    pub(super) fn lead_device(&self) -> Option<&AudioDevice> {
+        self.strip_device(&self.strips[self.lead()?])
+    }
+
+    /// The outputs of the device friends play on when it isn't the strips' ([`Self::output_device`]).
+    fn outputs_elsewhere(&self) -> u16 {
+        let on = self.output_device();
+        (self.listed().iter().find(|d| Some(&d.id) == on.as_ref())).map_or(0, |d| d.outputs.min(CHANNELS))
+    }
+
+    /// The pair friends and Hear play on there: the one picked while it has it, else Out 1 + 2.
+    pub(super) fn other_output(&self) -> u16 {
+        Some(self.other_output)
+            .filter(|f| f % 2 == 0 && f + 1 < self.outputs_elsewhere())
+            .unwrap_or(0)
     }
 
     /// The input channels to open: the device's own count, up to In 8; two until it is listed.
@@ -247,14 +351,19 @@ impl Mixer {
 
     /// The output pairs friends and Hear can play on, as chips: Out 1 + 2, Out 3 + 4…
     pub(super) fn outputs_vm(&self) -> Vec<InputChoiceVm> {
-        if self.current_device().is_none() || self.output_device().is_some() {
-            return vec![];
-        }
-        (0..self.opened_outputs() / 2)
+        let (count, on) = match (self.output_device(), self.current_device()) {
+            (Some(_), _) => match self.outputs_elsewhere() / 2 {
+                1 => return vec![], // the device's chip says it all
+                n => (n, self.other_output()),
+            },
+            (None, Some(_)) => (self.opened_outputs() / 2, self.first_output()),
+            (None, None) => return vec![],
+        };
+        (0..count)
             .map(|k| InputChoiceVm {
                 channel: Some(k * 2),
                 text: format!("Out {} + {}", k * 2 + 1, k * 2 + 2),
-                picked: self.first_output() == k * 2,
+                picked: on == k * 2,
             })
             .collect()
     }
@@ -282,15 +391,19 @@ impl Mixer {
         (list, text)
     }
 
-    /// A device strip's input chips, once the engine listed the device; none for an app.
+    /// A device strip's input chips, once the engine listed its device; none for an app or a cable with one pair.
     pub(super) fn channels_vm(&self, i: usize) -> Vec<InputChoiceVm> {
         let s = &self.strips[i];
-        let Some(d) = self.current_device() else {
+        let d = match (s.aux(), self.aux_of(s)) {
+            (Some(_), Some(AuxSource::Device { id, .. })) => self.listed().iter().find(|d| d.id == id && d.inputs > 2),
+            (Some(_), _) => None,
+            (None, Some(_)) => self.strip_device(s),
+            (None, None) if self.missing(s) => None,
+            (None, None) => self.current_device(),
+        };
+        let Some(d) = d else {
             return vec![];
         };
-        if s.aux().is_some() {
-            return vec![];
-        }
         let pair = pair(&s.input);
         let inputs = d.inputs.min(CHANNELS);
         let now = s.input.channel.map(|c| c as u16);
@@ -319,6 +432,20 @@ impl Mixer {
         }
         out
     }
+}
+
+/// A device's name to compare: without case, a browser's "Default - " and the number Windows puts before a device it
+/// saw on another port ("Microphone (2- Scarlett Solo USB)").
+fn plain(name: &str) -> String {
+    let n = name.to_lowercase();
+    let n = n
+        .trim_start_matches("default - ")
+        .trim_start_matches("communications - ");
+    let numbered = n.split_once('(').and_then(|(kind, own)| {
+        let (digits, rest) = own.split_once("- ")?;
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{kind}({rest}"))
+    });
+    numbered.unwrap_or_else(|| n.to_owned())
 }
 
 /// A DAW (music) strip holds a pair from its channel, as today's.

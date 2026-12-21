@@ -277,6 +277,9 @@ pub enum AuxSource {
         id: String,
         /// The pair's first input.
         first_input: usize,
+        /// `first_input` alone, on both sides.
+        #[serde(default)]
+        mono: bool,
     },
 }
 
@@ -414,6 +417,11 @@ pub enum EngineEvent {
     RoundTrip {
         /// The frames from the impulse going out to it coming back.
         frames: Option<u32>,
+    },
+    /// How late the track bus goes to friends ([`Request::TrackSend`]): the device's round trip, in frames at 48 kHz.
+    TrackDelay {
+        /// The frames.
+        frames: u32,
     },
     /// A strip's insert chain now delays it by `frames`.
     Latency {
@@ -956,6 +964,7 @@ mod tests {
                     backend: BackendKind::Wasapi,
                     id: "{0.0.1.00000000}.{cable}".into(),
                     first_input: 0,
+                    mono: false,
                 }),
             },
             Request::Aux { slot: 2, source: None },

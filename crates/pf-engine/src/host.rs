@@ -965,12 +965,37 @@ impl Host {
             }
             strips.push(strip);
         }
+        // a Send, Mute or fader moved while plug-ins loaded: the new layout starts with it, never with an older mix
+        self.newest_mixes();
+        let strips = (strips.into_iter().zip(&self.strips))
+            .map(|(strip, spec)| strip.with_mix(spec.mix.to_mix()))
+            .collect();
         if let Some(graph) = Graph::try_new(strips) {
             self.send(Command::Graph(Box::new(graph))); // never past MAX_STRIPS: checked before anything loads
         }
         self.write_live(None);
         for (strip, slot, uid, state) in tell {
             self.emit_state(strip, slot, uid, state);
+        }
+    }
+
+    /// The mixes that wait their turn, up to the next layout's, into the strips' specs. They're still handled in order.
+    // shortcut: the layout running now keeps its mix until the plug-ins have loaded; load them off the main thread if
+    // a Mute during a slow load matters
+    fn newest_mixes(&mut self) {
+        while let Ok(message) = self.rx.try_recv() {
+            self.deferred.push_back(message);
+        }
+        for message in &self.deferred {
+            match message {
+                Ok(Request::Strips { .. }) => break,
+                Ok(Request::Mix { strip, mix }) => {
+                    if let Some(s) = self.strips.get_mut(*strip) {
+                        s.mix = *mix;
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1456,10 +1481,11 @@ impl Host {
 
     /// The track bus waits the device's round trip (`frames`: input plus output) before it goes to friends.
     // shortcut: a rack's own latency isn't added (the guitar is that much later still); add it if anyone hears it
-    fn track_delay(&self, frames: f64) {
+    fn track_delay(&mut self, frames: f64) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to the line's frames
         let frames = frames.clamp(0.0, MAX_TRACK_DELAY as f64) as usize;
         self.track_send.delay.store(frames, Relaxed);
+        self.emit(&EngineEvent::TrackDelay { frames: frames as u32 });
     }
 
     /// What Measure found each device's report misses ([`ROUND_TRIPS`]); none when it can't be read.
