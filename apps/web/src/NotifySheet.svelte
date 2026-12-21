@@ -57,6 +57,9 @@
   {@render bell(vm.level, (level) => notifyChange('roomLevel', { url, level }))}
   {@render mutes(vm.muted, (ms) => notifyChange('mute', { url, channel: null, ms }))}
 
+  <h3>Song chats</h3>
+  {@render bell(vm.songLevel, (level) => notifyChange('songLevel', { level }))}
+
   <h3>On this device</h3>
   <button class="switch-row" role="switch" aria-checked={dnd} onclick={() => setPresence((dnd = !dnd) ? 'dnd' : 'online')}>
     <span>Do Not Disturb<br /><small class="hint">No toasts or notifications from any room.</small></span><i class="knob" aria-hidden="true"></i>

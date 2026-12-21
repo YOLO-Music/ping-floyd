@@ -309,16 +309,26 @@ const keepScenes = (list) => {
   put('scenes', JSON.stringify(kept));
   return true;
 };
+const inputNow = () => ({ label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: mixer.send, ...(mixer.pan && { pan: mixer.pan }), ...(mixer.gate && { gate: true }), threshold: mixer.threshold });
+const toCall = (scene) => scene?.inputs?.find((x) => x.label === 'To call') ?? scene?.inputs?.find((x) => x.send);
+/** Whether loading a scene would lose something: the mix as it is now is in no saved scene. */
+export const mixUnsaved = () => {
+  const n = inputNow();
+  const same = (s) => {
+    const i = toCall(s);
+    return !!i && (i.trim ?? 0) === n.trim && !!i.muted === n.muted && (i.send !== false) === n.send && (i.pan ?? 0) === (n.pan ?? 0) && !!i.gate === !!n.gate && (i.threshold ?? -50) === n.threshold && (s.protect ?? mixer.protect) === mixer.protect;
+  };
+  return !scenes.list.some(same);
+};
 export const saveScene = (name) => {
-  const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: mixer.send, ...(mixer.pan && { pan: mixer.pan }), ...(mixer.gate && { gate: true }), threshold: mixer.threshold };
+  const input = inputNow();
   return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input], protect: mixer.protect }]);
 };
 export const renameScene = (id, name) => !!name.trim() && keepScenes(scenes.list.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
 export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
 export function loadScene(id) {
   const scene = scenes.list.find((s) => s.id === id);
-  const inputs = scene?.inputs ?? [];
-  const i = inputs.find((x) => x.label === 'To call') ?? inputs.find((x) => x.send);
+  const i = toCall(scene);
   if (!i) return;
   setTrim(i.trim ?? 0);
   setMix({ send: i.send !== false, pan: i.pan ?? 0, gate: !!i.gate, threshold: i.threshold ?? -50, ...(typeof scene.protect === 'boolean' && { protect: scene.protect }) });

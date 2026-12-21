@@ -4,8 +4,8 @@
   // The web has one input (the mic), so its card is the strip, as the computer's phone card (#650): Trim's fader and level, then
   // Adjust (Auto level, Pan, Gate, Solo), Send, Hear and Mute. The header's ⋯ holds To call (Protect) and Scenes (the mix as
   // pf-core keeps it); Friends adds the Output picker. The graph is mic-chain.js.
-  // shortcut: a scene loads without asking (and only ever mutes, never un-mutes), and it doesn't sync to an account yet.
-  import { core, send, me, iphone, speaker, micPeak, mixer, setTrim, setAuto, setMix, meterWake, outputDevices, setOutputDevice, scenes, saveScene, renameScene, deleteScene, loadScene, put } from './core.svelte.js';
+  // shortcut: a scene only ever mutes, never un-mutes, and it doesn't sync to an account yet.
+  import { core, send, me, iphone, speaker, micPeak, mixer, setTrim, setAuto, setMix, meterWake, outputDevices, setOutputDevice, scenes, saveScene, renameScene, deleteScene, loadScene, mixUnsaved, put } from './core.svelte.js';
   import { onDestroy, onMount } from 'svelte';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -56,6 +56,8 @@
     status = ok ? 'Saved' : 'Up to 12 scenes: delete one first';
     if (ok) sceneName = '';
   };
+  let asking = $state(null); // a scene waiting for your OK, over a mix that isn't saved
+  const load = (s) => ((asking = null), loadScene(s.id), (status = `Loaded ${s.name}`));
   let renaming = $state(null); // the scene being renamed: { id, name }
   const rename = () => {
     if (renameScene(renaming.id, renaming.name)) renaming = null;
@@ -165,7 +167,7 @@
                 <button type="button" class="chip icon" aria-label="Cancel rename" onclick={() => (renaming = null)}><Icon name="x" /></button>
               </form>
             {:else}
-            <button class="chip play" onclick={() => (loadScene(s.id), (status = `Loaded ${s.name}`))}>{s.name}</button>
+            <button class="chip play" onclick={() => (mixUnsaved() ? (asking = s) : load(s))}>{s.name}</button>
             <button class="chip icon" aria-label={`Rename ${s.name}`} onclick={() => (renaming = { id: s.id, name: s.name })}><Icon name="pencil" /></button>
             <button class="chip icon" aria-label={`Delete ${s.name}`} onclick={() => deleteScene(s.id)}><Icon name="x" /></button>
             {/if}
@@ -174,6 +176,15 @@
           <li class="empty">No scenes yet. Save the mix to bring it back later.</li>
         {/each}
       </ul>
+      {#if asking}
+        <div class="card" role="alertdialog" aria-label="Load scene">
+          <p class="confirm">Load {asking.name}? Your mix isn't saved in a scene.</p>
+          <div class="card-buttons">
+            <button class="primary" onclick={() => load(asking)}>Load</button>
+            <button onclick={() => (asking = null)}>Cancel</button>
+          </div>
+        </div>
+      {/if}
     {:else}
       {#if canSink}
         <div class="chips-row" role="group" aria-label="Output: where you hear friends">

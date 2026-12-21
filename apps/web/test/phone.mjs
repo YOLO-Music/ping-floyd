@@ -606,7 +606,9 @@ try {
   check("Output: a browser that can't move its output (no setSinkId) shows no picker", await a.until(`return !!$('.mixer .card') && !$('.mixer [role=group][aria-label^=Output]')`));
   await a.evaluate(`HTMLMediaElement.prototype.setSinkId = __sink; $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await mxMore('Scenes');
-  await a.evaluate(`$$('.mixer .chip.play').find((x) => x.textContent === 'Louder').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
+  await a.evaluate(`$$('.mixer .chip.play').find((x) => x.textContent === 'Louder').click()`);
+  check('Mixer: a scene load asks first while the mix is in no scene, naming it', await a.until(`return /Load Louder\\?/.test($('.mixer [role=alertdialog]')?.textContent ?? '')`), await a.evaluate(`return $('.mixer')?.textContent.slice(0, 200)`));
+  await a.evaluate(`$$('.mixer [role=alertdialog] button').find((x) => x.textContent.trim() === 'Load').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   check('Mixer: loading the scene brings the trim back', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB'`));
   await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click()`);
   await mxMore('Scenes');
@@ -757,13 +759,16 @@ try {
   await a.until(`return !$('.sheet')`);
 
   await more('Notifications');
-  check('⋯ → Notifications: bell as segments, mutes as chips, switches (no dropdown)', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Notifications' && $$('.segment').length === 2 && $$('.segment button').length === 6 && $$('.chips-row .chip').length >= 5 && !!$('.switch-row[role=switch]') && !$('.sheet select')`));
+  check('⋯ → Notifications: bell as segments, mutes as chips, switches (no dropdown)', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Notifications' && $$('.segment').length === 3 && $$('.segment button').length === 9 && $$('.chips-row .chip').length >= 5 && !!$('.switch-row[role=switch]') && !$('.sheet select')`));
   check('permission is asked only on its own tap: not yet', (await a.evaluate(`return __asked`)) === 0 && /Allow in this browser/.test(await a.evaluate(`return $('.sheet').textContent`)));
   await a.evaluate(`$$('.switch-row').find((x) => /Do Not Disturb/.test(x.textContent)).click()`);
   check('Do Not Disturb is a switch in the sheet (presence dnd, kept)', await a.until(`return localStorage.presence === 'dnd' && $$('.switch-row').find((x) => /Do Not Disturb/.test(x.textContent)).getAttribute('aria-checked') === 'true'`));
   await a.evaluate(`$$('.switch-row').find((x) => /Do Not Disturb/.test(x.textContent)).click()`);
   check('...and off again', await a.until(`return localStorage.presence !== 'dnd'`));
   await a.evaluate(`$$('.segment')[1].querySelectorAll('button')[0].click()`);
+  await a.evaluate(`[...$$('.segment')[2].querySelectorAll('button')].find((x) => x.textContent.trim() === 'Nothing').click()`);
+  check('Song chats has its own default (songLevel), kept', await a.until(`return localStorage.songLevel === 'none' && $$('.segment')[2].querySelector('button[aria-pressed=true]').textContent.trim() === 'Nothing'`), await a.evaluate(`return localStorage.songLevel + ' ' + $$('.segment').length`));
+  await a.evaluate(`[...$$('.segment')[2].querySelectorAll('button')][0].click()`);
   check('the room level All is kept (notifyRoom:<url>)', await a.until(`return Object.keys(localStorage).some((k) => k.startsWith('notifyRoom:') && localStorage[k] === 'all')`));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
