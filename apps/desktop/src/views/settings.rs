@@ -635,8 +635,6 @@ impl Shell {
             }
             voice = voice.child("Overlay corner").child(corners);
         }
-        // shortcut: the failed state's release-page link (`UpdateState::Failed.download`, #960) lands with that branch;
-        // then open it with `cx.open_url`.
         let t = this.clone();
         let updates = card("Updates")
             .child(format!("Version {}", env!("CARGO_PKG_VERSION")))

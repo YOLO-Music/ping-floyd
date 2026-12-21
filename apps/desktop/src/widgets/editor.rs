@@ -1,21 +1,17 @@
 //! The message box (#998): a multi-line editor on `text_field.rs`'s IME-correct `EntityInputHandler`, wrapped at the
 //! box's width, with the message's markdown drawn live (pf-core `chat::compose`) while the text stays markdown.
 //! Untrusted text is only ever shaped as plain glyphs here; the look comes from our own scan, never a toolkit parser.
-use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle, Task,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle,
     TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, hsla, point, prelude::*, px, relative,
     rgb, size,
 };
 
 use crate::palette::pal;
-use crate::speller::{self, Speller};
 use pf_core::chat::compose::{self, Edit, Mark, Marks};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -109,9 +105,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 type OnText = Box<dyn Fn(&str, usize, &mut Window, &mut App)>;
-/// The word under a right-click, when there is one: its range and text.
-pub type Word = Option<(Range<usize>, String)>;
-type OnMenu = Box<dyn Fn(Point<Pixels>, Word, &mut Window, &mut App)>;
+type OnMenu = Box<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 /// What the last paint laid out: each hard line wrapped, where it starts in the text and on screen.
 struct Laid {
@@ -142,11 +136,6 @@ pub struct Editor {
     on_menu: Option<OnMenu>,
     on_link: Option<OnLink>,
     on_paste_files: Option<OnPasteFiles>,
-    /// The spell checker, and what it said of each word seen (true = misspelt); the words ignored this session.
-    speller: Option<Arc<dyn Speller>>,
-    spelled: HashMap<String, bool>,
-    seen_changes: u64,
-    spell_task: Option<Task<()>>,
 }
 
 /// The Link button or shortcut: whoever takes it asks for the text and address.
@@ -181,100 +170,7 @@ impl Editor {
             on_menu: None,
             on_link: None,
             on_paste_files: None,
-            speller: speller::system(),
-            spelled: HashMap::new(),
-            seen_changes: speller::changes(),
-            spell_task: None,
         }
-    }
-
-    /// Uses `s` to check spelling instead of the system's.
-    #[must_use]
-    pub fn speller(mut self, s: Arc<dyn Speller>) -> Self {
-        self.speller = Some(s);
-        self
-    }
-
-    /// The fixes for a word when it's misspelt (and not ignored), else `None`: the right-click menu's rows.
-    pub fn spelling_fixes(&self, word: &str) -> Option<Vec<String>> {
-        let s = self.speller.as_ref()?;
-        (!speller::ignored(word) && s.misspelt(word)).then(|| s.suggest(word))
-    }
-
-    /// The menu's Learn: adds `word` to the user's dictionary.
-    pub fn learn(&mut self, word: &str, cx: &mut Context<Self>) {
-        if let Some(s) = &self.speller {
-            s.learn(word);
-        }
-        speller::learnt();
-        cx.notify();
-    }
-
-    /// The menu's Ignore: no squiggle under `word` until the app restarts.
-    pub fn ignore(&mut self, word: &str, cx: &mut Context<Self>) {
-        speller::ignore(word);
-        cx.notify();
-    }
-
-    /// The words (at most 64, a small batch) the checker hasn't seen yet.
-    fn unknown_words(&mut self) -> Vec<String> {
-        let now = speller::changes();
-        if now != self.seen_changes {
-            self.seen_changes = now; // Learn or Ignore ran (maybe in the other box): ask again
-            self.spelled.clear();
-        }
-        let mut out: Vec<String> = Vec::new();
-        for r in speller::candidates(&self.content) {
-            let w = &self.content[r];
-            if !self.spelled.contains_key(w) && !out.iter().any(|o| o == w) {
-                out.push(w.to_string());
-                if out.len() == 64 {
-                    break;
-                }
-            }
-        }
-        out
-    }
-
-    /// Checks new words off the UI thread, a moment after typing stops; the squiggles appear on the next paint.
-    fn schedule_spelling(&mut self, cx: &mut Context<Self>) {
-        let Some(sp) = self.speller.clone() else { return };
-        if self.spell_task.is_some() || self.unknown_words().is_empty() {
-            return;
-        }
-        self.spell_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(250)).await;
-            let Ok(words) = this.update(cx, |e, _| e.unknown_words()) else {
-                return;
-            };
-            let got = cx
-                .background_executor()
-                .spawn(async move { words.into_iter().map(|w| (sp.misspelt(&w), w)).collect::<Vec<_>>() })
-                .await;
-            this.update(cx, |e, cx| {
-                e.spell_task = None;
-                if e.spelled.len() > 5000 {
-                    e.spelled.clear();
-                }
-                e.spelled.extend(got.into_iter().map(|(bad, w)| (w, bad)));
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
-    /// Where the squiggles go: misspelt words, but not the one being typed (the caret in or at its end).
-    fn misspelt_ranges(&self) -> Vec<Range<usize>> {
-        let caret = self.selected_range.is_empty().then_some(self.selected_range.start);
-        speller::candidates(&self.content)
-            .into_iter()
-            .filter(|r| {
-                let w = &self.content[r.clone()];
-                self.spelled.get(w) == Some(&true)
-                    && !speller::ignored(w)
-                    && caret.is_none_or(|c| !(r.start <= c && c <= r.end))
-            })
-            .collect()
     }
 
     /// Calls `f` with the clipboard when a paste has no text (a picture or files); text pastes as usual. Excel and Word
@@ -299,9 +195,9 @@ impl Editor {
         self
     }
 
-    /// Calls `f` on a right-click with where it was and the word under it (no selection), for the edit menu.
+    /// Calls `f` on a right-click with where it was, for the edit menu.
     #[must_use]
-    pub fn on_menu(mut self, f: impl Fn(Point<Pixels>, Word, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_menu(mut self, f: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static) -> Self {
         self.on_menu = Some(Box::new(f));
         self
     }
@@ -383,7 +279,7 @@ impl Editor {
         self.apply(next, window, cx);
     }
 
-    /// Replaces the selection with `text` (the emoji picker, the edit menu's spelling fixes).
+    /// Replaces the selection with `text` (the emoji picker).
     pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_text_in_range(None, text, window, cx);
     }
@@ -448,7 +344,7 @@ impl Editor {
             .unwrap_or(self.content.len())
     }
 
-    /// The word around `at` (for spelling and a double-click).
+    /// The word around `at` (for a double-click).
     fn word_at(&self, at: usize) -> Option<(Range<usize>, String)> {
         self.content
             .unicode_word_indices()
@@ -610,9 +506,8 @@ impl Editor {
             if !(self.selected_range.start <= at && at <= self.selected_range.end) {
                 self.move_to(at, window, cx);
             }
-            let word = self.selected_range.is_empty().then(|| self.word_at(at)).flatten();
             if let Some(f) = &self.on_menu {
-                f(e.position, word, window, cx);
+                f(e.position, window, cx);
             }
             return;
         }
@@ -685,22 +580,6 @@ impl Editor {
                         color: Some(r.color),
                         thickness: px(1.),
                         wavy: false,
-                    });
-                }
-                pos += r.len;
-            }
-        }
-        for m in self.misspelt_ranges() {
-            for at in [m.start, m.end] {
-                split_at(&mut runs, at);
-            }
-            let mut pos = 0;
-            for r in &mut runs {
-                if pos >= m.start && pos + r.len <= m.end {
-                    r.underline = Some(UnderlineStyle {
-                        color: Some(rgb(pal().error).into()),
-                        thickness: px(1.),
-                        wavy: true,
                     });
                 }
                 pos += r.len;
@@ -1075,7 +954,6 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.schedule_spelling(cx);
         div()
             .id(ElementId::NamedChild(
                 std::sync::Arc::new("editor".into()),
