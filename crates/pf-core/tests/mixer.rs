@@ -1651,6 +1651,7 @@ fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_tr
         name: format!("Track {track}"),
         gain_db: -6.0,
         pan: 0.5,
+        keep: true,
     };
     let out = m.apply(
         C::JamRacks {
@@ -1725,6 +1726,7 @@ fn jam_dry_flips_are_kept_in_the_racks_file_across_a_song_close() {
                 name: "A".into(),
                 gain_db: 0.0,
                 pan: 0.0,
+                keep: true,
             }]
         } else {
             vec![]
@@ -1772,6 +1774,7 @@ fn jam_racks_past_sixteen_strips_neither_run_nor_take_slots_and_a_volume_is_a_mi
             name: String::new(),
             gain_db: 0.0,
             pan: 0.0,
+            keep: true,
         })
         .collect();
     let out = m.apply(
@@ -2136,6 +2139,46 @@ fn a_starter_of_a_play_for_everyone_follows_it_too() {
     assert_eq!(m.vm().plays_for, PlaysFor::Me);
 }
 
+#[test]
+fn a_jam_rack_not_kept_loads_only_when_it_has_saved_inserts() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme")]), &st);
+    let rack = |track: &str, keep| pf_core::JamRack {
+        track: track.into(),
+        name: String::new(),
+        gain_db: 0.0,
+        pan: 0.0,
+        keep,
+    };
+    let jam = |tracks| C::JamRacks {
+        song: "s1".into(),
+        tracks,
+    };
+    m.apply(jam(vec![rack("a", true), rack("b", false)]), &st);
+    assert_eq!(m.vm().jam.len(), 1);
+    let at = pf_core::SlotAt {
+        strip: m.vm().jam[0].id,
+        slot: 0,
+    };
+    m.apply(
+        C::Place {
+            at,
+            uid: Some("VST3-fuzz".into()),
+        },
+        &st,
+    );
+    m.apply(jam(Vec::new()), &st);
+    m.apply(jam(vec![rack("a", false), rack("b", false)]), &st);
+    let vm = m.vm();
+    assert_eq!(vm.jam.iter().map(|r| r.track.as_str()).collect::<Vec<_>>(), ["a"]);
+    let many = (0..20).map(|i| rack(&i.to_string(), true)).collect();
+    m.apply(jam(many), &st);
+    let vm = m.vm();
+    assert_eq!(vm.jam.len() + vm.jam_over.len(), 20);
+    assert!(!vm.jam_over.is_empty());
+}
+
 /// A second mic strip, so the first has a fader and Mute of its own.
 fn second_mic(m: &mut Mixer, st: &MemStorage) {
     m.apply(
@@ -2176,9 +2219,14 @@ fn a_lone_plain_input_stays_at_0_db_and_unmuted() {
     m.apply(C::Fader { strip: s, db: -12.0 }, &st);
     m.apply(C::Mute { strip: s, on: true }, &st);
     let other = m.vm().strips[1].id;
-    m.apply(C::Remove(other), &st);
-    let v = &m.vm().strips[0];
-    assert_eq!((v.fader_text.as_str(), v.mute), ("0.0 dB", false));
+    let out = m.apply(C::Remove(other), &st);
+    // a muted mic never goes on air by itself: its Mute holds until the call's is on
+    assert!(strips(&out)[0].mix.mute);
+    assert!(m.vm().mute_the_call && m.vm().strips[0].mute);
+    assert_eq!(m.vm().strips[0].fader_text, "0.0 dB");
+    let out = m.apply(C::CallMuted, &st);
+    assert!(!strips(&out)[0].mix.mute);
+    assert!(!m.vm().mute_the_call && !m.vm().strips[0].mute);
 }
 
 #[test]
@@ -2220,6 +2268,16 @@ fn add_input_guesses_by_the_device_and_a_vocal_is_voice_until_it_has_an_amp() {
         &st,
     );
     assert!(strips(&out)[1].instrument, "an amp moves it to the instrument track");
+    // the amp dragged off it, back, and copied onto it: its track follows every time
+    let mic = SlotAt {
+        strip: vm.strips[0].id,
+        slot: 0,
+    };
+    let drag = |m: &mut Mixer, from, to, copy| m.apply(C::MoveInsert { from, to, copy }, &st);
+    let out = drag(&mut m, amp, mic, false);
+    assert!(!strips(&out)[1].instrument);
+    let out = drag(&mut m, mic, amp, true);
+    assert!(strips(&out)[1].instrument);
     let out = m.apply(C::Place { at: amp, uid: None }, &st);
     assert!(!strips(&out)[1].instrument);
 }
@@ -2266,6 +2324,8 @@ fn reset_strip_keeps_its_source_name_and_colour_and_a_take_refuses_reset_and_sce
     assert!(m.apply(C::ResetStrip(s), &st).is_empty());
     assert!(m.apply(C::Scene(S::Load(scene)), &st).is_empty());
     assert_eq!(m.vm().scene_status.as_deref(), Some("Stop the take first"));
+    assert!(m.apply(C::ResetStrip(StripId(0)), &st).is_empty(), "a mic strip too");
+    assert!(m.vm().taking);
     m.apply(C::Taking(false), &st);
     m.apply(C::ResetStrip(s), &st);
     let v = &m.vm().strips[1];

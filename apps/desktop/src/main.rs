@@ -68,6 +68,11 @@ fn start_audio(
             feed.apply(&c);
         }
     });
+    runtime.spawn(pf_desktop::mixer::carry_mute(
+        mixer.vm.clone(),
+        friends.clone(),
+        mixer.commands.clone(),
+    ));
     let held = mixer.commands.clone();
     let call = engine.client().zip(taps).map(|engine| {
         let in_call = move |on| {

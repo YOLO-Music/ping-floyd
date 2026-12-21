@@ -70,7 +70,7 @@ pub struct MixerWiring {
     pub friends: FriendsLink,
 }
 
-pub use friends::FriendsLink;
+pub use friends::{FriendsLink, carry_mute};
 
 /// What's open under a strip or a slot (one at a time, like a popover).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,12 +198,12 @@ pub struct MixerWindow {
 pub(crate) type Shown = (Option<Open>, bool, bool);
 
 /// The app's main window, for what is pressed or set here but lives there.
-fn main_window(cx: &App) -> Option<WindowHandle<Shell>> {
+pub(crate) fn main_window(cx: &App) -> Option<WindowHandle<Shell>> {
     cx.windows().into_iter().find_map(|w| w.downcast::<Shell>())
 }
 
 /// An app shortcut pressed in this window runs in the main one, brought forward first when it opens something there.
-fn to_main<A: gpui::Action + Clone>(raise: bool) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+pub(crate) fn to_main<A: gpui::Action + Clone>(raise: bool) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     move |a, _, cx| {
         if let Some(main) = main_window(cx) {
             let a = a.clone();

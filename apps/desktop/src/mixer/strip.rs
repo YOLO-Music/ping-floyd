@@ -956,7 +956,8 @@ impl MixerWindow {
         let more = self.more;
         let t = this.clone();
         p = p.child(disclosure(
-            chip(("more", id.0), format!("Input {n} more: presets and reset"), "⋯".into()),
+            chip(("more", id.0), format!("Input {n} more: presets and reset"), "⋯".into())
+                .debug_selector(move || format!("more-{}", id.0)),
             more,
             move |_, cx| {
                 t.update(cx, |m, cx| {
@@ -968,40 +969,51 @@ impl MixerWindow {
         ));
         if more {
             let t = this.clone();
-            let ask = s.low_latency; // its effects go with it, so that one is pressed twice
+            let fx = s.slots.iter().any(|x| x.uid.is_some()); // they go with it
             p = p.child(self.strip_presets(s, this)).child(
                 chip(
                     ("reset", id.0),
                     format!(
                         "Reset input {n}{}",
-                        if ask {
+                        if fx {
                             ": removes its effects and their settings"
                         } else {
                             ""
                         }
                     ),
-                    if ask && self.resetting != Some(id) {
+                    if self.resetting != Some(id) {
                         "Reset strip…"
-                    } else if ask {
+                    } else if fx {
                         "Remove effects and reset"
                     } else {
-                        "Reset strip"
+                        "Reset for good"
                     }
                     .into(),
                 )
+                .debug_selector(move || format!("reset-{}", id.0))
                 .on_click(move |_, _, cx| {
                     t.update(cx, |m, cx| {
-                        if ask && m.resetting != Some(id) {
-                            m.resetting = Some(id);
-                        } else {
+                        if m.resetting == Some(id) {
                             m.resetting = None;
                             m.send(C::ResetStrip(id));
+                        } else {
+                            m.resetting = Some(id);
                         }
                         cx.notify();
                     })
                     .ok();
                 }),
             );
+            // why a press does nothing, where it's pressed
+            p = p.when(self.vm.taking, |p| {
+                p.child(
+                    div()
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(rgb(pal().muted))
+                        .debug_selector(|| "take-first".into())
+                        .child("Stop the take first"),
+                )
+            });
         }
         p
     }

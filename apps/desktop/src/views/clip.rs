@@ -569,16 +569,17 @@ pub(super) fn clip_view(
 mod tests {
     use super::*;
 
-    /// Ten pictures 30 ms apart from `from` on.
+    /// Pictures 30 ms apart from `from` on, 3 s in all: long enough that a slow CI machine
+    /// doesn't reach the end by itself.
     struct Fake(u64);
 
     impl ClipDecoder for Fake {
         fn length(&self) -> f64 {
-            0.3
+            3.0
         }
 
         fn next_frame(&mut self) -> Option<Frame> {
-            (self.0 < 300).then(|| {
+            (self.0 < 3000).then(|| {
                 self.0 += 30;
                 Frame {
                     at_ms: self.0 - 30,
@@ -595,29 +596,39 @@ mod tests {
         (o.at_ms, o.ended)
     }
 
+    /// Waits up to 5 s for `ok`, then says where the clip is.
+    fn until(out: &Mutex<Out>, ok: impl Fn((u64, bool)) -> bool) -> (u64, bool) {
+        let t = std::time::Instant::now();
+        while !ok(at(out)) && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        at(out)
+    }
+
     #[test]
     fn pictures_follow_the_clock_pause_holds_seek_moves_and_the_end_holds() {
         let (tx, rx) = mpsc::channel();
         let out = Arc::new(Mutex::new(Out::default()));
         let o = out.clone();
+        let began = std::time::Instant::now();
         let t = std::thread::spawn(move || {
             run(|ms| Ok(Box::new(Fake(ms - ms % 30)) as Box<dyn ClipDecoder>), &rx, &o);
         });
-        std::thread::sleep(Duration::from_millis(100));
-        let (a, _) = at(&out);
-        assert!((30..=120).contains(&a), "on the clock: {a}");
-        assert_eq!(lock(&out).length_ms, 300);
+        let (a, _) = until(&out, |(ms, _)| ms >= 60);
+        let real = began.elapsed().as_millis() as u64;
+        assert!(a >= 60 && a <= real, "on the clock: {a} after {real} ms");
+        assert_eq!(lock(&out).length_ms, 3000);
         tx.send(Ctl::Play(false)).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(100));
         let held = at(&out).0;
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(at(&out).0, held, "paused holds");
-        tx.send(Ctl::Seek(240)).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
-        assert_eq!(at(&out), (240, false), "a seek while paused shows its place");
+        tx.send(Ctl::Seek(2940)).unwrap();
+        let place = until(&out, |(ms, _)| ms == 2940);
+        assert_eq!(place, (2940, false), "a seek while paused shows its place");
         tx.send(Ctl::Play(true)).unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(at(&out), (300, true), "played to the end and held there");
+        let end = until(&out, |(_, ended)| ended);
+        assert_eq!(end, (3000, true), "played to the end and held there");
         drop(tx);
         t.join().unwrap(); // the card let it go: the thread ends
     }

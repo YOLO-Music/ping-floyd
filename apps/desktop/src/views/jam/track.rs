@@ -131,6 +131,11 @@ impl JamView {
             .id("jam-naming")
             .flex_1()
             .min_w(u(80.))
+            // the field is taller than a track head's name line: it overlaps rather than push the keys down
+            .h(u(24.))
+            .flex()
+            .flex_col()
+            .justify_center()
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
                     s.naming = None;
