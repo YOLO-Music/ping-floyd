@@ -264,13 +264,7 @@ fn main() -> anyhow::Result<()> {
         if args.open_mixer {
             pf_desktop::mixer::open(mixer.clone(), cx).detach();
         }
-        // quitting in a call: hang up first, so friends don't hold our tile while the link times out
-        let bye = core.commands.clone();
-        cx.on_app_quit(move |cx| {
-            let _ = bye.send(pf_core::Command::SetVoice(None));
-            cx.background_executor().timer(std::time::Duration::from_millis(80))
-        })
-        .detach();
+        pf_desktop::views::hang_up_on_quit(core.commands.clone(), cx);
         let wiring = Wiring {
             updater,
             commands: core.commands,

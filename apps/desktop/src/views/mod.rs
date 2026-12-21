@@ -216,6 +216,24 @@ pub(crate) use shortcuts::{
 };
 
 /// Binds Tab and Shift-Tab to the focus order (GPUI never moves focus on Tab by itself).
+/// Quitting in a call hangs up first, so friends don't hold our tile while the link times out.
+pub fn hang_up_on_quit(commands: mpsc::UnboundedSender<pf_core::Command>, cx: &mut App) {
+    cx.on_app_quit(move |cx| {
+        let _ = commands.send(pf_core::Command::SetVoice(None));
+        cx.background_executor().timer(std::time::Duration::from_millis(80))
+    })
+    .detach();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn quitting_hangs_up(cx: &mut gpui::TestAppContext) {
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    cx.update(|cx| hang_up_on_quit(commands, cx));
+    cx.quit();
+    assert!(matches!(sent.try_recv(), Ok(pf_core::Command::SetVoice(None))));
+}
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),
