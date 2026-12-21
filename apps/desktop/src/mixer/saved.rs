@@ -130,7 +130,10 @@ mod tests {
         st.set("protect", "off");
         st.set("rack:a", "{}");
         st.remove("rack:a");
-        std::thread::sleep(super::SETTLE * 3);
+        // each save thread holds a clone of the map until its write is done
+        while std::sync::Arc::strong_count(&st.map) > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let back = FileStorage::open(path);
         assert_eq!(back.get("protect").as_deref(), Some("off"));
         assert_eq!(back.keys(), ["protect"]);

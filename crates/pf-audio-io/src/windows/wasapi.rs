@@ -25,7 +25,7 @@ use ::windows::core::{HRESULT, HSTRING, Interface};
 use pf_audio::{AudioCallback, SampleRate, StreamConfig};
 
 use super::block::{Block, Counters};
-use super::format::{SampleFormat, exclusive_modes, hns, shared_sizes};
+use super::format::{SampleFormat, exclusive_modes, hns, own, shared_sizes};
 use super::thread::{Com, ProAudio, com_on_caller};
 use crate::{Backend, DeviceId, DeviceInfo, Error, Stream, StreamStats};
 
@@ -267,6 +267,21 @@ fn shared_periods(client: &IAudioClient, mix: &MixFormat) -> Result<Vec<pf_audio
         )
     }?;
     Ok(shared_sizes(default, fundamental, min, max))
+}
+
+/// The period Windows' mixer runs `device` at now: the only one it takes while another app has it locked.
+pub(super) fn current_period(device: &DeviceId) -> Option<pf_audio::BufferSize> {
+    com_on_caller();
+    let (mut format, mut frames) = (std::ptr::null_mut(), 0);
+    // SAFETY: plain COM calls on a live device with valid out pointers.
+    unsafe {
+        let client: IAudioClient3 = find(&device.0).ok()?.Activate(CLSCTX_ALL, None).ok()?;
+        client
+            .GetCurrentSharedModeEnginePeriod(&raw mut format, &raw mut frames)
+            .ok()?;
+    }
+    drop(MixFormat(format)); // ours to free
+    own(frames)
 }
 
 /// The device's mix format, freed on drop.
@@ -537,11 +552,7 @@ impl Session {
                 if mixed != rate {
                     return Err(Error::Rate(Some(mixed)));
                 }
-                if !shared_periods(&client, &mix)?.iter().any(|b| b.frames() == frames) {
-                    return Err(Error::Unsupported(format!(
-                        "{frames} frames in shared mode on this device"
-                    )));
-                }
+                // Windows refuses a period it can't run, a listed one too while another app has its own locked
                 let format = mix
                     .sample_format()
                     .ok_or_else(|| Error::Unsupported("its mix format".into()))?;
