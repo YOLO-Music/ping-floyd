@@ -11,6 +11,8 @@ mod lcd;
 mod members;
 mod midi;
 pub(super) mod mix;
+#[cfg(test)]
+mod window_tests;
 mod model;
 mod notes;
 pub mod play;
@@ -678,6 +680,7 @@ impl JamView {
                 self.reorder = None; // the lifted track is gone
             }
             self.prune_arms();
+            self.arm_new();
         }
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
             note_uploads(seen, &v.transfers, id, &op["track"]);
@@ -4044,6 +4047,15 @@ fn wave(
         let heard = heard_notes(notes, c.length, p.song.bpm);
         let (low, high) = key_span(&heard);
         let row = hh / f32::from(high - low + 1);
+        let old = c.raw.get("stale").and_then(Value::as_bool) == Some(true);
+        if old || c.raw.get("blob").is_none_or(Value::is_null) {
+            // not bounced yet, or out of date: striped (today's)
+            let mut x = l;
+            while x < r {
+                q(a.r(x, y, 4.0_f32.min(r - x), hh), alpha(0x00ff_ffff, 0.12));
+                x += 10.;
+            }
+        }
         for n in &heard {
             let (x0, x1) = (g.x(c.start + n.on) as f32, g.x(c.start + n.on + n.len) as f32);
             let (x0, x1) = (x0.max(l), (x1 - 0.5).min(r));
@@ -4417,7 +4429,7 @@ impl Render for JamView {
                     .top(u(RULER_H + 16.))
                     .left(u(16.))
                     .text_color(rgb(pal().muted))
-                    .child("An empty song: its tracks show here once someone records or imports one."),
+                    .child("An empty song. Drop audio or .mid files here, press Record, or use Import."),
             );
         }
         let heads = div()

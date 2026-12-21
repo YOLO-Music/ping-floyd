@@ -120,10 +120,19 @@ impl Shell {
         }
         let unsent = self.riff_unsent();
         let text = match (self.in_call(), unsent) {
-            (false, false) => return then(self, cx),
-            (true, false) => text,
-            (true, true) => format!("{text} Your unsent riff will be lost."),
-            (false, true) => "Your unsent riff will be lost.".to_owned(),
+            (false, false) => None,
+            (true, false) => Some(text),
+            (true, true) => Some(format!("{text} Your unsent riff will be lost.")),
+            (false, true) => Some("Your unsent riff will be lost.".to_owned()),
+        };
+        let up = self.jam.read(cx).uploading();
+        let text = match (text, up) {
+            (None, None) => return then(self, cx),
+            (Some(t), None) => t,
+            (t, Some(name)) => {
+                let up = format!("{name} is still uploading.");
+                t.map_or(up.clone(), |t| format!("{t} {up}"))
+            }
         };
         let then = move |s: &mut Self, cx: &mut Context<Self>| {
             s.riff_drop();

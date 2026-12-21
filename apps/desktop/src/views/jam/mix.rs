@@ -443,6 +443,41 @@ impl JamView {
         self.open_menu("Insert", p, items, w, cx);
     }
 
+    /// Input strip `key`'s rack as menu rows.
+    pub(super) fn rack_items(&self, key: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let Some((_, v)) = self.player.strip_vm(key) else {
+            return Vec::new();
+        };
+        let me = cx.weak_entity();
+        let act = |label: &'static str, cmd: MixerCommand| {
+            let me = me.clone();
+            MenuItem::new(label, move |_, cx| {
+                let cmd = cmd.clone();
+                me.update(cx, |s, _| s.player.mixer(cmd)).ok();
+            })
+        };
+        (v.slots.iter())
+            .map(|s| {
+                let at = SlotAt {
+                    strip: v.id,
+                    slot: s.index,
+                };
+                match &s.name {
+                    Some(name) => MenuItem::sub(
+                        name.clone(),
+                        vec![
+                            act("Open the plug-in", MixerCommand::OpenEditor(at)),
+                            act("Bypass", MixerCommand::Bypass { at, on: !s.bypass }).checked(s.bypass),
+                            MenuItem::sub("Replace with", self.plugin_items("", Some(at), cx)),
+                            act("Remove", MixerCommand::Place { at, uid: None }).danger(),
+                        ],
+                    ),
+                    None => MenuItem::sub(format!("Add to {}", s.label), self.plugin_items("", Some(at), cx)),
+                }
+            })
+            .collect()
+    }
+
     /// The mixer's Rescan from here (the shell has the engine).
     fn rescan(&mut self, cx: &mut Context<Self>) {
         self.status = Some("Looking for plug-ins: they show here once found.".into());
