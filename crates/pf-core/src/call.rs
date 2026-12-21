@@ -154,6 +154,15 @@ pub struct CallVm {
 }
 
 impl CallVm {
+    /// The Mute button, wherever it is: unmuting also undeafens, as today.
+    #[must_use]
+    pub fn toggle_mute(&self) -> crate::Command {
+        let (muted, deafened) = (!self.muted, self.deafened && !self.muted);
+        crate::Command::SetMic { muted, deafened }
+    }
+}
+
+impl CallVm {
     /// Only the settings (per device), for a room that starts over: leaving or switching rooms keeps them.
     #[must_use]
     pub(crate) fn settings(&self) -> Self {

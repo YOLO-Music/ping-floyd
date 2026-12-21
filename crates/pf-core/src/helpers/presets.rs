@@ -148,6 +148,7 @@ const INPUT: &[(&str, Kind)] = &[
     ("color", Chars(12)),
     ("type", OneOf(&["guitar"])),
     ("key", Chars(64)),
+    ("arm", Chars(64)), // Next only: the strip's lasting name, which the jam room's arms are saved under
     ("gain", Range(0.0, 8.0)),
     ("channel", Range(0.0, 63.0)),
     ("threshold", Range(-100.0, 0.0)),

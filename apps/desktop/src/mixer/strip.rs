@@ -77,6 +77,7 @@ impl MixerWindow {
         let t = this.clone();
         let grip = div()
             .id(("grip", id.0))
+            .debug_selector(move || format!("grip-{}", id.0))
             .role(Role::Button)
             .aria_label(format!("Move input {n}"))
             .aria_keyshortcuts("ArrowLeft ArrowRight")
@@ -549,7 +550,8 @@ impl MixerWindow {
             .child(
                 div()
                     .flex()
-                    .flex_shrink(look::FADER_YIELDS)
+                    .flex_shrink(if self.open.is_some() { 0. } else { look::FADER_YIELDS })
+                    .debug_selector(move || format!("fader-{}", id.0))
                     .h(px(crate::widgets::fader::FADER_H))
                     .min_h(px(crate::widgets::fader::FADER_MIN))
                     .gap(px(look::FADER_GAP))
@@ -687,6 +689,15 @@ impl MixerWindow {
                 .when(s.low_latency && s.mute, |d| {
                     let muted = if s.send { MUTED } else { MUTED_AND_OFF };
                     d.child(tag(("t-muted", id.0), format!("Input {n}: {muted}"), "Muted", AMBER))
+                })
+                // Hear is right there on a compact strip, so its warning is too
+                .when_some(s.hear_warning.clone(), |d, warning| {
+                    let short = if warning.starts_with("Feeds") {
+                        "Feedback"
+                    } else {
+                        "Twice?"
+                    };
+                    d.child(tag(("t-hear", id.0), format!("Input {n}: {warning}"), short, AMBER))
                 })
                 .when(s.solo, |d| {
                     d.child(tag(
@@ -1203,6 +1214,7 @@ impl MixerWindow {
                 format!("Input {n} slot {} actions", at.slot + 1),
                 "⋯".into(),
             )
+            .debug_selector(move || format!("menu-{}-{}", at.strip.0, at.slot))
             .flex_none()
             .on_click(cx.listener(move |m, _, _, cx| m.toggle(Open::Actions(at), cx))),
         )
