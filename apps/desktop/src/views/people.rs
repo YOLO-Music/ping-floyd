@@ -744,3 +744,72 @@ impl Shell {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+mod shell_tests {
+    use std::rc::Rc;
+
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+    use pf_core::{PeopleVm, PersonVm, Phase};
+    use pf_proto::{MemberId, Voice};
+
+    use super::super::harness::shell;
+
+    #[gpui::test]
+    fn tab_reaches_a_member_and_enter_opens_their_card(cx: &mut TestAppContext) {
+        let h = shell("member-keys", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, _| {
+                s.current_url = Some("ws://x/room/a".into());
+                s.entered = true;
+            })
+            .unwrap();
+        h.room.send_modify(|r| r.phase = Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.people = Rc::new(PeopleVm {
+                    members: vec![PersonVm {
+                        id: MemberId(2),
+                        name: "bob".into(),
+                        is_me: false,
+                        admin: false,
+                        voice: Voice::Out,
+                        muted: false,
+                        deafened: false,
+                        status: None,
+                        emoji: None,
+                        presence: None,
+                        activity: None,
+                        ghost: false,
+                        pic: None,
+                        profile: None,
+                        guest: false,
+                        ears: pf_core::Ears::default(),
+                        devices: Vec::new(),
+                    }],
+                    ..PeopleVm::default()
+                });
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let mut window = VisualTestContext::from_window(h.window.into(), cx);
+        // the member list is the last thing in the Tab order, so Shift+Tab from nowhere lands on its last row
+        window.update(|w, cx| w.blur(cx));
+        window.update(gpui::Window::focus_prev);
+        window.run_until_parked();
+        // as a platform sends it: down, then up (which clicks); not as typed text
+        let keystroke = Keystroke::parse("enter").unwrap();
+        window.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        window.simulate_event(KeyUpEvent { keystroke });
+        window.run_until_parked();
+        let card = h.window.read_with(&window, |s, _| s.people_ui.card.clone()).unwrap();
+        assert_eq!(card, Some(MemberId(2)));
+    }
+}
