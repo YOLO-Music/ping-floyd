@@ -1549,6 +1549,7 @@ impl JamState {
             transfers: self.transfers(),
             sent: self.sent.clone(),
             status: self.status.clone(),
+            drive: self.drive_linked,
             moving: self.moving_vm(),
             voices: self.voices.clone(),
             me: self.name.clone(),

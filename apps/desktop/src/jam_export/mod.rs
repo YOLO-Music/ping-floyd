@@ -4,7 +4,7 @@
 //! Every track goes through its inserts, as you hear it. The jam UI's transport opens it:
 //!
 //! ```ignore
-//! let pop = cx.new(|cx| ExportPopover::new(ExportFor { song, cycle, loop_on, dir, heard, bounce }, cx));
+//! let pop = cx.new(|cx| ExportPopover::new(ExportFor { song, cycle, loop_on, dir, heard, bounce, room }, cx));
 //! cx.subscribe(&pop, |_, _, _: &DismissEvent, cx| { /* close it */ }).detach();
 //! ```
 //!
@@ -47,6 +47,8 @@ pub struct ExportFor {
     pub heard: Box<dyn Fn(&App) -> Heard>,
     /// The song takes a new track (not read-only): "Bounce to a new track" shows.
     pub bounce: bool,
+    /// The most bytes a new track's file may have now, or why the song takes none.
+    pub room: Box<dyn Fn(&App) -> Result<f64, String>>,
 }
 
 /// "Bounce to a new track" is done: the mixdown's file, to import at sample `start`.
@@ -145,6 +147,9 @@ impl ExportPopover {
         if self.busy() {
             return;
         }
+        if bounce && let Err(e) = (self.of.room)(cx) {
+            return self.say(Status::Failed(e), cx); // before the work, not after
+        }
         let (from, to) = self.range();
         let stems = self.stems && !bounce;
         let mut jobs = match jobs(&self.of.song, stems, from, to) {
@@ -203,6 +208,11 @@ impl ExportPopover {
                     Note::Done { saved, clipped } if bounce => {
                         let path = saved.into_iter().next_back().unwrap_or_default();
                         this.update(cx, |p, cx| {
+                            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                            if let Err(e) = (p.of.room)(cx).and_then(|most| fits(size, most)) {
+                                let _ = std::fs::remove_file(&path);
+                                return p.say(Status::Failed(e), cx);
+                            }
                             p.status = Status::Idle;
                             cx.emit(Bounced {
                                 path,
@@ -372,6 +382,20 @@ impl ExportPopover {
     }
 }
 
+/// Whether a bounce of `size` bytes goes into the song, where a file may have `most`; else what to do instead.
+#[allow(clippy::cast_precision_loss)] // a file size
+fn fits(size: u64, most: f64) -> Result<(), String> {
+    let mb = |b: f64| b / 1_048_576.0;
+    if size as f64 <= most {
+        return Ok(());
+    }
+    Err(format!(
+        "The mixdown is {:.0} MB and the room has space for {:.0} MB: Export… saves it to a file instead.",
+        mb(size as f64).ceil(),
+        mb(most).floor()
+    ))
+}
+
 /// A dialog's answer: the pick, `None` if canceled, or why the dialog couldn't open (no portal on Linux).
 fn picked<T>(r: Result<anyhow::Result<Option<T>>, impl std::fmt::Debug>) -> Result<Option<T>, String> {
     match r {
@@ -495,6 +519,15 @@ impl Render for ExportPopover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bounce_too_big_for_the_room_says_so() {
+        assert_eq!(fits(1_048_576, 1_048_576.0), Ok(()));
+        assert_eq!(
+            fits(62 * 1_048_576, 50.0 * 1_048_576.0).unwrap_err(),
+            "The mixdown is 62 MB and the room has space for 50 MB: Export… saves it to a file instead."
+        );
+    }
 
     #[test]
     fn every_format_is_one_the_encoders_make() {

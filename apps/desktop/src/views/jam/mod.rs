@@ -43,7 +43,7 @@ use pf_core::Command;
 use pf_core::jam::edit::Edge;
 use pf_core::jam::files::peak_file;
 use pf_core::jam::net::Progress;
-use pf_core::jam::rules::{DRIVE_MAX, EXTS};
+use pf_core::jam::rules::{DRIVE_MAX, EXTS, FILE_MAX, TRACKS};
 use pf_core::jam::state::{JamCmd, JamEvent};
 use pf_core::jam::together::TogetherEvent;
 use pf_core::jam::vm::{JamVm, Layout, TrackSize, TransferVm};
@@ -555,7 +555,9 @@ impl JamView {
         let bar = s.bar();
         let (a, b) = self.cycle.unwrap_or((0.0, 4.0 * bar));
         let me = cx.weak_entity();
+        let room = me.clone();
         let of = ExportFor {
+            room: Box::new(move |cx| room.read_with(cx, |s, _| s.takes_a_track()).unwrap_or(Ok(0.0))),
             heard: Box::new(move |cx| me.read_with(cx, |s, _| s.heard()).unwrap_or_default()),
             bounce: !self.read_only(),
             song,
@@ -585,6 +587,25 @@ impl JamView {
         .detach();
         self.export = Some(pop);
         cx.notify();
+    }
+
+    /// The most bytes a new track's file may have, or why the song takes no new track now.
+    fn takes_a_track(&self) -> Result<f64, String> {
+        let open = self.vm.open.as_ref().filter(|o| !o.offline);
+        let Some(open) = open else {
+            return Err("You're offline, so the song can't take a new track: Export… saves a file instead.".into());
+        };
+        #[allow(clippy::cast_precision_loss)] // 16 at most
+        if self.song.as_ref().is_some_and(|s| s.tracks.len() as f64 >= TRACKS) {
+            return Err(format!(
+                "The song has {TRACKS} tracks, the most it takes: delete one, or Export… to a file instead."
+            ));
+        }
+        if self.vm.drive {
+            return Ok(DRIVE_MAX); // shortcut: a full Drive still refuses it later; the room says so then
+        }
+        let m = &open.meter;
+        Ok(FILE_MAX.min(m.member_max - m.mine).min(m.room_max - m.room).max(0.0))
     }
 
     /// Your racks, Dry flips and solo as they play now, for an Export (also a whole track dragged out).
