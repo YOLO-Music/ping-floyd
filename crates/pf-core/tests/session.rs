@@ -259,6 +259,56 @@ async fn a_friend_back_under_another_id_or_gone_is_not_a_ghost() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_friend_who_drops_from_the_call_is_held_and_one_who_leaves_is_not() {
+    let (mut core, mut net, _) = start();
+    let mut s = joined(&mut core, &mut net).await;
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    next_json(&mut s).await;
+    let lounge = || json!("lounge");
+    let all = [(5, "alice", lounge()), (8, "bob", lounge())];
+    s.to_client.send(members(&all)).unwrap();
+    core.people.wait_for(|p| p.members.len() == 2).await.unwrap();
+    // bob's socket drops: no `gone`
+    s.to_client.send(members(&all[..1])).unwrap();
+    let p = core
+        .people
+        .wait_for(|p| p.members.iter().any(|m| m.ghost))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(p.members.len(), 2);
+    // never back: gone after 20 s (the paused clock runs ahead by itself)
+    core.people.wait_for(|p| p.members.len() == 1).await.unwrap();
+    s.to_client.send(members(&all)).unwrap();
+    core.people.wait_for(|p| p.members.len() == 2).await.unwrap();
+    // bob leaves: the room says so, and no ghost stays
+    let mut left: serde_json::Value = serde_json::from_str(&members(&all[..1])).unwrap();
+    left["gone"] = json!(8);
+    s.to_client.send(left.to_string()).unwrap();
+    let p = core.people.wait_for(|p| p.members.len() == 1).await.unwrap().clone();
+    assert!(!p.members[0].ghost);
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaving_the_room_or_switching_leaves_voice_first() {
+    let (mut core, mut net, _) = start();
+    for switch in [false, true] {
+        let mut s = joined(&mut core, &mut net).await;
+        core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+        next_json(&mut s).await;
+        if switch {
+            join(&core, false);
+        } else {
+            core.commands.send(Command::Leave).unwrap();
+        }
+        assert_eq!(next_json(&mut s).await, json!({"t":"voice","joined":false}));
+        if !switch {
+            assert_eq!(next_json(&mut s).await, json!({"t":"leave"}));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_id_clears_everything_and_says_so() {
     let (mut core, mut net, _) = start();
     let s = joined(&mut core, &mut net).await;

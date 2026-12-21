@@ -675,7 +675,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         match c {
             Command::Join(req) => self.join(*req),
             Command::Leave => {
-                self.send(&ClientMsg::Leave);
+                self.hang_up();
+                self.send(&ClientMsg::Leave); // the room forgets our account (#610)
                 self.reset();
             }
             Command::SendChat { channel, text, reply } => self.send_chat(&channel, text, reply),
@@ -1393,7 +1394,16 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             )
     }
 
+    /// Leaves voice before we go: the room then says `gone`, so friends hang up at once instead of holding a ghost
+    /// of us.
+    fn hang_up(&mut self) {
+        if self.voice.take().is_some() {
+            self.send_voice();
+        }
+    }
+
     fn join(&mut self, req: JoinRequest) {
+        self.hang_up(); // a switch of rooms (nothing is sent while not connected)
         self.reset();
         self.room.phase = Phase::Connecting;
         self.room.lite = req.lite.is_some();
@@ -2251,6 +2261,21 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         // ghosts: friends who dropped out with us stay as they were until they're back (in voice again, if they were),
         // gone for good (kicked, left voice: `gone`), or their name is back under another id (names are unique in a
         // room, and compared in lowercase)
+        // a friend in our call who drops without `gone` is reconnecting: a ghost too, so the call holds
+        if let Some(mine) = &self.voice {
+            let dropped: Vec<Member> = (self.raw.iter())
+                .filter(|m| Some(&m.id) != self.room.me.as_ref() && Some(&m.id) != gone)
+                .filter(|m| matches!(&m.voice, Voice::In(c) if c == mine))
+                .filter(|m| !members.iter().chain(&self.ghosts).any(|o| o.id == m.id))
+                .cloned()
+                .collect();
+            if !dropped.is_empty() {
+                // shortcut: one timer for all ghosts, so an earlier one can stay up to 40 s. A deadline each, and
+                // ending one when its call drops (today's app), if that's ever noticed.
+                self.ghost_timer = Some(Box::pin(self.clock.sleep(GHOST)));
+                self.ghosts.extend(dropped);
+            }
+        }
         self.ghosts.retain(|g| {
             let name = g.name.to_lowercase();
             let back = members
