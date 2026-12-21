@@ -10,6 +10,7 @@ use gpui::{
 use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotVm, StripVm};
 
 use super::look;
+use super::meter::Meter;
 use super::{
     AMBER, BLUE, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, RED, chip, hex, lamp, readout_color, sends, x_chip,
 };
@@ -22,7 +23,7 @@ use crate::widgets::{Slider, TextInput, slider};
 /// A strip's width: every strip is this wide, so they line up.
 pub(super) const WIDTH: f32 = 116.0;
 /// How wide a strip grows when the lane has room.
-const WIDEST: f32 = 200.0;
+pub(super) const WIDEST: f32 = 200.0;
 /// A compact strip's width (the fader, its scale and the meter take 80 of it).
 pub(super) const COMPACT_W: f32 = 92.0;
 /// Below this window height strips go compact: the surface keeps the fader, meter, name, Mute and Hear, with small
@@ -37,6 +38,127 @@ const MUTED_AND_OFF: &str = "Muted, and Send is off: friends can't hear your gui
 /// Whether the window is short enough for compact strips (by size, no setting).
 pub(super) fn compact(window: &Window) -> bool {
     f32::from(window.viewport_size().height) < COMPACT_BELOW
+}
+
+// The console's parts: an input's strip and a friend's are both made of these, so they match and their rows line up.
+
+/// A strip's body in its colour: the panel, its border and shadow, and the glowing colour bar.
+pub(super) fn frame(id: impl Into<gpui::ElementId>, color: u32) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_1()
+        .rounded(px(10.))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(rgb(pal().panel), 0.),
+            gpui::linear_color_stop(rgb(look::mix(pal().panel, 0x00_0000, 0.08)), 1.),
+        ))
+        .border_1()
+        .border_color(rgb(look::line()))
+        .shadow(vec![look::shadow(
+            2.,
+            6.,
+            if look::light() { 0.12 } else { 0.18 },
+            false,
+        )])
+        .child(
+            div()
+                .h(px(4.))
+                .mt(px(-4.))
+                .mx(px(-4.))
+                .mb(px(1.))
+                .rounded_t(px(10.))
+                .bg(rgb(color))
+                .shadow(vec![look::glow(color, 12., 0.55)]),
+        )
+}
+
+/// The name in a strip's head: one line, ending in … when it doesn't fit.
+pub(super) fn head_name<E: Styled>(e: E) -> E {
+    e.flex_1()
+        .min_w(px(0.)) // a flex child shrinks below its text only with this: the name ends in … instead of wrapping
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(gpui::rems(13. / 16.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+}
+
+/// The row over the fader (an input's pan).
+pub(super) fn pan_row() -> gpui::Div {
+    div().h(px(look::PAN_H)).flex_none().flex().items_center().gap_2()
+}
+
+/// The peak readout over a fader; a click resets it.
+pub(super) fn peak_readout(id: impl Into<gpui::ElementId>, label: &str, meter: &Meter) -> gpui::Stateful<gpui::Div> {
+    let (peak, tone) = meter.readout();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(format!("{label} peak {peak} dB, click to reset"))
+        .h(px(look::READOUT_H))
+        .flex_none()
+        .text_color(rgb(readout_color(tone)))
+        .child(peak)
+}
+
+/// The row of a fader, its scale and its meter, shrinking in a short window.
+pub(super) fn fader_zone(shrink: f32) -> gpui::Div {
+    div()
+        .flex()
+        .flex_shrink(shrink)
+        .h(px(crate::widgets::fader::FADER_H))
+        .min_h(px(crate::widgets::fader::FADER_MIN))
+        .gap(px(look::FADER_GAP))
+        .justify_center()
+}
+
+/// The foot under the fader: the same rows at the same heights on every strip and the pinned ones.
+pub(super) fn foot(full: bool) -> gpui::Div {
+    div()
+        .h(px(if full { look::FOOT_H } else { look::FOOT_C }))
+        .flex_none()
+        .pt_1()
+        .flex()
+        .flex_col()
+        .gap_1()
+}
+
+/// The fader's value, the foot's first row.
+pub(super) fn fader_value(text: String) -> gpui::Div {
+    div()
+        .flex_1()
+        .h(px(look::READOUT_H))
+        .flex()
+        .justify_center()
+        .text_size(gpui::rems(11. / 16.))
+        .child(text)
+}
+
+/// The name plate at a strip's bottom, in its colour.
+pub(super) fn plate(name: String, color: u32) -> gpui::Div {
+    div()
+        .h(px(look::LAMP_H))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_2()
+        .rounded(px(6.))
+        .bg(rgb(look::mix(pal().panel, color, 0.22)))
+        .border_1()
+        .border_color(look::tint(color, 0.4))
+        .text_size(gpui::rems(11. / 16.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(pal().text))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(name)
 }
 
 /// A small state lamp of a compact strip: it says what the hidden rows would.
@@ -127,13 +249,7 @@ impl MixerWindow {
             .focusable()
             .tab_stop(true)
             .map(focus_ring)
-            .flex_1()
-            .min_w(px(0.)) // a flex child shrinks below its text only with this: the name ends in … instead of wrapping
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_size(gpui::rems(13. / 16.))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .map(head_name)
             .child(s.name.clone());
         head = head.child(disclosure(name, self.open == Some(Open::Settings(id)), move |_, cx| {
             t.update(cx, |m, cx| m.open_settings(id, cx)).ok();
@@ -149,45 +265,14 @@ impl MixerWindow {
             );
         }
 
-        let mut col = div()
-            .id(("strip", id.0))
+        let mut col = frame(("strip", id.0), hex(&s.color))
             .role(Role::Group)
             .aria_label(format!("Input {n}: {}", s.name))
             // spare room in the lane goes to the strips, so a device's name shows whole
             .flex_basis(px(if full { WIDTH } else { COMPACT_W }))
             .max_w(px(if full { WIDEST } else { COMPACT_W }))
             .flex_grow(1.)
-            .flex_shrink_0()
             .group(gpui::SharedString::from(format!("strip-{}", id.0)))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_1()
-            .rounded(px(10.))
-            .bg(gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(rgb(pal().panel), 0.),
-                gpui::linear_color_stop(rgb(look::mix(pal().panel, 0x00_0000, 0.08)), 1.),
-            ))
-            .border_1()
-            .border_color(rgb(look::line()))
-            .shadow(vec![look::shadow(
-                2.,
-                6.,
-                if look::light() { 0.12 } else { 0.18 },
-                false,
-            )])
-            .child(
-                // the colour bar, glowing
-                div()
-                    .h(px(4.))
-                    .mt(px(-4.))
-                    .mx(px(-4.))
-                    .mb(px(1.))
-                    .rounded_t(px(10.))
-                    .bg(rgb(hex(&s.color)))
-                    .shadow(vec![look::glow(hex(&s.color), 12., 0.55)]),
-            )
             // the others make room: a gap opens on the side the dragged strip will land
             .drag_over::<DragStrip>(move |st, d, _, _| {
                 if d.0 == id {
@@ -484,12 +569,7 @@ impl MixerWindow {
         // pan, then the fader with its meter on the same scale
         let t = this.clone();
         col = col.child(
-            div()
-                .h(px(look::PAN_H))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_2()
+            pan_row()
                 .when(!full, gpui::Styled::hidden) // after .flex(), which would undo it
                 .child(super::knob::knob(
                     ("pan", id.0),
@@ -517,7 +597,6 @@ impl MixerWindow {
                 ),
         );
         let meter = &self.meters[i];
-        let (peak, tone) = meter.readout();
         let now = Instant::now();
         let t = this.clone();
         let bar = look::meter(
@@ -532,30 +611,16 @@ impl MixerWindow {
         );
         col = col
             .child(
-                div()
-                    .id(("peak", id.0))
-                    .role(Role::Button)
-                    .aria_label(format!("Input {n} peak {peak} dB, click to reset"))
-                    .h(px(look::READOUT_H))
-                    .flex_none()
-                    .text_color(rgb(readout_color(tone)))
-                    .child(peak)
-                    .on_click(cx.listener(move |m, _, _, cx| {
-                        if let Some(meter) = m.meters.get_mut(i) {
-                            meter.max_db = super::meter::SILENT_DB;
-                        }
-                        cx.notify();
-                    })),
+                peak_readout(("peak", id.0), &format!("Input {n}"), meter).on_click(cx.listener(move |m, _, _, cx| {
+                    if let Some(meter) = m.meters.get_mut(i) {
+                        meter.max_db = super::meter::SILENT_DB;
+                    }
+                    cx.notify();
+                })),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_shrink(if self.open.is_some() { 0. } else { look::FADER_YIELDS })
+                fader_zone(if self.open.is_some() { 0. } else { look::FADER_YIELDS })
                     .debug_selector(move || format!("fader-{}", id.0))
-                    .h(px(crate::widgets::fader::FADER_H))
-                    .min_h(px(crate::widgets::fader::FADER_MIN))
-                    .gap(px(look::FADER_GAP))
-                    .justify_center()
                     // no fader of its own while it's the only plain input: pf-core keeps it at 0 dB
                     .when(s.lone, |d| d.opacity(0.4))
                     .child(fader(
@@ -623,44 +688,12 @@ impl MixerWindow {
         let solo = lamp(("solo", id.0), format!("Input {n} solo"), "Solo", s.solo, pal().accent)
             .on_click(sends(this, C::Solo { strip: id, on: !s.solo }));
         let row = |a: gpui::Stateful<gpui::Div>, b: gpui::Stateful<gpui::Div>| div().flex().gap_1().child(a).child(b);
-        // the foot: the same rows at the same heights on every strip (and the bus), whatever sits above
-        let mut foot = div()
-            .h(px(if full { look::FOOT_H } else { look::FOOT_C }))
-            .flex_none()
-            .pt_1()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .h(px(look::READOUT_H))
-                    .flex()
-                    .justify_center()
-                    .text_size(gpui::rems(11. / 16.))
-                    .child(s.fader_text.clone()),
-            );
+        let mut foot = foot(full).child(div().flex().child(fader_value(s.fader_text.clone())));
         foot = if full {
             // the lamps: Send and Mute (friends), Hear and Solo (you), then the name plate in the strip's colour
-            foot.child(row(send, mute)).child(row(ear, solo)).child(
-                div()
-                    .h(px(look::LAMP_H))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px_2()
-                    .rounded(px(6.))
-                    .bg(rgb(look::mix(pal().panel, c, 0.22)))
-                    .border_1()
-                    .border_color(look::tint(c, 0.4))
-                    .text_size(gpui::rems(11. / 16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(pal().text))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(s.name.clone()),
-            )
+            foot.child(row(send, mute))
+                .child(row(ear, solo))
+                .child(plate(s.name.clone(), c))
         } else {
             // Mute and Hear stay; what the folded rows would say stays as small lamps
             let tags = div()

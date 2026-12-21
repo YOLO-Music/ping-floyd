@@ -1,23 +1,26 @@
 //! The mixer's Friends view (My ears): where friends play (the output pair), Mute instr. and Deafen in one row, then
 //! a strip per friend in your call with their Voice and Instrument faders and Mutes.
 
-use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, rgb,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
-use pf_core::{CallVm, Command, MixerCommand, MixerVm, PeopleVm};
+use pf_core::people::color_of;
+use pf_core::{CallVm, Command, MixerCommand, MixerVm, PeopleVm, PersonVm};
 use pf_proto::Voice;
 use tokio::sync::{mpsc, watch};
 
-use super::{AMBER, BLUE, LIT, MixerWindow, chip, lamp, sends};
+use super::meter::{Meter, SILENT_DB};
+use super::{AMBER, BLUE, MixerWindow, chip, lamp, look, sends, strip};
+use crate::call::FriendLevels;
 use crate::palette::pal;
-use crate::views::call_model::{CallAction, CallFeed};
-use crate::views::call_view::OnAction;
-use crate::views::ears::{ears_vm, fader_row};
+use crate::views::call_model::CallFeed;
+use crate::views::ears::{Track, ears_vm, with_db, with_mute_toggled};
 use crate::widgets::a11y::FocusRule;
+use crate::widgets::fader::{fader, scale};
 
 /// What the Friends view needs of the app: who is here, our call, and where My ears changes go.
 #[derive(Clone)]
@@ -28,6 +31,8 @@ pub struct FriendsLink {
     pub people: watch::Receiver<pf_core::PeopleVm>,
     /// Our call: the channel, Mute and Deafen, Mute instr.
     pub room: watch::Receiver<pf_core::RoomVm>,
+    /// Friends' meters, in dB before our fader; an Instrument key: that friend sends one.
+    pub levels: watch::Receiver<FriendLevels>,
 }
 
 /// The view's live copy of the room.
@@ -104,9 +109,178 @@ impl MixerWindow {
         self.to_core(self.friends.call.toggle_mute());
     }
 
-    /// The top row: where friends play, Mute instr. and Deafen.
-    fn friends_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// The Friends view: a strip per friend in your call, and "You hear" pinned where Inputs has "To call".
+    pub(crate) fn render_friends(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (call, people) = (&self.friends.call, &self.friends.people);
+        let compact = strip::compact(window);
+        let here: Vec<_> = match &call.voice {
+            Some(ch) => (people.members.iter())
+                .filter(|p| !p.is_me && p.voice == Voice::In(ch.clone()))
+                .collect(),
+            None => vec![],
+        };
+        let strips: Vec<_> = here
+            .into_iter()
+            .map(|p| self.friend_strip(p, compact, window, cx))
+            .collect();
+        let empty = strips.is_empty().then(|| {
+            let text = if call.voice.is_some() {
+                "Nobody else is in your voice channel yet"
+            } else {
+                "Join a voice channel: each friend there gets a strip here, only for you"
+            };
+            div().p_2().text_color(rgb(pal().muted)).child(text)
+        });
+        let lane = super::lane(compact)
+            .overflow_x_scroll()
+            .children(strips)
+            .children(empty);
+        super::console(false, compact, lane, self.you_hear(compact, cx))
+    }
+
+    /// A friend's strip: Voice, and Instrument beside it while they send one.
+    #[allow(clippy::too_many_lines)] // one strip's element tree, top to bottom
+    fn friend_strip(&self, p: &PersonVm, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let full = !compact;
+        let color = color_of(&p.name);
+        let sends_instrument = self.friend_meters.contains_key(&(p.id.clone(), Track::Instrument));
+        let feed = CallFeed {
+            instruments: sends_instrument.then(|| p.id.clone()).into_iter().collect(),
+            instruments_off: self.friends.call.instruments_off,
+            ..CallFeed::default()
+        };
+        let faders = ears_vm(&self.friends.people, &feed, &p.id, 0).map_or_else(Vec::new, |vm| vm.faders);
+        let channels = if sends_instrument { 2. } else { 1. };
+        let width = if full { strip::WIDTH } else { strip::COMPACT_W };
+        let now = Instant::now();
+        let silent = Meter::default();
+        let (mut titles, mut peaks, mut zone, mut values, mut mutes) = (
+            strip::pan_row().gap_0(),
+            div().flex().flex_none(),
+            strip::fader_zone(look::FADER_YIELDS).gap_0(),
+            div().flex(),
+            div().flex(),
+        );
+        for f in &faders {
+            let (track, ears, name) = (f.track, p.ears, p.name.clone());
+            let key = (p.id.clone(), track);
+            let meter = self.friend_meters.get(&key).unwrap_or(&silent);
+            let what = if track == Track::Voice { "voice" } else { "instrument" };
+            let id = format!("friend-{}-{what}", p.id.0);
+            let part = |part: &str| gpui::ElementId::Name(format!("{id}-{part}").into());
+            let column = || div().flex_1().flex().justify_center();
+            titles = titles.child(
+                column()
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(f.title),
+            );
+            let k = key.clone();
+            peaks = peaks.child(div().flex_1().flex().child(
+                strip::peak_readout(part("peak"), &format!("{} {what}", p.name), meter).on_click(cx.listener(
+                    move |m, _, _, cx| {
+                        if let Some(meter) = m.friend_meters.get_mut(&k) {
+                            meter.max_db = SILENT_DB;
+                        }
+                        cx.notify();
+                    },
+                )),
+            ));
+            let this = cx.weak_entity();
+            let n = name.clone();
+            zone = zone.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .gap(px(look::FADER_GAP))
+                    // silenced by Mute instr.: dimmed, as a lone input's fader is
+                    .when(f.off, |d| d.opacity(0.4))
+                    .child(fader(
+                        part("fader"),
+                        &f.label,
+                        f64::from(f.db),
+                        0.0,
+                        &f.value,
+                        None,
+                        color,
+                        move |db, _, cx| {
+                            let ears = with_db(ears, track, db as f32);
+                            this.update(cx, |m, _| {
+                                m.to_core(Command::SetEars { name: n.clone(), ears });
+                            })
+                            .ok();
+                        },
+                        window,
+                        cx,
+                    ))
+                    .child(scale(0.0))
+                    .child(look::meter(
+                        part("meter"),
+                        format!("{} {what} level", p.name),
+                        meter.now_db,
+                        meter.held_db,
+                        meter.clipping(now),
+                        0.0,
+                        look::METER_W,
+                        crate::widgets::fader::FADER_H,
+                    )),
+            );
+            values = values.child(strip::fader_value(f.value.clone()));
+            let ears = with_mute_toggled(p.ears, track);
+            let mute = lamp(part("mute"), f.mute_label.clone(), "Mute", f.muted, look::LED_AMBER).on_click(
+                cx.listener(move |m, _, _, _| {
+                    m.to_core(Command::SetEars {
+                        name: name.clone(),
+                        ears,
+                    });
+                }),
+            );
+            // where an input's strip has it: the right half of the first row, the left one on a compact strip
+            let row = div().flex_1().flex().gap_1().px(gpui::rems(1. / 16.));
+            mutes = mutes.child(if full {
+                row.child(div().flex_1()).child(mute)
+            } else {
+                row.child(mute).child(div().flex_1())
+            });
+        }
+        let head = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(crate::views::people::avatar(&p.name, p.pic.as_deref(), None, 18.))
+            .child(strip::head_name(div()).child(p.name.clone()));
+        let mut foot = strip::foot(full).child(values).child(mutes);
+        if full {
+            foot = foot
+                .child(div().h(px(look::LAMP_H)).flex_none())
+                .child(strip::plate(p.name.clone(), color));
+        }
+        let selector = format!("friend-{}", p.name);
+        strip::frame(gpui::ElementId::Name(format!("friend-{}", p.id.0).into()), color)
+            .role(Role::Group)
+            .aria_label(format!("{}, only for you", p.name))
+            .debug_selector(move || selector)
+            .flex_basis(px(width * channels))
+            .max_w(px(if full {
+                strip::WIDEST * channels
+            } else {
+                width * channels
+            }))
+            .flex_grow(channels)
+            .child(head)
+            .child(div().flex_1())
+            .child(titles)
+            .child(peaks)
+            .child(zone)
+            .child(foot)
+            .into_any_element()
+    }
+
+    /// "You hear", in the frame of "To call": which device and pair friends play on, Mute instruments and Deafen.
+    fn you_hear(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let call = &self.friends.call;
+        let (muted, deafened, off) = (call.muted, call.deafened, call.instruments_off);
         let this = cx.weak_entity();
         let group = |id: &'static str, label: &'static str| {
             div()
@@ -114,8 +288,22 @@ impl MixerWindow {
                 .role(Role::RadioGroup)
                 .aria_label(label)
                 .flex()
-                .flex_wrap()
+                .flex_col()
                 .gap(gpui::rems(1. / 16.))
+        };
+        let note = |text: &str, color: u32| {
+            div()
+                .text_size(gpui::rems(11. / 16.))
+                .text_color(rgb(color))
+                .child(text.to_owned())
+        };
+        let choice_text = |text: String| {
+            div()
+                .w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(text)
         };
         let outputs = group("outputs", "Where you hear friends").children(self.vm.outputs.iter().map(|o| {
             let first = o.channel.unwrap_or(0);
@@ -124,149 +312,63 @@ impl MixerWindow {
                 format!("Hear friends on {}", o.text),
                 o.picked,
             )
-            .child(o.text.clone())
+            .child(choice_text(o.text.clone()))
             .on_click(sends(&this, MixerCommand::Output(first)))
         }));
         // which device friends play on: the strips' own or another (an input-only device has none of its own)
+        let choice = self.vm.output_devices.len() > 1 || self.vm.output_devices.iter().any(|d| !d.id.is_empty());
         let devices = group("output-devices", "Which device you hear friends on").children(
             self.vm.output_devices.iter().enumerate().map(|(i, d)| {
                 let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
                 radio(("output-device", i), d.label.clone(), d.picked)
-                    .child(d.name.clone())
+                    .child(choice_text(d.name.clone()))
                     .on_click(sends(&this, MixerCommand::OutputDevice(pick)))
             }),
         );
-        let problem = self.vm.output_problem.clone();
         // today's Hear on row: with a mic heard back (a DAW strip's cable is its own sound), the song bleeds in from speakers
         let wear = self.vm.strips.iter().any(|s| s.listen && !s.cable);
-        let (muted, deafened, off) = (call.muted, call.deafened, call.instruments_off);
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(div().text_color(rgb(pal().muted)).child("Output"))
-            .when(
-                self.vm.output_devices.len() > 1 || self.vm.output_devices.iter().any(|d| !d.id.is_empty()),
-                |d| d.child(devices),
-            )
-            .child(outputs)
-            .children(problem.map(|p| div().text_color(rgb(AMBER)).child(p)))
-            .when(wear, |d| {
-                d.child(
-                    div()
-                        .id("wear-headphones")
-                        .role(Role::Status)
-                        .text_size(gpui::rems(12. / 16.))
-                        .text_color(rgb(pal().muted))
-                        .child("Wear headphones while you record: from speakers the song bleeds into the mic."),
-                )
-            })
-            .child(
-                lamp(
-                    "instruments-off",
-                    "Mute friends' instruments".into(),
-                    "Mute instr.",
-                    off,
-                    LIT,
-                )
-                .flex_none()
-                .px_2()
-                .on_click(cx.listener(move |m, _, _, _| m.to_core(Command::SetInstrumentsOff(!off)))),
-            )
-            .child(
-                lamp("deafen", "Deafen".into(), "Deafen", deafened, LIT)
-                    .flex_none()
-                    .px_2()
-                    .on_click(cx.listener(move |m, _, _, _| {
-                        m.to_core(Command::SetMic {
-                            muted,
-                            deafened: !deafened,
-                        });
-                    })),
-            )
-    }
-
-    /// The Friends view.
-    pub(crate) fn render_friends(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (call, people) = (&self.friends.call, &self.friends.people);
-        let view = div()
-            .id("friends")
+        let picks = div()
+            .id("you-hear-on")
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_2()
-            .child(self.friends_row(cx));
-        let here: Vec<_> = match &call.voice {
-            Some(ch) => (people.members.iter())
-                .filter(|p| !p.is_me && p.voice == Voice::In(ch.clone()))
-                .collect(),
-            None => vec![],
-        };
-        if here.is_empty() {
-            let text = if call.voice.is_some() {
-                "Nobody else is in your voice channel yet"
-            } else {
-                "Join a voice channel: each friend there gets a strip here, only for you"
-            };
-            return view.child(div().text_color(rgb(pal().muted)).child(text));
-        }
-        // shortcut: both faders always and no meters; the call's feed (who sends an instrument, their levels) lives
-        // in the main window's call view, and comes here with ADR-026's meter feed
-        let feed = CallFeed {
-            instruments: here.iter().map(|p| p.id.clone()).collect(),
-            instruments_off: call.instruments_off,
-            ..CallFeed::default()
-        };
-        let link = self.link.commands.clone();
-        let on: OnAction = Rc::new(move |a: CallAction, _, _| {
-            if let Some(c) = a.command() {
-                let _ = link.send(c);
-            }
-        });
-        let mut strips = div().flex().flex_wrap().gap_2();
-        for p in here {
-            let Some(vm) = ears_vm(people, &feed, &p.id, 0) else {
-                continue;
-            };
-            let mut strip = div()
-                .id(gpui::ElementId::Name(format!("friend-{}", p.id.0).into()))
-                .role(Role::Group)
-                .aria_label(format!("{}, only for you", vm.name))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_2()
-                .w(gpui::rems(232. / 16.))
-                .bg(rgb(pal().panel))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .size(gpui::rems(22. / 16.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(rgb(vm.color))
-                                .text_color(rgb(pf_core::people::ink_on(vm.color)))
-                                .child(vm.initial.clone()),
-                        )
-                        .child(vm.name.clone()),
-                );
-            for f in &vm.faders {
-                let key = format!("mixer-{}", p.id.0); // one id per friend's fader
-                strip = strip.child(fader_row(&key, f, &vm.name, vm.ears, None, &on, window, cx));
-            }
-            strips = strips.child(strip);
-        }
-        view.child(strips)
+            .gap_1()
+            .child(note("Output", pal().muted))
+            .when(choice, |d| d.child(devices))
+            .child(outputs)
+            .children(self.vm.output_problem.as_deref().map(|p| note(p, look::ink(AMBER))))
+            .when(wear, |d| {
+                d.child(
+                    note(
+                        "Wear headphones while you record: from speakers the song bleeds into the mic.",
+                        pal().muted,
+                    )
+                    .id("wear-headphones")
+                    .role(Role::Status),
+                )
+            });
+        let instruments = lamp(
+            "instruments-off",
+            "Mute friends' instruments".into(),
+            "Mute instr.",
+            off,
+            look::LED_AMBER,
+        )
+        .flex_none()
+        .on_click(cx.listener(move |m, _, _, _| m.to_core(Command::SetInstrumentsOff(!off))));
+        let deafen = lamp("deafen", "Deafen".into(), "Deafen", deafened, look::LED_AMBER)
+            .flex_none()
+            .on_click(cx.listener(move |m, _, _, _| {
+                m.to_core(Command::SetMic {
+                    muted,
+                    deafened: !deafened,
+                });
+            }));
+        super::pinned("you-hear", "You hear", compact, (look::LED_LISTEN, look::LED_LISTEN))
+            .child(picks)
+            .child(super::pinned_foot(compact).child(instruments).child(deafen))
     }
 
     /// Inputs and Friends, as tabs (← → move between them).
@@ -357,6 +459,7 @@ mod tests {
             commands,
             people: watch::channel(PeopleVm::default()).1,
             room: room_rx,
+            levels: watch::channel(FriendLevels::new()).1,
         };
         tokio::spawn(carry_mute(vm_rx, friends, mixer));
         vm.send_modify(|v| v.mute_the_call = true);
@@ -391,6 +494,7 @@ mod tests {
             commands,
             people: watch::channel(PeopleVm::default()).1,
             room: room_rx,
+            levels: watch::channel(FriendLevels::new()).1,
         };
         room.send_modify(|r| (r.call.voice, r.call.muted) = (Some("general".into()), true));
         tokio::spawn(carry_mute(vm_rx, friends, mixer));

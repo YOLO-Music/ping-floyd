@@ -99,6 +99,7 @@ pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harnes
                 commands: command_tx,
                 people: core.people,
                 room: room.subscribe(),
+                levels: watch::channel(crate::call::FriendLevels::new()).1,
             },
         },
         share,
