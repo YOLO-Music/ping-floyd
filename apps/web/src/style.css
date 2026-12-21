@@ -45,7 +45,8 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .rail { width: 72px; background: var(--bg-3); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; overflow-y: auto; }
 .room-icon { width: 48px; height: 48px; border-radius: 50%; padding: 0; font-size: 14px; font-weight: 600; }
 .room-icon.here { border-radius: 16px; background: var(--accent); }
-.sidebar { width: 240px; background: var(--bg-2); overflow-y: auto; padding: 8px; }
+.sidebar { width: 240px; background: var(--bg-2); overflow-y: auto; padding: 8px; display: flex; flex-direction: column; }
+.sidebar > * { flex: none; }
 .room-name { font-size: 16px; padding: 8px; }
 .chan { width: 100%; text-align: left; background: none; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .chan.here { background: #404249; color: var(--fg); }
@@ -58,11 +59,28 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .pill { background: #f0b232; color: #000; border-radius: 10px; padding: 2px 8px; font-size: 12px; }
 .main { background: var(--bg); min-height: 0; display: flex; flex-direction: column; }
 .members { background: var(--bg-2); overflow-y: auto; }
-.voice-pane { border-top: 1px solid var(--bg-3); max-height: 45%; overflow: auto; }
+.behind.calling { grid-template-columns: 1fr; }
 .voice-bar { grid-column: 1 / -1; display: flex; justify-content: center; align-items: center; gap: 12px; padding: 6px; background: var(--bg-3); }
 .voice-bar button { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; }
 .voice-bar .leave { background: var(--red); color: #fff; }
 .voice-bar [aria-pressed='true'] { color: var(--red); }
+/* a computer's call view: the dock. Muted is a red fill, Leave is set apart, and the label is the tooltip */
+.voice-bar.dock .mute[aria-pressed='true'], .voice-bar.dock .deafen[aria-pressed='true'] { background: var(--red); color: #fff; }
+.voice-bar.dock .leave { margin-left: 24px; }
+.voice-bar.dock button { position: relative; }
+@media (hover: hover) { .voice-bar.dock button:hover::after, .voice-bar.dock button:focus-visible::after { content: attr(aria-label); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--bg-3); border: 1px solid #4e5058; border-radius: 6px; padding: 4px 8px; font-size: 12px; color: var(--fg); pointer-events: none; } }
+/* a computer's chat view: status with Mixer and Leave, then Camera, Share and Soundboard, then your name with Mute and Deafen */
+.voice-bar.side { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; margin-top: auto; border-radius: 8px; position: sticky; bottom: 0; }
+.side .voice-status { grid-area: 1 / 1; font-size: 13px; color: var(--green); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.side.connecting .voice-status { color: #f0b232; }
+.side .mixer-btn { grid-area: 1 / 2; }
+.side .leave { grid-area: 1 / 3; }
+.side .cam { grid-area: 2 / 1; justify-self: start; }
+.side .share-btn { grid-area: 2 / 2; }
+.side .board-btn { grid-area: 2 / 3; }
+.side .me-name { grid-area: 3 / 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: 13px; }
+.side .mute { grid-area: 3 / 2; }
+.side .deafen { grid-area: 3 / 3; }
 
 /* chat */
 .chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -94,15 +112,24 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .voice-card { background: var(--bg-2); border-radius: 10px; padding: 12px; display: grid; gap: 8px; border: 2px solid transparent; }
 .voice-card.picked { border-color: var(--accent); }
 .who-in { color: var(--muted); margin: 0; }
-.call { padding: 12px; }
-.grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
-.tile { background: var(--bg-2); border-radius: 10px; display: grid; }
-.tile-body { background: none; padding: 16px 8px; display: grid; justify-items: center; gap: 4px; border-radius: 10px; }
-.ears { display: grid; gap: 12px; padding: 8px 4px; }
-.ears label { display: grid; gap: 8px; }
-.ears input { width: 100%; min-height: var(--tap); }
-.ears button { min-height: var(--tap); }
-.ears [aria-pressed='true'] { color: var(--red); }
+.call { padding: 12px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.grid { flex: 1; min-height: 0; display: grid; gap: 8px; grid-template-columns: repeat(var(--cols, 1), var(--tile-w, 1fr)); grid-auto-rows: max-content; justify-content: safe center; align-content: safe center; overflow: auto; }
+.tile { background: var(--bg-2); border-radius: 10px; display: grid; aspect-ratio: var(--ar, 16 / 9); }
+.tile-body { background: none; padding: 8px; display: grid; justify-items: center; align-content: center; gap: 4px; border-radius: 10px; }
+.tile-body:has(video) { align-content: end; text-shadow: 0 0 4px #000; }
+.tile-body video.cam-video { position: absolute; inset: 0; height: 100%; aspect-ratio: auto; border-radius: 10px; }
+.tile-body > :not(video) { position: relative; }
+.ears { display: grid; gap: 12px; padding: 8px 4px; width: 100%; }
+.ear { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 8px; text-align: left; }
+.ear output { font-variant-numeric: tabular-nums; }
+.ear input { min-height: var(--tap); padding: 0; }
+.ear button { min-height: var(--tap); }
+.ear [aria-pressed='true'] { color: var(--red); }
+.ear-meter { grid-column: 1 / -1; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
+.ear-meter i { display: block; height: 100%; background: var(--green); transition: width 0.1s linear; }
+.voice-row { background: none; color: inherit; padding: 0 4px 0 0; }
+.ears-muted svg { width: 14px; height: 14px; vertical-align: -2px; color: var(--red); }
+.person-card .full svg { width: 16px; height: 16px; vertical-align: -3px; }
 .voice-bar .speaker[aria-pressed='true'] { color: inherit; }
 .ghost { opacity: 0.5; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); display: inline-grid; place-items: center; font-weight: 600; flex: none; }
@@ -245,8 +272,8 @@ button.live-tag { padding: 0 5px; }
 .tile { background: color-mix(in srgb, var(--tc, transparent) 12%, var(--bg-2)); position: relative; }
 .tile .flip { position: absolute; top: 4px; right: 4px; }
 .you { color: var(--muted); font-weight: 400; }
-.call.sharing { display: flex; flex-direction: column; gap: 8px; }
-.call.sharing .grid { display: flex; overflow-x: auto; gap: 8px; }
+.call.sharing { gap: 8px; }
+.call.sharing .grid { flex: none; display: flex; overflow-x: auto; gap: 8px; }
 .call.sharing .tile { flex: none; width: 120px; }
 .call .waiting { text-align: center; margin: 8px 0; }
 .stage { display: grid; gap: 8px; }
