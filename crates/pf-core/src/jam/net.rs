@@ -2,11 +2,11 @@
 //! to the room or to its Google Drive (today's `fetchBlob`, `upload` and `drive-upload.ts`), and the peak file of each
 //! file that lands (jam-next.md §2.5). Blocking: the app runs each on a thread of its own and gives the answer back.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -24,26 +24,30 @@ const UPLOAD_IDLE: Duration = Duration::from_secs(180);
 /// Google's resumable upload takes pieces of a multiple of 256 KiB: 5 MiB, as today's.
 const PIECE: u64 = 5 << 20;
 
-/// Transfers under way: key → (bytes so far, total or 0). A download is keyed by its blob, an upload by its file's path.
-static MOVING: Mutex<BTreeMap<String, (u64, u64)>> = Mutex::new(BTreeMap::new());
+/// How far one transfer is, written by its thread and read by the screen that started it (ADR-026's own feed for a
+/// fast value): no lock, no view model.
+#[derive(Debug)]
+pub struct Progress(AtomicU32);
 
-fn moving(key: &str, got: u64, total: u64) {
-    if let Ok(mut m) = MOVING.lock() {
-        m.insert(key.to_owned(), (got, total));
+impl Default for Progress {
+    fn default() -> Self {
+        Self(AtomicU32::new(f32::NAN.to_bits()))
     }
 }
 
-fn moved(key: &str) {
-    if let Ok(mut m) = MOVING.lock() {
-        m.remove(key);
+impl Progress {
+    fn set(&self, got: u64, total: u64) {
+        if total > 0 {
+            #[allow(clippy::cast_precision_loss)] // a progress bar
+            let p = (got as f32 / total as f32).min(1.0);
+            self.0.store(p.to_bits(), Ordering::Relaxed);
+        }
     }
-}
 
-/// How far a transfer is (0–1; none: not known), or `None` when it isn't running now (queued, or done).
-pub fn running(key: &str) -> Option<Option<f32>> {
-    let (got, total) = *MOVING.lock().ok()?.get(key)?;
-    #[allow(clippy::cast_precision_loss)] // a progress bar
-    Some((total > 0).then(|| (got as f32 / total as f32).min(1.0)))
+    /// 0–1; none: not known (yet).
+    pub fn get(&self) -> Option<f32> {
+        Some(f32::from_bits(self.0.load(Ordering::Relaxed))).filter(|p| !p.is_nan())
+    }
 }
 
 /// `idle`: the most one socket read or write may wait, so a stalled transfer's thread ends then too, not only its
@@ -63,10 +67,10 @@ fn agent(redirects: u32, idle: Duration) -> Agent {
 
 /// Runs a transfer the core asked for (`JamEvent::Fetch` or `Upload`) and gives its answer; `None` for any other event.
 /// `dir` is the jam folder, where the peak file of what landed goes.
-pub fn answer(e: JamEvent, dir: &Path) -> Option<JamCmd> {
+pub fn answer(e: JamEvent, dir: &Path, progress: &Arc<Progress>) -> Option<JamCmd> {
     match e {
         JamEvent::Fetch { file, part, to, url } => {
-            let got = fetch(&url, &part, &to);
+            let got = fetch_idle(&url, &part, &to, idle::IDLE, progress);
             let ok = got.is_ok();
             if ok {
                 write_peaks(&to, dir, &file.blob);
@@ -80,14 +84,11 @@ pub fn answer(e: JamEvent, dir: &Path) -> Option<JamCmd> {
             out, drive, path, url, ..
         } => {
             let p = path.clone();
-            let key = path.to_string_lossy().into_owned();
-            let k = key.clone();
-            moving(&key, 0, 0);
+            let progress = Arc::clone(progress);
             let result = idle::watch(UPLOAD_IDLE, move || match drive {
-                Some(session) => drive_put(&session, &p),
-                None => post(&url, &p, &k),
+                Some(session) => drive_put(&session, &p, &progress),
+                None => post(&url, &p, &progress),
             });
-            moved(&key);
             // the blob it lands as (a Drive file's id: a move's cached file is renamed to it)
             if let Ok(id) = &result {
                 write_peaks(&path, dir, id);
@@ -111,25 +112,20 @@ fn text_of(res: &mut Response<ureq::Body>, key: &str) -> Option<String> {
 /// GET `url` into `part`, then renamed to `to`; a failure leaves neither. Gives up when nothing arrives for
 /// [`idle::IDLE`].
 pub fn fetch(url: &str, part: &Path, to: &Path) -> Result<(), String> {
-    fetch_idle(url, part, to, idle::IDLE)
+    fetch_idle(url, part, to, idle::IDLE, &Arc::default())
 }
 
-fn fetch_idle(url: &str, part: &Path, to: &Path, quiet: Duration) -> Result<(), String> {
+fn fetch_idle(url: &str, part: &Path, to: &Path, quiet: Duration, progress: &Arc<Progress>) -> Result<(), String> {
     let (u, p, t) = (url.to_owned(), part.to_owned(), to.to_owned());
-    let r = idle::watch(quiet, move || fetch_now(&u, &p, &t, quiet));
-    moved(&blob_of(to));
+    let progress = Arc::clone(progress);
+    let r = idle::watch(quiet, move || fetch_now(&u, &p, &t, quiet, &progress));
     if r.is_err() {
         let _ = fs::remove_file(part); // a stalled read may still be blocked: its half-file goes now
     }
     r
 }
 
-fn blob_of(to: &Path) -> String {
-    to.file_stem()
-        .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
-}
-
-fn fetch_now(url: &str, part: &Path, to: &Path, quiet: Duration) -> Result<(), String> {
+fn fetch_now(url: &str, part: &Path, to: &Path, quiet: Duration, progress: &Progress) -> Result<(), String> {
     let mut res = agent(10, quiet).get(url).call().map_err(|e| match e {
         ureq::Error::Timeout(_) => idle::STALLED.to_owned(), // the socket's own idle limit, the same words
         e => e.to_string(),
@@ -143,12 +139,11 @@ fn fetch_now(url: &str, part: &Path, to: &Path, quiet: Duration) -> Result<(), S
         .and_then(|()| File::create(part))
         .and_then(|mut f| {
             // the room's file is never past the Drive's cap
-            let key = blob_of(to);
             let total = res.body().content_length().unwrap_or(0);
             let mut at = 0u64;
             let mut tick = |n: usize| {
                 at += n as u64;
-                moving(&key, at, total);
+                progress.set(at, total);
             };
             io::copy(
                 &mut Counting(res.body_mut().with_config().limit(DRIVE_MAX as u64).reader(), &mut tick),
@@ -185,11 +180,11 @@ pub fn fetch_bytes(url: &str, max: u64) -> Result<Vec<u8>, String> {
 }
 
 /// POST the file's bytes to the room (a bare body: no Content-Type), its blob or the room's words.
-fn post(url: &str, path: &Path, key: &str) -> Result<String, String> {
+fn post(url: &str, path: &Path, progress: &Arc<Progress>) -> Result<String, String> {
     let f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
     let len = f.metadata().map_err(|e| format!("The file can't be read: {e}"))?.len();
-    moving(key, 0, len);
-    post_blob(url, f, len, |n| moving(key, n, len))
+    progress.set(0, len);
+    post_blob(url, f, len, |n| progress.set(n, len))
 }
 
 /// POST `len` bytes read from `body` to the room's `jam/<ticket>` (a chat file's: the room posts its message when they
@@ -277,7 +272,7 @@ impl<R: Read> Read for Counting<'_, R> {
 /// PUT the file to the room's Google Drive session, [`PIECE`] at a time (each answered 308 with how much Google has,
 /// the last with the file's metadata): the Drive file's id. It asks Google first how much the session has (a
 /// retry's session: the last try may have sent some, or all of it), so a retry resumes rather than starts a file.
-fn drive_put(session: &str, path: &Path) -> Result<String, String> {
+fn drive_put(session: &str, path: &Path, progress: &Progress) -> Result<String, String> {
     let mut f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
     let total = f.metadata().map_err(|e| e.to_string())?.len();
     let agent = agent(0, UPLOAD_IDLE); // a 308 here means "more to send", never a redirect
@@ -296,11 +291,18 @@ fn drive_put(session: &str, path: &Path) -> Result<String, String> {
             format!("bytes {at}-{}/{total}", at + n as u64 - 1)
         };
         ask = false;
+        let mut sent = at;
         let mut res = agent
             .put(session)
             .header("Content-Range", &range)
             .header("Content-Length", n.to_string())
-            .send(ureq::SendBody::from_reader(&mut idle::Beating(&buf[..n])))
+            .send(ureq::SendBody::from_reader(&mut Counting(
+                idle::Beating(&buf[..n]),
+                &mut |k| {
+                    sent += k as u64;
+                    progress.set(sent, total);
+                },
+            )))
             .map_err(|_| "Couldn't reach Google Drive.".to_owned())?;
         if res.status().as_u16() == 308 {
             let has = res
@@ -489,6 +491,7 @@ mod tests {
                 url,
             },
             &dir,
+            &Arc::default(),
         );
         assert_eq!(
             cmd,
@@ -521,6 +524,7 @@ mod tests {
                 url,
             },
             &dir,
+            &Arc::default(),
         );
         t.join().unwrap();
         assert_eq!(
@@ -550,7 +554,7 @@ mod tests {
             url,
         };
         let (url, t) = serve("200 OK", "", br#"{"blob":"B9"}"#.to_vec());
-        let cmd = answer(up(format!("{url}/room/x/jam/tk")), &dir);
+        let cmd = answer(up(format!("{url}/room/x/jam/tk")), &dir, &Arc::default());
         assert_eq!(
             cmd,
             Some(JamCmd::Uploaded {
@@ -572,7 +576,7 @@ mod tests {
             "",
             br#"{"error":"The room is full (200 MB)."}"#.to_vec(),
         );
-        let cmd = answer(up(url), &dir);
+        let cmd = answer(up(url), &dir, &Arc::default());
         t.join().unwrap();
         let err = Err("The room is full (200 MB).".into());
         assert_eq!(cmd, Some(JamCmd::Uploaded { out: 7, result: err }));
@@ -595,7 +599,7 @@ mod tests {
         let dir = folder("stall");
         let (part, to) = (dir.join("x.part"), dir.join("x"));
         let at = std::time::Instant::now();
-        let r = fetch_idle(&url, &part, &to, Duration::from_millis(400));
+        let r = fetch_idle(&url, &part, &to, Duration::from_millis(400), &Arc::default());
         assert_eq!(r, Err(idle::STALLED.to_owned()));
         assert!(at.elapsed() < Duration::from_secs(2));
         assert!(!part.exists() && !to.exists());
@@ -647,7 +651,7 @@ mod tests {
             url: "http://unused".into(),
         };
         assert_eq!(
-            answer(e, &dir),
+            answer(e, &dir, &Arc::default()),
             Some(JamCmd::Uploaded {
                 out: 3,
                 result: Ok("drive_1".into())
@@ -680,7 +684,10 @@ mod tests {
         let path = dir.join("t.flac");
         fs::write(&path, b"audio").unwrap();
         let (session, _t) = serve("404 Not Found", "", vec![]);
-        assert_eq!(drive_put(&session, &path), Err(SESSION_GONE.into()));
+        assert_eq!(
+            drive_put(&session, &path, &Progress::default()),
+            Err(SESSION_GONE.into())
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

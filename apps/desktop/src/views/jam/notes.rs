@@ -33,6 +33,8 @@ pub(super) enum Mode {
     /// A new note at the playhead (or the cycle's range).
     #[default]
     New,
+    /// A new note where the ruler was asked for one: song samples and length.
+    At(f64, f64),
     Reply(Value),
     Edit(Value),
     /// A marker's new name.
@@ -115,6 +117,15 @@ impl JamView {
         cx.notify();
     }
 
+    /// N or a menu's "Add note": the Notes panel with its box focused, for `span` (else the cycle or the playhead).
+    pub(super) fn compose_note(&mut self, span: Option<(f64, f64)>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return;
+        }
+        self.side = Side::Notes;
+        self.set_mode(span.map_or(Mode::New, |(at, len)| Mode::At(at, len)), "", window, cx);
+    }
+
     /// Enter in the note box.
     pub(super) fn note_submit(&mut self, text: &str, cx: &mut Context<Self>) {
         let text = text.trim();
@@ -122,11 +133,12 @@ impl JamView {
             return;
         }
         let op = match std::mem::take(&mut self.nt.mode) {
-            Mode::New => {
-                // the cycle's range when it is on, else the playhead
-                let (at, len) = match self.cycle.filter(|_| self.cycle_on) {
-                    Some((a, b)) => (a, (b - a).max(0.0)),
-                    None => (self.now(), 0.0),
+            mode @ (Mode::New | Mode::At(..)) => {
+                // where it was asked for, else the cycle's range when it is on, else the playhead
+                let (at, len) = match (mode, self.cycle.filter(|_| self.cycle_on)) {
+                    (Mode::At(at, len), _) => (at, len),
+                    (_, Some((a, b))) => (a, (b - a).max(0.0)),
+                    _ => (self.now(), 0.0),
                 };
                 let at = at.max(0.0).round();
                 let mut op = json!({ "do": "comment", "at": at, "text": text });
@@ -397,6 +409,7 @@ impl JamView {
         }
         let what = match &self.nt.mode {
             Mode::New => self.anchor().map(|_| "On the selected region"),
+            Mode::At(..) => Some("At the spot you picked"),
             Mode::Reply(_) => Some("Replying to a note"),
             Mode::Edit(_) => Some("Editing your note"),
             Mode::Rename(_) => Some("Naming the marker"),
