@@ -7,6 +7,8 @@ mod chat;
 mod demo;
 pub mod ears;
 mod frame;
+#[cfg(test)]
+mod harness;
 mod host;
 pub mod jam;
 mod join;
@@ -751,6 +753,7 @@ impl Shell {
         }
         if matches!(v.phase, Phase::Idle | Phase::Failed(_) | Phase::Removed(_)) {
             self.left_voice();
+            self.riff_drop(); // kicked, the room deleted or left: nothing keeps recording behind the join screen
             self.joining = None;
             self.current = None;
             self.entered = false;

@@ -1268,3 +1268,24 @@ async fn a_riff_asks_the_room_as_today_and_gets_its_ticket() {
     let e = core.events.recv().await.unwrap();
     assert!(matches!(e, pf_core::Event::FileTicket { id, .. } if id == "r1"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_lost_before_the_ticket_refuses_the_ask_so_the_app_can_retry() {
+    let (mut core, mut s) = joined(None).await;
+    core.commands
+        .send(Command::StoreRiff {
+            id: "r1".into(),
+            channel: "general".into(),
+            size: 5,
+            length: 1.0,
+            peaks: vec![0.5],
+        })
+        .unwrap();
+    assert_eq!(next_json(&mut s).await["do"], "riff");
+    drop(s); // the socket closes with no answer
+    let e = core.events.recv().await.unwrap();
+    assert!(
+        matches!(&e, pf_core::Event::FileRefused { id, .. } if id == "r1"),
+        "{e:?}"
+    );
+}
