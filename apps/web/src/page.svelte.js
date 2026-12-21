@@ -13,6 +13,10 @@ export const ui = $state({
   view: { kind: 'channel', name: '' }, // or { kind: 'dm', with: id }
   drawer: false,
   preview: '', // a voice channel picked in the drawer while out of a call (Voice tab)
+  call: false, // a computer's main column shows the call, not the conversation
+  ears: null, // the quick popover: { id, at: the clicked element's rect }
+  card: null, // the person whose card is open
+  rung: {}, // id -> when you last rang them
   typing: false, // the message box has the focus on a phone: tabs and voice bar hide for the keyboard
   update: false // a new version is up: the green "tap to reload" button
 });
@@ -93,4 +97,17 @@ export async function joinVoice(c) {
   if (session.address !== room) return; // switched rooms while the browser asked for the mic
   send('setVoice', c);
   ui.preview = '';
+  ui.call = true;
+}
+
+export function openEars(m, from) {
+  if (!m.isMe && m.voice) ui.ears = { id: m.id, at: from?.getBoundingClientRect() };
+}
+
+export function message(p) {
+  ui.card = null;
+  send('readDm', { with: p.id }); // opens the conversation
+  ui.view = { kind: 'dm', with: p.id };
+  ui.tab = 'chat';
+  ui.drawer = false;
 }

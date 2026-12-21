@@ -64,6 +64,8 @@ pub(crate) struct Media {
     watchers: Vec<u32>,
     /// Each connected friend's `(round trip ms, the loss they report on our audio 0 to 1)`, from `getStats` every [`STATS`].
     links: Vec<(u32, u32, f64)>,
+    /// Each connected friend's `(id, voice, instrument)` audio level now (0 to 1, before your fader), for the meters.
+    levels: Vec<(u32, f64, f64)>,
     /// A friend keeps losing our audio (pf-core's rule) and the Audio quality the hint is for.
     losing: bool,
     quality: AudioQuality,
@@ -196,6 +198,11 @@ impl Handle {
     /// `(member id, round trip ms, loss on our audio)` per connected friend.
     pub(crate) fn links(&self) -> Vec<(u32, u32, f64)> {
         self.media.borrow().links.clone()
+    }
+
+    /// `(member id, voice level, instrument level)` per connected friend, read every tick.
+    pub(crate) fn levels(&self) -> Vec<(u32, f64, f64)> {
+        self.media.borrow().levels.clone()
     }
 
     /// The open mic, for the mixer's graph to listen to.
@@ -823,12 +830,27 @@ impl Calls {
                 Some(RtcRtpTransceiverDirection::Recvonly | RtcRtpTransceiverDirection::Sendrecv)
             )
         };
+        let mut levels = Vec::new();
         for (id, peer) in &self.peers {
             if peer.pc.connection_state() != RtcPeerConnectionState::Connected {
                 continue;
             }
             now[0].push(id.clone());
-            if peer.pc.get_receivers().iter().any(|r| speaking(&r.unchecked_into())) {
+            let instrument = self
+                .playing
+                .iter()
+                .find(|p| p.from == *id && p.kind == Kind::Instrument);
+            let (mut voice, mut played) = (0.0f64, 0.0f64);
+            for r in peer.pc.get_receivers().iter() {
+                let r: RtcRtpReceiver = r.unchecked_into();
+                if instrument.is_some_and(|p| p.stream.get_track_by_id(&r.track().id()).is_some()) {
+                    played = played.max(level(&r));
+                } else {
+                    voice = voice.max(level(&r));
+                }
+            }
+            levels.push((id.0, voice, played));
+            if voice.max(played) > SPEAKING {
                 self.loud.insert(id.clone(), at);
             }
             if peer.kinds.contains(&Kind::Instrument) {
@@ -867,7 +889,7 @@ impl Calls {
             v.sort();
         }
         let mut media = self.media.borrow_mut();
-        (media.cams, media.shares) = (cams, shares);
+        (media.cams, media.shares, media.levels) = (cams, shares, levels);
         drop(media);
         if now != self.shown {
             self.shown.clone_from(&now);
@@ -1280,9 +1302,9 @@ fn adjust(sender: &RtcRtpSender, change: impl FnOnce(&RtcRtpEncodingParameters, 
     });
 }
 
-/// Whether a receiver's newest audio source is loud enough (an unstable web-sys API: read as properties; a browser
-/// without it never lights a ring).
-fn speaking(receiver: &RtcRtpReceiver) -> bool {
+/// A receiver's newest audio level, 0 to 1 (an unstable web-sys API: read as properties; a browser without it reads 0,
+/// so it never lights a ring).
+fn level(receiver: &RtcRtpReceiver) -> f64 {
     let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &k.into()).ok();
     let Some(sources) = js_sys::Reflect::apply(
         &get(receiver, "getSynchronizationSources")
@@ -1292,12 +1314,10 @@ fn speaking(receiver: &RtcRtpReceiver) -> bool {
         &js_sys::Array::new(),
     )
     .ok() else {
-        return false;
+        return 0.0;
     };
     let src = js_sys::Array::from(&sources).get(0);
-    get(&src, "audioLevel")
-        .and_then(|l| l.as_f64())
-        .is_some_and(|l| l > SPEAKING)
+    get(&src, "audioLevel").and_then(|l| l.as_f64()).unwrap_or(0.0)
 }
 
 /// pf-rtc's `Quality::voice_bps` in voice mode, or at the music rate with Max everything (`instrument_bps`).

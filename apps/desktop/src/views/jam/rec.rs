@@ -30,6 +30,7 @@ const REC: u32 = 0x00f3_8ba8;
 /// How long the room has to give the lock, and the engine to close a take's files.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const DONE_WAIT: Duration = Duration::from_secs(15);
+const NO_ENGINE: &str = "Recording needs the audio engine, and it isn't running now.";
 /// An armed strip this long silent says No signal (today's 3 s).
 const QUIET: Duration = Duration::from_secs(3);
 /// Its level under this (RMS, about −60 dBFS) is silence.
@@ -128,6 +129,29 @@ struct Take {
     done: bool,
     /// Its dry copy (it lands with the take, by the take's id).
     dry: bool,
+}
+
+/// What a take under way does this tick.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Still going, or the song stopped meanwhile: Stop ends it.
+    Wait,
+    /// Cut short (#1227, #1245) while the song plays on: into new files, held by the engine until the device is
+    /// back. Each piece lands where it was played, a punch's up to its punch-out.
+    GoOn,
+    /// Its punch-out came.
+    Over,
+}
+
+/// `ended`: every file of the take is closed. `up`: the engine it plays on still runs; not, the next
+/// `engine_check` stops the song and the take, and a new piece would never record (#1281).
+fn next(ended: bool, playing: bool, up: bool, until: Option<f64>, now: f64) -> Next {
+    match until {
+        _ if !ended || (playing && !up) => Next::Wait,
+        _ if playing && until.is_none_or(|u| now < u) => Next::GoOn,
+        Some(_) => Next::Over,
+        None => Next::Wait,
+    }
 }
 
 impl Rec {
@@ -279,7 +303,7 @@ impl JamView {
     fn rec_start(&mut self, cx: &mut Context<Self>) {
         let say = |s: &mut Self, m: &str| s.status = Some(m.to_owned());
         if !self.player.can_record() {
-            return say(self, "Recording needs the audio engine.");
+            return say(self, NO_ENGINE);
         }
         if self.read_only() {
             return say(self, "Offline: recording waits for the room.");
@@ -347,6 +371,11 @@ impl JamView {
             self.send(JamCmd::Unlock);
             return Phase::Idle;
         };
+        if !self.player.can_record() {
+            self.status = Some(NO_ENGINE.into()); // it stopped while we waited for the lock
+            self.send(JamCmd::Unlock);
+            return Phase::Idle;
+        }
         let span = |(start, end)| Span { start, end };
         let t = Transport {
             now: self.now(),
@@ -564,13 +593,15 @@ impl JamView {
             Phase::Recording { mut takes, until, cut } => {
                 self.rec_landed(&mut takes);
                 let ended = !takes.is_empty() && takes.iter().all(|t| t.done);
-                // cut short (#1227, #1245): the song plays on, so the take goes on into new files, held by the engine
-                // until the device is back; each piece lands where it was played, a punch's up to its punch-out.
-                // Not after an engine that died since this tick's check: the next stops the song and the take (#1281)
-                let cut_short =
-                    self.transport.playing() && !self.player.engine_down() && until.is_none_or(|u| self.now() < u);
-                match (ended, cut_short, self.song.clone(), self.dir.clone()) {
-                    (true, true, Some(song), Some(dir)) => {
+                let next = next(
+                    ended,
+                    self.transport.playing(),
+                    self.player.engine_up(),
+                    until,
+                    self.now(),
+                );
+                match (next, self.song.clone(), self.dir.clone()) {
+                    (Next::GoOn, Some(song), Some(dir)) => {
                         // a strip's pieces onto a new track all land on the one its first made
                         let after: Vec<(String, String)> = takes
                             .iter()
@@ -583,11 +614,11 @@ impl JamView {
                         self.player.record(true, until);
                         Phase::Recording { takes, until, cut }
                     }
-                    (true, false, ..) if until.is_some() => {
+                    (Next::Over, ..) => {
                         self.send(JamCmd::Unlock);
                         Phase::Idle
                     }
-                    _ => Phase::Recording { takes, until, cut }, // still going, or stopped meanwhile: Stop ends it
+                    _ => Phase::Recording { takes, until, cut },
                 }
             }
             Phase::Stopping { mut takes, since } => {
@@ -972,6 +1003,19 @@ fn late_why(s: &StripVm) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_take_cut_short_goes_on_only_on_an_engine_that_still_runs() {
+        use super::{Next, next};
+        for until in [None, Some(100.0)] {
+            assert_eq!(next(true, true, true, until, 50.0), Next::GoOn, "the device closed");
+            assert_eq!(next(true, true, false, until, 50.0), Next::Wait, "the engine died");
+            assert_eq!(next(false, true, true, until, 50.0), Next::Wait, "still going");
+        }
+        assert_eq!(next(true, true, true, Some(100.0), 100.0), Next::Over, "the punch-out");
+        assert_eq!(next(true, false, true, Some(100.0), 50.0), Next::Over);
+        assert_eq!(next(true, false, true, None, 50.0), Next::Wait, "Stop ends it");
+    }
 
     #[test]
     fn no_signal_shows_after_3_s_of_silence_and_clears_on_signal() {

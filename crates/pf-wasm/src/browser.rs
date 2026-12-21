@@ -435,6 +435,12 @@ impl App {
         serde_json::to_string(&self.calls.links()).unwrap_or_default()
     }
 
+    /// Each connected friend's `[id, voice level, instrument level]` (0 to 1) now, as JSON.
+    #[wasm_bindgen(js_name = friendLevels)]
+    pub fn friend_levels(&self) -> String {
+        serde_json::to_string(&self.calls.levels()).unwrap_or_default()
+    }
+
     /// iPhone: friends from the loudspeaker (Web Audio, `true`) or the earpiece (an `<audio>` each).
     #[wasm_bindgen(js_name = setSpeaker)]
     pub fn set_speaker(&self, on: bool) {

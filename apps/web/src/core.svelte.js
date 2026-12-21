@@ -429,6 +429,8 @@ export const shareWatchers = () => app?.watchers() ?? [];
 export const shareOf = (id) => app.share(id);
 /** The packet-loss hint ('' while none) and each friend's [id, round trip ms, loss] from getStats (pf-wasm polls every 2 s). */
 export const lossHint = () => app?.lossHint() ?? '';
+// { id: [voice, instrument] } levels now, 0 to 1 (the popover's meters)
+export const friendLevels = () => Object.fromEntries(JSON.parse(app?.friendLevels() || '[]').map(([id, v, i]) => [id, [v, i]]));
 export const linkStats = () => JSON.parse(app?.linkStats() || '[]');
 export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);

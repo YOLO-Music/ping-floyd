@@ -141,7 +141,7 @@ fn exclusive_loop() {
 fn asio_loop() {
     let name = env("PF_TEST_ASIO", "Voicemeeter Virtual ASIO");
     // Only this driver is loaded: listing them all would load the owner's interface too.
-    let info = super::asio::listed(&name).unwrap();
+    let info = listed_at_48k(&name);
     assert!(!info.buffer_sizes.is_empty(), "{info:#?}");
     for &size in &info.buffer_sizes {
         run(
@@ -152,6 +152,13 @@ fn asio_loop() {
             },
         );
     }
+}
+
+/// ASIO driver `name` alone; never one at another rate, as opening it at 48 kHz would leave it there.
+fn listed_at_48k(name: &str) -> DeviceInfo {
+    let (info, rate) = super::asio::listed(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert!((rate - 48_000.0).abs() < 1.0, "{name} runs at {rate} Hz: left alone");
+    info
 }
 
 /// Windows audio while another app holds the device at 256 frames.
@@ -190,13 +197,18 @@ fn a_period_another_app_locked_is_opened_at_that_period() {
         inputs: 1,
         outputs: 0,
     };
-    let open = |error: Error, current: Option<BufferSize>| {
+    let busy = Locked(Error::DeviceBusy);
+    let open = |error: Error, current: Option<BufferSize>, exclusive_first: bool| {
         let backend = Locked(error);
-        let tries = [Attempt {
-            backend: &backend,
+        let attempt = |backend| Attempt {
+            backend,
             config,
             must_run_clean: false,
-        }];
+        };
+        let mut tries = vec![attempt(&backend)];
+        if exclusive_first {
+            tries.insert(0, attempt(&busy));
+        }
         let mut make = || -> Box<dyn AudioCallback> {
             Box::new(Count {
                 calls: Arc::default(),
@@ -206,14 +218,22 @@ fn a_period_another_app_locked_is_opened_at_that_period() {
         super::open_or_at_current(&DeviceId("mic".into()), &tries, &mut make, &|_| {}, &|| current)
     };
     let locked: Error = ::windows::core::Error::from(AUDCLNT_E_ENGINE_PERIODICITY_LOCKED).into();
-    let o = open(locked.clone(), Some(BufferSize::F256)).unwrap();
+    let o = open(locked.clone(), Some(BufferSize::F256), false).unwrap();
     assert_eq!(o.config.buffer, BufferSize::F256, "what it runs at");
-    assert!(o.refused.is_some(), "and why not as asked");
+    assert_eq!(o.refused, None, "exclusive was never tried: nothing to say of it");
+    let o = open(locked.clone(), Some(BufferSize::F256), true).unwrap();
+    assert_eq!(o.refused, Some(Error::DeviceBusy.to_string()), "exclusive's own reason");
     for current in [None, Some(BufferSize::F128)] {
-        assert!(matches!(open(locked.clone(), current), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            open(locked.clone(), current, false),
+            Err(Error::Unsupported(_))
+        ));
     }
     assert!(
-        matches!(open(Error::DeviceBusy, Some(BufferSize::F256)), Err(Error::DeviceBusy)),
+        matches!(
+            open(Error::DeviceBusy, Some(BufferSize::F256), false),
+            Err(Error::DeviceBusy)
+        ),
         "only a refused period is tried again"
     );
 }
@@ -236,23 +256,16 @@ impl AudioCallback for Times {
 
 /// #934's real-hardware numbers, silence only: `PF_HW_API` is `asio`, `shared` or `exclusive`, `PF_HW_DEVICE` a
 /// part of the name (the driver's whole name for ASIO), `PF_HW_FRAMES` one size (default: each listed),
-/// `PF_HW_SECONDS` how long each runs.
+/// `PF_HW_SECONDS` how long each runs. Fails if nothing ran, and on an ASIO driver at another rate than 48 kHz.
 #[test]
 #[ignore = "takes a real interface: ask its owner first"]
 fn hardware_soak() {
-    let Ok(name) = std::env::var("PF_HW_DEVICE") else {
-        return;
-    };
+    let name = env("PF_HW_DEVICE", "");
+    assert!(!name.is_empty(), "set PF_HW_DEVICE"); // empty would match, and take over, every device
     let seconds: u64 = env("PF_HW_SECONDS", "10").parse().unwrap();
     let api = env("PF_HW_API", "asio");
     let (backend, devices): (Box<dyn Backend>, Vec<DeviceInfo>) = if api == "asio" {
-        (
-            Box::new(super::Asio),
-            super::asio::listed(&name)
-                .inspect_err(|e| eprintln!("RESULT asio {name}: not listed: {e}"))
-                .into_iter()
-                .collect(),
-        )
+        (Box::new(super::Asio), vec![listed_at_48k(&name)])
     } else {
         let mode = if api == "shared" {
             WasapiMode::Shared
@@ -267,6 +280,7 @@ fn hardware_soak() {
         )
     };
     let only = std::env::var("PF_HW_FRAMES").ok().and_then(|f| f.parse::<u32>().ok());
+    let mut ran = 0;
     for d in devices {
         eprintln!(
             "DEVICE {api} {}: {} in / {} out, rates {:?}, sizes {:?}",
@@ -277,12 +291,13 @@ fn hardware_soak() {
             None => d.buffer_sizes.clone(),
         };
         for buffer in sizes {
-            soak(backend.as_ref(), &d, buffer, seconds);
+            ran += u32::from(soak(backend.as_ref(), &d, buffer, seconds));
         }
     }
+    assert!(ran > 0, "no {api} stream opened on {name:?}");
 }
 
-fn soak(backend: &dyn Backend, d: &DeviceInfo, buffer: BufferSize, seconds: u64) {
+fn soak(backend: &dyn Backend, d: &DeviceInfo, buffer: BufferSize, seconds: u64) -> bool {
     let config = StreamConfig {
         sample_rate: SampleRate::ENGINE,
         buffer,
@@ -301,7 +316,10 @@ fn soak(backend: &dyn Backend, d: &DeviceInfo, buffer: BufferSize, seconds: u64)
     };
     let stream = match backend.open(&d.id, config, Box::new(times)) {
         Ok(s) => s,
-        Err(e) => return eprintln!("RESULT {what}: didn't open: {e:?}"),
+        Err(e) => {
+            eprintln!("RESULT {what}: didn't open: {e:?}");
+            return false;
+        }
     };
     let (mut ended, mut starting) = (None, 0);
     while start.elapsed() < Duration::from_secs(seconds) && ended.is_none() {
@@ -344,6 +362,7 @@ fn soak(backend: &dyn Backend, d: &DeviceInfo, buffer: BufferSize, seconds: u64)
         q(0.999),
         q(1.0),
     );
+    true
 }
 
 /// Whatever period Windows holds the endpoint at for a first stream, a second one at another still opens.
