@@ -17,7 +17,7 @@ use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, evict, part_file, pe
 use crate::jam::js::{get, list, num, same, str_of};
 use crate::jam::pass::{FileRef, Pass, files_of, take_place};
 use crate::jam::record;
-use crate::jam::rules::EXTS;
+use crate::jam::rules::{EXTS, LANES};
 use crate::jam::take::{Refusal, Sidecar, classify, next_try, placement};
 use crate::jam::vm::{MovingVm, TransferVm};
 
@@ -428,11 +428,15 @@ impl JamState {
             });
             return self.send_bytes(&ticket, drive, fx);
         }
+        let into = self.over_take(r, track.as_ref());
         let mut f = json!({ "t": "jam", "do": "upload", "song": r.payload["song"], "req": self.req });
         if let (Some(f), Some(m)) = (f.as_object_mut(), r.payload["msg"].as_object()) {
             f.extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));
             if let Some(t) = track {
                 f.insert("track".into(), t);
+            }
+            if let Some(into) = into {
+                f.insert("into".into(), into);
             }
         }
         fx.send.push(f);
@@ -619,6 +623,39 @@ impl JamState {
     /// Where a piece after a reopen goes (`join`: the take before it, onto a new track): that take's track once the
     /// room shows it. `None`: wait (that take is still on its way, or the room hasn't shown it yet); `Some(None)`: a
     /// new track of its own (that take never landed, or its track is gone).
+    /// Recording over a take (Logic's take folder; today's `overTake`): the clip on its track the take overlaps most, in
+    /// the open song as it is now, whose folder its passes join. None: a clip of its own (also when the folder is full).
+    fn over_take(&self, r: &crate::jam::db::OutRow, joined: Option<&Value>) -> Option<Value> {
+        let msg = &r.payload["msg"];
+        str_of(&r.payload, "take")?;
+        let track = joined.or_else(|| get(msg, "track"))?;
+        let song = (self.open.as_ref())
+            .filter(|o| Some(o.id.as_str()) == str_of(&r.payload, "song"))
+            .and_then(|o| o.shown.clone())?;
+        let span = |v: &Value| Some((v.get("start")?.as_f64()?, v.get("length")?.as_f64()?));
+        let lanes = list(msg, "lanes");
+        let passes: Vec<(f64, f64)> = if lanes.is_empty() {
+            span(msg).into_iter().collect()
+        } else {
+            lanes.iter().filter_map(span).collect()
+        };
+        let over = |c: &Value| {
+            let Some((start, length)) = span(c) else { return 0.0 };
+            (passes.iter())
+                .map(|p| ((p.0 + p.1).min(start + length) - p.0.max(start)).max(0.0))
+                .sum::<f64>()
+        };
+        let t = list(&song, "tracks").iter().find(|t| t.get("id") == Some(track))?;
+        let (best, _) = (list(t, "clips").iter())
+            .filter(|c| c.get("notes").is_none_or(Value::is_null))
+            .map(|c| (c, over(c)))
+            .filter(|c| c.1 > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        #[allow(clippy::cast_precision_loss)] // at most a folder's takes
+        let takes = (list(best, "lanes").len().max(1) + passes.len()) as f64;
+        (takes <= LANES).then(|| best.get("id").cloned()).flatten()
+    }
+
     #[allow(clippy::option_option)] // three answers: wait, a new track, or that one
     fn join_track(
         &mut self,
