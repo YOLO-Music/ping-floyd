@@ -311,6 +311,12 @@ impl Shell {
                     )
                     .on_click(cx.listener(|s, _, _, _| s.toggle_deafen())),
                 );
+        } else {
+            // out of voice the mixer is opened from here (in voice, from the voice panel above)
+            row = row.child(
+                icon_btn("mixer", "sliders-vertical", "Mixer", None)
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx))),
+            );
         }
         row = row.child(
             icon_btn("user-settings", "settings", "User settings", None)

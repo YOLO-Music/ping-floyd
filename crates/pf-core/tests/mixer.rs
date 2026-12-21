@@ -114,6 +114,7 @@ fn faders_reach_six_db_or_eighteen_with_a_low_latency_strip_and_the_bottom_is_si
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
     let s = StripId(0);
+    second_mic(&mut m, &st); // a lone plain input has no fader
     let out = m.apply(C::Fader { strip: s, db: 12.0 }, &st);
     let EngineChange::Mix { strip: 0, mix } = out[0] else {
         panic!("{out:?}")
@@ -153,12 +154,14 @@ fn listen_and_solo_drive_the_monitor_and_are_never_saved() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
     let s = StripId(0);
+    second_mic(&mut m, &st); // a lone plain input has no Mute of its own
+    let saved = st.get("inputs");
     let out = m.apply(C::Listen { strip: s, on: true }, &st);
     assert!(out.contains(&EngineChange::Monitor {
         on: true,
         first_output: 0
     }));
-    assert!(st.get("inputs").is_none(), "Listen alone saves nothing");
+    assert_eq!(st.get("inputs"), saved, "Listen alone saves nothing");
     let out = m.apply(C::Listen { strip: s, on: false }, &st);
     assert!(out.contains(&EngineChange::Monitor {
         on: false,
@@ -2131,4 +2134,189 @@ fn a_starter_of_a_play_for_everyone_follows_it_too() {
     assert_eq!(m.vm().plays_for, PlaysFor::Everyone);
     m.apply(C::Together(false), &st);
     assert_eq!(m.vm().plays_for, PlaysFor::Me);
+}
+
+/// A second mic strip, so the first has a fader and Mute of its own.
+fn second_mic(m: &mut Mixer, st: &MemStorage) {
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: false,
+        },
+        st,
+    );
+}
+
+fn listed(m: &mut Mixer, st: &MemStorage, name: &str) {
+    m.apply(
+        C::Devices(vec![pf_core::AudioDevice {
+            id: "d".into(),
+            name: name.into(),
+            inputs: 2,
+            outputs: 2,
+            loopback: None,
+            default_output: true,
+        }]),
+        st,
+    );
+    m.apply(C::Device("d".into()), st);
+}
+
+#[test]
+fn a_lone_plain_input_stays_at_0_db_and_unmuted() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    assert!(m.vm().strips[0].lone);
+    assert!(m.apply(C::Fader { strip: s, db: -12.0 }, &st).is_empty());
+    assert!(m.apply(C::Mute { strip: s, on: true }, &st).is_empty());
+    second_mic(&mut m, &st);
+    assert!(!m.vm().strips[0].lone);
+    m.apply(C::Fader { strip: s, db: -12.0 }, &st);
+    m.apply(C::Mute { strip: s, on: true }, &st);
+    let other = m.vm().strips[1].id;
+    m.apply(C::Remove(other), &st);
+    let v = &m.vm().strips[0];
+    assert_eq!((v.fader_text.as_str(), v.mute), ("0.0 dB", false));
+}
+
+#[test]
+fn add_input_guesses_by_the_device_and_a_vocal_is_voice_until_it_has_an_amp() {
+    use pf_core::AddGuess;
+    for (name, guess) in [
+        ("Microphone (Webcam)", AddGuess::Voice),
+        ("Performer Mic", AddGuess::Voice),
+        ("Focusrite USB ASIO", AddGuess::Instrument),
+        ("Analogue 1 + 2", AddGuess::Instrument),
+        ("CABLE Output (VB-Audio Virtual Cable)", AddGuess::Daw),
+    ] {
+        let st = MemStorage::default();
+        let mut m = Mixer::load(&st);
+        listed(&mut m, &st, name);
+        assert_eq!(m.vm().add_guess, guess, "{name}");
+    }
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    listed(&mut m, &st, "Focusrite USB ASIO");
+    m.apply(C::Plugins(vec![fx("VST3-t3k", "TONE3000", "TONE3000")]), &st);
+    let out = m.apply(C::AddVocal, &st);
+    let v = &strips(&out)[1];
+    assert!(!v.instrument && v.gate.is_none(), "Low latency, sent with your voice");
+    let vm = m.vm();
+    assert_eq!(
+        (vm.strips[1].name.as_str(), vm.strips[1].low_latency, vm.strips[1].track),
+        ("Vocal", true, Track::Voice)
+    );
+    let amp = SlotAt {
+        strip: vm.strips[1].id,
+        slot: 0,
+    };
+    let out = m.apply(
+        C::Place {
+            at: amp,
+            uid: Some("VST3-t3k".into()),
+        },
+        &st,
+    );
+    assert!(strips(&out)[1].instrument, "an amp moves it to the instrument track");
+    let out = m.apply(C::Place { at: amp, uid: None }, &st);
+    assert!(!strips(&out)[1].instrument);
+}
+
+#[test]
+fn reset_strip_keeps_its_source_name_and_colour_and_a_take_refuses_reset_and_scenes() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::AddInput {
+            id: "if".into(),
+            label: "Scarlett 2i2".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    let s = m.vm().strips[1].id;
+    m.apply(
+        C::Name {
+            strip: s,
+            name: "Bass".into(),
+        },
+        &st,
+    );
+    m.apply(C::Fader { strip: s, db: -9.0 }, &st);
+    m.apply(C::Trim { strip: s, db: 6.0 }, &st);
+    m.apply(
+        C::Place {
+            at: SlotAt { strip: s, slot: 0 },
+            uid: Some("VST3-x".into()),
+        },
+        &st,
+    );
+    m.apply(
+        C::Scene(S::Save {
+            name: "A".into(),
+            at: 1,
+        }),
+        &st,
+    );
+    let scene = m.vm().scenes[0].id.clone();
+    m.apply(C::Taking(true), &st);
+    assert!(m.apply(C::ResetStrip(s), &st).is_empty());
+    assert!(m.apply(C::Scene(S::Load(scene)), &st).is_empty());
+    assert_eq!(m.vm().scene_status.as_deref(), Some("Stop the take first"));
+    m.apply(C::Taking(false), &st);
+    m.apply(C::ResetStrip(s), &st);
+    let v = &m.vm().strips[1];
+    assert_eq!(v.id, s);
+    assert_eq!(
+        (
+            v.name.as_str(),
+            v.source.as_str(),
+            v.fader_text.as_str(),
+            v.trim_text.as_str()
+        ),
+        ("Bass", "Scarlett 2i2", "0.0 dB", "0.0 dB")
+    );
+    assert!(v.slots.iter().all(|x| x.uid.is_none()), "a new, empty rack");
+}
+
+#[test]
+fn hear_on_a_daw_strip_warns_of_feedback_into_its_cable_or_of_hearing_twice() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let device = |id: &str, name: &str, default_output| pf_core::AudioDevice {
+        id: id.into(),
+        name: name.into(),
+        inputs: 2,
+        outputs: 2,
+        loopback: None,
+        default_output,
+    };
+    let cable = device("c", "CABLE Output (VB-Audio Virtual Cable)", false);
+    for (output, warning) in [
+        (
+            "CABLE Input (VB-Audio Virtual Cable)",
+            Some("Feeds back: turn Hear off"),
+        ),
+        ("Speakers", None),
+    ] {
+        m.apply(C::Devices(vec![cable.clone(), device("o", output, true)]), &st);
+        if m.vm().strips.len() == 1 {
+            m.apply(C::AddDaw, &st);
+        }
+        let s = m.vm().strips[1].id;
+        m.apply(C::Listen { strip: s, on: true }, &st);
+        assert_eq!(m.vm().strips[1].hear_warning.as_deref(), warning, "{output}");
+    }
+    let s = m.vm().strips[1].id;
+    m.apply(
+        C::Name {
+            strip: s,
+            name: "x".repeat(30),
+        },
+        &st,
+    );
+    assert_eq!(m.vm().strips[1].name.len(), 24);
 }

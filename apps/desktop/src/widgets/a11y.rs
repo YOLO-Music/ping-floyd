@@ -82,7 +82,11 @@ pub struct Announcer {
 impl Announcer {
     /// Says `what`. The same words twice are said twice: a zero-width mark changes the text each time.
     pub fn say(&mut self, what: &str) {
-        self.unsaid = Some(what.into());
+        // appended: two before one draw must both be spoken
+        self.unsaid = Some(match self.unsaid.take() {
+            Some(earlier) => format!("{earlier} {what}"),
+            None => what.into(),
+        });
         self.flip = !self.flip;
         self.text = if self.flip {
             what.into()
@@ -287,6 +291,7 @@ mod tests {
         a.say("Saved");
         assert_ne!(first, a.text);
         assert_eq!(a.last(), "Saved");
+        assert_eq!(a.take_unsaid().as_deref(), Some("Saved Saved"), "neither lost");
     }
 
     #[test]

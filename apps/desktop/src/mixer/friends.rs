@@ -65,6 +65,13 @@ impl MixerWindow {
         let _ = self.link.commands.send(c); // the Store runs until quit
     }
 
+    /// The call's Mute: To call's lamp, and a lone plain input's.
+    pub(crate) fn toggle_call_mute(&mut self) {
+        let call = &self.friends.call;
+        let (muted, deafened) = (!call.muted, call.deafened);
+        self.to_core(Command::SetMic { muted, deafened });
+    }
+
     /// The top row: where friends play, Mute instr. and Deafen.
     fn friends_row(&self, cx: &mut Context<Self>) -> gpui::Div {
         let call = &self.friends.call;
