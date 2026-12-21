@@ -2,7 +2,7 @@
 //! follow), what the pointer is over, the gestures and the ops they send, the transport and the cycle. The view in
 //! `mod.rs` only draws this and forwards events, so everything here is unit-tested.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use pf_core::jam::edit::{Edge, trimmed};
@@ -473,12 +473,23 @@ pub struct Row {
     pub base: f32,
 }
 
-pub fn rows(song: &Song, size: TrackSize, open: &BTreeSet<String>) -> Vec<Row> {
-    let base = row_h(size);
+/// A track's key in a song's own heights (`Layout::tracks`).
+pub fn height_key(t: &Track) -> String {
+    t.id.to_string()
+}
+
+/// Today's clampHeight: a dragged height stays between S and twice XL.
+pub fn clamp_h(h: f32) -> u32 {
+    h.round().clamp(row_h(TrackSize::S), 2. * row_h(TrackSize::Xl)) as u32
+}
+
+/// The rows: each track's own height (`own`, dragged) else the song's size.
+pub fn rows(song: &Song, size: TrackSize, own: &BTreeMap<String, u32>, open: &BTreeSet<String>) -> Vec<Row> {
     let mut y = 0.0;
     song.tracks
         .iter()
         .map(|t| {
+            let base = own.get(&height_key(t)).map_or_else(|| row_h(size), |h| *h as f32);
             let lanes = t
                 .clips
                 .iter()
@@ -973,7 +984,10 @@ pub fn dellane_op(t: &Track, c: &Clip, k: usize) -> Value {
 
 /// Whether lane `k` of `c` is mine, by the song's `mine` list (today's canDelLane): its own file when it names a
 /// maker, else the clip.
-pub fn lane_mine(src: &Value, c: &Clip, k: usize) -> bool {
+pub fn lane_mine(src: &Value, c: &Clip, k: usize, admin: bool) -> bool {
+    if admin {
+        return true;
+    }
     let l = &c.raw["lanes"][k];
     let own = l.get("by").and_then(Value::as_str).is_some_and(|b| !b.is_empty());
     let x = if own { l.get("blob") } else { c.raw.get("id") };
@@ -1198,8 +1212,13 @@ mod tests {
             width: 2000.0,
         };
         let open = sel(&["20"]);
-        let r = rows(&s, TrackSize::M, &open);
+        let r = rows(&s, TrackSize::M, &BTreeMap::new(), &open);
         assert_eq!(r[1].h, 96.0 + 2.0 * LANE_H);
+        // a track's own height beats the song's size, and is kept between S and twice XL
+        let own = BTreeMap::from([(height_key(&s.tracks[0]), 150)]);
+        let o = rows(&s, TrackSize::M, &own, &open);
+        assert_eq!((o[0].h, o[1].y), (150.0, 150.0));
+        assert_eq!((clamp_h(10.), clamp_h(9999.), clamp_h(120.4)), (56, 430, 120));
         let y = RULER_H + 50.0;
         assert_eq!(hit(&s, &g, &r, &open, 5.0, 2.0, 0.0), Hit::Cycle(2400.0));
         assert_eq!(hit(&s, &g, &r, &open, 5.0, 18.0, 0.0), Hit::Punch(2400.0));
@@ -1291,7 +1310,7 @@ mod tests {
         let mut kinds = s.clone();
         kinds.tracks[1].instrument = true;
         assert!(ops_of(&kinds, &d, false).unwrap_err().contains("instrument"));
-        let rows = rows(&s, TrackSize::M, &BTreeSet::new());
+        let rows = rows(&s, TrackSize::M, &BTreeMap::new(), &BTreeSet::new());
         assert_eq!(
             (row_at(&rows, 10.0), row_at(&rows, rows[1].y + 5.0), row_at(&rows, 1e6)),
             (0, 1, 1)
@@ -1410,7 +1429,7 @@ mod tests {
     #[test]
     fn a_marquee_picks_what_it_touches_and_a_paste_keeps_the_gaps() {
         let s = song();
-        let r = rows(&s, TrackSize::M, &BTreeSet::new());
+        let r = rows(&s, TrackSize::M, &BTreeMap::new(), &BTreeSet::new());
         // bar 2 to bar 2.5 over the first track only: clip 10
         assert_eq!(marquee(&s, &r, (100_000.0, 140_000.0), (10.0, 50.0)), sel(&["10"]));
         // both tracks, bar 1 to bar 3: everything
@@ -1505,8 +1524,12 @@ mod tests {
         }] }] });
         let s = Song::from_json(&song);
         let cs = &s.tracks[0].clips;
-        assert!(!lane_mine(&song, &cs[0], 0) && lane_mine(&song, &cs[0], 1));
-        assert!(lane_mine(&song, &cs[1], 0), "a lane without a maker is the clip's");
+        assert!(!lane_mine(&song, &cs[0], 0, false) && lane_mine(&song, &cs[0], 1, false));
+        assert!(lane_mine(&song, &cs[0], 0, true), "an admin deletes any lane");
+        assert!(
+            lane_mine(&song, &cs[1], 0, false),
+            "a lane without a maker is the clip's"
+        );
         assert_eq!(
             dellane_op(&s.tracks[0], &cs[0], 1),
             json!({"do": "dellane", "track": 1, "clip": 5, "lane": 1})
