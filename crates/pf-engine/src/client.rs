@@ -585,6 +585,15 @@ fn fits(strips: &[StripSpec]) -> Result<(), String> {
 }
 
 impl State {
+    /// [`Shared::device`] for an engine that starts now.
+    fn device_at_start(&self) -> u32 {
+        if self.device.is_some() {
+            DEVICE_OPENING
+        } else {
+            DEVICE_CLOSED
+        }
+    }
+
     /// Refuses what the engine couldn't take again after a restart.
     fn admits(&self, request: &Request) -> Result<(), String> {
         match request {
@@ -865,12 +874,7 @@ impl Supervisor {
                 let mut g = lock(&self.inner);
                 let mut stdin = child.stdin.take().map(BufWriter::new);
                 // the last engine's device died with it; this one is told to open its own just below
-                let device = if g.state.device.is_some() {
-                    DEVICE_OPENING
-                } else {
-                    DEVICE_CLOSED
-                };
-                self.shared.device.store(device, Release);
+                self.shared.device.store(g.state.device_at_start(), Release);
                 if let Some(pipe) = &mut stdin {
                     for request in g.state.requests() {
                         let _ = wire::write(pipe, &request);
