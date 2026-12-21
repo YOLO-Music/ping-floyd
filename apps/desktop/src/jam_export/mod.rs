@@ -388,6 +388,7 @@ impl Render for ExportPopover {
         let status = self.status_line(cx);
         div()
             .id("export-pop")
+            .occlude() // over the lanes: a click on it must not seek or select under it
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label("Export")

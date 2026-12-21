@@ -3,12 +3,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::TestAppContext;
+use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+use pf_core::Phase;
 use pf_core::jam::storage::Meter;
 use pf_core::jam::vm::{JamVm, SongVm, TransferVm};
 use serde_json::{Value, json};
 
+use super::RULER_H;
 use super::rec::ArmNext;
+use crate::views::Pane;
 use crate::views::harness::{Harness, shell};
 
 fn open(tracks: &Value) -> JamVm {
@@ -114,6 +117,36 @@ fn every_loop_and_punch_bar_typed_counts(cx: &mut TestAppContext) {
             });
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn a_click_on_exports_popover_does_not_seek_the_song_under_it(cx: &mut TestAppContext) {
+    let h = shell("jam-export-click", false, cx);
+    h.room.send_modify(|r| r.phase = Phase::Joined);
+    cx.run_until_parked();
+    set(&h, open(&json!([track(1, "ann")])), cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.pane = Pane::Jam;
+            s.jam.update(cx, |j, cx| {
+                j.dir = Some(std::env::temp_dir());
+                j.toggle_export(cx);
+                assert!(j.export.is_some());
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let at = h
+        .window
+        .update(cx, |s, _, cx| s.jam.read(cx).bounds.get().origin)
+        .unwrap();
+    let mut v = VisualTestContext::from_window(h.window.into(), cx);
+    v.update(|w, _| w.refresh()); // drawn, so the popover can be hit
+    v.run_until_parked();
+    v.simulate_click(at + point(px(200.), px(RULER_H + 20.)), Modifiers::default());
+    v.run_until_parked();
+    let pos = h.window.update(cx, |s, _, cx| s.jam.read(cx).transport.pos).unwrap();
+    assert!(pos.abs() < 1.0, "the playhead moved to {pos}");
 }
 
 #[gpui::test]
