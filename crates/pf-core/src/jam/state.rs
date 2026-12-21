@@ -20,7 +20,7 @@ use super::engine::{EngineCmd, TrackPlan, patch, plan};
 use super::files::{Prefetch, cache_file, dry_file};
 use super::js::{deep_eq, get, has, list, n, nan, same, str_of};
 use super::news::{self, News};
-use super::pass::{FileRef, Pass};
+use super::pass::{FileRef, Pass, files_of};
 use super::rules::{Caps, Lock, Me, Opts, clips_of, error_of, jam_batch, jam_change, over_limits};
 use super::storage::{self, Unused};
 use super::take::Sidecar;
@@ -1480,7 +1480,16 @@ impl JamState {
                     storage::unused(s, mine),
                 )
             });
+            let clips = (o.shown.iter())
+                .flat_map(|s| list(s, "tracks"))
+                .flat_map(|t| list(t, "clips"));
+            let coming = (clips.filter(|_| self.dir.is_some()))
+                .flat_map(files_of)
+                .map(|f| f.blob)
+                .filter(|b| !self.have.contains(b))
+                .collect();
             SongVm {
+                coming,
                 id: o.id.clone(),
                 song: o.shown.clone(),
                 offline: !self.online,

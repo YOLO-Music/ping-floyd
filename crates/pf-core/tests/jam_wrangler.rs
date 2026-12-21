@@ -104,7 +104,7 @@ async fn until(core: &mut Core, dir: &Path, f: impl Fn(&JamVm) -> bool) -> JamVm
         }
         tokio::select! {
             e = core.events.recv() => if let Some(Event::Jam(e @ (JamEvent::Upload { .. } | JamEvent::Fetch { .. }))) = e
-                && let Some(c) = answer(e, dir)
+                && let Some(c) = answer(e, dir, &std::sync::Arc::default())
             {
                 core.commands.send(Command::Jam(c)).unwrap();
             },
@@ -347,7 +347,11 @@ async fn next_and_todays_app_edit_one_song() {
     };
     let blob_url = format!("http://127.0.0.1:{}/room/{room}/jam/blob/{blob}", w.1);
     assert_eq!(
-        answer(get(format!("{blob_url}?key={key}")), &theirs),
+        answer(
+            get(format!("{blob_url}?key={key}")),
+            &theirs,
+            &std::sync::Arc::default()
+        ),
         Some(JamCmd::Fetched {
             blob: blob.clone(),
             ok: true
@@ -358,8 +362,11 @@ async fn next_and_todays_app_edit_one_song() {
         std::fs::read(dir.join("import.wav")).unwrap()
     );
     assert!(peak_file(&theirs, &blob).unwrap().exists(), "the download's peaks");
-    let refused = answer(get(format!("{blob_url}?key=nope")), &theirs);
-    assert_eq!(refused, Some(JamCmd::Fetched { blob, ok: false }));
+    let refused = answer(get(format!("{blob_url}?key=nope")), &theirs, &std::sync::Arc::default());
+    assert!(
+        matches!(&refused, Some(JamCmd::FetchFailed { blob: b, .. }) if *b == blob),
+        "{refused:?}"
+    );
     b.send(&json!({ "t": "jam", "do": "open", "song": song }));
     let theirs = b.next("jamSong", |m| m["song"]["id"] == song.as_str()).await;
     assert_eq!(without_mine(theirs["song"].clone()), without_mine(shown(&vm)));
