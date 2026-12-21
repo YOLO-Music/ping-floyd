@@ -8,6 +8,7 @@
   import PersonCard from './PersonCard.svelte';
   import { copyLink } from './clip.js';
   import Chat from './Chat.svelte';
+  import { draftOf } from './drafts.svelte.js';
   import Voice from './Voice.svelte';
   import People from './People.svelte';
   import Sheet from './Sheet.svelte';
@@ -259,7 +260,7 @@
         {#each channels as c (c.name)}
           <li>
             <button class="chan" class:here={ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} onclick={() => pickChannel(c.name)}>
-              # {c.name}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
+              # {c.name}{#if draftOf(c.name)}<span class="draft-mark" title="You have an unsent draft here">✎</span>{/if}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
             </button>
           </li>
         {/each}

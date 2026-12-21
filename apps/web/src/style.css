@@ -62,6 +62,7 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .behind.calling { grid-template-columns: 1fr; }
 .voice-bar { grid-column: 1 / -1; display: flex; justify-content: center; align-items: center; gap: 12px; padding: 6px; background: var(--bg-3); }
 .voice-bar button { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; }
+.voice-bar:not(.side) { flex-wrap: wrap; }
 .voice-bar .leave { background: var(--red); color: #fff; }
 .voice-bar [aria-pressed='true'] { color: var(--red); }
 /* a computer's call view: the dock. Muted is a red fill, Leave is set apart, and the label is the tooltip */
@@ -127,6 +128,9 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .ear [aria-pressed='true'] { color: var(--red); }
 .ear-meter { grid-column: 1 / -1; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
 .ear-meter i { display: block; height: 100%; background: var(--green); transition: width 0.1s linear; }
+.ears-hint { margin: 0; color: var(--muted); font-size: 13px; }
+.draft-mark { margin-left: auto; opacity: 0.7; }
+.draft-mark + .badge { margin-left: 0; }
 .voice-row { background: none; color: inherit; padding: 0 4px 0 0; }
 .ears-muted svg { width: 14px; height: 14px; vertical-align: -2px; color: var(--red); }
 .person-card .full svg { width: 16px; height: 16px; vertical-align: -3px; }
@@ -277,6 +281,11 @@ button.live-tag { padding: 0 5px; }
 .call.sharing .tile { flex: none; width: 120px; }
 .call .waiting { text-align: center; margin: 8px 0; }
 .stage { display: grid; gap: 8px; }
+/* watching in the call view: the share takes what's left, so the tiles stay above the dock */
+.call.sharing { overflow-y: auto; }
+.call .stage:has(video) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.call .stage-share { flex: 1; min-height: 120px; display: flex; flex-direction: column; }
+.call .share-video.big { flex: 1; min-height: 0; max-height: none; aspect-ratio: auto; }
 .stage-share { margin: 0; display: grid; gap: 4px; }
 .stage-share figcaption, .stage-card { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .stage-card { background: var(--bg-2); border-radius: 10px; padding: 8px 12px; }

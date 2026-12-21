@@ -349,6 +349,13 @@ try {
   const callView = () => b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`).then(() => b.until(`return !!$('.call')`));
   await chatView();
   check('computer chat view: chat and members, the controls in the sidebar with your name, no dock', await b.until(`return !!$('.composer') && !!$('.sidebar .voice-bar.side .me-name') && !$('.voice-bar.dock') && !$('.call')`));
+  const draft = (v) => b.evaluate(`const t = $('.composer textarea'); t.value = ${JSON.stringify(v)}; t.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await draft('half a thought');
+  await callView();
+  await chatView();
+  check('drafts: a half-typed message survives the call view (saved on this device, its channel marked)', await b.until(`return $('.composer textarea').value === 'half a thought' && /half a thought/.test(localStorage.drafts) && !!$('.sidebar .chan .draft-mark')`));
+  await draft('');
+  check('drafts: emptied, it is forgotten', await b.until(`return localStorage.drafts === '{}' && !$('.draft-mark')`));
   await b.evaluate(`$('.in-voice-list .voice-row').click()`);
   check('quick popover from a voice row: beside the click, the Voice fader and a live meter of what they send', (await b.until(`const d = $('dialog.sheet'); return d?.getAttribute('aria-label') === "ann's volume" && d.getBoundingClientRect().left < 500`)) && (await b.until(`return parseFloat($('.ear-meter i').style.width) > 0`, 8000)), await b.evaluate(`return $('dialog.sheet')?.getBoundingClientRect().left + ' ' + $('.ear-meter i')?.style.width`));
   await b.evaluate(`$('.ears button').click()`);
@@ -426,6 +433,18 @@ try {
   check('LIVE: a red tag on the sharer (voice list), and a card on the call with Watch', (await b.until(`return !!$('.in-voice-list .live-tag')`)) && (await a.until(`return !!$('.tile .live-tag') && !!$('.stage-card .live-tag') && !!$('.stage-card .primary')`)));
   await a.tap('.stage-card .primary');
   check('Share fills the call area: the share (frames, contained, never cropped) above, the tiles a strip under it', await a.until(`const v = $('.stage-share video'); const g = $('.call .grid'); return !!v && v.videoWidth > 0 && getComputedStyle(v).objectFit === 'contain' && $('.call').classList.contains('sharing') && getComputedStyle(g).display === 'flex' && v.getBoundingClientRect().bottom <= g.getBoundingClientRect().top + 1`, 15000), await a.evaluate(`return $('.call')?.className`));
+  // a tablet upright and a short window (the computer's layout, with a finger)
+  const size = (width, height) => a.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+  for (const [w, h] of [[744, 1133], [1280, 650]]) {
+    await size(w, h);
+    await a.until(`return !!$('.sidebar')`);
+    await a.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
+    check(`${w}x${h} watching a share: the share, the tile strip and the whole dock are on screen`, await a.until(`const [v, g, d] = ['.stage-share video', '.call .grid', '.voice-bar.dock'].map((x) => $(x)?.getBoundingClientRect()); return !!v && !!g && !!d && v.height > 100 && g.bottom <= d.top + 1 && $$('.voice-bar.dock button').every((x) => { const r = x.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })`), await a.evaluate(`return JSON.stringify(['.stage-share video', '.call .grid', '.voice-bar.dock'].map((x) => { const r = $(x)?.getBoundingClientRect(); return r && [r.left, r.top, r.right, r.bottom].map(Math.round); }))`));
+    await a.shot(`call-share-${w}x${h}`);
+  }
+  await size(390, 844);
+  await a.until(`return !!$('.tabs')`);
+  await a.tap('.tabs .tab:nth-child(2)');
   check('Picture-in-picture: its button is there where the browser has it', await a.evaluate(`return !!$('.stage-share .pip') === (document.pictureInPictureEnabled === true) && !!$('.stage-share [aria-label="Full screen"]')`));
   await a.tap('.stage-share figcaption > .stage-tools button:last-child');
   check('Stop watching on the stage: the card is back', await a.until(`return !$('.stage-share') && !!$('.stage-card .primary')`));
@@ -608,12 +627,17 @@ try {
   check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
   await a.tap('.voice-bar .speaker');
   check('iPhone Speaker off: the earpiece path (an <audio>), saved', await a.until(`return $$('audio').length === 1 && localStorage.speaker === 'off'`));
+  await a.evaluate(`$('button.tile-body').click()`);
+  check("iPhone Speaker off: a friend's fader is disabled with a line saying why", await a.until(`return $('.ears input[type=range]')?.disabled === true && /Turn Speaker on/.test($('.ears-hint')?.textContent ?? '')`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
   await a.tap('.voice-bar .speaker');
   check('iPhone Speaker on again: back to Web Audio', await a.until(`return $$('audio').length === 0 && localStorage.speaker === 'on'`));
   await a.tap('.voice-bar button'); // Mute
   await sleep(500);
   const [ma, mb] = [await flow(a), await flow(b)];
   check('Mute: nothing is sent at all (the friend receives nothing)', ma.sent === 0 && mb.recv === 0 && mb.sent > 50, JSON.stringify({ ma, mb }));
+  check("a muted friend's speaking ring goes out at once", await b.until(`return !$('button.tile-body .avatar.speaking')`, 3000));
   await a.tap('.voice-bar button');
   await sleep(500);
   check('Unmute: the friend hears us again', (await flow(b)).recv > 50);

@@ -5,7 +5,7 @@
   // Adjust (Auto level, Pan, Gate, Solo), Send, Hear and Mute. The header's ⋯ holds To call (Protect) and Scenes (the mix as
   // pf-core keeps it); Friends adds the Output picker. The graph is mic-chain.js.
   // shortcut: a scene loads without asking (and only ever mutes, never un-mutes), and it doesn't sync to an account yet.
-  import { core, send, me, micPeak, mixer, setTrim, setAuto, setMix, meterWake, outputDevices, setOutputDevice, scenes, saveScene, renameScene, deleteScene, loadScene, put } from './core.svelte.js';
+  import { core, send, me, iphone, speaker, micPeak, mixer, setTrim, setAuto, setMix, meterWake, outputDevices, setOutputDevice, scenes, saveScene, renameScene, deleteScene, loadScene, put } from './core.svelte.js';
   import { onDestroy, onMount } from 'svelte';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -188,17 +188,18 @@
           ><Icon name={self?.deafened ? 'headphone-off' : 'headphones'} /></button
         >
       </div>
+      {#if iphone && !speaker.on}<p class="ears-hint">Turn Speaker on to change volume.</p>{/if}
       {#each friends as m (m.id)}
         <section class="card" aria-label={m.name}>
           <h3>{m.name}</h3>
           <div class="row">
-            <input type="range" min={FLOOR} max="0" step="1" aria-label={`${m.name}'s voice`} value={toDb(m.ears.volume)} oninput={(e) => ears(m, { volume: toVol(+e.currentTarget.value), muted: false })} />
+            <input type="range" disabled={iphone && !speaker.on} min={FLOOR} max="0" step="1" aria-label={`${m.name}'s voice`} value={toDb(m.ears.volume)} oninput={(e) => ears(m, { volume: toVol(+e.currentTarget.value), muted: false })} />
             <output>{text(m.ears.volume)}</output>
             <button class="icon" aria-pressed={m.ears.muted} aria-label={`Mute ${m.name} for me`} onclick={() => ears(m, { muted: !m.ears.muted })}><Icon name={m.ears.muted ? 'volume-x' : 'volume-2'} /></button>
           </div>
           {#if call.instruments.includes(m.id)}
             <div class="row">
-              <input type="range" min={FLOOR} max="0" step="1" aria-label={`${m.name}'s instrument`} value={toDb(m.ears.instrument_volume)} oninput={(e) => ears(m, { instrument_volume: toVol(+e.currentTarget.value), instrument_muted: false })} />
+              <input type="range" disabled={iphone && !speaker.on} min={FLOOR} max="0" step="1" aria-label={`${m.name}'s instrument`} value={toDb(m.ears.instrument_volume)} oninput={(e) => ears(m, { instrument_volume: toVol(+e.currentTarget.value), instrument_muted: false })} />
               <output>{text(m.ears.instrument_volume)}</output>
               <button class="icon" aria-pressed={m.ears.instrument_muted} aria-label={`Mute ${m.name}'s instrument`} onclick={() => ears(m, { instrument_muted: !m.ears.instrument_muted })}
                 ><Icon name={m.ears.instrument_muted ? 'volume-x' : 'volume-2'} /></button

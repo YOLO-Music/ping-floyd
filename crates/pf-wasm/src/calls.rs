@@ -39,6 +39,8 @@ const SPEAKING: f64 = 0.02;
 const SHARE_SOUND_BPS: u32 = 256_000;
 /// The ring stays this long after the last loud sample.
 const RING_HOLD_MS: f64 = 1000.0;
+/// A level older than this is from a sender that stopped.
+const STALE_MS: f64 = 1000.0;
 
 /// What the page holds of the call's media: the mic it opened in a tap, and how friends play.
 #[derive(Default)]
@@ -1317,6 +1319,18 @@ fn level(receiver: &RtcRtpReceiver) -> f64 {
         return 0.0;
     };
     let src = js_sys::Array::from(&sources).get(0);
+    // a source stays listed for 10 s after its last packet (a friend who muted mid-word): old is silent. Browsers count
+    // its timestamp from the epoch (the spec) or from the page's start, so the nearer of the two is its age.
+    let at = get(&src, "timestamp").and_then(|t| t.as_f64()).unwrap_or(0.0);
+    let page = get(&js_sys::global(), "performance")
+        .and_then(|p| {
+            let now = get(&p, "now")?.dyn_into::<js_sys::Function>().ok()?;
+            now.call0(&p).ok()?.as_f64()
+        })
+        .unwrap_or(0.0);
+    if (js_sys::Date::now() - at).abs().min((page - at).abs()) > STALE_MS {
+        return 0.0;
+    }
     get(&src, "audioLevel").and_then(|l| l.as_f64()).unwrap_or(0.0)
 }
 

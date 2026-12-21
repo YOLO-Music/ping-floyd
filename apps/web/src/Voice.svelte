@@ -69,7 +69,7 @@
 
 {#snippet face(m)}
   {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.id)}{@render video(m)}{:else}
-  <span class="avatar" class:speaking={core.room.call.speaking.includes(m.id)} aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
+  <span class="avatar" class:speaking={core.room.call.speaking.includes(m.id)} aria-hidden="true">{#if m.pic}<img src={m.pic} alt="" />{:else}{m.name.slice(0, 1).toUpperCase()}{/if}</span>
   {/if}
   <span class="who">{m.name}{#if m.isMe}<span class="you"> (you)</span>{/if}</span>
   {#if !m.isMe}<Delay id={m.id} />{/if}

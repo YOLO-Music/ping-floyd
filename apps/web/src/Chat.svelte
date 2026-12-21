@@ -4,6 +4,7 @@
   import { tick } from 'svelte';
   import { core, send, me, notice, isSaved, toggleSaved, shareFile, downloadFile, fileLine, fileKind, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, formatMessage } from './core.svelte.js';
   import { ui } from './page.svelte.js';
+  import { draftOf, keepDraft } from './drafts.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
   import Gifs from './Gifs.svelte';
@@ -22,9 +23,13 @@
   const messages = $derived(dm?.messages ?? channel?.messages ?? []);
   const admin = $derived(!!me()?.admin);
 
-  let text = $state('');
-  let reply = $state(null); // {id, name, text}
-  let editing = $state(null); // the message being edited
+  // Room remounts this per conversation: what was half-typed here comes back (drafts.svelte.js)
+  const conv = ui.view.kind === 'dm' ? `dm:${ui.view.with}` : ui.view.name;
+  const draft = draftOf(conv);
+  let text = $state(draft?.text ?? '');
+  let reply = $state(draft?.reply ?? null); // {id, name, text}
+  let editing = $state(draft?.editing ?? null); // the message being edited
+  $effect(() => keepDraft(conv, { text, reply, editing }));
   let actions = $state(null); // the message whose action sheet is open
   let more = $state(false);
   let picking = $state(false); // the GIF picker
