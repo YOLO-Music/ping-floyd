@@ -378,9 +378,20 @@ async fn a_riff_records_our_mix_out_of_a_call_and_mute_silences_it() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(rec.frames() >= 48_000, "{} frames in 2 s", rec.frames());
     assert!(rec.level() > 0.1, "level {}", rec.level());
-    rec.mute(true);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(rec.level() == 0.0, "muted, level {}", rec.level());
+    // the calls' own Mute and Deafen, with no word from the UI
+    for deafened in [false, true] {
+        let mic = |muted, deafened| c.commands.send(Command::SetMic { muted, deafened }).unwrap();
+        mic(!deafened, deafened);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            rec.level() == 0.0,
+            "silent (deafened: {deafened}), level {}",
+            rec.level()
+        );
+        mic(false, false);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(rec.level() > 0.1, "back, level {}", rec.level());
+    }
     let samples = rec.finish();
     assert!(samples.len() >= 96_000);
 }
