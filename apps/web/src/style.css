@@ -84,6 +84,7 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .me-row.alone { margin-top: auto; }
 .me-row .me-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .me-row [aria-pressed='true'] { color: var(--red); }
+.voice-bar.side .mute, .voice-bar.side .deafen { display: none; } /* yours are in your row below */
 .side .voice-status { grid-area: 1 / 1; font-size: 13px; color: var(--green); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .side.connecting .voice-status { color: #f0b232; }
 .side .mixer-btn { grid-area: 1 / 2; }
@@ -91,9 +92,6 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .side .cam { grid-area: 2 / 1; justify-self: start; }
 .side .share-btn { grid-area: 2 / 2; }
 .side .board-btn { grid-area: 2 / 3; }
-.side .me-name { grid-area: 3 / 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: 13px; }
-.side .mute { grid-area: 3 / 2; }
-.side .deafen { grid-area: 3 / 3; }
 
 /* chat */
 .chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -162,6 +160,12 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .mixer [aria-pressed='true'] { background: var(--accent); color: var(--on-accent, #fff); }
 .mixer .card { background: var(--bg-2); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
 .mixer .card h3 { margin: 0; }
+/* the desktop's strips: a coloured top edge, and lamps tinted while lit */
+.mixer .card { border: 1px solid var(--line); border-top: 4px solid var(--strip, var(--accent)); }
+.mixer .card[aria-label=Voice] { --strip: var(--red); }
+.mixer .actions .chip, .mixer .toggle { border: 1px solid var(--line); border-radius: var(--radius); font-weight: 600; }
+.mixer .actions .chip[aria-pressed='true'], .mixer .toggle[aria-pressed='true'] { background: color-mix(in srgb, var(--lit, var(--green)) 35%, var(--bg-2)); border-color: var(--lit, var(--green)); color: var(--fg); }
+.mixer .mute { --lit: var(--red); }
 .mixer .row { display: flex; align-items: center; gap: 8px; }
 .mixer .row input[type='range'] { flex: 1; min-height: var(--tap); }
 .mixer .row output { min-width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -346,6 +350,6 @@ button.live-tag { position: relative; }
 .mixer .menu { display: grid; gap: 4px; background: var(--bg-2); border-radius: 10px; padding: 4px; }
 .mixer .menu button, .mixer .actions .chip { min-height: var(--tap); }
 .mixer .actions { flex-wrap: wrap; }
-.mixer .actions .chip { flex: 1 1 40%; border-radius: 22px; }
+.mixer .actions .chip { flex: 1 1 40%; }
 .mixer .menu svg, .mixer .actions svg, .mixer .more svg { width: 16px; height: 16px; vertical-align: -3px; }
 .mixer .adjust { display: grid; gap: 8px; }

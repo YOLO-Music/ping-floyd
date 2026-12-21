@@ -1,4 +1,5 @@
 <script>
+  import { colorOf } from './tint.js';
   // The phone's mixer (mixer.md): a card per strip in a sheet, dB everywhere. Inputs: To call (your mic: its meter, peak
   // readout, Mute). Friends: your own mix of each friend, kept by their name (My ears), and Deafen.
   // The web has one input (the mic), so its card is the strip, as the computer's phone card (#650): Trim's fader and level, then
@@ -139,7 +140,7 @@
           <button class="chip" aria-expanded={adjust} aria-controls="adjust" onclick={() => (adjust = !adjust)}><Icon name="sliders-horizontal" /> Adjust</button>
           <button class="chip" aria-pressed={mixer.send} title="To call: friends hear this input. Off: only you hear it (Hear)." onclick={() => setMix({ send: !mixer.send })}><Icon name="send" /> Send</button>
           <button class="chip" aria-pressed={mixer.listen} onclick={() => setMix({ listen: !mixer.listen })}><Icon name="headphones" /> Hear</button>
-          <button class="chip" aria-pressed={self?.muted} title="Friends stop hearing you (the call's Mute)" onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}><Icon name={self?.muted ? 'mic-off' : 'mic'} /> Mute</button>
+          <button class="chip mute" aria-pressed={self?.muted} title="Friends stop hearing you (the call's Mute)" onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}><Icon name={self?.muted ? 'mic-off' : 'mic'} /> Mute</button>
         </div>
         {#if !mixer.send}<p class="hint">Send is off: friends don't hear this input. Hear still plays it.</p>
         {:else if mixer.listen || mixer.solo}<p class="hint">{mixer.solo ? 'Solo plays your mic before Trim' : 'Hear plays your mic'} on your output: use headphones. Never kept.</p>{/if}
@@ -149,7 +150,7 @@
         <h3>To call</h3>
         <div class="meter" class:clip={clipping} role="meter" aria-label="To call level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}><i style:width="{meterPct}%"></i></div>
         <button class="peak" class:hot={toDb(peak) > -6} title="Highest peak: tap to reset" onclick={() => (peak = 0)}>Peak {text(peak)}</button>
-        <button class="toggle" aria-pressed={self?.muted} onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}><Icon name={self?.muted ? 'mic-off' : 'mic'} /> Mute</button>
+        <button class="toggle mute" aria-pressed={self?.muted} onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}><Icon name={self?.muted ? 'mic-off' : 'mic'} /> Mute</button>
         <button class="toggle" aria-pressed={mixer.protect && !mixer.protectError} disabled={!!mixer.protectError} title={mixer.protectError} onclick={() => setMix({ protect: !mixer.protect })}><Icon name="shield-check" /> Protect</button>
         <div class="gr" role="meter" aria-label="Protect gain reduction" aria-valuemin="0" aria-valuemax="20" aria-valuenow={Math.round(-mixer.reduction)}><i style:width="{Math.min(100, -mixer.reduction * 5)}%"></i></div>
         <p class="hint">{mixer.protectError ? `Protect is off: ${mixer.protectError.toLowerCase()}` : mixer.protect ? 'Peaks past full scale are turned down before friends hear them (while Trim, Pan or the Gate have your voice in the mixer)' : 'Off: a hot mix only soft-clips'}</p>
@@ -207,7 +208,7 @@
       </div>
       {#if iphone && !speaker.on}<p class="ears-hint">Turn Speaker on to change volume.</p>{/if}
       {#each friends as m (m.id)}
-        <section class="card" aria-label={m.name}>
+        <section class="card" aria-label={m.name} style:--strip={colorOf(m)}>
           <h3>{m.name}</h3>
           <div class="row">
             <input type="range" disabled={iphone && !speaker.on} min={FLOOR} max="0" step="1" aria-label={`${m.name}'s voice`} value={toDb(m.ears.volume)} oninput={(e) => ears(m, { volume: toVol(+e.currentTarget.value), muted: false })} />
