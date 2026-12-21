@@ -124,12 +124,12 @@ impl Rack {
             if cancel.load(Relaxed) {
                 break Ok(false);
             }
-            let ended = child.try_wait().map_or(true, |s| s.is_some());
+            let ended = child.try_wait().unwrap_or_default();
             if out.exists() {
                 break Ok(true); // whole (renamed): how its plug-ins unload doesn't matter
             }
-            if ended {
-                break Err(std::fs::read_to_string(err_path(out)).unwrap_or_else(|_| "a plug-in crashed".into()));
+            if let Some(status) = ended {
+                break Err(why(std::fs::read_to_string(err_path(out)).ok(), status.code()));
             }
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -137,6 +137,18 @@ impl Rack {
         let _ = child.wait();
         end
     }
+}
+
+/// Why the process ended with no output: `said`, else by its exit code. 1 is a failure it knew of ([`child`]) but
+/// couldn't write down; a crash ends otherwise.
+fn why(said: Option<String>, code: Option<i32>) -> String {
+    said.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        match code {
+            Some(1) => "its files couldn't be written: is the disk full?",
+            _ => "a plug-in crashed",
+        }
+        .into()
+    })
 }
 
 /// `<out>.part`, until it's whole.
@@ -321,5 +333,19 @@ fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::why;
+
+    #[test]
+    fn a_full_disk_is_no_plug_in_crash() {
+        assert_eq!(why(Some("Amp won't load".into()), Some(1)), "Amp won't load");
+        assert!(why(None, Some(1)).contains("disk full"));
+        assert!(why(Some(String::new()), Some(1)).contains("disk full"));
+        assert_eq!(why(None, Some(-1_073_740_791)), "a plug-in crashed");
+        assert_eq!(why(None, None), "a plug-in crashed");
     }
 }
