@@ -69,4 +69,6 @@ sysinfo = { version = "0.37", default-features = false, features = ["system", "n
 workspace = true
 
 [dev-dependencies]
+# a real window for the views tests
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "272c7ad7bb4aa21169708ff14cc08f085d72d1af", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt"] }

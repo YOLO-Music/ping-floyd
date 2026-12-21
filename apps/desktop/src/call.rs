@@ -199,6 +199,11 @@ impl Recording {
         self.muted.store(muted, Ordering::Relaxed);
     }
 
+    /// No more is recorded; [`Self::finish`] then waits for the thread.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
     /// Stops and hands the samples over.
     #[must_use]
     pub fn finish(mut self) -> Vec<f32> {
