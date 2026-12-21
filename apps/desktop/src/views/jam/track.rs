@@ -23,9 +23,13 @@ pub(super) enum Naming {
 pub(super) fn name_input(cx: &mut Context<JamView>) -> Entity<TextInput> {
     let me = cx.weak_entity();
     cx.new(|cx| {
-        TextInput::new("Name", "", cx).on_submit(move |t, _, cx| {
+        TextInput::new("Name", "", cx).on_submit(move |t, window, cx| {
             let t = t.to_owned();
-            me.update(cx, |s, cx| s.name_submit(&t, cx)).ok();
+            me.update(cx, |s, cx| {
+                window.focus(&s.focus, cx); // Space, R and Ctrl+Z again
+                s.name_submit(&t, cx);
+            })
+            .ok();
         })
     })
 }
@@ -208,18 +212,27 @@ impl JamView {
         ]
         .map(|(label, size)| height(label, Some(row_h(size) as u32)));
         let heights = std::iter::once(height("The song's", None)).chain(heights).collect();
-        let delete = {
-            let ask = (t.id.clone(), t.name.clone(), !t.clips.is_empty());
+        // not while anyone records on it, you included (today's `held`)
+        let delete = (!self.track_recording(t)).then(|| {
+            let id = t.id.clone();
             MenuItem::new("Delete track…", move |_, cx| {
                 me.update(cx, |s, cx| {
-                    s.ask = Some(Ask::Track(ask.0.clone(), ask.1.clone(), ask.2));
+                    let op = s.asked(json!({ "do": "deltrack", "track": id }));
+                    let mut seen = std::collections::BTreeSet::new();
+                    if let Some(song) = &s.song_id {
+                        super::note_uploads(&mut seen, &s.vm.transfers, song, &id);
+                    }
+                    s.ask = Some(Ask::Track(op, seen));
                     cx.notify();
                 })
                 .ok();
             })
             .danger()
-        };
-        vec![rename, MenuItem::sub("Height", heights), delete]
+        });
+        [Some(rename), Some(MenuItem::sub("Height", heights)), delete]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// + Track (today's addTrackItems): an audio track, or an instrument track playing a built-in sound.

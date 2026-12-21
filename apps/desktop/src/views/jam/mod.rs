@@ -44,7 +44,7 @@ use pf_core::jam::net::Progress;
 use pf_core::jam::rules::{DRIVE_MAX, EXTS};
 use pf_core::jam::state::{JamCmd, JamEvent};
 use pf_core::jam::together::TogetherEvent;
-use pf_core::jam::vm::{JamVm, Layout, TrackSize};
+use pf_core::jam::vm::{JamVm, Layout, TrackSize, TransferVm};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -224,8 +224,8 @@ enum Ask {
     Takes(Vec<Value>),
     Song(String),
     Note(Value),
-    /// A track: its id, its name and whether it has takes.
-    Track(Value, String, bool),
+    /// A track: its delete op, and your uploads into it seen since it was asked (by id).
+    Track(Value, BTreeSet<String>),
     /// A take folder's pass: the op and its number.
     Lane(Value, usize),
 }
@@ -291,8 +291,8 @@ pub struct JamView {
     drag: Option<Drag>,
     free: bool,
     moved: bool,
-    /// A track header lifted for reordering: its index, the pointer's y in the tracks, and where on the header it was grabbed.
-    reorder: Option<(usize, f32, f32)>,
+    /// A track header lifted for reordering: its id, the pointer's y in the tracks, and where on the header it was grabbed.
+    reorder: Option<(String, f32, f32)>,
     /// Scrolls the tracks while a lifted header rests at an edge; dies with the lift.
     reorder_tick: Option<gpui::Task<()>>,
     /// Where files being dragged over the lanes are.
@@ -575,6 +575,14 @@ impl JamView {
         self.send(JamCmd::Op(serde_json::json!({ "do": "order", "tracks": ids })));
     }
 
+    /// A track one place up or down, found by its id now.
+    fn step_track(&mut self, id: &str, down: bool) {
+        let at = (self.song.as_ref()).and_then(|s| s.tracks.iter().position(|t| t.id.to_string().as_str() == id));
+        if let Some(from) = at {
+            self.move_track(from, if down { from + 1 } else { from.wrapping_sub(1) });
+        }
+    }
+
     fn solo_ids(&self) -> Vec<Value> {
         self.song.as_ref().map_or_else(Vec::new, |s| {
             s.tracks
@@ -609,6 +617,7 @@ impl JamView {
             self.y0 = 0.;
             self.drag = None;
             self.reorder = None;
+            self.ask = None; // ids count from 1 in every song: an old question would hit the new one's
             self.size_drag = None;
             self.live.clear();
             self.xfer = Xfer::default();
@@ -650,6 +659,13 @@ impl JamView {
             if let Some(s) = &self.song {
                 self.sel.retain(|k| s.find(k).is_some());
             }
+            if self.lifted().is_none() {
+                self.reorder = None; // the lifted track is gone
+            }
+            self.prune_arms();
+        }
+        if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
+            note_uploads(seen, &v.transfers, id, &op["track"]);
         }
         if let (Some(n), Some(s)) = (self.go_bar, self.song.clone())
             && self.vm_open_is(&v)
@@ -970,7 +986,7 @@ impl JamView {
             .filter(|_| !self.read_only())
             .map_or(&none, |o| &o.coming);
         let progress = |key: &str| self.moving.get(key).map(|p| p.get());
-        let x = xfer::now(song, coming, &self.vm.transfers, progress, &self.xfer);
+        let x = xfer::now(song, coming, &self.vm.transfers, &self.vm.sent, progress, &self.xfer);
         self.saved
             .extend(x.landed.iter().map(|key| (key.clone(), Instant::now())));
         self.saved.retain(|(_, at)| at.elapsed() < SAVED_FOR);
@@ -1143,11 +1159,17 @@ impl JamView {
         cx.notify();
     }
 
+    /// `op` marked with the song it was asked about: the core refuses it in any other.
+    fn asked(&self, mut op: Value) -> Value {
+        op["song"] = json!(self.song_id);
+        op
+    }
+
     fn delete(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.song.clone() else { return };
         let ops = delete_ops(&s, &self.sel);
         if !ops.is_empty() && !self.read_only() {
-            self.ask = Some(Ask::Takes(ops));
+            self.ask = Some(Ask::Takes(ops.into_iter().map(|o| self.asked(o)).collect()));
             cx.notify();
         }
     }
@@ -1592,6 +1614,17 @@ impl JamView {
         if self.lcd_move(e, cx) {
             return;
         }
+        // the button went up where no mouse-up reaches us (over the title bar): the header or the edge is let go
+        if e.pressed_button != Some(MouseButton::Left) && (self.size_drag.is_some() || self.reorder.is_some()) {
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position: e.position,
+                modifiers: e.modifiers,
+                click_count: 1,
+            };
+            self.mouse_up(&up, window, cx);
+            return;
+        }
         if let Some((key, y, h0)) = self.size_drag.clone() {
             let h = model::clamp_h(h0 as f32 + self.local(e.position).1 - y);
             self.live.insert(key, h);
@@ -1619,18 +1652,7 @@ impl JamView {
             cx.notify();
             return;
         }
-        // the button went up where no mouse-up reaches us (over the title bar): the header or the edge is let go
-        if e.pressed_button != Some(MouseButton::Left) && (self.size_drag.is_some() || self.reorder.is_some()) {
-            let up = MouseUpEvent {
-                button: MouseButton::Left,
-                position: e.position,
-                modifiers: e.modifiers,
-                click_count: 1,
-            };
-            self.mouse_up(&up, window, cx);
-            return;
-        }
-        if let Some((f, _, g)) = self.reorder {
+        if let Some((f, _, g)) = self.lifted() {
             let y = self.local(e.position).1 - RULER_H + self.y0;
             // a press that barely stirs is a click (the menu), not a drag
             self.moved = self.moved
@@ -1638,7 +1660,9 @@ impl JamView {
                     let rows = rows(s, self.size(), self.own_heights(), &self.folders);
                     rows.get(f).is_some_and(|r| (y - r.y - g).abs() > 4.0)
                 });
-            self.reorder = Some((f, y, g));
+            if let Some(r) = &mut self.reorder {
+                r.1 = y;
+            }
             cx.notify();
             return;
         }
@@ -1700,8 +1724,13 @@ impl JamView {
     }
 
     /// Lifts track `i` by its grip, `y` in the tracks and `grab` down its header.
-    fn lift(&mut self, i: usize, y: f32, grab: f32, cx: &mut Context<Self>) {
-        self.reorder = Some((i, y, grab));
+    /// The lifted header's place now: a friend's edit may have moved it since it was picked up.
+    fn lifted(&self) -> Option<(usize, f32, f32)> {
+        lifted_at(self.song.as_deref()?, self.reorder.as_ref())
+    }
+
+    fn lift(&mut self, id: String, y: f32, grab: f32, cx: &mut Context<Self>) {
+        self.reorder = Some((id, y, grab));
         self.moved = false;
         self.reorder_tick = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -1718,7 +1747,7 @@ impl JamView {
 
     /// One frame of a lifted header held near the top or bottom edge; false once it's let go.
     fn reorder_scroll(&mut self, cx: &mut Context<Self>) -> bool {
-        let (Some((f, y, g)), Some(s)) = (self.reorder, self.song.clone()) else {
+        let (Some((_, y, g)), Some(s)) = (self.lifted(), self.song.clone()) else {
             return false;
         };
         if self.moved {
@@ -1729,7 +1758,9 @@ impl JamView {
             let y0 = edge_scroll(self.y0, py, view, total);
             if (y0 - self.y0).abs() > f32::EPSILON {
                 self.y0 = y0;
-                self.reorder = Some((f, py + y0, g));
+                if let Some(r) = &mut self.reorder {
+                    *r = (std::mem::take(&mut r.0), py + y0, g);
+                }
                 cx.notify();
             }
         }
@@ -1745,16 +1776,16 @@ impl JamView {
             return;
         };
         let me = cx.weak_entity();
-        let mv = |label: &'static str, key: &'static str, to: usize| {
-            let me = me.clone();
+        let mv = |label: &'static str, key: &'static str, down: bool| {
+            let (me, id) = (me.clone(), t.id.to_string());
             MenuItem::new(label, move |_, cx| {
-                me.update(cx, |s, _| s.move_track(i, to)).ok();
+                me.update(cx, |s, _| s.step_track(&id, down)).ok();
             })
             .hint(key)
         };
         let mut items: Vec<MenuItem> = [
-            (i > 0).then(|| mv("Move up", "↑", i - 1)),
-            (i + 1 < n).then(|| mv("Move down", "↓", i + 1)),
+            (i > 0).then(|| mv("Move up", "↑", false)),
+            (i + 1 < n).then(|| mv("Move down", "↓", true)),
         ]
         .into_iter()
         .flatten()
@@ -1799,8 +1830,13 @@ impl JamView {
             cx.notify();
             return;
         }
-        if let Some((f, py, _)) = self.reorder.take() {
+        if self.reorder.is_some() {
+            let lifted = self.lifted();
+            self.reorder = None;
             self.reorder_tick = None;
+            let Some((f, py, _)) = lifted else {
+                return cx.notify(); // deleted under the pointer
+            };
             if !self.moved {
                 self.track_menu(f, e.position, window, cx);
             } else if let Some(s) = self.song.clone() {
@@ -2285,15 +2321,18 @@ impl JamView {
     }
 
     fn render_ask(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let mut allowed = true;
         let q = match self.ask.as_ref()? {
             Ask::Takes(ops) if ops.len() == 1 => "Delete this take for everyone?".to_owned(),
             Ask::Takes(ops) => format!("Delete these {} takes for everyone?", ops.len()),
             Ask::Song(_) => "Delete this song for everyone? Its takes and its chat go too.".to_owned(),
             Ask::Note(_) => "Delete this note for everyone?".to_owned(),
-            Ask::Track(_, name, takes) => format!(
-                "Delete “{name}”{} for everyone?",
-                if *takes { " and its takes" } else { "" }
-            ),
+            Ask::Track(op, seen) => {
+                let s = self.song.as_deref()?;
+                let t = s.tracks.iter().find(|t| t.id == op["track"])?;
+                allowed = !self.track_recording(t);
+                track_question(&t.name, !t.clips.is_empty(), seen.len(), !allowed)
+            }
             Ask::Lane(_, k) => format!("Delete Take {} of this folder for everyone?", k + 1),
         };
         Some(
@@ -2310,7 +2349,7 @@ impl JamView {
                         cx.notify();
                     })),
                 )
-                .child(
+                .children(allowed.then(|| {
                     btn("jam-ask-ok", "Delete", "Delete")
                         .bg(rgb(0x00d2_0f39))
                         .on_click(cx.listener(|s, _, _, cx| {
@@ -2320,20 +2359,12 @@ impl JamView {
                                     s.ops(ops);
                                 }
                                 Some(Ask::Song(id)) => s.send(JamCmd::Delete(id)),
-                                Some(Ask::Lane(op, _)) => s.send(JamCmd::Op(op)),
-                                Some(Ask::Track(id, ..)) => {
-                                    s.send(JamCmd::Op(serde_json::json!({ "do": "deltrack", "track": id })));
-                                }
-                                Some(Ask::Note(id)) => {
-                                    s.send(JamCmd::Op(
-                                        serde_json::json!({ "do": "comment", "comment": id, "del": true }),
-                                    ));
-                                }
+                                Some(Ask::Lane(op, _) | Ask::Note(op) | Ask::Track(op, _)) => s.send(JamCmd::Op(op)),
                                 None => {}
                             }
                             cx.notify();
-                        })),
-                ),
+                        }))
+                })),
         )
     }
 
@@ -2933,7 +2964,7 @@ impl JamView {
         let view_h = un(self.bounds.get().size.height);
         let ro = self.read_only();
         // a lifted header follows the pointer while the others slide into the places they would take
-        let lifted = self.reorder.filter(|(f, ..)| *f < rows.len());
+        let lifted = self.lifted().filter(|(f, ..)| *f < rows.len());
         let slots = slots(rows, lifted);
         // the lifted one is added last, so it paints over the rows it passes
         let order = (0..s.tracks.len().min(rows.len())).filter(|k| Some(*k) != lifted.map(|l| l.0));
@@ -3092,6 +3123,7 @@ impl JamView {
             // ids by track, not place: the focus stays on a moved track's grip
             let tid = t.id.to_string();
             let grip = (!ro && s.tracks.len() > 1).then(|| {
+                let (id, key_id) = (t.id.to_string(), t.id.to_string());
                 focus_ring(div().id(SharedString::from(format!("jam-grip-{tid}"))))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("Move {} (drag, or Up and Down)", t.name)))
@@ -3110,15 +3142,15 @@ impl JamView {
                         MouseButton::Left,
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
                             let y = s.local(e.position).1 - RULER_H + s.y0;
-                            s.lift(i, y, y - ry, cx);
+                            s.lift(id.clone(), y, y - ry, cx);
                             cx.stop_propagation();
                         }),
                     )
                     .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
                         match e.keystroke.key.as_str() {
                             "up" | "down" if e.is_held => {} // held: one move, not thirty a second
-                            "up" => s.move_track(i, i.wrapping_sub(1)),
-                            "down" => s.move_track(i, i + 1),
+                            "up" => s.step_track(&key_id, false),
+                            "down" => s.step_track(&key_id, true),
                             _ => return,
                         }
                         cx.stop_propagation();
@@ -3313,7 +3345,7 @@ impl JamView {
                     .into_any_element(),
             );
         }
-        let slots = slots(rows, self.reorder);
+        let slots = slots(rows, self.lifted());
         for ((t, r), y) in s.tracks.iter().zip(rows).zip(slots) {
             let top = RULER_H + y - self.y0;
             if top + r.h < RULER_H || top > view_h {
@@ -3411,7 +3443,7 @@ impl JamView {
                                     .hover(|d| d.text_color(rgb(pal().error)))
                                     .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.ask = Some(Ask::Lane(op.clone(), k));
+                                        s.ask = Some(Ask::Lane(s.asked(op.clone()), k));
                                         cx.notify();
                                     }))
                                     .child("×")
@@ -3441,6 +3473,33 @@ fn slots(rows: &[Row], lifted: Option<(usize, f32, f32)>) -> Vec<f32> {
     }
     out[f] = py - g;
     out
+}
+
+/// Where the lifted track `r` is in `song` now; none once it's gone.
+fn lifted_at(song: &Song, r: Option<&(String, f32, f32)>) -> Option<(usize, f32, f32)> {
+    let (id, y, g) = r?;
+    let i = song.tracks.iter().position(|t| &t.id.to_string() == id)?;
+    Some((i, *y, *g))
+}
+
+/// Adds your uploads into `track` of `song` to `seen`, which keeps the ones that have landed since.
+fn note_uploads(seen: &mut BTreeSet<String>, transfers: &[TransferVm], song: &str, track: &Value) {
+    let into = (transfers.iter()).filter(|t| t.up && t.song == song && t.track.as_ref() == Some(track));
+    seen.extend(into.map(|t| t.id.clone()));
+}
+
+/// The Delete track question, worked out each time it's drawn.
+fn track_question(name: &str, takes: bool, uploads: usize, recording: bool) -> String {
+    if recording {
+        return format!("“{name}” is being recorded on: it can be deleted once the take is done.");
+    }
+    let takes = if takes { " and its takes" } else { "" };
+    let coming = match uploads {
+        0 => String::new(),
+        1 => " A take of yours was still uploading to it: if it has landed, it goes too.".into(),
+        n => format!(" {n} takes of yours were still uploading to it: those that have landed go too."),
+    };
+    format!("Delete “{name}”{takes} for everyone?{coming}")
 }
 
 /// Play is everyone's when Plays for is Everyone, or we are in the open song's jam voice (today's togglePlay).
@@ -3892,10 +3951,14 @@ impl JamView {
             .on_action(cx.listener(|s, _: &Delete, _, cx| s.delete(cx)))
             .on_action(cx.listener(|s, _: &Undo, _, _| s.send(JamCmd::Undo)))
             .on_action(cx.listener(|s, _: &Redo, _, _| s.send(JamCmd::Redo)))
-            .on_action(cx.listener(|s, _: &Escape, _, cx| {
+            .on_action(cx.listener(|s, _: &Escape, window, cx| {
+                // the rename box's own Escape never runs: this one comes first, and hands the keys back
+                if s.naming.take().is_some() {
+                    window.focus(&s.focus, cx);
+                    return cx.notify();
+                }
                 // one thing a press: a drag, a mark, a question, Export, then the selection
                 if s.reorder.take().is_none()
-                    && s.naming.take().is_none()
                     && s.size_drag.take().is_none()
                     && s.drag.take().is_none()
                     && s.mark.take().is_none()
@@ -4034,8 +4097,8 @@ impl Render for JamView {
         let p = Paint {
             song: shown.clone(),
             geo: self.geo,
-            tops: slots(&rows, self.reorder),
-            lifted: self.reorder.map(|l| l.0).filter(|f| *f < rows.len()),
+            tops: slots(&rows, self.lifted()),
+            lifted: self.lifted().map(|l| l.0),
             rows: rows.clone(),
             y0: self.y0,
             sel: self.sel.clone(),
@@ -4236,6 +4299,50 @@ mod reorder_tests {
             let y = origin + px((RULER_H + 30.) * z);
             assert!((un_at(y - origin, z) - RULER_H + y0 - 40.).abs() < 1e-3, "zoom {z}");
         }
+    }
+
+    fn song(ids: &[u32]) -> Song {
+        let tracks: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "id": id, "name": "t", "clips": [] }))
+            .collect();
+        Song::from_json(&json!({ "id": "s", "bpm": 120, "beats": 4, "tracks": tracks }))
+    }
+
+    #[test]
+    fn a_lifted_track_is_followed_by_its_id_while_the_list_changes() {
+        let held = Some(("3".to_owned(), 5.0, 1.0));
+        assert_eq!(lifted_at(&song(&[1, 2, 3]), held.as_ref()), Some((2, 5.0, 1.0)));
+        // a friend deletes track 1: still track 3, not whatever moved into its place
+        assert_eq!(lifted_at(&song(&[2, 3, 4]), held.as_ref()), Some((1, 5.0, 1.0)));
+        assert_eq!(lifted_at(&song(&[1, 2]), held.as_ref()), None);
+    }
+
+    #[test]
+    fn the_delete_question_names_uploads_and_refuses_a_recording_track() {
+        let up = |id: &str, song: &str, track: u32| TransferVm {
+            id: id.into(),
+            name: "take".into(),
+            up: true,
+            song: song.into(),
+            error: None,
+            track: Some(json!(track)),
+            span: None,
+            path: None,
+        };
+        let mut seen = BTreeSet::new();
+        note_uploads(
+            &mut seen,
+            &[up("1", "s", 3), up("2", "other", 3), up("3", "s", 4)],
+            "s",
+            &json!(3),
+        );
+        // landed since: still counted
+        note_uploads(&mut seen, &[], "s", &json!(3));
+        assert_eq!(seen.len(), 1);
+        assert_eq!(track_question("Gtr", false, 0, false), "Delete “Gtr” for everyone?");
+        assert!(track_question("Gtr", true, 1, false).contains("and its takes for everyone? A take of yours"));
+        assert!(track_question("Gtr", true, 0, true).contains("being recorded on"));
     }
 
     #[test]

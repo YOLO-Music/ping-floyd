@@ -550,6 +550,10 @@ impl JamState {
     /// In the room: the file moves into the cache under its blob, the sidecar and the row go.
     fn landed(&mut self, blob: &str) {
         let Some(up) = self.up.take() else { return };
+        self.sent.push((up.out.to_string(), blob.to_owned()));
+        if self.sent.len() > 16 {
+            self.sent.remove(0);
+        }
         self.resume.remove(&up.out);
         let row = self.db.0.as_ref().map(JamDb::outbox);
         let row = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == up.out);
@@ -713,6 +717,7 @@ impl JamState {
             .unwrap_or_default();
         let failed = self.fetch_failed.iter().map(|(blob, why)| TransferVm {
             id: format!("fetch:{blob}"),
+            song: String::new(),
             name: "A file of this song".into(),
             up: false,
             error: Some(why.clone()),
@@ -724,6 +729,7 @@ impl JamState {
             .filter(|r| r.room == self.room)
             .map(|r| TransferVm {
                 id: r.id.to_string(),
+                song: str_of(&r.payload, "song").unwrap_or("").to_owned(),
                 name: str_of(&r.payload, "take")
                     .or_else(|| str_of(&r.payload["msg"], "name"))
                     .unwrap_or("")
