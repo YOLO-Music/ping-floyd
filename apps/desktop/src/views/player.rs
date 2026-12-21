@@ -442,10 +442,27 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
         ("Play riff", "play")
     };
     let (t, rr) = (this.clone(), r.clone());
-    let button = round(SharedString::from(format!("riff-play-{key}")), label, glyph).on_click(move |_, _, cx| {
-        let rr = rr.clone();
-        t.update(cx, |s, cx| s.riff_press(&rr, cx)).ok();
-    });
+    let (keys, rk) = (this.clone(), r.clone());
+    let button = round(SharedString::from(format!("riff-play-{key}")), label, glyph)
+        .on_click(move |_, _, cx| {
+            let rr = rr.clone();
+            t.update(cx, |s, cx| s.riff_press(&rr, cx)).ok();
+        })
+        // ← → 5 s, Home and End (riff.ts' player)
+        .aria_keyshortcuts("ArrowLeft ArrowRight Home End")
+        .on_key_down(move |e: &gpui::KeyDownEvent, _, cx| {
+            let step = 5. / rk.length.max(0.1) as f32;
+            let to = match e.keystroke.key.as_str() {
+                "left" => frac - step,
+                "right" => frac + step,
+                "home" => 0.,
+                "end" => 1.,
+                _ => return,
+            };
+            let rk = rk.clone();
+            keys.update(cx, |s, cx| s.riff_seek(&rk, to, cx)).ok();
+            cx.stop_propagation();
+        });
     let n = r.peaks.len().max(1);
     let mut bars = div()
         .id(SharedString::from(format!("riff-bar-{key}")))
@@ -671,7 +688,7 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
             let pulse = Animation::new(Duration::from_millis(900))
                 .repeat()
                 .with_easing(pulsating_between(0.6, 1.));
-            grid.child(tile.with_animation(("sound-pulse", i), pulse, |t, d| t.opacity(d)))
+            grid.child(tile.with_animation(("sound-pulse", i), pulse, Styled::opacity))
         } else {
             grid.child(tile)
         };
