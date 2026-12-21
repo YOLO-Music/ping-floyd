@@ -503,5 +503,29 @@ pub(super) fn is_interface(name: &str) -> bool {
 /// A virtual cable by its name: VB-CABLE's "CABLE Output (VB-Audio Virtual Cable)", `BlackHole 2ch`.
 pub(super) fn is_cable(name: &str) -> bool {
     let n = name.to_lowercase();
-    ["vb-audio", "cable output", "blackhole"].iter().any(|k| n.contains(k))
+    [
+        "vb-audio",
+        "virtual audio cable",
+        "voicemeeter",
+        "cable output",
+        "blackhole",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
+}
+
+/// The output a DAW plays into, for the cable input picked here, lowercased (today's `dawOut`): "CABLE-A Output (…)"
+/// is "cable-a input"; `BlackHole` has one name for both ends.
+pub(super) fn cable_end(name: &str) -> String {
+    let n = name.to_lowercase();
+    if n.contains("voicemeeter") {
+        let bus = ["aux ", "vaio3 "].iter().find(|b| n.contains(b.trim()));
+        return format!("voicemeeter {}input", bus.copied().unwrap_or_default());
+    }
+    let bare = n.split(" (").next().unwrap_or_default();
+    if n.contains("vb-audio") || n.contains("virtual audio cable") || n.contains("cable output") {
+        bare.replace("output", "input")
+    } else {
+        bare.into()
+    }
 }

@@ -170,7 +170,7 @@ impl Player {
             s.borrow()
                 .strips
                 .iter()
-                .map(|s| (s.id.0.to_string(), s.name.clone()))
+                .map(|s| (s.arm.clone(), s.name.clone()))
                 .collect()
         })
     }
@@ -178,7 +178,7 @@ impl Player {
     /// Strip `key`'s place in the engine's order and its view.
     pub fn strip_vm(&self, key: &str) -> Option<(usize, StripVm)> {
         let vm = self.strips.as_ref()?.borrow();
-        let (i, s) = vm.strips.iter().enumerate().find(|(_, s)| s.id.0.to_string() == key)?;
+        let (i, s) = vm.strips.iter().enumerate().find(|(_, s)| s.arm == key)?;
         Some((i, s.clone()))
     }
 

@@ -95,9 +95,7 @@ impl MixerWindow {
 
     /// The call's Mute: To call's lamp, and a lone plain input's.
     pub(crate) fn toggle_call_mute(&mut self) {
-        let call = &self.friends.call;
-        let (muted, deafened) = (!call.muted, call.deafened);
-        self.to_core(Command::SetMic { muted, deafened });
+        self.to_core(self.friends.call.toggle_mute());
     }
 
     /// The top row: where friends play, Mute instr. and Deafen.

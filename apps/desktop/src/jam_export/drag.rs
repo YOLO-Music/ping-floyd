@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use super::decode::load;
 use crate::widgets::a11y::focus_ring;
 
+const DOWNLOADING: &str = "the take is still downloading";
+
 /// At most this many files wait to be dragged.
 const READY: usize = 8;
 /// A rendered region longer than this (2 minutes) is made on a click of the grip, not on hover.
@@ -182,7 +184,7 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
     if !whole && plain_clip(&r.clip) {
         let from = cache_file(dir, blob, ext).ok_or_else(|| anyhow::anyhow!("the take has a bad name"))?;
         let to = folder.join(format!("{}.{ext}", file_name(&name)));
-        std::fs::copy(&from, &to).map_err(|_| anyhow::anyhow!("the take isn't loaded yet"))?; // a copy: a DAW that edits it leaves the cache alone
+        std::fs::copy(&from, &to).map_err(|_| anyhow::anyhow!(DOWNLOADING))?; // a copy: a DAW that edits it leaves the cache alone
         return Ok(to);
     }
     // the whole track is its stem as Export makes it (its own level and pan), from bar 1 so it lines up in a DAW
@@ -203,6 +205,7 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
         if !audio.contains_key(&piece.blob) {
             let f = cache_file(dir, &piece.blob, piece.ext.as_deref().unwrap_or("flac"))
                 .ok_or_else(|| anyhow::anyhow!("the take has a bad name"))?;
+            anyhow::ensure!(f.is_file(), DOWNLOADING);
             audio.insert(piece.blob.clone(), load(&f)?);
         }
     }
@@ -213,42 +216,38 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
     Ok(to)
 }
 
-/// The grip (⇱) for `r`, as a button. Resting on it makes the file; dragging it out of
-/// the window hands the file to the OS; a click makes it and says when it's ready. `call_sound`: in a call with a Low
-/// latency or app strip, which a drag would pause.
+/// What the drag carries: nothing, each grip knows its own region.
+struct Grip;
+
+/// The grip (⇱) for what `of` names, as a button. Resting on it makes the file; dragging it out of
+/// the window hands the file to the OS; a click makes it and says when it's ready. `of` is asked only then (it
+/// copies and serializes a whole track). `call_sound`: in a call with a Low latency or app strip, which a drag
+/// would pause.
 pub fn grip(
     out: &Entity<DragOut>,
     id: impl Into<gpui::ElementId>,
-    r: Region,
+    label: String,
+    of: impl Fn() -> Option<Region> + 'static,
     call_sound: bool,
-    by: &str,
 ) -> gpui::Stateful<gpui::Div> {
-    let label = if r.clip.is_null() {
-        let name = r.track.get("name").and_then(Value::as_str).unwrap_or("");
-        format!("Drag {name} out as a file")
-    } else {
-        let bar = region(&r.song, &r.track, &r.clip).0;
-        format!(
-            "Drag the take by {by} at {} out as a file",
-            bar.rsplit(" - ").next().unwrap_or_default()
-        )
-    };
-    let long = (r.clip.is_null() || !plain_clip(&r.clip)) && r.length() > HOVER_MAX;
-    let key = r.key();
+    let of = std::rc::Rc::new(of);
     let (o1, o2, o3) = (out.clone(), out.clone(), out.clone());
-    let (r1, r2, r3) = (r.clone(), r.clone(), r);
+    let (r1, r2, r3) = (of.clone(), of.clone(), of);
     focus_ring(div().id(id))
         .role(Role::Button)
         .aria_label(label)
         .px_1()
         .child("⇱")
         .on_hover(move |on, _, cx| {
-            let key = r1.key();
-            o1.update(cx, |d, _| d.hover = on.then(|| key.clone()));
-            if !*on || long {
+            let r = if *on { r1() } else { None };
+            let key = r.as_ref().map(Region::key);
+            o1.update(cx, |d, _| d.hover.clone_from(&key));
+            let (Some(r), Some(key)) = (r, key) else { return };
+            // a long one is rendered only when asked for
+            if (r.clip.is_null() || !plain_clip(&r.clip)) && r.length() > HOVER_MAX {
                 return;
             }
-            let (o, r) = (o1.clone(), r1.clone());
+            let o = o1.clone();
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_millis(150)).await; // not every pointer passing by
                 o.update(cx, |d, cx| {
@@ -260,19 +259,21 @@ pub fn grip(
             .detach();
         })
         .on_click(move |_, _, cx| {
+            let Some(r) = r2() else { return };
             o2.update(cx, |d, cx| {
-                if d.file(&r2.key()).is_some() {
+                if d.file(&r.key()).is_some() {
                     cx.emit(DragNote(
                         "Drag this onto your desktop, a folder or your DAW to get the file.".into(),
                     ));
                 } else {
                     cx.emit(DragNote("Making the file… drag it when ready.".into()));
-                    d.prepare(&r2, true, cx);
+                    d.prepare(&r, true, cx);
                 }
             });
         })
-        .on_drag(key, |_, _, _, cx| cx.new(|_| Empty))
-        .external_drag_payload(move |key: &String, _, cx| {
+        .on_drag(Grip, |_, _, _, cx| cx.new(|_| Empty))
+        .external_drag_payload(move |_: &Grip, _, cx| {
+            let r = r3()?;
             o3.update(cx, |d, cx| {
                 if call_sound {
                     cx.emit(DragNote(
@@ -280,9 +281,9 @@ pub fn grip(
                     ));
                     return None;
                 }
-                let Some(f) = d.hand_out(key) else {
+                let Some(f) = d.hand_out(&r.key()) else {
                     cx.emit(DragNote("Making the file… drag it when ready.".into()));
-                    d.prepare(&r3, true, cx);
+                    d.prepare(&r, true, cx);
                     return None;
                 };
                 Some(ExternalDragPayload::Files(FileDragPaths::new([(f, false)])))

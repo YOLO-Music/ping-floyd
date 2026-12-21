@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use super::model::Track;
 use super::{INK as BG, JamView, btn, ibtn, u};
+use crate::mixer::meter::Meter;
 use crate::palette::pal;
 use crate::widgets::{MenuItem, TextInput};
 
@@ -45,7 +46,7 @@ impl EventEmitter<StopAsk> for JamView {}
 #[derive(Default)]
 pub(super) struct Rec {
     /// Strip key → the track it records onto (`None`: a new track).
-    arms: Vec<(String, Option<Value>)>,
+    pub(super) arms: Vec<(String, Option<Value>)>,
     click: bool,
     /// Bars of count-in: 0, 1 or 2.
     count_in: u32,
@@ -65,6 +66,10 @@ pub(super) struct Rec {
     phase: Phase,
     /// When each armed strip was last heard and whether it says No signal; whether that's being listened for.
     heard: RefCell<BTreeMap<String, (Instant, bool)>>,
+    /// Each armed strip's input meter (peak hold and clip lamp, as the mixer's).
+    levels: RefCell<BTreeMap<String, Meter>>,
+    /// + Track with an input: the strip, and the tracks there were, so the new one is armed when it comes.
+    pub(super) arm_next: Option<(String, Vec<Value>)>,
     listening: Cell<bool>,
 }
 
@@ -93,6 +98,13 @@ fn hear(h: &mut (Instant, bool), loud: bool, now: Instant) -> bool {
     }
     let quiet = now - h.0 > QUIET;
     std::mem::replace(&mut h.1, quiet) != quiet
+}
+
+/// Takes out the arms whose strip the mixer no longer has: true when there were any.
+fn drop_gone(arms: &mut Vec<(String, Option<Value>)>, strips: &[(String, String)]) -> bool {
+    let n = arms.len();
+    arms.retain(|a| strips.iter().any(|s| s.0 == a.0));
+    arms.len() != n
 }
 
 fn kept(dir: &std::path::Path) -> Kept {
@@ -212,7 +224,7 @@ impl JamView {
         if !self.rec.listening.replace(true) {
             cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    cx.background_executor().timer(Duration::from_millis(60)).await;
                     if !this.update(cx, Self::rec_hear).unwrap_or(false) {
                         break;
                     }
@@ -242,8 +254,14 @@ impl JamView {
             let Some(i) = strips.iter().position(|s| s.0 == k) else {
                 continue;
             };
+            let armed_key = k.clone();
             let h = heard.entry(k).or_insert((now, false));
             flipped |= hear(h, self.player.rms(i) > HEARD, now);
+            let mut levels = self.rec.levels.borrow_mut();
+            let m = levels.entry(armed_key).or_default();
+            let was = m.held_db;
+            m.feed(self.player.peak(i), now, false);
+            flipped |= m.now_db > -60.0 || was > -60.0; // a moving meter repaints
         }
         if flipped {
             cx.notify();
@@ -297,6 +315,21 @@ impl JamView {
         })
     }
 
+    /// The track + Track asked for with an input has come: armed with it.
+    pub(super) fn arm_new(&mut self) {
+        let (Some(s), Some((key, had))) = (&self.song, &self.rec.arm_next) else {
+            return;
+        };
+        let Some(t) = s.tracks.iter().find(|t| !t.instrument && !had.contains(&t.id)) else {
+            return;
+        };
+        let (key, id) = (key.clone(), t.id.clone());
+        self.rec.arm_next = None;
+        self.rec.arms.retain(|a| a.0 != key);
+        self.rec.arms.push((key, Some(id)));
+        self.rec_save();
+    }
+
     /// An arm on a track the song no longer has moves to a new track: its strip stays the one that records.
     pub(super) fn prune_arms(&mut self) {
         let Some(s) = self.song.clone() else { return };
@@ -342,6 +375,15 @@ impl JamView {
         };
         if self.mix.on {
             self.set_mix(false, cx); // a take is recorded against the song as everyone hears it: back to Jam
+        }
+        // an armed input that isn't there any more: say so, never record another in its place
+        let strips = self.player.strips();
+        if !strips.is_empty() && drop_gone(&mut self.rec.arms, &strips) {
+            self.rec_save();
+            return say(
+                self,
+                "An input you armed is no longer in the mixer: nothing was recorded. Press R on the one to record.",
+            );
         }
         if self.armed().is_empty() {
             // nothing armed: the first Low latency strip (what you hear is what you record), else the first, onto a
@@ -827,6 +869,87 @@ impl JamView {
         )
     }
 
+    /// An armed track's input, on its name line: the strip's colour, name and input meter (green, amber, red, a peak
+    /// line, a clip lamp).
+    pub(super) fn track_input(&self, t: &Track) -> Option<gpui::Div> {
+        const H: f32 = 14.0;
+        let key = &self.rec.arms.iter().find(|a| a.1.as_ref() == Some(&t.id))?.0;
+        let (_, v) = self.player.strip_vm(key)?;
+        let name = self.player.strips().into_iter().find(|s| &s.0 == key)?.1;
+        let hue = u32::from_str_radix(v.color.trim_start_matches('#'), 16).unwrap_or(0x0089_b4fa);
+        let m = self.rec.levels.borrow().get(key).cloned().unwrap_or_default();
+        #[allow(clippy::cast_possible_truncation)] // 0 to 1
+        let at = |db: f64| (((db + 60.0) / 60.0).clamp(0.0, 1.0)) as f32 * H;
+        let color = |db: f64| match db {
+            d if d >= -3.0 => pal().error,
+            d if d >= -12.0 => pal().caution,
+            _ => pal().positive,
+        };
+        let bar = div()
+            .relative()
+            .w(u(5.))
+            .h(u(H))
+            .bg(rgb(pal().deep))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .w_full()
+                    .h(u(at(m.now_db)))
+                    .bg(rgb(color(m.now_db))),
+            )
+            .when(m.held_db > -60.0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .bottom(u(at(m.held_db) - 1.0))
+                        .w_full()
+                        .h(u(1.))
+                        .bg(rgb(color(m.held_db))),
+                )
+            })
+            .when(m.clipping(Instant::now()), |d| {
+                d.child(div().absolute().left_0().top_0().w_full().h(u(4.)).bg(rgb(pal().error)))
+            });
+        Some(
+            div()
+                .flex()
+                .flex_1()
+                .min_w(u(0.))
+                .justify_end()
+                .items_center()
+                .gap(u(3.))
+                .text_size(u(11.))
+                .child(div().flex_none().size(u(7.)).rounded_full().bg(rgb(hue)))
+                .child(div().overflow_hidden().whitespace_nowrap().child(name))
+                .child(bar.flex_none()),
+        )
+    }
+
+    /// An armed Low latency input's rack, from the song (it works during a take): each plug-in opens, bypasses or
+    /// goes; an empty slot takes one.
+    fn rack_button(
+        &self,
+        key: &str,
+        track: &str,
+        i: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let (_, v) = self.player.strip_vm(key).filter(|(_, s)| s.low_latency)?;
+        let key = key.to_owned();
+        let title = format!("{}'s rack", v.name);
+        Some(
+            btn(("jam-rack", i), "Rack", &format!("{title} on {track}"))
+                .text_size(u(11.))
+                .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                    let items = s.rack_items(&key, cx);
+                    s.open_menu(title.clone(), e.position(), items, w, cx);
+                })),
+        )
+    }
+
     /// A track's R (#1102, today's menu): "Record <strip> here" for each of the mixer's strips, ticked on the one
     /// armed here, and Don't record here. Not on an instrument track.
     #[allow(clippy::too_many_lines)] // one R: its menu, its warnings
@@ -841,11 +964,6 @@ impl JamView {
             .iter()
             .find(|a| a.1.as_ref() == Some(&t.id))
             .map(|a| a.0.clone());
-        let name = here
-            .as_ref()
-            .and_then(|k| strips.iter().find(|s| &s.0 == k))
-            .map(|s| s.1.clone());
-        let label = name.map_or_else(|| "R".to_owned(), |n| format!("R ← {n}"));
         let (id, track) = (t.id.clone(), t.name.clone());
         // armed: a strip that isn't Low latency gets the amber ! (not mid-take: its fix waits for it), a silent one
         // says No signal
@@ -857,7 +975,7 @@ impl JamView {
             let n = strips.iter().find(|s| &s.0 == k)?.1.clone();
             self.rec_quiet(k, cx).then_some(n)
         });
-        let r = btn(("jam-track-arm", i), label, &format!("Record on {track}…"))
+        let r = btn(("jam-track-arm", i), "R", &format!("Record on {track}…"))
             .aria_toggled(if here.is_some() {
                 gpui::Toggled::True
             } else {
@@ -918,6 +1036,7 @@ impl JamView {
                 s.open_menu(format!("Record on {track}"), e.position(), items, w, cx);
             }));
         let bang = late.map(|(why, s)| late_bang(&t.name, i, why, &s, cx));
+        let rack = here.as_ref().and_then(|k| self.rack_button(k, &t.name, i, cx));
         // today's tiny DRY tag (#639): armed here, and its strip also records a dry copy
         let dry = (here.as_ref())
             .and_then(|k| self.player.strip_vm(k))
@@ -952,6 +1071,7 @@ impl JamView {
                 .items_center()
                 .gap_1()
                 .child(r)
+                .children(rack)
                 .children(dry)
                 .children(bang)
                 .children(none)
@@ -959,10 +1079,14 @@ impl JamView {
         )
     }
 
+    /// A take's count-in (or pre-roll) is playing: the LCD says so.
+    pub(super) fn counting_in(&self) -> bool {
+        matches!(self.rec.phase, Phase::Recording { .. }) && self.rec.click_until.is_some_and(|p| self.now() < p - 1.0)
+    }
+
     /// The click as set, for the engine (sent only when it changes): on with Click, and through a take's count-in.
     pub(super) fn sync_click(&mut self) {
-        let counting = matches!(self.rec.phase, Phase::Recording { .. })
-            && self.rec.click_until.is_some_and(|p| self.now() < p - 1.0);
+        let counting = self.counting_in();
         if !counting {
             self.rec.click_until = None;
         }
@@ -1125,6 +1249,18 @@ mod tests {
 
 #[cfg(test)]
 mod unroute_tests {
+    #[test]
+    fn an_arm_on_a_strip_that_is_gone_is_dropped_and_said() {
+        let mut arms = vec![("a".to_owned(), None), ("0".to_owned(), None)];
+        let strips = [
+            ("b".to_owned(), "Mic".to_owned()),
+            ("a".to_owned(), "Guitar".to_owned()),
+        ];
+        assert!(super::drop_gone(&mut arms, &strips));
+        assert_eq!(arms, [("a".to_owned(), None)]);
+        assert!(!super::drop_gone(&mut arms, &strips));
+    }
+
     use super::unroute;
     use serde_json::json;
 
