@@ -318,6 +318,22 @@ impl Shell {
             .or_else(|| self.acct.launch.as_ref().map(|r| r.address.clone()))
     }
 
+    /// The installed version (vpk stamps it, not Cargo); the crate's in a build that isn't installed.
+    pub(super) fn version_text(&self) -> String {
+        let version = self.updater.version();
+        format!("Version {}", version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION")))
+    }
+
+    /// The app's version, small, under the card (today shows it on the join card).
+    fn version_line(&self) -> impl IntoElement + use<> {
+        div()
+            .id("join-version")
+            .text_center()
+            .text_size(gpui::rems(12. / 16.))
+            .text_color(rgb(pal().muted))
+            .child(self.version_text())
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(super) fn render_join(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
@@ -397,7 +413,7 @@ impl Shell {
                         }),
                 )
                 .child(update)
-                .child(version_line());
+                .child(self.version_line());
             return page(card);
         }
 
@@ -430,7 +446,7 @@ impl Shell {
                 )
                 .children(self.acct.error.clone().map(error_line))
                 .child(update)
-                .child(version_line());
+                .child(self.version_line());
             return page(card);
         }
 
@@ -614,7 +630,7 @@ impl Shell {
         if let Some(e) = error {
             card = card.child(error_line(e).id("join-error"));
         }
-        page(card.child(update).child(version_line()))
+        page(card.child(update).child(self.version_line()))
     }
 
     /// Your rooms: a row each with the rail's letter icon; a click (or Enter) joins with the name as typed, × forgets.
@@ -875,16 +891,6 @@ pub(super) fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui:
             .font_weight(FontWeight::BOLD)
             .child(text),
     )
-}
-
-/// The app's version, small, under the card (today shows it on the join card).
-fn version_line() -> impl IntoElement {
-    div()
-        .id("join-version")
-        .text_center()
-        .text_size(gpui::rems(12. / 16.))
-        .text_color(rgb(pal().muted))
-        .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
 }
 
 /// The browser's 6-digit code from what was typed (spaces or dashes pasted with it are fine).

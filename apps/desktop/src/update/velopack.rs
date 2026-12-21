@@ -167,6 +167,10 @@ impl Updater for VelopackUpdater {
         Self::mark_seen(self, settings);
     }
 
+    fn version(&self) -> Option<String> {
+        Self::version(self)
+    }
+
     fn check(&self) {
         if self.0.begin() {
             let inner = self.0.clone();
