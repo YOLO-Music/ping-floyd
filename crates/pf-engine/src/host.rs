@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{
-    AtomicUsize,
+    AtomicBool, AtomicUsize,
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, mpsc};
@@ -37,7 +37,7 @@ use crate::os::{self, Mapping};
 use crate::shm::{DEVICE_CLOSED, DEVICE_OPENING, DEVICE_RUNNING};
 use crate::wire::{
     self, AuxSource, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec,
-    LIVE_PLUGINS, LivePlugin, LivePlugins, OutputSpec, Request, SlotSpec, StripSpec,
+    LIVE_PLUGINS, LivePlugin, LivePlugins, MixSpec, OutputSpec, Request, SlotSpec, StripSpec,
 };
 
 /// How often the main thread drops garbage, copies meters and pumps editor windows when no request comes.
@@ -71,6 +71,9 @@ struct Slot {
 type Receiver = mpsc::Receiver<Result<Request, String>>;
 
 type Rack = [Option<Slot>; SLOTS];
+
+/// Set while a strip is off the call (Send off, or Mute), by the pipe's thread the moment it reads so.
+type Cut = Arc<AtomicBool>;
 
 /// The open device.
 struct Running {
@@ -129,6 +132,9 @@ struct Host {
     opening: Option<Request>,
     /// The app's requests: an open that blocks looks for a close or another open sent meanwhile.
     rx: Rc<Receiver>,
+    /// The strips' [`Cut`]s, and those of each layout still to come, in order.
+    cuts: Vec<Cut>,
+    next_cuts: mpsc::Receiver<Vec<Cut>>,
     polled: Instant,
     /// The jam song and its transport.
     jam: jam::Control,
@@ -199,13 +205,18 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     }
 
     let (tx, rx) = mpsc::channel();
+    let (cuts, next_cuts) = mpsc::channel();
     std::thread::Builder::new()
         .name("pf-engine-pipe".into())
         .spawn(move || {
             let mut stdin = io::stdin().lock();
+            let mut mutes = Mutes::new(cuts);
             loop {
                 let next = match wire::read::<Request>(&mut stdin) {
-                    Ok(Some(r)) => Ok(r),
+                    Ok(Some(r)) => {
+                        mutes.read(&r);
+                        Ok(r)
+                    }
                     Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(e.to_string()),
                     Ok(None) | Err(_) => break, // the app closed the pipe (or died): quit, as pf-host did
                 };
@@ -242,6 +253,8 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         track_send: Arc::default(),
         measuring: false,
         rx: Rc::clone(&rx),
+        cuts: Vec::new(),
+        next_cuts,
         polled: Instant::now(),
         jam: jam::Control::start()?,
         backing: crate::backing::Control::start()?,
@@ -354,7 +367,10 @@ impl Host {
                 self.shared.device.store(DEVICE_CLOSED, Release);
                 self.slow(Self::close);
             }
-            Request::Strips { strips } => self.set_strips(strips),
+            Request::Strips { strips } => {
+                self.cuts = self.next_cuts.try_recv().unwrap_or_default();
+                self.set_strips(strips);
+            }
             Request::Mix { strip, mix } => {
                 if let Some(s) = self.strips.get_mut(strip) {
                     s.mix = mix;
@@ -947,6 +963,9 @@ impl Host {
         for (i, from) in from.into_iter().enumerate() {
             let spec = self.strips[i].clone();
             let mut strip = Strip::new(spec.input.to_route(), spec.mix.to_mix());
+            if let Some(cut) = self.cuts.get(i) {
+                strip = strip.with_cut(Arc::clone(cut));
+            }
             if spec.instrument {
                 strip = strip.on_instrument_track();
             }
@@ -995,24 +1014,28 @@ impl Host {
         }
     }
 
-    /// The mixes that wait their turn, up to the next layout's, into the strips' specs. They're still handled in order.
-    // shortcut: the layout running now keeps its mix until the plug-ins have loaded; load them off the main thread if
-    // a Mute during a slow load matters
+    /// The mixes that wait their turn, up to the next layout's, into the strips' specs, and out of the queue.
+    // shortcut: the layout running now keeps its faders and Hear until the plug-ins have loaded (Mute and Send off
+    // don't wait: [`Mutes`]); load them off the main thread if that matters
     fn newest_mixes(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
             self.deferred.push_back(message);
         }
-        for message in &self.deferred {
-            match message {
-                Ok(Request::Strips { .. }) => break,
-                Ok(Request::Mix { strip, mix }) => {
-                    if let Some(s) = self.strips.get_mut(*strip) {
-                        s.mix = *mix;
-                    }
-                }
-                _ => {}
+        let mut next_layout = false;
+        let strips = &mut self.strips;
+        self.deferred.retain(|message| {
+            next_layout |= matches!(message, Ok(Request::Strips { .. }));
+            let Ok(Request::Mix { strip, mix }) = message else {
+                return true;
+            };
+            if next_layout {
+                return true;
             }
-        }
+            if let Some(s) = strips.get_mut(*strip) {
+                s.mix = *mix;
+            }
+            false
+        });
     }
 
     fn place(&mut self, strip: usize, slot: usize, insert: Option<SlotSpec>) {
@@ -1511,6 +1534,61 @@ impl Host {
             reason,
             uid,
         });
+    }
+}
+
+/// Mute and Send off, taken straight from the pipe to the running strips: the main thread may be loading a plug-in for
+/// seconds, and someone who has just muted isn't heard meanwhile. A strip that goes on in the next layout keeps its
+/// [`Cut`], so a mute meant for that layout silences it in this one too.
+struct Mutes {
+    strips: Vec<(StripSpec, Cut)>,
+    layouts: mpsc::Sender<Vec<Cut>>,
+}
+
+impl Mutes {
+    fn new(layouts: mpsc::Sender<Vec<Cut>>) -> Self {
+        Self {
+            strips: Vec::new(),
+            layouts,
+        }
+    }
+
+    fn read(&mut self, request: &Request) {
+        let off = |mix: &MixSpec| mix.mute || !mix.send;
+        match request {
+            Request::Mix { strip, mix } => {
+                if let Some((_, cut)) = self.strips.get(*strip) {
+                    cut.store(off(mix), Relaxed);
+                }
+            }
+            Request::Strips { strips } => {
+                let mut old: Vec<_> = std::mem::take(&mut self.strips).into_iter().map(Some).collect();
+                let mut cuts: Vec<Option<Cut>> = vec![None; strips.len()];
+                // the same strip: its place and its plug-ins, as [`Host::set_strips`], then its input
+                for (anywhere, rack) in [(false, true), (true, true), (false, false), (true, false)] {
+                    for (i, (new, cut)) in strips
+                        .iter()
+                        .zip(&mut cuts)
+                        .enumerate()
+                        .filter(|(_, (_, c))| c.is_none())
+                    {
+                        let same = |o: &StripSpec| o.input == new.input && (!rack || same_rack(o, new));
+                        let found = old.iter_mut().enumerate().find_map(|(j, o)| {
+                            ((anywhere || j == i) && o.as_ref().is_some_and(|(o, _)| same(o))).then(|| o.take())?
+                        });
+                        *cut = found.map(|(_, cut)| cut);
+                    }
+                }
+                self.strips = (strips.iter().cloned())
+                    .zip(cuts.into_iter().map(Option::unwrap_or_default))
+                    .collect();
+                for (new, cut) in &self.strips {
+                    cut.store(off(&new.mix), Relaxed);
+                }
+                let _ = (self.layouts).send(self.strips.iter().map(|(_, c)| Arc::clone(c)).collect());
+            }
+            _ => {}
+        }
     }
 }
 

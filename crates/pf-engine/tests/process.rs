@@ -2173,8 +2173,41 @@ fn a_send_turned_off_while_a_strip_loads_never_reaches_friends() {
         ],
     });
     std::thread::sleep(Duration::from_millis(100));
-    client.send(&Request::Mix { strip: 1, mix: off });
+    for mix in [off, strip(vec![]).mix, off] {
+        client.send(&Request::Mix { strip: 1, mix });
+    }
     assert_eq!(call_peak(&mut reader, Duration::from_millis(1_200)), 0.0);
+}
+
+/// #1375's review: a Mute pressed while another strip's plug-in loads takes the strip off the call at once, also when
+/// the new layout moved it.
+#[test]
+fn a_mute_while_a_strip_loads_is_heard_at_once() {
+    let (client, notices, mut reader) = start("mutenow", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let mut other = strip(vec![Some(test_plugin("slow-load", &[]))]);
+    other.input = InputSpec::Mono(1);
+    client.send(&Request::Strips {
+        strips: vec![other, strip(vec![])],
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = call_peak(&mut reader, Duration::from_millis(20));
+    assert!(
+        call_peak(&mut reader, Duration::from_millis(50)) > 0.2,
+        "the running layout plays on"
+    );
+    let mut mute = strip(vec![]).mix;
+    mute.mute = true;
+    client.send(&Request::Mix { strip: 1, mix: mute });
+    std::thread::sleep(Duration::from_millis(60));
+    let _ = call_peak(&mut reader, Duration::from_millis(20));
+    // 250 of the load's 600 ms are gone: silent before it ends, and after
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(150)), 0.0);
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(1_000)), 0.0);
 }
 
 /// "In sync (+N ms)": the app hears how late the song goes into the call, on opening and again once measured.
