@@ -161,9 +161,21 @@ impl MixerWindow {
             );
         // Plays for: who hears the backing track and the jam song (main #733), not saved
         let t = this.clone();
-        let send = plays_for_picker("song-plays-for", &self.vm, move |p, _, cx| {
+        let picker = plays_for_picker("song-plays-for", &self.vm, move |p, _, cx| {
             t.update(cx, |m, _| m.send(pf_core::MixerCommand::PlaysFor(p))).ok();
         });
+        // under it, how much later the song goes (Into the call)
+        let send = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(picker)
+            .children(self.vm.in_sync.clone().map(|text| {
+                div()
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(text)
+            }));
         let Some(s) = self.song.saved.clone() else {
             return Some(
                 col.child(

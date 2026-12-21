@@ -2,7 +2,7 @@
 //! its notes in the room's ticks (PPQ 480), channel 10 as Drums.
 use std::collections::BTreeMap;
 
-use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
+use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
 
 /// The room's ticks to a quarter note.
 const PPQ: f64 = 480.0;
@@ -31,6 +31,56 @@ pub struct MidiFile {
     pub beats: Option<u32>,
     /// What the room has no word for, in the user's words: said after the import.
     pub left_out: Vec<String>,
+}
+
+/// One part as a .mid (today's `writeMid`): a tempo track, then its notes (flat `[tick, ticks, key, velocity, …]`, 480
+/// a beat) on channel 10 for Drums, else 1.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to each field's range
+pub fn write(name: &str, drums: bool, notes: &[f64], bpm: f64, beats: u32) -> Vec<u8> {
+    let event = |delta: u32, kind| TrackEvent {
+        delta: delta.into(),
+        kind,
+    };
+    let end = TrackEventKind::Meta(MetaMessage::EndOfTrack);
+    let us = (60_000_000.0 / bpm.clamp(20.0, 300.0)).round() as u32;
+    let meter = MetaMessage::TimeSignature(beats.clamp(1, 16) as u8, 2, 24, 8);
+    let tempo = vec![
+        event(0, TrackEventKind::Meta(MetaMessage::Tempo(us.into()))),
+        event(0, TrackEventKind::Meta(meter)),
+        event(0, end),
+    ];
+    // (tick, on, key, velocity): a note's off sorts before the next one's on at the same tick
+    let mut at: Vec<(u32, bool, u8, u8)> = Vec::new();
+    for &[tick, ticks, key, vel] in notes.as_chunks::<4>().0 {
+        let tick = tick.clamp(0.0, 1e8);
+        let (key, vel) = (key.clamp(0.0, 127.0) as u8, vel.clamp(1.0, 127.0) as u8);
+        at.push((tick as u32, true, key, vel));
+        at.push(((tick + ticks.clamp(1.0, 1e8)) as u32, false, key, 0));
+    }
+    at.sort_unstable();
+    let channel = if drums { 9 } else { 0 };
+    let mut track = vec![event(0, TrackEventKind::Meta(MetaMessage::TrackName(name.as_bytes())))];
+    let mut now = 0;
+    for (tick, on, key, vel) in at {
+        let (key, vel) = (key.into(), vel.into());
+        let message = if on {
+            MidiMessage::NoteOn { key, vel }
+        } else {
+            MidiMessage::NoteOff { key, vel }
+        };
+        let kind = TrackEventKind::Midi {
+            channel: channel.into(),
+            message,
+        };
+        track.push(event(tick - now, kind));
+        now = tick;
+    }
+    track.push(event(0, end));
+    let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(480.into())));
+    smf.tracks = vec![tempo, track];
+    let mut bytes = Vec::new();
+    let _ = smf.write(&mut bytes); // into memory: nothing to fail
+    bytes
 }
 
 /// The parts of a Standard MIDI File, or why not.
@@ -175,6 +225,20 @@ fn finish(parts: Vec<Part>, mut tempos: Vec<(u64, u32)>, beats: Option<u32>, con
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_written_part_reads_back_as_it_was() {
+        // the second note starts where the first ends, on the same key
+        let notes = vec![
+            0.0, 480.0, 60.0, 100.0, 480.0, 240.0, 60.0, 90.0, 960.0, 120.0, 64.0, 1.0,
+        ];
+        let f = read(&write("Keys", false, &notes, 90.0, 7)).unwrap();
+        assert_eq!((f.bpm.map(f64::round), f.beats), (Some(90.0), Some(7)));
+        assert_eq!(f.parts.len(), 1);
+        assert_eq!((f.parts[0].name.as_str(), f.parts[0].drums), ("Keys", false));
+        assert_eq!(f.parts[0].notes, notes);
+        assert!(read(&write("Kit", true, &notes, 120.0, 4)).unwrap().parts[0].drums);
+    }
 
     /// A format-1 file at 96 PPQ: track 1 a C4 for a quarter then an E4 note-off by zero velocity, on channel 1 with
     /// program 33 (bass); track 2 a kick on channel 10.

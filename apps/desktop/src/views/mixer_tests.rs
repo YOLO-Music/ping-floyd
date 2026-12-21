@@ -291,3 +291,71 @@ fn a_muted_instrument_says_so_and_unmutes_and_the_x_removes_a_strip(cx: &mut Tes
     assert!(got.contains(&C::Mute { strip, on: false }), "{got:?}");
     assert!(got.contains(&C::Remove(strip)), "{got:?}");
 }
+
+#[gpui::test]
+fn friends_is_the_same_console_with_an_instrument_channel_only_while_one_is_sent(cx: &mut TestAppContext) {
+    use pf_core::{Command, PeopleVm, PersonVm};
+    use pf_proto::{MemberId, Voice};
+
+    let mut h = shell("mixer-friends", false, cx);
+    cx.update(super::bind_keys);
+    let bob = PersonVm {
+        id: MemberId(2),
+        name: "bob".into(),
+        is_me: false,
+        admin: false,
+        voice: Voice::In("lounge".into()),
+        muted: false,
+        deafened: false,
+        status: None,
+        emoji: None,
+        presence: None,
+        activity: None,
+        ghost: false,
+        pic: None,
+        profile: None,
+        guest: false,
+        ears: pf_core::Ears::default(),
+        devices: Vec::new(),
+    };
+    let people = watch::channel(PeopleVm {
+        members: vec![bob],
+        ..PeopleVm::default()
+    });
+    let (levels, levels_rx) = watch::channel(crate::call::FriendLevels::new());
+    h.room.send_modify(|r| r.call.voice = Some("lounge".into()));
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.friends.people = people.1.clone();
+            s.mixer.friends.levels = levels_rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    click(&mut v, "Friends");
+    assert!(v.debug_bounds("friend-bob").is_some() && v.debug_bounds("You hear").is_some());
+    assert!(v.debug_bounds("Mute bob's instrument").is_none());
+
+    while h.commands.try_recv().is_ok() {}
+    click(&mut v, "Mute bob's voice");
+    let muted = pf_core::Ears {
+        muted: true,
+        ..pf_core::Ears::default()
+    };
+    assert_eq!(
+        h.commands.try_recv().ok(),
+        Some(Command::SetEars {
+            name: "bob".into(),
+            ears: muted
+        })
+    );
+
+    levels.send_modify(|l| {
+        l.insert((MemberId(2), crate::views::ears::Track::Instrument), -12.0);
+    });
+    v.executor().advance_clock(Duration::from_millis(100));
+    v.run_until_parked();
+    assert!(v.debug_bounds("Mute bob's instrument").is_some());
+}

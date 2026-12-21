@@ -36,8 +36,8 @@ use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, CursorStyle, DismissEvent, Entity, ExternalPaths, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PathPromptOptions, PinchEvent, Pixels, Point, Render, Rgba, Role, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Toggled, Window, anchored, canvas, deferred, div, fill, point,
-    prelude::*, px, rgb, rgba, size,
+    SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, anchored, canvas, deferred, div,
+    fill, point, prelude::*, px, rgb, rgba, size,
 };
 use pf_core::Command;
 use pf_core::jam::edit::Edge;
@@ -685,6 +685,7 @@ impl JamView {
             self.player.solo(Vec::new());
             self.rec.range = None;
             self.rec.punch = false;
+            self.rec.arm_next = None;
             self.export = None;
             self.menu = None;
             let id = self.song_id.clone();
@@ -715,8 +716,8 @@ impl JamView {
                 self.reorder = None; // the lifted track is gone
             }
             self.prune_arms();
-            self.arm_new();
         }
+        self.arm_new(&v);
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
             note_uploads(seen, &v.transfers, id, &op["track"]);
         }
@@ -2407,20 +2408,22 @@ impl JamView {
     }
 
     /// A header's ⇱: the whole track dragged out as a file.
-    fn track_grip(&self, t: &model::Track) -> Option<gpui::Stateful<gpui::Div>> {
+    fn track_grip(&self, t: &model::Track, me: &WeakEntity<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         if t.clips.is_empty() {
             return None;
         }
         let (out, song) = (self.drag_out.as_ref()?, self.src.as_ref()?);
         let (song, id) = (song.clone(), t.id.clone());
-        let of = move || {
+        let me = me.clone();
+        let of = move |cx: &App| {
             Some(drag::Region {
                 track: model::track_raw(&song, &id)?,
                 song: song.clone(),
                 clip: Value::Null,
+                heard: me.read_with(cx, |s, _| s.heard()).unwrap_or_default(),
             })
         };
-        let tip = "Drag the whole track out as a file (your live inserts aren't included)";
+        let tip = "Drag the whole track out as a file, through your inserts";
         let label = format!("Drag {} out as a file", t.name);
         let grip = drag::grip(
             out,
@@ -2786,7 +2789,7 @@ impl JamView {
             self.bars.is_some(),
             LIT,
         )
-        .on_click(cx.listener(|s, _, _, cx| s.toggle_bars(cx)));
+        .on_click(cx.listener(|s, _, w, cx| s.toggle_bars(w, cx)));
         let click_well = bar_well()
             .children(click)
             .children(count_in)
@@ -3004,6 +3007,7 @@ impl JamView {
                     song: song.clone(),
                     track,
                     clip: first.raw.clone(),
+                    heard: crate::jam_export::Heard::default(), // a region is the take itself
                 };
                 let bar = pf_core::jam::export::region(&r.song, &r.track, &r.clip).0;
                 let label = format!(
@@ -3012,7 +3016,7 @@ impl JamView {
                     bar.rsplit(" - ").next().unwrap_or_default()
                 );
                 // the engine and the call run off the UI thread here: a drag's modal loop pauses neither
-                drag::grip(out, "jam-grip", label, move || Some(r.clone()), false)
+                drag::grip(out, "jam-grip", label, move |_| Some(r.clone()), false)
                     .bg(rgb(pal().row))
                     .rounded_sm()
             }),
@@ -3368,7 +3372,7 @@ impl JamView {
                                     })
                                     .children(ring)
                                     .children(rec)
-                                    .children(self.track_grip(t))
+                                    .children(self.track_grip(t, &cx.weak_entity()))
                                     .children((!ro).then(|| {
                                         btn(
                                             SharedString::from(format!("jam-more-{tid}")),

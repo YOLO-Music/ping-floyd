@@ -80,6 +80,8 @@ pub struct StripVm {
     pub lone: bool,
     /// Why Hear should be off, on a DAW strip with it on.
     pub hear_warning: Option<String>,
+    /// A DAW strip with Hear and Solo off: why it starts that way.
+    pub hear_why: Option<String>,
     pub fader_db: f32,
     pub fader_max_db: f32,
     pub fader_text: String,
@@ -233,6 +235,12 @@ pub enum AddGuess {
     Voice,
     Instrument,
     Daw,
+}
+
+enum HearRisk {
+    Feeds,
+    Twice,
+    Cable,
 }
 
 impl Revised for MixerVm {
@@ -431,17 +439,64 @@ impl Mixer {
             return None;
         }
         let off = if s.listen { "Hear" } else { "Solo" };
+        match self.hear_risk(s) {
+            HearRisk::Feeds => Some(format!("Feeds back: turn {off} off")),
+            HearRisk::Twice => Some(format!("Heard twice? Your DAW already plays here: turn {off} off")),
+            HearRisk::Cable => None,
+        }
+    }
+
+    /// Why Hear is off on a DAW strip (it always starts off), in the strip's popover.
+    fn hear_why(&self, s: &Strip) -> Option<String> {
+        if !s.daw() || s.listen || s.solo {
+            return None;
+        }
+        let voicemeeter = |id: &str| {
+            self.listed()
+                .iter()
+                .any(|d| d.id == id && d.name.to_lowercase().contains("voicemeeter"))
+        };
+        let why = match (self.hear_risk(s), s.aux()) {
+            (HearRisk::Feeds, _) => "your output is the other end of this cable, so it would feed back.",
+            (HearRisk::Twice, _) => "your DAW already plays here. Hear nothing? Turn Hear on.",
+            (HearRisk::Cable, Some(super::AuxSource::Device { id: c, .. })) if voicemeeter(&c) => {
+                "Voicemeeter plays your DAW on A1 (when its A1 is on). Hear nothing? Turn Hear on."
+            }
+            (HearRisk::Cable, _) => "turn it on to hear your DAW (it plays only into the cable).",
+        };
+        Some(format!("Hear is off: {why}"))
+    }
+
+    /// What Hear on a DAW strip would do: feed back into its cable, play it twice, or be the only way to hear it.
+    fn hear_risk(&self, s: &Strip) -> HearRisk {
         let Some(super::AuxSource::Device { id: cable, .. }) = s.aux() else {
-            return Some(format!("Heard twice? Your DAW already plays here: turn {off} off"));
+            return HearRisk::Twice; // a Loopback: the DAW already plays on this device
         };
         let list = self.listed();
-        let end = super::device::cable_end(&list.iter().find(|d| d.id == cable)?.name);
+        let Some(end) = list
+            .iter()
+            .find(|d| d.id == cable)
+            .map(|d| super::device::cable_end(&d.name))
+        else {
+            return HearRisk::Cable;
+        };
         // where it plays: the output picked or stood in for, else the strips' own device, else the system's
         let out = (self.output_device())
             .and_then(|id| list.iter().find(|d| d.id == id))
             .or_else(|| self.current_device().filter(|d| d.outputs >= 2))
-            .or_else(|| list.iter().find(|d| d.default_output))?;
-        (out.name.to_lowercase().contains(&end)).then(|| format!("Feeds back: turn {off} off"))
+            .or_else(|| list.iter().find(|d| d.default_output));
+        // VB-CABLE's 16-channel end is the same cable as its "Input"
+        let out = out.map(|d| {
+            d.name
+                .to_lowercase()
+                .replace(" in 16ch", " input")
+                .replace(" in 16 ch", " input")
+        });
+        match out {
+            Some(o) if o.contains(&end) => HearRisk::Feeds,
+            Some(o) if o.contains("multi-output") => HearRisk::Twice, // a Mac's Multi-Output Device plays it
+            _ => HearRisk::Cable,
+        }
     }
 
     #[allow(clippy::too_many_lines)] // one strip's view, field by field
@@ -493,6 +548,7 @@ impl Mixer {
             track_text: if self.on_instrument(s) { "Instrument track" } else { "Voice track" }.into(),
             lone: self.lone_plain(),
             hear_warning: self.hear_warning(s),
+            hear_why: self.hear_why(s),
             fader_db,
             fader_max_db: max,
             fader_text: db_text(fader_db),
