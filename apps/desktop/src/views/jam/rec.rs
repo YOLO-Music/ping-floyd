@@ -666,6 +666,12 @@ impl JamView {
             // or an engine restart before it
             Phase::Recording { mut takes, until, cut } => {
                 self.rec_landed(&mut takes);
+                // someone took the lock while we were away: the take goes on, and goes up once theirs is done
+                let locks = self.vm.open.as_ref().map_or_else(Vec::new, |o| o.locks.clone());
+                let routes: Vec<Option<Value>> = self.armed().into_iter().map(|a| a.2).collect();
+                if let Some(no) = self.src.as_ref().and_then(|s| record::refusal(s, &routes, &locks)) {
+                    self.status = Some(format!("{no} Yours is still recording, and is saved."));
+                }
                 let ended = !takes.is_empty() && takes.iter().all(|t| t.done);
                 let next = next(
                     ended,

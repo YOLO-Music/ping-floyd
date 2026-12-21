@@ -534,6 +534,10 @@ impl Shell {
                 ),
             );
         }
+        // outside the fold: a failed sign-in must say why on the folded card too
+        if let Some(e) = self.acct.error.clone() {
+            card = card.child(error_line(e));
+        }
         let folded = self.join_folded();
 
         // your picture beside your name
@@ -600,10 +604,6 @@ impl Shell {
                     ));
                 }
             }
-            if let Some(e) = self.acct.error.clone() {
-                card = card.child(error_line(e));
-            }
-
             if !self.saved.rooms.is_empty() {
                 card = card.child(label("Your rooms")).child(self.your_rooms(cx));
             }
@@ -904,6 +904,7 @@ pub(super) fn field(name: &'static str, input: &Entity<TextInput>) -> impl IntoE
 pub(super) fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
     div()
         .id("account-error")
+        .debug_selector(|| "account-error".into())
         .role(Role::Alert)
         .text_color(rgb(pal().error))
         .child(SharedString::from(e))
@@ -971,6 +972,43 @@ mod shell_tests {
                 assert!(!s.join_folded(), "an open server never folds");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_folded_card_still_says_why_a_sign_in_failed(cx: &mut TestAppContext) {
+        let h = shell("fold-error", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.acct.vm = AccountVm {
+                    discord_on: true,
+                    private: true,
+                    ..AccountVm::default()
+                };
+                s.acct.error = Some("Discord said no.".into());
+                cx.notify();
+            })
+            .unwrap();
+        let mut window = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        window.run_until_parked();
+        assert!(window.debug_bounds("account-error").is_some());
+    }
+
+    #[gpui::test]
+    fn restarting_to_update_in_a_call_hangs_up_first(cx: &mut TestAppContext) {
+        let mut h = shell("restart", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, _| {
+                s.update = crate::update::UpdateState::Ready {
+                    version: "9.0.0".into(),
+                };
+                s.room.call.voice = Some("lounge".into());
+                s.press_update();
+            })
+            .unwrap();
+        let sent: Vec<_> = std::iter::from_fn(|| h.commands.try_recv().ok()).collect();
+        assert!(sent.iter().any(|c| matches!(c, Command::SetVoice(None))), "{sent:?}");
     }
 
     #[gpui::test]

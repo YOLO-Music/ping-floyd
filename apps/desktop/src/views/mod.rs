@@ -817,6 +817,11 @@ impl Shell {
     /// The update box's button: Restart when ready, else check.
     fn press_update(&self) {
         if matches!(self.update, UpdateState::Ready { .. }) {
+            // the restart exits at once, with no quit hook: hang up first, so friends don't hold our tile
+            if self.me_in_voice().is_some() {
+                self.send_command(pf_core::Command::SetVoice(None));
+                std::thread::sleep(std::time::Duration::from_millis(80)); // the core's thread sends it
+            }
             self.updater.restart_to_update();
         } else {
             self.updater.check();
