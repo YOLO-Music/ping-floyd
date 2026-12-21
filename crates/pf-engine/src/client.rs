@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::Ordering::{Acquire, Relaxed};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -22,7 +22,7 @@ use pf_plugins::PluginState;
 use crate::Error;
 use crate::host::set_state;
 use crate::os::{self, Job, Mapping};
-use crate::shm::{FRIENDS, Ring, Shared};
+use crate::shm::{DEVICE_CLOSED, DEVICE_OPENING, DEVICE_RUNNING, FRIENDS, Ring, Shared};
 use crate::voices::Voices;
 use crate::wire::{self, EngineEvent, LIVE_PLUGINS, LivePlugins, MAX_MESSAGE, Request, StripSpec};
 
@@ -134,6 +134,7 @@ struct Inner {
 
 /// The running engine, from the app's side.
 pub struct Client {
+    program: Arc<(PathBuf, Vec<String>)>,
     inner: Arc<Mutex<Inner>>,
     shared: Arc<Mapping>,
     notices: Sender<Notice>,
@@ -145,12 +146,25 @@ pub struct Client {
     voices: Voices,
 }
 
+/// The engine's device, as [`JamHandle::device`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceState {
+    /// None is open: never asked for, closed, gone, or it wouldn't open.
+    Closed,
+    /// Asked for (or its driver reset), not running yet.
+    Opening,
+    /// It runs.
+    Running,
+}
+
 /// The jam room's side of the engine: a cheap clone for the app's transport and playhead.
 #[derive(Clone)]
 pub struct JamHandle {
     inner: Arc<Mutex<Inner>>,
     shared: Arc<Mapping>,
     notices: Sender<Notice>,
+    /// How the engine is started, for [`crate::Rack`]'s own.
+    program: Arc<(PathBuf, Vec<String>)>,
 }
 
 /// Reads one of the engine's rings: the call bus or the instrument track (friends get them), or what its output
@@ -180,7 +194,7 @@ fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 }
 
 /// [`Client::send`]'s body, shared with [`JamHandle`].
-fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
+fn send(inner: &Mutex<Inner>, shared: &Shared, notices: &Sender<Notice>, request: &Request) {
     let refuse = |reason: String| {
         let at = match request {
             Request::Place { strip, slot, .. } => Some((*strip, *slot)),
@@ -205,6 +219,7 @@ fn send(inner: &Mutex<Inner>, notices: &Sender<Notice>, request: &Request) {
     g.state.apply(request);
     if matches!(request, Request::Open { .. } | Request::OpenInput { .. }) {
         g.revive = true;
+        shared.device.store(DEVICE_OPENING, Release); // from now, whatever the engine does before it
     }
     if let (Request::JamRender(r), Some(_)) = (request, &g.stdin) {
         crate::render::mark_handed(&r.out); // before the engine can take it up
@@ -269,7 +284,7 @@ pub struct Backing {
 impl JamHandle {
     /// Sends a request the way [`Client::send`] does (kept for a restart: the last `JamSong` and `JamLoop`).
     pub fn send(&self, request: &Request) {
-        send(&self.inner, &self.notices, request);
+        send(&self.inner, &self.shared, &self.notices, request);
     }
 
     /// The jam song's playhead (samples at 48 kHz, after the last block the engine played) and whether it plays.
@@ -283,10 +298,31 @@ impl JamHandle {
         lock(&self.inner).stdin.is_some()
     }
 
+    /// Whether the engine's device runs: only then is a take recorded. `None`: no engine is up ([`Self::running`]).
+    pub fn device(&self) -> Option<DeviceState> {
+        let g = lock(&self.inner);
+        g.stdin.as_ref()?;
+        Some(match self.shared.device.load(Acquire) {
+            DEVICE_RUNNING => DeviceState::Running,
+            DEVICE_OPENING => DeviceState::Opening,
+            _ => DeviceState::Closed,
+        })
+    }
+
     /// How many engines ended by themselves (a crash, a hang) so far. One that did took the transport with it: the
     /// next starts stopped. Counted before its takes' `.done` are written.
     pub fn ended(&self) -> u32 {
         lock(&self.inner).ended
+    }
+
+    /// Strip `strip`'s inserts as they are now, to run a file through ([`crate::Rack::render`]); `None` with none on.
+    /// shortcut: a knob turned in a plug-in's own window counts from the engine's next look, up to 2 s later.
+    pub fn rack(&self, strip: usize) -> Option<crate::Rack> {
+        let slots: Vec<_> = (lock(&self.inner).state.strips.get(strip)?.slots.iter().flatten())
+            .filter(|s| !s.bypass)
+            .cloned()
+            .collect();
+        (!slots.is_empty()).then(|| crate::Rack::new(Arc::clone(&self.program), slots))
     }
 
     /// A strip's levels, as [`Client::strip_level`], for the jam Console's meters: from peaks of their own, so the
@@ -317,6 +353,7 @@ impl Client {
             written: 0,
         }));
         let job = Job::new()?;
+        let program = Arc::new((config.exe.clone(), config.args.clone()));
         let inner = Arc::new(Mutex::new(Inner {
             state: State::default(),
             stdin: None,
@@ -348,6 +385,7 @@ impl Client {
             ring,
         };
         let client = Self {
+            program,
             call: Some(reader(|s| &s.call)),
             instrument: Some(reader(|s| &s.instrument)),
             played: Some(reader(|s| &s.played)),
@@ -369,7 +407,7 @@ impl Client {
     /// would make the restart's state too big, or past 16 strips) is refused with a `Failed` notice and kept out
     /// of the state, so it can't turn into a crash loop.
     pub fn send(&self, request: &Request) {
-        send(&self.inner, &self.notices, request);
+        send(&self.inner, &self.shared, &self.notices, request);
     }
 
     /// The jam room's handle: its requests and the playhead, from any thread.
@@ -378,6 +416,7 @@ impl Client {
             inner: Arc::clone(&self.inner),
             shared: Arc::clone(&self.shared),
             notices: self.notices.clone(),
+            program: Arc::clone(&self.program),
         }
     }
 
@@ -562,6 +601,15 @@ fn fits(strips: &[StripSpec]) -> Result<(), String> {
 }
 
 impl State {
+    /// [`Shared::device`] for an engine that starts now.
+    fn device_at_start(&self) -> u32 {
+        if self.device.is_some() {
+            DEVICE_OPENING
+        } else {
+            DEVICE_CLOSED
+        }
+    }
+
     /// Refuses what the engine couldn't take again after a restart.
     fn admits(&self, request: &Request) -> Result<(), String> {
         match request {
@@ -841,6 +889,8 @@ impl Supervisor {
             {
                 let mut g = lock(&self.inner);
                 let mut stdin = child.stdin.take().map(BufWriter::new);
+                // the last engine's device died with it; this one is told to open its own just below
+                self.shared.device.store(g.state.device_at_start(), Release);
                 if let Some(pipe) = &mut stdin {
                     for request in g.state.requests() {
                         let _ = wire::write(pipe, &request);
@@ -1179,6 +1229,7 @@ mod tests {
     fn a_restart_sends_the_last_jam_song_and_cycle_but_not_the_transport() {
         let mut state = State::default();
         let song = |gain| Request::JamSong {
+            private: false,
             tracks: vec![crate::wire::JamTrack {
                 gain,
                 pan: 0.0,
@@ -1347,7 +1398,7 @@ mod tests {
             takes: vec![take],
             adjust: 0.0,
         };
-        super::send(&inner, &tx, &arm);
+        super::send(&inner, &crate::os::create_fresh().unwrap().1, &tx, &arm);
         let done: crate::JamTakeDone =
             serde_json::from_slice(&std::fs::read(dir.join("t.flac.done")).unwrap()).unwrap();
         assert!(done.frames == 0 && done.error.is_some(), "{done:?}");
@@ -1377,8 +1428,8 @@ mod tests {
             tail: 0,
             out: "b.wav".into(),
         });
-        super::send(&inner, &tx, &render);
-        super::send(&inner, &tx, &Request::JamStop); // a transport press isn't played late
+        super::send(&inner, &crate::os::create_fresh().unwrap().1, &tx, &render);
+        super::send(&inner, &crate::os::create_fresh().unwrap().1, &tx, &Request::JamStop); // a transport press isn't played late
         assert_eq!(inner.lock().unwrap().renders, vec![render]);
     }
 
@@ -1409,7 +1460,7 @@ mod tests {
             })
         };
         for n in 0..super::MAX_RENDERS + 5 {
-            super::send(&inner, &tx, &render(n));
+            super::send(&inner, &crate::os::create_fresh().unwrap().1, &tx, &render(n));
         }
         let mut g = inner.lock().unwrap();
         assert_eq!(g.renders.len(), super::MAX_RENDERS);

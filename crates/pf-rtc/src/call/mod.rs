@@ -735,6 +735,9 @@ impl Task {
         let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
             return;
         };
+        // an older app's second audio track has no label: it plays beside the voice, in the instrument's place
+        let second = kind == TrackKind::Voice && peer.kinds.contains(&kind);
+        let kind = if second { TrackKind::Instrument } else { kind };
         // one voice and one instrument per friend: every track is an engine ring and a task
         if peer.kinds.contains(&kind) {
             return tracing::warn!("{} sent a second {kind:?} track: ignored", id.0);

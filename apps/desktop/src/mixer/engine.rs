@@ -183,19 +183,19 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
             slot: *slot,
             source: source.clone().map(|s| match s {
                 pf_core::AuxSource::App(name) => AuxSource::App { name },
-                pf_core::AuxSource::Device(id) => AuxSource::Device {
+                pf_core::AuxSource::Device { id, first, mono } => AuxSource::Device {
                     backend,
                     id,
-                    first_input: 0,
+                    first_input: usize::from(first),
+                    mono,
                 },
             }),
         },
         EngineChange::Output(id) => Request::Output {
-            // shortcut: Out 1 + 2 of the other device; a pair picker there comes when someone needs it
-            output: id.clone().map(|id| OutputSpec {
+            output: id.clone().map(|(id, first)| OutputSpec {
                 backend,
                 id,
-                first_output: 0,
+                first_output: usize::from(first),
             }),
         },
         EngineChange::Measure { output, input } => Request::Measure {
@@ -283,6 +283,7 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         }) => Some(MixerCommand::Reported(reported_latency_frames.filter(|f| *f > 0).map(
             |f| u32::try_from(u64::from(f) * 48_000 / u64::from(sample_rate.max(1))).unwrap_or(u32::MAX),
         ))),
+        Notice::Engine(EngineEvent::TrackDelay { frames }) => Some(MixerCommand::TrackDelay(frames)),
         Notice::Engine(EngineEvent::RoundTrip { frames }) => Some(MixerCommand::Measured(Ok(frames))),
         Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
             Some(MixerCommand::Measured(Err(reason)))
@@ -589,17 +590,21 @@ mod tests {
     }
 
     #[test]
-    fn a_cable_strips_aux_slot_reads_the_cables_first_pair() {
+    fn an_aux_slot_reads_the_pair_picked_on_its_device() {
         let f = found();
         let cable = EngineChange::Aux {
             slot: 1,
-            source: Some(pf_core::AuxSource::Device("bh".into())),
+            source: Some(pf_core::AuxSource::Device {
+                id: "bh".into(),
+                first: 4,
+                mono: true,
+            }),
         };
         assert!(matches!(
             to_request(&cable, &f, BackendKind::Null),
             Some(Request::Aux {
                 slot: 1,
-                source: Some(AuxSource::Device { first_input: 0, ref id, .. }),
+                source: Some(AuxSource::Device { first_input: 4, mono: true, ref id, .. }),
             }) if id == "bh"
         ));
     }

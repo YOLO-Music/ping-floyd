@@ -1,4 +1,4 @@
-//! Following Windows' default output: an `IMMNotificationClient` on the endpoint enumerator.
+//! Following Windows' default output, and devices plugged in or out: an `IMMNotificationClient` on the endpoint enumerator.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -27,10 +27,12 @@ mod client {
 
     impl IMMNotificationClient_Impl for Notify_Impl {
         fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> ::windows::core::Result<()> {
+            let _ = catch_unwind(AssertUnwindSafe(&self.0)); // plugged in, unplugged, turned off
             Ok(())
         }
 
         fn OnDeviceAdded(&self, _: &PCWSTR) -> ::windows::core::Result<()> {
+            let _ = catch_unwind(AssertUnwindSafe(&self.0));
             Ok(())
         }
 
@@ -65,7 +67,7 @@ unsafe impl Send for DefaultOutputWatch {}
 // SAFETY: as above; nothing reads them but `Drop`.
 unsafe impl Sync for DefaultOutputWatch {}
 
-/// Calls `on_change` whenever Windows' default output (the console role's) changes. It runs on a Windows thread:
+/// Calls `on_change` whenever Windows' default output (the console role's) changes, or a device comes or goes. It runs on a Windows thread:
 /// keep it short (send a message), no locks the audio thread takes.
 ///
 /// # Errors
@@ -95,13 +97,15 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-    use ::windows::Win32::Media::Audio::{IMMNotificationClient, eCapture, eCommunications, eConsole, eRender};
+    use ::windows::Win32::Media::Audio::{
+        DEVICE_STATE_UNPLUGGED, IMMNotificationClient, eCapture, eCommunications, eConsole, eRender,
+    };
     use ::windows::core::PCWSTR;
 
     use super::client::Notify;
 
     #[test]
-    fn only_the_console_outputs_change_calls_back() {
+    fn the_console_outputs_change_and_a_device_plugged_in_or_out_call_back() {
         let calls = Arc::new(AtomicU32::new(0));
         let seen = Arc::clone(&calls);
         let client: IMMNotificationClient = Notify(Box::new(move || {
@@ -121,6 +125,14 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(calls.load(Relaxed), 1);
+        // SAFETY: as above.
+        unsafe {
+            client
+                .OnDeviceStateChanged(PCWSTR::null(), DEVICE_STATE_UNPLUGGED)
+                .unwrap();
+            client.OnDeviceAdded(PCWSTR::null()).unwrap();
+        }
+        assert_eq!(calls.load(Relaxed), 3);
     }
 
     #[test]

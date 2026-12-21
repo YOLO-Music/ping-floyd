@@ -1192,6 +1192,9 @@ impl Calls {
         let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
             return;
         };
+        // an older app's second audio track has no label: it plays beside the voice, in the instrument's place
+        let second = kind == Kind::Voice && peer.kinds.contains(&kind);
+        let kind = if second { Kind::Instrument } else { kind };
         // one voice and one instrument per friend
         if peer.kinds.contains(&kind) {
             return;

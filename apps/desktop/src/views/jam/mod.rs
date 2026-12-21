@@ -58,7 +58,7 @@ use model::{
 };
 
 use crate::jam_export::drag::{self, DragNote, DragOut};
-use crate::jam_export::{ExportFor, ExportPopover};
+use crate::jam_export::{Bounced, ExportFor, ExportPopover};
 use crate::mixer::look::{glow, lamp_text, light, line, mix, shadow, tint, well_color};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
@@ -535,9 +535,18 @@ impl JamView {
         cx.notify();
     }
 
+    /// Closes the Export popover, but while it works: its Cancel and its result are there. Whether one was open.
+    fn close_export(&mut self, cx: &gpui::App) -> bool {
+        let busy = self.export.as_ref().map(|p| p.read(cx).busy());
+        if busy == Some(false) {
+            self.export = None;
+        }
+        busy.is_some()
+    }
+
     /// Export… opens its popover (#1007's view) under the control bar; again, or Escape, closes it.
     pub(super) fn toggle_export(&mut self, cx: &mut Context<Self>) {
-        if self.export.take().is_some() {
+        if self.close_export(cx) {
             return cx.notify();
         }
         let (Some(song), Some(dir), Some(s)) = (self.src.clone(), self.dir.clone(), self.song.clone()) else {
@@ -545,7 +554,10 @@ impl JamView {
         };
         let bar = s.bar();
         let (a, b) = self.cycle.unwrap_or((0.0, 4.0 * bar));
+        let me = cx.weak_entity();
         let of = ExportFor {
+            heard: Box::new(move |cx| me.read_with(cx, |s, _| s.heard()).unwrap_or_default()),
+            bounce: !self.read_only(),
             song,
             cycle: (a / bar + 1.0, b / bar + 1.0),
             loop_on: self.cycle_on && self.cycle.is_some(),
@@ -558,8 +570,31 @@ impl JamView {
             cx.notify();
         })
         .detach();
+        cx.subscribe(&pop, |s, _, b: &Bounced, cx| {
+            #[allow(clippy::cast_precision_loss)] // samples
+            s.import(std::slice::from_ref(&b.path), b.start as f64, None, cx);
+            s.status = Some(format!(
+                "{}Bounced to a new track, Mixdown. Mute the others to hear it alone.",
+                if b.clipped {
+                    "The mixdown clipped: turn tracks down. "
+                } else {
+                    ""
+                }
+            ));
+            cx.notify();
+        })
+        .detach();
         self.export = Some(pop);
         cx.notify();
+    }
+
+    /// Your racks and Dry flips as they play now, for an Export (also a whole track dragged out).
+    pub(super) fn heard(&self) -> crate::jam_export::Heard {
+        let racks = self.player.racks(self.mix.first);
+        crate::jam_export::Heard {
+            racks,
+            dry: self.mix.dry_sent.clone(),
+        }
     }
 
     /// Moves track `from` to place `to` for everyone (the room's `order` change).
@@ -2488,6 +2523,10 @@ impl JamView {
                 .flex_none()
                 .into_any_element(),
             );
+            if let Some(text) = v.in_sync {
+                let note = div().flex_none().text_xs().text_color(rgb(pal().muted)).child(text);
+                out.push(note.into_any_element());
+            }
         }
         out.push(
             lamp(
@@ -4230,7 +4269,7 @@ impl JamView {
                     && s.drag.take().is_none()
                     && s.mark.take().is_none()
                     && s.ask.take().is_none()
-                    && s.export.take().is_none()
+                    && !s.close_export(cx)
                 {
                     s.sel.clear();
                     s.lane = None;

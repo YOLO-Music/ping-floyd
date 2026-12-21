@@ -1462,7 +1462,10 @@ fn an_input_only_device_opens_without_outputs_and_friends_play_on_another() {
     m.apply(C::Devices(list), &st);
     let out = m.apply(C::Device("mic".into()), &st);
     assert!(out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.outputs == 0)));
-    assert!(out.contains(&EngineChange::Output(Some("speakers".into()))), "{out:?}");
+    assert!(
+        out.contains(&EngineChange::Output(Some(("speakers".into(), 0)))),
+        "{out:?}"
+    );
     let vm = m.vm();
     assert!(vm.outputs.is_empty(), "no pairs of its own");
     assert_eq!(vm.devices.len(), 2, "the strips' picker lists input devices only");
@@ -1470,7 +1473,7 @@ fn an_input_only_device_opens_without_outputs_and_friends_play_on_another() {
     assert_eq!(picked, [("speakers", true), ("2i2", false)]);
     // pick 2i2's outputs, then run the strips on 2i2: friends follow the pick, never "elsewhere" on itself
     let out = m.apply(C::OutputDevice(Some("2i2".into())), &st);
-    assert_eq!(out, [EngineChange::Output(Some("2i2".into()))]);
+    assert_eq!(out, [EngineChange::Output(Some(("2i2".into(), 0)))]);
     assert_eq!(st.get("monitorDevice").as_deref(), Some("2i2"));
     let out = m.apply(C::Device("2i2".into()), &st);
     assert!(out.contains(&EngineChange::Output(None)));
@@ -1507,7 +1510,11 @@ fn a_daw_strip_without_a_loopback_plays_a_virtual_cable_in_an_aux_slot() {
     assert_eq!(strips(&out)[1].input, EngineInput::Aux(0));
     assert!(out.contains(&EngineChange::Aux {
         slot: 0,
-        source: Some(AuxSource::Device("bh".into()))
+        source: Some(AuxSource::Device {
+            id: "bh".into(),
+            first: 0,
+            mono: false,
+        })
     }));
     let vm = m.vm();
     assert!(vm.strips[1].cable && vm.strips[1].daw);
@@ -1542,7 +1549,7 @@ fn a_cable_strip_past_the_four_aux_slots_says_why_it_is_silent() {
     assert!(last.cable);
     assert_eq!(
         last.note.as_deref(),
-        Some("Four apps or cables already play: remove one to hear this one")
+        Some("Four apps, cables or other devices already play: remove one to hear this one")
     );
 }
 
@@ -1627,14 +1634,23 @@ fn friends_follow_the_system_default_output_and_an_explicit_pick_wins() {
     };
     m.apply(C::Devices(list("airpods")), &st);
     let out = m.apply(C::Device("mic".into()), &st);
-    assert!(out.contains(&EngineChange::Output(Some("airpods".into()))), "{out:?}");
+    assert!(
+        out.contains(&EngineChange::Output(Some(("airpods".into(), 0)))),
+        "{out:?}"
+    );
     // the user switches the Mac's output: the engine lists again, friends follow
     let out = m.apply(C::Devices(list("speakers")), &st);
-    assert!(out.contains(&EngineChange::Output(Some("speakers".into()))), "{out:?}");
+    assert!(
+        out.contains(&EngineChange::Output(Some(("speakers".into(), 0)))),
+        "{out:?}"
+    );
     // an explicit pick wins over a later change
     m.apply(C::OutputDevice(Some("airpods".into())), &st);
     let out = m.apply(C::Devices(list("speakers")), &st);
-    assert!(!out.contains(&EngineChange::Output(Some("speakers".into()))), "{out:?}");
+    assert!(
+        !out.contains(&EngineChange::Output(Some(("speakers".into(), 0)))),
+        "{out:?}"
+    );
     assert_eq!(
         m.vm().output_devices.iter().find(|d| d.picked).map(|d| d.name.as_str()),
         Some("airpods")
@@ -2427,6 +2443,198 @@ fn hear_on_a_daw_strip_warns_of_feedback_into_its_cable_or_of_hearing_twice() {
         &st,
     );
     assert_eq!(m.vm().strips[1].name.len(), 24);
+}
+
+/// Parity: a strip added or removed never reopens the device (a gap for friends), whatever its input is.
+#[test]
+fn adding_and_removing_strips_leaves_the_device_open() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(
+        C::Devices(vec![device("2i2", 2, 2, None), device("yeti", 1, 0, None)]),
+        &st,
+    );
+    m.apply(C::Device("2i2".into()), &st);
+    let opens = |out: &[EngineChange]| {
+        out.iter()
+            .any(|c| matches!(c, EngineChange::Open(_) | EngineChange::Close))
+    };
+    for (id, low_latency) in [("2i2", false), ("yeti", false), ("2i2", true)] {
+        let out = m.apply(
+            C::AddInput {
+                id: id.into(),
+                label: id.into(),
+                low_latency,
+            },
+            &st,
+        );
+        // a Low latency strip takes the lead, still on the same device: opened for it once (exclusive where it can)
+        assert_eq!(opens(&out), low_latency, "{id}: {out:?}");
+    }
+    for _ in 0..2 {
+        let id = m.vm().strips[1].id;
+        let out = m.apply(C::Remove(id), &st);
+        assert!(!opens(&out), "{out:?}");
+    }
+}
+
+/// Parity: an unplugged mic's strip says so and is silent (never another mic), the others play on, and it comes back
+/// on a new id and under Windows' new number.
+#[test]
+fn an_unplugged_mic_keeps_its_place_and_comes_back() {
+    let st = MemStorage::default();
+    let mic = |id: &str, name: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 2, 2, None)
+    };
+    let (yeti, solo) = ("Microphone (Yeti)", "Analogue 1 + 2 (Scarlett Solo USB)");
+    st.set(
+        "inputs",
+        &json!([{ "id": "s1", "label": solo, "type": "guitar", "key": "g" }, { "id": "y1", "label": yeti }])
+            .to_string(),
+    );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let both = vec![mic("y1", yeti), mic("s1", solo)];
+    let out = m.apply(C::Devices(both.clone()), &st);
+    let inputs = |out: &[EngineChange]| strips(out).iter().map(|s| s.input).collect::<Vec<_>>();
+    assert_eq!(
+        inputs(&out),
+        [EngineInput::Stereo(0), EngineInput::Aux(0)],
+        "the Yeti beside the interface"
+    );
+    let other = |id: &str| EngineChange::Aux {
+        slot: 0,
+        source: Some(AuxSource::Device {
+            id: id.into(),
+            first: 0,
+            mono: false,
+        }),
+    };
+    assert!(out.contains(&other("y1")), "{out:?}");
+    let opened = |out: &[EngineChange]| {
+        out.iter().find_map(|c| match c {
+            EngineChange::Open(o) => Some((o.label.clone(), o.inputs)),
+            _ => None,
+        })
+    };
+    // the interface goes: its strip is silent and says so, the Yeti leads
+    m.apply(C::DeviceProblem("It was unplugged".into()), &st);
+    let out = m.apply(C::Devices(vec![mic("y1", yeti)]), &st);
+    assert_eq!(inputs(&out), [EngineInput::Aux(4), EngineInput::Stereo(0)], "{out:?}");
+    assert_eq!(opened(&out), Some((yeti.into(), 2)));
+    let vm = m.vm();
+    assert!(vm.strips[0].note.as_ref().unwrap().contains("isn't plugged in"));
+    assert_eq!(vm.strips[0].source, solo, "its place and its name");
+    assert_eq!(vm.strips[1].note, None);
+    // both gone: the output alone, so friends are still heard
+    let out = m.apply(C::Devices(vec![mic("web", "Webcam")]), &st);
+    assert_eq!(opened(&out), Some((String::new(), 0)), "{out:?}");
+    // back on another port
+    let again = "Analogue 1 + 2 (2- Scarlett Solo USB)";
+    let out = m.apply(C::Devices(vec![mic("s2", again), mic("y2", yeti)]), &st);
+    assert_eq!(inputs(&out), [EngineInput::Stereo(0), EngineInput::Aux(0)]);
+    assert_eq!(opened(&out), Some((again.into(), 2)));
+    assert!(out.contains(&other("y2")), "{out:?}");
+    assert_eq!(m.vm().strips[0].note, None);
+    // an empty list says nothing: nobody goes silent
+    assert!(
+        m.apply(C::Devices(vec![]), &st)
+            .iter()
+            .all(|c| !matches!(c, EngineChange::Strips(s) if s.iter().any(|s| s.input == EngineInput::Aux(4))))
+    );
+}
+
+/// Any pair, on a second device too: a strip's input there, and where friends play.
+#[test]
+fn a_strip_and_friends_take_any_pair_of_a_second_device() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let list = vec![
+        device("2i2", 2, 2, None),
+        device("18i20", 18, 20, None),
+        device("hp", 0, 2, None),
+    ];
+    m.apply(C::Devices(list), &st);
+    m.apply(C::Device("2i2".into()), &st);
+    m.apply(C::AddVocal, &st);
+    let vocal = m.vm().strips[1].id;
+    let aux = |first, mono| EngineChange::Aux {
+        slot: 0,
+        source: Some(AuxSource::Device {
+            id: "18i20".into(),
+            first,
+            mono,
+        }),
+    };
+    let out = m.apply(
+        C::StripDevice {
+            strip: vocal,
+            id: "18i20".into(),
+        },
+        &st,
+    );
+    assert!(out.contains(&aux(0, false)), "{out:?}");
+    assert!(
+        !out.iter().any(|c| matches!(c, EngineChange::Open(_))),
+        "the 2i2 runs on"
+    );
+    let vm = m.vm();
+    assert_eq!(vm.strips[1].source_id.as_deref(), Some("18i20"));
+    assert_eq!(vm.strips[1].channels.len(), 9, "In 1 + 2, then In 1 to In 8");
+    let out = m.apply(
+        C::Channel {
+            strip: vocal,
+            channel: Some(5),
+        },
+        &st,
+    );
+    assert!(
+        out.iter().any(|c| *c == aux(5, true)
+            || matches!(
+                c,
+                EngineChange::Aux {
+                    source: Some(AuxSource::Device {
+                        first: 5,
+                        mono: true,
+                        ..
+                    }),
+                    ..
+                }
+            )),
+        "{out:?}"
+    );
+    // friends there: Out 3 + 4, kept over a restart, and gone with another device
+    m.apply(C::OutputDevice(Some("18i20".into())), &st);
+    assert_eq!(m.vm().outputs.len(), 4);
+    let out = m.apply(C::Output(2), &st);
+    assert_eq!(out, [EngineChange::Output(Some(("18i20".into(), 2)))]);
+    assert!(m.vm().outputs[1].picked);
+    assert_eq!(st.get("monitorDeviceOutput").as_deref(), Some("2"));
+    let out = m.apply(C::OutputDevice(Some("hp".into())), &st);
+    assert_eq!(out, [EngineChange::Output(Some(("hp".into(), 0)))]);
+    assert!(m.vm().outputs.is_empty(), "one pair: nothing to pick");
+    // removing the strip lets its device go
+    let out = m.apply(C::Remove(vocal), &st);
+    assert!(
+        out.iter().any(|c| matches!(c, EngineChange::Aux { source: None, .. })),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn into_the_call_says_how_much_later_the_song_goes() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::TrackDelay(1_104), &st);
+    assert_eq!(m.vm().in_sync, None, "Just me");
+    m.apply(C::InCall(true), &st);
+    let id = m.vm().strips[0].id;
+    m.apply(C::LowLatency { strip: id, on: true }, &st);
+    m.apply(C::PlaysFor(PlaysFor::Call), &st);
+    assert_eq!(m.vm().in_sync.as_deref(), Some("In sync (+23 ms)"));
 }
 
 #[test]

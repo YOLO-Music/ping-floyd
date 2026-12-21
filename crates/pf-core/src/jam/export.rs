@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::js::{get, list, nan, num, or0, same, str_of, truthy};
 use super::pass::{Played, playable};
-use pf_files::{Depth, MixClip, MixTrack, RATE, clamp, dither, encode_mp3, mixdown, wav_bytes};
+use pf_files::{Depth, MixClip, MixTrack, RATE, clamp, dither, encode_mp3, flac_bytes, mixdown, wav_bytes};
 
 pub use pf_files::MAX;
 
@@ -20,6 +20,8 @@ pub enum Format {
     Wav16,
     /// CBR at 128, 192, 256 or 320 kbps.
     Mp3(u32),
+    /// 24-bit, for a bounce to a new track.
+    Flac,
 }
 
 impl Format {
@@ -28,6 +30,7 @@ impl Format {
         match self {
             Format::Wav24 | Format::Wav16 => "wav",
             Format::Mp3(_) => "mp3",
+            Format::Flac => "flac",
         }
     }
 }
@@ -123,11 +126,23 @@ pub fn jobs(song: &Value, stems: bool, from: u64, to: u64) -> Result<Vec<Job>, E
 /// What a job mixes: per track that plays (an index into the song's tracks), its pieces in [from, to). The mixdown
 /// plays as you hear it (mute, and your `solo`: track ids); a stem only its track.
 pub fn parts(song: &Value, only: Option<&Value>, solo: &[Value], from: u64, to: u64) -> Vec<(usize, Vec<Played>)> {
+    parts_dry(song, only, solo, &[], from, to)
+}
+
+/// [`parts`] with the clips in `dry` (ids) flipped to Dry: their pieces say which dry take they play (`dry_take`).
+pub fn parts_dry(
+    song: &Value,
+    only: Option<&Value>,
+    solo: &[Value],
+    dry: &[Value],
+    from: u64,
+    to: u64,
+) -> Vec<(usize, Vec<Played>)> {
     let on = |t: &Value| match only {
         Some(id) => same(get(t, "id"), Some(id)),
         None => !truthy(get(t, "mute")) && (solo.is_empty() || solo.iter().any(|s| same(get(t, "id"), Some(s)))),
     };
-    let play = playable(song, &[]);
+    let play = playable(song, dry);
     list(song, "tracks")
         .iter()
         .zip(&play)
@@ -213,6 +228,7 @@ pub fn encode(
         Format::Wav24 => wav_bytes(&channels, Depth::Int24, RATE, &mut || 0.0)?,
         Format::Wav16 => wav_bytes(&channels, Depth::Int16, RATE, &mut dither())?,
         Format::Mp3(kbps) => encode_mp3(&channels, RATE, kbps, progress)?,
+        Format::Flac => flac_bytes(&channels, RATE)?,
     };
     Ok((bytes, clipped))
 }

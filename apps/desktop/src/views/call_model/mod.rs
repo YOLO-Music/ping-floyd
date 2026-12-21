@@ -131,8 +131,7 @@ pub struct CallFeed {
     pub instruments_off: bool,
     /// Each friend's delay samples, `(when in ms, delay in ms)`, oldest first: the stats poll's, every 2 s.
     pub delays: BTreeMap<MemberId, Vec<(u64, u32)>>,
-    /// The live level of what each friend sends, per track, in dB (the meters under My ears' faders).
-    /// shortcut: carried in the feed; ADR-026's 30 Hz meter feed replaces it when #978 wires the meters.
+    /// The live level of what each friend sends, per track, in dB (the meters under My ears' faders), at 30 Hz.
     pub levels: BTreeMap<(MemberId, Track), f32>,
     /// Our share and our camera are live (#1002): the dock's Share and Camera say Stop.
     pub sharing: bool,

@@ -732,6 +732,20 @@ impl Shell {
         })
     }
 
+    /// The open popover's meters, from the feed's levels.
+    pub(super) fn meter_ears(&mut self, cx: &mut Context<Self>) {
+        let (Some((id, _)), Some(pop)) = (&self.voice_ui.ears_open, &self.voice_ui.pop) else {
+            return;
+        };
+        let levels = super::ears::levels_of(&self.voice_ui.feed, id);
+        pop.update(cx, |p, cx| {
+            if let Some(vm) = p.vm.as_mut().filter(|vm| vm.levels != levels) {
+                vm.levels = levels;
+                cx.notify();
+            }
+        });
+    }
+
     fn ears_pop(&mut self, cx: &mut Context<Self>) -> Entity<EarsPop> {
         self.voice_ui
             .pop

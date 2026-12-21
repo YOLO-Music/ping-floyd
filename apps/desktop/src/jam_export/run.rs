@@ -1,15 +1,28 @@
 //! An Export's work, off the UI thread: each job's files decoded once (from the jam cache), mixed, encoded and
-//! written, telling the popover how far it got.
+//! written, telling the popover how far it got. A track with inserts goes through them first, as you hear it
+//! (`pf_engine::Rack`: a process of its own per track, so a plug-in that crashes costs the Export, never the call).
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
-use pf_core::jam::export::{Format, Job, encode, file_name, parts, render, write_new};
-use pf_core::jam::files::cache_file;
-use serde_json::Value;
+use pf_core::jam::export::{Format, Job, MAX, encode, file_name, parts_dry, render, write_new};
+use pf_core::jam::files::{cache_file, dry_file};
+use pf_core::jam::pass::Played;
+use pf_engine::{MAX_TAIL, Rack};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::decode::load;
+
+/// What you hear beside the song itself: your racks and your Dry flips.
+#[derive(Clone, Default)]
+pub struct Heard {
+    /// The inserts each track plays through (its id as JSON text).
+    pub racks: Vec<(String, Rack)>,
+    /// The regions playing their dry copy (ids).
+    pub dry: Vec<Value>,
+}
 
 /// What an Export was asked to do.
 pub struct Ask {
@@ -18,10 +31,15 @@ pub struct Ask {
     pub from: u64,
     pub to: u64,
     pub solo: Vec<Value>,
+    pub heard: Heard,
+    /// The inserts' tails ring on past `to`, up to 10 s (the song); a Cycle is cut at its end.
+    pub tail: bool,
     pub format: Format,
     pub normalize: bool,
     /// The jam folder: the cache is under it.
     pub dir: PathBuf,
+    /// Set to stop it: nothing more is written.
+    pub cancel: Arc<AtomicBool>,
 }
 
 /// Where the files go: the save dialog's file (one), or a folder (stems: each a new file there).
@@ -34,8 +52,15 @@ pub enum Dest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Note {
     Doing(String),
-    Done { saved: Vec<PathBuf>, clipped: bool },
+    Done {
+        saved: Vec<PathBuf>,
+        clipped: bool,
+    },
     Failed(String),
+    /// `cancel` was set. Stems already saved stay.
+    Canceled {
+        saved: usize,
+    },
 }
 
 /// Runs the export on its own thread; `tx` hears each step and then `Done` or `Failed`.
@@ -43,7 +68,8 @@ pub fn start(ask: Ask, dest: Dest, tx: mpsc::UnboundedSender<Note>) {
     std::thread::spawn(move || {
         let mut saved = Vec::new();
         let end = match work(&ask, &dest, &tx, &mut saved) {
-            Ok(clipped) => Note::Done { saved, clipped },
+            Ok(Some(clipped)) => Note::Done { saved, clipped },
+            Ok(None) => Note::Canceled { saved: saved.len() },
             // stems already written stay: say so, or a retry leaves "(2)" copies beside them unexplained
             Err(e) if !saved.is_empty() => Note::Failed(format!(
                 "Export failed after saving {} of {} stems: {e}",
@@ -56,8 +82,33 @@ pub fn start(ask: Ask, dest: Dest, tx: mpsc::UnboundedSender<Note>) {
     });
 }
 
-/// The files, each pushed to `saved` once written; whether any clipped.
-fn work(ask: &Ask, dest: &Dest, tx: &mpsc::UnboundedSender<Note>, saved: &mut Vec<PathBuf>) -> anyhow::Result<bool> {
+/// A folder for the inserts' files, gone with it.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> std::io::Result<Self> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Relaxed);
+        let dir = std::env::temp_dir().join(format!("pf-export-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0); // the system's temp folder: swept in time if it can't go now
+    }
+}
+
+/// The files, each pushed to `saved` once written; whether any clipped, `None` once canceled.
+fn work(
+    ask: &Ask,
+    dest: &Dest,
+    tx: &mpsc::UnboundedSender<Note>,
+    saved: &mut Vec<PathBuf>,
+) -> anyhow::Result<Option<bool>> {
+    let scratch = Scratch::new()?;
     let mut audio: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
     let mut clipped = false;
     let n = ask.jobs.len();
@@ -69,19 +120,76 @@ fn work(ask: &Ask, dest: &Dest, tx: &mpsc::UnboundedSender<Note>, saved: &mut Ve
             String::new()
         };
         let _ = tx.send(Note::Doing(format!("Exporting {of}mixing…")));
-        let p = parts(&ask.song, job.only.as_ref(), &ask.solo, ask.from, ask.to);
-        for piece in p.iter().flat_map(|(_, v)| v) {
+        let mut p = parts_dry(
+            &ask.song,
+            job.only.as_ref(),
+            &ask.solo,
+            &ask.heard.dry,
+            ask.from,
+            ask.to,
+        );
+        for piece in p.iter_mut().flat_map(|(_, v)| v) {
+            if ask.cancel.load(Relaxed) {
+                return Ok(None);
+            }
+            // flipped to Dry: its dry copy, where this computer has one (else the take, as it plays)
+            let dry = (piece.dry_take.as_deref())
+                .and_then(|k| dry_file(&ask.dir, k, "flac"))
+                .filter(|f| f.exists());
+            if dry.is_some() {
+                piece.blob = format!("dry/{}", piece.dry_take.as_deref().unwrap_or_default());
+            }
             if !audio.contains_key(&piece.blob) {
                 let ext = piece.ext.as_deref().unwrap_or("flac");
-                let file =
-                    cache_file(&ask.dir, &piece.blob, ext).ok_or_else(|| anyhow::anyhow!("a take has a bad name"))?;
+                let file = dry
+                    .or_else(|| cache_file(&ask.dir, &piece.blob, ext))
+                    .ok_or_else(|| anyhow::anyhow!("a take has a bad name"))?;
                 let a = load(&file).map_err(|e| anyhow::anyhow!("a take couldn't load ({e})"))?;
                 audio.insert(piece.blob.clone(), a);
             }
         }
-        let channels = render(&ask.song, &p, ask.from, ask.to, |x| {
-            audio.get(&x.blob).map(Vec::as_slice)
-        })?;
+        let (mut song, mut to) = (Arc::clone(&ask.song), ask.to);
+        for (i, pieces) in &mut p {
+            let track = &ask.song["tracks"][*i];
+            let id = track["id"].to_string();
+            let Some((_, rack)) = ask.heard.racks.iter().find(|r| r.0 == id) else {
+                continue;
+            };
+            let name = track["name"].as_str().unwrap_or("a track");
+            let _ = tx.send(Note::Doing(format!("Exporting {of}{name}'s effects…")));
+            // the track alone into its inserts, before its volume and pan, as the engine plays it
+            let mut alone = track.clone();
+            (alone["gain"], alone["pan"]) = (json!(1), json!(0));
+            let alone = json!({ "tracks": [alone] });
+            let into = render(&alone, &[(0, std::mem::take(pieces))], ask.from, ask.to, |x| {
+                audio.get(&x.blob).map(Vec::as_slice)
+            })?;
+            let tail = if ask.tail {
+                MAX_TAIL.min(MAX.saturating_sub(ask.to - ask.from))
+            } else {
+                0
+            };
+            let wet = (rack.render(&into, tail, &scratch.0, &ask.cancel))
+                .map_err(|e| anyhow::anyhow!("{name}'s effects: {e}"))?;
+            let Some(wet) = wet else { return Ok(None) };
+            let length = wet[0].len() as u64;
+            to = to.max(ask.from + length);
+            let blob = format!("wet/{i}");
+            audio.insert(blob.clone(), wet.into());
+            *pieces = vec![Played {
+                blob,
+                ext: None,
+                start: ask.from as f64,
+                at: 0.0,
+                length: length as f64,
+                gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                dry_take: None,
+            }];
+            Arc::make_mut(&mut song)["tracks"][*i]["stereo"] = json!(true); // what the inserts gave
+        }
+        let channels = render(&song, &p, ask.from, to, |x| audio.get(&x.blob).map(Vec::as_slice))?;
         let _ = tx.send(Note::Doing(format!("Exporting {of}saving…")));
         let mut pc = None;
         let (bytes, c) = encode(channels, ask.format, ask.normalize, &mut |f| {
@@ -91,10 +199,13 @@ fn work(ask: &Ask, dest: &Dest, tx: &mpsc::UnboundedSender<Note>, saved: &mut Ve
                 let _ = tx.send(Note::Doing(format!("Exporting {of}encoding MP3… {now}%")));
             }
         })?;
+        if ask.cancel.load(Relaxed) {
+            return Ok(None);
+        }
         clipped |= c;
         saved.push(write(dest, &job.name, ask.format.ext(), &bytes)?);
     }
-    Ok(clipped)
+    Ok(Some(clipped))
 }
 
 /// The save dialog's file replaces what's there (it asked) only once whole; a stem never replaces a file.
@@ -182,13 +293,18 @@ mod tests {
             from: 0,
             to: 7200,
             solo: vec![],
+            heard: Heard::default(),
+            tail: true,
             format: Format::Wav16,
             normalize: false,
             dir: dir.clone(),
+            cancel: Arc::default(),
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut saved = Vec::new();
-        let clipped = work(&ask, &Dest::Folder(out.clone()), &tx, &mut saved).unwrap();
+        let clipped = work(&ask, &Dest::Folder(out.clone()), &tx, &mut saved)
+            .unwrap()
+            .unwrap();
         assert!(clipped, "a gain of 2 on a full-scale sine clips");
         let names: Vec<_> = saved
             .iter()
@@ -205,6 +321,12 @@ mod tests {
             "Export clipped: turn tracks down. Saved 2 stems."
         );
         assert_eq!(done_text(&saved[..1], false), "Saved “Tune - A.wav”.");
+
+        // canceled: nothing more is written
+        ask.cancel.store(true, Relaxed);
+        let got = work(&ask, &Dest::Folder(out.clone()), &tx, &mut Vec::new()).unwrap();
+        assert_eq!((got, std::fs::read_dir(&out).unwrap().count()), (None, 2));
+        ask.cancel.store(false, Relaxed);
 
         // a take not in the cache says so
         std::fs::remove_file(dir.join("cache/b1.wav")).unwrap();
@@ -225,5 +347,101 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 4, "no .part left");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1346: an Export sounds as you hear the song: a track's inserts (its volume and pan after them) and Dry flips.
+    #[test]
+    fn a_track_goes_through_its_inserts_with_their_tail_and_a_cycle_ends_on_time() {
+        use pf_engine::{Client, Config, InputSpec, InsertSpec, MixSpec, Request, SlotSpec, StripSpec};
+        let dir = std::env::temp_dir().join(format!("pf-export-rack-{}", std::process::id()));
+        let out = dir.join("out");
+        for d in ["cache", "dry", "out"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let level = |x: f32| [vec![x; 4_800]];
+        let wav = wav_bytes(&level(0.5), Depth::Int24, 48_000, &mut || 0.0).unwrap();
+        std::fs::write(dir.join("cache/b1.wav"), wav).unwrap();
+        let dry = pf_files::flac_bytes(&level(0.25), 48_000).unwrap();
+        std::fs::write(dir.join("dry/k1.flac"), dry).unwrap();
+        let (engine, _notices) = Client::start(Config {
+            exe: crate::views::harness::engine_exe(),
+            state_dir: dir.join("engine"),
+            args: vec!["--test-inserts".into()],
+        })
+        .unwrap();
+        let strip = |class: &str| StripSpec {
+            input: InputSpec::Mono(0),
+            mix: MixSpec::default(),
+            slots: vec![Some(SlotSpec {
+                uid: class.into(),
+                name: class.into(),
+                insert: InsertSpec::Vst3 {
+                    bundle: "pf-engine:test".into(),
+                    class: class.into(),
+                    component: Vec::new(),
+                    controller: Vec::new(),
+                },
+                bypass: false,
+            })],
+            instrument: false,
+            gate: None,
+        };
+        engine.send(&Request::Strips {
+            strips: vec![strip("echo"), strip("abort")],
+        });
+        let rack = |k: usize| engine.jam().rack(k).unwrap();
+        let song = Arc::new(json!({ "name": "Tune", "tracks": [
+            { "id": 1, "name": "Echo", "gain": 0.5, "pan": -1, "stereo": false, "clips": [
+                { "id": 7, "blob": "b1", "ext": "wav", "start": 0, "length": 4800, "dry": { "key": "k1" } }] },
+            { "id": 2, "name": "Plain", "gain": 1, "pan": 0, "stereo": false, "clips": [
+                { "id": 8, "blob": "b1", "ext": "wav", "start": 0, "length": 4800 }] }
+        ]}));
+        let export = |heard: Heard, tail: bool| {
+            let ask = Ask {
+                jobs: jobs(&song, false, 0, 4800).unwrap(),
+                song: song.clone(),
+                from: 0,
+                to: 4800,
+                solo: vec![],
+                heard,
+                tail,
+                format: Format::Flac,
+                normalize: false,
+                dir: dir.clone(),
+                cancel: Arc::default(),
+            };
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let mut saved = Vec::new();
+            work(&ask, &Dest::Folder(out.clone()), &tx, &mut saved).map(|_| load(&saved[0]).unwrap())
+        };
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-3, "{got} for {want}");
+        let echo = |dry: Vec<Value>| Heard {
+            racks: vec![("1".into(), rack(0))],
+            dry,
+        };
+
+        let song_out = export(echo(vec![]), true).unwrap();
+        assert_eq!(song_out[0].len(), 9_600, "the echo rings past the song");
+        near(song_out[0][100], 0.75); // the echo track at half, all left, over the plain one
+        near(song_out[1][100], 0.5);
+        near(song_out[0][9_000], 0.125);
+        near(song_out[1][9_000], 0.0);
+        assert_eq!(
+            export(echo(vec![]), false).unwrap()[0].len(),
+            4_800,
+            "a Cycle is cut at its end"
+        );
+        near(export(echo(vec![json!(7)]), false).unwrap()[0][100], 0.625); // its dry copy
+
+        let crash = Heard {
+            racks: vec![("1".into(), rack(1))],
+            dry: vec![],
+        };
+        assert_eq!(
+            export(crash, true).unwrap_err().to_string(),
+            "Echo's effects: a plug-in crashed"
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

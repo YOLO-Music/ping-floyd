@@ -7,11 +7,28 @@ use pf_proto::MemberId;
 
 use super::Shell;
 use super::call_model::log_delays;
+use super::ears::Track;
 
 impl Shell {
     pub(super) fn set_speaking(&mut self, v: BTreeSet<MemberId>, cx: &mut Context<Self>) {
         self.voice_ui.feed.speaking = v;
         cx.notify();
+    }
+
+    /// 30 times a second: only the open popover redraws; the rest of the window only when someone starts or stops
+    /// sending an instrument.
+    pub(super) fn set_levels(&mut self, v: crate::call::FriendLevels, cx: &mut Context<Self>) {
+        let instruments: BTreeSet<MemberId> = (v.keys())
+            .filter(|k| k.1 == Track::Instrument)
+            .map(|k| k.0.clone())
+            .collect();
+        let feed = &mut self.voice_ui.feed;
+        feed.levels = v;
+        if feed.instruments != instruments {
+            feed.instruments = instruments;
+            cx.notify();
+        }
+        self.meter_ears(cx);
     }
 
     pub(super) fn set_links(&mut self, v: BTreeMap<MemberId, pf_rtc::Link>, cx: &mut Context<Self>) {
