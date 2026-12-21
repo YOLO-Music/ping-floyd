@@ -423,6 +423,7 @@ pub fn mix_sig(inputs: &[Json], protect: Option<bool>) -> String {
     let without_key = |x: Json| match x {
         Obj(mut o) => {
             remove(&mut o, "key");
+            remove(&mut o, "arm"); // which strip it is, not how it sounds
             Obj(o)
         }
         other => other,
