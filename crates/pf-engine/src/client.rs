@@ -134,6 +134,7 @@ struct Inner {
 
 /// The running engine, from the app's side.
 pub struct Client {
+    program: Arc<(PathBuf, Vec<String>)>,
     inner: Arc<Mutex<Inner>>,
     shared: Arc<Mapping>,
     notices: Sender<Notice>,
@@ -162,6 +163,8 @@ pub struct JamHandle {
     inner: Arc<Mutex<Inner>>,
     shared: Arc<Mapping>,
     notices: Sender<Notice>,
+    /// How the engine is started, for [`crate::Rack`]'s own.
+    program: Arc<(PathBuf, Vec<String>)>,
 }
 
 /// Reads one of the engine's rings: the call bus or the instrument track (friends get them), or what its output
@@ -312,6 +315,16 @@ impl JamHandle {
         lock(&self.inner).ended
     }
 
+    /// Strip `strip`'s inserts as they are now, to run a file through ([`crate::Rack::render`]); `None` with none on.
+    /// shortcut: a knob turned in a plug-in's own window counts from the engine's next look, up to 2 s later.
+    pub fn rack(&self, strip: usize) -> Option<crate::Rack> {
+        let slots: Vec<_> = (lock(&self.inner).state.strips.get(strip)?.slots.iter().flatten())
+            .filter(|s| !s.bypass)
+            .cloned()
+            .collect();
+        (!slots.is_empty()).then(|| crate::Rack::new(Arc::clone(&self.program), slots))
+    }
+
     /// A strip's levels, as [`Client::strip_level`], for the jam Console's meters: from peaks of their own, so the
     /// Console and the mixer don't take each other's.
     pub fn strip_level(&self, strip: usize) -> Option<Level> {
@@ -340,6 +353,7 @@ impl Client {
             written: 0,
         }));
         let job = Job::new()?;
+        let program = Arc::new((config.exe.clone(), config.args.clone()));
         let inner = Arc::new(Mutex::new(Inner {
             state: State::default(),
             stdin: None,
@@ -371,6 +385,7 @@ impl Client {
             ring,
         };
         let client = Self {
+            program,
             call: Some(reader(|s| &s.call)),
             instrument: Some(reader(|s| &s.instrument)),
             played: Some(reader(|s| &s.played)),
@@ -401,6 +416,7 @@ impl Client {
             inner: Arc::clone(&self.inner),
             shared: Arc::clone(&self.shared),
             notices: self.notices.clone(),
+            program: Arc::clone(&self.program),
         }
     }
 

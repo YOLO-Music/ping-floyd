@@ -104,6 +104,14 @@ impl Player {
         }
     }
 
+    /// The inserts on for each track with a rack (its id as JSON text); stem 0's strip is the engine's `first`.
+    pub fn racks(&self, first: usize) -> Vec<(String, pf_engine::Rack)> {
+        let Some(engine) = &self.engine else { return Vec::new() };
+        (self.stems.iter())
+            .filter_map(|(track, stem)| Some((track.clone(), engine.rack(first + stem)?)))
+            .collect()
+    }
+
     /// The id of the song the engine plays.
     pub fn song(&self) -> &str {
         &self.song

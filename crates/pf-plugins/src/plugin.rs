@@ -71,6 +71,8 @@ pub struct Plugin {
     module: Rc<Module>,
     separate: bool,
     active: bool,
+    /// Realtime or offline (`ProcessModes_`).
+    mode: i32,
     /// Cloned into each `Processor`: more than one count means one is still out.
     out: Arc<()>,
 }
@@ -143,6 +145,7 @@ impl Plugin {
             module,
             separate,
             active: false,
+            mode: ProcessModes_::kRealtime as i32,
             out: Arc::new(()),
         };
         let state = p.component_state()?;
@@ -233,6 +236,12 @@ impl Plugin {
         Restart(self.handler.take_restart())
     }
 
+    /// From the next [`Self::activate`] it renders offline: a plug-in may take its time (loading what it needs before
+    /// it answers a block, a higher quality).
+    pub fn offline(&mut self) {
+        self.mode = ProcessModes_::kOffline as i32;
+    }
+
     /// The plug-in's processing delay.
     pub fn latency_frames(&self) -> u32 {
         // SAFETY: a live processor.
@@ -250,7 +259,7 @@ impl Plugin {
         self.stop();
         let (ins, outs) = self.buses()?;
         let mut setup = ProcessSetup {
-            processMode: ProcessModes_::kRealtime as i32,
+            processMode: self.mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
             maxSamplesPerBlock: i32::try_from(max_frames).unwrap_or(i32::MAX),
             sampleRate: sample_rate_hz,
@@ -280,6 +289,7 @@ impl Plugin {
             outs,
             sample_rate_hz,
             max_frames,
+            self.mode,
             from_ui,
             self.out.clone(),
         ))

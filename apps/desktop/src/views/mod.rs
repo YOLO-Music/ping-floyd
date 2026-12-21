@@ -8,7 +8,7 @@ mod demo;
 pub mod ears;
 mod frame;
 #[cfg(test)]
-mod harness;
+pub(crate) mod harness;
 mod host;
 pub mod jam;
 mod join;

@@ -14,6 +14,7 @@ mod insert;
 mod jam;
 mod null;
 mod os;
+mod rack;
 mod render;
 mod shm;
 mod stream;
@@ -30,6 +31,7 @@ pub use pf_audio_io::mac::{DefaultOutputWatch, watch_default_output};
 /// Calls back when Windows' default output changes (a Windows notification thread, not the audio thread).
 #[cfg(windows)]
 pub use pf_audio_io::windows::{DefaultOutputWatch, watch_default_output};
+pub use rack::{MAX_TAIL, Rack};
 pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES, VOICES};
 pub use voices::{Kind, Played, Sound, Voices};
 pub use wire::{
