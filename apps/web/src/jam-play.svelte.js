@@ -1,7 +1,9 @@
-// The open song's mix on Web Audio (the phones open songs read-only, #1134): pf-core says what plays (`jamPlan`: pieces
-// with their windows, gain and fades, in samples at 48 kHz); this downloads and decodes the takes, lays them on one
-// context and keeps the playhead. No recording, no editing, no solo: the song's own gain, pan and mute.
+// The open song's mix on Web Audio (the browser views and listens only, #1134): pf-core says what plays (`jamPlan`:
+// pieces with their windows, gain and fades, in samples at 48 kHz); this downloads and decodes the takes, lays them on one
+// context and keeps the playhead, the loop and the click. Solo, loop and click are your own; gain, pan and mute are the
+// song's. No recording, no editing.
 import { jamPlan } from './pkg/pf_wasm.js';
+import { put } from './core.svelte.js';
 
 const RATE = 48000;
 /** Decoded audio of a song's takes, summed (~0.4 MB a second): past this a phone runs out of memory (shortcut: decode on demand to lift it). */
@@ -9,119 +11,257 @@ const MAX_SECONDS = 400;
 
 // a `jam:<song>@<bar>` chat link waiting for its song to open (Song.svelte seeks to the bar)
 export const want = $state({ id: '', bar: 0 });
-export const player = $state({ song: null, playing: false, pos: 0, len: 0, loading: false, error: '' });
+/** `loop` is in seconds (whole bars), `decoded` counts takes as they arrive (the waveforms redraw). */
+export const player = $state({ song: null, playing: false, pos: 0, len: 0, loading: false, error: '', loopOn: false, loop: null, click: false, solo: {}, decoded: 0 });
 
 let ctx = null;
 let buffers = new Map(); // blob id -> AudioBuffer, for the open song
+let peakCache = new Map(); // blob id -> peaks, 100 a second
 let plan = [];
 let tracks = [];
 let sources = [];
-let from = 0; // the playhead (seconds) when the play began
-let t0 = 0; // context time of `from`
+let passes = []; // {at: context time it starts, t0: context time of the song's 0}, oldest first
+let next = null; // when the loop's next pass is due (context time), once a pass ends at the loop's end
 let frame = 0;
 let urlOf = null;
 let key = ''; // the plan and mix last used: an update that changes neither keeps playing untouched
-let gen = 0; // bumped when the song goes: a download that finishes after it plays nothing
+let gen = 0; // bumped when the song goes or a load is cancelled: what finishes after it plays nothing
+let fetching = null;
+let spb = 2; // seconds per bar
+let beats = 4;
 
 /** The end of the last piece, in seconds (what the playhead runs to). */
 export const lengthOf = (pieces) => Math.max(0, ...pieces.flat().map((p) => (p.start + p.length) / RATE));
+/** The pieces that play on the `i`th track (the waveforms draw them). */
+export const piecesOf = (i) => plan[i] ?? [];
+
+/** The loudest sample of every 10 ms of a take, or null while it is still coming. */
+export function peaksOf(blob) {
+  let p = peakCache.get(blob);
+  const buf = buffers.get(blob);
+  if (!p && buf) {
+    const data = buf.getChannelData(0);
+    const step = buf.sampleRate / 100;
+    p = new Float32Array(Math.ceil(data.length / step));
+    for (let i = 0; i < data.length; i++) {
+      const v = Math.abs(data[i]);
+      const k = (i / step) | 0;
+      if (v > p[k]) p[k] = v;
+    }
+    peakCache.set(blob, p);
+  }
+  return p ?? null;
+}
+
+// the loop is yours, kept per song on this device, in seconds
+const readLoop = (id) => {
+  try {
+    const l = JSON.parse(localStorage[`jamLoop:${id}`]);
+    return l.to > l.from && l.from >= 0 ? l : null;
+  } catch {
+    return null;
+  }
+};
+
+function forget() {
+  gen++;
+  stop(true);
+  buffers = new Map();
+  peakCache = new Map();
+  fetching = null;
+  key = '';
+}
 
 /** A song to play: its plan and tracks. Loading it again for the same song (a new take, an edit) keeps what's decoded. */
 export function use(song, blobUrl) {
-  if (player.song !== song.id) (gen++, stop(true), (buffers = new Map()), (key = ''));
+  if (player.song !== song.id) {
+    forget();
+    player.solo = {};
+    player.error = '';
+    const saved = readLoop(song.id);
+    player.loopOn = !!saved?.on;
+    player.loop = saved ? [saved.from, saved.to] : null;
+  }
   player.song = song.id;
   urlOf = blobUrl;
   tracks = song.tracks ?? [];
+  beats = song.beats || 4;
+  spb = (beats * 60) / (song.bpm || 120);
   const planned = jamPlan(JSON.stringify(song));
-  const now = planned + JSON.stringify(tracks.map((t) => [t.gain, t.pan, t.mute]));
+  const now = planned + JSON.stringify([tracks.map((t) => [t.gain, t.pan, t.mute]), song.bpm, beats]);
   if (now === key) return;
   key = now;
   plan = JSON.parse(planned);
   player.len = lengthOf(plan);
-  if (player.pos > player.len) player.pos = 0;
-  if (player.playing) restart(); // an edit or a new take while playing: the mix follows
+  if (player.pos > end()) player.pos = 0;
+  load()
+    .then(() => player.playing && restart(here())) // an edit or a new take while playing: the mix follows
+    .catch(() => {}); // Play says what went wrong
 }
 
 export function release() {
-  gen++;
-  stop(true);
+  forget();
   player.song = null;
-  buffers = new Map();
 }
 
-async function fetchAll() {
-  const used = new Map(); // blob -> seconds of it that play
-  for (const p of plan.flat()) used.set(p.blob, Math.max(used.get(p.blob) ?? 0, (p.in + p.length) / RATE));
-  for (const b of buffers.keys()) if (!used.has(b)) buffers.delete(b); // a replaced take
-  if ([...used.values()].reduce((a, b) => a + b, 0) > MAX_SECONDS) throw new Error('This song is too big to play on a phone: open it on a computer.');
-  const want = [...used.keys()].filter((b) => !buffers.has(b));
-  ctx ??= new AudioContext();
-  for (let i = 0; i < want.length; i += 3)
-    await Promise.all(
-      want.slice(i, i + 3).map(async (blob) => {
-        const r = await fetch(urlOf.replace('{blob}', encodeURIComponent(blob)));
-        if (!r.ok) throw new Error(`A take didn't download (${r.status}).`);
-        buffers.set(blob, await ctx.decodeAudioData(await r.arrayBuffer()));
-      })
-    );
+export function setLoop(from, to, on = true) {
+  const at = here();
+  player.loop = [from, to];
+  player.loopOn = on;
+  put(`jamLoop:${player.song}`, JSON.stringify({ from, to, on }));
+  if (player.playing) restart(at);
 }
 
-function schedule() {
-  const now = ctx.currentTime + 0.05;
-  t0 = now - from;
+export function toggleLoop() {
+  const spbNow = spb;
+  const [from, to] = player.loop ?? [0, Math.max(1, Math.ceil(player.len / spbNow)) * spbNow];
+  setLoop(from, to, !player.loopOn);
+}
+
+export function toggleClick() {
+  player.click = !player.click;
+  if (player.playing) restart(here());
+}
+
+export function toggleSolo(id) {
+  player.solo = { ...player.solo, [id]: !player.solo[id] };
+  if (player.playing) restart(here());
+}
+
+function context() {
+  if (ctx) return ctx;
+  const c = new AudioContext();
+  // the output picked in the mixer plays the song too; a browser that can't choose keeps its default
+  if (localStorage.outId) c.setSinkId?.(localStorage.outId).catch(() => {});
+  c.onerror = () => {
+    if (ctx !== c) return;
+    stop(false);
+    ctx = null;
+    c.close().catch(() => {});
+    player.error = 'The sound output stopped. Press Play to try again.';
+  };
+  return (ctx = c);
+}
+
+/** Downloads and decodes the takes the plan plays; one load after another. */
+function load() {
+  const mine = gen;
+  const run = async () => {
+    const used = new Map(); // blob -> seconds of it that play
+    for (const p of plan.flat()) used.set(p.blob, Math.max(used.get(p.blob) ?? 0, (p.in + p.length) / RATE));
+    for (const b of buffers.keys()) if (!used.has(b)) (buffers.delete(b), peakCache.delete(b)); // a replaced take
+    if ([...used.values()].reduce((a, b) => a + b, 0) > MAX_SECONDS) throw new Error('This song is too big to play on a phone: open it on a computer.');
+    const wanted = [...used.keys()].filter((b) => !buffers.has(b));
+    for (let i = 0; i < wanted.length && mine === gen; i += 3)
+      await Promise.all(
+        wanted.slice(i, i + 3).map(async (blob) => {
+          const r = await fetch(urlOf.replace('{blob}', encodeURIComponent(blob)));
+          if (!r.ok) throw new Error(`A take didn't download (${r.status}).`);
+          const decoded = await context().decodeAudioData(await r.arrayBuffer());
+          if (mine !== gen) return;
+          buffers.set(blob, decoded);
+          player.decoded++;
+        })
+      );
+  };
+  return (fetching = (fetching ?? Promise.resolve()).catch(() => {}).then(run));
+}
+
+/** Where the loop plays from and to, when the playhead is before its end. */
+const looping = (from) => (player.loopOn && player.loop && from < player.loop[1] - 0.01 ? player.loop : null);
+const end = () => Math.max(player.len, player.loopOn && player.loop ? player.loop[1] : 0);
+
+/** The song from `from` to `to` (seconds), starting at context time `at`. */
+function schedule(from, to, at) {
+  const t0 = at - from;
+  passes.push({ at, t0 });
+  const soloed = Object.values(player.solo).some(Boolean);
   plan.forEach((pieces, i) => {
     const t = tracks[i];
     if (!t) return;
-    const out = new GainNode(ctx, { gain: t.mute ? 0 : Number.isFinite(t.gain) ? t.gain : 1 });
+    const quiet = soloed ? !player.solo[t.id] : t.mute;
+    const out = new GainNode(ctx, { gain: quiet ? 0 : Number.isFinite(t.gain) ? t.gain : 1 });
     out.connect(new StereoPannerNode(ctx, { pan: Math.max(-1, Math.min(1, t.pan || 0)) })).connect(ctx.destination);
     for (const p of pieces) {
       const buf = buffers.get(p.blob);
       const start = p.start / RATE;
-      const end = start + p.length / RATE;
-      if (!buf || end <= from) continue;
+      const pieceEnd = start + p.length / RATE;
+      const stopAt = Math.min(pieceEnd, to);
+      if (!buf || stopAt <= from || start >= to) continue;
       const skip = Math.max(0, from - start); // a play from the middle of a piece
-      const at = Math.max(now, t0 + start);
+      const when = Math.max(at, t0 + start);
       const g = new GainNode(ctx, { gain: p.gain });
       const fi = p.fadeIn / RATE;
       const fo = p.fadeOut / RATE;
       if (fi > 0 && skip < fi) {
-        g.gain.setValueAtTime(p.gain * (skip / fi), at);
-        g.gain.linearRampToValueAtTime(p.gain, at + (fi - skip));
+        g.gain.setValueAtTime(p.gain * (skip / fi), when);
+        g.gain.linearRampToValueAtTime(p.gain, when + (fi - skip));
       }
       if (fo > 0) {
-        const from0 = t0 + end - fo;
+        const fade = t0 + pieceEnd - fo;
         // a play that starts inside the fade-out starts part way down it
-        g.gain.setValueAtTime(from0 < at ? p.gain * Math.max(0, (t0 + end - at) / fo) : p.gain, Math.max(at, from0));
-        g.gain.linearRampToValueAtTime(0, t0 + end);
+        g.gain.setValueAtTime(fade < when ? p.gain * Math.max(0, (t0 + pieceEnd - when) / fo) : p.gain, Math.max(when, fade));
+        g.gain.linearRampToValueAtTime(0, t0 + pieceEnd);
       }
       const src = new AudioBufferSourceNode(ctx, { buffer: buf });
       src.connect(g).connect(out);
-      src.start(at, p.in / RATE + skip, end - start - skip);
+      src.start(when, p.in / RATE + skip, stopAt - start - skip);
       sources.push(src);
     }
   });
+  if (!player.click) return;
+  const beat = spb / beats;
+  for (let n = Math.ceil(from / beat - 1e-6); n * beat < Math.min(to, end()) - 1e-6; n++) {
+    const osc = new OscillatorNode(ctx, { frequency: n % beats ? 1000 : 1500 });
+    const g = new GainNode(ctx, { gain: 0 });
+    const when = Math.max(at, t0 + n * beat);
+    g.gain.setValueAtTime(0.25, when);
+    g.gain.exponentialRampToValueAtTime(0.001, when + 0.04);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(when);
+    osc.stop(when + 0.05);
+    sources.push(osc);
+  }
+}
+
+/** Where the playhead is now (seconds). */
+function here() {
+  if (!player.playing || !ctx) return player.pos;
+  const pass = passes.findLast((p) => p.at <= ctx.currentTime) ?? passes[0];
+  return pass ? Math.max(0, Math.min(end(), ctx.currentTime - pass.t0)) : player.pos;
 }
 
 function tick() {
-  player.pos = Math.min(player.len, from + ctx.currentTime - t0);
-  if (player.pos >= player.len) return stop(); // the end: back to the start
+  if (next !== null && ctx.currentTime > next - 0.3) {
+    // the next pass is laid before this one ends, so the loop has no gap
+    const [from, to] = player.loop;
+    schedule(from, to, next);
+    next += to - from;
+    passes.splice(0, passes.length - 2);
+    sources.splice(0, sources.length - 2000);
+  }
+  player.pos = here();
+  if (next === null && player.pos >= end()) return stop(); // the end: back to the start
   frame = requestAnimationFrame(tick);
 }
 
 function halt() {
   cancelAnimationFrame(frame);
   for (const s of sources.splice(0)) {
-    s.onended = null;
     try {
       s.stop();
     } catch {} // one that never started
   }
+  passes = [];
+  next = null;
 }
 
-function restart() {
+function restart(from = player.pos) {
   halt();
-  from = player.pos;
-  schedule();
+  const at = ctx.currentTime + 0.05;
+  const loop = looping(from);
+  schedule(from, loop ? loop[1] : Infinity, at);
+  next = loop ? at + loop[1] - from : null;
   frame = requestAnimationFrame(tick);
 }
 
@@ -132,37 +272,37 @@ export async function play() {
   player.loading = true;
   const mine = gen;
   try {
-    ctx ??= new AudioContext();
-    await ctx.resume();
-    await fetchAll();
+    await context().resume();
+    await load();
   } catch (e) {
-    player.error = e?.message || String(e);
+    if (mine === gen) (player.error = e?.message || String(e)), (player.loading = false);
     return;
-  } finally {
-    player.loading = false;
   }
-  if (mine !== gen) return; // the song was left while its takes came down
-  if (!plan.flat().length) return void (player.error = 'Nothing to play yet.');
+  if (mine !== gen) return; // the song was left, or the press taken back, while its takes came down
+  player.loading = false;
+  if (!plan.flat().length && !player.click) return void (player.error = 'Nothing to play yet.');
   player.playing = true;
-  if (player.pos >= player.len) player.pos = 0;
+  if (player.pos >= end()) player.pos = 0;
   restart();
 }
 
 export function pause() {
+  if (player.loading) return void (gen++, (player.loading = false), (fetching = null)); // not playing yet: it mustn't start
   if (!player.playing) return;
-  player.pos = Math.min(player.len, from + ctx.currentTime - t0);
+  player.pos = here();
   halt();
   player.playing = false;
 }
 
-/** Stop and (unless `keep`) rewind. */
+/** Stop and (unless `rewind` is false) rewind. */
 export function stop(rewind = true) {
   halt();
   player.playing = false;
+  player.loading = false;
   if (rewind) player.pos = 0;
 }
 
 export function seek(seconds) {
-  player.pos = Math.max(0, Math.min(player.len, seconds));
+  player.pos = Math.max(0, seconds);
   if (player.playing) restart();
 }
