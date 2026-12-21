@@ -266,12 +266,10 @@ impl JamView {
         })
     }
 
-    /// Drops arms on tracks the song no longer has: Record would ask for their lock each time.
+    /// An arm on a track the song no longer has moves to a new track: its strip stays the one that records.
     pub(super) fn prune_arms(&mut self) {
         let Some(s) = self.song.clone() else { return };
-        let n = self.rec.arms.len();
-        (self.rec.arms).retain(|(_, t)| t.as_ref().is_none_or(|t| s.tracks.iter().any(|k| &k.id == t)));
-        if self.rec.arms.len() != n {
+        if unroute(&mut self.rec.arms, |t| s.tracks.iter().any(|k| &k.id == t)) {
             self.rec_save();
         }
     }
@@ -1000,6 +998,12 @@ fn late_why(s: &StripVm) -> Option<String> {
     })
 }
 
+/// Arms whose track isn't `there` record onto a new one; whether any did.
+fn unroute(arms: &mut [(String, Option<Value>)], there: impl Fn(&Value) -> bool) -> bool {
+    let gone = arms.iter_mut().filter(|a| a.1.as_ref().is_some_and(|t| !there(t)));
+    gone.map(|a| a.1 = None).count() > 0
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -1044,5 +1048,19 @@ mod tests {
         for n in ["Focusrite USB", "MacBook Pro Microphone", "Rosebuds Interface"] {
             assert!(!super::bluetooth(n), "{n}");
         }
+    }
+}
+
+#[cfg(test)]
+mod unroute_tests {
+    use super::unroute;
+    use serde_json::json;
+
+    #[test]
+    fn a_deleted_tracks_arm_keeps_its_strip_on_a_new_track() {
+        let mut arms = vec![("gtr".to_owned(), Some(json!(3))), ("mic".to_owned(), Some(json!(1)))];
+        assert!(unroute(&mut arms, |t| *t == json!(1)));
+        assert_eq!(arms, [("gtr".to_owned(), None), ("mic".to_owned(), Some(json!(1)))]);
+        assert!(!unroute(&mut arms, |t| *t == json!(1)));
     }
 }
