@@ -205,7 +205,11 @@ pub(super) enum Focus {
 mod keys {
     gpui::actions!(shell, [FocusNext, FocusPrev, ZoomIn, ZoomOut, ZoomReset]);
 }
-use keys::{FocusNext, FocusPrev, ZoomIn, ZoomOut, ZoomReset};
+// a popped-out window binds these too (the mixer's)
+pub(crate) use keys::{FocusNext, FocusPrev, ZoomIn, ZoomOut, ZoomReset};
+pub(crate) use shortcuts::{
+    ChannelNext, ChannelPrev, OpenSettings, OpenShortcuts, OpenSwitcher, UnreadNext, UnreadPrev,
+};
 
 /// Binds Tab and Shift-Tab to the focus order (GPUI never moves focus on Tab by itself).
 pub fn bind_keys(cx: &mut App) {
@@ -1068,6 +1072,13 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+}
+
+impl Shell {
+    /// The zoom picked in User settings, for windows of their own (the mixer's).
+    pub(crate) fn zoom_pct(&self) -> u32 {
+        self.prefs.zoom_pct()
     }
 }
 

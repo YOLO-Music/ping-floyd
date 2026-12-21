@@ -14,6 +14,7 @@ use super::{
     AMBER, BLUE, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, RED, chip, hex, lamp, readout_color, sends, x_chip,
 };
 use crate::palette::pal;
+use crate::widgets::a11y::{disclosure, focus_ring};
 use crate::widgets::fader::{fader, scale};
 use crate::widgets::{Slider, TextInput, slider};
 
@@ -73,6 +74,7 @@ impl MixerWindow {
             .aria_keyshortcuts("ArrowLeft ArrowRight")
             .focusable()
             .tab_stop(true)
+            .map(focus_ring)
             .px_1()
             .text_color(rgb(pal().muted))
             .child("⠿")
@@ -102,29 +104,30 @@ impl MixerWindow {
                 .items_center()
                 .justify_center()
                 .bg(rgb(hex(&s.color)))
-                .text_color(rgb(0x1b_1d20))
+                .text_color(rgb(pf_core::people::ink_on(hex(&s.color))))
                 .text_size(px(10.))
                 .font_weight(gpui::FontWeight::BOLD)
                 .child(n.to_string()),
         );
-        head = head.child(
-            div()
-                .id(("name", id.0))
-                .role(Role::Button)
-                .aria_label(format!("Input {n} settings: {}", s.name))
-                .aria_expanded(self.open == Some(Open::Settings(id)))
-                .focusable()
-                .tab_stop(true)
-                .flex_1()
-                .min_w(px(0.)) // a flex child shrinks below its text only with this: the name ends in … instead of wrapping
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(gpui::rems(13. / 16.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(s.name.clone())
-                .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
-        );
+        let t = this.clone();
+        let name = div()
+            .id(("name", id.0))
+            .role(Role::Button)
+            .aria_label(format!("Input {n} settings: {}", s.name))
+            .focusable()
+            .tab_stop(true)
+            .map(focus_ring)
+            .flex_1()
+            .min_w(px(0.)) // a flex child shrinks below its text only with this: the name ends in … instead of wrapping
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(gpui::rems(13. / 16.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(s.name.clone());
+        head = head.child(disclosure(name, self.open == Some(Open::Settings(id)), move |_, cx| {
+            t.update(cx, |m, cx| m.open_settings(id, cx)).ok();
+        }));
         if s.removable && full {
             head =
                 head.child(x_chip(("remove", id.0), format!("Remove input {n}")).on_click(sends(this, C::Remove(id))));
@@ -251,6 +254,7 @@ impl MixerWindow {
                         })
                         .focusable()
                         .tab_stop(true)
+                        .map(focus_ring)
                         .px_1()
                         .rounded(px(4.))
                         .font_weight(gpui::FontWeight::BOLD)
@@ -377,7 +381,7 @@ impl MixerWindow {
             };
             rack = rack.child(self.slot_row(&s, slot, at, this, cx));
             match self.open {
-                Some(Open::Actions(o)) if o == at => rack = rack.child(actions(slot, at, n, this)),
+                Some(Open::Actions(o)) if o == at => rack = rack.child(actions(slot, at, n, this, &self.focus.first)),
                 Some(Open::Picker(o)) if o == at => rack = rack.child(self.picker(at, n, this)),
                 _ => {}
             }
@@ -674,6 +678,7 @@ impl MixerWindow {
         p = p.child(
             div()
                 .flex()
+                .flex_wrap() // a strip is narrow: Move right goes under Move left
                 .gap_1()
                 .child(
                     chip(
@@ -720,6 +725,7 @@ impl MixerWindow {
                     })
                     .focusable()
                     .tab_stop(true)
+                    .map(focus_ring)
                     .size(gpui::rems(14. / 16.))
                     .bg(rgb(hex(c)))
                     .when(picked, |d| d.border_2().border_color(rgb(pal().text)))
@@ -951,25 +957,27 @@ impl MixerWindow {
                 });
             }));
         let Some(name) = &slot.name else {
-            return row.child(
-                div()
-                    .id(SharedId::pick(at))
-                    .role(Role::Button)
-                    .aria_label(format!("Input {n} slot {}: add a plug-in", at.slot + 1))
-                    .aria_expanded(self.open == Some(Open::Picker(at)))
-                    .focusable()
-                    .tab_stop(true)
-                    .flex_1()
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(look::tint(pal().muted, 0.35))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(pal().muted))
-                    .child(crate::widgets::icons::icon("plus", 12., rgb(pal().muted)))
-                    .on_click(cx.listener(move |m, _, _, cx| m.toggle(Open::Picker(at), cx))),
-            );
+            let t = this.clone();
+            let add = div()
+                // the filled slot's id: the focus the picker gives back stays on the slot once it's filled
+                .id(SharedId::editor(at))
+                .role(Role::Button)
+                .aria_label(format!("Input {n} slot {}: add a plug-in", at.slot + 1))
+                .focusable()
+                .tab_stop(true)
+                .map(focus_ring)
+                .flex_1()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(look::tint(pal().muted, 0.35))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(pal().muted))
+                .child(crate::widgets::icons::icon("plus", 12., rgb(pal().muted)));
+            return row.child(disclosure(add, self.open == Some(Open::Picker(at)), move |_, cx| {
+                t.update(cx, |m, cx| m.toggle(Open::Picker(at), cx)).ok();
+            }));
         };
         if slot.unavailable {
             // a cut built-in (#993): its name, and Remove; its uid stays saved until then
@@ -1007,6 +1015,7 @@ impl MixerWindow {
                 })
                 .focusable()
                 .tab_stop(true)
+                .map(focus_ring)
                 .flex_none()
                 .w(px(18.))
                 .flex()
@@ -1029,6 +1038,7 @@ impl MixerWindow {
                 .aria_keyshortcuts("Enter")
                 .focusable()
                 .tab_stop(true)
+                .map(focus_ring)
                 .flex_1()
                 .overflow_hidden()
                 .px_1()
@@ -1063,6 +1073,7 @@ impl MixerWindow {
             .id(SharedId::picker(at))
             .role(Role::Dialog)
             .aria_label(format!("Input {n} slot {}: pick a plug-in", at.slot + 1))
+            .track_focus(&self.focus.first)
             .flex()
             .flex_col()
             .gap(gpui::rems(2. / 16.))
@@ -1177,6 +1188,7 @@ fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElemen
                 })
                 .focusable()
                 .tab_stop(true)
+                .map(focus_ring)
                 .px_1()
                 .text_size(px(10.))
                 .bg(rgb(if c.picked { BLUE } else { pal().bg }))
@@ -1259,6 +1271,7 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
                         .aria_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False })
                         .focusable()
                         .tab_stop(true)
+                        .map(focus_ring)
                         .px_1()
                         .text_size(px(10.))
                         .bg(rgb(if on { BLUE } else { pal().bg }))
@@ -1313,13 +1326,29 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
 }
 
 /// A filled slot's actions, for the keyboard: bypass, open editor, replace, remove, move up and down.
-fn actions(slot: &SlotVm, at: SlotAt, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+fn actions(
+    slot: &SlotVm,
+    at: SlotAt,
+    n: usize,
+    this: &WeakEntity<MixerWindow>,
+    first: &gpui::FocusHandle,
+) -> impl IntoElement + use<> {
     let label = |what: &str| format!("Input {n} slot {}: {what}", at.slot + 1);
     let t = this.clone();
     let mut row = div()
         .id(SharedId::actions(at))
         .role(Role::Menu)
         .aria_label(label("actions"))
+        .track_focus(first)
+        // the arrows walk a menu's rows, as Tab does
+        .on_key_down(|e, w, cx| {
+            match e.keystroke.key.as_str() {
+                "down" | "right" => w.focus_next(cx),
+                "up" | "left" => w.focus_prev(cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+        })
         .flex()
         .flex_wrap()
         .gap(gpui::rems(2. / 16.))
@@ -1393,6 +1422,7 @@ fn set_slot(
         .aria_label(label)
         .focusable()
         .tab_stop(true)
+        .map(focus_ring)
         .flex_1()
         .min_w(px(0.)) // Trim, Gate and Auto share one row
         .overflow_hidden()
@@ -1431,9 +1461,6 @@ impl SharedId {
     }
     fn slot(at: SlotAt) -> gpui::ElementId {
         Self::of("slot", at)
-    }
-    fn pick(at: SlotAt) -> gpui::ElementId {
-        Self::of("pick", at)
     }
     fn bypass(at: SlotAt) -> gpui::ElementId {
         Self::of("bypass", at)
