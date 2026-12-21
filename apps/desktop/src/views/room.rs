@@ -15,7 +15,7 @@ impl Shell {
         let topic = open.map_or(String::new(), |c| c.topic.clone());
         let header = div()
             .flex()
-            .flex_wrap()
+            .flex_none()
             .items_center()
             .gap_2()
             .px_4()
@@ -23,12 +23,19 @@ impl Shell {
             .border_b_1()
             .border_color(rgb(p.deep))
             .child(crate::widgets::icon("hash", 22., rgb(p.muted)))
-            .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
+            // one line: a narrow window shortens the name and the topic (wrapped buttons drew over the messages)
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .truncate()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(title),
+            )
             .child(
                 div()
                     .id("topic")
                     .flex_1()
-                    .min_w(gpui::rems(6.))
+                    .min_w(px(0.))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_color(rgb(p.muted))

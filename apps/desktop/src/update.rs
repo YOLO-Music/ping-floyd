@@ -46,6 +46,10 @@ pub trait Updater: Send + 'static {
     fn check(&self);
     /// Installs the downloaded update and restarts.
     fn restart_to_update(&self);
+    /// The installed version. None for a fake or a dev build.
+    fn version(&self) -> Option<String> {
+        None
+    }
     /// Calls `on_change` with every new state (from any thread).
     fn subscribe(&self, on_change: Box<dyn Fn(UpdateState) + Send>);
     /// After an update: the version now running and its notes, once (the What's new pill). None for a fake or dev build.

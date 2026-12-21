@@ -263,6 +263,7 @@ impl TestInstance {
                     eprint!("{line}");
                 }
             }
+            "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
             "abort" | "latency" | "hang-audio" | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }

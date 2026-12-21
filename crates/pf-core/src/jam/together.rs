@@ -6,6 +6,7 @@
 //! The clock's milliseconds are the Store's (`Clock::now_ms`, since the epoch): the room's offset is added to them to
 //! give room time, and taken off a room time to give the engine's.
 
+use pf_proto::{ClickState, MemberId};
 use serde_json::{Value, json};
 
 use crate::helpers::clock::{ClockOffset, Sample, clock_of};
@@ -204,6 +205,19 @@ impl Together {
 
     pub fn click(&self) -> Option<ClickRun> {
         self.click
+    }
+
+    /// The click we hear, on its own grid at the bar nearest now (the room takes a start within 10 s): a rejoin sends
+    /// it, for a room that forgot it.
+    pub fn click_back(&self, now: u64) -> Option<ClickState> {
+        let k = self.click?;
+        let bar = f64::from(k.beats) * 60_000.0 / k.bpm;
+        Some(ClickState {
+            bpm: k.bpm,
+            beats: k.beats,
+            at: k.at + ((self.room_now(now) - k.at) / bar).round() * bar,
+            id: k.id.and_then(|i| u32::try_from(i).ok()).map(MemberId),
+        })
     }
 
     /// `{t:'click', id, bpm, beats, at}` from the room (also on joining a channel where one runs; without `bpm`: none).

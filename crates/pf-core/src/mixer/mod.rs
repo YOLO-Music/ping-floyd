@@ -322,8 +322,15 @@ pub enum MixerCommand {
         strip: StripId,
         channel: Option<u16>,
     },
-    /// Where friends and Hear play: the device's output pair from this channel (0: Out 1 + 2).
+    /// Where friends and Hear play: the output pair from this channel (0: Out 1 + 2) of the device they play on.
     Output(u16),
+    /// One strip's input device (its id, as listed): beside the one the others run on (today's Other input).
+    StripDevice {
+        strip: StripId,
+        id: String,
+    },
+    /// How late the song goes into the call, frames at 48 kHz: the device's round trip, as the engine knows it.
+    TrackDelay(u32),
     /// Where friends and Hear play: another device (its id, as listed), or `None` for the device the strips run on.
     OutputDevice(Option<String>),
     /// The engine plays there (`None`), or why it can't (it fell back to the device the strips run on).
@@ -484,8 +491,9 @@ pub enum EngineChange {
         slot: usize,
         source: Option<AuxSource>,
     },
-    /// Friends and Hear play on another device (its id), or `None` for the device the strips run on.
-    Output(Option<String>),
+    /// Friends and Hear play on another device (its id, the output pair's first channel), or `None` for the device the
+    /// strips run on.
+    Output(Option<(String, u16)>),
     /// A round trip: a click out on `output`, found again on `input`.
     Measure {
         output: usize,
@@ -498,8 +506,15 @@ pub enum EngineChange {
 pub enum AuxSource {
     /// An app's sound, by its process name (Add app).
     App(String),
-    /// A virtual cable's In 1 + 2, by the device's id (a DAW strip on VB-CABLE or `BlackHole`).
-    Device(String),
+    /// Another device than the one the strips run on, by its id: a mic beside the interface, or a DAW strip's virtual
+    /// cable (VB-CABLE, `BlackHole`).
+    Device {
+        id: String,
+        /// The pair's first input, or the one input.
+        first: u16,
+        /// `first` alone, on both sides.
+        mono: bool,
+    },
 }
 
 /// The device the strips run on: the first Low latency strip's input, else the first device strip's.
@@ -651,7 +666,16 @@ impl Strip {
     fn aux(&self) -> Option<AuxSource> {
         match &self.input.app {
             Some(app) => Some(AuxSource::App(app.clone())),
-            None => (self.input.rest.get("cable").and_then(Value::as_str)).map(|id| AuxSource::Device(id.to_owned())),
+            None => (self.input.rest.get("cable").and_then(Value::as_str)).map(|id| self.aux_device(id)),
+        }
+    }
+
+    /// Its input on device `id` as an aux source: a DAW's pair, else In 1 + 2 or the one input picked.
+    fn aux_device(&self, id: &str) -> AuxSource {
+        AuxSource::Device {
+            id: id.to_owned(),
+            first: self.input.channel.map_or(0, |c| c as u16),
+            mono: !self.daw() && self.input.channel.is_some(),
         }
     }
 
@@ -698,6 +722,10 @@ pub struct Mixer {
     protect: bool,
     /// Where friends and Hear play: the output pair from this channel (0: Out 1 + 2).
     first_output: u16,
+    /// The same on [`Self::output_pick`]'s device. Saved.
+    other_output: u16,
+    /// How late the song goes into the call ([`MixerCommand::TrackDelay`]).
+    track_delay: Option<u32>,
     plugins: Vec<Plugin>,
     /// The engine's input devices; `None` until it lists them.
     devices: Option<Vec<AudioDevice>>,
@@ -742,7 +770,7 @@ pub struct Mixer {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Sent {
     aux: [Option<AuxSource>; AUX],
-    output: Option<String>,
+    output: Option<(String, u16)>,
     direct: bool,
     track_send: bool,
 }
@@ -792,6 +820,8 @@ impl Mixer {
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
             first_output: st.get("monitorOutput").and_then(|t| t.parse().ok()).unwrap_or(0),
+            other_output: (st.get("monitorDeviceOutput").and_then(|t| t.parse().ok())).unwrap_or(0),
+            track_delay: None,
             plugins: Vec::new(),
             devices: None,
             device: Device::default(),
@@ -1008,7 +1038,8 @@ impl Mixer {
             // shortcut: In 1/In 2 of the engine's one device; picking a strip's device lands with device settings.
             // today's `music` strip holds a pair from its channel (mixer.js), kept in `rest`
             input: match (s.input.channel, s.input.rest.get("music").and_then(Value::as_bool)) {
-                _ if s.aux().is_some() => EngineInput::Aux(self.aux_slot(s) as u16),
+                _ if self.aux_of(s).is_some() => EngineInput::Aux(self.aux_slot(s) as u16),
+                _ if self.missing(s) => EngineInput::Aux(AUX as u16), // unplugged: silence, never another mic
                 (None, _) => EngineInput::Stereo(0),
                 (Some(c), Some(true)) => EngineInput::Stereo(c as u16),
                 (Some(c), _) => EngineInput::Mono(c as u16),
@@ -1096,7 +1127,7 @@ impl Mixer {
                 out.push(EngineChange::Aux { slot: k, source });
             }
         }
-        let output = self.output_device();
+        let output = self.output_device().map(|id| (id, self.other_output()));
         if output != self.sent.output {
             self.sent.output.clone_from(&output);
             self.output_problem = None;
@@ -1179,7 +1210,7 @@ impl Mixer {
     /// free slot, in strip order.
     pub(super) fn aux_slots(&self) -> [Option<AuxSource>; AUX] {
         let mut wanted: Vec<AuxSource> = Vec::new();
-        for a in self.strips.iter().filter_map(Strip::aux) {
+        for a in self.strips.iter().filter_map(|s| self.aux_of(s)) {
             if !wanted.contains(&a) {
                 wanted.push(a);
             }
@@ -1200,7 +1231,7 @@ impl Mixer {
 
     /// An aux strip's slot; [`AUX`] (silence) for a fifth source.
     fn aux_slot(&self, s: &Strip) -> usize {
-        let mine = s.aux();
+        let mine = self.aux_of(s);
         self.aux_slots()
             .iter()
             .position(|x| x.is_some() && *x == mine)
@@ -1299,11 +1330,13 @@ impl Mixer {
             | C::Sleep
             | C::Picked { .. }
             | C::Reported(_)
+            | C::TrackDelay(_)
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
             C::Devices(_)
             | C::Device(_)
             | C::Channel { .. }
+            | C::StripDevice { .. }
             | C::Output(_)
             | C::AddDaw
             | C::OutputDevice(_)
@@ -1567,6 +1600,10 @@ impl Mixer {
                 self.device.reported = frames;
                 vec![]
             }
+            C::TrackDelay(frames) => {
+                self.track_delay = Some(frames);
+                vec![]
+            }
             C::Measured(r) => {
                 self.device.round_trip = Some(match r {
                     // the engine runs at 48 kHz (ADR-013)
@@ -1581,10 +1618,12 @@ impl Mixer {
     }
 
     /// The strip whose input the device is, and how to open it. With only app and cable strips, the system's output
-    /// alone (no inputs: the first of them shows it), which clocks them so they play and record (#1323).
+    /// alone (no inputs: the first of them shows it), which clocks them so they play and record (#1323); the same while
+    /// every mic is unplugged, so friends are still heard.
     fn wanted(&self) -> Option<(usize, EngineOpen)> {
         let Some(lead) = self.lead() else {
-            let first = self.strips.iter().position(|s| s.aux().is_some())?;
+            let first = (self.strips.iter().position(|s| s.aux().is_some()))
+                .or_else(|| self.strips.iter().position(|s| self.missing(s)))?;
             let open = EngineOpen {
                 label: String::new(),
                 others: Vec::new(),
@@ -1601,10 +1640,16 @@ impl Mixer {
             .map(|(_, s)| label(s))
             .filter(|l| !l.is_empty())
             .collect();
+        // its name as listed now, when it came back under another one ("2- Scarlett…")
+        let saved = label(&self.strips[lead]);
+        let label = match self.lead_device() {
+            Some(d) if !saved.contains(&d.name) => d.name.clone(),
+            _ => saved,
+        };
         let open = EngineOpen {
-            label: label(&self.strips[lead]),
+            shared: !self.strips[lead].low_latency() || self.shared_inputs.contains(&label),
+            label,
             others,
-            shared: !self.strips[lead].low_latency() || self.shared_inputs.contains(&label(&self.strips[lead])),
             inputs: self.open_inputs(),
             outputs: self.open_outputs(),
             buffer: self.buffer,
@@ -1612,9 +1657,12 @@ impl Mixer {
         Some((lead, open))
     }
 
-    /// The strip whose input the device is: the first Low latency strip, else the first device strip.
+    /// The strip whose input the device is: the first Low latency strip that's plugged in, else the first device strip.
     fn lead(&self) -> Option<usize> {
-        (self.strips.iter().position(Strip::low_latency)).or_else(|| self.strips.iter().position(|s| s.aux().is_none()))
+        let first = |low: bool| {
+            (self.strips.iter()).position(|s| s.aux().is_none() && (!low || s.low_latency()) && !self.missing(s))
+        };
+        first(true).or_else(|| first(false))
     }
 
     /// Opens the device the strips want, if it isn't the one asked; closes it once nothing holds it (the window, a
@@ -1639,7 +1687,12 @@ impl Mixer {
         if self.idle.is_some() {
             return vec![];
         }
-        if want == self.device.asked {
+        // the other strips' inputs only help find a device: one added or removed never reopens it (friends hear a gap)
+        let alone = |o: &EngineOpen| EngineOpen {
+            others: Vec::new(),
+            ..o.clone()
+        };
+        if want.as_ref().map(alone) == self.device.asked.as_ref().map(alone) {
             return vec![];
         }
         let was = std::mem::take(&mut self.device).asked;

@@ -93,6 +93,8 @@ pub(crate) struct Callback {
     ins: Box<[f32]>,
     laid: (usize, usize),
     jam_played: (u64, bool),
+    /// Its tracks with a rack, as their strips play them (heard on our monitor already): only for friends.
+    racks: Consumer<f32>,
     /// The backing track (`None` in tests that don't play one).
     backing: Option<crate::backing::Player>,
     /// The track bus: the song and the backing track, a piece's pair (left, then right; [`MAX_BLOCK`] each), its
@@ -128,6 +130,7 @@ impl Callback {
             ins: Box::default(),
             laid: (0, 0),
             jam_played: (0, false),
+            racks: rtrb::RingBuffer::new(0).1,
             backing: None,
             track: vec![0.0; 2 * MAX_BLOCK].into_boxed_slice(),
             line: vec![0.0; 2 * LINE].into_boxed_slice(),
@@ -146,6 +149,12 @@ impl Callback {
     /// Plays the backing track too.
     pub(crate) fn with_backing(mut self, player: crate::backing::Player) -> Self {
         self.backing = Some(player);
+        self
+    }
+
+    /// Sends friends the jam tracks' `racks` ([`pf_audio::Controller::take_jam_out`]) with the song.
+    pub(crate) fn with_racks(mut self, racks: Consumer<f32>) -> Self {
+        self.racks = racks;
         self
     }
 
@@ -231,6 +240,7 @@ impl AudioCallback for Callback {
         // Friends' audio and the jam song onto the monitor pair, a piece at a time. Each piece's own monitor is set
         // aside first, so the played ring (voice mode's echo reference) holds only what isn't our input: with Hear
         // yourself on, the canceller took our own voice out of what friends got (#1109).
+        let private = self.jam.as_ref().is_some_and(Player::is_private);
         let first = self.first_output.load(Relaxed);
         let mut pair = output.channels_mut().skip(first);
         let (mut l, mut r) = (pair.next(), pair.next());
@@ -281,14 +291,14 @@ impl AudioCallback for Callback {
                 }
             }
             // the track bus (the song, the backing track) in its own pair: heard, and sent when its Send is on. Only
-            // heard: the song's clicks, and in Mix the song itself (its racks are ours; today's `dryOut`)
+            // heard: the song's clicks, and in Mix the song itself (it's ours alone; today's `dryOut`)
             let (tl, tr) = self.track[..2 * n].split_at_mut(n);
             tl.fill(0.0);
             tr.fill(0.0);
             let mut heard = [None, None];
             if early {
                 let pair = (&self.jam_pair[at..at + n], &self.jam_pair[block + at..block + at + n]);
-                if self.jam.as_ref().is_some_and(Player::has_stems) {
+                if private {
                     heard[0] = Some(pair);
                 } else {
                     tl.copy_from_slice(pair.0);
@@ -324,6 +334,19 @@ impl AudioCallback for Callback {
                 for (x, o) in side.into_iter().flatten().zip(own) {
                     *x = (*x + o).clamp(-1.0, 1.0);
                 }
+            }
+            // the song's tracks with a rack are heard through their strips: here for friends only
+            if let Ok(chunk) = self.racks.read_chunk(self.racks.slots().min(2 * n)) {
+                let parts = chunk.as_slices();
+                let (tl, tr) = self.track[..2 * n].split_at_mut(n);
+                for (i, s) in parts.0.iter().chain(parts.1).enumerate().filter(|_| !private) {
+                    if i % 2 == 0 {
+                        tl[i / 2] += s;
+                    } else {
+                        tr[i / 2] += s;
+                    }
+                }
+                chunk.commit_all();
             }
             self.send_track(n);
             at += n;
@@ -671,6 +694,63 @@ mod tests {
             &sent[..4]
         );
         assert!(output[..N].iter().all(|&s| s > 0.0), "and it's still heard");
+    }
+
+    /// #1368's review: a jam track with a rack (its strip, apart from the song's pair) goes Into the call with the
+    /// rest, as it's heard, and once in each.
+    #[test]
+    fn a_jam_tracks_rack_goes_into_the_call_as_heard() {
+        let (_, shared) = crate::os::create_fresh().unwrap();
+        let shared = Arc::new(shared);
+        let (engine, mut controller) = Engine::new();
+        let outs = [controller.take_call_out(), controller.take_instrument_out()];
+        let track = Arc::new(TrackSend::default());
+        track.on.store(true, Relaxed);
+        let mut cb = Callback::new(
+            engine,
+            outs,
+            Arc::clone(&shared),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::default(),
+        )
+        .with_racks(controller.take_jam_out())
+        .with_track_send(track);
+        let half = Marked {
+            inner: Box::new(Half(Arc::clone(&shared))),
+            shared: Arc::clone(&shared),
+            id: 7,
+        };
+        let heard = Mix {
+            listen: true,
+            ..Mix::default()
+        };
+        let guitar = Strip::new(InputRoute::Mono(0), Mix::default()).on_instrument_track();
+        let rack = Strip::new(InputRoute::Mono(1), heard)
+            .with_insert(0, Box::new(half))
+            .on_jam_track();
+        let graph = Graph::try_new(vec![guitar, rack]).unwrap();
+        assert!(controller.send(Command::Graph(Box::new(graph))).is_ok());
+        let mut input = [vec![0.25_f32; N], vec![0.5_f32; N]].concat();
+        let (mut output, mut sent) = (vec![0.0_f32; 2 * N], vec![0.0_f32; 2 * N]);
+        for _ in 0..6 {
+            output.fill(0.0);
+            assert_no_alloc(|| {
+                let input = Planar::try_new(&mut input, N).unwrap();
+                let mut output = Planar::try_new(&mut output, N).unwrap();
+                cb.process(&input, &mut output);
+            });
+            assert_eq!(shared.instrument.pop(&mut sent), 2 * N);
+        }
+        assert!(
+            output.iter().all(|&s| (s - 0.25).abs() < 1e-6),
+            "heard once, through its insert: {}",
+            output[0]
+        );
+        assert!(
+            sent.iter().all(|&s| (s - 0.5).abs() < 1e-6),
+            "the guitar and the rack, once: {}",
+            sent[0]
+        );
     }
 
     /// Runs `blocks` blocks with output 0 fed back to input 1 `delay` frames later; the probe's answer.

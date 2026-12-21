@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
 use pf_core::jam::together::Grid;
 use pf_core::{MixerCommand, MixerVm, StripVm};
-use pf_engine::{JamArmTake, JamHandle, JamPiece, JamRender, JamTrack, Request};
+use pf_engine::{DeviceState, JamArmTake, JamHandle, JamPiece, JamRender, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
@@ -28,6 +28,8 @@ pub struct Player {
     solo: Vec<serde_json::Value>,
     /// Mix mode: each track (its id as JSON text) with a rack plays into this stem.
     stems: Vec<(String, usize)>,
+    /// Mix mode: the song never goes to friends.
+    private: bool,
     /// The song the plan is of (its id).
     song: String,
     /// The engines that had ended by themselves when the transport last looked.
@@ -80,10 +82,21 @@ impl Player {
                 j
             })
             .collect();
-        self.send(&Request::JamSong { tracks });
+        self.send(&Request::JamSong {
+            tracks,
+            private: self.private,
+        });
     }
 
-    /// Mix mode's stems (track id as JSON text, stem): the song goes again when they changed.
+    /// Whether only you hear the song (Mix mode), whatever Plays for says.
+    pub fn private(&mut self, on: bool) {
+        if on != self.private {
+            self.private = on;
+            self.send_song();
+        }
+    }
+
+    /// The racks' stems (track id as JSON text, stem): the song goes again when they changed.
     pub fn stems(&mut self, stems: Vec<(String, usize)>) {
         if stems != self.stems {
             self.stems = stems;
@@ -146,9 +159,9 @@ impl Player {
         });
     }
 
-    /// Whether an engine runs to record with (none between a crash and the restart).
-    pub fn can_record(&self) -> bool {
-        self.engine.as_ref().is_some_and(JamHandle::running)
+    /// The engine's device; `None` with no engine (none between a crash and the restart).
+    pub fn device_state(&self) -> Option<DeviceState> {
+        self.engine.as_ref().and_then(JamHandle::device)
     }
 
     /// The mixer's strips as (key, name), in the engine's order.
@@ -167,6 +180,14 @@ impl Player {
         let vm = self.strips.as_ref()?.borrow();
         let (i, s) = vm.strips.iter().enumerate().find(|(_, s)| s.arm == key)?;
         Some((i, s.clone()))
+    }
+
+    /// The strip Record takes with none armed: the first Low latency one, else the first.
+    pub fn default_strip(&self) -> Option<String> {
+        let vm = self.strips.as_ref()?.borrow();
+        (vm.strips.iter().find(|s| s.low_latency))
+            .or(vm.strips.first())
+            .map(|s| s.id.0.to_string())
     }
 
     /// The device the strips run on (its name), if one is picked.
@@ -226,9 +247,11 @@ impl Player {
         std::mem::replace(&mut self.ended, n) != n
     }
 
-    /// The engine the transport plays on still runs: none ended that [`Self::engine_died`] hasn't told yet.
-    pub fn engine_up(&self) -> bool {
-        self.can_record() && self.engine.as_ref().is_some_and(|e| e.ended() == self.ended)
+    /// The engine the transport plays on still runs (none ended that [`Self::engine_died`] hasn't told yet), with a
+    /// device or one coming back: a take cut short goes on there.
+    pub fn goes_on(&self) -> bool {
+        self.device_state().is_some_and(|d| d != DeviceState::Closed)
+            && self.engine.as_ref().is_some_and(|e| e.ended() == self.ended)
     }
 
     /// Where the engine plays, while it plays (a device that isn't open never does).
@@ -324,6 +347,33 @@ mod tests {
         ] })
     }
 
+    /// Record with nothing armed takes the first Low latency strip, else the first (today's default arm).
+    #[test]
+    fn nothing_armed_records_the_first_low_latency_strip() {
+        let one = pf_core::Mixer::load(&pf_core::testing::MemStorage::default())
+            .vm()
+            .strips[0]
+            .clone();
+        let strip = |id, low_latency| StripVm {
+            id: pf_core::StripId(id),
+            low_latency,
+            ..one.clone()
+        };
+        let picks = |strips| {
+            let vm = MixerVm {
+                strips,
+                ..MixerVm::default()
+            };
+            Player::new(None, None, Some(watch::channel(vm).1)).default_strip()
+        };
+        assert_eq!(
+            picks(vec![strip(1, false), strip(2, true), strip(3, true)]).as_deref(),
+            Some("2")
+        );
+        assert_eq!(picks(vec![strip(1, false), strip(2, false)]).as_deref(), Some("1"));
+        assert_eq!(picks(vec![]), None);
+    }
+
     /// #1281: a handle to a client whose engine isn't up took Record, and the whole take was lost.
     #[test]
     fn no_engine_running_means_no_recording() {
@@ -337,7 +387,7 @@ mod tests {
         let said = notices.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
         assert!(matches!(said, pf_engine::Notice::SpawnFailed(_)), "{said:?}");
         let player = Player::new(Some(client.jam()), None, None);
-        assert!(!player.can_record() && !player.engine_up());
+        assert!(player.device_state().is_none() && !player.goes_on());
         drop(client);
         let _ = std::fs::remove_dir_all(state_dir);
     }

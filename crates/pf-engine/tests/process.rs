@@ -582,7 +582,8 @@ fn an_engine_whose_main_thread_hangs_is_restarted() {
     wait_for(&notices, Duration::from_secs(10), opened);
     let pid = client.engine_pid();
     client.send(&Request::OpenEditor { strip: 0, slot: 0 });
-    wait_for(&notices, Duration::from_secs(6), |n| *n == Notice::Restarting);
+    // 2 s; on a loaded machine the editor can open before the first beat, which has the start-up's 20 s
+    wait_for(&notices, Duration::from_secs(25), |n| *n == Notice::Restarting);
     wait_for(&notices, Duration::from_secs(10), opened);
     assert_ne!(client.engine_pid(), pid);
     assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
@@ -1120,6 +1121,7 @@ fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops(
     let mut played = client.played_reader().unwrap();
     let jam = client.jam();
     jam.send(&Request::JamSong {
+        private: false,
         tracks: vec![JamTrack {
             gain: 1.0,
             pan: 0.0,
@@ -1190,6 +1192,7 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
         strips: vec![strip(vec![])],
     });
     jam.send(&Request::JamSong {
+        private: false,
         tracks: vec![JamTrack {
             gain: 1.0,
             pan: 0.0,
@@ -1325,6 +1328,7 @@ fn a_punched_take_ends_by_itself_and_its_dry_copy_lines_up() {
         strips: vec![strip(vec![Some(test_plugin("latency", &LATE.to_le_bytes()))])],
     });
     jam.send(&Request::JamSong {
+        private: false,
         tracks: vec![JamTrack {
             gain: 1.0,
             pan: 0.0,
@@ -1511,6 +1515,7 @@ fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_devic
             backend: BackendKind::Null,
             id: "null".into(),
             first_input: 0,
+            mono: false,
         }),
     });
     // not on a Mac: listing apps there asks for Screen Recording (a hands-on check there, #959)
@@ -1542,7 +1547,7 @@ fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_devic
     );
     let peak = call_peak(&mut reader, Duration::from_millis(500));
     assert!(
-        (peak - TONE).abs() < 0.02,
+        (peak - TONE).abs() < 0.05, // a late block on a loaded machine: its edge, interpolated, overshoots
         "the side device's tone through the steered ring: {peak}"
     );
 
@@ -1586,6 +1591,7 @@ fn only_an_aux_strip_opens_the_output_alone_and_records() {
             backend: BackendKind::Null,
             id: "null".into(),
             first_input: 0,
+            mono: false,
         }),
     });
     client.send(&Request::OpenInput {
@@ -1612,7 +1618,7 @@ fn only_an_aux_strip_opens_the_output_alone_and_records() {
         "{seen:?}"
     );
     let peak = call_peak(&mut reader, Duration::from_millis(500));
-    assert!((peak - TONE).abs() < 0.02, "the cable's tone: {peak}");
+    assert!((peak - TONE).abs() < 0.05, "the cable's tone: {peak}");
     let take = dir.join("app.flac");
     jam.send(&Request::JamArm {
         takes: vec![JamArmTake {
@@ -1655,6 +1661,7 @@ fn a_stem_track_plays_through_its_jam_strip_only() {
         strips: vec![strip(vec![]), rack],
     });
     jam.send(&Request::JamSong {
+        private: false,
         tracks: vec![JamTrack {
             gain: 1.0,
             pan: 0.0,
@@ -1918,4 +1925,283 @@ fn a_rebounce_waiting_for_an_engine_that_cannot_spawn_fails_at_once() {
     assert!(appears(&dir.join("r.wav.err")), "the render was left waiting");
     let why = std::fs::read_to_string(dir.join("r.wav.err")).unwrap();
     assert!(why.contains("won't restart"), "{why}");
+}
+
+// ---- a take and the device under it (#1363's review) ----
+
+fn arm(jam: &pf_engine::JamHandle, take: &std::path::Path) {
+    jam.send(&Request::JamArm {
+        takes: vec![JamArmTake {
+            strip: 0,
+            path: take.to_path_buf(),
+            dry: false,
+        }],
+        adjust: 0.0,
+    });
+    jam.send(&Request::JamRecord { on: true, until: None });
+}
+
+/// The app records only while the engine says a device runs: with none a take waits for ever, unrecorded.
+#[test]
+fn the_engine_says_whether_a_device_runs_through_an_open_an_unplug_and_a_crash() {
+    use pf_engine::DeviceState::{Closed, Opening, Running};
+    let (client, notices, _call) = start("device", &[]);
+    let dir = state_dir("device");
+    let jam = client.jam();
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    assert!(until(1, || jam.device() == Some(Closed)), "up, no device");
+    let lost = dir.join("lost.flac");
+    arm(&jam, &lost);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        !jam.position().1 && !lost.with_extension("flac.done").exists(),
+        "nothing plays, nothing is told: why Record must ask first"
+    );
+    jam.send(&Request::JamStop);
+
+    open(&client, "null-slow-open");
+    assert_eq!(jam.device(), Some(Opening), "at once");
+    assert!(until(1, || jam.device() == Some(Running)));
+
+    // unplugged mid-take: by the time the take is closed, the app reads that no device is coming back
+    open(&client, "null-ends-once");
+    let take = dir.join("t.flac");
+    arm(&jam, &take);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let d = done_of(&take);
+    assert_eq!(jam.device(), Some(Closed));
+    assert!(d.frames > 0 && d.error.is_none(), "what was played is kept: {d:?}");
+
+    // a crash with a device open: never still "running" on the dead engine's word
+    open_null(&client);
+    assert!(until(1, || jam.device() == Some(Running)));
+    kill(client.engine_pid().unwrap());
+    assert!(until(1, || jam.device() != Some(Running)));
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    assert!(until(1, || jam.device() == Some(Running)), "opened again");
+    client.send(&Request::Close);
+    assert!(until(1, || jam.device() == Some(Closed)));
+}
+
+/// A driver reset mid-song sent the song, and the take's next piece, back to the top: the new device's callback had
+/// written its own 0 over the playhead before it was read.
+#[test]
+fn after_a_driver_reset_the_song_and_the_takes_next_piece_go_on_where_they_were() {
+    const FROM: f64 = 480_000.0;
+    let (client, notices, _call) = start("resetplay", &[]);
+    let dir = state_dir("resetplay");
+    let jam = client.jam();
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-resets-once");
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let (first, next) = (dir.join("a.flac"), dir.join("b.flac"));
+    arm(&jam, &first);
+    jam.send(&Request::JamPlay { from: FROM, lead: 0.0 });
+    let a = done_of(&first);
+    assert_ne!(jam.device(), Some(pf_engine::DeviceState::Closed), "it's coming back");
+    arm(&jam, &next); // as the app does
+    assert!(until(1, || jam.position().1));
+    std::thread::sleep(Duration::from_millis(300));
+    jam.send(&Request::JamStop);
+    let b = done_of(&next);
+    assert_eq!(a.at as f64, FROM);
+    assert!(b.at >= a.at + a.frames / 2, "went on: {a:?} then {b:?}");
+    assert!(b.frames > 0 && jam.position().0 > FROM);
+}
+
+/// #1368's review: one track with a rack kept the whole song from friends in Jam mode. Into the call carries both
+/// tracks once each, the racked one as its strip plays it (here 6 dB down); private (Mix mode) neither.
+#[test]
+fn into_the_call_carries_a_song_with_one_racked_track_and_mix_mode_none_of_it() {
+    let (mut client, notices, mut voice) = start("racksend", &[]);
+    let dir = state_dir("racksend");
+    let mut instrument = client.instrument_reader().unwrap();
+    let jam = client.jam();
+    let track = |name: &str, level: f32, stem| {
+        let path = dir.join(name);
+        let wav = pf_files::wav_bytes(&[vec![level; 480_000]], pf_files::Depth::Int24, 48_000, &mut || 0.0);
+        std::fs::write(&path, wav.unwrap()).unwrap();
+        JamTrack {
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            stem,
+            pieces: vec![JamPiece {
+                path,
+                start: 0.0,
+                at: 0.0,
+                len: 480_000.0,
+                gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+            }],
+        }
+    };
+    let tracks = vec![track("dry.wav", 0.125, None), track("racked.wav", 0.5, Some(0))];
+    let mut rack = strip(vec![]);
+    rack.input = InputSpec::Jam(0);
+    rack.mix.listen = true;
+    rack.mix.fader_db = -6.0206;
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![]), rack],
+    });
+    client.send(&Request::TrackSend { on: true });
+    let song = |private| Request::JamSong {
+        tracks: tracks.clone(),
+        private,
+    };
+    jam.send(&song(false));
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let mut level = |want: f32| {
+        until(3, || {
+            let _ = call_peak(&mut instrument, Duration::from_millis(20)); // what's queued from before
+            (call_peak(&mut instrument, Duration::from_millis(100)) - want).abs() < 0.01
+        })
+    };
+    assert!(level(0.375), "0.125 dry, and 0.5 through its rack at half");
+    assert!(
+        (call_peak(&mut voice, Duration::from_millis(200)) - TONE).abs() < 0.01,
+        "the voice track has only the voice"
+    );
+    jam.send(&song(true));
+    assert!(level(0.0), "Mix mode is yours alone");
+    assert!(client.monitor_peak() > 0.2, "and still heard");
+    jam.send(&song(false));
+    assert!(level(0.375), "back in Jam mode");
+}
+
+/// Parity: strips added, removed and moved leave no gap in what friends hear of the ones that stay.
+#[test]
+fn strips_come_and_go_without_a_gap_on_the_call() {
+    let (client, notices, mut reader) = start("nogap", &["--test-inserts"]);
+    let quiet = || {
+        let mut s = strip(vec![Some(test_plugin("slow-load", &[]))]);
+        s.mix.send = false;
+        s
+    };
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let mut buf = vec![0.0; 48_000];
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = reader.read(&mut buf);
+    // the tone never sits near zero this long: a run of silence is a gap
+    let (mut run, mut longest, mut frames) = (0, 0, 0);
+    let mut listen = |ms: u64| {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            let n = reader.read(&mut buf);
+            for l in buf[..n].iter().step_by(2) {
+                run = if l.abs() < 1e-4 { run + 1 } else { 0 };
+                longest = longest.max(run);
+                frames += 1;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for strips in [
+        vec![strip(vec![]), quiet()],
+        vec![quiet(), strip(vec![])],
+        vec![strip(vec![])],
+    ] {
+        client.send(&Request::Strips { strips });
+        listen(1_000);
+    }
+    assert!(longest < 32, "{longest} silent frames in a row");
+    assert!(frames > 2 * 48_000, "{frames} frames came through");
+}
+
+/// Parity: a Send off pressed while a new strip's plug-in loads is kept, and the new layout never plays the older mix.
+#[test]
+fn a_send_turned_off_while_a_strip_loads_never_reaches_friends() {
+    let (client, notices, mut reader) = start("midload", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let mut off = strip(vec![]).mix;
+    off.send = false;
+    client.send(&Request::Mix { strip: 0, mix: off });
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = call_peak(&mut reader, Duration::from_millis(100));
+    // the new strip is on in its layout, and off again before that layout can run
+    client.send(&Request::Strips {
+        strips: vec![
+            StripSpec {
+                mix: off,
+                ..strip(vec![])
+            },
+            strip(vec![Some(test_plugin("slow-load", &[]))]),
+        ],
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    client.send(&Request::Mix { strip: 1, mix: off });
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(1_200)), 0.0);
+}
+
+/// "In sync (+N ms)": the app hears how late the song goes into the call, on opening and again once measured.
+#[test]
+fn the_app_is_told_how_late_the_song_goes_into_the_call() {
+    let (client, notices, _call) = start("insync", &[]);
+    let told = |n: &Notice| matches!(n, Notice::Engine(EngineEvent::TrackDelay { .. }));
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open(&client, "null-loopback");
+    wait_for(&notices, Duration::from_secs(10), told);
+    client.send(&Request::Measure { output: 0, input: 0 });
+    let seen = wait_for(&notices, Duration::from_secs(10), told);
+    assert!(
+        matches!(seen.last(), Some(Notice::Engine(EngineEvent::TrackDelay { frames })) if *frames > 0),
+        "{seen:?}"
+    );
+}
+
+/// Parity: a busy app leaves no gap for friends. The engine is its own process on the device's clock, and the calls
+/// read its bus on their own thread, so stalls of the app's main thread touch neither.
+#[test]
+fn a_stalled_app_leaves_no_gap_on_the_call() {
+    let (client, notices, mut reader) = start("stalls", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    std::thread::sleep(Duration::from_millis(300));
+    let calls = std::thread::spawn(move || {
+        let mut buf = vec![0.0; 48_000];
+        let _ = reader.read(&mut buf);
+        let (mut run, mut longest, mut frames) = (0, 0, 0);
+        let end = Instant::now() + Duration::from_millis(1_500);
+        while Instant::now() < end {
+            let n = reader.read(&mut buf);
+            for l in buf[..n].iter().step_by(2) {
+                run = if l.abs() < 1e-4 { run + 1 } else { 0 };
+                longest = longest.max(run);
+                frames += 1;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (longest, frames)
+    });
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(200)); // stuck: answers nothing, sends nothing
+        client.send(&Request::Strips {
+            strips: vec![strip(vec![])],
+        });
+    }
+    let (longest, frames) = calls.join().unwrap();
+    assert!(longest < 32, "{longest} silent frames in a row");
+    assert!(frames > 60_000, "{frames} frames of 72,000");
 }

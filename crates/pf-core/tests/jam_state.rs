@@ -260,6 +260,23 @@ fn a_lock_always_carries_its_tracks_and_offline_edits_wait() {
 }
 
 #[test]
+fn a_reconnect_asks_for_our_record_lock_again() {
+    let (mut r, _) = Room::new();
+    r.cmd(JamCmd::Lock {
+        tracks: vec![],
+        takes: 2,
+    });
+    let me: pf_proto::Member =
+        serde_json::from_value(json!({ "id": ME, "name": "ann", "admin": false, "voice": false, "rec": "s1" }))
+            .unwrap();
+    r.jam.roster(&[me], 100);
+    r.jam.offline();
+    let back = r.jam.welcome(MemberId(ME), "ann", "ws://room", Vec::new(), 500);
+    let lock = back.send.iter().find(|m| m["do"] == "lock").expect("asked again");
+    assert_eq!((&lock["song"], &lock["takes"]), (&json!("s1"), &json!(2)));
+}
+
+#[test]
 fn the_rooms_rules_refuse_before_anything_is_sent() {
     let (mut r, _) = Room::new();
     let fx = r.cmd(JamCmd::Op(json!({ "do": "delclip", "track": 1, "clip": 3 })));

@@ -20,7 +20,7 @@ mod stream;
 mod voices;
 mod wire;
 
-pub use client::{Backing, CallReader, Client, Config, FriendWriter, Friends, JamHandle, Notice};
+pub use client::{Backing, CallReader, Client, Config, DeviceState, FriendWriter, Friends, JamHandle, Notice};
 pub use edge::AUX;
 pub use error::Error;
 pub use host::serve;
