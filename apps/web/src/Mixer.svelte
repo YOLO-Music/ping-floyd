@@ -115,6 +115,7 @@
             <output>{panText}</output>
             <button class="icon" aria-label="Centre pan" disabled={mixer.pan === 0} onclick={() => setMix({ pan: 0 })}><Icon name="x" /></button>
           </div>
+          <button class="toggle" aria-pressed={mixer.noise} title="The browser's noise suppression: turn it off for an instrument" onclick={() => setMix({ noise: !mixer.noise })}><Icon name="audio-lines" /> Noise suppression</button>
           <button class="toggle" aria-pressed={mixer.gate} disabled={!!mixer.gateError} title={mixer.gateError} onclick={() => setMix({ gate: !mixer.gate })}><Icon name="audio-lines" /> Gate</button>
           {#if mixer.gateError}<p class="hint">Gate is off: this browser could not load it.</p>{/if}
           {#if mixer.gate}

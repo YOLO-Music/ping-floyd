@@ -56,6 +56,8 @@ pub(crate) struct Media {
     cams: HashMap<u32, MediaStream>,
     /// Settings: the input and output device ids (empty: the browser's default).
     mic_id: String,
+    /// The browser's noise suppression is turned off (it eats an instrument).
+    raw_noise: bool,
     sink: String,
     /// Our screen share while it's on, with its caps (width, height, fps) for the senders; friends' shares we receive.
     share: Option<(MediaStream, (u32, u32, u32))>,
@@ -124,9 +126,10 @@ impl Handle {
 
     /// The browser's mic with today's voice mode processing, from the chosen device.
     async fn get_mic(&self) -> Result<MediaStream, JsValue> {
-        let constraints = js_sys::JSON::parse(
-            r#"{"audio":{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":true,"autoGainControl":true}}"#,
-        )?;
+        let noise = !self.media.borrow().raw_noise;
+        let constraints = js_sys::JSON::parse(&format!(
+            r#"{{"audio":{{"channelCount":1,"sampleRate":48000,"echoCancellation":true,"noiseSuppression":{noise},"autoGainControl":true}}}}"#,
+        ))?;
         let mic_id = self.media.borrow().mic_id.clone();
         if !mic_id.is_empty() {
             // ideal, not exact: a device that was unplugged falls back to the default instead of failing the join
@@ -146,7 +149,7 @@ impl Handle {
     /// Settings: the chosen mic, now. In a call the new one replaces the old on every call (`replaceTrack`, no
     /// renegotiation), keeping Mute and Trim: the Trim gain and the meter listen to the new mic. A refusal keeps the old.
     pub(crate) async fn switch_mic(self) -> Result<(), JsValue> {
-        let Some(old) = self.media.borrow().mic.clone().filter(live) else {
+        let Some(old) = self.media.borrow().mic.clone() else {
             return Ok(()); // no call: the next join opens it
         };
         let stream = self.get_mic().await?;
@@ -159,7 +162,7 @@ impl Handle {
             t.unchecked_into::<MediaStreamTrack>().set_enabled(enabled);
         }
         let mut m = self.media.borrow_mut();
-        if !m.mic.as_ref().is_some_and(live) {
+        if m.mic.is_none() {
             stop(&stream); // left the call while the browser asked
             return Ok(());
         }
@@ -210,6 +213,11 @@ impl Handle {
     /// The open mic, for the mixer's graph to listen to.
     pub(crate) fn mic(&self) -> Option<MediaStream> {
         self.media.borrow().mic.clone().filter(live)
+    }
+
+    /// Whether the open mic ended by itself (unplugged, or the browser took it away): friends hear nothing from it.
+    pub(crate) fn mic_lost(&self) -> bool {
+        self.media.borrow().mic.as_ref().is_some_and(|m| !live(m))
     }
 
     /// Sends this track (the mixer graph's output) in place of the mic, or the mic itself on `None`. The calls swap it
@@ -334,6 +342,11 @@ impl Handle {
     }
 
     /// The microphone to use (settings; empty: the default): the next join opens it, and a call in progress switches now.
+    pub(crate) async fn set_noise(self, on: bool) -> Result<(), JsValue> {
+        self.media.borrow_mut().raw_noise = !on;
+        self.switch_mic().await
+    }
+
     pub(crate) async fn set_input(self, id: &str) -> Result<(), JsValue> {
         id.clone_into(&mut self.media.borrow_mut().mic_id);
         self.switch_mic().await
