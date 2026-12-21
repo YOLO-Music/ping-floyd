@@ -29,6 +29,26 @@ pub fn toggle(
     .child(name)
 }
 
+/// A button that opens and closes something: `open` is read aloud, and `toggle` runs on a click, Enter, or a screen
+/// reader's Expand and Collapse. Never set `aria_expanded` alone: UI Automation then offers those two instead of Invoke,
+/// and GPUI answers neither by itself.
+pub fn disclosure<E: StatefulInteractiveElement>(
+    e: E,
+    open: bool,
+    toggle: impl Fn(&mut Window, &mut App) + 'static,
+) -> E {
+    let toggle = std::rc::Rc::new(toggle);
+    let read = toggle.clone();
+    let action = if open {
+        accesskit::Action::Collapse
+    } else {
+        accesskit::Action::Expand
+    };
+    e.aria_expanded(open)
+        .on_a11y_action(action, move |_, w, cx| read(w, cx))
+        .on_click(move |_, w, cx| toggle(w, cx))
+}
+
 /// Shift+F10 or the Menu key: the keyboard's right-click.
 #[must_use]
 pub fn is_menu_key(e: &gpui::KeyDownEvent) -> bool {
@@ -125,6 +145,20 @@ impl FocusRule {
     /// A dialog closed: give focus back on the next draw.
     pub fn closing(&mut self) {
         self.pending = true;
+    }
+
+    /// For a popover that is its own rule: call when it opens, is replaced or closes. A replacement from inside the old
+    /// one (its `first` still holds the focus) keeps the old opener; anything else is the new opener.
+    pub fn follow(&mut self, open: bool, target: Option<&FocusHandle>, window: &mut Window, cx: &mut App) {
+        if open {
+            if !self.first.contains_focused(window, cx) {
+                *self = Self::new(cx);
+            }
+            self.opening(window, cx);
+        } else {
+            self.closing();
+        }
+        self.settle(window, cx, open, target);
     }
 
     /// Call from `render`. `target` is what should take focus now (a field, or `None` for the first control when

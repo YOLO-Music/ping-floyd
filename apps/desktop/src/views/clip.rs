@@ -235,6 +235,7 @@ impl Shell {
         self.files_ui.clip_loading = None;
         self.stop_file_sound();
         self.stop_clip(cx);
+        self.stop_players(Some(Kind::File), cx);
         let start = self.files_ui.clip_gen;
         let (tx, rx) = mpsc::channel();
         let out = Arc::new(Mutex::new(Out::default()));
@@ -361,7 +362,10 @@ impl Shell {
     }
 
     /// Pauses or plays on; Play at the end starts over.
-    fn clip_pause(&mut self, paused: bool, cx: &mut Context<Self>) {
+    pub(super) fn clip_pause(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if !paused {
+            self.stop_players(Some(Kind::File), cx); // a riff or a preview playing
+        }
         let (Some(clip), Some(card)) = (&self.files_ui.clip, &self.files_ui.cards.clip) else {
             return;
         };
@@ -440,6 +444,9 @@ impl Shell {
             return;
         };
         if card.muted {
+            if !card.paused {
+                self.stop_players(Some(Kind::File), cx);
+            }
             self.clip_sound_on(card.at_ms);
             if card.paused
                 && let (Some(clip), Some(out)) = (&self.files_ui.clip, &self.voice_ui.cue_out)

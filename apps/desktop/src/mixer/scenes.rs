@@ -13,7 +13,7 @@ use crate::widgets::TextInput;
 
 /// The open Scenes panel: its name field, and what the field is for.
 pub(crate) struct Scenes {
-    field: Entity<TextInput>,
+    pub(super) field: Entity<TextInput>,
     /// Renaming a scene (`false`) or a strip preset (`true`) with this id, instead of saving a new scene.
     renaming: Option<(bool, String)>,
     /// A scene waiting for "Load it" (this mix isn't saved).

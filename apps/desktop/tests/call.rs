@@ -84,6 +84,8 @@ fn engine_exe() -> PathBuf {
 struct Client {
     commands: tokio::sync::mpsc::UnboundedSender<Command>,
     room: watch::Receiver<pf_core::RoomVm>,
+    chat: watch::Receiver<pf_core::ChatVm>,
+    events: tokio::sync::mpsc::UnboundedReceiver<pf_core::Event>,
     call: CallView,
     engine: std::sync::Arc<pf_engine::Client>,
     /// The mixer's view as the calls read it (whether the instrument track carries something).
@@ -139,6 +141,8 @@ fn client_with(name: &str, hearing_myself: bool) -> Client {
     Client {
         commands: core.commands,
         room: core.room,
+        chat: core.chat,
+        events: core.events,
         call: view,
         engine,
         mixer,
@@ -364,4 +368,70 @@ async fn next_calls_todays_app() {
     tokio::time::sleep(Duration::from_secs(20)).await;
     c.commands.send(Command::SetVoice(None)).unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the engine built"]
+async fn a_riff_records_our_mix_out_of_a_call_and_mute_silences_it() {
+    let c = client("riff"); // the null device: input 1 is a tone
+    let rec = c.call.cues.record().expect("a call bus");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(rec.frames() >= 48_000, "{} frames in 2 s", rec.frames());
+    assert!(rec.level() > 0.1, "level {}", rec.level());
+    rec.mute(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(rec.level() == 0.0, "muted, level {}", rec.level());
+    let samples = rec.finish();
+    assert!(samples.len() >= 96_000);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs wrangler dev (cd server && npm ci) and the engine built"]
+async fn a_recorded_riff_is_posted_to_the_channel() {
+    let w = Wrangler::start();
+    let room = format!(
+        "pfriff{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+    );
+    let mut a = client("riffer");
+    joined(&mut a, w.1, &room, "alice").await;
+    let rec = a.call.cues.record().expect("a call bus");
+    tokio::time::sleep(Duration::from_secs(2)).await; // while the call reads the bus too (alone in voice)
+    let samples = rec.finish();
+    assert!(samples.len() >= 96_000, "{}", samples.len());
+    let left: Vec<f32> = samples.iter().copied().step_by(2).collect();
+    let length = left.len() as f64 / 48_000.0;
+    let mp3 = pf_files::encode_mp3(&[left], 48_000, 192, &mut |_| {}).unwrap();
+    let channel = a.chat.borrow().channels[0].name.clone();
+    a.commands
+        .send(Command::StoreRiff {
+            id: "r1".into(),
+            channel,
+            size: u32::try_from(mp3.len()).unwrap(),
+            length,
+            peaks: vec![0.5; 100],
+        })
+        .unwrap();
+    let url = loop {
+        match tokio::time::timeout(Duration::from_secs(20), a.events.recv())
+            .await
+            .expect("no ticket")
+        {
+            Some(pf_core::Event::FileTicket { url, .. }) => break url,
+            Some(pf_core::Event::FileRefused { text, .. }) => panic!("{text}"),
+            Some(_) => {}
+            None => panic!("the core ended"),
+        }
+    };
+    let len = mp3.len() as u64;
+    tokio::task::spawn_blocking(move || pf_core::jam::net::post_reader(&url, std::io::Cursor::new(mp3), len, |_| {}))
+        .await
+        .unwrap()
+        .unwrap();
+    let chat = until(&mut a.chat, 20, |c| {
+        c.channels[0].messages.iter().any(|m| m.riff.is_some())
+    })
+    .await;
+    let riff = chat.channels[0].messages.iter().find_map(|m| m.riff.clone()).unwrap();
+    assert_eq!(riff.peaks.len(), 100);
 }

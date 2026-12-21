@@ -14,7 +14,7 @@ use gpui::{
 };
 use pf_core::{Command, RiffVm};
 use pf_engine::{Kind, Sound};
-use pf_proto::BoardReq;
+use pf_proto::{BoardReq, MemberId};
 
 use super::{Shell, pal};
 use crate::widgets::{
@@ -62,6 +62,16 @@ pub(super) fn board_url_ok(url: &str) -> bool {
     })
 }
 
+/// What a new player stops, `but` one kind: [riffs, audio files and videos, the board preview].
+fn stops(but: Option<Kind>) -> [bool; 3] {
+    [Kind::Riff, Kind::File, Kind::Board].map(|k| but != Some(k))
+}
+
+/// Friends' sounds only while "Soundboard sounds from friends" is on; your own always play.
+pub(super) fn board_sound_plays(me: Option<&MemberId>, from: &MemberId, friends_on: bool) -> bool {
+    me == Some(from) || friends_on
+}
+
 /// `m:ss`.
 fn clock(secs: f64) -> String {
     let s = secs.max(0.) as u64;
@@ -106,6 +116,8 @@ pub(super) struct Player {
     loads: HashMap<String, Load>,
     wants: Vec<(String, Want)>,
     riff: Option<(String, Sound)>,
+    /// Where a riff that isn't playing was moved to (its blob, 0 to 1): Play starts there.
+    cued: Option<(String, f32)>,
     /// Board sounds playing, oldest first, with their address.
     board: Vec<(Sound, String)>,
     preview: Option<(String, Sound)>,
@@ -124,13 +136,17 @@ pub(super) struct RiffNow {
     paused: bool,
     busy: Vec<String>,
     failed: Vec<String>,
+    cued: Option<(String, f32)>,
 }
 
 impl Shell {
     /// The riff player's state for this frame.
     pub(super) fn riff_now(&self) -> RiffNow {
         let p = &self.player;
-        let mut now = RiffNow::default();
+        let mut now = RiffNow {
+            cued: p.cued.clone(),
+            ..RiffNow::default()
+        };
         for (k, l) in &p.loads {
             match l {
                 Load::Busy => now.busy.push(k.clone()),
@@ -145,6 +161,14 @@ impl Shell {
             (now.at, now.paused) = (played.at, played.paused);
         }
         now
+    }
+
+    /// Keeps a recorded take's samples under `key`, so its card plays without a download (one take at a time).
+    pub(super) fn player_keep(&mut self, key: &str, channels: Vec<Vec<f32>>) {
+        self.player.loads.retain(|k, _| !k.starts_with("riff-take-"));
+        self.player
+            .loads
+            .insert(key.to_owned(), Load::Ready(Arc::new(channels)));
     }
 
     fn player_dir(&self) -> std::path::PathBuf {
@@ -211,8 +235,13 @@ impl Shell {
         self.player.ended.get_or_insert_with(|| out.ended());
         match want {
             Want::Riff => {
-                self.stop_players(None);
+                self.stop_players(None, cx);
                 self.player.riff = out.play(Kind::Riff, pcm).map(|s| (key.to_owned(), s));
+                if let Some((_, frac)) = self.player.cued.take_if(|(k, _)| k == key)
+                    && let Some((_, sound)) = &self.player.riff
+                {
+                    out.seek(*sound, seek_frame(frac, pcm.first().map_or(0, Vec::len)));
+                }
             }
             // a sound that came in while we left voice or deafened is skipped (pf-core checked when it arrived)
             Want::Board if !super::in_voice(&self.people) || self.room.call.deafened => {}
@@ -228,27 +257,31 @@ impl Shell {
                 }
             }
             Want::Preview => {
-                self.stop_players(None);
+                self.stop_players(None, cx);
                 self.player.preview = out.play(Kind::Board, pcm).map(|s| (key.to_owned(), s));
             }
         }
         self.riff_tick_on(cx);
     }
 
-    /// One player at a time across riffs, audio files and board previews (riff.ts `riffNow`): a new one stops the
-    /// rest, `but` one kind playing on from a pause (a preview is `Kind::Board`). Their handles clear on their ends.
-    pub(super) fn stop_players(&mut self, but: Option<Kind>) {
+    /// One player at a time across riffs, audio files, videos and board previews (riff.ts `riffNow`): a new one stops
+    /// the rest, `but` one kind playing on (a preview is `Kind::Board`). A video is paused, so its picture stops with its
+    /// sound. The handles clear on their ends.
+    pub(super) fn stop_players(&mut self, but: Option<Kind>, cx: &mut Context<Self>) {
+        let [riff, file, preview] = stops(but);
+        if file
+            && !self.pause_clip(cx)
+            && let Some(out) = &self.voice_ui.cue_out
+        {
+            out.stop_kind(Kind::File);
+        }
         let Some(out) = &self.voice_ui.cue_out else {
             return;
         };
-        for k in [Kind::Riff, Kind::File] {
-            if but != Some(k) {
-                out.stop_kind(k);
-            }
+        if riff {
+            out.stop_kind(Kind::Riff);
         }
-        if but != Some(Kind::Board)
-            && let Some((_, s)) = self.player.preview.take()
-        {
+        if preview && let Some((_, s)) = self.player.preview.take() {
             out.stop(s);
         }
     }
@@ -264,7 +297,7 @@ impl Shell {
         {
             let sound = *sound;
             if p.paused {
-                self.stop_players(Some(Kind::Riff));
+                self.stop_players(Some(Kind::Riff), cx);
             }
             out.pause(sound, !p.paused);
             return cx.notify();
@@ -283,7 +316,8 @@ impl Shell {
         );
     }
 
-    /// A click on the bar at `frac`: seeks this riff, or starts it first.
+    /// A click or key on the bar at `frac`: seeks this riff; one that isn't playing only moves its place (riff.ts
+    /// `seek`).
     pub(super) fn riff_seek(&mut self, r: &RiffVm, frac: f32, cx: &mut Context<Self>) {
         if let (Some((blob, sound)), Some(out)) = (&self.player.riff, &self.voice_ui.cue_out)
             && *blob == r.blob
@@ -292,7 +326,8 @@ impl Shell {
             out.seek(*sound, seek_frame(frac, (r.length * RATE as f64) as usize));
             cx.notify();
         } else {
-            self.riff_press(r, cx);
+            self.player.cued = Some((r.blob.clone(), frac.clamp(0., 1.)));
+            cx.notify();
         }
     }
 
@@ -433,7 +468,10 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
     let mine = now.blob.as_deref() == Some(r.blob.as_str());
     let playing = mine && !now.paused;
     let total = (r.length * RATE as f64) as usize;
-    let frac = if mine { fraction(now.at, total) } else { 0. };
+    let cued = (now.cued.as_ref())
+        .filter(|(blob, _)| !mine && *blob == r.blob)
+        .map_or(0., |(_, f)| *f);
+    let frac = if mine { fraction(now.at, total) } else { cued };
     let busy = now.busy.contains(&r.blob);
     let failed = now.failed.contains(&r.blob);
     let (label, glyph) = if playing {
@@ -498,17 +536,12 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
                 ),
         );
     }
-    let time = if failed {
-        "Couldn't load it. Press play to try again.".to_owned()
-    } else if busy {
-        "Loading…".to_owned()
+    let at = if mine {
+        now.at as f64 / RATE as f64
     } else {
-        format!(
-            "{} / {}",
-            clock(if mine { now.at as f64 / RATE as f64 } else { 0. }),
-            clock(r.length)
-        )
+        f64::from(cued) * r.length
     };
+    let time = time_text(failed, busy, at, r.length);
     div()
         .flex()
         .items_center()
@@ -527,6 +560,17 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
                 .child(time),
         )
         .into_any_element()
+}
+
+/// Beside the bars: why there's nothing to play, or `0:12 / 0:42`.
+fn time_text(failed: bool, busy: bool, at: f64, length: f64) -> String {
+    if failed {
+        "Couldn't load it. Press play to try again.".to_owned()
+    } else if busy {
+        "Loading…".to_owned()
+    } else {
+        format!("{} / {}", clock(at), clock(length))
+    }
 }
 
 fn segment(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
@@ -783,6 +827,23 @@ mod tests {
         ] {
             assert!(!board_url_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_new_player_stops_every_other_kind() {
+        // [riffs, audio files and videos, board preview]
+        assert_eq!(stops(None), [true, true, true]);
+        assert_eq!(stops(Some(Kind::Riff)), [false, true, true]);
+        assert_eq!(stops(Some(Kind::File)), [true, false, true]);
+        assert_eq!(stops(Some(Kind::Board)), [true, true, false]);
+    }
+
+    #[test]
+    fn friends_board_sounds_follow_the_switch_and_yours_always_play() {
+        let (me, friend) = (MemberId(1), MemberId(2));
+        assert!(board_sound_plays(Some(&me), &me, false));
+        assert!(!board_sound_plays(Some(&me), &friend, false));
+        assert!(board_sound_plays(Some(&me), &friend, true));
     }
 
     #[test]

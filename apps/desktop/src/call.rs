@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -88,15 +89,168 @@ pub fn null_device() -> DeviceSpec {
     }
 }
 
-/// The engine's call bus as what a call sends. Shared, so calls restarted for another room read the same ring
-/// (the lock is the call thread's alone; the engine's callback never sees it).
+/// The engine's call bus as what a call sends. Shared, so calls restarted for another room read the same ring, and
+/// a riff recording copies it (the engine's callback never sees the lock).
 #[derive(Clone)]
-struct Bus(Arc<Mutex<CallReader>>);
+struct Bus(Arc<Mutex<Tap>>);
+
+struct Tap {
+    reader: CallReader,
+    /// What was read while a riff records.
+    copy: Option<Vec<f32>>,
+    /// When the calls last asked for a frame.
+    called: Option<Instant>,
+}
+
+/// Calls ask every 10 ms: quiet this long, nobody is in one and a recording reads the ring itself.
+const CALLS_IDLE: Duration = Duration::from_millis(100);
+
+impl Bus {
+    fn new(reader: CallReader) -> Self {
+        Self(Arc::new(Mutex::new(Tap {
+            reader,
+            copy: None,
+            called: None,
+        })))
+    }
+
+    /// Drops what waited in the ring while nobody read it.
+    fn flush(&self) {
+        let mut t = lock(&self.0);
+        let mut stale = [0.0; SAMPLES];
+        while t.reader.read(&mut stale) > 0 {}
+    }
+
+    /// Starts copying (`true`) or stops.
+    fn record(&self, on: bool) {
+        let idle = lock(&self.0).called.is_none_or(|at| at.elapsed() > CALLS_IDLE);
+        if on && idle {
+            self.flush();
+        }
+        lock(&self.0).copy = on.then(Vec::new);
+    }
+
+    /// What came since the last take, reading the ring when no call does.
+    fn take(&self) -> Vec<f32> {
+        let mut t = lock(&self.0);
+        let Tap { reader, copy, called } = &mut *t;
+        let Some(copy) = copy else { return Vec::new() };
+        if called.is_none_or(|at| at.elapsed() > CALLS_IDLE) {
+            let mut chunk = [0.0; SAMPLES];
+            loop {
+                let n = reader.read(&mut chunk);
+                if n == 0 {
+                    break;
+                }
+                copy.extend_from_slice(&chunk[..n]);
+            }
+        }
+        std::mem::take(copy)
+    }
+}
 
 impl Source for Bus {
     fn read_frame(&mut self, out: &mut [f32; SAMPLES]) -> bool {
-        let mut reader = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        reader.available() >= SAMPLES && reader.read(out) == SAMPLES
+        let mut t = lock(&self.0);
+        t.called = Some(Instant::now());
+        let got = t.reader.available() >= SAMPLES && t.reader.read(out) == SAMPLES;
+        if got && let Some(copy) = &mut t.copy {
+            copy.extend_from_slice(out);
+        }
+        got
+    }
+}
+
+/// What a riff records from: the voice track, and the instrument track while it sends.
+#[derive(Clone)]
+struct OurMix {
+    voice: Bus,
+    instrument: Option<Bus>,
+    mixer: watch::Receiver<pf_core::MixerVm>,
+}
+
+/// Our mix as friends hear it, being recorded: 48 kHz interleaved stereo. Dropping it stops.
+pub struct Recording {
+    samples: Arc<Mutex<Vec<f32>>>,
+    muted: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    hold: Hold,
+}
+
+impl Recording {
+    /// Frames so far.
+    #[must_use]
+    pub fn frames(&self) -> usize {
+        lock(&self.samples).len() / 2
+    }
+
+    /// The last 50 ms' peak, for the meter.
+    #[must_use]
+    pub fn level(&self) -> f32 {
+        let s = lock(&self.samples);
+        s[s.len().saturating_sub(4800)..]
+            .iter()
+            .fold(0.0, |p, v| p.max(v.abs()))
+    }
+
+    /// Mute while recording silences the riff too.
+    pub fn mute(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Stops and hands the samples over.
+    #[must_use]
+    pub fn finish(mut self) -> Vec<f32> {
+        self.end();
+        std::mem::take(&mut *lock(&self.samples))
+    }
+
+    fn end(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+            self.hold.change(|h| h.cues = h.cues.saturating_sub(1));
+        }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Copies the mix until `stop`, on its own thread: the rings hold 170 ms, which a busy UI thread could miss.
+fn record_mix(mix: &OurMix, samples: &Mutex<Vec<f32>>, muted: &AtomicBool, stop: &AtomicBool) {
+    mix.voice.record(true);
+    if let Some(i) = &mix.instrument {
+        i.record(true);
+    }
+    let mut instrument = VecDeque::<f32>::new();
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(10));
+        let mut voice = mix.voice.take();
+        // taken after the voice, so it has at least as much
+        if let Some(i) = &mix.instrument {
+            let got = i.take();
+            if mix.mixer.borrow().instrument_sends {
+                instrument.extend(got);
+            }
+        }
+        for v in &mut voice {
+            *v = (*v + instrument.pop_front().unwrap_or(0.0)).clamp(-1.0, 1.0);
+        }
+        // shortcut: the two tracks line up to within a poll; 100 ms of slack, then the oldest goes
+        instrument.drain(..instrument.len().saturating_sub(9600));
+        if muted.load(Ordering::Relaxed) {
+            voice.fill(0.0);
+        }
+        lock(samples).extend(voice);
+    }
+    mix.voice.record(false);
+    if let Some(i) = &mix.instrument {
+        i.record(false);
     }
 }
 
@@ -220,9 +374,37 @@ pub struct Cues {
     hold: Hold,
     /// Sounds paused by `pause`: they let the device go until they play on.
     paused: Arc<Mutex<HashSet<Sound>>>,
+    /// What a riff records; `None` when the call bus was taken.
+    mix: Option<OurMix>,
 }
 
 impl Cues {
+    /// Records our mix as friends hear it, in a call or not, holding the device open. `None` without a call bus.
+    #[must_use]
+    pub fn record(&self) -> Option<Recording> {
+        let mix = self.mix.clone()?;
+        let (samples, muted, stop) = (Arc::<Mutex<Vec<f32>>>::default(), Arc::default(), Arc::default());
+        let (s, m, st) = (Arc::clone(&samples), Arc::clone(&muted), Arc::clone(&stop));
+        self.hold.change(|h| h.cues += 1);
+        let thread = std::thread::Builder::new()
+            .name("pf-riff-record".into())
+            .spawn(move || record_mix(&mix, &s, &m, &st));
+        match thread {
+            Ok(t) => Some(Recording {
+                samples,
+                muted,
+                stop,
+                thread: Some(t),
+                hold: self.hold.clone(),
+            }),
+            Err(e) => {
+                tracing::warn!("riff: {e}");
+                self.hold.change(|h| h.cues = h.cues.saturating_sub(1));
+                None
+            }
+        }
+    }
+
     /// Plays mono or stereo samples at 48 kHz once, opening the device for it out of a call until a while after it
     /// ends. `None` when no voice is free for it.
     pub fn play(&self, kind: Kind, channels: &[impl AsRef<[f32]>]) -> Option<Sound> {
@@ -305,10 +487,17 @@ pub fn spawn(
         cues: 0,
         tell: Box::new(in_call),
     })));
+    let bus = taps.bus.map(Bus::new);
+    let instrument = taps.instrument.map(Bus::new);
     let cues = Cues {
         voices: engine.voices(),
         hold: hold.clone(),
         paused: Arc::default(),
+        mix: bus.clone().map(|voice| OurMix {
+            voice,
+            instrument: instrument.clone(),
+            mixer: mixer.clone(),
+        }),
     };
     let (ended, lets_go, paused) = (cues.ended(), hold.clone(), Arc::clone(&cues.paused));
     if let Err(e) = std::thread::Builder::new()
@@ -320,11 +509,11 @@ pub fn spawn(
     let bridge = Bridge {
         friends: taps.friends,
         engine,
-        bus: taps.bus.map(|r| Bus(Arc::new(Mutex::new(r)))),
-        instrument: taps.instrument.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        bus,
+        instrument,
         instrument_sends: false,
         instrument_added: false,
-        reference: taps.reference.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        reference: taps.reference.map(Bus::new),
         speakers: taps.speakers,
         hold,
         owners: Arc::new(Mutex::new(Default::default())),
@@ -535,10 +724,7 @@ impl Bridge {
             && let Some(bus) = self.instrument.clone()
         {
             // what waited in the ring while nobody read it is stale: friends start from now
-            let mut reader = lock(&bus.0);
-            let mut stale = [0.0; SAMPLES];
-            while reader.read(&mut stale) > 0 {}
-            drop(reader);
+            bus.flush();
             self.input(Input::Instrument(Box::new(bus)));
             self.instrument_added = true;
         }

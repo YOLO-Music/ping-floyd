@@ -33,6 +33,7 @@ pub(crate) mod people;
 mod player;
 mod profile;
 mod rich;
+mod riff;
 mod sounds;
 mod time;
 mod tray;
@@ -204,7 +205,11 @@ pub(super) enum Focus {
 mod keys {
     gpui::actions!(shell, [FocusNext, FocusPrev, ZoomIn, ZoomOut, ZoomReset]);
 }
-use keys::{FocusNext, FocusPrev, ZoomIn, ZoomOut, ZoomReset};
+// a popped-out window binds these too (the mixer's)
+pub(crate) use keys::{FocusNext, FocusPrev, ZoomIn, ZoomOut, ZoomReset};
+pub(crate) use shortcuts::{
+    ChannelNext, ChannelPrev, OpenSettings, OpenShortcuts, OpenSwitcher, UnreadNext, UnreadPrev,
+};
 
 /// Binds Tab and Shift-Tab to the focus order (GPUI never moves focus on Tab by itself).
 pub fn bind_keys(cx: &mut App) {
@@ -424,6 +429,7 @@ pub struct Shell {
     os_dark: bool,
     /// The message box's drafts, recall, picker and suggestions, and message bodies' pictures (composer.rs).
     compose: composer::Compose,
+    riffs: riff::Riffs,
     /// The member list, your status, the person card, your profile and conversations (#998).
     people_ui: people::PeopleUi,
     /// Notifications, the unread look and the room effects (#998).
@@ -685,6 +691,7 @@ impl Shell {
             admin_in,
             os_dark: false,
             compose,
+            riffs: riff::Riffs::default(),
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(notify_store, cx),
             events_ui: events::EventsUi::default(),
@@ -823,8 +830,18 @@ impl Shell {
                     tracing::warn!("keeping the jam room's layout: {e}");
                 }
             }
-            Event::FileTicket { id, url } => self.file_ticket(&id, Ok(url), cx),
-            Event::FileRefused { id, text } => self.file_ticket(&id, Err(text), cx),
+            Event::FileTicket { id, url } => {
+                let answer = Ok(url);
+                if !self.riff_ticket(&id, &answer, cx) {
+                    self.file_ticket(&id, answer, cx);
+                }
+            }
+            Event::FileRefused { id, text } => {
+                let answer = Err(text);
+                if !self.riff_ticket(&id, &answer, cx) {
+                    self.file_ticket(&id, answer, cx);
+                }
+            }
             Event::Ring { from, channel } => self.rang(from, channel, cx),
             Event::Reminder(r) => self.reminded(&r.text, cx),
             Event::JamAlert(a) => self.jam_alert(&a, cx),
@@ -836,9 +853,9 @@ impl Shell {
                 }
                 self.jam.update(cx, |j, cx| j.event(e, cx));
             }
-            // friends' sounds only while "Soundboard sounds from friends" is on; your own always play
             Event::Sound { from, url, .. } => {
-                if self.room.me == Some(from) || self.notify_ui.core.switch(pf_core::notify::Switch::BoardSound) {
+                let on = self.notify_ui.core.switch(pf_core::notify::Switch::BoardSound);
+                if player::board_sound_plays(self.room.me.as_ref(), &from, on) {
                     self.board_play(url, cx);
                 }
             }
@@ -1055,6 +1072,13 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+}
+
+impl Shell {
+    /// The zoom picked in User settings, for windows of their own (the mixer's).
+    pub(crate) fn zoom_pct(&self) -> u32 {
+        self.prefs.zoom_pct()
     }
 }
 

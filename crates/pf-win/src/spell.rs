@@ -31,7 +31,7 @@ impl Speller {
         std::thread::Builder::new()
             .name("spell".into())
             .spawn(move || {
-                let Some(checker) = create() else { return }; // the channel closes: every ask answers its default
+                let Some(mut checker) = create() else { return }; // the channel closes: every ask answers its default
                 while let Ok(req) = rx.recv() {
                     match req {
                         Req::Misspelt(w, back) => {
@@ -44,6 +44,8 @@ impl Speller {
                             let w = HSTRING::from(w);
                             // SAFETY: `w` is a NUL-terminated UTF-16 string alive for the call.
                             unsafe { checker.Add(&w) }.ok();
+                            // the checker that added it still flags it (seen on Windows 11); a new one doesn't
+                            checker = create().unwrap_or(checker);
                         }
                     }
                 }

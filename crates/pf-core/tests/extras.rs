@@ -1243,3 +1243,28 @@ async fn a_chat_file_asks_the_room_for_a_ticket_and_the_answer_comes_back_by_its
         }
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_riff_asks_the_room_as_today_and_gets_its_ticket() {
+    let (mut core, mut s) = joined(None).await;
+    core.commands
+        .send(Command::StoreRiff {
+            id: "r1".into(),
+            channel: "general".into(),
+            size: 48_000,
+            length: 2.0,
+            peaks: vec![0.5, 1.0],
+        })
+        .unwrap();
+    let ask = next_json(&mut s).await;
+    assert_eq!((ask["t"].as_str(), ask["do"].as_str()), (Some("jam"), Some("riff")));
+    assert_eq!(
+        (&ask["channel"], &ask["size"], &ask["length"], &ask["peaks"]),
+        (&json!("general"), &json!(48_000), &json!(2.0), &json!([0.5, 1.0]))
+    );
+    s.to_client
+        .send(json!({"t":"jamTicket","req":ask["req"],"ticket":"tk"}).to_string())
+        .unwrap();
+    let e = core.events.recv().await.unwrap();
+    assert!(matches!(e, pf_core::Event::FileTicket { id, .. } if id == "r1"));
+}

@@ -82,6 +82,9 @@ pub struct LockVm {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SongVm {
+    /// The song's files this computer's cache doesn't have yet (none where there is no cache), so no screen looks at
+    /// the disk (ADR-025).
+    pub coming: std::collections::BTreeSet<String>,
     pub id: String,
     /// Today's song JSON with every pending edit applied (what the room will say, predicted); `None` until it comes.
     pub song: Option<Arc<Value>>,

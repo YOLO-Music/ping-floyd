@@ -17,6 +17,7 @@ use crate::palette::pal;
 use crate::views::call_model::{CallAction, CallFeed};
 use crate::views::call_view::OnAction;
 use crate::views::ears::{ears_vm, fader_row};
+use crate::widgets::a11y::FocusRule;
 
 /// What the Friends view needs of the app: who is here, our call, and where My ears changes go.
 #[derive(Clone)]
@@ -267,6 +268,10 @@ impl MixerWindow {
             self.open = None;
             self.adding = false;
             self.name = None;
+            // the popover's opener is gone with the Inputs view: the focus stays on the tab (Scenes stays open)
+            self.shown = (None, false, self.scenes.is_some());
+            self.focus = FocusRule::new(cx);
+            self.adding_focus = FocusRule::new(cx);
         }
         self.friends_view = on;
         self.saved.set(VIEW, if on { "friends" } else { "inputs" });
