@@ -200,9 +200,144 @@ impl JamView {
     }
 }
 
+/// `range` (samples) with one end set to bar number `v` of the ⚙ fields, snapped to `step` and at least a step long.
+/// `inclusive`: the end field names the last bar inside (Loop bars), not where it stops (Punch bars).
+fn bar_end(range: (f64, f64), end: bool, v: f64, inclusive: bool, step: f64, bar: f64) -> (f64, f64) {
+    let bars = v.clamp(1.0, 1000.0) - 1.0 + if end && inclusive { 1.0 } else { 0.0 };
+    let at = (bars * bar / step).round() * step;
+    if end {
+        (range.0, at.max(range.0 + step))
+    } else {
+        (at, range.1.max(at + step))
+    }
+}
+
+/// The ⚙ row while open: Loop from and through, Punch in and out, and the numbers last written into them.
+pub(super) struct Bars {
+    inputs: [Entity<TextInput>; 4],
+    shown: std::cell::Cell<[f64; 4]>,
+}
+
+impl JamView {
+    fn bar_ranges(&self, s: &Song) -> [(f64, f64); 2] {
+        let bar = s.bar();
+        let cycle = self.cycle.unwrap_or((0.0, 4.0 * bar));
+        let punch = self.rec.range.unwrap_or(self.cycle.unwrap_or((0.0, 2.0 * bar)));
+        [cycle, punch]
+    }
+
+    pub(super) fn toggle_bars(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.bars.take().is_some() {
+            return;
+        }
+        let me = cx.weak_entity();
+        let inputs = [
+            "Loop from bar",
+            "Loop through bar",
+            "Punch in at bar",
+            "Punch out at bar",
+        ];
+        let mut i = 0;
+        let inputs = inputs.map(|label| {
+            let (me, at) = (me.clone(), i);
+            i += 1;
+            cx.new(|cx| {
+                TextInput::new(label, "", cx).on_submit(move |t, _, cx| {
+                    let t = t.to_owned();
+                    me.update(cx, |s, cx| s.bars_submit(at, &t, cx)).ok();
+                })
+            })
+        });
+        self.bars = Some(Bars {
+            inputs,
+            shown: std::cell::Cell::new([0.0; 4]),
+        });
+    }
+
+    fn bars_submit(&mut self, at: usize, text: &str, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(s) = self.song.clone() else { return };
+        let Ok(v) = text.trim().parse::<f64>() else {
+            self.status = Some("Type a bar number.".into());
+            return;
+        };
+        if self.rec.busy() {
+            self.status = Some("The bars wait until the take ends.".into());
+            return;
+        }
+        let [cycle, punch] = self.bar_ranges(&s);
+        let bar = s.bar();
+        if at < 2 {
+            self.cycle = Some(bar_end(cycle, at == 1, v.round(), true, bar, bar));
+        } else {
+            self.rec.range = Some(bar_end(punch, at == 3, v, false, s.beat(), bar));
+        }
+        if let Some(b) = &self.bars {
+            b.shown.set([0.0; 4]); // written again, as it was taken
+        }
+    }
+
+    pub(super) fn render_bars(&self, s: &Song, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let b = self.bars.as_ref()?;
+        let [c, p] = self.bar_ranges(s);
+        let bar = s.bar();
+        let no = |x: f64| ((x / bar + 1.0) * 100.0).round() / 100.0;
+        let now = [no(c.0), no(c.1) - 1.0, no(p.0), no(p.1)];
+        let was = b.shown.replace(now);
+        for (i, input) in b.inputs.iter().enumerate() {
+            if was[i].to_bits() != now[i].to_bits() {
+                input.update(cx, |t, cx| t.set_text(&now[i].to_string(), cx));
+            }
+        }
+        let field = |i: usize| div().w(u(44.)).child(b.inputs[i].clone());
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .text_size(u(11.))
+                .child("Loop bars")
+                .child(field(0))
+                .child("to")
+                .child(field(1))
+                .child(div().w(u(8.)))
+                .child("Punch bars")
+                .child(field(2))
+                .child("out at")
+                .child(field(3)),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_numbers_set_one_end_and_keep_a_range() {
+        // 4 beats of 100
+        let (beat, bar) = (100.0, 400.0);
+        assert_eq!(bar_end((0.0, 1600.0), false, 2.0, true, bar, bar), (400.0, 1600.0));
+        assert_eq!(
+            bar_end((0.0, 1600.0), true, 2.0, true, bar, bar),
+            (0.0, 800.0),
+            "through bar 2"
+        );
+        assert_eq!(
+            bar_end((0.0, 400.0), false, 3.0, true, bar, bar),
+            (800.0, 1200.0),
+            "pushes the end"
+        );
+        assert_eq!(bar_end((800.0, 1600.0), true, 1.0, true, bar, bar), (800.0, 1200.0));
+        assert_eq!(
+            bar_end((0.0, 800.0), true, 2.5, false, beat, bar),
+            (0.0, 600.0),
+            "punch out mid bar"
+        );
+        assert_eq!(bar_end((0.0, 800.0), false, -3.0, false, beat, bar), (0.0, 800.0));
+    }
 
     #[test]
     fn a_scrub_steps_every_four_pixels_inside_the_range() {

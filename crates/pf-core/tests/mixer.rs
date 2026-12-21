@@ -2380,3 +2380,34 @@ fn hear_on_a_daw_strip_warns_of_feedback_into_its_cable_or_of_hearing_twice() {
     );
     assert_eq!(m.vm().strips[1].name.len(), 24);
 }
+
+#[test]
+fn a_strips_arm_name_outlasts_a_restart_and_a_move() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    second_mic(&mut m, &st);
+    let second = m.vm().strips[1].id;
+    m.apply(
+        C::Name {
+            strip: second,
+            name: "Guitar".into(),
+        },
+        &st,
+    );
+    let arm = |m: &Mixer, name: &str| m.vm().strips.iter().find(|s| s.name == name).unwrap().arm.clone();
+    let (guitar, first) = (arm(&m, "Guitar"), m.vm().strips[0].arm.clone());
+    assert!(!guitar.is_empty() && guitar != first);
+    m.apply(C::Move { strip: second, to: 0 }, &st);
+    m.apply(C::ResetStrip(m.vm().strips[0].id), &st);
+    let again = Mixer::load(&st); // a restart: the ids are counted afresh, the guitar now 0
+    assert_eq!(arm(&again, "Guitar"), guitar);
+}
+
+#[test]
+fn a_saved_input_without_an_arm_name_gets_one_at_once() {
+    let st = MemStorage::default();
+    st.set("inputs", r#"[{"id":""}]"#);
+    let arm = Mixer::load(&st).vm().strips[0].arm.clone();
+    assert!(!arm.is_empty());
+    assert_eq!(Mixer::load(&st).vm().strips[0].arm, arm);
+}
