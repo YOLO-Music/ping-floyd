@@ -388,7 +388,7 @@ pub(super) fn is_cable(name: &str) -> bool {
 }
 
 /// The output a DAW plays into, for the cable input picked here, lowercased (today's `dawOut`): "CABLE-A Output (…)"
-/// is "cable-a input"; BlackHole has one name for both ends.
+/// is "cable-a input"; `BlackHole` has one name for both ends.
 pub(super) fn cable_end(name: &str) -> String {
     let n = name.to_lowercase();
     if n.contains("voicemeeter") {
