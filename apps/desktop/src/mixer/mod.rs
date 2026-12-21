@@ -17,6 +17,7 @@ mod strip;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -30,6 +31,11 @@ use self::engine::Engine;
 use self::meter::{Meter, Readout};
 pub use self::saved::FileStorage;
 use crate::palette::pal;
+use crate::views::{
+    ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, Shell, UnreadNext,
+    UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
+};
+use crate::widgets::a11y::{Announcer, FocusRule, disclosure, focus_ring};
 use crate::widgets::{TextInput, fader};
 
 const LIT: u32 = 0x00a6_e3a1;
@@ -148,6 +154,16 @@ pub struct MixerWindow {
     pub(crate) looks: bool,
     /// What was last said for screen readers (a strip move, a clip).
     moved: Option<String>,
+    /// The same words for the OS to speak.
+    voice: Announcer,
+    /// Popovers take the focus when they open and give it back when they close.
+    pub(crate) focus: FocusRule,
+    /// What was open at the last draw.
+    pub(crate) shown: Shown,
+    /// Add input's button: it isn't drawn while its chooser is, so its handle is kept here.
+    add_focus: gpui::FocusHandle,
+    /// How far the lane scrolls each frame while a dragged strip is at its edge.
+    edge: f32,
     /// Dropouts the engine counted since the window opened, the engine's last raw count, and how many were
     /// acknowledged (a tap on the warning).
     drops: (u64, u64, u64),
@@ -162,6 +178,34 @@ pub struct MixerWindow {
     mute_audio: bool,
     /// The Song strip: the backing track.
     song: song::Song,
+}
+
+/// What's open: a popover, Add input's chooser, the Scenes panel.
+pub(crate) type Shown = (Option<Open>, bool, bool);
+
+/// The strip a popover belongs to.
+fn strip_of(o: Option<Open>) -> Option<StripId> {
+    o.map(|(Open::Settings(id) | Open::Actions(SlotAt { strip: id, .. }) | Open::Picker(SlotAt { strip: id, .. }))| id)
+}
+
+/// The app's main window, for what is pressed or set here but lives there.
+fn main_window(cx: &App) -> Option<WindowHandle<Shell>> {
+    cx.windows().into_iter().find_map(|w| w.downcast::<Shell>())
+}
+
+/// An app shortcut pressed in this window runs in the main one, brought forward first when it opens something there.
+fn to_main<A: gpui::Action + Clone>(raise: bool) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    move |a, _, cx| {
+        if let Some(main) = main_window(cx) {
+            let a = a.clone();
+            let _ = main.update(cx, |_, window, cx| {
+                if raise {
+                    window.activate_window();
+                }
+                window.dispatch_action(Box::new(a), cx);
+            });
+        }
+    }
 }
 
 /// The key the window's last size and place are saved under.
@@ -325,6 +369,11 @@ impl MixerWindow {
             scenes: None,
             looks: false,
             moved: None,
+            voice: Announcer::default(),
+            focus: FocusRule::new(cx),
+            shown: Shown::default(),
+            add_focus: cx.focus_handle(),
+            edge: 0.0,
             drops: (0, 0, 0),
             help_low: false,
             ptt: None,
@@ -495,6 +544,11 @@ impl MixerWindow {
         {
             self.open = None;
         }
+        if vm.engine_problem != self.vm.engine_problem
+            && let Some(p) = vm.engine_problem.clone()
+        {
+            self.say(p, cx);
+        }
         self.vm = vm;
         cx.notify();
     }
@@ -535,6 +589,14 @@ impl MixerWindow {
         // a reopened stream counts from 0 again: what it has now is all new
         self.drops.0 += if raw >= self.drops.1 { raw - self.drops.1 } else { raw };
         self.drops.1 = raw;
+        // a dragged strip resting at the lane's edge keeps it scrolling
+        if !cx.has_active_drag() {
+            self.edge = 0.0;
+        } else if self.edge != 0.0 {
+            let (at, max) = (self.lane.offset(), self.lane.max_offset());
+            self.lane
+                .set_offset(gpui::point((at.x + px(self.edge)).clamp(-max.x, px(0.)), at.y));
+        }
         cx.notify();
     }
 
@@ -563,6 +625,7 @@ impl MixerWindow {
 
     /// A status line for a screen reader to catch once: it goes after a few seconds (unless a newer one replaced it).
     fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.voice.say(&text);
         self.moved = Some(text);
         let said = self.moved.clone();
         cx.spawn(async move |this, cx| {
@@ -669,7 +732,7 @@ pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Sta
 }
 
 fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    div()
+    let chip = div()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
@@ -680,7 +743,8 @@ fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui
         .flex()
         .items_center()
         .text_size(gpui::rems(11. / 16.))
-        .bg(rgb(pal().row))
+        .bg(rgb(pal().row));
+    focus_ring(chip)
 }
 
 pub(crate) fn readout_color(r: Readout) -> u32 {
@@ -701,6 +765,37 @@ pub(crate) fn hex(c: &str) -> u32 {
 impl Render for MixerWindow {
     #[allow(clippy::too_many_lines)] // the window's element tree
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(said) = self.voice.take_unsaid() {
+            crate::platform::announce(window, &said);
+        }
+        // the main window's zoom applies here too
+        if let Some(zoom) = main_window(cx).and_then(|h| h.read(cx).ok().map(Shell::zoom_pct)) {
+            #[allow(clippy::cast_precision_loss)] // a percentage
+            window.set_rem_size(px(16. * zoom as f32 / 100.));
+        }
+        let shown = (self.open, self.adding, self.scenes.is_some());
+        if shown != self.shown {
+            let old = std::mem::replace(&mut self.shown, shown);
+            let popover = shown.0.is_some() && shown.0 != old.0;
+            let scenes = shown.2 && !old.2;
+            let opened = popover || scenes || (shown.1 && !old.1);
+            if opened {
+                // another strip's popover: closing it goes back to what opened this one
+                if strip_of(shown.0) != strip_of(old.0) {
+                    self.focus = FocusRule::new(cx);
+                }
+                self.focus.opening(window, cx);
+            } else {
+                self.focus.closing();
+            }
+            // a text field takes the focus where there is one, else the popover itself (Tab goes on inside it)
+            let field = match (&self.scenes, &self.name) {
+                (Some(s), _) if scenes => Some(s.field.focus_handle(cx)),
+                (_, Some((_, f))) if popover && matches!(shown.0, Some(Open::Settings(_))) => Some(f.focus_handle(cx)),
+                _ => None,
+            };
+            self.focus.settle(window, cx, opened, field.as_ref());
+        }
         let this = cx.weak_entity();
         let strips: Vec<_> = (0..self.vm.strips.len())
             .map(|i| self.render_strip(i, &this, window, cx))
@@ -709,6 +804,10 @@ impl Render for MixerWindow {
         let t = this.clone();
         let add = if self.adding {
             div()
+                .id("add-chooser")
+                .role(Role::Dialog)
+                .aria_label("Add input")
+                .track_focus(&self.focus.first)
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -746,8 +845,9 @@ impl Render for MixerWindow {
                 })
                 .children(self.render_apps(cx))
         } else {
-            div().child(
+            div().id("add-closed").child(
                 chip("add", "Add input".into(), "＋ Add input".into())
+                    .track_focus(&self.add_focus)
                     .aria_disabled(!self.vm.can_add)
                     .on_click(move |_, _, cx| {
                         t.update(cx, |m, cx| {
@@ -807,23 +907,17 @@ impl Render for MixerWindow {
                                 div()
                                     .id("lane")
                                     .track_scroll(&self.lane)
-                                    .on_drag_move(cx.listener(|m, e: &gpui::DragMoveEvent<DragStrip>, _, cx| {
-                                        // shortcut: scrolls on pointer moves only, not while it rests at the edge
-                                        let (x, b) = (e.event.position.x, e.bounds);
-                                        if !b.contains(&e.event.position) {
-                                            return;
-                                        }
-                                        let step = if x < b.left() + px(48.) {
-                                            12.
-                                        } else if x > b.right() - px(48.) {
-                                            -12.
+                                    .on_drag_move(cx.listener(|m, e: &gpui::DragMoveEvent<DragStrip>, _, _| {
+                                        let (at, b) = (e.event.position, e.bounds);
+                                        m.edge = if !b.contains(&at) {
+                                            0.0
+                                        } else if at.x < b.left() + px(48.) {
+                                            12.0
+                                        } else if at.x > b.right() - px(48.) {
+                                            -12.0
                                         } else {
-                                            return;
+                                            0.0
                                         };
-                                        let (at, max) = (m.lane.offset(), m.lane.max_offset());
-                                        m.lane
-                                            .set_offset(gpui::point((at.x + px(step)).clamp(-max.x, px(0.)), at.y));
-                                        cx.notify();
                                     }))
                                     .flex_1()
                                     .min_w(px(0.))
@@ -845,6 +939,19 @@ impl Render for MixerWindow {
             .flex()
             .flex_col()
             .bg(rgb(pal().bg))
+            // the app's shortcuts work here too: Tab and Shift+Tab move here, the rest act on the main window
+            .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
+            .on_action(to_main::<ZoomIn>(false))
+            .on_action(to_main::<ZoomOut>(false))
+            .on_action(to_main::<ZoomReset>(false))
+            .on_action(to_main::<ChannelPrev>(false))
+            .on_action(to_main::<ChannelNext>(false))
+            .on_action(to_main::<UnreadPrev>(false))
+            .on_action(to_main::<UnreadNext>(false))
+            .on_action(to_main::<OpenSwitcher>(true))
+            .on_action(to_main::<OpenShortcuts>(true))
+            .on_action(to_main::<OpenSettings>(true))
             // push-to-talk, as in the main window; a plain key is ignored while a name is being typed
             .capture_key_down(cx.listener(|m, e, _, cx| {
                 let typing = m.name.is_some() || m.scenes.is_some();
@@ -890,6 +997,7 @@ impl MixerWindow {
                     })
                     .focusable()
                     .tab_stop(true)
+                    .map(focus_ring)
                     .flex()
                     .gap_1()
                     .items_center()
@@ -939,13 +1047,18 @@ impl MixerWindow {
             )
             .child(div().text_color(rgb(pal().muted)).child("Device"))
             .child(devices)
-            .child(
+            .child(disclosure(
                 chip("scenes", "Scenes".into(), "Scenes".into())
-                    .aria_expanded(self.scenes.is_some())
                     .bg(rgb(if self.scenes.is_some() { BLUE } else { pal().row }))
-                    .text_color(rgb(if self.scenes.is_some() { pal().bg } else { pal().text }))
-                    .on_click(cx.listener(|m, _, _, cx| m.toggle_scenes(cx))),
-            )
+                    .text_color(rgb(if self.scenes.is_some() { pal().bg } else { pal().text })),
+                self.scenes.is_some(),
+                {
+                    let this = this.clone();
+                    move |_, cx| {
+                        this.update(cx, MixerWindow::toggle_scenes).ok();
+                    }
+                },
+            ))
             .child(
                 chip(
                     "rescan",
@@ -1178,4 +1291,28 @@ fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {
         .bg(rgb(if strips > 0 { pal().row } else { pal().bg }))
         .text_color(rgb(if strips > 0 { pal().text } else { pal().muted }))
         .child(format!("{name} · {strips}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_numbers_read_on_every_strip_colour() {
+        for (name, c) in pf_core::COLORS {
+            let c = hex(c);
+            let ratio = crate::palette::contrast(pf_core::people::ink_on(c), c);
+            assert!(ratio >= 4.5, "{name}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_popover_belongs_to_its_strip() {
+        let id = StripId(3);
+        let at = SlotAt { strip: id, slot: 1 };
+        for open in [Open::Settings(id), Open::Actions(at), Open::Picker(at)] {
+            assert_eq!(strip_of(Some(open)), Some(id));
+        }
+        assert_eq!(strip_of(None), None);
+    }
 }

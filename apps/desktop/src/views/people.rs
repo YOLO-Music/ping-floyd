@@ -20,7 +20,7 @@ use super::Shell;
 use crate::me::MeFile;
 use crate::palette::{DND, IDLE, OFFLINE, ONLINE, pal};
 use crate::widgets::TextInput;
-use crate::widgets::a11y::{FocusRule, focus_ring};
+use crate::widgets::a11y::{FocusRule, disclosure, focus_ring};
 
 /// What the people views keep between frames.
 pub(crate) struct PeopleUi {
@@ -522,15 +522,21 @@ impl Shell {
     fn group_head(&self, i: usize, title: &str, cx: &mut Context<Self>) -> AnyElement {
         let folded = self.people_ui.folded[i];
         let t = cx.weak_entity();
-        focus_ring(
+        let head = focus_ring(
             div()
                 .id(("people-group", i))
                 .role(Role::Button)
                 .aria_label(title.to_string())
-                .aria_expanded(!folded)
                 .focusable()
                 .tab_stop(true),
-        )
+        );
+        disclosure(head, !folded, move |_, cx| {
+            t.update(cx, |s, cx| {
+                s.people_ui.folded[i] ^= true;
+                cx.notify();
+            })
+            .ok();
+        })
         .flex()
         .items_center()
         .gap_1()
@@ -539,13 +545,6 @@ impl Shell {
         .text_color(rgb(pal().muted))
         .pt_4()
         .pb_1()
-        .on_click(move |_, _, cx| {
-            t.update(cx, |s, cx| {
-                s.people_ui.folded[i] ^= true;
-                cx.notify();
-            })
-            .ok();
-        })
         .child(crate::widgets::icon(
             if folded { "chevron-right" } else { "chevron-down" },
             12.,

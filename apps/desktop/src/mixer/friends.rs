@@ -267,6 +267,8 @@ impl MixerWindow {
             self.open = None;
             self.adding = false;
             self.name = None;
+            // the popover's opener is gone with the Inputs view: the focus stays on the tab
+            self.shown = super::Shown::default();
         }
         self.friends_view = on;
         self.saved.set(VIEW, if on { "friends" } else { "inputs" });
