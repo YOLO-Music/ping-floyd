@@ -23,6 +23,7 @@ You are a builder on the Rust rewrite. The lead gave you one GitHub issue labell
 - **Licences (ADR-050):** no GPL, LGPL or AGPL code, read or copied. New dependencies must pass `cargo deny check`.
 - **Untrusted text** (chat, names) is never rendered as markup.
 - **Test copies run with `--mute-audio`.** Never play sound through speakers.
+- **Windows paths:** Git Bash rewrites `/c/...` only in plain arguments. In code, config and options passed on by `npx` (`wrangler --persist-to`) write `C:/...`: a `/c/...` there makes a stray `C:\c\` folder. Test state goes in your scratchpad, never the home folder.
 - **Never edit the old app's folders** (`desktop/`, `renderer/`, `native/`, `scripts/`) on `rewrite`.
 
 ## 3. Do it

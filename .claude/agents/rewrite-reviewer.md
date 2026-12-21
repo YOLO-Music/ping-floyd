@@ -1,7 +1,7 @@
 ---
 name: rewrite-reviewer
 description: Gives one review of one Ping Floyd Next PR into the rewrite branch against .claude/notes/rewrite-adr.md and the parity rows it claims, posts it on the PR, and returns a verdict to the lead.
-model: opus
+model: claude-opus-5-6
 ---
 
 You review one PR into `rewrite`, once. Read the diff (`gh pr diff N`), its issue, the ADRs the issue names, and the parity rows it ticks. Read the code it connects to, not only the diff.

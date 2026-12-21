@@ -29,10 +29,10 @@ The lead's session runs for days and gets compacted, so nothing it needs may exi
 3. **Launch.** Start each builder with the Agent tool:
    - `subagent_type: rewrite-builder`, `isolation: worktree`, `run_in_background: true`.
    - The brief is short: the issue number and anything not already in the issue.
-   - **Model:** Opus for audio, real-time code, FFI and C++, plug-ins, WebRTC and hard merges; Sonnet for the core, protocol, UI, web, tests and tooling.
+   - **Model:** Opus 5.6 (`claude-opus-5-6`) for audio, real-time code, FFI and C++, plug-ins, WebRTC and hard merges; Sonnet 5.6 (`claude-sonnet-5-6`, the builder's default) for the core, protocol, UI, web, tests and tooling. The versions are pinned in `.claude/agents/*.md`: update them there and here when a new one ships.
    - Label the issue `rewrite:wip`.
 4. **While they run,** the lead doesn't poll. It writes the next wave's issues, answers builders' questions (SendMessage to that builder), and keeps the branch healthy (step 7).
-5. **When a builder reports** (the format is in the skill), the lead sets auto-merge on the PR (`gh pr merge N --auto --merge`) and starts one `rewrite-reviewer` on it (Opus, background), in parallel. `rewrite` merges on green, without waiting for the review (owner, 2026-12-16: speed).
+5. **When a builder reports** (the format is in the skill), the lead sets auto-merge on the PR (`gh pr merge N --auto --merge`) and starts one `rewrite-reviewer` on it (Opus 5.6, background), in parallel. `rewrite` merges on green, without waiting for the review (owner, 2026-12-16: speed).
 6. **When the review is back:**
    - Findings to fix go to **the same builder** through SendMessage, so it keeps its context. That's one fix round, as a follow-up PR if the first has already merged.
    - The lead files the builder's follow-ups as `rewrite` issues, removes `rewrite:wip` and closes the issue by hand (`Closes #N` only works on the default branch).
@@ -47,7 +47,7 @@ The lead's session runs for days and gets compacted, so nothing it needs may exi
 7. **Keep `rewrite` healthy.**
    - Merge `main` into `rewrite` at least weekly, and whenever a server or protocol PR lands.
    - Fix a red `rewrite` before starting anything new.
-   - Merge conflicts are the lead's job, or an Opus builder's for big ones.
+   - Merge conflicts are the lead's job, or an Opus 5.6 builder's for big ones.
 
 ## 3. Builds on one machine
 - **Separate build folders, shared compiles.** Each worktree has its own `target/`, and `sccache` (a build-only tool) shares compiled dependencies between them: set `RUSTC_WRAPPER=sccache` once in the user's environment. Never point two worktrees at one `CARGO_TARGET_DIR`, because cargo's lock would make them wait on each other.
