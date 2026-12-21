@@ -7,8 +7,8 @@ use std::ptr::NonNull;
 
 use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectID, AudioObjectPropertyAddress, AudioObjectRemovePropertyListener,
-    kAudioDevicePropertyDeviceUID, kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+    kAudioDevicePropertyDeviceUID, kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
 };
 
 use super::{address, check, get, string};
@@ -21,12 +21,19 @@ const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
 /// # Errors
 /// Core Audio failed.
 pub fn default_output() -> Result<Option<DeviceId>, Error> {
-    let id = get(
-        SYSTEM,
-        kAudioHardwarePropertyDefaultOutputDevice,
-        kAudioObjectPropertyScopeGlobal,
-        0_u32,
-    )?;
+    default_device(kAudioHardwarePropertyDefaultOutputDevice)
+}
+
+/// The default input device's id, or `None` when the system has none.
+///
+/// # Errors
+/// Core Audio failed.
+pub fn default_input() -> Result<Option<DeviceId>, Error> {
+    default_device(kAudioHardwarePropertyDefaultInputDevice)
+}
+
+fn default_device(property: u32) -> Result<Option<DeviceId>, Error> {
+    let id = get(SYSTEM, property, kAudioObjectPropertyScopeGlobal, 0_u32)?;
     if id == 0 {
         return Ok(None); // kAudioObjectUnknown
     }
@@ -59,10 +66,14 @@ unsafe extern "C-unwind" fn on_change(
     0
 }
 
-/// What a watch listens to: the default output, and devices plugged in or out.
-const WATCHED: [u32; 2] = [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices];
+/// What a watch listens to: the default output and input, and devices plugged in or out.
+const WATCHED: [u32; 3] = [
+    kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDevices,
+];
 
-/// Calls `on_change` whenever the system's default output device changes, or a device comes or goes. It runs on a Core
+/// Calls `on_change` whenever the system's default output or input device changes, or a device comes or goes. It runs on a Core
 /// Audio thread: keep it short (send a message), no locks the audio thread takes.
 ///
 /// # Errors

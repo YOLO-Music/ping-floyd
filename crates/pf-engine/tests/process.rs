@@ -983,6 +983,33 @@ fn a_driver_reset_reopens_by_itself() {
     assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
 }
 
+/// #1375's review: a named input that isn't plugged in is refused, whatever the app believes; never another mic.
+#[test]
+fn a_named_input_that_isnt_there_is_refused() {
+    let (client, notices, mut reader) = start("gone", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    client.send(&Request::OpenInput {
+        input: InputPick {
+            label: "Microphone (Yeti)".into(),
+            others: vec!["Null (test)".into()],
+            backend: BackendKind::Null,
+            output: None,
+            shared: true,
+            browser_mics: Vec::new(),
+            friends_output: String::new(),
+            sample_rate: 48_000,
+            buffer: 128,
+            inputs: 2,
+            outputs: 2,
+        },
+    });
+    let refused = |n: &Notice| matches!(n, Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "open" && reason.contains("isn't plugged in"));
+    wait_for(&notices, Duration::from_secs(10), refused);
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(300)), 0.0);
+}
+
 /// A Low latency strip's input opened by the policy: the null list stands in for Windows audio's endpoints, and
 /// the label names the input as the app lists it.
 #[test]

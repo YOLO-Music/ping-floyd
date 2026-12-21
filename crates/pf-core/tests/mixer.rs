@@ -864,6 +864,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
         outputs: 2,
         loopback: None,
         default_output: false,
+        default_input: false,
     };
     m.apply(
         C::Devices(vec![
@@ -975,6 +976,7 @@ fn a_daw_strips_pair_stays_on_the_device() {
         outputs: 2,
         loopback: None,
         default_output: false,
+        default_input: false,
     };
     m.apply(C::Devices(vec![dev("Big", 4), dev("Three", 3)]), &st);
     m.apply(C::Device("Big".into()), &st);
@@ -1223,6 +1225,7 @@ fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_
         outputs,
         loopback: None,
         default_output: false,
+        default_input: false,
     };
     m.apply(C::Devices(vec![dev("18i20", 10), dev("2i2", 2)]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1320,6 +1323,7 @@ fn a_daw_strip_is_a_stereo_pair_without_a_gate_on_the_device_in_use() {
         outputs: 2,
         loopback: None,
         default_output: false,
+        default_input: false,
     };
     m.apply(C::Devices(vec![dev]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1358,6 +1362,7 @@ fn device(id: &str, inputs: u16, outputs: u16, loopback: Option<u16>) -> pf_core
         outputs,
         loopback,
         default_output: false,
+        default_input: false,
     }
 }
 
@@ -1628,6 +1633,7 @@ fn friends_follow_the_system_default_output_and_an_explicit_pick_wins() {
         ["mic", "speakers", "airpods"]
             .map(|id| pf_core::AudioDevice {
                 default_output: id == default,
+                default_input: false,
                 ..device(id, u16::from(id == "mic"), u16::from(id != "mic") * 2, None)
             })
             .to_vec()
@@ -2216,6 +2222,7 @@ fn listed(m: &mut Mixer, st: &MemStorage, name: &str) {
             outputs: 2,
             loopback: None,
             default_output: true,
+            default_input: false,
         }]),
         st,
     );
@@ -2369,6 +2376,7 @@ fn hear_on_a_daw_strip_warns_of_feedback_into_its_cable_or_of_hearing_twice() {
         outputs: 2,
         loopback: None,
         default_output,
+        default_input: false,
     };
     let cable = device("c", "CABLE Output (VB-Audio Virtual Cable)", false);
     for (output, warning) in [
@@ -2538,12 +2546,64 @@ fn an_unplugged_mic_keeps_its_place_and_comes_back() {
     assert_eq!(opened(&out), Some((again.into(), 2)));
     assert!(out.contains(&other("y2")), "{out:?}");
     assert_eq!(m.vm().strips[0].note, None);
-    // an empty list says nothing: nobody goes silent
-    assert!(
-        m.apply(C::Devices(vec![]), &st)
-            .iter()
-            .all(|c| !matches!(c, EngineChange::Strips(s) if s.iter().any(|s| s.input == EngineInput::Aux(4))))
+    // a failed listing says nothing: nobody goes silent
+    assert_eq!(m.apply(C::DevicesFailed, &st), []);
+}
+
+/// #1375's review: before the first list (or when it fails) a strip on another device than the lead's is silent, never
+/// on the lead's In 1 + 2; and a listing that fails later leaves an unplugged mic silent.
+#[test]
+fn a_strip_whose_device_isnt_known_never_plays_another_one() {
+    let st = MemStorage::default();
+    let mic = |id: &str, name: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 2, 2, None)
+    };
+    let (yeti, solo) = ("Microphone (Yeti)", "Analogue 1 + 2 (Scarlett Solo USB)");
+    st.set(
+        "inputs",
+        &json!([{ "id": "s1", "label": solo, "type": "guitar", "key": "g" }, { "id": "y1", "label": yeti }])
+            .to_string(),
     );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let inputs = |m: &mut Mixer| {
+        let out = m.apply(C::AddVocal, &st); // anything that sends a layout
+        strips(&out).iter().take(2).map(|s| s.input).collect::<Vec<_>>()
+    };
+    assert_eq!(inputs(&mut m), [EngineInput::Stereo(0), EngineInput::Aux(4)]);
+    m.apply(C::Devices(vec![mic("y1", yeti)]), &st);
+    assert_eq!(inputs(&mut m), [EngineInput::Aux(4), EngineInput::Stereo(0)]);
+    m.apply(C::DevicesFailed, &st);
+    assert_eq!(
+        inputs(&mut m),
+        [EngineInput::Aux(4), EngineInput::Stereo(0)],
+        "a failed listing keeps the last good one"
+    );
+}
+
+/// An input saved as today's "default" follows the system's default input.
+#[test]
+fn a_strip_on_the_default_input_follows_it() {
+    let st = MemStorage::default();
+    let list = |default: &str| {
+        let mics = ["Microphone (Yeti)", "Microphone (Brio)"].map(|n| pf_core::AudioDevice {
+            default_input: n == default,
+            ..device(n, 2, 2, None)
+        });
+        C::Devices(mics.to_vec())
+    };
+    st.set(
+        "inputs",
+        &json!([{ "id": "default", "label": "Default - Microphone (Yeti)" }]).to_string(),
+    );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(list("Microphone (Yeti)"), &st);
+    let out = m.apply(list("Microphone (Brio)"), &st);
+    let to_brio = |c: &EngineChange| matches!(c, EngineChange::Open(o) if o.label == "Microphone (Brio)");
+    assert!(out.iter().any(to_brio), "{out:?}");
+    assert_eq!(m.vm().strips[0].note, None);
 }
 
 /// Any pair, on a second device too: a strip's input there, and where friends play.

@@ -20,6 +20,8 @@ pub struct AudioDevice {
     pub loopback: Option<u16>,
     /// The system's default output device.
     pub default_output: bool,
+    /// The system's default input device: where a strip saved on "default" goes.
+    pub default_input: bool,
 }
 
 /// One device in the picker.
@@ -49,6 +51,10 @@ impl Mixer {
     pub(super) fn picker_command(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         match cmd {
             // every device: the strips' are the ones with inputs, friends can play on any with outputs
+            MixerCommand::DevicesFailed => {
+                self.devices.get_or_insert_default();
+                vec![]
+            }
             MixerCommand::Devices(list) => {
                 let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
                 self.devices = Some(list);
@@ -237,15 +243,30 @@ impl Mixer {
 
     /// The listed device a strip on a device asks for.
     pub(super) fn strip_device(&self, s: &super::Strip) -> Option<&AudioDevice> {
+        if follows_default(&s.input)
+            && let Some(d) = self.listed().iter().find(|d| d.default_input && d.inputs > 0)
+        {
+            return Some(d);
+        }
         self.find_input(&s.input.id, s.input.label.as_deref().unwrap_or_default())
     }
 
-    /// Its device isn't connected: known by name, and not in the list (an empty one says nothing).
+    /// Its device isn't connected: known by name, and not in the list (an empty one says nothing). One on the
+    /// system's default isn't while there's any input.
     pub(super) fn missing(&self, s: &super::Strip) -> bool {
         s.aux().is_none()
             && s.input.label.as_ref().is_some_and(|l| !l.is_empty())
+            && !follows_default(&s.input)
             && self.listed().iter().any(|d| d.inputs > 0)
             && self.strip_device(s).is_none()
+    }
+
+    /// Nothing is listed yet and it names another device than the lead's: silent until the list says where it is,
+    /// never the lead's input.
+    pub(super) fn not_found_yet(&self, s: &super::Strip) -> bool {
+        let named = |s: &super::Strip| s.input.label.clone().filter(|l| !l.is_empty());
+        let lead = self.lead().and_then(|i| named(&self.strips[i]));
+        self.listed().is_empty() && s.aux().is_none() && named(s).is_some_and(|l| lead.is_some_and(|lead| lead != l))
     }
 
     /// What a strip plays through an aux slot: its app or cable, or a device beside the one the strips run on.
@@ -446,6 +467,21 @@ fn plain(name: &str) -> String {
         (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{kind}({rest}"))
     });
     numbered.unwrap_or_else(|| n.to_owned())
+}
+
+/// Saved on the system's default input (today's "default"), so it follows it.
+pub(super) fn follows_default(i: &super::Input) -> bool {
+    let label = i.label.as_deref().unwrap_or_default().to_lowercase();
+    i.id == "default" || label == "default" || label.starts_with("default - ")
+}
+
+/// A saved label is device `name`'s: that name, with a browser's "Default - " before it or " (046d:0ab7)" after (the
+/// engine's own rule, `pf_audio_io::policy`).
+pub(super) fn names(label: &str, name: &str) -> bool {
+    let label = (label.strip_prefix("Default - "))
+        .or_else(|| label.strip_prefix("Communications - "))
+        .unwrap_or(label);
+    (label.strip_prefix(name)).is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
 }
 
 /// A DAW (music) strip holds a pair from its channel, as today's.

@@ -501,11 +501,12 @@ impl Host {
             }
             Err(e) => return Err(e.to_string()),
         };
-        let default = default_output(kind);
+        let (default, input) = (default_output(kind), default_input(kind));
         let devices: Vec<DeviceEntry> = listed
             .into_iter()
             .map(|d| DeviceEntry {
                 default_output: default.as_deref() == Some(d.id.0.as_str()),
+                default_input: input.as_deref() == Some(d.id.0.as_str()),
                 id: d.id.0,
                 name: d.name,
                 inputs: d.inputs,
@@ -589,11 +590,20 @@ impl Host {
                 .or(endpoints.first())
                 .map(Pick::WindowsAudio)
         } else {
-            policy::device_for(&input.label, &asio, &endpoints, &others)
+            // the system's default, by its name now
+            let default = (policy::is_default(&input.label))
+                .then(|| default_input(input.backend))
+                .flatten()
+                .and_then(|id| endpoints.iter().find(|d| d.id.0 == id));
+            let label = default.map_or(input.label.as_str(), |d| &d.name);
+            policy::device_for(label, &asio, &endpoints, &others)
         };
         let (device, api, kind) = match picked {
             Some(Pick::Asio(d)) => (d.clone(), Api::Asio, BackendKind::Asio),
             Some(Pick::WindowsAudio(d)) => (d.clone(), endpoints_api, input.backend),
+            None if !input.label.is_empty() && !endpoints.is_empty() => {
+                return self.fail("open", None, format!("{} isn't plugged in", input.label));
+            }
             None => {
                 let reason = format!("{} {}", policy::NO_DEVICE, policy::no_device_how(endpoints_api));
                 return self.fail("open", None, reason);
@@ -1660,22 +1670,36 @@ fn buffer(frames: u32) -> Result<BufferSize, String> {
 fn default_output(kind: BackendKind) -> Option<String> {
     #[cfg(target_os = "macos")]
     if kind == BackendKind::CoreAudio {
-        return pf_audio_io::mac::default_output()
-            .inspect_err(|e| eprintln!("pf-engine: the default output isn't known: {e}"))
-            .ok()
-            .flatten()
-            .map(|d| d.0);
+        return known("output", pf_audio_io::mac::default_output());
     }
     #[cfg(windows)]
     if kind == BackendKind::Wasapi {
-        return pf_audio_io::windows::default_output()
-            .inspect_err(|e| eprintln!("pf-engine: the default output isn't known: {e}"))
-            .ok()
-            .flatten()
-            .map(|d| d.0);
+        return known("output", pf_audio_io::windows::default_output());
     }
     let _ = kind;
     None
+}
+
+/// [`default_output`]'s input side.
+fn default_input(kind: BackendKind) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if kind == BackendKind::CoreAudio {
+        return known("input", pf_audio_io::mac::default_input());
+    }
+    #[cfg(windows)]
+    if kind == BackendKind::Wasapi {
+        return known("input", pf_audio_io::windows::default_input());
+    }
+    let _ = kind;
+    None
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn known(what: &str, id: Result<Option<DeviceId>, pf_audio_io::Error>) -> Option<String> {
+    id.inspect_err(|e| eprintln!("pf-engine: the default {what} isn't known: {e}"))
+        .ok()
+        .flatten()
+        .map(|d| d.0)
 }
 
 /// Whether an aux device that stopped by itself is reopened: once, not again within [`REOPEN_AGAIN`] of the last.
