@@ -3,7 +3,7 @@
   // The browser's permission is asked only here, in the tap that turns browser notifications on.
   import { core, session, notifyChange } from './core.svelte.js';
   import { ui } from './page.svelte.js';
-  import { permission, askPermission } from './notify.svelte.js';
+  import { permission, askPermission, testNotification } from './notify.svelte.js';
   import { cues, setBlips } from './cues.svelte.js';
   import { presence, setPresence } from './me.js';
   import Sheet from './Sheet.svelte';
@@ -62,7 +62,8 @@
     <span>Do Not Disturb<br /><small class="hint">No toasts or notifications from any room.</small></span><i class="knob" aria-hidden="true"></i>
   </button>
   {#each switches as s (s.key)}
-    <button class="switch-row" role="switch" aria-checked={s.on} onclick={() => flip(s)}>
+    {@const blocked = s.key === 'notifyToast' && permission.v === 'denied'}
+    <button class="switch-row" role="switch" aria-checked={s.on && !blocked} disabled={blocked} onclick={() => flip(s)}>
       <span>{words[s.key] ?? s.label}</span><i class="knob" aria-hidden="true"></i>
     </button>
   {/each}
@@ -76,5 +77,7 @@
   {:else if permission.v === 'default'}
     <div class="chips-row"><button class="chip" onclick={askPermission}><Icon name="bell" /> Allow in this browser</button></div>
     <p class="hint">Your browser asks only when you tap this.</p>
+  {:else}
+    <div class="chips-row"><button class="chip" onclick={testNotification}><Icon name="bell" /> Send a test notification</button></div>
   {/if}
 </Sheet>

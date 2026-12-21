@@ -417,6 +417,12 @@ impl App {
         self.calls.mic()
     }
 
+    /// The mic was unplugged in a call: the page opens another with `setInputDevice`.
+    #[wasm_bindgen(js_name = micLost)]
+    pub fn mic_lost(&self) -> bool {
+        self.calls.mic_lost()
+    }
+
     /// Sends this track (the mixer graph's output) as our voice in place of the mic, or the mic itself on `undefined`.
     #[wasm_bindgen(js_name = setSentTrack)]
     pub fn set_sent_track(&self, track: Option<web_sys::MediaStreamTrack>) {
@@ -445,6 +451,13 @@ impl App {
     #[wasm_bindgen(js_name = setSpeaker)]
     pub fn set_speaker(&self, on: bool) {
         self.calls.set_speaker(on);
+    }
+
+    /// The browser's noise suppression on the mic; in a call the mic is opened again with it.
+    #[wasm_bindgen(js_name = setNoise)]
+    pub fn set_noise(&self, on: bool) -> js_sys::Promise {
+        let calls = self.calls.clone();
+        wasm_bindgen_futures::future_to_promise(async move { calls.set_noise(on).await.map(|()| JsValue::UNDEFINED) })
     }
 
     /// Settings: the microphone (a `deviceId`; empty: the default): the next join opens it, a call in progress

@@ -519,7 +519,15 @@ pub(super) fn is_cable(name: &str) -> bool {
 pub(super) fn cable_end(name: &str) -> String {
     let n = name.to_lowercase();
     if n.contains("voicemeeter") {
-        let bus = ["aux ", "vaio3 "].iter().find(|b| n.contains(b.trim()));
+        // B2 and B3 (the newer driver's "Voicemeeter Out B2") are the AUX and VAIO3 inputs' buses
+        let bus = [
+            ("aux", "aux "),
+            ("vaio3", "vaio3 "),
+            ("out b2", "aux "),
+            ("out b3", "vaio3 "),
+        ]
+        .iter()
+        .find_map(|(key, bus)| n.contains(key).then_some(bus));
         return format!("voicemeeter {}input", bus.copied().unwrap_or_default());
     }
     let bare = n.split(" (").next().unwrap_or_default();

@@ -89,6 +89,10 @@ fn start_audio(
             mixer.vm.clone(),
         )
     });
+    let mut friends = friends;
+    if let Some(c) = &call {
+        friends.levels = c.levels.clone();
+    }
     let wiring = MixerWiring {
         commands: mixer.commands,
         vm: mixer.vm,
@@ -202,6 +206,7 @@ fn main() -> anyhow::Result<()> {
             commands: core.commands.clone(),
             people: core.people.clone(),
             room: core.room.clone(),
+            levels: tokio::sync::watch::channel(pf_desktop::call::FriendLevels::new()).1,
         },
     );
     // files in chat: test copies (--mute-audio) stay on loopback, as their calls do

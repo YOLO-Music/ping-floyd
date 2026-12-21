@@ -154,10 +154,11 @@ pub struct CallVm {
 }
 
 impl CallVm {
-    /// The Mute button, wherever it is: unmuting also undeafens, as today.
+    /// The Mute button, wherever it is: it never changes Deafen, as today (`toggleMute`). The mic is live only when
+    /// neither is on.
     #[must_use]
     pub fn toggle_mute(&self) -> crate::Command {
-        let (muted, deafened) = (!self.muted, self.deafened && !self.muted);
+        let (muted, deafened) = (!self.muted, self.deafened);
         crate::Command::SetMic { muted, deafened }
     }
 }
