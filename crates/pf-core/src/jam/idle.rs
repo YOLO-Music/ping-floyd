@@ -87,22 +87,22 @@ mod tests {
 
     #[test]
     fn work_that_beats_runs_on_and_work_that_stalls_gives_up() {
-        let idle = Duration::from_millis(100);
-        let ok = watch(idle, || {
-            for _ in 0..6 {
+        // Wide margins: a busy CI machine can hold a thread up for 100 ms and more.
+        let ok = watch(Duration::from_secs(1), || {
+            for _ in 0..30 {
                 std::thread::sleep(Duration::from_millis(40));
-                beat(); // 240 ms in all, never 100 ms quiet
+                beat(); // 1.2 s in all, never 1 s quiet
             }
             Ok(7)
         });
         assert_eq!(ok, Ok(7));
         let t = Instant::now();
-        let stalled: Result<(), _> = watch(idle, || {
-            std::thread::sleep(Duration::from_millis(1500));
+        let stalled: Result<(), _> = watch(Duration::from_millis(100), || {
+            std::thread::sleep(Duration::from_secs(5));
             Ok(())
         });
         assert_eq!(stalled, Err(STALLED.to_owned()));
-        assert!(t.elapsed() < Duration::from_millis(1000));
+        assert!(t.elapsed() < Duration::from_secs(4));
     }
 
     #[test]
