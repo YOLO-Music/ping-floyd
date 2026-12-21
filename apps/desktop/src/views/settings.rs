@@ -270,11 +270,7 @@ impl Shell {
                 }
                 cx.notify();
             })))
-            .child(
-                div()
-                    .id("version")
-                    .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-            );
+            .child(div().id("version").child(self.version_text()));
 
         let body = match section {
             Section::Account => card("Account").child(self.account_section(&this)).into_any_element(),
@@ -637,7 +633,7 @@ impl Shell {
         }
         let t = this.clone();
         let updates = card("Updates")
-            .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            .child(self.version_text())
             .child(update_box(&self.update, move |_, cx| {
                 t.update(cx, |s, _| s.press_update()).ok();
             }));

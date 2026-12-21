@@ -318,6 +318,28 @@ impl Shell {
             .or_else(|| self.acct.launch.as_ref().map(|r| r.address.clone()))
     }
 
+    /// Whether the card shows only Sign in with Discord: a private server, signed out, the other way not opened.
+    fn join_folded(&self) -> bool {
+        let vm = &self.acct.vm;
+        vm.signed_in.is_none() && vm.discord_on && vm.private && !self.prefs.join_another_way
+    }
+
+    /// The installed version (vpk stamps it, not Cargo); the crate's in a build that isn't installed.
+    pub(super) fn version_text(&self) -> String {
+        let version = self.updater.version();
+        format!("Version {}", version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION")))
+    }
+
+    /// The app's version, small, under the card (today shows it on the join card).
+    fn version_line(&self) -> impl IntoElement + use<> {
+        div()
+            .id("join-version")
+            .text_center()
+            .text_size(gpui::rems(12. / 16.))
+            .text_color(rgb(pal().muted))
+            .child(self.version_text())
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(super) fn render_join(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
@@ -397,7 +419,7 @@ impl Shell {
                         }),
                 )
                 .child(update)
-                .child(version_line());
+                .child(self.version_line());
             return page(card);
         }
 
@@ -430,7 +452,7 @@ impl Shell {
                 )
                 .children(self.acct.error.clone().map(error_line))
                 .child(update)
-                .child(version_line());
+                .child(self.version_line());
             return page(card);
         }
 
@@ -491,89 +513,111 @@ impl Shell {
             );
         }
 
+        // a private server folds the room fields away until asked for (remembered)
+        let another = guest && vm.discord_on && vm.private;
+        if another {
+            let t = this.clone();
+            let open = self.prefs.join_another_way;
+            card = card.child(
+                div().flex().justify_center().child(
+                    link("another-way", "Join a room another way")
+                        .aria_expanded(open)
+                        .on_click(move |_, _, cx| {
+                            t.update(cx, |s, cx| {
+                                s.set_prefs(|p| p.join_another_way = !p.join_another_way, cx);
+                            })
+                            .ok();
+                        }),
+                ),
+            );
+        }
+        let folded = self.join_folded();
+
         // your picture beside your name
         let name_now = self.name.read(cx).text().to_string();
         let pic = self.people_ui.me.me.pic.clone();
-        card = card.child(
-            div()
-                .flex()
-                .items_end()
-                .gap_3()
-                .child(super::people::avatar(&name_now, pic.as_deref(), None, 40.).mb_1())
-                .child(div().flex_1().child(field("Your name", &self.name))),
-        );
-        // the account line: signed in (name, Sign out), or the quiet way in
-        match &vm.signed_in {
-            Some(s) => {
-                let (t, t0) = (this.clone(), this.clone());
-                card = card.child(
-                    div()
-                        .id("signed-in")
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .gap_1()
-                        .text_color(rgb(p.link))
-                        .child("Signed in as")
-                        .child(div().font_weight(FontWeight::BOLD).child(s.user.clone()))
-                        .when(s.discord, |d| {
-                            d.child(div().text_color(rgb(p.muted)).child("(Discord)"))
-                        })
-                        .child(link("manage", "Manage").on_click(move |_, _, cx| {
-                            t0.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
-                        }))
-                        .child(div().text_color(rgb(p.muted)).child("·"))
-                        .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
-                            t.update(cx, |s, cx| {
-                                s.acct.send(AccountCommand::SignOut { everywhere: false });
-                                cx.notify();
+        if !folded {
+            card = card.child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_3()
+                    .child(super::people::avatar(&name_now, pic.as_deref(), None, 40.).mb_1())
+                    .child(div().flex_1().child(field("Your name", &self.name))),
+            );
+            // the account line: signed in (name, Sign out), or the quiet way in
+            match &vm.signed_in {
+                Some(s) => {
+                    let (t, t0) = (this.clone(), this.clone());
+                    card = card.child(
+                        div()
+                            .id("signed-in")
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .gap_1()
+                            .text_color(rgb(p.link))
+                            .child("Signed in as")
+                            .child(div().font_weight(FontWeight::BOLD).child(s.user.clone()))
+                            .when(s.discord, |d| {
+                                d.child(div().text_color(rgb(p.muted)).child("(Discord)"))
                             })
-                            .ok();
-                        })),
-                );
+                            .child(link("manage", "Manage").on_click(move |_, _, cx| {
+                                t0.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
+                            }))
+                            .child(div().text_color(rgb(p.muted)).child("·"))
+                            .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
+                                t.update(cx, |s, cx| {
+                                    s.acct.send(AccountCommand::SignOut { everywhere: false });
+                                    cx.notify();
+                                })
+                                .ok();
+                            })),
+                    );
+                }
+                None if vm.discord_on && !vm.private => {
+                    let t = this.clone();
+                    card = card.child(
+                        div()
+                            .flex()
+                            .justify_center()
+                            .gap_1()
+                            .child(link("discord", "Sign in with Discord").on_click(move |_, _, cx| {
+                                t.update(cx, |s, cx| s.discord_start(false, cx)).ok();
+                            }))
+                            .child(div().text_color(rgb(p.muted)).child("· optional")),
+                    );
+                }
+                None => {
+                    let t = this.clone();
+                    card = card.child(div().flex().justify_center().child(
+                        link("sign-in-pw", "Sign in with a password").on_click(move |_, _, cx| {
+                            t.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
+                        }),
+                    ));
+                }
             }
-            None if vm.discord_on && !vm.private => {
-                let t = this.clone();
-                card = card.child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .gap_1()
-                        .child(link("discord", "Sign in with Discord").on_click(move |_, _, cx| {
-                            t.update(cx, |s, cx| s.discord_start(false, cx)).ok();
-                        }))
-                        .child(div().text_color(rgb(p.muted)).child("· optional")),
-                );
+            if let Some(e) = self.acct.error.clone() {
+                card = card.child(error_line(e));
             }
-            None => {
-                let t = this.clone();
-                card = card.child(div().flex().justify_center().child(
-                    link("sign-in-pw", "Sign in with a password").on_click(move |_, _, cx| {
-                        t.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
-                    }),
-                ));
-            }
-        }
-        if let Some(e) = self.acct.error.clone() {
-            card = card.child(error_line(e));
-        }
 
-        if !self.saved.rooms.is_empty() {
-            card = card.child(label("Your rooms")).child(self.your_rooms(cx));
+            if !self.saved.rooms.is_empty() {
+                card = card.child(label("Your rooms")).child(self.your_rooms(cx));
+            }
+            card = card
+                .child(field("Room", &self.address))
+                .child(field("Room password", &self.password));
+            let t = this.clone();
+            card = card.child(
+                button("join", "Join")
+                    .flex()
+                    .justify_center()
+                    .py_2()
+                    .on_click(move |_, _, cx| {
+                        t.update(cx, Shell::join_another).ok();
+                    }),
+            );
         }
-        card = card
-            .child(field("Room", &self.address))
-            .child(field("Room password", &self.password));
-        let t = this.clone();
-        card = card.child(
-            button("join", "Join")
-                .flex()
-                .justify_center()
-                .py_2()
-                .on_click(move |_, _, cx| {
-                    t.update(cx, Shell::join_another).ok();
-                }),
-        );
         let mut row = div().flex().justify_center().gap_2();
         if self.adding {
             let t = this.clone();
@@ -614,7 +658,7 @@ impl Shell {
         if let Some(e) = error {
             card = card.child(error_line(e).id("join-error"));
         }
-        page(card.child(update).child(version_line()))
+        page(card.child(update).child(self.version_line()))
     }
 
     /// Your rooms: a row each with the rail's letter icon; a click (or Enter) joins with the name as typed, × forgets.
@@ -877,16 +921,6 @@ pub(super) fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui:
     )
 }
 
-/// The app's version, small, under the card (today shows it on the join card).
-fn version_line() -> impl IntoElement {
-    div()
-        .id("join-version")
-        .text_center()
-        .text_size(gpui::rems(12. / 16.))
-        .text_color(rgb(pal().muted))
-        .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
-}
-
 /// The browser's 6-digit code from what was typed (spaces or dashes pasted with it are fine).
 fn code_of(typed: &str) -> Option<String> {
     let code: String = typed.chars().filter(char::is_ascii_digit).collect();
@@ -904,5 +938,62 @@ mod tests {
         assert_eq!(code_of("12345"), None);
         assert_eq!(code_of("1234567"), None);
         assert_eq!(code_of(""), None);
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use gpui::TestAppContext;
+    use pf_core::{AccountEvent, AccountVm, Command, SignedInVm};
+
+    use super::super::harness::shell;
+
+    #[gpui::test]
+    fn a_private_servers_card_folds_the_room_fields_and_remembers_opening_them(cx: &mut TestAppContext) {
+        let h = shell("fold", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.acct.vm = AccountVm {
+                    discord_on: true,
+                    private: true,
+                    ..AccountVm::default()
+                };
+                assert!(s.join_folded());
+                s.set_prefs(|p| p.join_another_way = true, cx);
+                assert!(!s.join_folded());
+                assert!(crate::prefs::load(&s.settings).join_another_way);
+                s.acct.vm.private = false;
+                s.prefs.join_another_way = false;
+                assert!(!s.join_folded(), "an open server never folds");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn signing_in_with_a_room_typed_lands_there_under_the_accounts_name(cx: &mut TestAppContext) {
+        let mut h = shell("signin", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.name.update(cx, |t, cx| t.set_text("", cx));
+                s.address.update(cx, |t, cx| t.set_text("garage", cx));
+                s.discord_start(false, cx);
+                s.acct.vm.signed_in = Some(SignedInVm {
+                    user: "Cara".into(),
+                    discord: true,
+                    ..SignedInVm::default()
+                });
+                s.account_event(AccountEvent::Toast("Signed in.".into()), cx);
+            })
+            .unwrap();
+        let sent = std::iter::from_fn(|| h.commands.try_recv().ok());
+        let joins: Vec<_> = sent
+            .filter_map(|c| match c {
+                Command::Join(r) => Some(r.name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(joins, ["Cara"]);
     }
 }

@@ -1289,3 +1289,32 @@ async fn a_connection_lost_before_the_ticket_refuses_the_ask_so_the_app_can_retr
         "{e:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn what_our_other_device_sent_is_ours_and_never_unread() {
+    let (mut core, s) = joined(None).await;
+    let who = |id: u32, n: &str, w: &str| json!({"id":id,"name":n,"who":w,"voice":false,"admin":false});
+    let members = [
+        who(5, "alice", "a:alice"),
+        who(8, "alice phone", "a:alice"),
+        who(2, "bob", "a:bob"),
+    ];
+    s.to_client
+        .send(json!({"t":"members","members":members}).to_string())
+        .unwrap();
+    core.people.wait_for(|p| !p.members.is_empty()).await.unwrap();
+    for (id, from, name) in [(2, 8, "alice phone"), (3, 2, "bob")] {
+        s.to_client
+            .send(json!({"t":"chat","msg":msg(id, from, name, "yo", 2000, json!({}))}).to_string())
+            .unwrap();
+    }
+    let c = core
+        .chat
+        .wait_for(|c| c.channels[0].messages.len() == 3)
+        .await
+        .unwrap()
+        .channels[0]
+        .clone();
+    assert!(c.messages[1].mine && !c.messages[2].mine);
+    assert_eq!(c.unread, 1, "only bob's");
+}
