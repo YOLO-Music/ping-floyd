@@ -1,11 +1,9 @@
 //! A region dragged out to the desktop, a folder or a DAW (today's `dragGrip`): the grip in a region's tools. The file
 //! is made beforehand, 150 ms after the pointer rests on the grip (a rendered region up to 2 minutes; a longer one
-//! when the grip is clicked): a region that plays its whole file untouched is a copy of the cached file, in its own
+//! when the grip is clicked): a MIDI region is a .mid of the notes it plays; a region that plays its whole file untouched is a copy of the cached file, in its own
 //! format; any other is rendered alone (its window, gain, fades and comp, at unity and centre) as a WAV 24. Files wait
 //! in `<jam>/drag/<id>/` (at most 8, the oldest goes; emptied at launch) and move to `<jam>/dragged/` once dragged out
 //! (a DAW may read a dropped file in place: pruned past 30 days at launch, as is `paste/` past 7). Refused during a call with Low latency or app sound.
-// shortcut: a MIDI region drags out as a WAV of its bounce, not today's .mid; upgrade with an SMF writer (parity row
-// "Drag a MIDI region out as a .mid file").
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +15,8 @@ use gpui::{
 };
 use pf_core::jam::export::{Format, encode, file_name, parts, plain_clip, region, render};
 use pf_core::jam::files::cache_file;
+use pf_core::jam::midi_file;
+use pf_core::jam::pass::notes_heard;
 use serde_json::{Value, json};
 
 use super::decode::load;
@@ -181,6 +181,20 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
     let blob = r.clip.get("blob").and_then(Value::as_str).unwrap_or("");
     let ext = r.clip.get("ext").and_then(Value::as_str).unwrap_or("flac");
     let whole = r.clip.is_null();
+    // a MIDI region: the notes it plays, as a .mid
+    if r.clip.get("notes").is_some_and(|n| !n.is_null()) {
+        let num = |k: &str| r.song.get(k).and_then(Value::as_f64);
+        let bpm = num("bpm").unwrap_or(100.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a meter
+        let beats = num("beats").map_or(4, |b| b as u32);
+        let drums = r.track.pointer("/sound/kind").and_then(Value::as_str) == Some("drums");
+        let part = r.track.get("name").and_then(Value::as_str).unwrap_or("");
+        let notes = notes_heard(&r.clip, bpm);
+        anyhow::ensure!(!notes.is_empty(), "the region has no notes");
+        let to = folder.join(format!("{}.mid", file_name(&name)));
+        std::fs::write(&to, midi_file::write(part, drums, &notes, bpm, beats))?;
+        return Ok(to);
+    }
     if !whole && plain_clip(&r.clip) {
         let from = cache_file(dir, blob, ext).ok_or_else(|| anyhow::anyhow!("the take has a bad name"))?;
         let to = folder.join(format!("{}.{ext}", file_name(&name)));
@@ -296,6 +310,22 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use pf_files::{Depth, wav_bytes};
+
+    #[test]
+    fn a_midi_region_is_a_mid_of_the_notes_it_plays() {
+        let dir = std::env::temp_dir().join(format!("pf-drag-mid-{}", std::process::id()));
+        let region = Region {
+            song: Arc::new(json!({ "id": "s", "name": "Tune", "bpm": 120, "beats": 4 })),
+            track: json!({ "id": 1, "name": "Keys", "sound": { "kind": "keys" } }),
+            // one beat long (24000 samples at 120 BPM): the note past its end is not played
+            clip: json!({ "id": 2, "start": 0, "length": 24_000, "notes": [0, 960, 60, 100, 960, 480, 62, 100] }),
+        };
+        let f = make(&dir, &dir.join("drag"), &region).unwrap();
+        assert_eq!(f.file_name().unwrap(), "Tune - Keys - bar 1.mid");
+        let got = midi_file::read(&std::fs::read(f).unwrap()).unwrap();
+        assert_eq!(got.parts[0].notes, [0.0, 480.0, 60.0, 100.0]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_plain_region_is_a_copy_and_an_edited_one_a_wav_24() {
