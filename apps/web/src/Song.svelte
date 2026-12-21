@@ -3,7 +3,7 @@
   // Everything is pf-core's `JamVm.open` (the song as the room will have it); the page only draws it and plays it.
   import { untrack, onDestroy } from 'svelte';
   import { core, send, myVoice } from './core.svelte.js';
-  import { player, use, play, pause, seek, want, toggleLoop, toggleClick } from './jam-play.svelte.js';
+  import { player, use, play, pause, release, seek, want, toggleLoop, toggleClick } from './jam-play.svelte.js';
   import Timeline from './Timeline.svelte';
   import { ui, joinVoice } from './page.svelte.js';
   import Icon from './Icon.svelte';
@@ -46,7 +46,7 @@
     ui.call = false; // stay on the song, not the call view
   }
 
-  onDestroy(pause); // leaving the tab or the song stops the mix (it would play over the call)
+  onDestroy(release); // leaving the tab or the song stops the mix (it would play over the call) and frees its takes
   let text = $state('');
   const sendChat = (e) => {
     e.preventDefault();
