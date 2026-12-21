@@ -175,11 +175,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Every 100 ms while recording: Mute and Deafen follow, 60 s ends it (so does opening Add a room, which hides the
-    /// bar), another room drops it. False when done.
+    /// Every 100 ms while recording: 60 s ends it (so does opening Add a room, which hides the bar), another room
+    /// drops it. False when done. Mute and Deafen silence it in the audio path (`call.rs`).
     fn riff_record_tick(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(rec) = &self.riffs.rec else { return false };
-        rec.mix.mute(self.riff_silent());
         if rec.room != self.current_url {
             self.riffs.rec = None;
         } else if self.adding || rec.mix.frames() >= SECONDS * RATE {
@@ -425,7 +424,7 @@ mod shell_tests {
 
     #[gpui::test]
     #[ignore = "needs the engine built"]
-    fn a_kick_ends_the_recording_and_deafen_silences_it(cx: &mut TestAppContext) {
+    fn a_kick_ends_the_recording_even_muted(cx: &mut TestAppContext) {
         let h = shell("kick", true, cx);
         enter(&h, cx);
         h.window
@@ -434,20 +433,8 @@ mod shell_tests {
                 assert!(s.riff_recording(), "{:?}", s.notice);
             })
             .unwrap();
-        // the null device's tone reaches the riff, then Deafen silences it
-        let level = |cx: &mut TestAppContext| {
-            std::thread::sleep(Duration::from_secs(1));
-            h.window
-                .update(cx, |s, _, cx| {
-                    assert!(s.riff_record_tick(cx));
-                    s.riffs.rec.as_ref().unwrap().mix.level()
-                })
-                .unwrap()
-        };
-        assert!(level(cx) > 0.1);
-        h.window.update(cx, |s, _, _| s.room.call.deafened = true).unwrap();
-        level(cx); // the tick passes it on
-        assert!(level(cx) <= 0.0);
+        // muted first: a rejoin clears Mute, so the kick itself must end it
+        h.window.update(cx, |s, _, _| s.room.call.muted = true).unwrap();
         h.room.send_modify(|r| {
             r.phase = Phase::Removed(Problem {
                 message: "You were kicked.".into(),

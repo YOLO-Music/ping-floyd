@@ -225,7 +225,6 @@ struct OurMix {
 /// Our mix as friends hear it, being recorded: 48 kHz interleaved stereo. Dropping it stops.
 pub struct Recording {
     samples: Arc<Mutex<Vec<f32>>>,
-    muted: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     hold: Hold,
@@ -245,11 +244,6 @@ impl Recording {
         s[s.len().saturating_sub(4800)..]
             .iter()
             .fold(0.0, |p, v| p.max(v.abs()))
-    }
-
-    /// Mute while recording silences the riff too.
-    pub fn mute(&self, muted: bool) {
-        self.muted.store(muted, Ordering::Relaxed);
     }
 
     /// No more is recorded; [`Self::finish`] then waits for the thread.
@@ -280,7 +274,7 @@ impl Drop for Recording {
 }
 
 /// Copies the mix until `stop`, on its own thread: the rings hold 170 ms, which a busy UI thread could miss.
-fn record_mix(mix: &OurMix, samples: &Mutex<Vec<f32>>, muted: &AtomicBool, stop: &AtomicBool) {
+fn record_mix(mix: &OurMix, samples: &Mutex<Vec<f32>>, stop: &AtomicBool) {
     mix.voice.record(true);
     if let Some(i) = &mix.instrument {
         i.record(true);
@@ -301,9 +295,6 @@ fn record_mix(mix: &OurMix, samples: &Mutex<Vec<f32>>, muted: &AtomicBool, stop:
         }
         // shortcut: the two tracks line up to within a poll; 100 ms of slack, then the oldest goes
         instrument.drain(..instrument.len().saturating_sub(9600));
-        if muted.load(Ordering::Relaxed) {
-            voice.fill(0.0);
-        }
         lock(samples).extend(voice);
     }
     mix.voice.record(false);
@@ -441,16 +432,15 @@ impl Cues {
     #[must_use]
     pub fn record(&self) -> Option<Recording> {
         let mix = self.mix.clone()?;
-        let (samples, muted, stop) = (Arc::<Mutex<Vec<f32>>>::default(), Arc::default(), Arc::default());
-        let (s, m, st) = (Arc::clone(&samples), Arc::clone(&muted), Arc::clone(&stop));
+        let (samples, stop) = (Arc::<Mutex<Vec<f32>>>::default(), Arc::default());
+        let (s, st) = (Arc::clone(&samples), Arc::clone(&stop));
         self.hold.change(|h| h.cues += 1);
         let thread = std::thread::Builder::new()
             .name("pf-riff-record".into())
-            .spawn(move || record_mix(&mix, &s, &m, &st));
+            .spawn(move || record_mix(&mix, &s, &st));
         match thread {
             Ok(t) => Some(Recording {
                 samples,
-                muted,
                 stop,
                 thread: Some(t),
                 hold: self.hold.clone(),
