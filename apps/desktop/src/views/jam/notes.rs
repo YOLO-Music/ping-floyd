@@ -134,6 +134,8 @@ impl JamView {
         }
         let op = match std::mem::take(&mut self.nt.mode) {
             mode @ (Mode::New | Mode::At(..)) => {
+                // a spot picked on the ruler stays there: only N and the region's menu pin a note to the region
+                let picked_spot = matches!(mode, Mode::At(..));
                 // where it was asked for, else the cycle's range when it is on, else the playhead
                 let (at, len) = match (mode, self.cycle.filter(|_| self.cycle_on)) {
                     (Mode::At(at, len), _) => (at, len),
@@ -143,7 +145,7 @@ impl JamView {
                 let at = at.max(0.0).round();
                 let mut op = json!({ "do": "comment", "at": at, "text": text });
                 // one selected region: the note belongs to it, and travels with it (its `at` counts from the start)
-                if let Some((track, clip, start, length)) = self.anchor() {
+                if let Some((track, clip, start, length)) = self.anchor().filter(|_| !picked_spot) {
                     let at = if (start..start + length).contains(&at) {
                         at
                     } else {
@@ -303,7 +305,9 @@ impl JamView {
             tools = tools.child(
                 btn(format!("jam-note-{i}-del"), "Delete", "Delete your note").on_click(cx.listener(
                     move |s, _, _, cx| {
-                        s.ask = Some(super::Ask::Note(xid.clone()));
+                        s.ask = Some(super::Ask::Note(
+                            s.asked(json!({ "do": "comment", "comment": xid.clone(), "del": true })),
+                        ));
                         cx.notify();
                     },
                 )),

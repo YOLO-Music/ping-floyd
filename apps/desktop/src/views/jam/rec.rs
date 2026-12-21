@@ -242,6 +242,16 @@ impl JamView {
         })
     }
 
+    /// Drops arms on tracks the song no longer has: Record would ask for their lock each time.
+    pub(super) fn prune_arms(&mut self) {
+        let Some(s) = self.song.clone() else { return };
+        let n = self.rec.arms.len();
+        (self.rec.arms).retain(|(_, t)| t.as_ref().is_none_or(|t| s.tracks.iter().any(|k| &k.id == t)));
+        if self.rec.arms.len() != n {
+            self.rec_save();
+        }
+    }
+
     /// The armed strips as (engine place, key, track); arms whose strip is gone are left out.
     fn armed(&self) -> Vec<(usize, String, Option<Value>)> {
         let strips = self.player.strips();
