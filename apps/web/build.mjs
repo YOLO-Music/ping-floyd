@@ -14,7 +14,7 @@ const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: 'inherit'
 run('cargo', ['build', '--profile', 'wasm', '-p', 'pf-wasm', '--target', 'wasm32-unknown-unknown']);
 run(process.env.WASM_BINDGEN ?? 'wasm-bindgen', [
   '--target', 'web', '--no-typescript', '--out-dir', path.join(here, 'src/pkg'),
-  path.join(root, 'target/wasm32-unknown-unknown/wasm/pf_wasm.wasm')
+  path.resolve(root, process.env.CARGO_TARGET_DIR ?? 'target', 'wasm32-unknown-unknown/wasm/pf_wasm.wasm')
 ]);
 // wasm-opt (binaryen) shrinks it further where the machine has it
 try {

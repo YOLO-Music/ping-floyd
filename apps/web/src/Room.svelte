@@ -3,7 +3,9 @@
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
   import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
-  import { ui, joinVoice } from './page.svelte.js';
+  import { ui, joinVoice, openEars } from './page.svelte.js';
+  import EarsPop from './EarsPop.svelte';
+  import PersonCard from './PersonCard.svelte';
   import { copyLink } from './clip.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
@@ -55,6 +57,15 @@
   const muted = (name) => nv.muted != null || nv.channels[name]?.muted != null;
   const roomMuted = $derived(ui.view.kind === 'channel' && muted(ui.view.name));
   const dm = $derived(ui.view.kind === 'dm' ? core.chat.dms.find((d) => d.with === ui.view.with) : null);
+
+  // a computer's main column is the call or the conversation: picking any conversation shows it
+  $effect(() => {
+    ui.view;
+    ui.call = false;
+  });
+  const calling = $derived(!ui.phone && ui.call && !!(here || ui.preview));
+  // its chat view keeps the call's controls in the sidebar; the call view docks them under the tiles
+  const side = $derived(!ui.phone && !!here && !calling);
 
   // a channel that's gone (or none picked yet): the first one
   let shownDm = null;
@@ -125,6 +136,7 @@
     if (here) send('setVoice', c);
     else ui.preview = c;
     ui.tab = 'voice';
+    ui.call = true;
     closeDrawer();
   }
   function switchRoom(r) {
@@ -201,6 +213,27 @@
   ];
 </script>
 
+{#snippet voiceBar(side)}
+      <div class="voice-bar" class:connecting class:side class:dock={calling} role="group" aria-label={connecting ? 'Voice, connecting' : 'Voice'}>
+        <button class="icon mute" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>
+        <button class="icon deafen" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}
+          ><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button
+        >
+        <button class="icon cam" aria-haspopup="dialog" aria-pressed={camera.on} aria-label="Camera" onclick={() => (cam = true)}><Icon name={camera.on ? 'video' : 'video-off'} /></button>
+        <button class="icon share-btn" class:live={share.on} class:dot={core.room.call.shares.length > 0} aria-haspopup="dialog" aria-pressed={share.on} aria-label="Screen share" onclick={() => (sharing = true)}
+          ><Icon name={share.on ? 'monitor-up' : 'monitor'} /></button
+        >
+        <button class="icon mixer-btn" aria-haspopup="dialog" aria-label="Mixer" onclick={() => (mixer = true)}><Icon name="sliders-horizontal" /></button>
+        <button class="icon board-btn" aria-haspopup="dialog" aria-label="Soundboard" onclick={() => (board = true)}><Icon name="audio-lines" /></button>
+        {#if iphone}
+          <!-- iPhone: the loudspeaker (pressed, the default) or the earpiece -->
+          <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
+        {/if}
+        <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}><Icon name="phone-down" /></button>
+        {#if side}<span class="voice-status">🔊 {here}</span><span class="me-name">{self.name}</span>{/if}
+      </div>
+{/snippet}
+
 <div class="app" style:height>
   {#if ui.phone && ui.drawer}<div class="scrim drawer-scrim" onclick={closeDrawer} role="presentation"></div>{/if}
   <div class="drawer" class:open={ui.drawer} bind:this={drawer} inert={ui.phone && !ui.drawer} aria-label="Rooms and channels">
@@ -250,15 +283,22 @@
           <li>
             <button class="chan voice-chan" class:here={here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}>🔊 {c}</button>
             <ul class="in-voice-list">
-              {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}<li>{m.name}{#if !m.isMe}<Delay id={m.id} />{/if}<LiveTag member={m} /></li>{/each}
+              {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}
+                <li>
+                  {#if m.isMe}{m.name}{:else}<button class="voice-row" aria-haspopup="dialog" onclick={(e) => openEars(m, e.currentTarget)}>{m.name}</button><Delay id={m.id} />{/if}
+                  {#if !m.isMe && m.ears.muted}<span class="ears-muted" role="img" aria-label="Muted for you" title="Muted for you"><Icon name="volume-x" /></span>{/if}
+                  <LiveTag member={m} />
+                </li>
+              {/each}
             </ul>
           </li>
         {/each}
       </ul>
+      {#if side}{@render voiceBar(true)}{/if}
     </aside>
   </div>
 
-  <div class="behind" inert={ui.phone && ui.drawer}>
+  <div class="behind" class:calling inert={ui.phone && ui.drawer}>
     <header class="top">
       {#if ui.phone}
         <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}>☰</button>
@@ -274,35 +314,17 @@
     <main class="main">
       <!-- one Chat per conversation: its scroll, reply and edit never carry over to another -->
       {#if ui.phone && ui.tab === 'chat' && here}<ShareStage compact />{/if}
-      {#if !ui.phone || ui.tab === 'chat'}{#key ui.view.kind === 'dm' ? `dm:${ui.view.with}` : `#${ui.view.name}`}<Chat />{/key}{/if}
+      {#if ui.phone ? ui.tab === 'chat' : !calling}{#key ui.view.kind === 'dm' ? `dm:${ui.view.with}` : `#${ui.view.name}`}<Chat />{/key}{/if}
       {#if ui.phone && ui.tab === 'voice'}<Voice />{/if}
-      {#if !ui.phone && (here || ui.preview)}<div class="voice-pane"><Voice /></div>{/if}
+      {#if calling}<Voice />{/if}
       {#if ui.phone && ui.tab === 'jams'}
         <Jams />
       {/if}
       {#if ui.phone && ui.tab === 'people'}<People />{/if}
     </main>
-    {#if !ui.phone}<aside class="members"><People /></aside>{/if}
+    {#if !ui.phone && !calling}<aside class="members"><People /></aside>{/if}
 
-    {#if here}
-      <div class="voice-bar" class:connecting role="group" aria-label={connecting ? 'Voice, connecting' : 'Voice'}>
-        <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>
-        <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}
-          ><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button
-        >
-        <button class="icon cam" aria-haspopup="dialog" aria-pressed={camera.on} aria-label="Camera" onclick={() => (cam = true)}><Icon name={camera.on ? 'video' : 'video-off'} /></button>
-        <button class="icon share-btn" class:live={share.on} class:dot={core.room.call.shares.length > 0} aria-haspopup="dialog" aria-pressed={share.on} aria-label="Screen share" onclick={() => (sharing = true)}
-          ><Icon name={share.on ? 'monitor-up' : 'monitor'} /></button
-        >
-        <button class="icon mixer-btn" aria-haspopup="dialog" aria-label="Mixer" onclick={() => (mixer = true)}><Icon name="sliders-horizontal" /></button>
-        <button class="icon board-btn" aria-haspopup="dialog" aria-label="Soundboard" onclick={() => (board = true)}><Icon name="audio-lines" /></button>
-        {#if iphone}
-          <!-- iPhone: the loudspeaker (pressed, the default) or the earpiece -->
-          <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
-        {/if}
-        <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}><Icon name="phone-down" /></button>
-      </div>
-    {/if}
+    {#if here && !side}{@render voiceBar(false)}{/if}
 
     {#if ui.phone}
       <nav class="tabs" aria-label="Sections">
@@ -327,6 +349,9 @@
 {#if cam}
   <Camera onclose={() => (cam = false)} />
 {/if}
+
+<EarsPop />
+{#if ui.card}<PersonCard />{/if}
 
 <Cues />
 <AutoLevel />

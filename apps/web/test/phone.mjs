@@ -4,7 +4,7 @@
 // 9581 plus PF_PORT_OFFSET. NO_BUILD=1 reuses apps/web/dist; CHROME: Chrome's path if it isn't in the usual place;
 // SHOTS=<dir> saves phone-size screenshots of the sign-in screens there.
 // Ported checks (parity.md "The web app" and "Phones"): the names are today's web-e2e ones where there is one.
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -32,11 +32,14 @@ if (!process.env.NO_BUILD) execFileSync(process.execPath, [path.join(ROOT, 'apps
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-web-'));
 const kids = [];
 const start = (cmd, args, opts = {}) => {
-  const p = spawn(cmd, args, { detached: true, stdio: 'ignore', ...opts });
+  // Windows has no npx to spawn and no process groups: wrangler runs under node, and stop() takes its tree by PID
+  if (cmd === 'npx') [cmd, args] = [process.execPath, [path.join(ROOT, 'server/node_modules/wrangler/bin/wrangler.js'), ...args.slice(1)]];
+  const p = spawn(cmd, args, { detached: process.platform !== 'win32', stdio: 'ignore', ...opts });
   kids.push(p);
   return p;
 };
 const stop = (p) => {
+  if (process.platform === 'win32') return void (p.exitCode === null && spawnSync('taskkill', ['/pid', `${p.pid}`, '/t', '/f'], { stdio: 'ignore' }));
   try {
     process.kill(-p.pid, 'SIGTERM'); // the whole group: npx, wrangler and workerd
   } catch {}
@@ -339,11 +342,34 @@ try {
   check("the voice list and the call tile show a friend's delay with bars", await b.until(`return /^\\d+ ms$/.test($('.in-voice-list .delay')?.textContent.trim() ?? '') && !!$('.tile .delay .bars')`, 15000), await b.evaluate(`return $('.in-voice-list')?.textContent ?? ''`));
   check("the delay's tooltip splits it into RTT/2, buffer and packet", await b.evaluate(`return /^\\d+ ms \\(RTT\\/2 \\d+ \\+ buffer 0 \\+ packet 10\\)$/.test($('.tile .delay').title)`), await b.evaluate(`return $('.tile .delay')?.title`));
   await sleep(5000);
+  // a computer in a call: the call view (no chat, no member list), the controls docked under 16:9 tiles that all fit
+  check('computer in a call: the call view has no chat and no member list, the dock under the tiles', await b.evaluate(`return !$('.composer') && !$('.members') && !!$('.voice-bar.dock') && $('.voice-bar').getBoundingClientRect().top >= $('.call .grid').getBoundingClientRect().bottom - 1`));
+  check('call grid: 16:9 tiles, all in view, as big as fit', await b.until(`const g = $('.call .grid').getBoundingClientRect(); const t = $$('.tile').map((x) => x.getBoundingClientRect()); return t.every((r) => Math.abs(r.width / r.height - 16 / 9) < 0.05 && r.width > 200 && r.right <= g.right + 1 && r.bottom <= g.bottom + 1)`), await b.evaluate(`return $$('.tile').map((x) => x.getBoundingClientRect().width + 'x' + x.getBoundingClientRect().height).join()`));
+  const chatView = () => b.evaluate(`$('.sidebar .chan').click()`).then(() => b.until(`return !!$('.members')`));
+  const callView = () => b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`).then(() => b.until(`return !!$('.call')`));
+  await chatView();
+  check('computer chat view: chat and members, the controls in the sidebar with your name, no dock', await b.until(`return !!$('.composer') && !!$('.sidebar .voice-bar.side .me-name') && !$('.voice-bar.dock') && !$('.call')`));
+  await b.evaluate(`$('.in-voice-list .voice-row').click()`);
+  check('quick popover from a voice row: beside the click, the Voice fader and a live meter of what they send', (await b.until(`const d = $('dialog.sheet'); return d?.getAttribute('aria-label') === "ann's volume" && d.getBoundingClientRect().left < 500`)) && (await b.until(`return parseFloat($('.ear-meter i').style.width) > 0`, 8000)), await b.evaluate(`return $('dialog.sheet')?.getBoundingClientRect().left + ' ' + $('.ear-meter i')?.style.width`));
+  await b.evaluate(`$('.ears button').click()`);
+  await b.key('Escape');
+  check('the voice list shows a muted-for-you badge', await b.until(`return !$('.sheet') && !!$('.in-voice-list .ears-muted')`));
+  await b.evaluate(`$('.in-voice-list .voice-row').click()`);
+  await b.until(`return !!$('.sheet .profile')`);
+  await b.evaluate(`$('.ears button').click()`);
+  await b.evaluate(`$('.sheet .profile').click()`);
+  check("the popover's Profile opens the card, with Volume and Mute for me while they're in voice", await b.until(`return $('dialog.sheet')?.getAttribute('aria-label') === 'ann' && !!$('.person-card .ears input') && !!$('.person-card .ears button') && !$('.in-voice-list .ears-muted')`));
+  await b.key('Escape');
+  await b.until(`return !$('.sheet')`);
+  await callView();
+  check('the voice channel shows the call again', await b.evaluate(`return !$('.composer')`));
+  await chatView();
   await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
   check("the person card graphs a friend's delay over the last 2 minutes (low, avg, high); a local line has no jam tip", await b.until(`return !!$('.sheet .delay-graph svg polyline') && /^Last 2 min: low \\d+, avg \\d+, high \\d+ ms$/.test($('.delay-graph .hint').textContent) && !$('.jam-tip')`, 15000), await b.evaluate(`return $('.sheet')?.textContent ?? ''`));
   check('the card has no Ring for someone already in your channel', await b.evaluate(`return !$('.sheet .ring-btn')`));
   await b.key('Escape');
   await b.until(`return !$('.sheet')`);
+  await callView();
   // the camera (a fake device only): the dialog previews it, Turn on sends it; off, it goes
   const camDialog = async () => {
     await a.tap('.voice-bar .cam');
@@ -355,7 +381,15 @@ try {
   check('Camera: a resolution chip opens the preview again at that size (kept per device)', await a.until(`const v = $('dialog.sheet[aria-label=Camera] video'); return localStorage.camRes === '360' && !!v && v.videoWidth === 640 && v.videoHeight === 360`, 15000), await a.evaluate(`const v = $('dialog.sheet[aria-label=Camera] video'); return v ? v.videoWidth + 'x' + v.videoHeight : 'none'`));
   await a.tap('dialog.sheet[aria-label=Camera] .primary');
   check('Camera on: A shows its own preview, B receives the camera', (await a.until(`return !!$('.tile video.mine')`)) && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000)));
-  check('the camera button is a Lucide icon, pressed while on', await a.evaluate(`const c = $('.voice-bar .cam'); return c.getAttribute('aria-pressed') === 'true' && !!c.querySelector('svg')`));
+  check('call grid: a camera fills its tile', await b.evaluate(`const v = $('.tile video:not(.mine)'), r = v.getBoundingClientRect(), t = v.closest('.tile').getBoundingClientRect(); return Math.abs(r.width - t.width) < 2 && Math.abs(r.height - t.height) < 2`));
+  await chatView();
+  await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  check('the person card shows their camera, with Full screen', await b.until(`return !!$('.person-card .full') && $('.person-card video')?.videoWidth > 0`, 10000));
+  await b.key('Escape');
+  await b.until(`return !$('.sheet')`);
+  await callView();
+  await b.until(`return $('.tile video:not(.mine)')?.videoWidth > 0`, 10000);
+  check('the camera button is a Lucide icon, pressed while on',await a.evaluate(`const c = $('.voice-bar .cam'); return c.getAttribute('aria-pressed') === 'true' && !!c.querySelector('svg')`));
   // a live switch (Flip): the same tile and the same call, no renegotiation; a refusal puts the camera back
   await b.evaluate(`window.__tile = $('.tile video:not(.mine)'); window.__tile.dataset.kept = '1'; window.__t0 = window.__tile.currentTime`);
   const sdp0 = await a.evaluate(`return __pcs.find((p) => p.connectionState === 'connected').localDescription.sdp`);
@@ -586,8 +620,8 @@ try {
   // the volume sheet (My ears) on the computer: ann's tile
   await b.evaluate(`$$('.tile-body').find((t) => t.textContent.includes('ann')).click()`);
   check("a friend's tile opens their volume sheet", await b.until(`return $('dialog.sheet')?.getAttribute('aria-label') === "ann's volume"`));
-  await b.evaluate(`const r = $('.ears input[type=range]'); r.value = 40; r.dispatchEvent(new Event('input', { bubbles: true }))`);
-  check('the volume sheet sets their playback volume', await b.until(`return Math.abs($('audio').volume - 0.4) < 1e-6 && $('.ears output').textContent === '40%'`));
+  await b.evaluate(`const r = $('.ears input[type=range]'); r.value = -8; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check('the volume sheet sets their playback volume', await b.until(`return Math.abs($('audio').volume - 10 ** (-8 / 20)) < 1e-6 && $('.ears output').textContent === '-8.0 dB'`));
   await b.evaluate(`$('.ears button').click()`);
   check('Mute for me silences them, for me only', await b.until(`return $('audio').muted && $$('.tile-body').some((t) => t.textContent.includes('muted for you'))`));
   check("…and leaves the friend's own call alone", (await flow(a)).sent > 50);
@@ -598,7 +632,7 @@ try {
   await b.evaluate(`$$('.voice-bar button')[1].click()`); // Deafen
   check('Deafen silences every friend', await b.until(`return $('audio').muted && $('audio').volume === 0 && $$('.voice-bar button')[1].ariaPressed === 'true'`));
   await b.evaluate(`$$('.voice-bar button')[1].click()`);
-  check('Undeafen brings them back at your volume', await b.until(`return !$('audio').muted && Math.abs($('audio').volume - 0.4) < 1e-6`));
+  check('Undeafen brings them back at your volume', await b.until(`return !$('audio').muted && Math.abs($('audio').volume - 10 ** (-8 / 20)) < 1e-6`));
   // Settings > Microphone while in the call: the sent track is swapped live (replaceTrack), the voice keeps flowing
   const senderId = `const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.getSenders().find((x) => x.track?.kind === 'audio').track.id`;
   const wasTrack = await a.evaluate(senderId);
@@ -763,6 +797,7 @@ try {
   await b.until(`return !!$('.voice-card.picked .join-voice')`);
   await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
   await b.until(`return !!$('.voice-bar')`);
+  await chatView();
   await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
   check('Ring: the card offers Ring while you are in voice and they are not in your channel', await b.until(`return !!$('.sheet .ring-btn') && !$('.sheet .ring-btn').disabled`));
   const oscRing = await a.evaluate(`return __oscn`);
@@ -771,7 +806,7 @@ try {
   check('Ring while away: a silent system notification through the service worker', await a.until(`return __notes.some((n) => /bob is ringing you/.test(n.title) && n.silent === true && n.viaSW === true && /Join them in/.test(n.body))`), await a.evaluate(`return JSON.stringify(__notes.slice(-2))`));
   check('Ring limits: the Ring button waits (Ringing…) so one friend is not rung twice in 30 s', await b.until(`return $('.sheet .ring-btn').disabled && /Ringing/.test($('.sheet .ring-btn').textContent)`));
   await a.tap('dialog.sheet[aria-label=Ring] .primary');
-  check("Ring: Join puts her in the caller's voice channel and stops the ring", (await a.until(`return !$('dialog.sheet[aria-label=Ring]') && !!$('.voice-bar')`, 15000)) && (await b.until(`return $$('.tile').length === 2`, 15000)));
+  check("Ring: Join puts her in the caller's voice channel and stops the ring", (await a.until(`return !$('dialog.sheet[aria-label=Ring]') && !!$('.voice-bar')`, 15000)) && (await b.until(`return $$('.in-voice-list li').length === 2`, 15000)));
   await b.key('Escape');
   await b.evaluate(`$('.voice-bar .leave').click()`);
   await a.until(`return !!$('.waiting')`, 15000);
@@ -1608,6 +1643,8 @@ try {
   failed++;
   console.log(`FAIL  ${e.stack}`, errors.join(' | '));
 } finally {
+  // Windows: Chrome's launcher hands over to another process, so only Chrome itself can take its tree down
+  await Promise.race([browser('Browser.close'), sleep(5000)]);
   cleanup();
   await sleep(1000);
   fs.rmSync(tmp, { recursive: true, force: true });

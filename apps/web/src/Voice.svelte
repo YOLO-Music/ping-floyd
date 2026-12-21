@@ -1,7 +1,7 @@
 <script>
   // The Voice tab. Out of a call: a card per voice channel with who's in it and Join (the one picked in the drawer
   // focused). In a call: who's in it and the controls.
-  // A friend's tile opens their volume sheet (My ears): your own mix of them, kept by their name.
+  // A friend's tile opens the quick popover: your own mix of them.
   import { tick } from 'svelte';
   import { fade } from 'svelte/transition';
   import { core, send, myVoice, camera, myCamera, cameraOf, switchCamera, phoneCamera, lossHint, linkStats } from './core.svelte.js';
@@ -10,7 +10,7 @@
   import LiveTag from './LiveTag.svelte';
   import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
-  import { ui, joinVoice } from './page.svelte.js';
+  import { ui, joinVoice, openEars } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import { copyLink } from './clip.js';
   import Sheet from './Sheet.svelte';
@@ -18,9 +18,28 @@
   const here = $derived(myVoice());
   const inChannel = (c) => core.people.members.filter((m) => m.voice === c);
   let menu = $state(null);
-  let ears = $state(null); // the friend whose volume sheet is open (their id)
-  const friend = $derived(ears === null ? null : core.people.members.find((m) => m.id === ears));
-  const setEars = (m, change) => send('setEars', { name: m.name, ears: { ...m.ears, ...change } });
+
+  // The columns that give the biggest tiles that all fit (today's fitGrid): 16:9 on a computer, square on a phone (wider
+  // for one or two, so no side gutters). While someone shares, the tiles are a strip instead.
+  const fit = (g) => {
+    const n = inChannel(here).length;
+    const measure = () => {
+      const ar = !ui.phone ? 16 / 9 : n <= 2 ? 1.15 : 1;
+      let best = 0,
+        cols = 1;
+      for (let c = 1; c <= n; c++) {
+        const rows = Math.ceil(n / c);
+        const w = Math.min((g.clientWidth - 8 * (c - 1)) / c, ((g.clientHeight - 8 * (rows - 1)) / rows) * ar);
+        if (w > best) (best = w), (cols = c);
+      }
+      g.style.setProperty('--cols', cols);
+      g.style.setProperty('--tile-w', `${Math.floor(Math.max(best, 120))}px`);
+      g.style.setProperty('--ar', ar);
+    };
+    const seen = new ResizeObserver(measure);
+    seen.observe(g);
+    return () => seen.disconnect();
+  };
 
   // a friend whose call isn't up yet (pf-wasm's calls say who is: CallVm.up)
   const connecting = (m) => !m.isMe && !m.ghost && !core.room.call.up.includes(m.id);
@@ -64,7 +83,7 @@
   <section class="call" class:sharing={core.room.call.shares.length > 0} class:alone={!inChannel(here).some((m) => !m.isMe)} aria-label={`In ${here}`}>
     <ShareStage />
     {#if !inChannel(here).some((m) => !m.isMe)}<p class="empty waiting" role="status">Waiting for friends to join…</p>{/if}
-    <ul class="grid">
+    <ul class="grid" {@attach fit}>
       {#each inChannel(here) as m (m.id)}
         <li class="tile" class:ghost={m.ghost || connecting(m)} style:--tc={colorOf(m)} transition:fade={{ duration: 200 }}>
           {#if m.isMe}
@@ -73,7 +92,7 @@
               <button class="icon flip" aria-label="Flip camera" onclick={() => switchCamera({ facing: camera.facing === 'user' ? 'environment' : 'user', device: '' })}><Icon name="switch-camera" /></button>
             {/if}
           {:else}
-            <button class="tile-body" aria-haspopup="dialog" onclick={() => (ears = m.id)}>{@render face(m)}</button>
+            <button class="tile-body" aria-haspopup="dialog" onclick={(e) => openEars(m, e.currentTarget)}>{@render face(m)}</button>
           {/if}
         </li>
       {/each}
@@ -96,19 +115,6 @@
       <li class="empty">This room has no voice channels.</li>
     {/each}
   </ul>
-{/if}
-
-{#if friend}
-  <!-- shortcut: their voice only, linear; today's sheet also has their instrument while they send one, in dB -->
-  <Sheet label={`${friend.name}'s volume`} onclose={() => (ears = null)}>
-    <div class="ears">
-      <label>
-        Volume <output>{Math.round(friend.ears.volume * 100)}%</output>
-        <input type="range" min="0" max="100" value={Math.round(friend.ears.volume * 100)} oninput={(e) => setEars(friend, { volume: e.currentTarget.value / 100, muted: false })} />
-      </label>
-      <button aria-pressed={friend.ears.muted} onclick={() => setEars(friend, { muted: !friend.ears.muted })}>{friend.ears.muted ? 'Unmute for me' : 'Mute for me'}</button>
-    </div>
-  </Sheet>
 {/if}
 
 {#if menu}
