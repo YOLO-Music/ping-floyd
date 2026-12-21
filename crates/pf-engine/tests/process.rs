@@ -2276,7 +2276,14 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     let mut off = one("abort");
     off.slots[0].as_mut().unwrap().bypass = true;
     client.send(&Request::Strips {
-        strips: vec![one("echo"), one("abort"), one("hang-audio"), one("no-such"), off],
+        strips: vec![
+            one("echo"),
+            one("abort"),
+            one("hang-audio"),
+            one("no-such"),
+            off,
+            one("late"),
+        ],
     });
     let pid = client.engine_pid();
     let jam = client.jam();
@@ -2294,6 +2301,11 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     assert_eq!((l[14_799], r[14_799]), (0.75, -0.25));
     let [l, _] = run(0, 0, &never).unwrap().unwrap();
     assert_eq!(l.len(), 10_000, "no tail (a Cycle)");
+
+    // its latency came only while it ran: set up again and run again, in time from the start
+    let step = [(0..10_000).map(|i| i as f32).collect::<Vec<f32>>(), vec![0.0; 10_000]];
+    let [l, _] = (jam.rack(5).unwrap().render(&step, 0, &dir, &never)).unwrap().unwrap();
+    assert_eq!((l.len(), l[0], l[100]), (10_000, 64.0, 164.0));
 
     assert_eq!(run(1, 0, &never).unwrap_err(), "a plug-in crashed");
     assert!(run(3, 0, &never).unwrap_err().starts_with("no-such won't load"));

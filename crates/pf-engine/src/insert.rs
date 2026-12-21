@@ -253,6 +253,7 @@ pub(crate) struct TestInstance {
     class: String,
     latency: u32,
     asked: bool,
+    loaded: std::time::Instant,
 }
 
 impl TestInstance {
@@ -270,7 +271,7 @@ impl TestInstance {
                 }
             }
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
-            "abort" | "echo" | "latency" | "hang-audio" | "hang-editor" | "modal" => {}
+            "abort" | "echo" | "latency" | "late" | "hang-audio" | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -281,6 +282,7 @@ impl TestInstance {
             class: class.into(),
             latency,
             asked: false,
+            loaded: std::time::Instant::now(),
         })
     }
 }
@@ -295,14 +297,20 @@ impl Instance for TestInstance {
                 pos: 0,
                 _token: token,
             }),
-            _ => Box::new(TestPass {
+            class => Box::new(TestPass {
                 latency: self.latency as usize,
+                slow: class == "late" && self.latency == 0,
                 _token: token,
             }),
         })
     }
 
     fn needs_reactivation(&mut self) -> bool {
+        // a model that takes longer to load than an Export waits: its latency comes once the render runs
+        if self.class == "late" && self.latency == 0 && self.loaded.elapsed().as_millis() > 1_200 {
+            self.latency = 64;
+            return true;
+        }
         std::mem::take(&mut self.asked)
     }
 
@@ -335,11 +343,17 @@ impl Instance for TestInstance {
 /// Test-only: passes audio through, reporting a latency.
 struct TestPass {
     latency: usize,
+    /// Takes its time over each block.
+    slow: bool,
     _token: Arc<()>,
 }
 
 impl Insert for TestPass {
-    fn process(&mut self, _audio: &mut Planar<'_>) {}
+    fn process(&mut self, _audio: &mut Planar<'_>) {
+        if self.slow {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
 
     fn latency_frames(&self) -> usize {
         self.latency

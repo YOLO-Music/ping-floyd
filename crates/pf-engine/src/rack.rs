@@ -28,6 +28,8 @@ const SILENT: f32 = 3.2e-5;
 /// How long the plug-ins get to finish loading in the background (an amp's model) before the first block.
 /// shortcut: a fixed time; one that loads longer renders its first blocks without its model.
 const SETTLE: Duration = Duration::from_secs(1);
+/// How often a rack is set up and run again because a plug-in's latency changed while it ran.
+const TURNS: usize = 3;
 /// Bytes of a frame.
 const FRAME: usize = 8;
 
@@ -183,20 +185,42 @@ pub(crate) fn child(told: &Path, test_inserts: bool) -> Result<(), Error> {
 
 fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
     let mut instances: Vec<Box<dyn Instance>> = Vec::new();
-    let mut chain = Vec::new();
     for slot in &task.slots {
-        let failed = |e: String| format!("{} won't load: {e}", slot.name);
-        let mut i = crate::host::load(&slot.insert, test_inserts).map_err(failed)?;
+        let mut i =
+            crate::host::load(&slot.insert, test_inserts).map_err(|e| format!("{} won't load: {e}", slot.name))?;
         i.offline();
-        chain.push(i.activate(Arc::new(())).map_err(failed)?);
         instances.push(i);
+    }
+    let mut last = None;
+    for _ in 0..TURNS {
+        let chain = set_up(&mut instances, &task.slots)?;
+        let latency: usize = chain.iter().map(|i| i.latency_frames()).sum();
+        if last.replace(latency) == Some(latency) {
+            break; // it asked, but nothing moved: what came out is in time
+        }
+        run_through(task, chain)?;
+        // one whose latency changed after all (a model that loaded late): the whole file came out of time
+        let asked = (instances.iter_mut()).fold(false, |asked, i| i.needs_reactivation() || asked);
+        if !asked {
+            break;
+        }
+    }
+    std::fs::rename(part(&task.out), &task.out).map_err(|e| e.to_string())
+}
+
+/// Every plug-in's processor, once they had their time to load.
+fn set_up(instances: &mut [Box<dyn Instance>], slots: &[SlotSpec]) -> Result<Vec<Box<dyn Insert>>, String> {
+    let mut chain = Vec::new();
+    for (i, slot) in instances.iter_mut().zip(slots) {
+        let made = i.activate(Arc::new(()));
+        chain.push(made.map_err(|e| format!("{} won't start: {e}", slot.name))?);
     }
     let until = Instant::now() + SETTLE;
     while Instant::now() < until {
         os::pump_windows();
         std::thread::sleep(Duration::from_millis(5));
     }
-    for ((i, slot), insert) in instances.iter_mut().zip(&task.slots).zip(&mut chain) {
+    for ((i, slot), insert) in instances.iter_mut().zip(slots).zip(&mut chain) {
         if i.needs_reactivation() {
             // set up again, as live (its latency changed once it had loaded); its processor goes first
             *insert = Box::new(crate::insert::Silent);
@@ -205,16 +229,18 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
                 .map_err(|e| format!("{} won't start: {e}", slot.name))?;
         }
     }
+    Ok(chain)
+}
+
+/// The source through `chain`, into the output's `.part`.
+fn run_through(task: &Task, mut chain: Vec<Box<dyn Insert>>) -> Result<(), String> {
     let (source, out, tail) = (task.source.clone(), task.out.clone(), task.tail);
     let render = std::thread::spawn(move || -> std::io::Result<()> {
-        let to = part(&out);
-        let mut w = BufWriter::new(File::create(&to)?);
+        let mut w = BufWriter::new(File::create(part(&out))?);
         let keep = stream(&mut BufReader::new(File::open(source)?), &mut w, tail, &mut chain)?;
         drop(chain); // the processors before their instances
         let file = w.into_inner().map_err(std::io::IntoInnerError::into_error)?;
-        file.set_len(keep * FRAME as u64)?;
-        drop(file);
-        std::fs::rename(&to, &out)
+        file.set_len(keep * FRAME as u64)
     });
     while !render.is_finished() {
         os::pump_windows(); // a plug-in may wait for its main thread
