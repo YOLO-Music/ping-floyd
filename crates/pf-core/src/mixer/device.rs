@@ -275,12 +275,12 @@ impl Mixer {
     }
 
     /// Its device isn't connected: known by name, and not in the list (an empty one says nothing). One on the
-    /// system's default isn't while there's any input.
+    /// system's default, or not picked yet, is only while there's no input at all.
     pub(super) fn missing(&self, s: &super::Strip) -> bool {
+        let named = s.input.label.as_ref().is_some_and(|l| !l.is_empty()) && !follows_default(&s.input);
         s.aux().is_none()
-            && s.input.label.as_ref().is_some_and(|l| !l.is_empty())
-            && !follows_default(&s.input)
-            && self.listed().iter().any(|d| d.inputs > 0)
+            && !self.listed().is_empty()
+            && (named || !self.listed().iter().any(|d| d.inputs > 0))
             && self.strip_device(s).is_none()
     }
 

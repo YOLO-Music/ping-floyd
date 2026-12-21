@@ -2539,6 +2539,10 @@ fn an_unplugged_mic_keeps_its_place_and_comes_back() {
     // both gone: the output alone, so friends are still heard
     let out = m.apply(C::Devices(vec![mic("web", "Webcam")]), &st);
     assert_eq!(opened(&out), Some((String::new(), 0)), "{out:?}");
+    // the same with no other mic at all, only speakers
+    m.apply(C::Devices(vec![mic("y1", yeti)]), &st);
+    let out = m.apply(C::Devices(vec![device("spk", 0, 2, None)]), &st);
+    assert_eq!(opened(&out), Some((String::new(), 0)), "{out:?}");
     // back on another port
     let again = "Analogue 1 + 2 (2- Scarlett Solo USB)";
     let out = m.apply(C::Devices(vec![mic("s2", again), mic("y2", yeti)]), &st);
