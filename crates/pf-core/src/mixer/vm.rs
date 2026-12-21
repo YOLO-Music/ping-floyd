@@ -71,6 +71,10 @@ pub struct StripVm {
     pub track: Track,
     /// `Voice track` or `Instrument track`.
     pub track_text: String,
+    /// The only input and a plain mic: no fader of its own, its Mute is the call's.
+    pub lone: bool,
+    /// Why Hear should be off, on a DAW strip with it on.
+    pub hear_warning: Option<String>,
     pub fader_db: f32,
     pub fader_max_db: f32,
     pub fader_text: String,
@@ -177,6 +181,8 @@ pub struct MixerVm {
     pub plugins: Vec<Plugin>,
     /// Add input is off at the engine's strip limit.
     pub can_add: bool,
+    /// Add input's likely choice, focused so Enter adds it, by the device the strips run on.
+    pub add_guess: AddGuess,
     /// The device picker: every input device the engine listed, the one the strips run on lit.
     pub devices: Vec<DeviceChoiceVm>,
     /// Instead of the chips: still looking, or none listed.
@@ -207,6 +213,15 @@ pub struct MixerVm {
     pub can_play_all: bool,
     /// The instrument track carries something (a Low latency strip or the track bus sends): the call sends it.
     pub instrument_sends: bool,
+}
+
+/// What Add input is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AddGuess {
+    #[default]
+    Voice,
+    Instrument,
+    Daw,
 }
 
 impl Revised for MixerVm {
@@ -284,7 +299,7 @@ impl Mixer {
             .enumerate()
             .map(|(i, s)| self.strip_vm(i, s, max, count))
             .collect();
-        let instrument_strips = strips.iter().filter(|s| s.low_latency).count();
+        let instrument_strips = strips.iter().filter(|s| s.track == Track::Instrument).count();
         let (devices, devices_text) = self.devices_vm();
         let (scenes, presets) = self.scenes_vm();
         MixerVm {
@@ -298,7 +313,7 @@ impl Mixer {
                 },
                 voice_strips: count - instrument_strips,
                 instrument_strips,
-                fader_note: if instrument_strips > 0 {
+                fader_note: if strips.iter().any(|s| s.low_latency) {
                     "Faders reach +18 dB while a Low latency strip is in the mix".into()
                 } else {
                     "Faders reach +6 dB".into()
@@ -326,6 +341,11 @@ impl Mixer {
                 p
             },
             can_add: count < super::MAX_STRIPS,
+            add_guess: match self.current_device() {
+                Some(d) if super::device::is_cable(&d.name) => AddGuess::Daw,
+                Some(d) if super::device::is_interface(&d.name) => AddGuess::Instrument,
+                _ => AddGuess::Voice,
+            },
             cable_links: self.devices.is_some()
                 && !self
                     .listed()
@@ -389,11 +409,36 @@ impl Mixer {
         }
     }
 
+    /// A DAW strip's Hear turned on anyway: its cable's other end is the output (it feeds back), or the DAW
+    /// already plays on this device (heard twice).
+    fn hear_warning(&self, s: &Strip) -> Option<String> {
+        if !s.daw() || !s.listen {
+            return None;
+        }
+        let Some(super::AuxSource::Device(cable)) = s.aux() else {
+            return Some("Heard twice? Your DAW already plays here: turn Hear off".into());
+        };
+        let list = self.listed();
+        let name = &list.iter().find(|d| d.id == cable)?.name;
+        // "CABLE Output" plays what goes into "CABLE Input"; BlackHole has one name for both ends
+        let end = name
+            .split(" (")
+            .next()?
+            .to_lowercase()
+            .replace("cable output", "cable input");
+        let out = (self.output_device())
+            .and_then(|id| list.iter().find(|d| d.id == id))
+            .or_else(|| list.iter().find(|d| d.default_output))?;
+        (out.name.to_lowercase().contains(&end)).then(|| "Feeds back: turn Hear off".into())
+    }
+
+    #[allow(clippy::too_many_lines)] // one strip's view, field by field
     fn strip_vm(&self, i: usize, s: &Strip, max: f32, count: usize) -> StripVm {
         let number = i + 1;
         let low = s.low_latency();
         let name = s.input.name.clone().unwrap_or_else(|| match &s.input.app {
             Some(app) => app.clone(),
+            None if s.vocal() => "Vocal".into(),
             None if low => "Instrument".into(),
             None if s.daw() => "DAW".into(),
             None => "Voice".into(),
@@ -428,8 +473,10 @@ impl Mixer {
             can_low_latency: s.input.app.is_none() && !s.daw(),
             daw: s.daw(),
             cable: matches!(s.aux(), Some(super::AuxSource::Device(_))),
-            track: if low { Track::Instrument } else { Track::Voice },
-            track_text: if low { "Instrument track" } else { "Voice track" }.into(),
+            track: if self.on_instrument(s) { Track::Instrument } else { Track::Voice },
+            track_text: if self.on_instrument(s) { "Instrument track" } else { "Voice track" }.into(),
+            lone: self.lone_plain(),
+            hear_warning: self.hear_warning(s),
             fader_db,
             fader_max_db: max,
             fader_text: db_text(fader_db),

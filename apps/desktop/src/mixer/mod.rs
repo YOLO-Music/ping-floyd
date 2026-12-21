@@ -24,7 +24,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
     WindowOptions, div, point, px, rgb, size,
 };
-use pf_core::{MixerCommand, MixerVm, SlotAt, StripId};
+use pf_core::{AddGuess, MixerCommand, MixerVm, SlotAt, StripId};
 use tokio::sync::{mpsc, watch};
 
 use self::engine::Engine;
@@ -156,6 +156,11 @@ pub struct MixerWindow {
     scenes: Option<scenes::Scenes>,
     /// Save a strip preset with its fader, pan, name and colour.
     pub(crate) looks: bool,
+    /// The open strip settings show their ⋯ menu: presets and Reset strip.
+    pub(crate) more: bool,
+    /// The Low latency strip whose Reset was pressed once.
+    pub(crate) resetting: Option<StripId>,
+    device_said: Option<String>,
     /// What was last said for screen readers (a strip move, a clip).
     moved: Option<String>,
     /// The same words for the OS to speak.
@@ -290,6 +295,9 @@ impl MixerWindow {
     fn new(w: MixerWiring, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut vm = w.vm;
         let first = vm.borrow_and_update().clone();
+        // what is already wrong when the window opens is said too
+        let mut device_said = None;
+        let already = news(&MixerVm::default(), &first, &mut device_said);
         cx.spawn(async move |this, cx| {
             while vm.changed().await.is_ok() {
                 let v = vm.borrow_and_update().clone();
@@ -383,6 +391,9 @@ impl MixerWindow {
             adding_focus: FocusRule::new(cx),
             scenes_focus: FocusRule::new(cx),
             root: cx.focus_handle(),
+            device_said,
+            more: false,
+            resetting: None,
             shown: Shown::default(),
             add_focus: cx.focus_handle().tab_stop(true),
             edge: 0.0,
@@ -394,6 +405,9 @@ impl MixerWindow {
             mute_audio: w.mute_audio,
             song: song::Song::default(),
         };
+        if !already.is_empty() {
+            m.say(already.join(" "), cx);
+        }
         m.song_open();
         m.scan(false, cx); // the first scan: the TONE3000 link waits for it
         m
@@ -556,7 +570,7 @@ impl MixerWindow {
         {
             self.open = None;
         }
-        let news = news(&self.vm, &vm);
+        let news = news(&self.vm, &vm, &mut self.device_said);
         if !news.is_empty() {
             self.say(news.join(" "), cx);
         }
@@ -665,6 +679,8 @@ impl MixerWindow {
     pub(crate) fn toggle(&mut self, open: Open, cx: &mut Context<Self>) {
         self.open = (self.open != Some(open)).then_some(open);
         self.name = None;
+        self.more = false;
+        self.resetting = None;
         cx.notify();
     }
 }
@@ -674,11 +690,28 @@ fn runs_hot(input_db: f64, trim_db: f32) -> bool {
     input_db + f64::from(trim_db) > HOT_DB
 }
 
-/// The errors and warnings `new` shows that `old` didn't.
-fn news(old: &MixerVm, new: &MixerVm) -> Vec<String> {
+/// The errors and warnings `new` shows that `old` didn't. The device's problem moves with the lead strip and clears
+/// for each retry, so `device` keeps the last one said until the device runs without one.
+fn news(old: &MixerVm, new: &MixerVm, device: &mut Option<String>) -> Vec<String> {
     let mut out = Vec::new();
-    if new.engine_problem != old.engine_problem {
-        out.extend(new.engine_problem.clone());
+    for (was, now) in [
+        (&old.engine_problem, &new.engine_problem),
+        (&old.output_problem, &new.output_problem),
+    ] {
+        if now != was {
+            out.extend(now.clone());
+        }
+    }
+    let lead = new.strips.iter().find_map(|s| Some((s.number, s.device.as_ref()?)));
+    if let Some((n, d)) = lead {
+        match &d.problem {
+            Some(p) if device.as_ref() != Some(p) => {
+                out.push(format!("Input {n}: {p}"));
+                *device = Some(p.clone());
+            }
+            None if d.text.starts_with("Running") => *device = None,
+            _ => {}
+        }
     }
     for s in &new.strips {
         let was = old.strips.iter().find(|o| o.id == s.id);
@@ -687,10 +720,16 @@ fn news(old: &MixerVm, new: &MixerVm) -> Vec<String> {
         {
             out.push(format!("Input {}: {note}", s.number));
         }
-        if let Some(p) = s.device.as_ref().and_then(|d| d.problem.as_ref())
-            && was.and_then(|o| o.device.as_ref()?.problem.as_ref()) != Some(p)
+        // a plug-in that crashed or couldn't load
+        for (k, p) in s
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(k, x)| Some((k, x.problem.as_ref()?)))
         {
-            out.push(format!("Input {}: {p}", s.number));
+            if was.and_then(|o| o.slots.get(k)?.problem.as_ref()) != Some(p) {
+                out.push(format!("Input {} slot {}: {p}", s.number, k + 1));
+            }
         }
     }
     out
@@ -860,30 +899,49 @@ impl Render for MixerWindow {
                 .p_2()
                 .bg(rgb(pal().panel))
                 .child("What is it for?")
-                .child(
-                    chip("add-voice", "Add a voice input".into(), "Voice".into())
-                        .track_focus(&self.adding_focus.first) // the likely choice: Enter adds it
-                        .on_click(add_input(&this, false)),
+                .children(
+                    [
+                        (AddGuess::Voice, "add-voice", "Add a voice input", "Voice"),
+                        (
+                            AddGuess::Instrument,
+                            "add-instrument",
+                            "Add an instrument input, Low latency",
+                            "Instrument / Low latency",
+                        ),
+                        (
+                            AddGuess::Daw,
+                            "add-daw",
+                            "Add your DAW's output, as music",
+                            "DAW / Music",
+                        ),
+                    ]
+                    .map(|(kind, id, label, text)| {
+                        let c = chip(id, label.into(), text.into());
+                        // the likely choice has the focus: Enter adds it
+                        let c = if self.vm.add_guess == kind {
+                            c.track_focus(&self.adding_focus.first)
+                        } else {
+                            c
+                        };
+                        match kind {
+                            AddGuess::Voice => c.on_click(add_input(&this, false)),
+                            AddGuess::Instrument => c.on_click(add_input(&this, true)),
+                            AddGuess::Daw => c.on_click(cx.listener(|m, _, _, cx| {
+                                m.send(MixerCommand::AddDaw);
+                                m.adding = false;
+                                Self::find_daw(cx);
+                            })),
+                        }
+                    }),
                 )
                 .child(
-                    chip(
-                        "add-instrument",
-                        "Add an instrument input, Low latency".into(),
-                        "Instrument / Low latency".into(),
-                    )
-                    .on_click(add_input(&this, true)),
-                )
-                .child(
-                    chip(
-                        "add-daw",
-                        "Add your DAW's output, as music".into(),
-                        "DAW / Music".into(),
-                    )
-                    .on_click(cx.listener(|m, _, _, cx| {
-                        m.send(MixerCommand::AddDaw);
-                        m.adding = false;
-                        Self::find_daw(cx);
-                    })),
+                    chip("add-vocal", "Add a mic you sing into".into(), "Vocal".into()).on_click(cx.listener(
+                        |m, _, _, cx| {
+                            m.send(MixerCommand::AddVocal);
+                            m.adding = false;
+                            cx.notify();
+                        },
+                    )),
                 )
                 // hidden while looking or listing; after a failed look, tap again to retry
                 .when(self.vm.can_add_app && !matches!(self.apps, Some(Ok(_))), |d| {
@@ -982,7 +1040,7 @@ impl Render for MixerWindow {
                                     .children(song)
                                     .child(add),
                             )
-                            .child(self.render_master(&this, strip::compact(window))),
+                            .child(self.render_master(strip::compact(window), cx)),
                     ),
             )
         };
@@ -1023,6 +1081,7 @@ impl Render for MixerWindow {
 
 impl MixerWindow {
     /// The header: the device the strips run on (every listed device a chip, the one in use lit) and Rescan.
+    #[allow(clippy::too_many_lines)] // the header's row, left to right
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let mut devices = div()
@@ -1096,6 +1155,13 @@ impl MixerWindow {
                     .engine_problem
                     .clone()
                     .map(|p| engine_problem(p, self.engine.client().is_some(), &this)),
+            )
+            // friends and Hear fell back to the strips' device (the Friends view says it by its Output)
+            .children(
+                (!self.friends_view)
+                    .then(|| self.vm.output_problem.clone())
+                    .flatten()
+                    .map(|p| div().text_color(rgb(look::ink(AMBER))).child(p)),
             )
             .child(div().text_color(rgb(pal().muted)).child("Device"))
             .child(devices)
@@ -1190,7 +1256,8 @@ fn add_input(
 
 impl MixerWindow {
     #[allow(clippy::too_many_lines)] // the bus strip's element tree
-    fn render_master(&self, this: &WeakEntity<MixerWindow>, compact: bool) -> impl IntoElement {
+    fn render_master(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = &cx.weak_entity();
         let m = &self.vm.master;
         let now = Instant::now();
         let (peak, tone) = self.master.readout();
@@ -1321,6 +1388,15 @@ impl MixerWindow {
                     .h(px(if compact { look::FOOT_C } else { look::FOOT_H }))
                     .flex_none()
                     .pt(px(look::READOUT_H + if compact { 4. } else { 8. }))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child({
+                        let muted = self.friends.call.muted;
+                        lamp("call-mute", "Mute to call".into(), "Mute", muted, look::LED_AMBER)
+                            .flex_none()
+                            .on_click(cx.listener(|m, _, _, _| m.toggle_call_mute()))
+                    })
                     .child(
                         lamp(
                             "protect",
@@ -1372,8 +1448,11 @@ mod tests {
         let mut bad = quiet.clone();
         bad.engine_problem = Some("No engine.".into());
         bad.strips[0].note = Some("Its app is closed".into());
-        assert_eq!(news(&quiet, &bad), ["No engine.", "Input 1: Its app is closed"]);
-        assert_eq!(news(&bad, &bad), [] as [String; 0]);
-        assert_eq!(news(&bad, &quiet), [] as [String; 0]);
+        assert_eq!(
+            news(&quiet, &bad, &mut None),
+            ["No engine.", "Input 1: Its app is closed"]
+        );
+        assert_eq!(news(&bad, &bad, &mut None), [] as [String; 0]);
+        assert_eq!(news(&bad, &quiet, &mut None), [] as [String; 0]);
     }
 }

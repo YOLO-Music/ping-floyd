@@ -9,6 +9,7 @@
   import { onDestroy, onMount } from 'svelte';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
+  import { FLOOR, toDb, toVol, dbText as text } from './db.js';
 
   let { onclose } = $props();
   let view = $state(['friends', 'scenes', 'call'].includes(localStorage.mixerTab) ? localStorage.mixerTab : 'inputs');
@@ -17,11 +18,6 @@
   const self = $derived(me());
   const call = $derived(core.room.call);
   const friends = $derived(core.people.members.filter((m) => !m.isMe && self?.voice && m.voice === self.voice));
-  // shortcut: the fader's floor is -60 dB (that is silence); finer cuts need a wider scale
-  const FLOOR = -60;
-  const toDb = (v) => (v <= 0 ? FLOOR : Math.max(FLOOR, 20 * Math.log10(v)));
-  const toVol = (db) => (db <= FLOOR ? 0 : Math.min(1, 10 ** (db / 20)));
-  const text = (v) => (v <= 0 ? '-inf dB' : `${toDb(v).toFixed(1)} dB`);
   const ears = (m, change) => send('setEars', { name: m.name, ears: { ...m.ears, ...change } });
 
   // the meter: peak since the card opened, a tap on the readout resets it. 30 frames a second is plenty for a meter; hidden,
