@@ -10,7 +10,7 @@ mod bounce;
 mod lcd;
 mod members;
 mod midi;
-mod mix;
+pub(super) mod mix;
 mod model;
 mod notes;
 pub mod play;

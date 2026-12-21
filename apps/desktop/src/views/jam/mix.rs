@@ -21,6 +21,11 @@ use crate::palette::pal;
 use crate::widgets::MenuItem;
 use crate::widgets::fader::{FADER_H, fader, scale};
 
+/// "Rescan plug-ins" picked in the song: the shell runs it.
+pub struct Rescan;
+
+impl gpui::EventEmitter<Rescan> for JamView {}
+
 /// Mix mode's state in the jam view.
 #[derive(Default)]
 pub(super) struct Mix {
@@ -438,13 +443,23 @@ impl JamView {
         self.open_menu("Insert", p, items, w, cx);
     }
 
+    /// The mixer's Rescan from here (the shell has the engine).
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.status = Some("Looking for plug-ins: they show here once found.".into());
+        cx.emit(Rescan);
+        cx.notify();
+    }
+
     /// The installed plug-ins as menu rows: into slot `at`, else onto `track`'s first free one.
     fn plugin_items(&self, track: &str, at: Option<SlotAt>, cx: &mut Context<Self>) -> Vec<MenuItem> {
         if self.mix.plugins.is_empty() {
-            return vec![MenuItem::new(
-                "No plug-ins found: the mixer's Rescan finds them",
-                |_, _| {},
-            )];
+            let me = cx.weak_entity();
+            return vec![
+                MenuItem::new("No plug-ins found", |_, _| {}),
+                MenuItem::new("Rescan plug-ins", move |_, cx| {
+                    me.update(cx, Self::rescan).ok();
+                }),
+            ];
         }
         let me = cx.weak_entity();
         (self.mix.plugins.iter())
@@ -889,12 +904,19 @@ impl JamView {
     fn picker(&self, at: SlotAt, cx: &mut Context<Self>) -> impl IntoElement {
         let mut chips = div().flex().flex_wrap().gap(px(3.)).max_h(px(90.)).overflow_hidden();
         if self.mix.plugins.is_empty() {
-            chips = chips.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(pal().muted))
-                    .child("No plug-ins found: the mixer's Rescan finds them"),
-            );
+            chips = chips
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(pal().muted))
+                        .child("No plug-ins found"),
+                )
+                .child(
+                    btn("jam-rescan", "Rescan", "Rescan plug-ins")
+                        .py_0()
+                        .text_size(px(11.))
+                        .on_click(cx.listener(|s, _, _, cx| s.rescan(cx))),
+                );
         }
         for (i, p) in self.mix.plugins.iter().enumerate() {
             let uid = p.uid.clone();

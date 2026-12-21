@@ -523,6 +523,16 @@ impl Shell {
             .detach();
         cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
             .detach();
+        cx.subscribe(&jam, |s, _, _: &jam::mix::Rescan, _| {
+            let m = s.mixer.clone();
+            if !m.mute_audio {
+                // off the UI thread: it waits on a child process per bundle
+                std::thread::spawn(move || {
+                    let _ = m.commands.send(pf_core::MixerCommand::Plugins(m.engine.scan(true)));
+                });
+            }
+        })
+        .detach();
         cx.subscribe(&jam, |s, _, _: &jam::rec::StopAsk, cx| {
             s.ask_stop_take(cx);
             // the song's ← asked: in its own window when it's out
