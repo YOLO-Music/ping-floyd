@@ -2331,6 +2331,22 @@ impl JamView {
         Some((lane_of(c, take)?, c))
     }
 
+    /// A header's ⇱: the whole track dragged out as a file.
+    fn track_grip(&self, t: &model::Track) -> Option<gpui::Stateful<gpui::Div>> {
+        if t.clips.is_empty() {
+            return None;
+        }
+        let (out, song) = (self.drag_out.as_ref()?, self.src.as_ref()?);
+        let r = drag::Region {
+            song: song.clone(),
+            track: model::track_raw(song, &t.id)?,
+            clip: Value::Null,
+        };
+        let tip = "Drag the whole track out as a file (your live inserts aren't included)";
+        let grip = drag::grip(out, SharedString::from(format!("jam-track-out-{}", t.id)), r, false, "");
+        Some(grip.flex_none().tooltip(crate::views::people::tip(tip.to_owned())))
+    }
+
     fn render_ask(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let mut allowed = true;
         let q = match self.ask.as_ref()? {
@@ -3237,6 +3253,7 @@ impl JamView {
                                     )
                                     .children(ring)
                                     .children(rec)
+                                    .children(self.track_grip(t))
                                     .children((!ro).then(|| {
                                         btn(
                                             SharedString::from(format!("jam-more-{tid}")),
