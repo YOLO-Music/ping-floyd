@@ -524,7 +524,7 @@ impl Shell {
                         .aria_expanded(open)
                         .on_click(move |_, _, cx| {
                             t.update(cx, |s, cx| {
-                                s.set_prefs(|p| p.join_another_way = !p.join_another_way, cx)
+                                s.set_prefs(|p| p.join_another_way = !p.join_another_way, cx);
                             })
                             .ok();
                         }),

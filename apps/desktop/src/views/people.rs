@@ -797,7 +797,7 @@ mod shell_tests {
         cx.run_until_parked();
         let mut window = VisualTestContext::from_window(h.window.into(), cx);
         // the member list is the last thing in the Tab order, so Shift+Tab from nowhere lands on its last row
-        window.update(|w, cx| w.blur(cx));
+        window.update(gpui::Window::blur);
         window.update(gpui::Window::focus_prev);
         window.run_until_parked();
         // as a platform sends it: down, then up (which clicks); not as typed text
