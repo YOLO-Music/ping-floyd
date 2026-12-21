@@ -96,6 +96,13 @@ pub struct ExportPopover {
     opened: bool,
 }
 
+/// Gone (another song, the song or its window closed): the work ends, and with it its plug-ins' process.
+impl Drop for ExportPopover {
+    fn drop(&mut self) {
+        self.cancel.store(true, Relaxed);
+    }
+}
+
 impl EventEmitter<DismissEvent> for ExportPopover {}
 impl EventEmitter<Bounced> for ExportPopover {}
 
@@ -527,6 +534,26 @@ mod tests {
             fits(62 * 1_048_576, 50.0 * 1_048_576.0).unwrap_err(),
             "The mixdown is 62 MB and the room has space for 50 MB: Export… saves it to a file instead."
         );
+    }
+
+    #[gpui::test]
+    fn leaving_the_song_stops_its_export(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let of = ExportFor {
+            song: Arc::default(),
+            cycle: (1.0, 5.0),
+            loop_on: false,
+            dir: PathBuf::new(),
+            heard: Box::new(|_| Heard::default()),
+            bounce: true,
+            room: Box::new(|_| Ok(0.0)),
+        };
+        let pop = cx.new(|cx| ExportPopover::new(of, cx));
+        let cancel = pop.read_with(cx, |p, _| p.cancel.clone());
+        assert!(!cancel.load(Relaxed));
+        cx.update(|_| drop(pop));
+        cx.run_until_parked();
+        assert!(cancel.load(Relaxed));
     }
 
     #[test]

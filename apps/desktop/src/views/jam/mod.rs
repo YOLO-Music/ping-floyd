@@ -571,22 +571,45 @@ impl JamView {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&pop, |s, _, b: &Bounced, cx| {
-            #[allow(clippy::cast_precision_loss)] // samples
-            s.import(std::slice::from_ref(&b.path), b.start as f64, None, cx);
-            s.status = Some(format!(
-                "{}Bounced to a new track, Mixdown. Mute the others to hear it alone.",
-                if b.clipped {
-                    "The mixdown clipped: turn tracks down. "
-                } else {
-                    ""
-                }
-            ));
-            cx.notify();
-        })
-        .detach();
+        let id = self.song_id.clone().unwrap_or_default();
+        cx.subscribe(&pop, move |_, _, b: &Bounced, cx| Self::bounced(id.clone(), b, cx))
+            .detach();
         self.export = Some(pop);
         cx.notify();
+    }
+
+    /// The mixdown into song `id` as a new track, said only once the import has it.
+    fn bounced(id: String, b: &Bounced, cx: &mut Context<Self>) {
+        let (path, clipped, song) = (b.path.clone(), b.clipped, id.clone());
+        #[allow(clippy::cast_precision_loss)] // samples
+        let start = b.start as f64;
+        Self::off_thread_then(
+            move || read_import(song, path, "flac".into(), "Mixdown".into(), start, None),
+            move |s, got| {
+                let got = got.and_then(|c| {
+                    if s.song_id.as_ref() == Some(&id) {
+                        s.takes_a_track().map(|_| c)
+                    } else {
+                        Err("its song was closed first.".into())
+                    }
+                });
+                s.status = Some(match got {
+                    Ok(c) => {
+                        s.send(c);
+                        let clip = if clipped {
+                            "The mixdown clipped: turn tracks down. "
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "{clip}Bounced to a new track, Mixdown. Mute the others to hear it alone, or delete the track to undo."
+                        )
+                    }
+                    Err(e) => format!("The mixdown wasn't added: {e}"),
+                });
+            },
+            cx,
+        );
     }
 
     /// The most bytes a new track's file may have, or why the song takes no new track now.
@@ -1306,6 +1329,19 @@ impl JamView {
 
     /// Runs `make` on a thread of its own (it reads and writes audio), then sends what it made, or says why not.
     fn off_thread(make: impl FnOnce() -> Result<JamCmd, String> + Send + 'static, cx: &mut Context<Self>) {
+        let then = |s: &mut Self, got| match got {
+            Ok(c) => s.send(c),
+            Err(e) => s.status = Some(e),
+        };
+        Self::off_thread_then(make, then, cx);
+    }
+
+    /// [`Self::off_thread`], with what it made (or why not) to `then`.
+    fn off_thread_then(
+        make: impl FnOnce() -> Result<JamCmd, String> + Send + 'static,
+        then: impl FnOnce(&mut Self, Result<JamCmd, String>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let _ = tx.send(make()); // the view went: nobody waits
@@ -1313,10 +1349,7 @@ impl JamView {
         cx.spawn(async move |this, cx| {
             let got = rx.await.unwrap_or_else(|_| Err("it stopped unexpectedly".into()));
             let _ = this.update(cx, |s, cx| {
-                match got {
-                    Ok(c) => s.send(c),
-                    Err(e) => s.status = Some(e),
-                }
+                then(s, got);
                 cx.notify();
             });
         })
@@ -1389,33 +1422,8 @@ impl JamView {
                 ));
                 continue;
             }
-            let track = track.cloned();
-            Self::off_thread(
-                move || {
-                    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-                    #[allow(clippy::cast_precision_loss)] // a file size
-                    if size as f64 > DRIVE_MAX {
-                        return Err(format!("{name} is too big for the room."));
-                    }
-                    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
-                    let ch =
-                        pf_files::decode_48k(bytes, Some(&ext)).map_err(|e| format!("Couldn't read {name}: {e}"))?;
-                    #[allow(clippy::cast_precision_loss)] // samples
-                    let length = ch.first().map_or(0, Vec::len) as f64;
-                    if length < 1.0 {
-                        return Err(format!("{name} has no sound in it."));
-                    }
-                    Ok(JamCmd::Import {
-                        path,
-                        ext,
-                        name,
-                        start: start.max(0.0).round(),
-                        length,
-                        track,
-                    })
-                },
-                cx,
-            );
+            let (track, song) = (track.cloned(), self.song_id.clone().unwrap_or_default());
+            Self::off_thread(move || read_import(song, path, ext, name, start, track), cx);
         }
         cx.notify();
     }
@@ -4159,6 +4167,38 @@ fn wave(
         q(a.r(x as f32, y0 - 0.5, 1., (y1 - y0).max(1.)), alpha(0x00ff_ffff, 0.4));
         q(a.r(x as f32, y0, 1., (y1 - y0).max(1.)), alpha(INK, 0.75));
     }
+}
+
+/// The file `path` as an import onto `song`, once it's known to be sound (it decodes all of it: off the UI thread).
+fn read_import(
+    song: String,
+    path: PathBuf,
+    ext: String,
+    name: String,
+    start: f64,
+    track: Option<Value>,
+) -> Result<JamCmd, String> {
+    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+    #[allow(clippy::cast_precision_loss)] // a file size
+    if size as f64 > DRIVE_MAX {
+        return Err(format!("{name} is too big for the room."));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+    let ch = pf_files::decode_48k(bytes, Some(&ext)).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+    #[allow(clippy::cast_precision_loss)] // samples
+    let length = ch.first().map_or(0, Vec::len) as f64;
+    if length < 1.0 {
+        return Err(format!("{name} has no sound in it."));
+    }
+    Ok(JamCmd::Import {
+        song,
+        path,
+        ext,
+        name,
+        start: start.max(0.0).round(),
+        length,
+        track,
+    })
 }
 
 /// A note a MIDI region plays: when (samples from the region's start), how long, its key and how hard (0 to 1).

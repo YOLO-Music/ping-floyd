@@ -336,16 +336,17 @@ impl JamState {
 
     pub(super) fn import(
         &mut self,
+        song: &str,
         path: &std::path::Path,
-        ext: &str,
-        name: &str,
+        (ext, name): (&str, &str),
         start: f64,
         length: f64,
         track: Option<Value>,
     ) {
-        let Some(song) = self.open.as_ref().map(|o| o.id.clone()) else {
+        if self.open.as_ref().is_none_or(|o| o.id != song) {
+            self.status = Some(format!("{name} wasn't added: its song was closed first."));
             return;
-        };
+        }
         let size = disk::size(path).unwrap_or(0);
         let mut msg = json!({ "name": name, "ext": ext, "size": size, "start": start, "in": 0, "length": length });
         if let Some(t) = track {
