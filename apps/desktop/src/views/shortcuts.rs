@@ -76,7 +76,7 @@ pub(super) struct Hot {
 
 /// A place the switcher can go.
 #[derive(Clone)]
-enum Place {
+pub(super) enum Place {
     Channel(usize),
     Room(usize),
     /// A voice channel, by name: Enter joins it.
@@ -242,6 +242,10 @@ impl Shell {
             cx.notify();
             return;
         }
+        self.go_place(place, cx);
+    }
+
+    pub(super) fn go_place(&mut self, place: Place, cx: &mut Context<Self>) {
         match place {
             Place::Channel(i) => self.go_channel(i, cx),
             Place::Voice(name) => {
@@ -252,8 +256,7 @@ impl Shell {
             Place::Person(id) => self.open_dm(&id, cx),
             Place::Room(i) => {
                 if let Some(r) = self.saved.rooms.get(i).cloned() {
-                    let name = self.saved.name.clone();
-                    self.join(&name, &r.address, &r.password, false, cx);
+                    self.switch_to(&r.address, cx); // asks first, as the rail does
                 }
             }
         }
