@@ -3,10 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pf_core::jam::vm::TransferVm;
-use serde_json::Value;
-
 use super::model::Song;
+use pf_core::jam::vm::TransferVm;
 
 #[derive(Default)]
 pub(super) struct Xfer {
@@ -20,6 +18,8 @@ pub(super) struct Xfer {
     pub busy: BTreeSet<usize>,
     /// Regions that are your takes landing just now.
     pub landed: Vec<String>,
+    /// Blobs of your uploads that landed and the song doesn't show yet.
+    waiting: BTreeSet<String>,
 }
 
 /// Your take on its way up: the track row it lands on (none: a new one), start and length in samples, queued (Waiting),
@@ -28,32 +28,21 @@ pub(super) struct Xfer {
 pub(super) struct Ghost {
     /// The transfer's id.
     pub id: String,
-    pub track: Option<Value>,
     pub ti: Option<usize>,
     pub start: f64,
     pub len: f64,
     pub wait: bool,
     pub p: Option<f32>,
-    /// The regions already at its start when it first showed: not it.
-    before: BTreeSet<String>,
-}
-
-/// The keys of the regions starting at `start`, on `track` (none: any track).
-fn at_start(song: &Song, track: Option<&Value>, start: f64) -> BTreeSet<String> {
-    (song.tracks.iter())
-        .filter(|t| track.is_none_or(|id| &t.id == id))
-        .flat_map(|t| &t.clips)
-        .filter(|c| (c.start - start).abs() < 1.)
-        .map(|c| c.key.clone())
-        .collect()
 }
 
 /// What is moving now. `coming` are the blobs the cache doesn't have (the core's), `transfers` the core's outbox and
-/// failed downloads, `progress` how far the transfer of a key is (none: not running now), `prev` the last answer.
+/// failed downloads, `sent` the uploads that landed (id, blob), `progress` how far the transfer of a key is (none: not
+/// running now), `prev` the last answer.
 pub(super) fn now(
     song: &Song,
     coming: &BTreeSet<String>,
     transfers: &[TransferVm],
+    sent: &[(String, String)],
     progress: impl Fn(&str) -> Option<Option<f32>>,
     prev: &Xfer,
 ) -> Xfer {
@@ -79,35 +68,35 @@ pub(super) fn now(
             x.busy.insert(ti);
         }
     }
-    // an upload of yours with its place is a ghost, unless its track already shows a region there
-    for t in transfers.iter().filter(|t| t.up && t.error.is_none()) {
+    // an upload of yours into this song with its place is a ghost
+    for t in (transfers.iter()).filter(|t| t.up && t.error.is_none() && t.song == song.id) {
         let Some((start, len)) = t.span else { continue };
         let ti = (t.track.as_ref()).and_then(|id| song.tracks.iter().position(|k| &k.id == id));
-        if ti.is_some_and(|i| song.tracks[i].clips.iter().any(|c| (c.start - start).abs() < 1.)) {
-            continue;
-        }
         let moving = t.path.as_ref().and_then(|p| progress(&p.to_string_lossy()));
-        let before = (prev.ghosts.iter().find(|g| g.id == t.id))
-            .map_or_else(|| at_start(song, t.track.as_ref(), start), |g| g.before.clone());
         x.ghosts.push(Ghost {
             id: t.id.clone(),
-            track: t.track.clone(),
             ti,
             start,
             len,
             wait: moving.is_none(),
             p: moving.flatten(),
-            before,
         });
         x.busy.extend(ti);
     }
-    // saved: a ghost that is gone, not because it was refused, and a region of its own that wasn't there before
-    for g in &prev.ghosts {
-        let still = x.ghosts.iter().any(|n| n.id == g.id);
-        let refused = transfers.iter().any(|t| t.id == g.id && t.error.is_some());
-        if !still && !refused {
-            let new = at_start(song, g.track.as_ref(), g.start);
-            x.landed.extend(new.difference(&g.before).cloned());
+    // saved: the region holding the blob your upload got, once the song shows it (a refused one gets none)
+    x.waiting.clone_from(&prev.waiting);
+    for g in prev.ghosts.iter().filter(|g| !x.ghosts.iter().any(|n| n.id == g.id)) {
+        let blob = sent.iter().find(|(id, _)| id == &g.id);
+        x.waiting.extend(blob.map(|(_, b)| b.clone()));
+    }
+    for c in song.tracks.iter().flat_map(|t| &t.clips) {
+        let blobs = (c.segs.iter().map(|s| &s.blob)).chain(c.lanes.iter().map(|l| &l.blob));
+        let mine: Vec<String> = blobs.filter(|b| x.waiting.contains(*b)).cloned().collect();
+        if !mine.is_empty() {
+            x.landed.push(c.key.clone());
+            for b in mine {
+                x.waiting.remove(&b);
+            }
         }
     }
     x
@@ -132,6 +121,7 @@ mod tests {
             id: "7".into(),
             name: "take".into(),
             up: true,
+            song: "s".into(),
             error: error.map(str::to_owned),
             track: track.map(|t| json!(t)),
             span: Some((0.0, 48000.0)),
@@ -142,7 +132,7 @@ mod tests {
     #[test]
     fn a_missing_file_shimmers_with_its_progress_until_it_fails() {
         let coming = BTreeSet::from(["a".to_owned()]);
-        let x = now(&song(true), &coming, &[], |_| Some(Some(0.5)), &Xfer::default());
+        let x = now(&song(true), &coming, &[], &[], |_| Some(Some(0.5)), &Xfer::default());
         assert_eq!(x.loading.values().collect::<Vec<_>>(), [&Some(0.5)]);
         assert_eq!(x.chip[0].1, "Gtr · ann");
         assert_eq!(x.busy, BTreeSet::from([0]));
@@ -151,7 +141,7 @@ mod tests {
             up: false,
             ..up(None, Some("no"))
         };
-        let x = now(&song(true), &coming, &[failed], |_| None, &Xfer::default());
+        let x = now(&song(true), &coming, &[failed], &[], |_| None, &Xfer::default());
         assert!(x.loading.is_empty());
     }
 
@@ -161,6 +151,7 @@ mod tests {
             &song(false),
             &BTreeSet::new(),
             &[up(Some(2), None)],
+            &[],
             |_| None,
             &Xfer::default(),
         );
@@ -169,6 +160,7 @@ mod tests {
             &song(false),
             &BTreeSet::new(),
             &[up(Some(2), None)],
+            &[],
             |_| Some(Some(0.25)),
             &queued,
         );
@@ -177,23 +169,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_region_the_take_made_gets_the_tick() {
+    fn only_the_region_holding_your_blob_gets_the_tick() {
         let none = BTreeSet::new();
         for track in [Some(2), None] {
-            let going = now(&song(false), &none, &[up(track, None)], |_| None, &Xfer::default());
-            // landed: only the new region, not track 1's at the same start
-            let done = now(&song(true), &none, &[], |_| None, &going);
+            let going = now(&song(false), &none, &[up(track, None)], &[], |_| None, &Xfer::default());
+            let sent = [("7".to_owned(), "b".to_owned())];
+            // landed before the song shows it: the tick waits
+            let gap = now(&song(false), &none, &[], &sent, |_| None, &going);
+            assert_eq!(gap.landed, Vec::<String>::new());
+            // track 1's region at the same start isn't it; track 2's, from `b`, is
+            let done = now(&song(true), &none, &[], &sent, |_| None, &gap);
             assert_eq!(done.landed, [song(true).tracks[1].clips[0].key.clone()]);
-            // refused, or discarded: nothing
-            let refused = now(
-                &song(false),
-                &none,
-                &[up(track, Some("The room is full"))],
-                |_| None,
-                &going,
-            );
-            assert_eq!(refused.landed, Vec::<String>::new());
-            let discarded = now(&song(false), &none, &[], |_| None, &going);
+            // refused or discarded: no blob, so no tick, even with a region appearing at that start
+            let discarded = now(&song(true), &none, &[], &[], |_| None, &going);
             assert_eq!(discarded.landed, Vec::<String>::new());
         }
     }
