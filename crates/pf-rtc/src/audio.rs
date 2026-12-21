@@ -10,6 +10,8 @@ use crate::frame::SAMPLES;
 pub trait Source: Send {
     /// Moves exactly one 10 ms frame into `out`, or nothing (false) while less is waiting.
     fn read_frame(&mut self, out: &mut [f32; SAMPLES]) -> bool;
+    /// The frame just read as it goes out: the voice after voice mode's echo cancelling (a riff records this).
+    fn sent(&mut self, _frame: &[i16; SAMPLES]) {}
 }
 
 /// Where a friend's received track goes, steered onto the engine's clock by how full it is.
