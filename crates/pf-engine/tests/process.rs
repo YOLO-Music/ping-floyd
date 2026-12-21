@@ -2294,7 +2294,7 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     let never = AtomicBool::new(false);
     // 1.5 loud: raw floats, so nothing clips on the way
     let audio = [vec![1.5f32; 10_000], vec![-0.5f32; 10_000]];
-    let run = |k: usize, tail: u64, cancel: &AtomicBool| jam.rack(k).unwrap().render(&audio, tail, &dir, cancel);
+    let run = |k: usize, tail: u64, cancel: &AtomicBool| jam.rack(k).unwrap().render(audio.clone(), tail, &dir, cancel);
 
     let [l, r] = run(0, 480_000, &never).unwrap().unwrap();
     assert_eq!(l.len(), 14_800, "the echo's 100 ms, not the silence after it");
@@ -2308,7 +2308,7 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
 
     // its latency came only while it ran: set up again and run again, in time from the start
     let step = [(0..10_000).map(|i| i as f32).collect::<Vec<f32>>(), vec![0.0; 10_000]];
-    let [l, _] = (jam.rack(5).unwrap().render(&step, 0, &dir, &never)).unwrap().unwrap();
+    let [l, _] = (jam.rack(5).unwrap().render(step, 0, &dir, &never)).unwrap().unwrap();
     assert_eq!((l.len(), l[0], l[100]), (10_000, 64.0, 164.0));
 
     assert_eq!(

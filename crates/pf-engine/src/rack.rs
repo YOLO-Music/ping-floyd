@@ -66,7 +66,7 @@ impl Rack {
     /// already. Blocks until done, `Ok(None)` once `cancel` is set; the process is gone when this returns.
     pub fn render(
         &self,
-        audio: &[Vec<f32>; 2],
+        audio: [Vec<f32>; 2],
         tail: u64,
         dir: &Path,
         cancel: &AtomicBool,
@@ -85,7 +85,9 @@ impl Rack {
             }
         };
         clean();
-        let done = write_raw(&task.source, audio)
+        let wrote = write_raw(&task.source, &audio);
+        drop(audio); // it's in the file: a long track isn't held twice while the plug-ins run
+        let done = wrote
             .and_then(|()| std::fs::write(&told, serde_json::to_vec(&task)?))
             .map_err(|e| e.to_string())
             .and_then(|()| self.run(&told, &task.out, cancel))
