@@ -94,7 +94,9 @@ fn color_of(t: &model::Track, i: usize) -> u32 {
     let by =
         t.by.bytes()
             .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
-    COLORS[t.color.unwrap_or(by.wrapping_add(i)) % COLORS.len()]
+    // by the track's id, not its place: it keeps its colour when a track above moves or goes
+    let n = t.id.as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(i);
+    COLORS[t.color.unwrap_or(by.wrapping_add(n)) % COLORS.len()]
 }
 
 /// `hex` at `a` (0–1) opacity.
