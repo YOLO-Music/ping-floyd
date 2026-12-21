@@ -29,6 +29,26 @@ pub fn toggle(
     .child(name)
 }
 
+/// A button that opens and closes something: `open` is read aloud, and `toggle` runs on a click, Enter, or a screen
+/// reader's Expand and Collapse. Never set `aria_expanded` alone: UI Automation then offers those two instead of Invoke,
+/// and GPUI answers neither by itself.
+pub fn disclosure<E: StatefulInteractiveElement>(
+    e: E,
+    open: bool,
+    toggle: impl Fn(&mut Window, &mut App) + 'static,
+) -> E {
+    let toggle = std::rc::Rc::new(toggle);
+    let read = toggle.clone();
+    let action = if open {
+        accesskit::Action::Collapse
+    } else {
+        accesskit::Action::Expand
+    };
+    e.aria_expanded(open)
+        .on_a11y_action(action, move |_, w, cx| read(w, cx))
+        .on_click(move |_, w, cx| toggle(w, cx))
+}
+
 /// Shift+F10 or the Menu key: the keyboard's right-click.
 #[must_use]
 pub fn is_menu_key(e: &gpui::KeyDownEvent) -> bool {

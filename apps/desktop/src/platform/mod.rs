@@ -328,13 +328,15 @@ pub fn announce(window: &Window, text: &str) {
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        thread_local!(static SAY: std::cell::RefCell<Option<pf_win::Announcer>> = const { std::cell::RefCell::new(None) });
+        // one per window: the mixer's words come from the mixer's window
+        thread_local!(static SAY: std::cell::RefCell<std::collections::HashMap<isize, pf_win::Announcer>> = std::cell::RefCell::default());
         let Ok(RawWindowHandle::Win32(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) else {
             return;
         };
         SAY.with(|s| {
             s.borrow_mut()
-                .get_or_insert_with(|| pf_win::Announcer::new(h.hwnd.get()))
+                .entry(h.hwnd.get())
+                .or_insert_with(|| pf_win::Announcer::new(h.hwnd.get()))
                 .say(text);
         });
     }
