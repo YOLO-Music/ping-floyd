@@ -40,6 +40,9 @@ impl Shell {
                 let title = self.saved.title_at(&address);
                 let label = if voice { format!("{title} (in voice)") } else { title };
                 quiet(("also-in", i), label)
+                    // a long room name wraps inside the card instead of running out of it
+                    .min_w(gpui::px(0.))
+                    .max_w_full()
                     .on_click(cx.listener(move |s, _, _, cx| s.switch_to(&address, cx)))
                     .into_any_element()
             })

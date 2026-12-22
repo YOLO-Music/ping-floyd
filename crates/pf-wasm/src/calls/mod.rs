@@ -33,10 +33,11 @@ use handle::set_sink;
 const WATCHDOG: Duration = Duration::from_secs(10);
 /// The voice buffer's Smoothest, in ms (pf-rtc's `Buffer::Smoothest`): `jitterBufferTarget` on every receiver.
 const SMOOTHEST_MS: f64 = 60.0;
-/// How often the tiles' state (connected, speaking) is read.
 /// How often each call's `getStats` is read (pf-rtc's `POLL`).
 const STATS: Duration = Duration::from_secs(2);
-const TICK: Duration = Duration::from_millis(200);
+/// How often the tiles' state (connected, speaking) is read. A level read is one packet's, so a sound shorter than this
+/// can slip between two reads and never light the ring.
+const TICK: Duration = Duration::from_millis(50);
 /// A friend's audio level (0 to 1, linear) over this (about -34 dBFS, desktop's threshold) lights their ring.
 const SPEAKING: f64 = 0.02;
 /// A share's sound bitrate, as today's and pf-rtc's.

@@ -323,10 +323,12 @@ impl Shell {
                         })),
                     )
                     .child(
-                        quiet("invite-block", format!("Block {name}")).on_click(cx.listener(move |s, _, _, cx| {
-                            s.block_inviter(&key, &name);
-                            cx.notify();
-                        })),
+                        quiet("invite-block", format!("Block invites from {name}")).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                s.block_inviter(&key, &name);
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
     }

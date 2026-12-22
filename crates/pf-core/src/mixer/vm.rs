@@ -367,7 +367,10 @@ impl Mixer {
                     id: s.id,
                     track: s.input.id.clone(),
                     name: s.input.name.clone().unwrap_or_default(),
-                    slots: (0..SLOTS).map(|n| self.slot_vm(s, count + k + 1, n)).collect(),
+                    // a track's (or group's) rack is told by its name, not by a place among the inputs
+                    slots: (0..SLOTS)
+                        .map(|n| self.slot_vm(s, s.input.name.as_deref().unwrap_or_default(), n))
+                        .collect(),
                     slots_shown: shown(s),
                     key: s.input.key.clone().unwrap_or_default(),
                     dry: (s.input.rest.get(super::JAM_DRY).and_then(serde_json::Value::as_array))
@@ -428,8 +431,8 @@ impl Mixer {
         }
     }
 
-    /// Slot `k` of strip `s` (place `number`).
-    fn slot_vm(&self, s: &Strip, number: usize, k: usize) -> SlotVm {
+    /// Slot `k` of strip `s`, told to screen readers as `who`'s ("Input 2", a track's name).
+    fn slot_vm(&self, s: &Strip, who: &str, k: usize) -> SlotVm {
         let x = s.slots[k].as_ref();
         let plugin = x.and_then(|x| self.plugins.iter().find(|p| p.uid == x.saved.uid));
         let cut = x.and_then(|x| super::CUT.iter().find(|(uid, _)| *uid == x.saved.uid));
@@ -441,10 +444,10 @@ impl Mixer {
             None => x.and_then(|x| x.failed.clone().or_else(|| missing.then(|| "Not installed".to_owned()))),
         };
         let label = match &name {
-            None => format!("Input {number} slot {}: empty", k + 1),
-            Some(n) if cut.is_some() => format!("Input {number} slot {}: {n}, unavailable", k + 1),
+            None => format!("{who} slot {}: empty", k + 1),
+            Some(n) if cut.is_some() => format!("{who} slot {}: {n}, unavailable", k + 1),
             Some(n) => format!(
-                "Input {number} slot {}: {n}{}{}",
+                "{who} slot {}: {n}{}{}",
                 k + 1,
                 if bypass { ", bypassed" } else { "" },
                 if problem.is_some() { ", couldn't load" } else { "" }
@@ -553,7 +556,8 @@ impl Mixer {
         // unrounded, so a fine (Alt) step moves from where it is; the text rounds
         let fader_db = to_db(s.input.gain).clamp(FLOOR_DB, max);
         let trim = s.input.trim.unwrap_or(0.0);
-        let slots: Vec<SlotVm> = (0..SLOTS).map(|k| self.slot_vm(s, number, k)).collect();
+        let who = format!("Input {number}");
+        let slots: Vec<SlotVm> = (0..SLOTS).map(|k| self.slot_vm(s, &who, k)).collect();
         let (presets, other_presets) = self.presets_for(i);
         let slots_shown = shown(s);
         StripVm {
