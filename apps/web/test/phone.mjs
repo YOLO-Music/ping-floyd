@@ -938,6 +938,59 @@ async function songsAndNotes() {
   await sam.send({ t: 'voice', joined: false });
 }
 // --- The open song on a computer: one header row, the timeline takes the height, notes and chat beside it (#1392) ---
+// the read-only piano roll (#676): a MIDI region a friend made, opened by a tap, on a computer and a phone
+async function pianoRoll() {
+  for (const phone of [false, true]) {
+    const room = `roll${Date.now().toString(36)}`;
+    const p = await page(phone, chromes[2]);
+    await p.go(SITE);
+    await p.evaluate(`delete localStorage.rooms`);
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card')`, 15000);
+    await join(p, room, 'rio');
+    await p.until(`return !!$('.composer textarea')`, 15000);
+    const sam = client(room, { port: WR });
+    await sam.join('sam', 'pf-web-test-pw');
+    await sam.next('welcome');
+    await sam.send({ t: 'jam', do: 'new', name: 'Grooves', bpm: 120 });
+    const id = (await sam.next('jamSong')).song.id;
+    // two bars of a rising line, the last note soft and far to the right
+    const notes = [0, 480, 60, 127, 480, 480, 64, 90, 960, 480, 67, 90, 7200, 240, 72, 20];
+    await sam.send({ t: 'jam', do: 'midi', song: id, name: 'Keys', sound: { kind: 'keys' }, start: 96000, length: 384000, notes });
+    if (phone) {
+      await p.until(`return $$('.tabs .tab').length === 4`);
+      await p.tap('.tabs .tab:nth-child(3)');
+      await p.until(`return $$('.songs button, [data-row]').length > 0`, 15000);
+      await p.evaluate(`$$('button').find((b) => b.textContent.includes('Grooves')).click()`);
+    } else {
+      await p.until(`return !!$('[data-row="song:${id}"]')`, 15000);
+      await p.evaluate(`$('[data-row="song:${id}"]').click()`);
+    }
+    const tag = phone ? 'phone' : 'computer';
+    await p.until(`return !!$('.region .midi i')`, 15000);
+    await p.tap('.region[role=button]');
+    const seen = `const r = $('.roll'); if (!r) return 'none'; const v = r.querySelector('.view').getBoundingClientRect(), n = [...r.querySelectorAll('.notes i')].map((i) => i.getBoundingClientRect()); return JSON.stringify([n.length, n.filter((q) => q.top >= v.top && q.bottom <= v.bottom && q.left < v.right).length, [...r.querySelectorAll('.ruler span')].map((s) => s.textContent).join(), [...r.querySelectorAll('.notes i')].map((i) => i.style.opacity.slice(0, 4)).join(), /computer app/.test(r.textContent), r.querySelectorAll('input, .notes button').length, document.documentElement.scrollWidth - innerWidth])`;
+    check(`piano roll (${tag}): a tap on a MIDI region opens its notes in view, velocity as shade, the song's bar numbers, read only`, await p.until(`const got = (() => { ${seen} })(); if (got === 'none') return false; const [all, inView, bars, shade, says, controls, wide] = JSON.parse(got); return all === 4 && inView >= 3 && bars.startsWith('2,3') && shade.startsWith('1,0.81') && says && controls === 0 && wide <= 0`, 10000), await p.evaluate(seen));
+    const width = `return $('.roll .notes i').getBoundingClientRect().width`;
+    const before = await p.evaluate(width);
+    if (phone) {
+      const v = await p.evaluate(`const q = $('.roll .view').getBoundingClientRect(); return [q.x + q.width / 2, q.y + q.height / 2]`);
+      const two = (type, d) => p.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: v[0] - d, y: v[1], id: 1 }, { x: v[0] + d, y: v[1], id: 2 }] });
+      await two('touchStart', 40);
+      await two('touchMove', 80);
+      await two('touchEnd', 80);
+    } else await p.evaluate(`$('.roll .view').dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -70, bubbles: true, cancelable: true }))`);
+    check(`piano roll (${tag}): ${phone ? 'a pinch' : 'Ctrl + wheel'} zooms`, await p.until(`return $('.roll .notes i').getBoundingClientRect().width > ${before} * 1.7`, 3000), `${before} -> ${await p.evaluate(width)}`);
+    // the playhead, seeked into the region
+    await p.evaluate(`const h = $('.playhead'); for (let i = 0; i < 5; i++) h.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+    check(`piano roll (${tag}): the playhead shows in it`, await p.until(`return !!$('.roll .at') && parseFloat($('.roll .at').style.left) > 0`, 5000));
+    await p.shot(`web-roll-${tag}`);
+    await p.tap('.roll [aria-label="Close the piano roll"]');
+    check(`piano roll (${tag}): × closes it`, await p.until(`return !$('.roll')`, 3000));
+    await p.close();
+  }
+}
+
 async function songWide() {
   const room = `wide${Date.now().toString(36)}`;
   const r = await page(false, chromes[2]);
@@ -1834,7 +1887,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(alsoIn).then(inviteByWho).then(waysOut); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
