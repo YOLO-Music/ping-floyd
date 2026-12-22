@@ -273,8 +273,18 @@ pub enum ServerMsg {
         pic: Option<String>,
         seen: Ms,
     },
-    /// Your account joined voice on another device.
-    Moved,
+    /// Leave voice: your account joined it on another device, or (`by`, #667) an admin of that name disconnected you.
+    Moved {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    /// An admin renamed a channel (#667): sent before the new list, so what an app keeps under `from` moves to `to`.
+    ChannelRenamed {
+        from: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        voice: bool,
+    },
     Open {
         open: bool,
     },

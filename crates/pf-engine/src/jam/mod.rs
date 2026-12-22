@@ -9,8 +9,6 @@
 //! the playhead (`<file>.done`), so the app places it. The playhead the app reads is what's heard: the output's
 //! latency taken off.
 
-#[cfg(doc)]
-use crate::wire::{JamTakeDone, Request};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -61,7 +59,7 @@ pub(crate) struct Song {
     tracks: Vec<Track>,
     /// Some track plays into a stem.
     stems: bool,
-    /// Never sent to friends, whatever the track Send says ([`Request::JamSong`]).
+    /// Never sent to friends, whatever the track Send says (`Request::JamSong`).
     private: bool,
 }
 
@@ -200,7 +198,7 @@ struct Writer {
     moved: f64,
     /// The takes begun when it was armed, if none was under way.
     since: Option<u64>,
-    /// The record request's point and punch-out ([`Request::JamRecord`]).
+    /// The record request's point and punch-out (`Request::JamRecord`).
     from: Option<f64>,
     until: Option<f64>,
 }
@@ -211,7 +209,7 @@ struct Finish {
     seq: Option<u64>,
     /// Each take's latency.
     latency: Vec<f64>,
-    /// See [`JamTakeDone::moved`].
+    /// See `JamTakeDone::moved`.
     moved: f64,
     cycle: Option<(f64, f64)>,
 }
@@ -224,7 +222,7 @@ pub(crate) struct Control {
     ends: Option<Ends>,
     song: Option<Arc<Song>>,
     playing: bool,
-    /// Playing for everyone: from, and when that was heard ([`Request::JamPlayAt`]).
+    /// Playing for everyone: from, and when that was heard (`Request::JamPlayAt`).
     shared_play: Option<(f64, f64)>,
     cycle: Option<(f64, f64)>,
     click: Option<Click>,

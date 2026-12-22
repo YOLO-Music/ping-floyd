@@ -1,7 +1,5 @@
 //! The jam room's songs, renders and takes as they cross the pipe.
 
-#[cfg(doc)]
-use super::InputSpec;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -73,7 +71,7 @@ pub struct JamTrack {
     pub mute: bool,
     /// What it plays.
     pub pieces: Vec<JamPiece>,
-    /// A track with a rack: played into stem `n` (an [`InputSpec::Jam`] strip's input, its rack) instead of the monitor pair.
+    /// A track with a rack: played into stem `n` (an `InputSpec::Jam` strip's input, its rack) instead of the monitor pair.
     #[serde(default)]
     pub stem: Option<usize>,
 }

@@ -1,6 +1,8 @@
 /* segments, chips and switches for the Saved, Notifications and Settings sheets (the owner's taste: no text plus dropdown) */
 .segment { display: grid; grid-auto-flow: column; gap: 4px; background: var(--bg-3); border-radius: 10px; padding: 4px; margin: 4px 8px 8px; }
 .segment button { min-height: var(--tap); border-radius: 8px; background: none; font-size: 13px; }
+:root body:not(.phone) .segment { width: fit-content; max-width: calc(100% - 16px); } /* a computer: as wide as its words */
+body:not(.phone) .segment button { padding-inline: 14px; }
 .segment [aria-pressed='true'] { background: var(--accent); color: var(--on-accent, #fff); }
 .chips-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 8px 8px; }
 .chips-row .chip { display: inline-flex; align-items: center; gap: 6px; background: var(--bg-3); }

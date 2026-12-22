@@ -85,6 +85,7 @@ impl Demo {
             CallAction::ChannelMenu(_)
             | CallAction::PersonMenu(_)
             | CallAction::CopyLink(_)
+            | CallAction::RenameVoice(_)
             | CallAction::AskVoiceName
             | CallAction::Ring(_)
             | CallAction::Share(_)
@@ -157,7 +158,7 @@ impl Render for Demo {
                     .w(px(240.))
                     .p_2()
                     .bg(rgb(0x0031_3244))
-                    .child(call_view::voice_list(&list, true, &on)),
+                    .child(call_view::voice_list(&list, true, &on, None)),
             )
             .child(div().flex_1().min_w(px(0.)).child(main))
             .children(card)

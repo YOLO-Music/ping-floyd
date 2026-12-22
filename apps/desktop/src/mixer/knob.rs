@@ -103,6 +103,7 @@ pub fn knob(
     let (press_drag, move_drag) = (drag.clone(), drag.clone());
     div()
         .id(id)
+        .key_context("Slider")
         .role(Role::Slider)
         .aria_label(label.to_string())
         .aria_numeric_value(value)

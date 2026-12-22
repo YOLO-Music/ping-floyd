@@ -74,7 +74,7 @@ const WRITES_FULL = 'Slow down: your connection has saved a lot in this room tod
 // messages that may write, each one of the sender's budget; not a kick or ban (an admin can always remove someone, and
 // each needs a join, which counts), nor opening a song (a read)
 const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'jam', 'admin', 'read']);
-const FREE = new Set(['jam:open', 'admin:kick', 'admin:ban']);
+const FREE = new Set(['jam:open', 'admin:kick', 'admin:ban', 'admin:disconnect']);
 // Jam audio stored in all rooms together (the free plan's 5 GB of Durable Object storage is the whole account's, and
 // anyone can make rooms): the quota object keeps each room's total and the open tickets' bytes (JAM_ACCOUNT_MAX: tests)
 const ACCOUNT_MAX = 3.5 * 2 ** 30;
@@ -394,6 +394,11 @@ export class Room extends DurableObject {
             LITE_SEND
           ).map((r) => JSON.parse(r.msg)),
         newest: (c) => this.newest(c),
+        rename: (from, to) => {
+          this.sql("UPDATE chat SET channel = ?1, msg = json_set(msg, '$.channel', ?1) WHERE channel = ?2", to, from);
+          this.sql('DELETE FROM reads WHERE channel = ?', to); // left by an earlier channel of that name
+          this.sql('UPDATE reads SET channel = ? WHERE channel = ?', to, from);
+        },
         drop: (c) => {
           if (this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`, c))) return this.jamReport();
         },

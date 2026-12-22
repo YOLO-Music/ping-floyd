@@ -72,15 +72,26 @@ impl Backend for Null {
         if BUSY.load(Relaxed) > 0 {
             return Err(Error::DeviceBusy);
         }
-        Ok(vec![DeviceInfo {
-            id: DeviceId("null".into()),
-            name: "Null (test)".into(),
-            inputs: 2,
-            outputs: 2,
+        let device = |id: &str, name: &str, inputs: u16, outputs: u16| DeviceInfo {
+            id: DeviceId(id.into()),
+            name: name.into(),
+            inputs,
+            outputs,
             sample_rates: vec![SampleRate::ENGINE],
             buffer_sizes: vec![BufferSize::F64, BufferSize::F128, BufferSize::F256],
             input_names: vec!["In 1 (tone)".into(), "In 2".into()],
-        }])
+        };
+        // test copies: `PF_NULL_DEVICES` names a file of made-up devices (`id|name|inputs|outputs` a line), listed
+        // after this one, so the pickers can be seen with a full computer's (they all play nothing)
+        let made_up = std::env::var_os("PF_NULL_DEVICES").and_then(|f| std::fs::read_to_string(f).ok());
+        let more = made_up.iter().flat_map(|text| text.lines()).filter_map(|line| {
+            let mut f = line.split('|');
+            let (id, name) = (f.next()?, f.next()?);
+            Some(device(id, name, f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+        });
+        Ok(std::iter::once(device("null", "Null (test)", 2, 2))
+            .chain(more)
+            .collect())
     }
 
     fn open(

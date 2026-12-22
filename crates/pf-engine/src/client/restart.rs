@@ -2,8 +2,6 @@
 
 use super::State;
 use crate::host::set_state;
-#[cfg(doc)]
-use crate::shm::Shared;
 use crate::shm::{DEVICE_CLOSED, DEVICE_OPENING};
 use crate::wire::{self, MAX_MESSAGE, Request, StripSpec};
 use pf_audio::MAX_STRIPS;
@@ -23,7 +21,7 @@ pub(super) fn fits(strips: &[StripSpec]) -> Result<(), String> {
 }
 
 impl State {
-    /// [`Shared::device`] for an engine that starts now.
+    /// `Shared::device` for an engine that starts now.
     pub(super) fn device_at_start(&self) -> u32 {
         if self.device.is_some() {
             DEVICE_OPENING

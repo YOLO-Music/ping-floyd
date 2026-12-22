@@ -20,6 +20,7 @@ mod mixer_tests;
 mod overlay;
 mod rail;
 mod room;
+mod room_admin;
 mod saved;
 mod settings;
 mod share;
@@ -380,6 +381,7 @@ pub struct Shell {
     ingame: ingame::IngameUi,
     settings: PathBuf,
     switcher: Option<shortcuts::Switcher>,
+    renaming: Option<room_admin::Renaming>,
     shortcuts: Option<shortcuts::Shortcuts>,
     dialog: crate::widgets::a11y::FocusRule,
     announcer: crate::widgets::a11y::Announcer,
@@ -707,6 +709,7 @@ impl Shell {
             ingame: ingame::IngameUi::default(),
             settings: w.settings.clone(),
             switcher: None,
+            renaming: None,
             shortcuts: None,
             dialog: crate::widgets::a11y::FocusRule::new(cx),
             announcer: crate::widgets::a11y::Announcer::default(),
@@ -820,7 +823,11 @@ impl Shell {
 
     fn set_chat(&mut self, v: &ChatVm, cx: &mut Context<Self>) {
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
-        let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        let moved = self.follow_renames(v);
+        let was = self.chat.channels.get(self.channel).map(|c| {
+            let to = moved.iter().find(|(from, _)| *from == c.name);
+            to.map_or(&c.name, |(_, to)| to).clone()
+        });
         self.chat = Rc::new(v.clone());
         self.notify_chat(cx);
         self.dms_changed();

@@ -219,6 +219,13 @@ impl Shell {
         s.primed |= !chat.channels.is_empty();
         let mut fresh = Vec::new(); // (dm, channel or DM's key, the message)
         for c in &chat.channels {
+            // a renamed channel's alerted-up-to goes with it, or its whole history would be news
+            if let Some(was) = &c.was
+                && !s.newest.contains_key(&c.name)
+                && let Some(t) = s.newest.remove(was)
+            {
+                s.newest.insert(c.name.clone(), t);
+            }
             let last = s.newest.entry(c.name.clone()).or_default();
             let since = *last;
             *last = c.messages.iter().map(|m| m.ts.0).max().unwrap_or(since).max(since);
