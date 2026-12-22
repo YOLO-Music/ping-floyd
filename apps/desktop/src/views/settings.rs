@@ -1,5 +1,6 @@
 //! User settings and Room settings: one window filling the app, a grouped section list with a search, one section at a time
 //! (today's settings-nav.ts). A setting is a row; on/off is a switch, a few choices are segments.
+mod access;
 mod app;
 mod room;
 use gpui::prelude::FluentBuilder as _;
@@ -369,6 +370,9 @@ impl Shell {
         {
             let name = self.room.name.clone().unwrap_or_default();
             u.room_name.update(cx, |t, cx| t.set_text(&name, cx));
+        }
+        if to == Section::Access {
+            self.access_opened();
         }
         if to == Section::Account {
             self.account_opened();

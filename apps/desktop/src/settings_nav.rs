@@ -68,7 +68,7 @@ impl Section {
             Self::Magic => "Magic words",
             Self::Storage => "Jam storage",
             Self::People => "Admins and bans",
-            Self::Access => "Password and access",
+            Self::Access => "Access",
             Self::Danger => "Danger zone",
         }
     }
@@ -141,13 +141,13 @@ pub const ENTRIES: [Entry; 28] = [
     e(Section::People, "Admins", "make admin remove"),
     e(Section::People, "Kick", "remove someone"),
     e(Section::People, "Ban and unban", "banned address"),
-    e(Section::Access, "Room password", "change confirm"),
+    e(Section::Access, "Room password", "change remove confirm invite only"),
     e(
         Section::Access,
         "Anyone can join without a password",
         "open room public",
     ),
-    e(Section::Access, "Remembered access", "invite only revoke grants"),
+    e(Section::Access, "People with access", "remembered revoke grants remove everyone's"),
     e(Section::Access, "Who can invite", "members admins"),
     e(Section::Danger, "Delete room", "remove forever"),
     e(Section::Channels, "Babytalk", "baby talk"),
