@@ -275,24 +275,7 @@ impl Shell {
                 self.announcer.say(said);
                 self.notice = Some(said.into());
             }
-            // a recovery code is shown once: copied for you, since text here can't be selected
-            AccountEvent::Recovery { code, reload } => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
-                let again = Box::new(move |s: &mut Shell, cx: &mut Context<Shell>| {
-                    if reload {
-                        s.reload_synced(cx);
-                    }
-                });
-                self.ask_or(
-                    format!(
-                        "Your recovery code: {code}. It's copied to your clipboard. Save it somewhere safe: it is the only way back if you forget your password, and it isn't shown again."
-                    ),
-                    "I saved it",
-                    move |s, cx| again(s, cx),
-                    None,
-                    cx,
-                );
-            }
+            AccountEvent::Recovery { code } => self.show_recovery(code, cx),
             AccountEvent::SettingsChanged => self.reload_synced(cx),
             AccountEvent::ListsChanged => self.lists_changed(cx),
             AccountEvent::RoomsCut(said) => self.rooms_cut(Some(said)),
@@ -320,6 +303,31 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// The recovery code is shown once: copied for you, since text here can't be selected. Escape asks before it goes.
+    fn show_recovery(&mut self, code: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+        let text = format!(
+            "Your recovery code: {code}. It's copied to your clipboard. Save it somewhere safe: it is the only way back if you forget your password, and it isn't shown again."
+        );
+        let closed = move |s: &mut Self, cx: &mut Context<Self>| {
+            let back = move |s: &mut Self, cx: &mut Context<Self>| s.show_recovery(code, cx);
+            s.ask_or(
+                "Close without saving your recovery code? It isn't shown again.",
+                "Close",
+                |_, _| {},
+                Some(Box::new(back)),
+                cx,
+            );
+            if let Some(c) = s.confirm.as_mut() {
+                c.no = "Show the code";
+            }
+        };
+        self.ask_or(text, "I saved it", |_, _| {}, Some(Box::new(closed)), cx);
+        if let Some(c) = self.confirm.as_mut() {
+            (c.no, c.calm) = ("Close", true);
+        }
     }
 
     /// Says which saved rooms went for newer ones, or stay on this device only, if any.
@@ -1231,6 +1239,32 @@ mod shell_tests {
                 );
                 assert!(ask(true, 0).contains("from this device? Changing or"));
                 assert!(!ask(false, 0).contains("direct"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn escape_never_loses_the_recovery_code(cx: &mut TestAppContext) {
+        let h = shell("recovery", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                let code = "made-up-code".to_owned();
+                s.account_event(AccountEvent::Recovery { code }, cx);
+                let escape = |s: &mut super::super::Shell, cx: &mut gpui::Context<super::super::Shell>| {
+                    let c = s.confirm.take().unwrap();
+                    if let Some(d) = c.declined {
+                        d(s, cx);
+                    }
+                };
+                escape(s, cx);
+                let asked = s.confirm.as_ref().expect("asks once more");
+                assert!(!asked.text.contains("made-up-code"));
+                escape(s, cx);
+                assert!(s.confirm.as_ref().unwrap().text.contains("made-up-code"), "back to it");
+                escape(s, cx);
+                (s.confirm.take().unwrap().then)(s, cx);
+                assert!(s.confirm.is_none(), "closed on purpose");
             })
             .unwrap();
     }
