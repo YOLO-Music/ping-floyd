@@ -24,7 +24,7 @@
       starting = true;
       try {
         const got = await openCameraStream(camera);
-        if (closed && !sent) got.getTracks().forEach((t) => t.stop()); // closed while it opened: the light goes out
+        if (closed) got.getTracks().forEach((t) => t.stop()); // closed while it opened: the light goes out
         else stream = got;
         await list();
       } catch (e) {

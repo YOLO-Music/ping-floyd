@@ -64,6 +64,8 @@ pub(crate) struct Media {
     cams: HashMap<u32, MediaStream>,
     /// Settings: the input and output device ids (empty: the browser's default).
     mic_id: String,
+    /// Counts mic switches and hang-ups: a switch that opens after a newer one is dropped.
+    mic_take: u32,
     /// The browser's noise suppression is turned off (it eats an instrument).
     raw_noise: bool,
     sink: String,
