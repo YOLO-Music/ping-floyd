@@ -26,6 +26,22 @@ pub const SCALE_W: f32 = 26.0;
 const STEP: f64 = 0.5;
 const FINE: f64 = 0.1;
 
+/// A fader's scale top, and the highest value it can be set to (a plain number is both). A friend's volume stops at 0 dB
+/// on a scale that goes as high as the inputs' beside it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Travel {
+    /// The top of the scale.
+    pub top: f64,
+    /// The highest value.
+    pub limit: f64,
+}
+
+impl From<f64> for Travel {
+    fn from(max: f64) -> Self {
+        Self { top: max, limit: max }
+    }
+}
+
 /// Where `db` sits from the bottom, 0 to 1, on a fader topping out at `max`: the meter uses the same scale.
 #[must_use]
 pub fn fraction(db: f64, max: f64) -> f64 {
@@ -61,7 +77,7 @@ pub fn fader(
     id: impl Into<ElementId>,
     label: &str,
     value: f64,
-    max: f64,
+    travel: impl Into<Travel>,
     text: &str,
     inside: Option<AnyElement>,
     lit: u32,
@@ -69,6 +85,7 @@ pub fn fader(
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
+    let Travel { top, limit: max } = travel.into();
     let id: ElementId = id.into();
     let keyed = |name: &'static str| ElementId::NamedChild(std::sync::Arc::new(id.clone()), name.into());
     let track = window
@@ -86,12 +103,16 @@ pub fn fader(
         let (track, cb) = (track.clone(), cb.clone());
         move |y: Pixels, w: &mut Window, cx: &mut App| {
             let b = track.get();
-            cb(at(f32::from(y - b.top()), f32::from(b.size.height), max), w, cx);
+            cb(
+                at(f32::from(y - b.top()), f32::from(b.size.height), top).min(max),
+                w,
+                cx,
+            );
         }
     };
     let (up, down, set, keys, reset) = (cb.clone(), cb.clone(), cb.clone(), cb.clone(), cb.clone());
-    let frac = fraction(value, max) as f32;
-    let zero = 1.0 - fraction(0.0, max) as f32;
+    let frac = fraction(value, top) as f32;
+    let zero = 1.0 - fraction(0.0, top) as f32;
     let held = dragging.get();
     div()
         .id(id)
@@ -200,9 +221,8 @@ pub fn fader(
         .child(cap(frac, held))
 }
 
-/// The cap: 34 × 22, a metal gradient with a grip texture and a dark reading line on the value. Held, its shadow grows
-/// and it brightens (not when motion is reduced).
-fn cap(frac: f32, held: bool) -> impl IntoElement {
+/// The cap's metal face: rim, gradient and shadow (grown and brighter while `lift`).
+fn metal(lift: bool) -> gpui::Div {
     let light = look::light();
     let (top, bottom) = if light {
         (0xff_ffff, 0xd5_d8dd)
@@ -210,19 +230,12 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
         (0xe9_ebee, 0x9a_a0a8)
     };
     let rim = if light { 0x8a_9099 } else { 0x2a_2c30 };
-    let lift = held && !look::calm();
     let (top, bottom) = if lift {
         (look::mix(top, 0xff_ffff, 0.1), look::mix(bottom, 0xff_ffff, 0.1))
     } else {
         (top, bottom)
     };
-    let mut c = div()
-        .absolute()
-        .left_0()
-        .bottom(gpui::relative(frac))
-        .mb(px(-11.))
-        .w(px(FADER_W))
-        .h(px(22.))
+    div()
         .rounded(px(5.))
         .border_1()
         .border_color(rgb(rim))
@@ -235,7 +248,19 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
             look::shadow(6., 12., if light { 0.3 } else { 0.5 }, false)
         } else {
             look::shadow(4., 8., if light { 0.25 } else { 0.45 }, false)
-        }]);
+        }])
+}
+
+/// The cap: 34 × 22, a metal gradient with a grip texture and a dark reading line on the value. Held, its shadow grows
+/// and it brightens (not when motion is reduced).
+fn cap(frac: f32, held: bool) -> impl IntoElement {
+    let mut c = metal(held && !look::calm())
+        .absolute()
+        .left_0()
+        .bottom(gpui::relative(frac))
+        .mb(px(-11.))
+        .w(px(FADER_W))
+        .h(px(22.));
     for y in [3.0, 6.0, 9.0] {
         c = c.child(
             div()
@@ -260,7 +285,8 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
 
 /// The dB numbers and ticks beside a fader, on its scale (`+6 0 −6 −12 −24 −36 −48 −∞`): a label within 12 px of
 /// one already kept is dropped, as fitFaders does.
-pub fn scale(max: f64) -> impl IntoElement {
+pub fn scale(travel: impl Into<Travel>) -> impl IntoElement {
+    let Travel { top: max, limit } = travel.into();
     let muted = crate::palette::pal().muted;
     let mut s = div()
         .w(px(SCALE_W))
@@ -279,7 +305,7 @@ pub fn scale(max: f64) -> impl IntoElement {
         (-48.0, "−48"),
         (FLOOR_DB, "−∞"),
     ] {
-        if db > max {
+        if db > limit {
             continue;
         }
         let at = 1.0 - fraction(db, max) as f32;

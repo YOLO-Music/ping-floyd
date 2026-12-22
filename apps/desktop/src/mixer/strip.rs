@@ -10,7 +10,9 @@ use gpui::{
 use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotVm, StripVm};
 
 use super::look;
-use super::{AMBER, BLUE, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, RED, chip, hex, lamp, sends, x_chip};
+use super::{
+    AMBER, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, RED, chip, face, hex, lamp, menu_row, sends, x_chip,
+};
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::{disclosure, focus_ring};
@@ -22,7 +24,7 @@ use crate::widgets::{Slider, TextInput, slider};
 /// A strip's width: every strip is this wide, so they line up.
 pub(super) const WIDTH: f32 = 116.0;
 /// How wide a strip grows when the lane has room.
-pub(super) const WIDEST: f32 = 200.0;
+pub(super) const WIDEST: f32 = 140.0;
 /// A compact strip's width (the fader, its scale and the meter take 80 of it).
 pub(super) const COMPACT_W: f32 = 92.0;
 /// Below this window height strips go compact: the surface keeps the fader, meter, name, Mute and Hear, with small
@@ -84,7 +86,6 @@ impl MixerWindow {
             .focusable()
             .tab_stop(true)
             .map(focus_ring)
-            .px_1()
             .text_color(rgb(pal().muted))
             .child("⠿")
             .on_drag(DragStrip(id, s.name.clone().into(), i, hex(&s.color)), |d, _, _, cx| {
@@ -99,7 +100,7 @@ impl MixerWindow {
                 t.update(cx, |m, cx| m.move_strip(id, to, cx)).ok();
                 cx.stop_propagation();
             });
-        let mut head = div().flex().items_center().gap_1();
+        let mut head = div().flex().items_center().gap(gpui::rems(3. / 16.));
         // the grip stays on a compact strip: drag reorder needs no open settings
         if s.removable {
             head = head.child(grip);
@@ -188,7 +189,7 @@ impl MixerWindow {
                     format!("Input {n} low latency"),
                     "Low latency",
                     s.low_latency,
-                    BLUE,
+                    pal().accent,
                 )
                 .flex_none()
                 .on_click(sends(
@@ -217,7 +218,7 @@ impl MixerWindow {
                             .aria_label(format!("Input {n}: sent direct, no mixing. Add an input to mix"))
                             .px_1()
                             .rounded(px(4.))
-                            .bg(rgb(look::mix(pal().panel, BLUE, 0.25)))
+                            .bg(rgb(look::mix(pal().panel, pal().accent, 0.25)))
                             .text_color(rgb(pal().text))
                             .child("Direct"),
                     )
@@ -474,6 +475,7 @@ impl MixerWindow {
                         .child(s.pan_text.clone()),
                 ),
         );
+        let height = self.fader_height(window);
         let meter = &self.meters[i];
         let now = Instant::now();
         let t = this.clone();
@@ -485,7 +487,7 @@ impl MixerWindow {
             meter.clipping(now),
             f64::from(s.fader_max_db),
             look::METER_W,
-            crate::widgets::fader::FADER_H,
+            height,
         );
         col = col
             .child(
@@ -497,7 +499,7 @@ impl MixerWindow {
                 })),
             )
             .child(
-                fader_zone(if self.open.is_some() { 0. } else { look::FADER_YIELDS })
+                fader_zone(if self.open.is_some() { 0. } else { look::FADER_YIELDS }, height)
                     .debug_selector(move || format!("fader-{}", id.0))
                     // no fader of its own while it's the only plain input: pf-core keeps it at 0 dB
                     .when(s.lone, |d| d.opacity(0.4))
@@ -593,14 +595,19 @@ impl MixerWindow {
                 .gap(px(2.))
                 .overflow_hidden()
                 .when(s.low_latency, |d| {
-                    d.child(tag(("t-ll", id.0), format!("Input {n} is Low latency"), "LL", BLUE))
+                    d.child(tag(
+                        ("t-ll", id.0),
+                        format!("Input {n} is Low latency"),
+                        "LL",
+                        pal().accent,
+                    ))
                 })
                 .when(s.direct, |d| {
                     d.child(tag(
                         ("t-direct", id.0),
                         format!("Input {n} is sent direct"),
                         "Direct",
-                        BLUE,
+                        pal().accent,
                     ))
                 })
                 .when(!s.send, |d| {
@@ -1026,7 +1033,7 @@ impl MixerWindow {
             .gap(gpui::rems(2. / 16.))
             .h(gpui::rems(20. / 16.))
             .text_size(gpui::rems(11. / 16.))
-            .drag_over::<DragSlot>(|st, _, _, _| st.bg(rgb(BLUE)))
+            .drag_over::<DragSlot>(|st, _, _, _| st.bg(rgb(pal().accent)))
             .on_drop(cx.listener(move |m, d: &DragSlot, w, _| {
                 m.send(C::MoveInsert {
                     from: d.0,
@@ -1124,7 +1131,9 @@ impl MixerWindow {
                 .bg(rgb(if slot.problem.is_some() { 0x0045_2a2f } else { pal().row }))
                 .text_color(rgb(if slot.bypass { pal().muted } else { pal().text }))
                 .child(name.clone())
-                .on_drag(DragSlot(at, ghost), |d, _, _, cx| cx.new(|_| Ghost(d.1.clone(), BLUE)))
+                .on_drag(DragSlot(at, ghost), |d, _, _, cx| {
+                    cx.new(|_| Ghost(d.1.clone(), pal().accent))
+                })
                 // a click opens its editor; the keyboard opens its menu (the same actions)
                 .on_click(sends(this, C::OpenEditor(at)))
                 .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, _, cx| {
@@ -1224,7 +1233,7 @@ impl MixerWindow {
             let t = this.clone();
             let uid = plugin.uid.clone();
             p = p.child(
-                chip(
+                menu_row(
                     (SharedId::picker(at), k),
                     format!("{} by {}", plugin.name, plugin.vendor),
                     plugin.name.clone(),
@@ -1269,11 +1278,7 @@ fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElemen
                 })
                 .focusable()
                 .tab_stop(true)
-                .map(focus_ring)
-                .px_1()
-                .text_size(px(10.))
-                .bg(rgb(if c.picked { BLUE } else { pal().bg }))
-                .text_color(rgb(if c.picked { pal().bg } else { pal().muted }))
+                .map(|e| face(e, c.picked).px_1())
                 .child(c.text.clone())
                 .on_click(sends(
                     this,
@@ -1360,11 +1365,7 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
                         .aria_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False })
                         .focusable()
                         .tab_stop(true)
-                        .map(focus_ring)
-                        .px_1()
-                        .text_size(px(10.))
-                        .bg(rgb(if on { BLUE } else { pal().bg }))
-                        .text_color(rgb(if on { pal().bg } else { pal().muted }))
+                        .map(|e| face(e, on).px_1())
                         .child(b.to_string())
                         .on_click(sends(this, C::Buffer(b)))
                 }))
@@ -1560,19 +1561,21 @@ fn set_slot(
         .whitespace_nowrap()
         .flex()
         .flex_col()
-        .p(gpui::rems(2. / 16.))
+        .p(gpui::rems(1. / 16.))
         .bg(rgb(pal().bg))
         .text_size(gpui::rems(10. / 16.))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(gpui::rems(3. / 16.))
-                .child(div().size(gpui::rems(6. / 16.)).rounded_full().bg(rgb(if lit {
-                    look::ink(LIT)
-                } else {
-                    pal().row
-                })))
+                .gap(gpui::rems(2. / 16.))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(gpui::rems(6. / 16.))
+                        .rounded_full()
+                        .bg(rgb(if lit { look::ink(LIT) } else { pal().row })),
+                )
                 .child(name),
         )
         // the unit is the label's: "−50", not "−50 dB", so three fit a strip
@@ -1623,20 +1626,12 @@ fn noise_choice(
     text: &'static str,
     on: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
+    let choice = div()
         .id(id)
         .role(Role::RadioButton)
         .aria_label(label)
         .aria_selected(on)
         .focusable()
-        .tab_stop(on)
-        .flex_1()
-        .h(gpui::rems(22. / 16.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(gpui::rems(11. / 16.))
-        .bg(rgb(if on { LIT } else { pal().bg }))
-        .text_color(rgb(if on { pal().bg } else { pal().muted }))
-        .child(text)
+        .tab_stop(on);
+    face(choice, on).flex_1().px_0().child(text)
 }

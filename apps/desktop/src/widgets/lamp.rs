@@ -5,7 +5,8 @@ use gpui::{InteractiveElement, ParentElement as _, Role, StatefulInteractiveElem
 use crate::mixer::look;
 use crate::palette::current as pal;
 
-/// The lamp's face on `e`: size, corners, type, and the lit or resting fill. `on` with the accent is "picked".
+/// The lamp's face on `e`. "Picked" on the console (mixer, jam room) is this with the accent: tinted fill, ring and
+/// glow; elsewhere it is `segment`. Use nothing else for "picked".
 pub fn lamp_look<E: FluentBuilder + StatefulInteractiveElement + Styled>(e: E, on: bool, color: u32) -> E {
     e.flex_1()
         .h(px(look::LAMP_H))
