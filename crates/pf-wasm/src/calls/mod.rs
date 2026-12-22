@@ -37,6 +37,8 @@ const SMOOTHEST_MS: f64 = 60.0;
 const STATS: Duration = Duration::from_secs(2);
 /// Stats polls before an offer without its answer goes again, about 10 s (pf-rtc's `RESEND_POLLS`).
 const RESEND_POLLS: u32 = 5;
+/// Stats polls between a `rollback` and our offer after it, 2 to 4 s (pf-rtc's `FOLLOW_UP`).
+const FOLLOW_UP: u8 = 2;
 /// How often the tiles' state (connected, speaking) is read. A level read is one packet's, so a sound shorter than this
 /// can slip between two reads and never light the ring.
 const TICK: Duration = Duration::from_millis(50);
@@ -206,8 +208,10 @@ struct Peer {
     restart: bool,
     /// Our last offer was an ICE restart (pf-rtc's `Peer`, as `waited`).
     restarting: bool,
-    /// Stats polls our offer has waited for its answer.
+    /// Stats polls our offer has waited for its answer, or the call has been down.
     waited: u32,
+    /// Stats polls until our offer follows a `rollback`; 0: none sent.
+    follow_up: u8,
     /// Our offer went again, so it may be answered twice.
     resent: Cell<bool>,
     /// The offer before this one did: the answer this one took may have been that one's second.
@@ -317,7 +321,7 @@ impl Calls {
             In::Tick => self.report(),
             In::Stats => {
                 self.poll_stats();
-                self.resend_overdue();
+                self.resend_overdue().await;
             }
             In::Link(id, generation, rtt_ms, lost) => {
                 if let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) {
@@ -397,7 +401,11 @@ impl Calls {
                     self.close(&id);
                 }
             }
-            CallEvent::Back => self.peers.iter().for_each(|(id, peer)| self.resend(id, peer)),
+            CallEvent::Back => {
+                for id in self.peers.keys().cloned().collect::<Vec<_>>() {
+                    self.resend(&id);
+                }
+            }
             CallEvent::Signal { from, data } => self.signal(from, data).await,
             CallEvent::Muted(muted) => {
                 self.muted = muted;

@@ -4,11 +4,13 @@
 #![cfg(any(windows, target_os = "macos"))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use libwebrtc::audio_source::native::NativeAudioSource;
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
+use libwebrtc::prelude::AudioSourceOptions;
 use libwebrtc::prelude::{
     AnswerOptions, I420Buffer, IceCandidate, MediaStreamTrack, OfferOptions, PeerConnection, PeerConnectionFactory,
     PeerConnectionState, RtcConfiguration, RtpSender, RtpTransceiverDirection, SdpType, SessionDescription as Sdp,
-    VideoFrame, VideoResolution, VideoRotation,
+    SignalingState, VideoFrame, VideoResolution, VideoRotation,
 };
 use libwebrtc::video_source::native::NativeVideoSource;
 use std::f32::consts::TAU;
@@ -814,6 +816,8 @@ struct WebFriend {
     pictures: Option<tokio::sync::mpsc::Receiver<Picture>>,
     /// The calls we had them start over.
     resets: u32,
+    /// Theirs yields when both offer at once: the higher id, as in today's app's `handleSignal`.
+    polite: bool,
     factory: PeerConnectionFactory,
 }
 
@@ -831,6 +835,7 @@ impl WebFriend {
             out,
             pictures: None,
             resets: 0,
+            polite: 2 > me,
             factory,
         }
     }
@@ -869,6 +874,13 @@ impl WebFriend {
         self.pc.add_track(MediaStreamTrack::Video(track), &["theirs"]).unwrap()
     }
 
+    /// A silent audio track of theirs, as their mic or a share's sound.
+    fn voice(&self, id: &str) -> RtpSender {
+        let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 2, 0);
+        let track = self.factory.create_audio_track(id, source);
+        self.pc.add_track(MediaStreamTrack::Audio(track), &[id]).unwrap()
+    }
+
     fn tell(&self, data: Signal) {
         let from = MemberId(2);
         self.calls
@@ -885,6 +897,12 @@ impl WebFriend {
     }
 
     async fn offer(&self) {
+        let offer = self.make_offer().await;
+        self.describe("offer", &offer);
+    }
+
+    /// Their offer, set but not yet sent: lost unless it's described.
+    async fn make_offer(&self) -> Sdp {
         // as a browser's: the default would stop receiving
         let options = OfferOptions {
             ice_restart: false,
@@ -893,7 +911,57 @@ impl WebFriend {
         };
         let offer = self.pc.create_offer(options).await.unwrap();
         self.pc.set_local_description(offer.clone()).await.unwrap();
-        self.describe("offer", &offer);
+        offer
+    }
+
+    /// A browser's negotiation-needed, as far as these tests go: a track of theirs that no description carries yet.
+    async fn offer_what_is_new(&self) {
+        let new = self.pc.transceivers().iter().any(|t| {
+            t.sender().track().is_some()
+                && t.direction() != RtpTransceiverDirection::Stopped
+                && (t.mid().is_none()
+                    || matches!(
+                        t.current_direction(),
+                        None | Some(RtpTransceiverDirection::RecvOnly | RtpTransceiverDirection::Inactive)
+                    ))
+        });
+        if new && self.pc.signaling_state() == SignalingState::Stable {
+            self.offer().await;
+        }
+    }
+
+    /// Takes our description as today's app does (`handleSignal`): an offer that collides with theirs is dropped by the
+    /// lower id and wins over theirs at the higher; `rollback` takes back their own offer.
+    async fn take(&mut self, kind: &str, sdp: &str) {
+        for codec in ["VP9/", "AV1/", "H264/", "H265/"] {
+            // a list that changes between descriptions can leave their picture dark for good (`Peer::only_vp8`)
+            assert!(!sdp.contains(codec), "our {kind} lists {codec}");
+        }
+        let rollback = || Sdp::parse("", SdpType::Rollback).unwrap();
+        match kind {
+            // their negotiation-needed fires before the rollback has settled, and its handler fails: nothing is offered
+            // until they've answered an offer (measured in Chrome with `renderer/rtc.ts`)
+            "rollback" => drop(self.pc.set_remote_description(rollback()).await),
+            "answer" => {
+                let remote = Sdp::parse(sdp, SdpType::Answer).unwrap();
+                // refused when they took their offer back meanwhile: theirs goes again after ours
+                drop(self.pc.set_remote_description(remote).await);
+            }
+            _ => {
+                if self.pc.signaling_state() != SignalingState::Stable {
+                    if !self.polite {
+                        return;
+                    }
+                    self.pc.set_local_description(rollback()).await.unwrap();
+                }
+                let remote = Sdp::parse(sdp, SdpType::Offer).unwrap();
+                self.pc.set_remote_description(remote).await.unwrap();
+                let answer = self.pc.create_answer(AnswerOptions::default()).await.unwrap();
+                self.pc.set_local_description(answer.clone()).await.unwrap();
+                self.describe("answer", &answer);
+                self.offer_what_is_new().await;
+            }
+        }
     }
 
     /// Passes the signals on for up to `secs`, until `done`.
@@ -919,28 +987,15 @@ impl WebFriend {
                 Output::Send(ClientMsg::Signal {
                     data: Signal::Description { description: d },
                     ..
-                }) => {
-                    // a list that changes between descriptions can leave their picture dark for good (`Peer::only_vp8`)
-                    for codec in ["VP9/", "AV1/", "H264/", "H265/"] {
-                        assert!(!d.sdp.contains(codec), "our {} lists {codec}", d.kind);
-                    }
-                    let offer = d.kind == "offer";
-                    let kind = if offer { SdpType::Offer } else { SdpType::Answer };
-                    let remote = Sdp::parse(&d.sdp, kind).unwrap();
-                    self.pc.set_remote_description(remote).await.unwrap();
-                    if offer {
-                        let answer = self.pc.create_answer(AnswerOptions::default()).await.unwrap();
-                        self.pc.set_local_description(answer.clone()).await.unwrap();
-                        self.describe("answer", &answer);
-                    }
-                }
+                }) => self.take(&d.kind, &d.sdp).await,
                 Output::Send(ClientMsg::Signal {
                     data: Signal::Candidate { candidate: c },
                     ..
                 }) => {
                     let (mid, line) = (c.sdp_mid.unwrap(), c.sdp_m_line_index.unwrap().cast_signed());
                     let c = IceCandidate::parse(&mid, line, &c.candidate).unwrap();
-                    self.pc.add_ice_candidate(c).await.unwrap();
+                    // those of an offer they dropped don't fit
+                    let _ = self.pc.add_ice_candidate(c).await;
                 }
                 Output::Send(ClientMsg::Signal {
                     data: Signal::Reset { reset: true },
@@ -958,12 +1013,17 @@ impl WebFriend {
 
     /// The video slots our camera arrives in, by what was negotiated (what the web's tiles go by).
     fn receives(&self) -> usize {
+        self.hears("video")
+    }
+
+    /// The slots of a kind ("audio" or "video") that bring them something of ours.
+    fn hears(&self, kind: &str) -> usize {
         (self.pc.transceivers().iter())
             .filter(|t| {
                 t.mid().is_some()
                     && t.receiver()
                         .track()
-                        .is_some_and(|t| matches!(t, MediaStreamTrack::Video(_)))
+                        .is_some_and(|t| matches!(t, MediaStreamTrack::Video(_)) == (kind == "video"))
             })
             .filter(|t| {
                 let now = t.current_direction();
@@ -1133,6 +1193,155 @@ fn a_call_that_takes_no_more_descriptions_starts_over() {
             web.calls.send(Input::Video { kind, send }).unwrap();
             web.until(10, "our camera at theirs", |w| w.receives() == 1).await;
             assert_eq!(web.resets, 1, "once");
+            stop.store(true, Ordering::Relaxed);
+            web.pc.close();
+            web.calls.close().await;
+        });
+    }
+}
+
+/// Our camera, pushing frames.
+fn our_camera(feed: &VideoFeed, on: bool) -> Input {
+    let feed = feed.clone();
+    let send = on.then(|| VideoSend {
+        feed,
+        bitrate: 2_000_000,
+        fps: 30,
+    });
+    let kind = VideoKind::Camera;
+    Input::Video { kind, send }
+}
+
+/// A call today's app started (it's the lower id), connected and quiet.
+async fn called_by_theirs(web: &mut WebFriend) {
+    web.voice("their-voice");
+    web.calls.send(Input::Members(vec![MemberId(2)])).unwrap();
+    web.offer().await;
+    web.until(20, "the call", WebFriend::connected).await;
+    moment(web, 500).await;
+}
+
+async fn moment(web: &mut WebFriend, ms: u64) {
+    let settled = Instant::now() + Duration::from_millis(ms);
+    web.until(30, "a moment", |w| {
+        w.fresh();
+        Instant::now() > settled
+    })
+    .await;
+}
+
+/// #1589: today's app never sends a lost offer again, and takes no offer of ours while it waits for the answer. When we
+/// hear the room is back, or our own offer goes unanswered, it's told to take its offer back (`rollback`), and makes it
+/// again.
+#[test]
+fn todays_apps_lost_offer_is_made_again() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    // whether the room says everyone is back; without it, our camera coming on is what goes unanswered
+    for told in [true, false] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut web = WebFriend::new(3, &stop);
+        let ours = VideoFeed::default();
+        frames(ours.clone(), false, Arc::clone(&stop));
+        runtime.block_on(async {
+            called_by_theirs(&mut web).await;
+            web.camera(&stop);
+            drop(web.make_offer().await); // lost
+            if told {
+                web.calls.send(Input::Resend).unwrap();
+            } else {
+                web.calls.send(our_camera(&ours, true)).unwrap();
+            }
+            web.until(30, "their camera at ours", WebFriend::fresh).await;
+            if !told {
+                web.until(20, "ours at theirs", |w| w.receives() >= 1).await;
+            }
+            assert_eq!(web.resets, 0, "in the same call");
+            stop.store(true, Ordering::Relaxed);
+            web.pc.close();
+            web.calls.close().await;
+        });
+    }
+}
+
+/// An offer of theirs that was only slow is taken back too when the room says everyone is back: theirs makes it again,
+/// and the late one does no harm.
+#[test]
+fn todays_apps_slow_offer_survives_being_taken_back() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut web = WebFriend::new(3, &stop);
+    runtime.block_on(async {
+        called_by_theirs(&mut web).await;
+        web.camera(&stop);
+        let slow = web.make_offer().await;
+        web.calls.send(Input::Resend).unwrap();
+        web.describe("offer", &slow);
+        web.until(30, "their camera at ours", WebFriend::fresh).await;
+        moment(&mut web, 3000).await;
+        web.until(5, "theirs still on", WebFriend::fresh).await;
+        assert_eq!(web.pc.signaling_state(), SignalingState::Stable);
+        assert_eq!(web.resets, 0, "in the same call");
+        stop.store(true, Ordering::Relaxed);
+        web.pc.close();
+        web.calls.close().await;
+    });
+}
+
+/// #1589: today's app stops the whole slot when its camera goes off (`stopSenders`), ours in it too.
+#[test]
+fn todays_app_turning_its_camera_off_leaves_ours() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    for (me, camera) in [(1, true), (3, true), (1, false), (3, false)] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut web = WebFriend::new(me, &stop);
+        let ours = VideoFeed::default();
+        frames(ours.clone(), false, Arc::clone(&stop));
+        let (bus, instrument) = RingBuffer::new(FRAME * CHANNELS * 10);
+        tone(bus, 660.0, Arc::clone(&stop));
+        runtime.block_on(async {
+            if me > 2 {
+                called_by_theirs(&mut web).await;
+            } else {
+                web.calls.send(Input::Members(vec![MemberId(2)])).unwrap();
+                web.until(20, "the call", WebFriend::connected).await;
+                web.voice("their-voice"); // as a real one: its mic sits in our voice's slot
+                web.offer().await;
+                moment(&mut web, 500).await;
+            }
+            // our camera, or our instrument: the second of its kind that we send
+            let (ours, kind, want) = if camera {
+                (our_camera(&ours, true), "video", 1)
+            } else {
+                (Input::Instrument(Box::new(instrument)), "audio", 2)
+            };
+            web.calls.send(ours).unwrap();
+            web.until(20, "ours at theirs", |w| w.hears(kind) == want).await;
+            moment(&mut web, 500).await;
+            let slots = web.pc.transceivers().len();
+            // their camera, or their share's sound
+            let id = if camera {
+                web.camera(&stop).track().unwrap().id()
+            } else {
+                let sound = web.voice("their-share");
+                sound.track().unwrap().id()
+            };
+            assert_eq!(web.pc.transceivers().len(), slots, "it takes our slot");
+            web.offer().await;
+            moment(&mut web, 2000).await;
+
+            let theirs = web.pc.transceivers();
+            let shared = theirs.iter().find(|t| t.sender().track().is_some_and(|t| t.id() == id));
+            shared.unwrap().stop().unwrap();
+            web.offer().await;
+            moment(&mut web, 3000).await;
+            let case = format!("ours still at theirs (we are {me}, camera {camera})");
+            web.until(10, &case, |w| w.hears(kind) == want).await;
             stop.store(true, Ordering::Relaxed);
             web.pc.close();
             web.calls.close().await;

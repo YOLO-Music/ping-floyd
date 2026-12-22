@@ -1718,16 +1718,16 @@ async function alsoIn() {
   await shots('also-in-offline');
 }
 
-// --- A camera off and on again while the friend's answers are very late (#1589): the offer goes again after 10 s, so
-// two answers come for it, and the second must not be taken for the next offer's ---
-async function lateAnswer() {
+// --- Two computers in a call of their own room, `first` in it first (the lower id), with cameras (#1589) ---
+async function cameraPair(room, first = 'ann', second = 'bob', onFirst = async () => {}) {
   const { browser } = chromes[2];
   const fresh = async () => ({ ...chromes[2], ctx: (await browser('Target.createBrowserContext')).result.browserContextId });
-  const enter = async (name) => {
+  const enter = async (name, ready = async () => {}) => {
     const p = await page(false, await fresh());
+    await ready(p);
     await p.go(SITE);
     await p.until(`return !!$('.join-card')`, 15000);
-    await join(p, 'lateanswer', name);
+    await join(p, room, name);
     await p.until(`return !!$('.sidebar .voice-chan')`, 15000);
     await p.evaluate(`$('.sidebar .voice-chan').click()`);
     await p.until(`return !!$('.voice-bar .cam') || !!$('.voice-card.picked .join-voice')`);
@@ -1735,8 +1735,8 @@ async function lateAnswer() {
     await p.until(`return !!$('.voice-bar .cam')`, 15000);
     return p;
   };
-  const a = await enter('ann');
-  const b = await enter('bob');
+  const a = await enter(first, onFirst);
+  const b = await enter(second);
   const camera = async (button, a) => {
     await a.evaluate(`$('.voice-bar .cam').click()`);
     await a.until(`return $('dialog.sheet[aria-label=Camera] video')?.videoWidth > 0 || !!$('dialog.sheet[aria-label=Camera] .stop')`, 15000);
@@ -1744,6 +1744,13 @@ async function lateAnswer() {
   };
   // frames still arriving, not a last picture left standing
   const live = `const v = $('.tile video:not(.mine)'); if (!v?.videoWidth) return false; const t = v.currentTime; await new Promise((r) => setTimeout(r, 1000)); return v.isConnected && v.currentTime > t`;
+  return { a, b, camera, live };
+}
+
+// --- A camera off and on again while the friend's answers are very late (#1589): the offer goes again after 10 s, so
+// two answers come for it, and the second must not be taken for the next offer's ---
+async function lateAnswer() {
+  const { a, b, camera, live } = await cameraPair('lateanswer');
   // bob's camera on and off twice leaves ann two video slots she never sent on: her camera takes one each time it
   // comes on, so the offer for "on again" looks like the one before it
   for (const n of [1, 2]) {
@@ -1763,6 +1770,67 @@ async function lateAnswer() {
   const held = await b.evaluate(`return __held`);
   await b.evaluate(`WebSocket.prototype.send = __send`);
   check('late answer: the camera turned off and on again reaches B', held >= 2 && (await b.until(live, 15000)), `${held} answers held`);
+  await a.close();
+  await b.close();
+}
+
+// --- Today's app and a desktop can stop the whole slot a camera of theirs sat in (#1589), the friend's camera in it too:
+// that one sends again. A page is bent to turn its camera off that way; `race`: the other's camera goes on meanwhile ---
+async function stoppedSlot() {
+  for (const stopper of ['first', 'second']) {
+    for (const race of [false, true]) {
+      const pair = await cameraPair(`stopped${stopper}${race}`);
+      const [a, b] = stopper === 'first' ? [pair.a, pair.b] : [pair.b, pair.a];
+      const { camera, live } = pair;
+      // as they do, it offers the stop again if the other's offer got in its way
+      await a.evaluate(`const send = WebSocket.prototype.send; let room, to; WebSocket.prototype.send = function (d) { if (/"t":"signal"/.test(d)) (room = this), (to = JSON.parse(d).to); send.call(this, d); };
+        RTCPeerConnection.prototype.removeTrack = function (s) {
+          this.getTransceivers().find((t) => t.sender === s)?.stop();
+          this.onnegotiationneeded = () => setTimeout(async () => {
+            if (this.signalingState !== 'stable') return;
+            await this.setLocalDescription();
+            send.call(room, JSON.stringify({ t: 'signal', to, data: { description: this.localDescription } }));
+          }, 500); // after the app's own offer, when it makes one
+        };`);
+      await camera('.primary', a);
+      await b.until(live, 20000);
+      // b's camera takes the slot a's made; in the race, its offer is still on its way when a's goes off
+      if (race) await b.evaluate(`window.__send = WebSocket.prototype.send; window.__held = []; WebSocket.prototype.send = function (d) { if (/"t":"signal"/.test(d)) __held.push([this, d]); else __send.call(this, d); }`);
+      await camera('.primary', b);
+      if (race) await b.until(`return __held.some(([, d]) => /"type":"offer"/.test(d))`, 10000);
+      else await a.until(live, 20000);
+      const shared = await b.evaluate(`return __pcs.at(-1).getTransceivers().filter((t) => t.receiver.track.kind === 'video').length === 1`);
+      await camera('.stop', a);
+      if (race) {
+        await sleep(1000);
+        await b.evaluate(`WebSocket.prototype.send = __send; for (const [ws, d] of __held) __send.call(ws, d)`);
+      }
+      await sleep(3000);
+      check(`stopped slot (${stopper} stops${race ? ', as the other goes on' : ''}): the camera that stays is still received`, shared && (await a.until(live, 15000)), JSON.stringify({ shared }));
+      await pair.a.close();
+      await pair.b.close();
+    }
+  }
+}
+
+// --- Today's app never sends a lost offer again and takes none while it waits for the answer (#1589). ann is bent into
+// it: her camera's offer is dropped however often it goes, and she takes `rollback` as `renderer/rtc.ts` does ---
+async function lostOffer() {
+  const { a, b, camera, live } = await cameraPair('lostoffer');
+  await a.evaluate(`const send = WebSocket.prototype.send; window.__lost = []; WebSocket.prototype.send = function (d) {
+    const offer = /"type":"offer"/.test(d) && d.match(/o=- [0-9]+ [0-9]+/)?.[0];
+    if (offer && (!__lost.length || __lost.includes(offer))) return void __lost.push(offer);
+    if (!this.__heard) (this.__heard = true), this.addEventListener('message', (e) => /"type":"rollback"/.test(e.data) && __pcs.at(-1).setRemoteDescription({ type: 'rollback', sdp: '' }).catch(() => {}));
+    send.call(this, d);
+  }`);
+  await camera('.primary', a);
+  const lost = await a.until(`return __lost.length > 0`, 10000);
+  await sleep(1500);
+  const none = await b.evaluate(`return !$('.tile video')`);
+  // bob's room connection drops and comes back
+  await b.evaluate(`const send = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { WebSocket.prototype.send = send; this.close(); }`);
+  await b.evaluate(`$('.voice-bar button:nth-child(1)').click()`); // Mute: something to send, so the socket is found
+  check("lost offer of today's app: made again after the other's reconnect, on the same call", lost && none && (await b.until(live, 45000)) && (await b.evaluate(`return __pcs.length === 1`)), JSON.stringify([lost, none, await b.evaluate(`return __pcs.length`)]));
   await a.close();
   await b.close();
 }
@@ -2282,7 +2350,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(pictureKeys).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(lateAnswer); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(pictureKeys).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(lateAnswer).then(stoppedSlot).then(lostOffer); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
