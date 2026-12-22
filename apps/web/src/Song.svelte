@@ -9,6 +9,7 @@
   import { rec, stop as stopTake } from './record.svelte.js';
   import Recorder from './Recorder.svelte';
   import Icon from './Icon.svelte';
+  import SpaceBanner from './ui/SpaceBanner.svelte';
   import Linked from './Linked.svelte';
   import SongNotes from './SongNotes.svelte';
 
@@ -76,6 +77,7 @@
       {#if song}<p class="hint">{song.by} · {song.bpm} bpm</p>{/if}
     </div>
   </header>
+  <SpaceBanner />
 
   {#if !song}
     <p class="empty" role="status">{core.jam.status ?? 'Opening…'}</p>

@@ -107,6 +107,8 @@ pub struct DriveVm {
     pub error: Option<String>,
     /// An admin pressed Link and is waiting for the room's sign-in page (the app opens it in the system browser).
     pub linking: bool,
+    /// How full the room is (#644).
+    pub space: crate::RoomSpace,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

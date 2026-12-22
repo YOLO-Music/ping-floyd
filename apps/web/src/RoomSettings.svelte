@@ -6,6 +6,8 @@
   import { STYLES, SOUNDS, BUILTIN } from './room-effects.js';
   import { emojiPic } from './emoji-pic.js';
   import Sheet from './Sheet.svelte';
+  import Meter from './ui/Meter.svelte';
+  import SpaceBanner from './ui/SpaceBanner.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();
@@ -106,6 +108,8 @@
     <h2 class="sheet-title">{title}</h2>
   </header>
 
+  <SpaceBanner />
+
   {#if ask}
     <div class="confirm-bar" role="alertdialog" aria-label="Confirm">
       <p class="confirm">{ask.text}</p>
@@ -125,9 +129,13 @@
   {:else if page === 'drive'}
     {@const d = room.drive}
     <p class="hint">Keep chat files in the room's own Google Drive, so friends can still get them after you leave. The room only sees files it keeps.</p>
+    {#if d.space.server}<Meter use={d.space.server} />{/if}
+    {#if d.space.drive}<Meter use={d.space.drive} />{/if}
     {#if d.linked}
       <p class="drive-state" role="status"><Icon name="circle-check" /> <span>{d.email ? `Linked to ${d.email}` : 'Linked'}</span></p>
       <button class="danger" onclick={() => confirm('Unlink the Drive? Files already kept stay in it, but friends can no longer download them from the room.', 'Unlink', () => send('drive', { do: 'unlink' }))}>Unlink</button>
+    {:else if d.space.unset}
+      <p class="hint">This server isn't set up for Google Drive.</p>
     {:else}
       {#if d.error}<p class="drive-state err" role="alert"><Icon name="triangle-alert" /> {d.error}</p>{/if}
       {#if driveSignIn.url && !d.error}

@@ -188,6 +188,19 @@ pub struct DriveAnswer {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Bytes the room's audio and files take on the server, of `max` (#644).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// The linked Drive's room budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_used: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_max: Option<f64>,
+    /// This server isn't set up for Google Drive: offer no Link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unset: Option<bool>,
 }
 
 /// `{t:'click'}` as relayed: all of `bpm`, `beats`, `at` and `id`, or none.

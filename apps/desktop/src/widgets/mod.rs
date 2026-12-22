@@ -7,12 +7,14 @@ pub mod text_field;
 pub mod fader;
 
 pub mod a11y;
+pub mod banner;
 pub mod button;
 pub mod icons;
 pub mod keybind;
 pub mod lamp;
 mod list;
 mod menu;
+pub mod meter;
 pub mod modal;
 pub mod notice;
 pub mod popover;
