@@ -438,9 +438,32 @@ impl Mixer {
         let Some(i) = self.at(strip).filter(|&i| self.strips[i].input.app.is_none()) else {
             return vec![];
         };
+        let fresh = |s: &super::Strip| {
+            let i = &s.input;
+            s.aux().is_none() && i.id.is_empty() && i.label.as_ref().is_none_or(String::is_empty)
+        };
+        let last = channel.map_or(1, |c| c + u16::from(pair(&self.strips[i].input)));
+        let closed = self.device.asked.as_ref().is_some_and(|o| last >= o.inputs);
         self.strips[i].input.channel = channel.map(f64::from);
+        // with no device named only two inputs open (#1396): from now on it's on the one it plays, all of them open;
+        // the lead too, whose device that is
+        let on = (self.current_device().filter(|_| closed && fresh(&self.strips[i])))
+            .map(|d| (d.id.clone(), d.name.clone()));
+        if let Some((id, name)) = &on {
+            let lead = self.lead();
+            for k in [Some(i), lead].into_iter().flatten() {
+                if fresh(&self.strips[k]) {
+                    self.strips[k].input.id.clone_from(id);
+                    self.strips[k].input.label = Some(name.clone());
+                }
+            }
+        }
         self.save_inputs(st);
-        vec![self.layout()]
+        let mut out = vec![self.layout()];
+        if on.is_some() {
+            out.extend(self.reopen());
+        }
+        out
     }
 
     pub(super) fn listed(&self) -> &[AudioDevice] {

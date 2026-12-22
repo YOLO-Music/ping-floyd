@@ -473,10 +473,7 @@ impl Strip {
         meter: &StripMeter,
     ) {
         let mix = self.mix;
-        let (first, mut second) = self.channels();
-        if input.channel(second).is_none() {
-            second = first; // a one-channel device's pair: that channel on both sides, not on the left alone
-        }
+        let (first, second) = self.channels();
         let run = &mut self.run;
         let audio = &mut run.audio[..2 * frames];
         {

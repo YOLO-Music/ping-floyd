@@ -468,7 +468,9 @@ impl Rich {
             .h(px(bh))
             .object_fit(if grid { ObjectFit::Cover } else { ObjectFit::Contain })
             .rounded_md();
-        let label = if p.q.is_empty() {
+        let label = if !p.name.is_empty() {
+            p.name.clone()
+        } else if p.q.is_empty() {
             if p.gif { "GIF".to_string() } else { "Image".to_string() }
         } else {
             format!("GIF: {}", p.q)

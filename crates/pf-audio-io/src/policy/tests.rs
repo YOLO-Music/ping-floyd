@@ -422,8 +422,23 @@ fn a_fresh_strip_opens_the_default_input_not_the_first_listed_and_only_the_chann
         outputs: 0,
         ..mics[0].clone()
     };
-    assert_eq!(channels(&mic, 2, 2, true), (1, 0));
-    // a Windows capture endpoint: the outputs are another endpoint's
-    assert_eq!(channels(&mic, 2, 2, false), (1, 2));
-    assert_eq!(channels(&mics[0], 2, 2, true), (2, 2));
+    // and a Windows capture endpoint, which refuses any output: friends play on the default output (#1396)
+    assert_eq!(channels(&mic, 2, 2), (1, 0));
+    assert_eq!(channels(&mics[0], 2, 2), (2, 2));
+}
+
+/// #1396: an output-only driver (a DAC's) opened with no inputs, and the mic was silent without a word.
+#[test]
+fn an_asio_driver_without_inputs_is_never_a_mics() {
+    let mics = devices(&MICS);
+    let mut asio = devices(&["Focusrite USB ASIO", "Realtek ASIO"]);
+    asio[0].inputs = 0;
+    let own = picked(device_for(MICS[0], "", &asio, &mics, &[]));
+    assert_eq!(own, ("Windows audio", MICS[0].into()));
+    assert_eq!(picked(device_for("", "", &asio, &mics, &[])).1, "Realtek ASIO");
+    asio.truncate(1);
+    assert_eq!(
+        picked(device_for("", "", &asio, &mics, &[])),
+        ("Windows audio", MICS[0].into())
+    );
 }
