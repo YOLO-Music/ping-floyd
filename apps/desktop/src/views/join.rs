@@ -403,6 +403,7 @@ impl Shell {
             update_box(&self.update, move |_, cx| {
                 t.update(cx, Self::press_update).ok();
             })
+            .items_center()
         };
         // centred, and scrolled when it's taller than the window (a small window, zoom, a long Your rooms)
         let page = |card: gpui::Stateful<gpui::Div>| {

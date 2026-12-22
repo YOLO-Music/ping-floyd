@@ -603,11 +603,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_size(gpui::rems(24. / 16.)).child(if pick.is_empty() {
-                        "—".to_string()
-                    } else {
-                        pick
-                    }))
+                    .children((!pick.is_empty()).then(|| div().text_size(gpui::rems(24. / 16.)).child(pick)))
                     .child(none),
             )
             .child(self.people_ui.emoji_search.clone())

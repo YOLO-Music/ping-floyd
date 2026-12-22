@@ -962,6 +962,7 @@ pub(super) fn file_card(
             d.child(
                 div()
                     .id(SharedString::from(format!("file-chip-{}", f.id)))
+                    .self_start()
                     .px_1()
                     .rounded(gpui::rems(4. / 16.))
                     .border_1()
