@@ -15,6 +15,7 @@ use crate::widgets::lamp::lamp;
 use crate::widgets::picker::{Choice, Content, Face, Picked, Picker, Section};
 use crate::widgets::segmented::{segment, segment_off};
 use crate::widgets::switch::switch;
+use crate::widgets::tooltip::tip;
 
 /// The keys' roots; `m` after one is minor.
 const ROOTS: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
@@ -64,6 +65,7 @@ fn key_list(key: &str, off: bool) -> Content {
             warn: None,
             // the reason is at the top of the column
             locked: off.then(String::new),
+            small: true,
         },
         title: "Key".to_owned(),
         sections: vec![
@@ -83,6 +85,11 @@ fn row(label: &'static str) -> gpui::Div {
         .items_center()
         .gap_1()
         .child(div().w(u(64.)).flex_none().child(label))
+}
+
+/// A row of yours: no shared edge to keep.
+fn named(label: &'static str) -> gpui::Div {
+    div().flex().items_center().gap_1().child(label)
 }
 
 /// `row` with one segment a choice, `now` picked; each segment's test name is `id-n`.
@@ -358,6 +365,18 @@ impl JamView {
             cx.notify();
         }));
         let id = self.song_id.clone();
+        let maker = self.song_maker();
+        let delete_tip = if maker {
+            "Delete song"
+        } else {
+            "Only whoever made the song (or an admin) can delete it."
+        };
+        let delete = cx.listener(move |s, _: &ClickEvent, _, cx| {
+            s.ask = id.clone().map(Ask::Song);
+            s.name_apply(cx);
+            s.bars = None;
+            cx.notify();
+        });
         div()
             .w(u(340.))
             .flex()
@@ -372,17 +391,14 @@ impl JamView {
             .child(self.settings_song(b, off, cx))
             .child(click_all)
             .child(quiet_line(self.sync_status()))
-            .child(
-                btn("jam-set-delete", "Delete song…", "Delete song (its maker or an admin)")
+            .child(live(
+                btn("jam-set-delete", "Delete song…", delete_tip)
                     .debug_selector(|| "jam-set-delete".into())
                     .text_color(rgb(pal().error))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.ask = id.clone().map(Ask::Song);
-                        s.name_apply(cx);
-                        s.bars = None;
-                        cx.notify();
-                    })),
-            )
+                    .tooltip(tip(delete_tip)),
+                !maker,
+                delete,
+            ))
     }
 
     fn settings_yours(&self, bars: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
@@ -407,7 +423,7 @@ impl JamView {
                 .child(r)
         });
         let click_level = choices(
-            row("Volume"),
+            named("Click volume"),
             "jam-set-click-level",
             self.rec.click_level.unwrap_or(CLICK_LEVEL),
             &[(0.25, "Quiet"), (CLICK_LEVEL, "Normal"), (1.0, "Loud")],
@@ -418,7 +434,7 @@ impl JamView {
         let count_in = match self.song_count_in() {
             Some(_) => div().child("Count-in: set by the song"),
             None => choices(
-                row("Count-in"),
+                named("Count-in"),
                 "jam-set-count",
                 self.rec.count_in,
                 &[(0, "Off"), (1, "1 bar"), (2, "2 bars")],
@@ -555,6 +571,8 @@ mod tests {
         }
         assert!(v.debug_bounds("Key C#").is_none(), "the list stays shut");
         assert_eq!(edits(&mut h).len(), 0);
+        click(&mut v, "jam-set-delete");
+        assert!(jam(&h, &mut v, |j, _, _| j.ask.is_none()), "not yours to delete");
         click(&mut v, "jam-set-count-2");
         assert_eq!(jam(&h, &mut v, |j, _, _| j.rec.count_in), 2, "your own stays usable");
     }
@@ -580,10 +598,9 @@ mod tests {
     #[gpui::test]
     fn the_top_bar_shows_the_key_where_there_is_room(cx: &mut TestAppContext) {
         let (_h, mut v) = menu("set-bar-key", &json!({ "key": "F#m" }), None, cx);
-        for (width, shown) in [(1440., true), (940., false)] {
+        for (width, shown) in [(1440., true), (940., false), (1440., true)] {
             v.simulate_resize(gpui::size(gpui::px(width), gpui::px(700.)));
-            draw(&mut v);
-            draw(&mut v);
+            v.run_until_parked(); // nothing but the resize asks for a frame
             assert_eq!(v.debug_bounds("jam-lcd-key").is_some(), shown, "{width}");
         }
     }

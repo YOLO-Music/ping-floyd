@@ -77,6 +77,8 @@ pub struct Face {
     pub warn: Option<(String, bool)>,
     /// Why nothing can be changed now.
     pub locked: Option<String>,
+    /// One line, as tall and filled as the small controls and fields of a menu.
+    pub small: bool,
 }
 
 /// The button and its list.
@@ -315,7 +317,13 @@ impl Picker {
             .tab_stop(true)
             .map(focus_ring)
             .px_2()
-            .min_h(px(36.))
+            .map(|d| {
+                if f.small {
+                    d.h(gpui::rems(22. / 16.)).bg(rgb(pal().row))
+                } else {
+                    d.min_h(px(36.))
+                }
+            })
             .flex()
             .flex_col()
             .justify_center()
