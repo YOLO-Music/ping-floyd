@@ -4,7 +4,7 @@ mod daw;
 pub mod engine;
 mod friends;
 mod fx_install;
-mod knob;
+pub(crate) mod knob;
 pub(crate) mod look;
 pub(crate) mod meter;
 pub mod racks;
