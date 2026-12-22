@@ -1,6 +1,6 @@
 // What the page itself shows (not the room's state): the tab, the open conversation, the drawer, and the browser's
 // own jobs: the phone layout, keeping the screen on in a call, and staying on the deployed version.
-import { core, signin, session, send, me, myVoice, openMic, closeMic, notice } from './core.svelte.js';
+import { core, signin, session, send, me, myVoice, openMic, closeMic, notice, inbox } from './core.svelte.js';
 
 // web.md: phones are ≤700 px wide, or a touch screen ≤500 px tall (on its side)
 const PHONE = '(max-width: 700px), (pointer: coarse) and (max-height: 500px)';
@@ -10,7 +10,8 @@ export const ui = $state({
   phone: phoneQuery.matches,
   visible: document.visibilityState === 'visible', // read only while it's shown
   tab: 'chat', // chat | voice | jams | people (phones; a computer shows them all)
-  view: { kind: 'channel', name: '' }, // or { kind: 'dm', with: id }
+  view: { kind: 'channel', name: '' }, // or the inbox: { kind: 'dm', with: conversation key or null, from: channel }
+  dm: null, // the inbox's last conversation: a computer's inbox opens on it
   drawer: false,
   preview: '', // a voice channel picked in the drawer while out of a call (Voice tab)
   call: false, // a computer's main column shows the call, not the conversation
@@ -113,10 +114,16 @@ export function openEars(m, from) {
   if (!m.isMe && m.voice) ui.ears = { id: m.id, at: from?.getBoundingClientRect() };
 }
 
-export function message(p) {
-  ui.card = null;
-  send('readDm', { with: p.id }); // opens the conversation
-  ui.view = { kind: 'dm', with: p.id };
+// the inbox takes the channel's place (one conversation, or the list); `from` is where Back goes
+export function showInbox(key = null) {
+  const from = ui.view.kind === 'channel' ? ui.view.name : ui.view.from;
+  ui.view = { kind: 'dm', with: key, from };
+  ui.dm = key ?? ui.dm;
   ui.tab = 'chat';
   ui.drawer = false;
+}
+
+export function message(p) {
+  ui.card = null;
+  showInbox(inbox('open', p.id) ?? null);
 }

@@ -3,7 +3,7 @@
   // A text channel or a DM: the messages, who's typing, and the message box. Names and text come from other people:
   // they're only ever set as text ({…} in Svelte), never as markup.
   import { tick } from 'svelte';
-  import { core, send, me, notice, isSaved, toggleSaved, shareFile, downloadFile, fileLine, fileKind, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, formatMessage } from './core.svelte.js';
+  import { core, send, me, notice, isSaved, toggleSaved, shareFile, downloadFile, fileLine, fileKind, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, formatMessage, inbox } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import { draftOf, keepDraft } from './drafts.svelte.js';
   import { longpress } from './longpress.js';
@@ -21,7 +21,8 @@
   const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
   const MORE = '😀 😁 🤣 😊 😍 🤩 😘 😎 🤔 🙄 😴 🥳 😭 😡 🤯 🥺 🙏 👏 🙌 💪 👀 🔥 ✨ 💯 ✅ ❌ 🎸 🥁 🎹 🎤 🎧 🎶 🍕 🍺 ☕ 💜'.split(' ');
 
-  const dm = $derived(ui.view.kind === 'dm' ? core.chat.dms.find((d) => d.with === ui.view.with) : null);
+  // an inbox conversation: it stays whichever room we're in, and `member` is set while they're in this one
+  const dm = $derived(ui.view.kind === 'dm' && core.inbox.thread?.key === ui.view.with ? core.inbox.thread : null);
   const channel = $derived(ui.view.kind === 'channel' ? core.chat.channels.find((c) => c.name === ui.view.name) : null);
   const messages = $derived(dm?.messages ?? channel?.messages ?? []);
   const admin = $derived(!!me()?.admin);
@@ -44,8 +45,7 @@
   $effect(() => {
     if (ui.phone && ui.tab !== 'chat') return;
     if (!ui.visible) return;
-    if (channel?.unread) send('markRead', { channel: channel.name });
-    if (dm?.unread) send('readDm', { with: dm.with });
+    if (channel?.unread) send('markRead', { channel: channel.name }); // a conversation: Inbox.svelte
   });
 
   // opens at the newest message and follows new ones, unless we've scrolled up to read (measured before the update,
@@ -67,13 +67,16 @@
     send('typing', { channel: channel.name });
   }
 
+  const limit = $derived(dm ? 2000 : 4000); // a direct message's is the room's
   function submit(e) {
     e.preventDefault();
     const t = text.trim();
     if (!t) return;
-    if (t.length > 4000) return notice('Messages are limited to 4000 characters.');
+    if (t.length > limit) return notice(`Messages are limited to ${limit} characters.`);
     if (editing) send('edit', { channel: channel.name, id: editing.id, text: t });
-    else if (dm) send('sendDm', { to: dm.with, text: t });
+    else if (dm) {
+      if (!inbox('send', { key: dm.key, text: t })) return notice('Too many messages are already waiting to send here.');
+    }
     else if (channel) send('sendChat', { channel: channel.name, text: t, reply });
     text = '';
     reply = editing = null;
@@ -218,7 +221,7 @@
   }
   function sendGif(link) {
     picking = false;
-    if (dm) send('sendDm', { to: dm.with, text: link });
+    if (dm) inbox('send', { key: dm.key, text: link });
     else if (channel) send('sendChat', { channel: channel.name, text: link, reply });
     reply = editing = null;
   }
@@ -228,10 +231,11 @@
   async function sendFile(file) {
     const where = { dm, channel };
     if (where.dm) {
-      // a DM is never stored and has no file to download: only a GIF small enough to go whole
+      // a DM is never stored and has no file to download: only a GIF small enough to go whole, to someone here now
+      if (!where.dm.member) return notice("A file in a direct message goes only while you're both in this room.");
       const gif = file.type === 'image/gif' ? await previewOf(file) : {};
       if (!gif.image?.startsWith('data:image/gif')) return notice('Only a GIF under 75 KB goes in a direct message: other files go in a text channel.');
-      return send('sendDm', { to: where.dm.with, text: fileLine(file.name, file.size), ...gif });
+      return send('sendDm', { to: where.dm.member, text: fileLine(file.name, file.size), ...gif });
     }
     if (!where.channel) return;
     let text;
@@ -412,9 +416,10 @@
 
 <svelte:window {ondragover} {ondrop} />
 
-<section class="chat" aria-label={dm ? `Messages with ${dm.name}` : `#${channel?.name ?? ''}`}>
+<section class="chat" aria-label={dm ? `Conversation with ${dm.name}` : `#${channel?.name ?? ''}`}>
   {#if channel?.topic}<p class="topic">{channel.topic}</p>{/if}
   <ol class="messages" bind:this={list}>
+    {#if dm}<li class="hint kept">Kept on this device only. Rooms pass direct messages on and never store them.</li>{/if}
     {#each messages as m (m.key)}
       {@const sticker = stickerOf(m, core.chat.stickers)}
       {@const g = gifOf(m.text)}
@@ -440,6 +445,7 @@
         {#if m.image && /^data:image\/(jpeg|gif);/.test(m.image.src)}
           <img class="pic" src={m.image.src} width={m.image.w} height={m.image.h} alt="" />
         {/if}
+        {#if m.pictured && !m.image}<p class="hint">Picture (not kept)</p>{/if}
         {#if m.riff}
           <Player src={m.riff.url} peaks={m.riff.peaks} length={m.riff.length} label="riff" />
         {/if}
@@ -481,11 +487,13 @@
         {#if m.delivery === 'failed'}
           <p class="failed">
             Not sent
-            <button class="link" onclick={() => (dm ? send('retryDm', { to: dm.with, key: m.key }) : send('retry', { channel: channel.name, key: m.key }))}>Retry</button>
+            <button class="link" onclick={() => send('retry', { channel: channel.name, key: m.key })}>Retry</button>
           </p>
         {:else if m.delivery === 'pending'}
           <p class="pending">Sending…</p>
         {/if}
+        <!-- what waits is always the end: said once, under it -->
+        {#if m.waiting && m === messages.at(-1)}<p class="pending" role="status">Waiting to send</p>{/if}
         <button class="tools-toggle icon" aria-label="Message actions" onclick={(e) => open(m, e.currentTarget.closest('li'))}><Icon name="ellipsis" /></button>
       </li>
     {/each}
@@ -496,83 +504,79 @@
   <p class="typing" aria-live="polite">
     {#if channel?.typing.length}{channel.typing.join(', ')} {channel.typing.length > 1 ? 'are' : 'is'} typing…{/if}
   </p>
-  {#if dm?.gone}
-    <p class="gone">{dm.name} left the room.</p>
-  {:else}
-    <form class="composer" bind:this={form} onsubmit={submit}>
-      {#if sugg.length}
-        <ul class="suggest" id="suggest" role="listbox" aria-label="Suggestions">
-          {#each sugg as g, i (g.text)}
-            <li role="option" aria-selected={i === pickAt}>
-              <button type="button" class:on={i === pickAt} onmousedown={(e) => e.preventDefault()} onclick={() => choose(g)}>
-                {#if g.pic && /^data:image\/(png|gif);base64,/.test(g.pic)}<img class="emoji" src={g.pic} alt="" />{:else if g.label}<span>{g.label}</span>{/if}
-                <span class="muted">{g.help}</span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-      {#if aa}
-        <div class="aa" role="toolbar" aria-label="Formatting">
-          {#each BAR as [name, label, icon] (name)}
-            <button type="button" class="chip icon" aria-label={label} title={label} aria-pressed={name === 'link' ? !!linkAsk : on.includes(name)} onmousedown={(e) => e.preventDefault()} onclick={() => bar(name)}><Icon name={icon} /></button>
-          {/each}
-        </div>
-        {#if linkAsk}
-          <div class="link-ask">
-            <input type="url" bind:value={linkAsk.url} placeholder="https://" aria-label="Link address" enterkeyhint="done" onkeydown={(e) => e.key === 'Enter' && addLink(e)} />
-            <button class="primary" type="button" onclick={addLink}>Add link</button>
-          </div>
-        {/if}
-      {/if}
-      {#if reply || editing}
-        <div class="replying">
-          <span>{editing ? 'Editing your message' : `Replying to ${reply.name}`}</span>
-          <button type="button" class="icon" aria-label="Cancel" onclick={unreply}><Icon name="x" /></button>
-        </div>
-      {/if}
-      <!-- Lucide's paperclip (ISC) -->
-      <button type="button" class="clip-btn icon" title="Send a file" aria-label="Send a file" onclick={() => picker.click()}>
-        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-          ><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" /></svg
-        >
-      </button>
-      <textarea
-        {onpaste}
-        bind:this={box}
-        bind:value={text}
-        oninput={() => (oninput(), refresh())}
-        onkeydown={keydown}
-        onkeyup={(e) => !['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key) && refresh()}
-        onclick={refresh}
-        onfocus={() => (ui.typing = true)}
-        onblur={() => (ui.typing = false)}
-        enterkeyhint="send"
-        rows="1"
-        maxlength="4000"
-        aria-label="Message"
-        aria-controls={sugg.length ? 'suggest' : undefined}
-        placeholder={dm ? `Message ${dm.name}` : `Message #${channel?.name ?? ''}`}
-      ></textarea>
-      {#if live}<div class="live" role="note" aria-label="Preview" inert><Rich text={text} blocks={live} /></div>{/if}
-      <!-- after the message box: `.composer input` stays the message box -->
-      <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
-      <!-- as today's composer: GIF is a word, Send is Lucide's send-horizontal (ISC) -->
-      <button type="button" class="clip-btn icon extras-btn" title="More" aria-label="Formatting, emoji and GIFs" aria-expanded={extras} onclick={() => (extras = !extras)}><Icon name={extras ? 'x' : 'plus'} /></button>
-      <div class="extras" class:open={extras}>
-        <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><Icon name="a-large-small" /></button>
-        <button type="button" class="clip-btn icon" title="Emoji" aria-label="Emoji" onclick={() => ((emojis = true), (extras = false))}><Icon name="smile" /></button>
-        <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => ((picking = true), (extras = false))}>GIF</button>
+  <form class="composer" bind:this={form} onsubmit={submit}>
+    {#if sugg.length}
+      <ul class="suggest" id="suggest" role="listbox" aria-label="Suggestions">
+        {#each sugg as g, i (g.text)}
+          <li role="option" aria-selected={i === pickAt}>
+            <button type="button" class:on={i === pickAt} onmousedown={(e) => e.preventDefault()} onclick={() => choose(g)}>
+              {#if g.pic && /^data:image\/(png|gif);base64,/.test(g.pic)}<img class="emoji" src={g.pic} alt="" />{:else if g.label}<span>{g.label}</span>{/if}
+              <span class="muted">{g.help}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    {#if aa}
+      <div class="aa" role="toolbar" aria-label="Formatting">
+        {#each BAR as [name, label, icon] (name)}
+          <button type="button" class="chip icon" aria-label={label} title={label} aria-pressed={name === 'link' ? !!linkAsk : on.includes(name)} onmousedown={(e) => e.preventDefault()} onclick={() => bar(name)}><Icon name={icon} /></button>
+        {/each}
       </div>
-      <button class="primary send" type="submit" aria-label="Send">
-        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-          ><path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" /><path
-            d="M6 12h16"
-          /></svg
-        >
-      </button>
-    </form>
-  {/if}
+      {#if linkAsk}
+        <div class="link-ask">
+          <input type="url" bind:value={linkAsk.url} placeholder="https://" aria-label="Link address" enterkeyhint="done" onkeydown={(e) => e.key === 'Enter' && addLink(e)} />
+          <button class="primary" type="button" onclick={addLink}>Add link</button>
+        </div>
+      {/if}
+    {/if}
+    {#if reply || editing}
+      <div class="replying">
+        <span>{editing ? 'Editing your message' : `Replying to ${reply.name}`}</span>
+        <button type="button" class="icon" aria-label="Cancel" onclick={unreply}><Icon name="x" /></button>
+      </div>
+    {/if}
+    <!-- Lucide's paperclip (ISC) -->
+    <button type="button" class="clip-btn icon" title="Send a file" aria-label="Send a file" onclick={() => picker.click()}>
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+        ><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" /></svg
+      >
+    </button>
+    <textarea
+      {onpaste}
+      bind:this={box}
+      bind:value={text}
+      oninput={() => (oninput(), refresh())}
+      onkeydown={keydown}
+      onkeyup={(e) => !['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key) && refresh()}
+      onclick={refresh}
+      onfocus={() => (ui.typing = true)}
+      onblur={() => (ui.typing = false)}
+      enterkeyhint="send"
+      rows="1"
+      maxlength={limit}
+      aria-label="Message"
+      aria-controls={sugg.length ? 'suggest' : undefined}
+      placeholder={dm ? `Message @${dm.name}` : `Message #${channel?.name ?? ''}`}
+    ></textarea>
+    {#if live}<div class="live" role="note" aria-label="Preview" inert><Rich text={text} blocks={live} /></div>{/if}
+    <!-- after the message box: `.composer input` stays the message box -->
+    <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
+    <!-- as today's composer: GIF is a word, Send is Lucide's send-horizontal (ISC) -->
+    <button type="button" class="clip-btn icon extras-btn" title="More" aria-label="Formatting, emoji and GIFs" aria-expanded={extras} onclick={() => (extras = !extras)}><Icon name={extras ? 'x' : 'plus'} /></button>
+    <div class="extras" class:open={extras}>
+      <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><Icon name="a-large-small" /></button>
+      <button type="button" class="clip-btn icon" title="Emoji" aria-label="Emoji" onclick={() => ((emojis = true), (extras = false))}><Icon name="smile" /></button>
+      <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => ((picking = true), (extras = false))}>GIF</button>
+    </div>
+    <button class="primary send" type="submit" aria-label="Send">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+        ><path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" /><path
+          d="M6 12h16"
+        /></svg
+      >
+    </button>
+  </form>
 </section>
 
 {#if emojis}
@@ -657,4 +661,5 @@
   .file-keep { min-height: 32px; padding: 0 12px; border-radius: 16px; background: none; color: var(--muted); border: 1px solid var(--line, #3f4147); }
   .file-get { background: none; color: var(--muted); display: grid; place-items: center; }
   .send svg { width: 20px; height: 20px; }
+  .kept { padding: 0 16px 8px; }
 </style>

@@ -2,8 +2,8 @@
   import Notice from './ui/Notice.svelte';
   // The page's side of notifications: tells the core where we look (it decides what is worth a notification), shows the
   // in-app toasts, opens what one points at, and fires Saved reminders (every 30 s, and 5 s after launch for ones missed).
-  import { core, session, me, notifyView, dueSaved } from './core.svelte.js';
-  import { ui } from './page.svelte.js';
+  import { core, session, me, notifyView, dueSaved, inbox } from './core.svelte.js';
+  import { ui, showInbox } from './page.svelte.js';
   import { toasts, pick, onOpen, show, go } from './notify.svelte.js';
 
   let focused = $state(document.hasFocus());
@@ -21,7 +21,7 @@
       url: session.url,
       away: !ui.visible || !focused,
       channel: chat && ui.view.kind === 'channel' ? ui.view.name : null,
-      dm: chat && ui.view.kind === 'dm' ? ui.view.with : null,
+      dm: chat && ui.view.kind === 'dm' ? (core.inbox.thread?.member ?? null) : null,
       dnd: self?.presence === 'dnd',
       deafened: !!self?.deafened
     });
@@ -29,7 +29,8 @@
 
   onOpen((t) => {
     if (!t) return;
-    ui.view = t.kind === 'dm' ? { kind: 'dm', with: t.to } : { kind: 'channel', name: t.to };
+    if (t.kind === 'dm') return showInbox(inbox('open', Number(t.to)) ?? null); // t.to: their member id
+    ui.view = { kind: 'channel', name: t.to };
     ui.tab = 'chat';
   });
 

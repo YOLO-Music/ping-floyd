@@ -16,6 +16,8 @@ export const core = $state({
   // pf-core's JamVm: the song list, the open song as the room will have it, and where a take downloads from
   jam: { songs: [], open: null, status: null, blobUrl: '', voices: {}, voice: null, me: '' },
   people: { members: [], offline: [] },
+  // the direct message inbox across rooms (pf-wasm's inbox.rs); thread: the conversation the page shows
+  inbox: { off: false, unread: 0, convs: [], blocked: [], thread: null },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
   account: { ready: false, signedIn: null, discordOn: false, private: false, discordWaiting: false, busy: false },
   // pf-core's NotifyVm and the switches, as pf-wasm's notify host sends it (title, switches, mutes, levels too)
@@ -206,11 +208,14 @@ export async function start() {
   addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
   if (maxAll.on) send('setMaxEverything', true); // per device, kept by the core across rooms
   readInvite();
+  addEventListener('storage', (e) => e.key?.startsWith('inbox:') && inbox('reload')); // another tab wrote the history
   core.ready = true;
 }
 
 /** One command in pf-core's serde form: send('sendChat', {channel, text}). */
 export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
+/** One ask of the direct message inbox (#625): inbox('send', {key, text}). Gives its answer, if it has one. */
+export const inbox = (t, c = null) => app.inbox(JSON.stringify({ t, c }));
 /** The sidebar's songs and what an arrow key does there (#631, pf-core's `jam::tree`, from the view models). */
 export const songTree = (fold, muted) => JSON.parse(app.songTree(JSON.stringify(fold), JSON.stringify(muted)));
 export const songKey = (fold, muted, at, key) => JSON.parse(app.songKey(JSON.stringify(fold), JSON.stringify(muted), at, key));

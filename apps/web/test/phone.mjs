@@ -1474,6 +1474,158 @@ async function alsoIn() {
   await shots('also-in-offline');
 }
 
+// --- One inbox across rooms (#625). ivy is a guest on a phone with both rooms
+// saved; otto is signed in, so ivy has one conversation with him whichever room he is in ---
+async function inboxAcross() {
+  const { browser } = chromes[2];
+  const fresh = async () => ({ ...chromes[2], ctx: (await browser('Target.createBrowserContext')).result.browserContextId });
+  // a server of its own: a room believes a signed-in account only when it sees the address the app dialled
+  const at = `http://127.0.0.1:${AWR}`;
+  wrangler(AWR, AINSP, 'accounts', ['--local-upstream', `127.0.0.1:${AWR}`]);
+  if (!(await up(at))) throw new Error('the second wrangler dev did not start');
+  const inRoom = (p, room) => p.until(`return $('.room-name .room-title')?.textContent === '${room}'`, 15000);
+  const enter = async (p, room, name) => {
+    await p.until(`return !!$('.join-card')`, 15000);
+    await join(p, room, name);
+    await inRoom(p, room);
+  };
+  const theirs = await fresh();
+  let o = await page(false, theirs);
+  await o.go(at);
+  await o.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(o, '#account-open');
+  await o.until(`return !!$('.acct-form')`);
+  await clickText(o, '.sheet .segment button', 'Create account');
+  await fill(o, '[aria-label=Username]', 'otto_w');
+  await fill(o, '[aria-label=Password]', 'a long enough pw 1');
+  await o.evaluate(`$('.acct-form').requestSubmit()`);
+  await o.until(`return !!$('[data-recovery]')`, 30000);
+  await clickText(o, '.sheet button', 'I saved it');
+  await o.key('Escape');
+  await o.until(`return !$('.sheet')`);
+  await enter(o, 'depot', 'otto');
+  const phone = await fresh();
+  let ivy = await page(true, phone);
+  await ivy.go(at);
+  await enter(ivy, 'depot', 'ivy');
+  await click(ivy, '.room-icon.add');
+  await enter(ivy, 'annex', 'ivy');
+  const say = (p, text) => p.evaluate(`const i = $('.composer textarea'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  const lines = (p) => p.evaluate(`return $$('.inbox .msg .text').map((t) => t.textContent.trim()).join('|')`);
+  const has = (p, words) => p.until(`return $$('.inbox .msg .text').some((t) => t.textContent.includes(${JSON.stringify(words)}))`, 20000);
+  const badge = `$('.room-icon.dms .badge')?.textContent`;
+
+  // otto writes from the depot while ivy sits in the annex: it arrives through her background room
+  await o.until(`return $$('.members .person').some((p) => p.textContent.includes('ivy'))`, 20000);
+  await o.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ivy')).click()`);
+  await o.until(`return !!$('.person-card')`);
+  await clickText(o, '.person-card button', 'Message');
+  await o.until(`return !!$('.inbox .composer textarea')`);
+  await say(o, 'from the depot');
+  check('inbox (#625): a DM from a background room counts on the button and in the tab title', await ivy.until(`return ${badge} === '1' && /^\\(1\\) /.test(document.title) && !$('.room-unread')`, 20000), await ivy.evaluate(`return document.title + ' ' + ${badge}`));
+  // the other room: the same conversation
+  await click(o, '.room-icon.add');
+  await enter(o, 'annex', 'otto');
+  await o.until(`return $$('.members .person').some((p) => p.textContent.includes('ivy'))`, 20000);
+  await click(o, '.room-icon.dms');
+  await o.until(`return !!$('.inbox .chan')`);
+  await clickText(o, '.inbox .chan', 'ivy');
+  await o.until(`return !!$('.inbox .composer textarea')`);
+  await say(o, 'from the annex');
+  await ivy.until(`return ${badge} === '2'`, 20000);
+  await click(ivy, '.room-icon.dms');
+  check('inbox: two rooms, one person, one conversation', await ivy.until(`return $$('.inbox .chan').length === 1 && $('.inbox .chan').getAttribute('aria-label') === 'otto, 2 unread'`), await ivy.evaluate(`return $('.inbox')?.textContent`));
+  await click(ivy, '.inbox .chan');
+  check('inbox: it holds both, oldest first, and opening it reads it', (await has(ivy, 'from the annex')) && (await lines(ivy)) === 'from the depot|from the annex' && (await ivy.until(`return !${badge} && !/^\\(/.test(document.title)`)), await lines(ivy));
+
+  // otto goes: what ivy writes waits, survives a reload, and goes when they next share a room
+  await o.close();
+  await sleep(1500);
+  await say(ivy, 'see you <b id=y>later</b>');
+  const waiting = `return $$('.inbox .msg').at(-1)?.textContent.includes('Waiting to send')`;
+  check('inbox: nobody to send it to, so it says Waiting to send', await ivy.until(waiting), await ivy.evaluate(`return $('.inbox')?.textContent.slice(-200)`));
+  const shots = async (p, name) => {
+    if (!process.env.SHOTS) return;
+    await p.evaluate(`localStorage.theme = 'system'`);
+    for (const [w, h] of [[390, 844], [768, 1024], [1280, 800]]) {
+      await p.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: w < 700 });
+      for (const value of ['dark', 'light']) {
+        await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+        await sleep(500);
+        await p.shot(`${name}-${w}-${value}`);
+      }
+    }
+    await p.send('Emulation.setEmulatedMedia', { features: [] });
+    await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await p.evaluate(`delete localStorage.theme`);
+    await sleep(500);
+  };
+  await shots(ivy, 'inbox-conversation');
+  await ivy.close();
+  ivy = await page(true, phone);
+  await ivy.go(at);
+  await enter(ivy, 'annex', 'ivy');
+  await click(ivy, '.room-icon.dms');
+  await ivy.until(`return !!$('.inbox .chan')`);
+  await shots(ivy, 'inbox-list');
+  await click(ivy, '.inbox .chan');
+  check('inbox: the conversation and the waiting message are there after a reload, as text', (await has(ivy, 'see you <b id=y>later</b>')) && (await ivy.until(waiting)) && (await ivy.evaluate(`return !document.getElementById('y')`)), await lines(ivy));
+  o = await page(false, theirs);
+  await o.go(at);
+  await o.until(`return !!$('.join-card') || !!$('.room-icon.add')`, 15000);
+  if (await o.evaluate(`return !$('.join-card')`)) await click(o, '.room-icon.add');
+  await enter(o, 'depot', 'otto');
+  check('inbox: it goes when they next share a room (a background one), once', (await ivy.until(`return !$('.inbox').textContent.includes('Waiting to send')`, 30000)) && (await o.until(`return ${badge} === '1'`, 20000)), await ivy.evaluate(`return $('.inbox')?.textContent.slice(-200)`));
+  await click(o, '.room-icon.dms');
+  await clickText(o, '.inbox .chan', 'ivy');
+  await has(o, 'see you');
+  await sleep(1000);
+  check('inbox: …and he has one copy', (await o.evaluate(`return $$('.inbox .msg .text').filter((t) => t.textContent.includes('see you')).length`)) === 1, await lines(o));
+  await shots(o, 'inbox-computer');
+
+  // Block: hidden everywhere, listed under Blocked; what came while blocked stays out
+  await ivy.evaluate(`$('.inbox [aria-label="Back"]').click()`);
+  await ivy.until(`return !!$('.inbox .chan')`);
+  await ivy.evaluate(`$('.inbox .chan').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
+  await ivy.until(`return !!$('.sheet .rows button')`);
+  await clickText(ivy, '.sheet .rows button', 'Block');
+  check('inbox: Block takes the conversation off the list and lists them under Blocked', await ivy.until(`return !$('.sheet') && !$('.inbox .chan') && !!$('.inbox [aria-label="Unblock otto"]')`), await ivy.evaluate(`return $('.inbox')?.textContent`));
+  await shots(ivy, 'inbox-blocked');
+  await say(o, 'while blocked');
+  await sleep(2000);
+  check('inbox: nothing of theirs arrives while blocked', await ivy.evaluate(`return !${badge} && !$('.inbox .chan')`));
+  await click(ivy, '.inbox [aria-label="Unblock otto"]');
+  check('inbox: Unblock brings the history back, without what came meanwhile', (await ivy.until(`return !!$('.inbox .chan')`)) && (await click(ivy, '.inbox .chan'), await has(ivy, 'see you')) && !(await lines(ivy)).includes('while blocked'), await lines(ivy));
+
+  // the off switch (Notifications)
+  const dmSwitch = async () => {
+    await ivy.evaluate(`$('.inbox [aria-label="Back"]')?.click()`);
+    await ivy.evaluate(`$('.inbox [aria-label="Back"]')?.click()`);
+    await ivy.until(`return !$('.inbox')`);
+    await click(ivy, '.top [aria-label="More"]');
+    await clickText(ivy, '.sheet .rows button', 'Notifications');
+    await ivy.until(`return !!$('.sheet .switch-row')`);
+    await clickText(ivy, '.sheet .switch-row', 'Direct messages');
+    await ivy.key('Escape');
+    await ivy.until(`return !$('.sheet')`);
+    await click(ivy, '.room-icon.dms');
+  };
+  await dmSwitch();
+  check('inbox: switched off, the list says so', await ivy.until(`return !$('.inbox .chan') && $('.inbox').textContent.includes('Direct messages are off (Settings, Notifications).')`), await ivy.evaluate(`return $('.inbox')?.textContent`));
+  await shots(ivy, 'inbox-off');
+  await say(o, 'while off');
+  await sleep(2000);
+  check('inbox: …and nothing is taken', await ivy.evaluate(`return !${badge}`));
+  await dmSwitch();
+  await ivy.until(`return !!$('.inbox .chan')`);
+  await click(ivy, '.inbox [aria-label="Delete the conversation with otto"]');
+  check('inbox: deleting a conversation asks first', await ivy.until(`return $('.question')?.textContent.includes('Delete the conversation with otto? Its history on this device goes.')`));
+  await clickText(ivy, '.question button', 'Delete');
+  check('inbox: …and it goes', await ivy.until(`return !$('.inbox .chan') && $('.inbox').textContent.includes('No conversations yet.')`));
+  await ivy.close();
+  await o.close();
+}
+
 try {
   rules(check);
   const room = `web${Date.now().toString(36)}`;
@@ -1504,7 +1656,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(inboxAcross); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
@@ -2687,7 +2839,7 @@ try {
   await b.until(`return !!$('.person-card')`);
   await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Message').click()`);
   await sleep(800);
-  check('Message on a person card opens a DM with them', await b.until(`return $('.top .title').textContent === 'ann' && /ann/.test($('.composer textarea').placeholder)`));
+  check('Message on a person card opens a DM with them', await b.until(`return $('.top .title').textContent === 'Direct messages' && $('.inbox h2')?.textContent === '@ann' && $('.composer textarea').placeholder === 'Message @ann'`));
   await b.evaluate(`$$('.sidebar .chan')[0].click()`);
 
   // GIFs: a bottom sheet; a pick is sent and drawn as the GIF
@@ -2968,14 +3120,14 @@ try {
   await a.evaluate(`$$('.tabs .tab')[0].click()`);
   await a.tap('.menu-btn');
   await a.until(`return !!$('.drawer.open')`);
-  // a DM waiting for A: the room's Mark as read clears it too (readDm)
-  const dmUnread = `return $$('.drawer .chan.unread').some((x) => x.textContent.trim().startsWith('@'))`;
-  await b.evaluate(`$$('.sidebar .chan').find((x) => x.textContent.trim().startsWith('@ ann')).click()`);
-  await b.until(`return /ann/.test($('.composer textarea').placeholder)`);
+  // a DM waiting for A counts on the Direct messages button (#625), not on the room
+  const dmUnread = `return $('.drawer .room-icon.dms .badge')?.textContent === '1'`;
+  await click(b, '.room-icon.dms');
+  await b.until(`return /ann/.test($('.composer textarea')?.placeholder ?? '')`);
   await say('a DM to mark read');
   await b.evaluate(`$$('.sidebar .chan')[0].click()`);
   await sleep(400); // the drawer slides in (0.2 s)
-  check('a DM to A shows unread in the drawer', await a.until(dmUnread, 10000));
+  check('a DM to A counts on the Direct messages button and in the tab title', await a.until(dmUnread, 10000) && /^\(\d+\) /.test(await a.evaluate(`return document.title`)));
   await hold('.room-icon.here');
   check('phone: every row of a long-press menu is 44 px or more', await a.until(`return !!$('.sheet .rows button') && ${rowsTall}`));
   check('phone: a long press on a room opens its menu (Mark as read, Copy invite link, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Copy invite link,Leave room,Forget room'`));
@@ -2986,7 +3138,14 @@ try {
   await hold('.room-icon.here');
   await a.until(`return !!$('.sheet .rows button')`);
   await clickText(a, '.sheet .rows button', 'Mark as read');
-  check("the room's Mark as read clears the DM's unread too", await a.until(`return !$('.sheet') && !(() => { ${dmUnread} })()`, 10000));
+  await a.until(`return !$('.sheet')`);
+  await click(a, '.room-icon.dms');
+  await clickText(a, '.inbox .chan', 'bob');
+  check('phone: opening the conversation is a full screen with Back, and reads it', await a.until(`const r = $('.inbox').getBoundingClientRect(); return r.top === 0 && r.height === innerHeight && $('.inbox .title').textContent === '@bob' && !$('.drawer .room-icon.dms .badge')`, 10000));
+  await click(a, '.inbox [aria-label="Back"]');
+  check('phone: Back goes to the conversations, and Back again to the channel', (await a.until(`return $('.inbox .title')?.textContent === 'Direct messages' && !!$('.inbox .chan')`)) && (await click(a, '.inbox [aria-label="Back"]'), await a.until(`return !$('.inbox') && /^# /.test($('.top .title').textContent)`)));
+  await a.tap('.menu-btn');
+  await a.until(`return !!$('.drawer.open')`);
   await hold('.room-icon.here');
   await a.touch('touchStart', 200, 20); // above the sheet
   await a.touch('touchEnd', 200, 20);
