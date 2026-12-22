@@ -31,6 +31,7 @@ pub(crate) fn one_per_person(rows: Vec<PersonVm>, raw: &[&Member]) -> Vec<Person
                 m.voice = p.voice.clone();
             }
             m.admin = g.iter().any(|p| p.admin);
+            m.lite = g.iter().all(|p| p.lite);
             if g.iter().any(|p| p.presence == Some(Presence::Invisible)) {
                 m.presence = Some(Presence::Invisible);
             } else if g.iter().any(|p| p.presence.is_none()) {

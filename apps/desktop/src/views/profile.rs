@@ -449,6 +449,7 @@ impl Shell {
             })
             .when(!about.is_empty(), |d| d.child(div().child(about)))
             .child(div().flex().flex_wrap().gap_1().children(chip_row))
+            .children(self.render_also_in(&p, cx))
             .child(
                 div()
                     .flex()

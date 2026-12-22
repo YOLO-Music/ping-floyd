@@ -131,6 +131,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             ears: self.ears.get(&m.name.to_lowercase()).copied().unwrap_or_default(),
             devices: Vec::new(),
             who: m.who.clone(),
+            lite: m.lite == Some(true),
         };
         let rows = self
             .raw

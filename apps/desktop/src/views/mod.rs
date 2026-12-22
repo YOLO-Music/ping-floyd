@@ -1,6 +1,7 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
 mod account;
+mod also_in;
 pub mod call_model;
 pub mod call_view;
 mod chat;

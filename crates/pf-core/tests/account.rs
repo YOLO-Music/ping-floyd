@@ -557,7 +557,7 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
     let members = json!({"t":"members","members":[
         {"id":1,"name":"ann","who":"a:ann","device":"Mac app","voice":false,"admin":false},
         {"id":2,"name":"ann","who":"a:ann","device":"Windows browser","voice":"lounge","admin":true,"presence":"idle"},
-        {"id":3,"name":"guest","who":"g:x","voice":false,"admin":false},
+        {"id":3,"name":"guest","who":"g:x","voice":false,"admin":false,"lite":true},
         {"id":4,"name":"guest2","who":"g:y","voice":false,"admin":false}]});
     s.to_client.send(members.to_string()).unwrap();
     let p = tokio::time::timeout(Duration::from_secs(5), core.people.wait_for(|p| !p.members.is_empty()))
@@ -575,6 +575,8 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
     assert_eq!(ann.devices, ["Mac app", "Windows browser"]);
     assert_eq!(ann.presence, None, "active as any device is");
     assert_eq!(p.members[1].devices, Vec::<String>::new());
+    // only the app is there (#542), said per row; an account is there while any device is
+    assert_eq!((ann.lite, p.members[1].lite, p.members[2].lite), (false, true, false));
 
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
     // in voice before the move: the command and the server's frame otherwise race into the Store in either order

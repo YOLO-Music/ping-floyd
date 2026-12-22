@@ -1130,6 +1130,7 @@ mod shown_tests {
                     ears: pf_core::Ears::default(),
                     devices: Vec::new(),
                     who: None,
+                    lite: false,
                 };
                 s.people = Rc::new(PeopleVm {
                     members: vec![me],
