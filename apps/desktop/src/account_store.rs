@@ -2,16 +2,18 @@
 //! Next keeps in its own files: the name (`name.txt`), Your rooms (`rooms.json`) and admin keys (`admin-keys.json`).
 //! Those files are read and written as they are, so the join card and the account see one copy. Everything else it syncs
 //! (`roomsGone`, `ownerKey`, ...) lives in `account.json` until Next has screens for it.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use pf_core::Storage;
 use pf_proto::Presence;
 
-use crate::me::MeFile;
+use crate::me::Me;
 use crate::mixer::FileStorage;
-use crate::prefs;
-use crate::rooms::{read_json, write_atomic};
+use crate::prefs::Prefs;
+use crate::rooms::{read_fresh, read_settled, writable, write_fresh};
 
 /// How many forgotten rooms are kept (today's `ROOMS_GONE_MAX`).
 const GONE_MAX: usize = 30;
@@ -73,6 +75,8 @@ pub struct SyncStorage {
     mixer: FileStorage,
     /// `notify.json`: the notification settings by today's keys, shared with the `Notifier`.
     notify: FileStorage,
+    /// Files whose last read or write here failed: not written from a value that was never seen, and told by `unsure`.
+    failed: Arc<Mutex<BTreeSet<&'static str>>>,
 }
 
 impl SyncStorage {
@@ -84,7 +88,31 @@ impl SyncStorage {
             notify: FileStorage::open(dir.join("notify.json")),
             mixer: FileStorage::open(dir.join("mixer.json")),
             dir,
+            failed: Arc::default(),
         }
+    }
+
+    /// Notes whether `file` was read or written, and says why not.
+    fn noted<T>(&self, file: &'static str, done: io::Result<T>) -> Option<T> {
+        if let Ok(mut f) = self.failed.lock() {
+            if done.is_ok() {
+                f.remove(file);
+            } else {
+                f.insert(file);
+            }
+        }
+        done.map_err(|e| tracing::warn!("{file}: {e}")).ok()
+    }
+
+    /// Writes a file whole, unless its last read failed: `value` was made without what it holds.
+    fn write(&self, file: &'static str, value: &[u8]) {
+        if !self.failed.lock().is_ok_and(|f| f.contains(file)) {
+            self.noted(file, write_fresh(&self.dir.join(file), value));
+        }
+    }
+
+    fn json<T: serde::de::DeserializeOwned + Default>(&self, file: &'static str) -> Option<T> {
+        self.noted(file, read_fresh(&self.dir.join(file)))
     }
 
     /// The notification settings' store: the `Notifier` and the account share it, so a synced change is live at once.
@@ -109,7 +137,7 @@ impl SyncStorage {
     }
 
     fn me_get(&self, key: &str) -> Option<String> {
-        let m = MeFile::load(&self.dir).me;
+        let m: Me = self.json("me.json")?;
         let s = &m.status;
         let text = |t: &str| (!t.is_empty()).then(|| t.to_owned());
         match key {
@@ -133,8 +161,10 @@ impl SyncStorage {
 
     /// `value` None removes the key.
     fn me_set(&self, key: &str, value: Option<&str>) {
-        let mut f = MeFile::load(&self.dir);
-        let s = &mut f.me.status;
+        let Some(mut me) = self.json::<Me>("me.json") else {
+            return;
+        };
+        let s = &mut me.status;
         let v = value.map(str::to_owned);
         let n = || value.and_then(|v| v.trim().parse::<u64>().ok());
         match key {
@@ -157,23 +187,23 @@ impl SyncStorage {
             "presence" if s.presence == Some(Presence::Dnd) => return,
             "presence" => s.presence = value.and_then(|p| serde_json::from_value(p.into()).ok()),
             "presenceUntil" => s.presence_until = n(),
-            "chatFont" => f.me.chat_font = v,
-            "pic" => f.me.pic = v.filter(|p| p.starts_with("data:image/")),
-            "profile" => f.me.profile = value.and_then(|p| serde_json::from_str(p).ok()),
+            "chatFont" => me.chat_font = v,
+            "pic" => me.pic = v.filter(|p| p.starts_with("data:image/")),
+            "profile" => me.profile = value.and_then(|p| serde_json::from_str(p).ok()),
             _ => return,
         }
-        if let Err(e) = f.save() {
-            tracing::warn!("saving {key}: {e}");
-        }
+        self.write("me.json", &serde_json::to_vec(&me).unwrap_or_default());
     }
 
     fn pref_get(&self, key: &str) -> Option<String> {
-        let p = prefs::load(&self.dir);
+        let p: Prefs = self.json("settings.json")?;
         if key == "theme" { Some(p.theme) } else { p.accent }
     }
 
     fn pref_set(&self, key: &str, value: Option<&str>) {
-        let mut p = prefs::load(&self.dir);
+        let Some(mut p) = self.json::<Prefs>("settings.json") else {
+            return;
+        };
         if key == "theme" {
             if let Some(v) = value {
                 v.clone_into(&mut p.theme);
@@ -181,29 +211,31 @@ impl SyncStorage {
         } else {
             p.accent = value.map(str::to_owned);
         }
-        if let Err(e) = prefs::save(&self.dir, &p) {
-            tracing::warn!("saving {key}: {e}");
-        }
+        self.write("settings.json", &serde_json::to_vec_pretty(&p).unwrap_or_default());
     }
 
-    fn file(&self, name: &str) -> Option<String> {
-        std::fs::read_to_string(self.dir.join(name))
-            .ok()
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty())
+    fn name(&self) -> Option<String> {
+        let read = match read_settled(&self.dir.join("name.txt")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+            read => read,
+        };
+        let text = self.noted("name.txt", read)?;
+        Some(String::from_utf8_lossy(&text).trim().to_owned()).filter(|t| !t.is_empty())
     }
 
-    fn admin_keys(&self) -> BTreeMap<String, String> {
-        read_json(&self.dir.join("admin-keys.json"))
+    /// A JSON file's text as it is; a damaged one is set aside first, never sent up.
+    fn text(&self, file: &'static str) -> Option<String> {
+        let v: Option<Box<serde_json::value::RawValue>> = self.json(file)?;
+        v.map(|v| v.get().to_owned())
+    }
+
+    /// `None`: unknown, the file can't be read now.
+    fn admin_keys(&self) -> Option<BTreeMap<String, String>> {
+        self.json("admin-keys.json")
     }
 
     fn save_admin_keys(&self, keys: &BTreeMap<String, String>) {
-        let done = serde_json::to_vec(keys)
-            .map_err(std::io::Error::other)
-            .and_then(|b| write_atomic(&self.dir.join("admin-keys.json"), &b));
-        if let Err(e) = done {
-            tracing::warn!("saving admin keys: {e}");
-        }
+        self.write("admin-keys.json", &serde_json::to_vec(keys).unwrap_or_default());
     }
 
     /// Signed in, a forgotten room reaches the account's other devices (`roomsGone`: the newest forget per room).
@@ -222,49 +254,42 @@ impl SyncStorage {
 impl Storage for SyncStorage {
     fn get(&self, key: &str) -> Option<String> {
         match key {
-            "name" => self.file("name.txt"),
-            "rooms" => {
-                // a damaged one is set aside first, never sent up as it is
-                let _: serde_json::Value = read_json(&self.dir.join("rooms.json"));
-                self.file("rooms.json")
-            }
-            "saved" => self.file("saved.json"),
+            "name" => self.name(),
+            "rooms" => self.text("rooms.json"),
+            "saved" => self.text("saved.json"),
             k if is_mixer(k) => self.mixer.get(k),
             k if ME.contains(&k) => self.me_get(k),
             "theme" | "accent" => self.pref_get(key),
             k if is_notify(k) => self.notify.get(k),
             _ => match key.strip_prefix(ADMIN) {
-                Some(url) => self.admin_keys().get(url).cloned(),
+                Some(url) => self.admin_keys()?.get(url).cloned(),
                 None => self.own.get(key),
             },
         }
     }
 
     fn set(&self, key: &str, value: &str) {
-        let written = match key {
-            "name" => write_atomic(&self.dir.join("name.txt"), value.as_bytes()),
-            "rooms" => write_atomic(&self.dir.join("rooms.json"), value.as_bytes()),
-            "saved" => write_atomic(&self.dir.join("saved.json"), value.as_bytes()),
-            k if ME.contains(&k) => return self.me_set(k, Some(value)),
-            "theme" | "accent" => return self.pref_set(key, Some(value)),
-            k if is_notify(k) => return self.notify.set(k, value),
-            k if is_mixer(k) => return self.mixer.set(k, value),
+        match key {
+            "name" => self.write("name.txt", value.as_bytes()),
+            "rooms" => self.write("rooms.json", value.as_bytes()),
+            "saved" => self.write("saved.json", value.as_bytes()),
+            k if ME.contains(&k) => self.me_set(k, Some(value)),
+            "theme" | "accent" => self.pref_set(key, Some(value)),
+            k if is_notify(k) => self.notify.set(k, value),
+            k if is_mixer(k) => self.mixer.set(k, value),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
-                    let mut keys = self.admin_keys();
-                    keys.insert(url.to_owned(), value.to_owned());
-                    self.save_admin_keys(&keys);
+                    if let Some(mut keys) = self.admin_keys() {
+                        keys.insert(url.to_owned(), value.to_owned());
+                        self.save_admin_keys(&keys);
+                    }
                 } else {
                     self.own.set(key, value);
                     if matches!(key, "racksTaken" | "accountKey") {
                         self.offer_racks();
                     }
                 }
-                return;
             }
-        };
-        if let Err(e) = written {
-            tracing::warn!("saving {key}: {e}");
         }
     }
 
@@ -279,8 +304,9 @@ impl Storage for SyncStorage {
             k if is_mixer(k) => self.mixer.remove(k),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
-                    let mut keys = self.admin_keys();
-                    if keys.remove(url).is_some() {
+                    if let Some(mut keys) = self.admin_keys()
+                        && keys.remove(url).is_some()
+                    {
                         self.save_admin_keys(&keys);
                     }
                 } else {
@@ -310,8 +336,38 @@ impl Storage for SyncStorage {
                 .map(String::from),
         );
         keys.extend(MIXER.into_iter().filter(|k| self.get(k).is_some()).map(String::from));
-        keys.extend(self.admin_keys().into_keys().map(|u| format!("{ADMIN}{u}")));
+        keys.extend(
+            self.admin_keys()
+                .unwrap_or_default()
+                .into_keys()
+                .map(|u| format!("{ADMIN}{u}")),
+        );
         keys
+    }
+
+    fn unsure(&self) -> bool {
+        let failed = self.failed.lock().map_or_default(|mut f| std::mem::take(&mut *f));
+        for f in &failed {
+            // still not there to read: said again next time
+            if let Err(e) = read_settled(&self.dir.join(f))
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                self.noted::<()>(f, Err(e));
+            }
+        }
+        // these are kept in memory, blank for the whole run if they couldn't be read at launch
+        !failed.is_empty()
+            || (["account.json", "mixer.json", "notify.json"].iter()).any(|f| writable(&self.dir.join(f)).is_err())
+    }
+
+    fn lost(&self, key: &str) -> bool {
+        let file = match key {
+            k if ME.contains(&k) => "me.json",
+            "theme" | "accent" => "settings.json",
+            k if is_notify(k) => "notify.json",
+            _ => return false,
+        };
+        !self.dir.join(file).exists()
     }
 }
 
@@ -319,6 +375,8 @@ impl Storage for SyncStorage {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::me::MeFile;
+    use crate::prefs;
 
     #[test]
     fn the_racks_live_with_the_mixer_and_are_offered_only_with_a_key_and_a_server_that_keeps_them() {
@@ -380,6 +438,70 @@ mod tests {
             .filter(|n| n.contains(".json.bad-"))
             .collect();
         assert_eq!(kept.len(), 2, "{kept:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_unknown_not_empty_and_only_until_it_can() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pf-acct-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = SyncStorage::open(dir.clone());
+        let files = [
+            "admin-keys.json",
+            "rooms.json",
+            "saved.json",
+            "name.txt",
+            "me.json",
+            "settings.json",
+        ];
+        s.set("adminKey:a", "k1");
+        s.set("rooms", r#"[{"address":"jam","password":"pw","t":1}]"#);
+        s.set("saved", "[]");
+        s.set("name", "Riff");
+        s.set("statusText", "practising");
+        s.set("theme", "midnight");
+        assert!(!s.unsure());
+        let mode = |m| {
+            for f in files {
+                std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(m)).unwrap();
+            }
+        };
+        mode(0o000);
+        for k in ["adminKey:a", "rooms", "saved", "name", "statusText", "theme"] {
+            assert_eq!(s.get(k), None);
+            assert!(s.unsure(), "{k}: unknown");
+            s.set(k, "[]"); // made without what it holds
+        }
+        assert!(s.unsure() && s.unsure(), "for as long as they can't be read");
+        mode(0o600);
+        assert!(s.unsure(), "what was read before this is still unknown");
+        assert!(!s.unsure());
+        assert_eq!(s.get("adminKey:a").as_deref(), Some("k1"));
+        assert!(s.get("rooms").unwrap().contains("jam"));
+        assert_eq!(s.get("name").as_deref(), Some("Riff"));
+        assert_eq!(s.get("statusText").as_deref(), Some("practising"));
+        s.set("adminKey:b", "k2");
+        assert_eq!(s.get("adminKey:b").as_deref(), Some("k2"), "saved again, no restart");
+        // a mixer.json that can't be read at launch: unsure for the whole run
+        std::fs::write(dir.join("mixer.json"), "{}").unwrap();
+        std::fs::set_permissions(dir.join("mixer.json"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let s = SyncStorage::open(dir.clone());
+        std::fs::set_permissions(dir.join("mixer.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(s.unsure() && s.unsure());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_settings_file_is_lost_not_cleared() {
+        let dir = std::env::temp_dir().join(format!("pf-acct-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = SyncStorage::open(dir.clone());
+        assert!(s.lost("pic") && s.lost("accent") && s.lost("notifyToast") && !s.lost("rooms"));
+        s.set("statusText", "practising");
+        s.remove("statusText");
+        assert!(!s.lost("statusText"), "cleared on purpose");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

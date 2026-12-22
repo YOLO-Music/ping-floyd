@@ -89,6 +89,15 @@ pub trait Storage: Clone + MaybeSend + 'static {
     fn remove(&self, key: &str);
     /// Every key there is.
     fn keys(&self) -> Vec<String>;
+    /// Something couldn't be read or written since this was last asked (or still can't be): what's missing is unknown,
+    /// not removed, so an account's sync waits.
+    fn unsure(&self) -> bool {
+        false
+    }
+    /// `key` has no value because what holds it is gone: lost, not removed on purpose.
+    fn lost(&self, _key: &str) -> bool {
+        false
+    }
 }
 
 /// Where per-device read times are kept between launches (ADR-021): the UI's storage, keyed by room. A channel's time
