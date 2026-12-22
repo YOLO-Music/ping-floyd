@@ -110,8 +110,12 @@ fn z_an_edit_on_a_guessed_id_never_names_a_friends_region() {
     let w = r.cmd(JamCmd::Op(json!({ "do": "clip", "track": 1, "clip": 2, "gain": 0.5 })));
     clip_set(&mut r.song, 2, "gain", json!(0.5));
     r.jam_song(Some(ME), Some(req_of(&w)));
-    let c = r.cmd(JamCmd::Op(json!({ "do": "copy", "track": 1, "clip": 2, "start": 200_000 })));
-    let mv = r.cmd(JamCmd::Op(json!({ "do": "clip", "track": 1, "clip": 10, "start": 300_000 })));
+    let c = r.cmd(JamCmd::Op(
+        json!({ "do": "copy", "track": 1, "clip": 2, "start": 200_000 }),
+    ));
+    let mv = r.cmd(JamCmd::Op(
+        json!({ "do": "clip", "track": 1, "clip": 10, "start": 300_000 }),
+    ));
     println!("copy sent {:?}\nmove sent {:?}", c.send, mv.send);
     // the room had bob's take first (10), then my copy (11), then my move of "10"
     let bob = json!({ "id": 10, "blob": "bob", "ext": "flac", "by": "bob", "size": 9, "ts": 2, "start": 500_000, "in": 0, "length": 4800 });
@@ -137,7 +141,8 @@ fn z_undo_of_two_copies_whose_ids_moved_by_one() {
     {
         let l = r.song["tracks"][0]["clips"].as_array_mut().unwrap();
         l.push(mk(10, "bob", "bob", 900_000, 4800));
-        let mut a = mk(11, "b1", "ann", 200_000, 96_000); a["gain"] = json!(0.5);
+        let mut a = mk(11, "b1", "ann", 200_000, 96_000);
+        a["gain"] = json!(0.5);
         l.push(a);
         l.push(mk(12, "b2", "ann", 296_000, 48_000));
     }

@@ -250,35 +250,32 @@ mod sql {
             Ok(self.conn.last_insert_rowid())
         }
 
-        /// The outbox in the order it was queued.
+        /// The outbox in the order it was queued. A row that can't be read is left where it is and out of the list
+        /// (`unread_out` counts them), so it never holds up the others.
         pub fn outbox(&self) -> Result<Vec<OutRow>, DbError> {
+            Ok(self.out_rows()?.into_iter().flatten().collect())
+        }
+
+        /// How many of the outbox's rows can't be read.
+        pub fn unread_out(&self) -> Result<usize, DbError> {
+            Ok(self.out_rows()?.iter().filter(|r| r.is_none()).count())
+        }
+
+        fn out_rows(&self) -> Result<Vec<Option<OutRow>>, DbError> {
             let mut st = self
                 .conn
                 .prepare("SELECT id, room, kind, payload, tries, next_at FROM jam_outbox ORDER BY id")?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter()
-                .map(|(id, room, kind, payload, tries, next_at)| {
-                    Ok(OutRow {
-                        id,
-                        room,
-                        kind,
-                        payload: serde_json::from_str(&payload)?,
-                        tries,
-                        next_at,
-                    })
+            let row = |r: &rusqlite::Row| {
+                Some(OutRow {
+                    id: r.get(0).ok()?,
+                    room: r.get(1).ok()?,
+                    kind: r.get(2).ok()?,
+                    payload: serde_json::from_str(&r.get::<_, String>(3).ok()?).ok()?,
+                    tries: r.get(4).ok()?,
+                    next_at: r.get(5).ok()?,
                 })
-                .collect()
+            };
+            Ok(st.query_map([], |r| Ok(row(r)))?.collect::<Result<_, _>>()?)
         }
 
         pub fn retry_out(&self, id: i64, tries: u32, next_at: u64) -> Result<(), DbError> {
@@ -428,6 +425,10 @@ mod mem {
 
         pub fn outbox(&self) -> Result<Vec<OutRow>, DbError> {
             Ok(self.t.borrow().outbox.values().cloned().collect())
+        }
+
+        pub fn unread_out(&self) -> Result<usize, DbError> {
+            Ok(0)
         }
 
         pub fn retry_out(&self, id: i64, tries: u32, next_at: u64) -> Result<(), DbError> {

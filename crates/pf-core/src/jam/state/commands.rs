@@ -291,9 +291,7 @@ impl JamState {
             JamCmd::CancelMove => self.cancel_move(),
             JamCmd::Discard(out) => self.discard(out),
             JamCmd::Answer { recording, upload } => self.answer(&recording, upload),
-            JamCmd::Retry(out) => {
-                self.stuck.remove(&out);
-            }
+            JamCmd::Retry(out) => self.retry(out),
             JamCmd::Click { bpm, beats } => self.start_click(bpm, beats, now, &mut fx),
             JamCmd::StopClick => self.together_send(json!({ "t": "click" }), &mut fx),
             JamCmd::PlayEveryone { from, loop_ } => {

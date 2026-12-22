@@ -102,6 +102,18 @@ fn ticket(jam: &mut JamState, req: &Value, now: u64) -> (i64, PathBuf) {
     }
 }
 
+/// The entry whose bytes go again with `ticket`, without asking.
+fn sent_with(fx: &Effects, ticket: &str) -> (i64, PathBuf) {
+    (fx.events.iter())
+        .find_map(|e| match e {
+            JamEvent::Upload {
+                out, ticket: t, path, ..
+            } if t == ticket => Some((*out, path.clone())),
+            _ => None,
+        })
+        .unwrap()
+}
+
 #[test]
 fn a_take_killed_mid_upload_goes_up_on_the_next_launch_without_a_click() {
     let d = dir("kill");
@@ -133,9 +145,22 @@ fn a_take_killed_mid_upload_goes_up_on_the_next_launch_without_a_click() {
     drop(a);
 
     let (mut b, fx) = launch(&d, 9_000);
+    assert!(uploads(&fx).is_empty(), "never a second ticket: {fx:?}");
+    let (out, path) = sent_with(&fx, "tk");
+    // the room took that ticket's bytes already, or forgot it: only then a new one is asked
+    let fx = b.command(
+        JamCmd::Uploaded {
+            out,
+            result: Err("That upload ticket was used, or is unknown.".into()),
+        },
+        9_050,
+    );
+    assert!(uploads(&fx).is_empty());
+    let fx = b.tick(b.wake_at().unwrap());
     let up = uploads(&fx);
-    assert_eq!(up.len(), 1, "asked again at launch: {fx:?}");
-    let (out, path) = ticket(&mut b, &up[0]["req"].clone(), 9_100);
+    assert_eq!(up.len(), 1, "asked again: {fx:?}");
+    let (out2, _) = ticket(&mut b, &up[0]["req"].clone(), 19_100);
+    assert_eq!(out2, out);
     assert_eq!(b.vm().transfers.len(), 1);
     b.command(
         JamCmd::Uploaded {
@@ -975,5 +1000,176 @@ fn group_changes_undo_and_redo_as_one_step_each() {
     assert_eq!(gains(&song(&a)), [1.0, 1.0, 1.0], "one drag, one step");
     a.command(JamCmd::Undo, 5_300);
     assert!(song(&a).get("groups").is_none(), "then the group itself");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// `t1` recorded and waiting in the jam folder `d`, before a launch.
+fn recorded(d: &Path) {
+    std::fs::create_dir_all(d).unwrap();
+    write_sidecar(d, &sidecar("t1", false)).unwrap();
+    wav(&take_file(d, "t1", "wav").unwrap(), 96_000);
+}
+
+/// Another room: its own state, over the same jam folder.
+fn other_room(d: &Path, now: u64) -> JamState {
+    let mut b = JamState::default();
+    b.command(
+        JamCmd::Init {
+            dir: Some(d.to_owned()),
+            layout: Layout::default(),
+        },
+        now,
+    );
+    b.welcome(MemberId(1), "ann", "ws://127.0.0.1:8787/room/other", Vec::new(), now);
+    b
+}
+
+/// A take whose bytes are on their way while I look at another room and come back: it lands once.
+#[test]
+fn a_take_that_lands_while_im_in_another_room_never_goes_again() {
+    let d = dir("switch");
+    recorded(&d);
+    let (mut a, fx) = launch(&d, 1_000);
+    let (out, _) = ticket(&mut a, &uploads(&fx)[0]["req"].clone(), 1_100);
+    // the old room's state is gone, the app's upload goes on and lands
+    drop(a);
+    let mut b = other_room(&d, 2_000);
+    let result = Ok("blob1".into());
+    b.command(JamCmd::Uploaded { out, result }, 2_500);
+    assert!(cache_file(&d, "blob1", "wav").unwrap().exists());
+    drop(b);
+    let (c, fx) = launch(&d, 3_000);
+    assert!(fx.send.iter().all(|f| f["do"] != "upload"), "{fx:?}");
+    assert!(!fx.events.iter().any(|e| matches!(e, JamEvent::Upload { .. })));
+    assert!(c.vm().transfers.is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Back in the room while the first upload is still going: the same ticket again, so the room keeps one copy.
+#[test]
+fn a_take_still_on_its_way_after_a_room_switch_goes_with_the_same_ticket() {
+    let d = dir("switch-back");
+    recorded(&d);
+    let (mut a, fx) = launch(&d, 1_000);
+    ticket(&mut a, &uploads(&fx)[0]["req"].clone(), 1_100);
+    drop(a);
+    let mut b = other_room(&d, 2_000);
+    // a failure there says nothing of ours is in the room
+    let result = Err("Couldn't reach the room.".into());
+    b.command(JamCmd::Uploaded { out: 1, result }, 2_500);
+    drop(b);
+    let (mut c, fx) = launch(&d, 3_000);
+    assert!(uploads(&fx).is_empty(), "no second ticket: {fx:?}");
+    let (out, _) = sent_with(&fx, "tk");
+    let result = Err("That upload is still on its way.".into());
+    c.command(JamCmd::Uploaded { out, result }, 3_100);
+    let fx = c.tick(c.wake_at().unwrap());
+    sent_with(&fx, "tk");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A Drive upload that ended elsewhere isn't the room's until it confirms it: the row and its session stay.
+#[test]
+fn a_drive_upload_that_ends_in_another_room_is_still_confirmed() {
+    let d = dir("switch-drive");
+    recorded(&d);
+    let (mut a, fx) = launch(&d, 1_000);
+    let req = uploads(&fx)[0]["req"].clone();
+    let t = json!({ "t": "jamTicket", "req": req, "ticket": "tk", "drive": "https://drive/session" });
+    let fx = a.frame(&t.to_string(), 1_100);
+    let (out, path) = sent_with(&fx, "tk");
+    drop(a);
+    let mut b = other_room(&d, 2_000);
+    let result = Ok("driveid".into());
+    b.command(JamCmd::Uploaded { out, result }, 2_500);
+    assert!(path.exists(), "kept until the room has it");
+    drop(b);
+    let (_c, fx) = launch(&d, 3_000);
+    assert!(fx.events.iter().any(|e| matches!(
+        e,
+        JamEvent::Upload { ticket, drive: Some(s), .. } if ticket == "tk" && s == "https://drive/session"
+    )));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The track went while the bytes were on their way: the ticket was for that place, so a new one is asked.
+#[test]
+fn a_take_whose_track_went_asks_a_new_ticket() {
+    let d = dir("track-gone");
+    recorded(&d);
+    let (mut a, fx) = launch(&d, 1_000);
+    let (out, _) = ticket(&mut a, &uploads(&fx)[0]["req"].clone(), 1_100);
+    let result = Err("That track is gone.".into());
+    let fx = a.command(JamCmd::Uploaded { out, result }, 1_200);
+    let up = uploads(&fx);
+    assert_eq!(up.len(), 1, "{fx:?}");
+    assert!(up[0].get("track").is_none());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_full_song_is_said_at_once_and_retry_sends_the_take_again() {
+    let d = dir("full");
+    recorded(&d);
+    let (mut a, fx) = launch(&d, 1_000);
+    let words = "A song holds 16 tracks. Delete one first.";
+    refuse(&mut a, &fx, words, 1_100);
+    assert_eq!(a.vm().transfers[0].error.as_deref(), Some(words));
+    assert!(a.vm().status.as_deref().unwrap().contains("kept on this computer"));
+    let out = a.vm().transfers[0].id.parse().unwrap();
+    assert_eq!(uploads(&a.command(JamCmd::Retry(out), 2_000)).len(), 1);
+    assert!(a.vm().transfers[0].error.is_none());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Any other refusal shows after a few tries and still goes again; the room's rations never do.
+#[test]
+fn a_refusal_that_keeps_coming_is_said() {
+    for (i, (words, says)) in [
+        ("Audio goes on an audio track: this one plays an instrument.", true),
+        ("Slow down.", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let d = dir(&format!("again{i}"));
+        recorded(&d);
+        let (mut a, mut fx) = launch(&d, 1_000);
+        let mut now = 1_100;
+        for n in 1..=5 {
+            refuse(&mut a, &fx, words, now);
+            let error = a.vm().transfers[0].error.clone();
+            assert_eq!(error.as_deref(), Some(words).filter(|_| says && n > 2), "try {n}");
+            now = a.wake_at().unwrap();
+            fx = a.tick(now);
+        }
+        // the user's Retry doesn't wait the backoff out
+        refuse(&mut a, &fx, words, now);
+        let out = a.vm().transfers[0].id.parse().unwrap();
+        assert_eq!(uploads(&a.command(JamCmd::Retry(out), now + 1)).len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[test]
+fn an_upload_that_cant_be_read_is_kept_and_said_and_the_others_go() {
+    let d = dir("bad-row");
+    recorded(&d);
+    let (a, _) = launch(&d, 1_000);
+    drop(a);
+    let sql = rusqlite::Connection::open(d.join("jam.db")).unwrap();
+    let bad = "INSERT INTO jam_outbox (room, kind, payload, tries, next_at) VALUES ('r', 'file', '{half', 0, 0)";
+    sql.execute(bad, []).unwrap();
+    drop(sql);
+    let (a, fx) = launch(&d, 2_000);
+    assert_eq!(uploads(&fx).len(), 1, "{fx:?}");
+    assert!(
+        a.vm().status.as_deref().unwrap().contains("1 upload(s)"),
+        "{:?}",
+        a.vm().status
+    );
+    drop(a);
+    let db = pf_core::jam::db::JamDb::open(Some(&d.join("jam.db"))).unwrap();
+    assert_eq!(db.unread_out().unwrap(), 1, "never deleted");
     let _ = std::fs::remove_dir_all(&d);
 }

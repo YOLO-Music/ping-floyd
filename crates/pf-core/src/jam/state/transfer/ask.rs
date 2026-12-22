@@ -91,6 +91,7 @@ impl JamState {
         }
         let mut payload = r.payload.clone();
         payload["into"] = Value::Null;
+        super::resume::forget(&mut payload); // that ticket was for the old place
         if track {
             if let Some(m) = payload["msg"].as_object_mut() {
                 m.remove("track");

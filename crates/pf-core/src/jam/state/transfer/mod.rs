@@ -24,6 +24,7 @@ use crate::jam::vm::TransferVm;
 
 mod ask;
 mod drive;
+mod resume;
 
 /// A take shorter than this (samples at 48 kHz: 0.1 s) was stopped during the count-in.
 const TAKE_MIN: f64 = 4_800.0;
@@ -96,6 +97,12 @@ impl JamState {
                 let d = self.db.0.as_ref().map(|d| d.drop_out(r.id));
                 self.db_ok(d);
             }
+        }
+        let unread = self.db.0.as_ref().map(JamDb::unread_out);
+        if let Some(n) = self.db_ok(unread).filter(|n| *n > 0) {
+            self.status = Some(format!(
+                "{n} upload(s) waiting on this computer couldn't be read; they're left as they are, and the others go."
+            ));
         }
         let scan = disk::scan(&dir);
         for (mut s, audio) in scan.takes {
@@ -517,7 +524,7 @@ impl JamState {
             return;
         };
         self.req = self.req.wrapping_add(1).max(1);
-        if let Some((ticket, drive)) = self.resume.get(&r.id).cloned() {
+        if let Some((ticket, drive)) = resume::of(r) {
             self.up = Some(Up {
                 out: r.id,
                 req: self.req,
@@ -564,10 +571,12 @@ impl JamState {
             self.failed(&e, now);
         } else if up.confirming {
             let blob = str_of(v, "blob").unwrap_or("").to_owned();
-            self.landed(&blob);
+            let out = up.out;
+            self.landed(out, &blob);
         } else if let Some(t) = str_of(v, "ticket") {
             let (t, drive) = (t.to_owned(), str_of(v, "drive").map(str::to_owned));
-            self.resume.insert(up.out, (t.clone(), drive.clone()));
+            let out = up.out;
+            self.keep_ticket(out, &t, drive.as_deref());
             self.send_bytes(&t, drive, fx);
             if self.up.is_none() {
                 return;
@@ -613,7 +622,7 @@ impl JamState {
             .filter(|u| u.out == out && u.ticket.is_some())
             .map(|u| u.drive)
         else {
-            return;
+            return self.landed_meanwhile(out, result);
         };
         match result {
             // the Drive's file id: the room checks it and answers the blob
@@ -628,7 +637,7 @@ impl JamState {
                 fx.send
                     .push(json!({ "t": "jam", "do": "uploaded", "ticket": ticket, "file": file, "req": self.req }));
             }
-            Ok(blob) => self.landed(&blob),
+            Ok(blob) => self.landed(out, &blob),
             Err(e) => self.failed(&e, now),
         }
     }
@@ -655,19 +664,20 @@ impl JamState {
         Some((from, to))
     }
 
-    /// In the room: the file moves into the cache under its blob, the sidecar and the row go.
-    fn landed(&mut self, blob: &str) {
-        let Some(up) = self.up.take() else { return };
-        self.sent.push((up.out.to_string(), blob.to_owned()));
+    /// Entry `out` is in the room: the file moves into the cache under its blob, the sidecar and the row go.
+    fn landed(&mut self, out: i64, blob: &str) {
+        self.up.take_if(|u| u.out == out);
+        self.trying.remove(&out);
+        self.stuck.remove(&out);
+        self.sent.push((out.to_string(), blob.to_owned()));
         if self.sent.len() > 16 {
             self.sent.remove(0);
         }
-        self.resume.remove(&up.out);
         let row = self.db.0.as_ref().map(JamDb::outbox);
-        let row = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == up.out);
+        let row = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == out);
         if row.as_ref().is_some_and(|r| r.kind == "move") {
             // the room plays the Drive copy now; the cached file was renamed to it already
-            let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
+            let d = self.db.0.as_ref().map(|d| d.drop_out(out));
             self.db_ok(d);
             self.moving.iter_mut().for_each(|m| m.done += 1);
             self.moved();
@@ -675,14 +685,14 @@ impl JamState {
         }
         if row.as_ref().is_some_and(|r| r.kind == "dry") {
             // the dry file stays where it is: only the row goes
-            let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
+            let d = self.db.0.as_ref().map(|d| d.drop_out(out));
             self.db_ok(d);
             self.status = Some("Your dry take is uploaded.".into());
             return;
         }
         if let Some(r) = row.as_ref().filter(|r| r.payload["import"] == true) {
             // the user's own file stays theirs: the row goes first (a crash then never sends it twice), a copy is cached
-            let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
+            let d = self.db.0.as_ref().map(|d| d.drop_out(out));
             self.db_ok(d);
             let ext = str_of(&r.payload, "ext").unwrap_or("wav");
             if let (Some(dir), Some(from)) = (self.dir.clone(), str_of(&r.payload, "path"))
@@ -710,7 +720,7 @@ impl JamState {
                 self.joined.insert(take.to_owned(), blob.to_owned());
             }
         }
-        let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
+        let d = self.db.0.as_ref().map(|d| d.drop_out(out));
         self.db_ok(d);
         self.keep_joins();
     }
@@ -821,7 +831,7 @@ impl JamState {
     fn failed(&mut self, text: &str, now: u64) {
         let Some(up) = self.up.take() else { return };
         if text.starts_with("That upload ticket") || text.starts_with("The Google Drive upload expired") {
-            self.resume.remove(&up.out); // used up, expired or unknown: the next try asks a new one
+            self.drop_ticket(up.out); // used up, expired or unknown: the next try asks a new one
         }
         let row = self.db.0.as_ref().map(JamDb::outbox);
         let Some(mut r) = self.db_ok(row).unwrap_or_default().into_iter().find(|r| r.id == up.out) else {
@@ -857,6 +867,7 @@ impl JamState {
                 if let Some(m) = r.payload["msg"].as_object_mut() {
                     m.remove("track");
                 }
+                resume::forget(&mut r.payload);
                 self.db.0.as_ref().map(|d| {
                     d.drop_out(r.id)
                         .and_then(|()| d.push_out(&r.room, &r.kind, &r.payload, now).map(drop))
@@ -900,7 +911,7 @@ impl JamState {
                     .unwrap_or("")
                     .to_owned(),
                 up: true,
-                error: self.stuck.get(&r.id).cloned(),
+                error: self.stuck.get(&r.id).or_else(|| self.trying.get(&r.id)).cloned(),
                 track: r.payload["msg"].get("track").cloned(),
                 span: r.payload["msg"]["start"]
                     .as_f64()
@@ -918,7 +929,6 @@ impl JamState {
         if self.up.as_ref().is_some_and(|u| u.out == out) {
             return; // under way: the room's answer decides
         }
-        self.resume.remove(&out);
         let Some(r) = self.row(out).filter(|r| r.room == self.room && r.kind != "move") else {
             return;
         };
@@ -940,6 +950,7 @@ impl JamState {
             return;
         }
         self.stuck.remove(&out);
+        self.trying.remove(&out);
     }
 }
 
