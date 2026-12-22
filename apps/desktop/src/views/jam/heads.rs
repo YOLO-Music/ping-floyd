@@ -164,7 +164,7 @@ impl JamView {
             .when(ro, |d| d.opacity(0.5));
             let pan = {
                 let (me, track) = (cx.weak_entity(), t.clone());
-                crate::mixer::knob::knob(
+                crate::widgets::knob::knob(
                     ("jam-pan", i),
                     &format!("{} pan for everyone (centre is 0)", t.name),
                     t.pan,

@@ -12,7 +12,7 @@ That gives one useful fact. **A client never writes the song itself; it sends op
 - **New song fields are the real risk.** Nothing below needs one. Every improvement fits today's song shape. Two server *messages* gain an optional field (`req` echoed in `jamSong`); the old app ignores unknown fields.
 
 Two things Next must get right, or friends lose access to their own takes:
-- **The same `ownerKey`.** Delete rights follow `byKey`, the hash of the install's ownerKey. Next must send the account's ownerKey (account sync), or for guests the one in `next-import.json` (ADR-040). Without it, a friend can't delete their own takes from Next.
+- **The same `ownerKey`.** Delete rights follow `byKey`, the hash of the install's ownerKey. Next must send the account's ownerKey (account sync), or for guests the one in `next-import.json` (ADR-040). Without it, a friend can't delete their own takes from Next. Done in pf-core (`account/owner.rs`, #1482): every connect, lite too, asks the `Identity` for it, so the UI never handles it. One made while the account's was out of reach gives way to the account's (`sync::scan`).
 - **Track locks in the new shape.** Next always sends `lock` with `tracks`. A lock without `tracks` holds the whole song, as an older app's does.
 
 ## 1. Architecture
