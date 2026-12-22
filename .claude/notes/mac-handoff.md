@@ -58,4 +58,22 @@ ARCHS=aarch64 apps/desktop/packaging/mac/build.sh 0.0.1   # an installable build
 - **Windows-only code** (`pf-win`, WASAPI, ASIO) doesn't compile on a Mac. CI's `rust-windows` job checks it after each merge. Keep changes to it small.
 - **Windows hands-on checks** stay on #959 for the owner's PC. That list is long: cut it down to what matters before you hand it over.
 
-<!-- LEFTOVERS -->
+## The work that's left
+One issue per area, one builder and one PR each. Every issue lists its rows, the files, and what done looks like.
+
+| Order | Area | Issue | Notes |
+|---|---|---|---|
+| 1 | Engine and takes | #1396 | Opus. Its first item (two mics with the same name) comes before the mixer's |
+| 1 | Jam room | #1400 | Findings of the review on #1398 first |
+| 1 | Shell, chat and calls | #1399 | |
+| 1 | Web app and phones | #1392 | |
+| 2 | Mixer | #1395 | Starts once the first item of #1396 is merged |
+| 3 | Function audit | #1125 | Each builder runs its own area's rows and posts one table |
+| 3 | Look, last pass | #1374 | Every screen, dark and light, side by side |
+| 3 | Real Mac checks | #1358 | |
+| 4 | Hands-on checks | #959 | The owner's, on a finished build |
+
+- **VST3 instruments** are #1387: the engine doesn't host them yet. That is a feature, so ask the owner whether it belongs in the first version.
+- **#1133 stays open** until the owner has tried the jam room.
+- **Waiting on the owner:** the libwebrtc release (#983).
+- **What was tested last** is on the board, #991, with the date and the commit.
