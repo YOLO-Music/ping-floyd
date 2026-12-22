@@ -286,17 +286,14 @@ impl Host {
         let account = (people.members.iter().find(|p| p.is_me))
             .and_then(|p| p.who.as_deref())
             .filter(|w| w.starts_with("a:"));
-        let signed_in = self.account.borrow().signed_in.as_ref().map(|a| a.user.clone());
-        let Some(user) = signed_in else {
+        let signed_in = self.account.borrow().signed_in.is_some();
+        if !signed_in {
             return account.is_none();
-        };
+        }
         match account {
             // the session's own id: the last account's room has another
-            Some(a) => (self.who.borrow().as_ref()).is_some_and(|(session, w)| {
-                w == a
-                    && LocalStore.get("account").as_ref() == Some(session)
-                    && LocalStore.get("accountUser").as_ref() == Some(&user)
-            }),
+            Some(a) => (self.who.borrow().as_ref())
+                .is_some_and(|(session, w)| w == a && LocalStore.get("account").as_ref() == Some(session)),
             // a hosted room knows nobody's account, and its conversations stay with it
             None => !pf_core::is_ours(url, &self.origin),
         }

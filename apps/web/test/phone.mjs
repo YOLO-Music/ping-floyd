@@ -3417,8 +3417,9 @@ try {
   await clickText(a, '.sheet .rows button', 'Mark as read');
   await a.until(`return !$('.sheet')`);
   await click(a, '.room-icon.dms');
+  await a.evaluate(`$('.toast button')?.click()`); // a staying error notice has its own strip above everything
   await clickText(a, '.inbox .chan', 'cat');
-  check('phone: opening the conversation is a full screen with Back, and reads it', await a.until(`const r = $('.inbox').getBoundingClientRect(); return r.top === 0 && r.height === innerHeight && $('.inbox .title').textContent === '@cat' && !$('.drawer .room-icon.dms .badge')`, 10000));
+  check('phone: opening the conversation is a full screen with Back, and reads it', await a.until(`const r = $('.inbox').getBoundingClientRect(); return r.top === 0 && r.height === innerHeight && $('.inbox .title').textContent === '@cat' && !$('.drawer .room-icon.dms .badge')`, 10000), await a.evaluate(`const r = $('.inbox')?.getBoundingClientRect(); return JSON.stringify([r?.top, r?.height, innerHeight, $('.inbox .title')?.textContent, $('.toast')?.textContent, $('.drawer .room-icon.dms .badge')?.textContent])`));
   await click(a, '.inbox [aria-label="Back"]');
   check('phone: Back goes to the conversations, and Back again to the channel', (await a.until(`return $('.inbox .title')?.textContent === 'Direct messages' && !!$('.inbox .chan')`)) && (await click(a, '.inbox [aria-label="Back"]'), await a.until(`return !$('.inbox') && /^# /.test($('.top .title').textContent)`)));
   await a.tap('.menu-btn');
