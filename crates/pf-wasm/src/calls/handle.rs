@@ -79,10 +79,24 @@ impl Handle {
     /// Settings: the chosen mic, now. In a call the new one replaces the old on every call (`replaceTrack`, no
     /// renegotiation), keeping Mute and Trim: the Trim gain and the meter listen to the new mic. A refusal keeps the old.
     pub(crate) async fn switch_mic(self) -> Result<(), JsValue> {
-        let Some(old) = self.media.borrow().mic.clone() else {
-            return Ok(()); // no call: the next join opens it
+        let take = {
+            let mut m = self.media.borrow_mut();
+            if m.mic.is_none() {
+                return Ok(()); // no call: the next join opens it
+            }
+            m.mic_take += 1;
+            m.mic_take
         };
         let stream = self.get_mic().await?;
+        // left the call, or picked again, while the browser asked
+        let (mic, now) = {
+            let m = self.media.borrow();
+            (m.mic.clone(), m.mic_take)
+        };
+        let Some(old) = mic.filter(|_| now == take) else {
+            stop(&stream);
+            return Ok(());
+        };
         let enabled = old
             .get_audio_tracks()
             .get(0)
@@ -92,10 +106,6 @@ impl Handle {
             t.unchecked_into::<MediaStreamTrack>().set_enabled(enabled);
         }
         let mut m = self.media.borrow_mut();
-        if m.mic.is_none() {
-            stop(&stream); // left the call while the browser asked
-            return Ok(());
-        }
         m.sent = None; // it came from the old mic: the page builds its graph again on the new one
         if let Some(old) = m.mic.replace(stream) {
             stop(&old);
@@ -261,6 +271,7 @@ impl Handle {
         self.close_camera(); // the camera and a share are only for a call
         self.close_share();
         self.media.borrow_mut().sent = None;
+        self.media.borrow_mut().mic_take += 1;
         if let Some(mic) = self.media.borrow_mut().mic.take() {
             stop(&mic);
         }

@@ -2866,6 +2866,87 @@ try {
   await a.until(`return !$('.sheet')`);
   await b.evaluate(`$('.voice-bar .leave').click()`);
   check('Leave voice hangs up on both ends', (await b.until(`return __pcs.every((p) => p.connectionState === 'closed') && $$('audio').length === 0`)) && (await a.until(`return __pcs.every((p) => p.connectionState === 'closed')`)));
+  // a camera, screen or mic that opens too late (#1612): turned off, the call left or a newer pick meanwhile, it's stopped
+  const holdMedia = (p, name = 'getUserMedia', skip = 0) => p.evaluate(`window.__release = window.__late = null; const md = navigator.mediaDevices, real = md.${name}; let skip = ${skip}; md.${name} = async (c) => { if (skip-- > 0) return real.call(md, c); md.${name} = real; await new Promise((r) => { window.__release = r; }); return (window.__late = await real.call(md, c)); };`);
+  const opening = (p) => p.until(`return !!window.__release`, 10000);
+  const stopped = async (p) => (await p.evaluate(`__release()`), await p.until(`return !!window.__late`, 15000), await sleep(500), p.until(`return __late.getTracks().every((t) => t.readyState === 'ended')`, 3000));
+  const rejoin = async (p) => {
+    await p.evaluate(`$('.voice-bar .leave').click()`);
+    await p.until(`return !$('.voice-bar')`);
+    await p.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan'))?.click()`); // a computer: the channel first
+    await p.until(`return !!$('.voice-card .join-voice')`);
+    await p.evaluate(`($('.voice-card.picked .join-voice') ?? $('.voice-card .join-voice')).click()`);
+    await p.until(`return !!$('.voice-bar .leave')`, 10000);
+  };
+  const dialog = 'dialog.sheet[aria-label=Camera]';
+  const camOn = async () => {
+    await camDialog();
+    await a.until(`return $('${dialog} video')?.videoWidth > 0`, 15000);
+    await a.tap(`${dialog} .primary`);
+    await a.until(`return !!$('.tile video.mine')`);
+  };
+  await a.tap('.tabs .tab:nth-child(2)');
+  for (const [what, then] of [
+    ['turned off while the switch opens', null],
+    ['turned off and on again while the switch opens', camOn],
+    ['turned off while the previous camera reopens after a refusal', 'refused'],
+    ['the call left and joined again while the switch opens', 'rejoin']
+  ]) {
+    await camOn();
+    await camDialog();
+    if (then === 'refused') await a.evaluate(`window.__refuse = 1`);
+    await holdMedia(a, 'getUserMedia', then === 'refused' ? 1 : 0);
+    await a.evaluate(`$('${dialog} [aria-label=Resolution] button').click()`);
+    await opening(a);
+    if (then === 'rejoin') {
+      await a.key('Escape');
+      await rejoin(a);
+    } else await a.tap(`${dialog} .stop`);
+    if (typeof then === 'function') await then();
+    const late = await stopped(a);
+    const tile = typeof then === 'function' ? `$('.tile video.mine')?.srcObject?.getVideoTracks()[0]?.readyState === 'live'` : `!$('.tile video')`;
+    check(`late camera: ${what}, it is stopped and not shown`, late && (await a.until(`return ${tile}`)));
+    if (await a.evaluate(`return !!$('.tile video.mine')`)) {
+      await camDialog();
+      await a.tap(`${dialog} .stop`);
+      await a.until(`return !$('.tile video')`);
+    }
+  }
+  const micSheet = async () => {
+    await a.tap('.tab:nth-child(1)');
+    await a.tap('.top [aria-label="More"]');
+    await a.until(`return !!$('.sheet')`);
+    await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
+    await a.until(`return !!$('[aria-label="Microphone"] .chip:nth-child(2)')`);
+  };
+  const pickMic = (n) => a.evaluate(`$('[aria-label="Microphone"] .chip:nth-child(${n})').click()`);
+  for (const [what, leave] of [['a second pick while the first opens', false], ['the call left and joined again while it opens', true]]) {
+    await micSheet();
+    await holdMedia(a);
+    await pickMic(leave ? 2 : 1);
+    await opening(a);
+    if (!leave) await pickMic(2);
+    await a.key('Escape');
+    await a.until(`return !$('.sheet')`);
+    await a.tap('.tab:nth-child(2)');
+    if (leave) await rejoin(a);
+    check(`late mic: ${what}, it is stopped`, await stopped(a));
+  }
+  await b.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`);
+  await b.until(`return !!$('.voice-card.picked .join-voice')`);
+  await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
+  await b.until(`return !!$('.voice-bar .share-btn')`, 10000);
+  await b.tap('.voice-bar .share-btn');
+  await b.until(`return !!$('.share .primary')`);
+  await holdMedia(b, 'getDisplayMedia');
+  await b.tap('.share .primary');
+  await opening(b);
+  await b.key('Escape');
+  await b.until(`return !$('dialog.sheet')`);
+  await rejoin(b);
+  check('late share: the call left and joined again while the picker is open, it is stopped', (await stopped(b)) && (await b.until(`return $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'false'`)));
+  await b.evaluate(`$('.voice-bar .leave').click()`);
+  await b.until(`return !$('.voice-bar')`);
 
   // the message action sheet
   await a.tap('.tab:nth-child(1)');

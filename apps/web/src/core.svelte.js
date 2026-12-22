@@ -428,7 +428,10 @@ export function loadScene(id) {
   setMix({ send: i.send !== false, pan: i.pan ?? 0, gate: !!i.gate, threshold: i.threshold ?? -50, ...(typeof scene.protect === 'boolean' && { protect: scene.protect }) });
   if (i.muted && !me()?.muted) send('setMic', { muted: !!i.muted, deafened: !!me()?.deafened });
 }
-export const closeMic = () => (chain.detach(), app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
+// what was still opening is too late once the camera is turned off, or the call left (#1612)
+let camTake = 0;
+let callsLeft = 0;
+export const closeMic = () => (camTake++, callsLeft++, chain.detach(), app?.closeMic(), stopSounds(), (camera.on = false), (share.on = false)); // the camera and a share close with the mic
 /** The camera: its choices (kept per device) and whether it is on. `rev` counts swaps, so a tile plays the new stream. */
 export const CAM_SIZES = { 360: [640, 360], 720: [1280, 720], 1080: [1920, 1080] };
 export const camera = $state({
@@ -476,15 +479,24 @@ export async function switchCamera(change) {
 async function switchNow(change) {
   const was = { facing: camera.facing, device: camera.device, res: camera.res };
   app.myCamera()?.getTracks().forEach((t) => t.stop());
+  const take = camTake;
+  const reopen = async (choice) => {
+    const stream = await openCameraStream(choice);
+    if (take === camTake) return sendCamera(stream), true;
+    stream.getTracks().forEach((t) => t.stop());
+    return false;
+  };
   try {
-    sendCamera(await openCameraStream({ ...was, ...change }));
+    if (!(await reopen({ ...was, ...change }))) return false;
     setCameraChoice(change);
     return true;
   } catch (e) {
+    if (take !== camTake) return false;
     notice(`Camera: ${e?.message || e}`);
     try {
-      sendCamera(await openCameraStream(was));
+      await reopen(was);
     } catch {
+      if (take !== camTake) return false;
       camera.on = false;
       app.closeCamera();
     }
@@ -492,6 +504,7 @@ async function switchNow(change) {
   }
 }
 export function stopCamera() {
+  camTake++;
   app?.closeCamera();
   camera.on = false;
 }
@@ -519,9 +532,10 @@ export function setShare(change) {
 export async function startShare() {
   try {
     const [w, h] = SHARE_SIZES[share.res];
+    const call = callsLeft;
     share.sound = await app.openShare(w, h, +share.fps, share.include, () => (share.on = share.sound = false));
     share.on = true;
-    if (!myVoice()) stopShare(); // left the call while the browser asked
+    if (!myVoice() || call !== callsLeft) stopShare(); // left the call while the browser asked
   } catch (e) {
     if (e?.name !== 'NotAllowedError') notice(`Share: ${e?.message || e}`); // Cancel in the picker is no error
   }
