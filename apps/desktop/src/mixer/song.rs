@@ -13,9 +13,9 @@ use pf_core::{PlaysFor, Storage as _};
 use pf_engine::Request;
 
 use super::meter::Meter;
-use super::{LIT, MixerWindow, chip, lamp, look, strip, x_chip};
+use super::{LIT, MixerWindow, chip, lamp, lamp_look, look, strip, x_chip};
 use crate::palette::pal;
-use crate::widgets::fader::{FADER_H, FLOOR_DB, fader, scale};
+use crate::widgets::fader::{FLOOR_DB, fader, scale};
 use crate::widgets::{Slider, slider};
 
 /// Where the backing track is kept.
@@ -139,26 +139,11 @@ impl MixerWindow {
         }
         let this = cx.weak_entity();
         let b = self.song.now;
-        let mut col = div()
-            .id("song-strip")
+        let mut col = strip::frame("song-strip", LIT)
             .role(Role::Group)
             .aria_label("Song")
             .w(px(strip::WIDTH))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_1()
-            .rounded(px(10.))
-            .bg(rgb(pal().panel))
-            .border_1()
-            .border_color(rgb(look::line()))
-            .child(
-                div()
-                    .text_size(gpui::rems(13. / 16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Song"),
-            );
+            .child(strip::head_name(div()).flex_none().child("Song"));
         // Plays for: who hears the backing track and the jam song (main #733), not saved
         let t = this.clone();
         let picker = plays_for_picker("song-plays-for", &self.vm, move |p, _, cx| {
@@ -282,11 +267,12 @@ impl MixerWindow {
             .child(muted(format!("{} / {}", clock(b.pos), clock(b.len))));
         let t = this.clone();
         let text = crate::views::ears::db_text(s.gain_db as f32);
+        let height = self.fader_height(window);
         let level = div()
             .flex()
             .flex_shrink(super::look::FADER_YIELDS)
             .gap(px(look::FADER_GAP))
-            .h(px(FADER_H))
+            .h(px(height))
             .min_h(px(crate::widgets::fader::FADER_MIN))
             .child(fader(
                 "backing-fader",
@@ -318,7 +304,7 @@ impl MixerWindow {
                 self.song.meter.clipping(Instant::now()),
                 TOP_DB,
                 look::METER_W,
-                FADER_H,
+                height,
             ));
         col = col.child(div().flex_1()).child(level).child(muted(text));
         // it plays with every Hear off: playing along needs your own strip heard too (today's hint)
@@ -386,27 +372,14 @@ pub(crate) fn plays_for_picker(
                 })
                 .focusable()
                 .tab_stop(ok)
-                .flex_1()
-                .h(px(look::LAMP_H))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_1()
-                .border_color(if on {
-                    look::tint(LIT, 0.6)
-                } else {
-                    rgb(look::line()).into()
-                })
-                .when(on, |d| d.bg(look::tint(LIT, 0.28)))
+                .map(|e| lamp_look(e, on, pal().accent))
                 .when(!ok, |d| d.opacity(0.4))
-                .focus_visible(|s| s.shadow(vec![look::ring()]))
                 // icon-only choices: the name and why one is off show on hover
                 .tooltip(crate::views::people::tip(format!("{name}: {tip}")))
                 .child(crate::widgets::icon(
                     ic,
                     14.,
-                    rgb(if on { look::lamp_text(LIT) } else { pal().muted }),
+                    rgb(if on { look::lamp_text(pal().accent) } else { pal().muted }),
                 ))
                 .when(ok, |d| d.on_click(move |_, w, cx| pick(p, w, cx))),
         );

@@ -14,13 +14,13 @@ use pf_proto::Voice;
 use tokio::sync::{mpsc, watch};
 
 use super::meter::{Meter, SILENT_DB};
-use super::{AMBER, BLUE, MixerWindow, chip, lamp, look, sends, strip};
+use super::{AMBER, MixerWindow, face, lamp, look, picked_chip, sends, strip};
 use crate::call::FriendLevels;
 use crate::palette::pal;
 use crate::views::call_model::CallFeed;
 use crate::views::ears::{Track, ears_vm, with_db, with_mute_toggled};
 use crate::widgets::a11y::FocusRule;
-use crate::widgets::fader::{fader, scale};
+use crate::widgets::fader::{Travel, fader, scale};
 
 /// What the Friends view needs of the app: who is here, our call, and where My ears changes go.
 #[derive(Clone)]
@@ -157,12 +157,23 @@ impl MixerWindow {
         let faders = ears_vm(&self.friends.people, &feed, &p.id, 0).map_or_else(Vec::new, |vm| vm.faders);
         let channels = if sends_instrument { 2. } else { 1. };
         let width = if full { strip::WIDTH } else { strip::COMPACT_W };
+        let height = self.fader_height(window);
+        // the inputs' scale, so 0 dB is at the same height on both tabs; a friend's volume stops at 0 dB
+        let travel = Travel {
+            top: self
+                .vm
+                .strips
+                .iter()
+                .map(|s| f64::from(s.fader_max_db))
+                .fold(6., f64::max),
+            limit: 0.,
+        };
         let now = Instant::now();
         let silent = Meter::default();
         let (mut titles, mut peaks, mut zone, mut values, mut mutes) = (
             strip::pan_row().gap_0(),
             div().flex().flex_none(),
-            strip::fader_zone(look::FADER_YIELDS).gap_0(),
+            strip::fader_zone(look::FADER_YIELDS, height).gap_0(),
             div().flex(),
             div().flex(),
         );
@@ -205,7 +216,7 @@ impl MixerWindow {
                         part("fader"),
                         &f.label,
                         f64::from(f.db),
-                        0.0,
+                        travel,
                         &f.value,
                         None,
                         color,
@@ -219,16 +230,16 @@ impl MixerWindow {
                         window,
                         cx,
                     ))
-                    .child(scale(0.0))
+                    .child(scale(travel))
                     .child(look::meter(
                         part("meter"),
                         format!("{} {what} level", p.name),
                         meter.now_db,
                         meter.held_db,
                         meter.clipping(now),
-                        0.0,
+                        travel.top,
                         look::METER_W,
-                        crate::widgets::fader::FADER_H,
+                        height,
                     )),
             );
             values = values.child(strip::fader_value(f.value.clone()));
@@ -241,13 +252,7 @@ impl MixerWindow {
                     });
                 }),
             );
-            // where an input's strip has it: the right half of the first row, the left one on a compact strip
-            let row = div().flex_1().flex().gap_1().px(gpui::rems(1. / 16.));
-            mutes = mutes.child(if full {
-                row.child(div().flex_1()).child(mute)
-            } else {
-                row.child(mute).child(div().flex_1())
-            });
+            mutes = mutes.child(div().flex_1().flex().px(gpui::rems(1. / 16.)).child(mute));
         }
         let head = div()
             .flex()
@@ -379,11 +384,9 @@ impl MixerWindow {
     /// Inputs and Friends, as tabs (← → move between them).
     pub(crate) fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tab = |id: &'static str, text: &'static str, on: bool| {
-            chip(id, text.into(), text.into())
+            picked_chip(id, text.into(), text.into(), on)
                 .role(Role::Tab)
                 .aria_selected(on)
-                .bg(rgb(if on { BLUE } else { pal().row }))
-                .text_color(rgb(if on { pal().bg } else { pal().text }))
         };
         let friends = self.friends_view;
         div()
@@ -430,7 +433,7 @@ pub(crate) const VIEW: &str = "mixerView";
 
 /// One chip of a radio group, lit when picked.
 fn radio(id: impl Into<gpui::ElementId>, label: String, picked: bool) -> gpui::Stateful<gpui::Div> {
-    div()
+    let radio = div()
         .id(id)
         .role(Role::RadioButton)
         .aria_label(label)
@@ -440,14 +443,9 @@ fn radio(id: impl Into<gpui::ElementId>, label: String, picked: bool) -> gpui::S
             accesskit::Toggled::False
         })
         .focusable()
-        .tab_stop(true)
-        .px_2()
-        .h(gpui::rems(22. / 16.))
-        .flex()
-        .items_center()
-        .text_size(gpui::rems(11. / 16.))
-        .bg(rgb(if picked { BLUE } else { pal().row }))
-        .text_color(rgb(if picked { pal().bg } else { pal().text }))
+        .tab_stop(true);
+    // a column of picks: each one the column's width
+    face(radio, picked).w_full()
 }
 
 #[cfg(test)]

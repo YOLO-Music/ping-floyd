@@ -4,7 +4,7 @@ use gpui::{InteractiveElement as _, ParentElement as _, Role, StatefulInteractiv
 use super::a11y::focus_ring;
 use super::icon;
 use super::lamp::lamp_look;
-use crate::mixer::look;
+use crate::mixer::look::{self, LED_AMBER, ink};
 use crate::palette::{RED, away_from, current as pal};
 
 /// A labelled button a screen reader can find and press.
@@ -96,7 +96,7 @@ pub fn tool_btn(
     on: bool,
     lit: u32,
 ) -> gpui::Stateful<gpui::Div> {
-    let ink = if on { look::lamp_text(lit) } else { pal().text };
+    let color = if on { look::lamp_text(lit) } else { pal().text };
     let b = focus_ring(div().id(id))
         .role(Role::Button)
         .aria_label(gpui::SharedString::from(label.to_owned()))
@@ -106,11 +106,11 @@ pub fn tool_btn(
         .flex_none()
         .w(gpui::rems(30. / 16.))
         .h(gpui::rems(26. / 16.))
-        .child(icon(name, 16., rgb(ink)))
+        .child(icon(name, 16., rgb(color)))
 }
 
-/// A small square icon button (a Lucide icon; its label is the name a screen reader reads). Pressed (Mute, Deafen) draws
-/// it red, as today's `.call-btn[aria-pressed]`.
+/// A small square icon button (a Lucide icon; its label is the name a screen reader reads). Pressed, Mute and Deafen are
+/// amber, as their lamps are; red is for leaving and recording.
 pub fn icon_btn(
     id: &'static str,
     name: &'static str,
@@ -118,7 +118,11 @@ pub fn icon_btn(
     pressed: Option<bool>,
 ) -> gpui::Stateful<gpui::Div> {
     let p = pal();
-    let color = if pressed == Some(true) { RED } else { p.muted };
+    let color = match (pressed, id) {
+        (Some(true), "leave-voice") => RED,
+        (Some(true), _) => ink(LED_AMBER),
+        _ => p.muted,
+    };
     let mut b = focus_ring(div().id(id))
         .role(Role::Button)
         .aria_label(label)

@@ -200,6 +200,18 @@ impl Focusable for Menu {
     }
 }
 
+/// A menu row's shape and hover, also for lists that live inside a panel (the mixer's Add input and plug-in list).
+pub fn row_face<E: InteractiveElement + Styled>(e: E) -> E {
+    e.h(gpui::rems(32. / 16.))
+        .flex_none()
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(gpui::rems(4. / 16.))
+        .hover(|s| s.bg(rgb(crate::palette::pal().row)))
+}
+
 impl Render for Menu {
     #[allow(clippy::too_many_lines)] // one menu, top to bottom
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -220,20 +232,13 @@ impl Render for Menu {
                 .aria_label(label.clone())
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
-                .h(gpui::rems(32. / 16.))
-                .flex_none()
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .rounded(gpui::rems(4. / 16.))
+                .map(row_face)
                 .text_color(rgb(if danger {
                     crate::palette::pal().error
                 } else {
                     crate::palette::pal().text
                 }))
                 .when(lit, |d| d.bg(rgb(crate::palette::pal().row)))
-                .hover(|s| s.bg(rgb(crate::palette::pal().row)))
                 .child(
                     div().w(gpui::rems(1.)).children(
                         match check {
