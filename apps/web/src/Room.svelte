@@ -3,7 +3,7 @@
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick, untrack } from 'svelte';
   import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
-  import { ui, joinVoice, openEars, channelName, voiceIcon } from './page.svelte.js';
+  import { ui, joinVoice, channelName, voiceIcon } from './page.svelte.js';
   import EarsPop from './EarsPop.svelte';
   import PersonCard from './PersonCard.svelte';
   import { copyLink } from './clip.js';
@@ -29,8 +29,6 @@
   import WhatsNew from './WhatsNew.svelte';
   import { lite, dropLite, markRead } from './lite.svelte.js';
   import Ring from './Ring.svelte';
-  import Delay from './Delay.svelte';
-  import LiveTag from './LiveTag.svelte';
   import SongTree from './SongTree.svelte';
   import VoiceList from './VoiceList.svelte';
   import ShareStage from './ShareStage.svelte';

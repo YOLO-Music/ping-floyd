@@ -66,7 +66,7 @@
         <button class="icon fold" tabindex="-1" aria-label={`${s.expanded ? 'Close' : 'Open'} ${s.name}'s chat and voice`} onclick={() => setFold(s.id, !s.expanded)}><Icon name={s.expanded ? 'chevron-down' : 'chevron-right'} /></button>
         <button
           {...at(`song:${s.id}`)}
-          class="chan song"
+          class="chan song-item"
           class:here={inSong && core.jam.open?.id === s.id}
           class:unread={s.news || s.unread}
           aria-level="1"
@@ -100,7 +100,7 @@
   .song-line { display: flex; align-items: center; }
   .fold { flex: none; width: 28px; min-height: 28px; padding: 0; display: grid; place-items: center; background: none; color: var(--muted); }
   .fold :global(svg), .chan :global(svg) { width: 16px; height: 16px; flex: none; }
-  .song { flex: 1; min-width: 0; padding-left: 4px; }
+  .song-item { flex: 1; min-width: 0; padding-left: 4px; }
   .song-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .sub { padding-left: 36px; }
   .song-people { padding-left: 24px; }
