@@ -442,3 +442,16 @@ fn an_asio_driver_without_inputs_is_never_a_mics() {
         ("Windows audio", MICS[0].into())
     );
 }
+
+#[test]
+fn a_strip_saved_on_an_asio_driver_opens_that_one_or_nothing() {
+    let (asio, mics) = (
+        devices(&["Focusrite Thunderbolt ASIO", "Focusrite USB ASIO"]),
+        devices(&MICS),
+    );
+    let pick = |name: &str| picked(device_for(name, &format!("{ASIO_ID}{name}"), &asio, &mics, &[]));
+    assert_eq!(pick("Focusrite USB ASIO"), ("ASIO", "Focusrite USB ASIO".into()));
+    assert_eq!(pick("Focusrite Thunderbolt ASIO").1, "Focusrite Thunderbolt ASIO");
+    // gone: another driver of its brand isn't it, nor is its brand's mic
+    assert_eq!(pick("Focusrite Red ASIO").0, "none");
+}

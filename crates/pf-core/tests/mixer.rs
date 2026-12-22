@@ -829,6 +829,7 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
         device: "Focusrite USB ASIO".into(),
         path: "ASIO".into(),
         refused: None,
+        driver: None,
     };
     m.apply(picked, &st);
     let vm = m.vm();
@@ -1000,6 +1001,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
             device: "Focusrite USB ASIO".into(),
             path: "ASIO".into(),
             refused: None,
+            driver: None,
         },
         &st,
     );
@@ -1284,6 +1286,7 @@ fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_
             device: "2i2".into(),
             path: "2i2".into(),
             refused: None,
+            driver: None,
         },
         &st,
     );
@@ -1314,6 +1317,7 @@ fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_
             device: "18i20".into(),
             path: "18i20".into(),
             refused: None,
+            driver: None,
         },
         &st,
     );
@@ -2094,6 +2098,7 @@ fn use_shared_mode_is_kept_per_input_and_opens_the_device_shared_until_exclusive
         device: "Focusrite".into(),
         path: path.into(),
         refused: None,
+        driver: None,
     };
     let shared_of = |out: &[EngineChange]| {
         out.iter().find_map(|c| match c {
@@ -2133,6 +2138,7 @@ fn a_shared_switch_during_a_jam_take_waits_for_its_end() {
             device: "Focusrite".into(),
             path: "WASAPI exclusive".into(),
             refused: None,
+            driver: None,
         },
         &st,
     );
@@ -3579,6 +3585,7 @@ fn a_fresh_strip_lights_the_output_of_what_the_engine_opened() {
             device: "interface".into(),
             path: "Core Audio".into(),
             refused: None,
+            driver: None,
         },
         &st,
     );
@@ -3613,6 +3620,7 @@ fn a_fresh_strip_on_a_mic_with_no_outputs_plays_friends_on_the_default_output() 
             device: "built-in mic".into(),
             path: "Core Audio".into(),
             refused: None,
+            driver: None,
         },
         &st,
     );
@@ -3693,6 +3701,7 @@ fn a_fresh_strip_picking_in_3_opens_its_device_with_every_input() {
             device: "18i20".into(),
             path: "Core Audio".into(),
             refused: None,
+            driver: None,
         },
         &st,
     );
@@ -3714,4 +3723,253 @@ fn a_fresh_strip_picking_in_3_opens_its_device_with_every_input() {
     assert_eq!(opens(m.apply(pick(2), &st)), Some(("18i20".into(), 8, 8)));
     assert_eq!(m.vm().strips[1].source_id.as_deref(), Some("18i20"), "saved on it");
     assert_eq!(opens(m.apply(pick(7), &st)), None, "all open now");
+}
+
+/// What the engine says once an ASIO driver runs: no device list has it.
+fn driver_opened(name: &str, inputs: u16, outputs: u16) -> C {
+    C::Picked {
+        device: name.into(),
+        path: "ASIO".into(),
+        refused: None,
+        driver: Some((inputs, outputs)),
+    }
+}
+
+/// Windows as it lists a mic and two outputs, each one way only; the speakers are the system's default.
+fn windows_lists() -> C {
+    let out = |id: &str, default_output| pf_core::AudioDevice {
+        default_output,
+        ..device(id, 0, 2, None)
+    };
+    C::Devices(vec![
+        device("mic", 2, 0, None),
+        out("speakers", true),
+        out("headset", false),
+    ])
+}
+
+fn opened(out: &[EngineChange]) -> Option<(String, String, u16, u16)> {
+    out.iter().rev().find_map(|c| match c {
+        EngineChange::Open(o) => Some((o.id.clone(), o.label.clone(), o.inputs, o.outputs)),
+        _ => None,
+    })
+}
+
+fn lit_output(m: &Mixer) -> Option<String> {
+    m.vm().output_devices.into_iter().find(|d| d.picked).map(|d| d.name)
+}
+
+#[test]
+fn a_fresh_strip_on_an_asio_driver_lights_it_and_can_leave_it_for_the_default_output() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(windows_lists(), &st);
+    m.apply(C::Shown, &st);
+    m.apply(driver_opened("Made Up ASIO", 8, 4), &st);
+    assert_eq!(lit_output(&m).as_deref(), Some("Made Up ASIO"));
+    let vm = m.vm();
+    let names: Vec<_> = vm
+        .output_devices
+        .iter()
+        .map(|d| (d.name.as_str(), d.id.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [("Made Up ASIO", ""), ("speakers", "speakers"), ("headset", "headset")],
+        "the strips' own first, the system's default by its id"
+    );
+    assert_eq!(
+        vm.devices.iter().find(|d| d.picked).map(|d| d.name.as_str()),
+        Some("Made Up ASIO")
+    );
+    let out = m.apply(C::OutputDevice(Some("speakers".into())), &st);
+    assert!(
+        out.contains(&EngineChange::Output(Some(("speakers".into(), 0)))),
+        "{out:?}"
+    );
+    assert_eq!(lit_output(&m).as_deref(), Some("speakers"));
+    let out = m.apply(C::OutputDevice(None), &st);
+    assert!(out.contains(&EngineChange::Output(None)), "{out:?}");
+    assert_eq!(lit_output(&m).as_deref(), Some("Made Up ASIO"));
+}
+
+#[test]
+fn a_driver_without_an_output_pair_plays_friends_on_the_default_output() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(windows_lists(), &st);
+    m.apply(C::Shown, &st);
+    let out = m.apply(driver_opened("Made Up ASIO", 2, 0), &st);
+    assert!(
+        out.contains(&EngineChange::Output(Some(("speakers".into(), 0)))),
+        "{out:?}"
+    );
+    assert_eq!(lit_output(&m).as_deref(), Some("speakers"));
+}
+
+#[test]
+fn a_strip_that_picks_in_3_of_a_driver_opens_that_driver_again_after_a_restart() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(windows_lists(), &st);
+    m.apply(C::Shown, &st);
+    m.apply(driver_opened("Made Up ASIO", 18, 4), &st);
+    let strip = m.vm().strips[0].id;
+    assert_eq!(m.vm().strips[0].channels.len(), 9, "In 1 + 2 and In 1 to In 8");
+    let want = Some(("asio:Made Up ASIO".into(), "Made Up ASIO".into(), 8, 4));
+    let out = m.apply(
+        C::Channel {
+            strip,
+            channel: Some(2),
+        },
+        &st,
+    );
+    assert_eq!(opened(&out), want);
+    assert_eq!(strips(&out)[0].input, EngineInput::Mono(2));
+    // a restart: asked by its id, with every input at once, so the list and the open change nothing more
+    let mut m = Mixer::load(&st);
+    assert_eq!(opened(&m.apply(C::Shown, &st)), want);
+    assert_eq!(opened(&m.apply(windows_lists(), &st)), None);
+    assert_eq!(opened(&m.apply(driver_opened("Made Up ASIO", 18, 4), &st)), None);
+    let vm = m.vm();
+    assert!(!vm.strips[0].unplugged && vm.strips[0].channels[3].picked);
+    assert_eq!(lit_output(&m).as_deref(), Some("Made Up ASIO"));
+}
+
+#[test]
+fn a_saved_driver_that_is_gone_says_so_and_is_tried_again_at_the_next_list() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(windows_lists(), &st);
+    m.apply(C::Shown, &st);
+    m.apply(driver_opened("Made Up ASIO", 8, 2), &st);
+    let strip = m.vm().strips[0].id;
+    m.apply(
+        C::Channel {
+            strip,
+            channel: Some(2),
+        },
+        &st,
+    );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let gone = C::OpenFailed {
+        label: Some("asio:Made Up ASIO".into()),
+        reason: "Made Up ASIO isn't plugged in".into(),
+    };
+    // before the list too: it never asks for the same one in a loop
+    let out = m.apply(gone.clone(), &st);
+    assert_eq!(
+        opened(&out),
+        Some((String::new(), String::new(), 0, 2)),
+        "friends are still heard, on the system's output"
+    );
+    assert_eq!(strips(&out)[0].input, EngineInput::Aux(4), "silent, never another mic");
+    let vm = m.vm();
+    assert!(vm.strips[0].unplugged);
+    assert_eq!(vm.strips[0].note.as_deref(), Some("Made Up ASIO isn't plugged in"));
+    let out = m.apply(C::Buffer(256), &st);
+    assert_eq!(
+        opened(&out).unwrap().0,
+        "asio:Made Up ASIO",
+        "another buffer size tries it again"
+    );
+    m.apply(gone, &st);
+    let out = m.apply(windows_lists(), &st);
+    assert_eq!(opened(&out).unwrap().0, "asio:Made Up ASIO", "a list tries it again");
+    m.apply(driver_opened("Made Up ASIO", 8, 2), &st);
+    assert!(!m.vm().strips[0].unplugged && m.vm().strips[0].note.is_none());
+}
+
+#[test]
+fn a_strip_moved_to_a_driver_leads_and_the_others_play_beside_it() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(windows_lists(), &st);
+    m.apply(C::Shown, &st);
+    m.apply(driver_opened("Made Up ASIO", 8, 2), &st);
+    m.apply(
+        C::AddInput {
+            id: "mic".into(),
+            label: "mic".into(),
+            low_latency: true,
+        },
+        &st,
+    );
+    let strip = m.vm().strips[0].id;
+    let out = m.apply(
+        C::StripDevice {
+            strip,
+            id: "asio:Made Up ASIO".into(),
+        },
+        &st,
+    );
+    assert_eq!(
+        opened(&out).unwrap().0,
+        "asio:Made Up ASIO",
+        "a driver can't play beside another device"
+    );
+    assert!(
+        out.iter()
+            .any(|c| matches!(c, EngineChange::Aux { source: Some(AuxSource::Device { id, .. }), .. } if id == "mic")),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn with_no_default_output_known_every_output_is_still_listed() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let list = vec![device("speakers", 0, 2, None), device("headset", 0, 2, None)];
+    m.apply(C::Devices(list), &st);
+    let ids: Vec<_> = m.vm().output_devices.into_iter().map(|d| (d.id, d.picked)).collect();
+    assert_eq!(ids, [("speakers".into(), false), ("headset".into(), false)]);
+    m.apply(C::OutputDevice(Some("headset".into())), &st);
+    assert_eq!(lit_output(&m).as_deref(), Some("headset"));
+}
+
+/// #1431: a USB output in another port comes back under another id.
+#[test]
+fn a_picked_output_is_found_again_by_its_name_but_never_taken_for_one_alike() {
+    let out = |id: &str, name: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 0, 2, None)
+    };
+    let speakers = || pf_core::AudioDevice {
+        default_output: true,
+        ..out("speakers", "speakers")
+    };
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Devices(vec![speakers(), out("port1", "USB DAC")]), &st);
+    m.apply(C::OutputDevice(Some("port1".into())), &st);
+    let changes = m.apply(C::Devices(vec![speakers(), out("port2", "USB DAC")]), &st);
+    assert!(
+        changes.contains(&EngineChange::Output(Some(("port2".into(), 0)))),
+        "{changes:?}"
+    );
+    assert_eq!(lit_output(&m).as_deref(), Some("USB DAC"));
+    assert!(m.vm().output_problem.is_none());
+    assert_eq!(
+        st.get("monitorDevice").as_deref(),
+        Some("port2"),
+        "kept under its new id"
+    );
+    // two alike: which one it was can't be told
+    m.apply(
+        C::Devices(vec![speakers(), out("port3", "USB DAC"), out("port4", "USB DAC")]),
+        &st,
+    );
+    assert_eq!(lit_output(&m).as_deref(), Some("speakers"));
+    assert!(m.vm().output_problem.unwrap().starts_with("USB DAC is unplugged"));
+    // the picked one of two alike unplugged: the other isn't it, nor after a restart
+    m.apply(
+        C::Devices(vec![speakers(), out("port2", "USB DAC"), out("port3", "USB DAC")]),
+        &st,
+    );
+    assert_eq!(lit_output(&m).as_deref(), Some("USB DAC"));
+    m = Mixer::load(&st);
+    m.apply(C::Devices(vec![speakers(), out("port3", "USB DAC")]), &st);
+    assert_eq!(lit_output(&m).as_deref(), Some("speakers"));
+    assert_eq!(st.get("monitorDevice").as_deref(), Some("port2"));
 }

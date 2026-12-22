@@ -155,13 +155,17 @@ pub enum Pick<'a> {
     WindowsAudio(&'a DeviceInfo),
 }
 
+/// Before an ASIO driver's name in the id of a strip saved on it (no device list has drivers; pf-core writes the same).
+pub const ASIO_ID: &str = "asio:";
+
 /// The device for a strip whose input is `label` (Windows): an ASIO driver matching it, else that
 /// very input through Windows audio, else nothing: friends never get another mic than the one named.
 /// An empty label (nothing picked yet) or the system's default ([`is_default`]; pass the default's own name
 /// where it's known) takes an ASIO driver matching one of `others`, else the first; with no driver at all,
 /// another input's endpoint, else the first. `windows` is Windows audio's capture endpoints, the system's default
 /// input listed first where the platform names one ([`default_first`]): that's the last fallback. `id` is the endpoint meant
-/// (empty: not known), so of two with the same name the right one opens; without it, two alike are neither.
+/// (empty: not known), so of two with the same name the right one opens; without it, two alike are neither. An
+/// [`ASIO_ID`] means that very driver.
 #[must_use]
 pub fn device_for<'a>(
     label: &str,
@@ -175,6 +179,9 @@ pub fn device_for<'a>(
         let mut like = windows.iter().filter(|d| d.name == name);
         like.next().filter(|_| like.next().is_none())
     };
+    if let Some(name) = id.strip_prefix(ASIO_ID) {
+        return with_inputs(asio).find(|d| d.name == name).map(Pick::Asio);
+    }
     if let Some(d) = brand_match(&[label], asio) {
         return Some(Pick::Asio(d));
     }
