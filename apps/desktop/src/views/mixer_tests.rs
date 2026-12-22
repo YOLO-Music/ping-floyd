@@ -447,6 +447,7 @@ fn friends_is_the_same_console_with_an_instrument_channel_only_while_one_is_sent
         ears: pf_core::Ears::default(),
         devices: Vec::new(),
         who: None,
+        lite: false,
     };
     let people = watch::channel(PeopleVm {
         members: vec![bob],

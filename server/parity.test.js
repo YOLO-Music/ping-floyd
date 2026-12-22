@@ -725,6 +725,21 @@ const cases = {
     await memberIn(a, b.id, (m) => m.voice === false);
     assert.equal(await noticeLike(b, /disconnected/), 'alice disconnected bob from voice.');
   },
+  "a region's notes sent with a stale version are refused, so two editors never silently lose notes (#676)": async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    a.send({ t: 'jam', do: 'midi', song: song.id, name: 'Keys', sound: { kind: 'keys' }, start: 0, length: 48000, notes: [0, 480, 60, 100] });
+    const made = (await until(b, 'jamSong', (m) => m.song.tracks.length)).song;
+    const t = made.tracks[0],
+      c = t.clips[0];
+    const edit = { t: 'jam', do: 'clip', song: song.id, track: t.id, clip: c.id };
+    a.send({ ...edit, notes: [0, 480, 62, 100], ifv: c.v });
+    const after = (await until(b, 'jamSong', (m) => m.song.tracks[0].clips[0].v > c.v)).song;
+    b.send({ ...edit, notes: [0, 480, 64, 100], ifv: c.v });
+    assert.match(await noticeLike(b, /notes/), /Someone else changed these notes/);
+    assert.deepEqual(after.tracks[0].clips[0].notes, [0, 480, 62, 100]);
+  },
   "duplicating a track: its regions on the same files, the copy the maker's, beside the original": async (s) => {
     const [a, b] = await adminAndMember(s);
     a.send({ t: 'jam', do: 'new', name: 'Riff' });
