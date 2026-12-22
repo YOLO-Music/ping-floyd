@@ -680,6 +680,10 @@ impl Shell {
     /// The song's bell (the jam room's chat and notes panels): its level and mute, as a channel's (#1194).
     pub(super) fn song_bell(&mut self, cx: &mut Context<Self>) {
         let Some(h) = self.notify_ui.window else { return };
+        // asked from the song's own window: the dialog is the main window's
+        if self.jam_window.is_some() {
+            self.show_main(cx);
+        }
         let this = cx.weak_entity();
         cx.defer(move |cx| {
             drop(h.update(cx, |_, w, cx| {

@@ -452,7 +452,7 @@ impl JamView {
                     .h(u(34.))
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Notes"))
                     .child(
-                        div().flex().child(Self::bell_button(cx)).child(
+                        div().flex().child(
                             tool_btn(
                                 "jam-notes-x",
                                 "x",
@@ -713,17 +713,11 @@ impl JamView {
                 let (wide, compact) = s.room();
                 let mut items = Vec::new();
                 if s.bar_width() < 760. {
-                    items.push(MenuItem::new("Click settings…", act(JamView::toggle_bars)));
+                    items.push(MenuItem::new("Song settings…", act(JamView::toggle_bars)));
                 }
                 if compact {
                     items.extend([
-                        MenuItem::new(
-                            on(s.follow, "Follow the playhead"),
-                            act(|s, _, cx| {
-                                s.follow = !s.follow;
-                                cx.notify();
-                            }),
-                        ),
+                        MenuItem::new(on(s.follow, "Follow the playhead"), act(|s, _, cx| s.toggle_follow(cx))),
                         MenuItem::new(
                             on(s.snap, "Snap to beats"),
                             act(|s, _, cx| {

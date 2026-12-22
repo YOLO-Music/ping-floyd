@@ -66,6 +66,7 @@ use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::{quiet, small, tool_btn};
 use crate::widgets::icons::icon;
 use crate::widgets::lamp::lamp;
+use crate::widgets::switch::switch;
 use crate::widgets::{Menu, MenuItem, Slider, slider_capped};
 
 const HEAD_W: f32 = 260.;
@@ -2667,8 +2668,43 @@ impl JamView {
     }
 
     /// The click menu under the gear: the Loop and Punch bars, Click for everyone, and the recording's timing.
-    fn render_click_menu(&self, s: &Song, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    /// One step of the song's tempo (`bpm`) or meter (`beats`), for everyone.
+    fn step_song(&mut self, field: &str, by: f64, cx: &mut Context<Self>) {
+        let Some(s) = &self.song else { return };
+        let (now, lo, hi) = if field == "bpm" {
+            (s.bpm, 30.0, 300.0)
+        } else {
+            (s.beats, 1.0, 12.0)
+        };
+        let to = (now.round() + by).clamp(lo, hi);
+        if to != now && !self.read_only() {
+            let mut op = serde_json::json!({ "do": "edit" });
+            op[field] = serde_json::json!(to);
+            self.send(JamCmd::Op(op));
+        }
+        cx.notify();
+    }
+
+    /// Song settings: what everyone hears (saved in the song) on the left, what is yours on this device on the right.
+    fn render_song_settings(&self, s: &Song, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let bars = self.render_bars(s, cx)?;
+        let b = self.bars.as_ref()?;
+        if b.name_shown.replace(s.name.clone()) != s.name {
+            b.name.update(cx, |t, cx| t.set_text(&s.name, cx));
+        }
+        let heading = |text: &'static str| {
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(pal().muted))
+                .child(text)
+        };
+        let step = |id: &'static str, label: &'static str, tip: &'static str, field: &'static str, by: f64| {
+            btn(id, label, tip).on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                s.step_song(field, if e.modifiers().shift { by * 10.0 } else { by }, cx);
+            }))
+        };
+        let row = |label: &'static str| div().flex().items_center().gap_1().child(div().w(u(44.)).child(label));
+        let value = |v: String| div().w(u(36.)).flex().justify_center().child(v);
         let click_on = self.vm.together.click.is_some();
         let click_all = lamp(
             "jam-click-all",
@@ -2712,30 +2748,99 @@ impl JamView {
                 .text_color(rgb(pal().muted))
                 .child(r)
         });
-        let panel = div()
-            .occlude() // what is under it takes no click
+        let id = self.song_id.clone();
+        let everyone = div()
+            .w(u(220.))
             .flex()
             .flex_col()
             .items_start()
             .gap_2()
-            .p_2()
+            .child(heading("Song · for everyone"))
+            .child(row("Name").child(div().w(u(160.)).child(b.name.clone())))
+            .child(
+                row("Tempo")
+                    .child(step("jam-set-bpm-down", "−", "Tempo down (Shift: 10)", "bpm", -1.0))
+                    .child(value(s.bpm.to_string()))
+                    .child(step("jam-set-bpm-up", "+", "Tempo up (Shift: 10)", "bpm", 1.0)),
+            )
+            .child(
+                row("Meter")
+                    .child(step("jam-set-beats-down", "−", "Fewer beats in a bar", "beats", -1.0))
+                    .child(value(format!("{}/4", s.beats)))
+                    .child(step("jam-set-beats-up", "+", "More beats in a bar", "beats", 1.0)),
+            )
+            .child(
+                div()
+                    .text_size(u(11.))
+                    .text_color(rgb(pal().muted))
+                    .child("Tempo and meter wait while someone records."),
+            )
+            .child(click_all)
+            .child(
+                div()
+                    .text_size(u(11.))
+                    .text_color(rgb(pal().muted))
+                    .child(self.sync_status()),
+            )
+            .child(div().h(u(8.)))
+            .child(
+                btn("jam-set-delete", "Delete song…", "Delete song (its maker or an admin)")
+                    .debug_selector(|| "jam-set-delete".into())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.ask = id.clone().map(Ask::Song);
+                        s.bars = None;
+                        cx.notify();
+                    })),
+            );
+        let yours = div()
             .w(u(400.))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(heading("Yours · on this device"))
+            .child(switch("jam-set-click", "Click", "", self.rec.click, {
+                let me = cx.weak_entity();
+                move |_, _, cx| {
+                    me.update(cx, |s, cx| s.toggle_metronome(cx)).ok();
+                }
+            }))
+            .child(self.count_in_choice(cx))
+            .child(switch("jam-set-follow", "Follow the playhead", "", self.follow, {
+                let me = cx.weak_entity();
+                move |_, _, cx| {
+                    me.update(cx, |s, cx| s.toggle_follow(cx)).ok();
+                }
+            }))
+            .child(
+                btn(
+                    "jam-set-notify",
+                    "Notifications…",
+                    "Notifications for this song's chat and notes",
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.bars = None;
+                    cx.emit(side::SongBell);
+                    cx.notify();
+                })),
+            )
+            .child(bars)
+            .children(measure)
+            .children(trip)
+            .children(self.render_offset(cx));
+        let panel = div()
+            .occlude() // what is under it takes no click
+            .flex()
+            .gap_4()
+            .p_3()
             .text_size(u(12.))
             .rounded(u(9.))
             .bg(rgb(pal().panel))
             .border_1()
             .border_color(rgb(line()))
             .shadow(vec![shadow(6., 18., 0.5, false)])
-            .child(bars)
-            .child(div().flex().gap_2().child(click_all).children(measure))
-            .children(trip)
-            .children(self.render_offset(cx))
-            .child(
-                div()
-                    .text_size(u(11.))
-                    .text_color(rgb(pal().muted))
-                    .child(self.sync_status()),
-            );
+            .child(everyone)
+            .child(yours);
         Some(deferred(anchored().snap_to_window().child(panel)).with_priority(1))
     }
 
@@ -2744,13 +2849,7 @@ impl JamView {
         let (bar, beat, sub) = s.bar_beat(pos);
         let playing = self.transport.playing();
         // the tempo and meter are the song's, for everyone (the room waits them out during a take)
-        let (bpm, beats) = (s.bpm, s.beats);
         let edit = |id: &'static str, label: &'static str, tip: &'static str, field: &'static str, by: f64| {
-            let (now, lo, hi) = if field == "bpm" {
-                (bpm, 30.0, 300.0)
-            } else {
-                (beats, 1.0, 12.0)
-            };
             focus_ring(div().id(id))
                 .role(Role::Button)
                 .aria_label(SharedString::from(tip))
@@ -2763,14 +2862,7 @@ impl JamView {
                 .when(self.read_only(), |d| d.opacity(0.4))
                 .child(label)
                 .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-                    let k = if e.modifiers().shift { 10.0 } else { 1.0 };
-                    let to = (now.round() + by * k).clamp(lo, hi);
-                    if to != now && !s.read_only() {
-                        let mut op = serde_json::json!({ "do": "edit" });
-                        op[field] = serde_json::json!(to);
-                        s.send(JamCmd::Op(op));
-                    }
-                    cx.notify();
+                    s.step_song(field, if e.modifiers().shift { by * 10.0 } else { by }, cx);
                 }))
         };
         let field = |value: String, label: &'static str| {
@@ -2888,7 +2980,7 @@ impl JamView {
         let gear = tool_btn(
             "jam-bars",
             "settings",
-            "Click settings: Loop and Punch bars, Click for everyone, the recording's timing",
+            "Song settings: name, tempo and meter for everyone; click, count-in, loop, punch and timing for you",
             self.bars.is_some(),
             pal().accent,
         )
@@ -2897,7 +2989,7 @@ impl JamView {
             .absolute()
             .top(u(36.))
             .left_0()
-            .children(self.render_click_menu(s, cx));
+            .children(self.render_song_settings(s, cx));
         let mut click_well = bar_well().children(click).children(count_in);
         let more = if narrow_row {
             // no room for the gear: the click menu is in ⋯ and opens under it
@@ -2969,8 +3061,7 @@ impl JamView {
             .child(
                 seg("jam-follow", "locate-fixed", "Follow the playhead", self.follow).on_click(cx.listener(
                     |s, _, _, cx| {
-                        s.follow = !s.follow;
-                        cx.notify();
+                        s.toggle_follow(cx);
                     },
                 )),
             )
