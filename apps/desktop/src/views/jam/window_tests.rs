@@ -383,6 +383,7 @@ fn a_bounce_is_imported_into_its_own_song_or_says_it_wasnt(cx: &mut TestAppConte
                     j.export = None;
                     j.toggle_export(cx);
                     let b = crate::jam_export::Bounced {
+                        late: String::new(),
                         path: path.clone(),
                         start: 9_600,
                         clipped: false,

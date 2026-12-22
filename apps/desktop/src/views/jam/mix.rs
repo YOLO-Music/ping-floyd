@@ -219,7 +219,7 @@ impl JamView {
             }
             self.mix.meters.resize_with(v.jam.len(), Meter::default);
             let stems = (self.mix.racks.iter().enumerate())
-                .map(|(n, r)| (r.track.clone(), n))
+                .map(|(n, r)| (r.track.clone(), n, r.id.0))
                 .collect();
             self.player.stems(stems);
             // the flips kept with this song's racks (an older song's racks may still be in a late vm)

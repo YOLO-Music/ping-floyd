@@ -21,6 +21,7 @@ use rtrb::{Consumer, Producer};
 
 use crate::stream::{Pool, Source};
 use crate::wire::JamTrack;
+use pf_audio::Tags;
 
 mod control;
 mod loader;
@@ -44,6 +45,25 @@ const GARBAGE: usize = 16;
 const TAKE_RING: usize = 2 * 2 * 48_000;
 /// How often the take writer empties the rings.
 const WRITE_EVERY: Duration = Duration::from_millis(20);
+/// In [`owners`]: the strip reading the stem sums a track group, so its tracks go in at their own gain and pan.
+const BUS: u64 = 1 << 32;
+
+/// Who reads each stem under this layout of `(id, input)`: the strip's id, with [`BUS`]. It goes with the graph
+/// (`Graph::tagged`), so the song is mixed by the layout that plays it.
+pub(crate) fn owners(strips: impl IntoIterator<Item = (u32, crate::wire::InputSpec)>) -> Tags {
+    use crate::wire::InputSpec::{Bus, Jam, JamInto};
+    let (mut owners, mut read) = (Tags::default(), [false; STEMS]);
+    for (id, input) in strips {
+        let (Jam(k) | JamInto(k, _) | Bus(k)) = input else {
+            continue;
+        };
+        if k < STEMS && !std::mem::replace(&mut read[k], true) {
+            owners[k] = u64::from(id) | if matches!(input, Bus(_)) { BUS } else { 0 };
+        }
+    }
+    owners
+}
+
 /// Jam stems: a Mix mode track each, read by an `InputSpec::Jam` strip (today's 16 strips in all).
 pub(crate) const STEMS: usize = pf_audio::MAX_STRIPS;
 /// The input channel of stem 0's left side: past the aux slots.
@@ -73,6 +93,8 @@ struct Track {
     pieces: Vec<Piece>,
     /// Into this stem instead of the pair.
     stem: Option<usize>,
+    /// The strip it follows (`JamTrack::rack`).
+    rack: u32,
     /// What its instrument plays, in that stem's strip.
     notes: Arc<[NoteEvent]>,
 }
@@ -108,7 +130,7 @@ pub(crate) enum Msg {
     /// Record (while it plays), the request's number for [`Recording::acked`], and the playhead at which the take
     /// ends by itself (a punch-out, its latency past it).
     Record(bool, u64, Option<u64>),
-    /// How far ahead each stem is read: its strip's latency, so its rack's output lands in time.
+    /// How far ahead each stem is read: its racks' latency, so their output lands in time.
     Ahead([u64; STEMS]),
     /// A key played live on a stem's instrument, and its velocity (0: let go).
     Key(usize, u8, u8),
@@ -256,6 +278,9 @@ pub(crate) struct Control {
     /// The strip reading each stem, and how far ahead each is read as last sent.
     stem_strips: [Option<usize>; STEMS],
     ahead: [u64; STEMS],
+    /// The bus each stem's strip goes into, and the stems a bus strip reads.
+    into: [Option<usize>; STEMS],
+    buses: u32,
     /// Where the player leaves the instruments their notes.
     lanes: Arc<Lanes>,
     /// The last seek or play's playhead.
@@ -296,6 +321,8 @@ pub(crate) struct Player {
     tapping: bool,
     rec: Arc<Recording>,
     ahead: [u64; STEMS],
+    /// Who reads each stem in the running layout ([`owners`]), set each block before the song renders.
+    owners: Tags,
     notes: Notes,
     /// The clicks of the last render, left then right, when kept apart from the song ([`Player::clicks_apart`]).
     clicks: Box<[f32]>,
