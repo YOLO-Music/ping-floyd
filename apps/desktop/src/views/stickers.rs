@@ -92,20 +92,38 @@ pub(super) fn picker_tabs(stickers: bool, cx: &mut Context<Shell>) -> gpui::Div 
 }
 
 /// A pressable square holding a sticker: a press sends `text` to `channel` and closes the picker.
+/// Where a picked GIF or sticker goes.
+#[derive(Clone)]
+pub(super) enum SendInto {
+    Channel(String),
+    Dm(String),
+}
+
+impl Shell {
+    pub(super) fn post(&mut self, to: &SendInto, text: &str, cx: &mut Context<Self>) {
+        match to {
+            SendInto::Channel(channel) => self.send_command(Command::SendChat {
+                channel: channel.clone(),
+                text: text.to_owned(),
+                reply: None,
+            }),
+            SendInto::Dm(k) => {
+                self.send_dm(k, text, cx);
+            }
+        }
+    }
+}
+
 pub(super) fn send_tile(
     id: impl Into<gpui::ElementId>,
     label: String,
     picture: Option<AnyElement>,
-    channel: String,
+    to: SendInto,
     text: String,
     cx: &mut Context<Shell>,
 ) -> gpui::Stateful<gpui::Div> {
     let send = cx.listener(move |s: &mut Shell, _: &gpui::ClickEvent, w, cx| {
-        s.send_command(Command::SendChat {
-            channel: channel.clone(),
-            text: text.clone(),
-            reply: None,
-        });
+        s.post(&to, &text, cx);
         s.close_modal(w, cx);
     });
     focus_ring(
@@ -149,7 +167,7 @@ impl Form {
 
 impl Shell {
     /// The picker's room stickers that `filter` finds; `None` with none to show. A press sends it to `channel`.
-    pub(super) fn room_sticker_tiles(&self, channel: &str, filter: &str, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn room_sticker_tiles(&self, to: &SendInto, filter: &str, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let rich = self.compose.rich.clone();
         let found: Vec<StickerVm> = self
             .chat
@@ -167,14 +185,7 @@ impl Shell {
             let picture = sticker_picture(&rich, s, cx);
             let text = format!("[sticker: {}]", s.name);
             let label = format!("Send sticker: {}", s.name);
-            grid = grid.child(send_tile(
-                ("room-sticker", i),
-                label,
-                picture,
-                channel.to_owned(),
-                text,
-                cx,
-            ));
+            grid = grid.child(send_tile(("room-sticker", i), label, picture, to.clone(), text, cx));
         }
         Some(grid)
     }

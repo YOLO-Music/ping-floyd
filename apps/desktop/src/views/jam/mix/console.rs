@@ -146,8 +146,7 @@ impl JamView {
                     .flex_none()
                     .justify_center()
                     .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
-                        let items = s.plugin_items(&key, None, cx);
-                        s.open_menu("Add an insert", e.position(), items, w, cx);
+                        s.pick_plugin(&key, None, e.position(), w, cx);
                     })),
             );
         }
@@ -302,8 +301,7 @@ impl JamView {
                         .border_color(look::tint(pal().muted, 0.35))
                         .child(icon("plus", 12., rgb(pal().muted)))
                         .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
-                            let items = s.plugin_items("", Some(at), cx);
-                            s.open_menu("Add an insert", e.position(), items, w, cx);
+                            s.pick_plugin("", Some(at), e.position(), w, cx);
                         })),
                 )
                 .into_any_element();

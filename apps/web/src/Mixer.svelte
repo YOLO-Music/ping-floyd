@@ -1,5 +1,6 @@
 <script>
   import { reset } from './ui/reset.js';
+  import Rename from './ui/Rename.svelte';
   import Question from './ui/Question.svelte';
   import { colorOf } from './tint.js';
   // The phone's mixer (mixer.md): a card per strip in a sheet, dB everywhere. Inputs: To call (your mic: its meter, peak
@@ -64,9 +65,6 @@
   const load = (s) => ((asking = null), loadScene(s.id), (status = `Loaded ${s.name}`));
   let dropping = $state(null); // the scene asked about
   let renaming = $state(null); // the scene being renamed: { id, name }
-  const rename = () => {
-    if (renameScene(renaming.id, renaming.name)) renaming = null;
-  };
   const meterPct = $derived(Math.max(0, ((toDb(level) - FLOOR) / -FLOOR) * 100));
   const thresholdPct = $derived(((Math.max(FLOOR, mixer.threshold) - FLOOR) / -FLOOR) * 100);
   const panText = $derived(mixer.pan === 0 ? 'C' : mixer.pan < 0 ? `L ${Math.round(-mixer.pan * 100)}` : `R ${Math.round(mixer.pan * 100)}`);
@@ -170,12 +168,7 @@
         {#each scenes.list as s (s.id)}
           <li>
             {#if renaming?.id === s.id}
-              <form class="row" onsubmit={(e) => (e.preventDefault(), rename())}>
-                <!-- svelte-ignore a11y_autofocus -->
-                <input type="text" aria-label={`New name for ${s.name}`} maxlength="40" autofocus value={renaming.name} oninput={(e) => (renaming.name = e.currentTarget.value)} onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), (renaming = null))} />
-                <button class="chip icon" aria-label="Save name"><Icon name="check" /></button>
-                <button type="button" class="chip icon" aria-label="Cancel rename" onclick={() => (renaming = null)}><Icon name="x" /></button>
-              </form>
+              <Rename value={s.name} label={`New name for ${s.name}`} max={40} done={() => (renaming = null)} save={(to) => renameScene(s.id, to)} />
             {:else}
             <button class="chip play" onclick={() => (mixUnsaved() ? (asking = s) : load(s))}>{s.name}</button>
             <button class="chip icon" aria-label={`Rename ${s.name}`} onclick={() => (renaming = { id: s.id, name: s.name })}><Icon name="pencil" /></button>

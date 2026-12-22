@@ -96,7 +96,7 @@ impl Shell {
         let chat = if in_chat {
             chat.into_any_element()
         } else {
-            self.render_inbox(cx).into_any_element()
+            self.render_inbox(window, cx).into_any_element()
         };
         // the call or the chat, as in Discord; the jam room takes the column when it is open
         // one view in one window: while the song is in its own, the room shows the chat
