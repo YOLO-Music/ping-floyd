@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::model::{Song, Track, height_key, row_h};
 use super::rec::ArmNext;
-use super::{Ask, COLORS, JamView, LIT, color_of, lamp, u};
+use super::{Ask, COLORS, JamView, color_of, u};
 use crate::widgets::MenuItem;
 use crate::widgets::TextInput;
 
@@ -91,18 +91,16 @@ impl JamView {
     pub(super) fn track_stereo(&self, t: &Track, i: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let op = json!({ "do": "track", "track": t.id, "stereo": !t.stereo });
         let ro = self.read_only();
-        lamp(
+        crate::widgets::lamp::lamp(
             ("jam-stereo", i),
+            format!("Mono {} (for everyone)", t.name),
             if t.stereo { "ST" } else { "MO" },
-            &format!("Mono {} (for everyone)", t.name),
             !t.stereo,
-            LIT,
+            super::pal().accent,
         )
-        .w(u(26.))
+        .flex_none()
+        .w(u(24.))
         .h(u(22.))
-        .flex()
-        .items_center()
-        .justify_center()
         .when(!ro, |d| {
             d.on_click(cx.listener(move |s, _, _, _| s.send(JamCmd::Op(op.clone()))))
         })
@@ -177,7 +175,8 @@ impl JamView {
         let (id, name) = (t.id.clone(), t.name.clone());
         div()
             .id(SharedString::from(format!("jam-name-{}", t.id)))
-            .flex_shrink_0()
+            .min_w(u(0.))
+            .truncate()
             .text_size(u(13.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(name.clone())
@@ -243,8 +242,6 @@ impl JamView {
             .collect()
     }
 
-    /// + Track (today's addTrackItems): an audio track, or an instrument track playing a built-in sound.
-    // shortcut: no VST3 instruments yet (the engine plays no plug-in sound); add with it.
     pub(super) fn add_armed_track(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.rec.busy() {
             self.status = Some("The arms wait for the take.".into());
@@ -262,6 +259,8 @@ impl JamView {
         self.send(JamCmd::Op(json!({ "do": "addtrack" })));
     }
 
+    /// + Track (today's addTrackItems): an audio track, or an instrument track playing a built-in sound.
+    // shortcut: no VST3 instruments yet (the engine plays no plug-in sound); add with it.
     pub(super) fn add_track_menu(&mut self, e: &ClickEvent, w: &mut gpui::Window, cx: &mut Context<Self>) {
         let me = cx.weak_entity();
         let add = |label: &'static str, sound: Option<&'static str>| {
