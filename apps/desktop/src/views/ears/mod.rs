@@ -179,6 +179,8 @@ pub struct CardVoiceVm {
     pub ears: Ears,
     /// Ring: we are in voice and they aren't in our channel.
     pub ring: bool,
+    /// We just rang them.
+    pub ringing: bool,
 }
 
 fn fader(p: &PersonVm, ears: Ears, track: Track, instruments_off: bool) -> FaderVm {
@@ -254,6 +256,7 @@ pub fn card_voice(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64
         volume: (p.voice != Voice::Out).then(|| fader(p, ears, Track::Voice, feed.instruments_off)),
         ears,
         ring: can_ring(people, id),
+        ringing: false, // the shell knows
     })
 }
 

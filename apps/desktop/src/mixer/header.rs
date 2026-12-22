@@ -5,10 +5,9 @@ use crate::palette::{AMBER, pal};
 use crate::widgets::a11y::disclosure;
 use crate::widgets::chip::{chip, picked_chip};
 use gpui::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window,
-    div, px, rgb,
+    Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, px, rgb,
 };
-use pf_core::{MixerCommand, StripId};
+use pf_core::StripId;
 
 /// A line that wraps, two at most, with the whole of it in its tooltip: a driver's error can be very long.
 pub(super) fn problem_line(id: impl Into<gpui::ElementId>, text: String, color: u32) -> gpui::Stateful<gpui::Div> {
@@ -30,53 +29,6 @@ impl MixerWindow {
     pub(crate) fn plug_ins(&self, id: StripId) -> usize {
         let strip = self.vm.strips.iter().find(|s| s.id == id);
         strip.map_or(0, |s| s.slots.iter().filter(|s| s.name.is_some()).count())
-    }
-
-    /// "Remove input 2 and its 3 plug-ins?", while that waits for a yes.
-    pub(super) fn ask_removing(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let id = self.removing?;
-        let n = self.vm.strips.iter().find(|s| s.id == id)?.number;
-        let count = self.plug_ins(id);
-        let them = if count == 1 {
-            "its plug-in".to_owned()
-        } else {
-            format!("its {count} plug-ins")
-        };
-        let answer = move |m: &mut Self, yes: bool, cx: &mut Context<Self>| {
-            m.removing = None;
-            if yes {
-                m.send(MixerCommand::Remove(id));
-            }
-            cx.notify();
-        };
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(format!("Input {n} goes, with {them} and their settings."))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        crate::widgets::button::quiet("remove-no", "Keep it")
-                            .debug_selector(|| "remove-no".into())
-                            .on_click(cx.listener(move |m, _, _, cx| answer(m, false, cx))),
-                    )
-                    .child(
-                        crate::widgets::button::button("remove-yes", "Remove input")
-                            .debug_selector(|| "remove-yes".into())
-                            .on_click(cx.listener(move |m, _, _, cx| answer(m, true, cx))),
-                    ),
-            )
-            .into_any_element();
-        let this = cx.weak_entity();
-        let close = move |_: &mut Window, cx: &mut App| {
-            this.update(cx, |m, cx| answer(m, false, cx)).ok();
-        };
-        let title = format!("Remove input {n}?").into();
-        Some(crate::widgets::modal::modal(title, body, &self.asked_focus, close))
     }
 
     /// The header: Inputs and Friends, Scenes and Rescan; under them, what's wrong, each on a line of its own.

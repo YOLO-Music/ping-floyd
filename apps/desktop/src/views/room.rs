@@ -59,9 +59,6 @@ impl Shell {
             .child(header)
             .children(self.render_stage(window, cx))
             .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(messages));
-        if let Some(n) = &self.notice {
-            chat = chat.child(crate::widgets::notice::line("notice", n.clone()).px_4());
-        }
         chat = chat.child(
             div()
                 .px_4()

@@ -28,6 +28,7 @@ mod share;
 mod shortcuts;
 mod songs;
 mod space;
+mod toast;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
@@ -332,6 +333,14 @@ pub struct Shell {
     /// The What's new pill after an update, until dismissed.
     whats_new: Option<crate::update::velopack::WhatsNew>,
     notice: Option<String>,
+    /// The notice on screen and what takes it away.
+    fading: Option<(String, gpui::Task<()>)>,
+    /// The dialog up holds something typed: a click outside leaves it.
+    modal_typed: bool,
+    /// The dialog up asks for more than the usual width.
+    modal_wide: Option<f32>,
+    /// Who we rang last and until when their card says so.
+    rang: Option<(pf_proto::MemberId, std::time::Instant)>,
     /// The update, drawn by every screen through `update_box`.
     update: UpdateState,
     updater: Box<dyn Updater>,
@@ -680,6 +689,10 @@ impl Shell {
             signin_hint_seen: false,
             whats_new: None,
             notice: None,
+            fading: None,
+            modal_typed: false,
+            modal_wide: None,
+            rang: None,
             update: UpdateState::default(),
             updater: w.updater,
             form_error: None,
@@ -1352,6 +1365,7 @@ impl Render for Shell {
             .children(self.render_effects(window))
             .children(confirm)
             .children(viewer)
+            .children(self.render_notice(cx))
     }
 }
 
