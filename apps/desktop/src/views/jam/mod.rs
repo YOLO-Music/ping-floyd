@@ -713,7 +713,8 @@ impl JamView {
 
     fn set_vm(&mut self, v: JamVm, cx: &mut Context<Self>) {
         let id = v.open.as_ref().map(|o| o.id.clone());
-        if id != self.song_id {
+        let id_changed = id != self.song_id;
+        if id_changed {
             // another song: nothing of the last one's view carries over
             self.player.stop();
             self.rec_stopped();
@@ -760,6 +761,10 @@ impl JamView {
             self.menu = None;
             let id = self.song_id.clone();
             self.rec_load(id.as_deref());
+        }
+        // another song opened than the one waited for: we no longer mean to join
+        if id_changed && self.song_id.is_some() && self.join_wait != self.song_id {
+            self.join_wait = None;
         }
         // a song opened to join a play for everyone: once its doc is here
         if let Some(w) = &self.join_wait
@@ -868,6 +873,14 @@ impl JamView {
             } => {
                 tracing::info!(song, from, at, late_ms, "together: a play for everyone starts");
                 self.start_for_everyone(&song, from, at, late_ms, loop_);
+            }
+            TogetherEvent::Gone | TogetherEvent::Replaced => {
+                self.join_wait = None;
+                self.join_offer = None;
+                // the play we were in is over, but a take runs on
+                if e == TogetherEvent::Replaced && self.transport.playing() && !self.rec.busy() {
+                    self.halt();
+                }
             }
             TogetherEvent::Stopped => {
                 self.join_wait = None;

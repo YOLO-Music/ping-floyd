@@ -9,7 +9,7 @@ use gpui::{
 use pf_core::jam::news::Change;
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::storage::Meter;
-use pf_core::jam::together::PlayVm;
+use pf_core::jam::together::{PlayVm, TogetherEvent};
 use pf_core::jam::vm::{JamVm, SongRowVm, SongVm, TransferVm};
 use pf_core::{Command, JamStripVm, Phase, StripId};
 use serde_json::{Value, json};
@@ -734,6 +734,11 @@ fn region_and_track_stay_on_one_track(cx: &mut TestAppContext) {
     });
     draw(&mut v);
     assert_eq!(picked(&h, &mut v), (Some("1".into()), vec![key.clone()]));
+    // a press on the region's own track head keeps it
+    let at = v.debug_bounds("jam-grip-1").unwrap().center();
+    v.simulate_click(at, Modifiers::none());
+    draw(&mut v);
+    assert_eq!(picked(&h, &mut v), (Some("1".into()), vec![key.clone()]));
     // dragged to the other track (or moved there by a friend)
     let moved = json!([
         { "id": 1, "name": "Guitar", "clips": [] },
@@ -810,4 +815,42 @@ fn the_inspectors_faders_line_up(cx: &mut TestAppContext) {
             "{height}"
         );
     }
+}
+
+/// #1409's review: a play replaced during a take leaves the take running; without one it stops.
+#[gpui::test]
+fn a_replaced_play_stops_playback_but_never_a_take(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-replaced", &json!([track(1, "")]), cx);
+    jam(&h, &mut v, |j, _, cx| {
+        taking_in_a_play(j, false);
+        j.together(TogetherEvent::Replaced, cx);
+        assert!(j.taking() && j.transport.playing());
+        j.rec_stopped();
+    });
+    sent(&mut h);
+    jam(&h, &mut v, |j, _, cx| {
+        j.rec = super::rec::Rec::default();
+        j.together(TogetherEvent::Replaced, cx);
+        assert!(!j.transport.playing());
+    });
+}
+
+/// #1409's review: the Join offer, and a song opened to join, go with their play.
+#[gpui::test]
+fn a_join_offer_goes_with_its_play(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-offer-gone", &json!([track(1, "")]), cx);
+    jam(&h, &mut v, |j, _, cx| {
+        j.join_offer = Some(("s2".into(), "Bob is playing Red. ".into()));
+        j.join_wait = Some("s2".into());
+        j.together(TogetherEvent::Gone, cx);
+        assert!(j.join_offer.is_none() && j.join_wait.is_none());
+        j.join_wait = Some("s2".into());
+    });
+    // another song opened meanwhile: we no longer wait to join s2
+    let mut other = open(&json!([track(1, "")]));
+    other.open.as_mut().unwrap().id = "s3".into();
+    h.window
+        .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(other, cx)))
+        .unwrap();
+    assert!(jam(&h, &mut v, |j, _, _| j.join_wait.is_none()));
 }
