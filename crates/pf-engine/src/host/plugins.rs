@@ -60,6 +60,7 @@ pub(crate) fn load(insert: &InsertSpec, test_inserts: bool) -> Result<Box<dyn In
             class,
             component,
             controller,
+            ..
         } => load_vst3(bundle, class, component, controller),
         InsertSpec::Au {
             component_type,
@@ -81,7 +82,7 @@ fn load_vst3(bundle: &Path, class: &str, component: &[u8], controller: &[u8]) ->
         };
         plugin.set_state(&state).map_err(|e| e.to_string())?;
     }
-    Ok(Box::new(Vst3(plugin, Arc::default())))
+    Ok(Box::new(Vst3(plugin, Arc::default(), None)))
 }
 
 #[cfg(target_os = "macos")]

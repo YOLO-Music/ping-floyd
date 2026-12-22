@@ -275,6 +275,7 @@ fn editors_open_in_the_engine_process_for_a_vst3_and_an_audio_unit() {
             class,
             component: Vec::new(),
             controller: Vec::new(),
+            instrument: false,
         },
         bypass: false,
     };
@@ -444,6 +445,7 @@ fn test_plugin(class: &str, state: &[u8]) -> SlotSpec {
             class: class.into(),
             component: state.to_vec(),
             controller: Vec::new(),
+            instrument: false,
         },
         bypass: false,
     }
@@ -1182,6 +1184,7 @@ fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops(
             mono: false,
             mute: false,
             stem: None,
+            notes: Vec::new(),
             pieces: vec![JamPiece {
                 path: wav,
                 start: 0.0,
@@ -1253,6 +1256,7 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
             mono: false,
             mute: false,
             stem: None,
+            notes: Vec::new(),
             pieces: vec![JamPiece {
                 path: wav,
                 start: 0.0,
@@ -1393,6 +1397,7 @@ fn a_punched_take_ends_by_itself_and_its_dry_copy_lines_up() {
             mono: false,
             mute: false,
             stem: None,
+            notes: Vec::new(),
             pieces: vec![JamPiece {
                 path: wav,
                 start: 0.0,
@@ -1736,6 +1741,7 @@ fn a_stem_track_plays_through_its_jam_strip_only() {
             mono: false,
             mute: false,
             stem: Some(0),
+            notes: Vec::new(),
             pieces: vec![JamPiece {
                 path: wav,
                 start: 0.0,
@@ -1801,6 +1807,7 @@ fn a_one_input_devices_pair_is_on_both_sides_beside_an_aux_strip_or_stems() {
                     mono: false,
                     mute: false,
                     stem: Some(0),
+                    notes: Vec::new(),
                     pieces: vec![],
                 }],
             });
@@ -2195,6 +2202,7 @@ fn into_the_call_carries_a_song_with_one_racked_track_and_mix_mode_none_of_it() 
             mono: false,
             mute: false,
             stem,
+            notes: Vec::new(),
             pieces: vec![JamPiece {
                 path,
                 start: 0.0,

@@ -134,6 +134,8 @@ impl State {
             | Request::JamPlay { .. }
             | Request::JamPlayAt { .. }
             | Request::JamStop
+            | Request::JamKey { .. }
+            | Request::JamKeysUp
             | Request::JamSeek { .. }
             | Request::BackingSeek { .. } => {}
         }

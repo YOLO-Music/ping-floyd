@@ -141,6 +141,7 @@
     const s = box.selectionStart;
     setBox({ value: g.text + text.slice(s), start: g.text.length, end: g.text.length });
   }
+  const unreply = () => ((text = editing ? '' : text), (reply = editing = null));
   function keydown(e) {
     if (e.isComposing) return; // an IME's Enter or Tab confirms its candidate
     if (sugg.length) {
@@ -152,6 +153,7 @@
       if (e.key === 'Tab' || e.key === 'Enter') return e.preventDefault(), choose(sugg[pickAt]);
       if (e.key === 'Escape') return (e.preventDefault(), (sugg = []));
     }
+    if (e.key === 'Escape' && (reply || editing)) return e.preventDefault(), e.stopPropagation(), unreply();
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       const m = { b: 'bold', i: 'italic', u: 'underline' }[e.key.toLowerCase()];
       if (m) return e.preventDefault(), mark(m);
@@ -526,7 +528,7 @@
       {#if reply || editing}
         <div class="replying">
           <span>{editing ? 'Editing your message' : `Replying to ${reply.name}`}</span>
-          <button type="button" class="icon" aria-label="Cancel" onclick={() => ((text = editing ? '' : text), (reply = editing = null))}><Icon name="x" /></button>
+          <button type="button" class="icon" aria-label="Cancel" onclick={unreply}><Icon name="x" /></button>
         </div>
       {/if}
       <!-- Lucide's paperclip (ISC) -->

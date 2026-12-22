@@ -14,7 +14,7 @@ use crate::insert::{BLOCK, Instance};
 use crate::wire::JamRender;
 
 /// The longest render: an hour at 48 kHz, as a jam region.
-const MAX_FRAMES: u64 = 48_000 * 3_600;
+pub(crate) const MAX_FRAMES: u64 = 48_000 * 3_600;
 
 /// A render under way: its instances stay on the main thread until the thread gave their processors back.
 pub(crate) struct Running {
