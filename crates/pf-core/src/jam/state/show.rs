@@ -100,6 +100,9 @@ impl JamState {
         }
         o.made = made;
         // a file not cached yet isn't loaded: the plan patches it in once the download lands
+        // dry takes someone uploaded, asked for by a flip and not here yet: downloaded like any other file
+        let stored = crate::jam::pass::uploaded_dry(&song);
+        let asked = std::cell::RefCell::new(Vec::new());
         let next = plan(&song, &o.dry, |p| {
             let ext = p.ext.as_deref().unwrap_or("wav");
             // flipped to Dry: its dry copy, where this computer recorded one (else the take as everyone hears it)
@@ -109,6 +112,16 @@ impl JamState {
                 .filter(|f| crate::jam::disk::exists(f));
             if let Some(f) = dry {
                 return Some(f.to_string_lossy().into_owned());
+            }
+            let up = (p.dry_take.as_deref())
+                .zip(self.dir.as_deref())
+                .and_then(|(k, d)| stored.iter().find(|s| s.0 == k).map(|s| (&s.1, d)));
+            if let Some((f, d)) = up {
+                if self.have.contains(&f.blob) {
+                    return cache_file(d, &f.blob, f.ext.as_deref().unwrap_or("flac"))
+                        .map(|p| p.to_string_lossy().into_owned());
+                }
+                asked.borrow_mut().push(f.clone());
             }
             match &self.dir {
                 Some(d) => self
@@ -120,6 +133,9 @@ impl JamState {
                 None => Some(format!("cache/{}.{ext}", p.blob)),
             }
         });
+        for f in asked.into_inner() {
+            self.prefetch.add(f, &self.have);
+        }
         self.fetch(&song, fx);
         let cmd = match &o.plan {
             None => Some(EngineCmd::SongLoad {
