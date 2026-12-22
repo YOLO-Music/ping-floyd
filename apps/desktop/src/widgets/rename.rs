@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px, rems,
 };
 
 use super::TextInput;
@@ -73,6 +73,8 @@ impl Rename {
         div()
             .flex_1()
             .min_w(px(0.))
+            // the box is taller than a line of text: over the row's own padding, so the rows below stay put
+            .my(rems(-3.25 / 16.))
             .on_key_down(move |e, window, cx| {
                 // the list around it moves and opens menus with these
                 match e.keystroke.key.as_str() {

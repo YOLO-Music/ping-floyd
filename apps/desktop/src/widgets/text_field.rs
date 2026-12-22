@@ -76,6 +76,7 @@ pub struct TextInput {
     on_change: Option<OnChange>,
     on_submit: Option<OnSubmit>,
     secret: bool,
+    tall: bool,
     /// A secret field's focus, blur and window-activation listeners, made on its first render (they need the window).
     secure_watch: Vec<Subscription>,
     /// Whether this field turned on macOS secure keyboard entry.
@@ -99,6 +100,7 @@ impl TextInput {
             on_change: None,
             on_submit: None,
             secret: false,
+            tall: false,
             secure_watch: Vec::new(),
             secure_on: false,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -124,6 +126,13 @@ impl TextInput {
     #[must_use]
     pub fn on_submit(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_submit = Some(Box::new(f));
+        self
+    }
+
+    /// The larger size, for a screen's own form (the join card).
+    #[must_use]
+    pub fn tall(mut self) -> Self {
+        self.tall = true;
         self
     }
 
@@ -295,12 +304,7 @@ impl TextInput {
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else {
             return 0;
         };
-        if position.y < bounds.top() {
-            return 0;
-        }
-        if position.y > bounds.bottom() {
-            return self.content.len();
-        }
+        // one line: a press in the box above or below the words still lands beside the nearest letter
         self.content_index(line.closest_index_for_x(position.x - bounds.left()))
     }
 
@@ -555,6 +559,7 @@ struct PrepaintState {
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
+    shift: Pixels,
 }
 
 impl Element for TextElement {
@@ -653,6 +658,14 @@ impl Element for TextElement {
         } else {
             line.x_for_index(input.display_index(cursor))
         };
+        // a long text slides left so the caret stays in the box; unfocused, it shows from its start
+        let shift = if input.focus_handle.is_focused(window) {
+            (cursor_pos + px(2.) - bounds.size.width).max(px(0.))
+        } else {
+            px(0.)
+        };
+        let mut bounds = bounds;
+        bounds.origin.x -= shift;
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -686,6 +699,7 @@ impl Element for TextElement {
             line: Some(line),
             cursor,
             selection,
+            shift,
         }
     }
 
@@ -699,6 +713,8 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let mut bounds = bounds;
+        bounds.origin.x -= prepaint.shift;
         let focus_handle = self.input.read(cx).focus_handle.clone();
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
         if let Some(selection) = prepaint.selection.take() {
@@ -804,10 +820,20 @@ impl Render for TextInput {
             .text_size(gpui::rems(15. / 16.))
             .child(
                 div()
-                    .h(gpui::rems((22. + 4. * 2.) / 16.)) // rems: the text scales with the zoom, so must its box (#1194)
-                    .rounded(gpui::rems(6. / 16.))
+                    // rems: the text scales with the zoom, so must its box (#1194)
+                    .h(gpui::rems(if self.tall { 40. } else { 30. } / 16.))
+                    .rounded(gpui::rems(if self.tall { 8. } else { 6. } / 16.))
                     .w_full()
-                    .p(gpui::rems(4. / 16.))
+                    .px(gpui::rems(if self.tall { 11. } else { 7. } / 16.))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(if self.focus_handle.is_focused(window) {
+                        crate::palette::current().focus
+                    } else {
+                        crate::mixer::look::line()
+                    }))
                     .bg(rgb(crate::palette::current().row))
                     .child(TextElement { input: cx.entity() }),
             )
@@ -846,5 +872,48 @@ mod secret_tests {
         }
         assert_eq!(display_index(s, 3), 2);
         assert_eq!(display_index(s, s.len()), 3);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod press_tests {
+    use gpui::{Modifiers, TestAppContext, point, px};
+
+    use super::TextInput;
+
+    #[gpui::test]
+    fn a_press_above_or_below_the_words_lands_beside_the_nearest_letter(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| TextInput::new("Name", "", cx).tall());
+        cx.update(|_, cx| field.update(cx, |f, cx| f.set_text("abcdef", cx)));
+        cx.run_until_parked();
+        let text = field.read_with(cx, |f, _| f.last_bounds.unwrap());
+        for y in [text.top() - px(4.), text.bottom() + px(4.)] {
+            for (x, at) in [(text.left(), 0), (text.right(), 6)] {
+                cx.simulate_click(point(x, y), Modifiers::default());
+                assert_eq!(field.read_with(cx, |f, _| f.selected_range.start), at);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_text_slides_to_keep_the_caret_in_the_box(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| TextInput::new("Name", "", cx));
+        cx.update(|w, cx| {
+            let focus = field.read(cx).focus_handle.clone();
+            w.focus(&focus, cx);
+            field.update(cx, |f, cx| f.set_text(&"long ".repeat(400), cx));
+        });
+        cx.run_until_parked();
+        let (text, end) = field.read_with(cx, |f, _| {
+            let line = f.last_layout.as_ref().unwrap();
+            (f.last_bounds.unwrap(), line.x_for_index(f.content.len()))
+        });
+        assert!(text.left() < px(0.), "slid left");
+        let shown = text.left() + end + px(2.);
+        assert!(
+            shown <= cx.update(|w, _| w.viewport_size().width),
+            "the caret is on screen: {shown:?}"
+        );
     }
 }

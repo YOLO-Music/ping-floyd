@@ -131,20 +131,8 @@ const LONG_FILES: &[(&str, &str)] = &[
         "#1452: `jam_change` is one function, read side by side with rules.ts",
     ),
     (
-        "crates/pf-relay/src/room.rs",
-        "#1452: split once the relay work under way has merged",
-    ),
-    (
-        "crates/pf-relay/src/rules/chat.rs",
-        "#1452: split once the relay work under way has merged",
-    ),
-    (
-        "crates/pf-relay/src/rules/jam.rs",
-        "#1452: split once the relay work under way has merged",
-    ),
-    (
-        "crates/pf-relay/src/rules/text.rs",
-        "#1452: split once the relay work under way has merged",
+        "crates/pf-relay/src/rules/jam/change.rs",
+        "#1452: `jam_change` is one function, read side by side with rules.ts",
     ),
     ("crates/pf-rtc/src/files.rs", "#1452: not split yet"),
     ("crates/pf-wasm/src/calls.rs", "#1452: not split yet"),

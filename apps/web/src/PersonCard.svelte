@@ -1,7 +1,7 @@
 <script>
   // A person's card: who they are, their connection, your mix of them while they're in voice, their camera (Full screen),
   // Message and Ring.
-  import { core, send, myVoice, notice, camera, cameraOf } from './core.svelte.js';
+  import { core, send, me, myVoice, notice, camera, cameraOf } from './core.svelte.js';
   import { ui, message } from './page.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -55,6 +55,7 @@
       <div class="card-buttons">
         {#if !card.isMe}<button class="primary" onclick={() => message(card)}>Message</button>{/if}
         {#if canRing}<button class="ring-btn" disabled={waiting} onclick={ring}><Icon name="bell" /> {waiting ? 'Ringing…' : 'Ring'}</button>{/if}
+        {#if me()?.admin && inVoice}<button onclick={() => (send('admin', { do: 'disconnect', id: card.id }), close())}>Disconnect from voice</button>{/if}
         <button onclick={close}>Close</button>
       </div>
     </div>

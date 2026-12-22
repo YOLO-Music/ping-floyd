@@ -4,7 +4,7 @@
   // list; nothing here decides who may. Names come from other people: only ever shown as text.
   import { core, send, session, notice, driveSignIn } from './core.svelte.js';
   import { STYLES, SOUNDS, BUILTIN } from './room-effects.js';
-  import { emojiPic } from './emoji-pic.js';
+  import { emojiPic, roomPic } from './emoji-pic.js';
   import Sheet from './Sheet.svelte';
   import Meter from './ui/Meter.svelte';
   import SpaceBanner from './ui/SpaceBanner.svelte';
@@ -12,6 +12,7 @@
 
   let { onclose } = $props();
   const SECTIONS = [
+    ['room', 'Name and picture', 'image'],
     ['channels', 'Channels', 'hash'],
     ['people', 'People', 'users'],
     ['access', 'Access', 'lock'],
@@ -30,8 +31,10 @@
   const members = $derived(core.people.members);
   // someone here by that id is named; else the account's name, or a guest with the id's start to tell them apart
   const who = (g) => members.find((m) => m.who === g.who)?.name ?? (g.who.startsWith('a:') ? g.who.slice(2) : `Guest ${g.who.slice(2, 6)}`);
+  let roomName = $state('');
   const go = (k) => {
     page = k;
+    if (k === 'room') roomName = core.room.name ?? '';
     ask = null;
     if (k === 'access') admin({ do: 'access' });
     if (k === 'drive') (driveSignIn.url = ''), send('drive', { do: 'status' });
@@ -86,6 +89,19 @@
     ePic = eName = '';
   }
 
+  const saveName = (e) => (e.preventDefault(), admin({ do: 'roomname', name: roomName.trim() }));
+  async function pickRoomPic(e) {
+    const input = e.currentTarget; // gone after an await
+    const f = input.files[0];
+    if (!f) return;
+    try {
+      admin({ do: 'roompic', pic: await roomPic(f) });
+    } catch (err) {
+      notice(err.message);
+    }
+    input.value = '';
+  }
+
   // room effects
   const magic = $derived(room.magic ?? { off: [], custom: [] });
   let word = $state('');
@@ -125,6 +141,20 @@
       {#each SECTIONS as [k, words, icon] (k)}
         <button data-section={k} onclick={() => go(k)}><Icon name={icon} /> {words} <Icon name="chevron-right" /></button>
       {/each}
+    </div>
+  {:else if page === 'room'}
+    <h3>Room name</h3>
+    <form class="rs-form" onsubmit={saveName}>
+      <input bind:value={roomName} aria-label="Room name" placeholder="up to 40 characters" maxlength="40" autocomplete="off" />
+      <p class="hint room-address">Address: {session.address}. Invite links and passwords keep using it. Leave the name empty to show it.</p>
+      <button class="primary" type="submit">Save name</button>
+    </form>
+    <h3>Room picture</h3>
+    <div class="rs-form">
+      {#if core.room.pic}<img class="room-now" src={core.room.pic} alt="The room's picture" width="64" height="64" />{/if}
+      <p class="hint room-address">Shown in the rail and by the room's name. A PNG, JPEG or GIF, cut to a square and made small.</p>
+      <label class="chip file-chip"><Icon name="image" /> Choose picture…<input type="file" accept="image/png,image/gif,image/jpeg,image/webp" hidden onchange={pickRoomPic} /></label>
+      {#if core.room.pic}<button class="chip file-chip" onclick={() => admin({ do: 'roompic', pic: null })}>Remove picture</button>{/if}
     </div>
   {:else if page === 'drive'}
     {@const d = room.drive}
@@ -268,7 +298,8 @@
   .rs-form { display: grid; gap: 8px; padding: 8px; }
   .rs-pad { padding: 0 8px; }
   .sections button { justify-content: space-between; }
-  .file-chip { cursor: pointer; justify-self: start; }
+  .file-chip { display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); cursor: pointer; justify-self: start; }
+  .room-now { border-radius: 16px; }
   .emoji-preview { image-rendering: pixelated; }
   .confirm-bar { background: var(--bg-3); border-radius: 10px; margin: 8px; }
 </style>
