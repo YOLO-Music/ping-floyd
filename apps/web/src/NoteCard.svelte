@@ -8,6 +8,7 @@
   let { n, open, onact = () => {} } = $props();
   const song = $derived(open.song);
   const readOnly = $derived(open.offline);
+  const waits = $derived(readOnly || open.pending > 0); // until the room answers, a new id is a guess: no box may hold it
   const time = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
   const where = $derived(`bar ${barOf(song, n.from)}, ${time(n.from / RATE)}${n.len ? ` for ${n.len < RATE ? `${(n.len / RATE).toFixed(1)} s` : time(n.len / RATE)}` : ''}`);
   const track = $derived(n.lane === null ? '' : ` · ${song.tracks[n.lane].name}`);
@@ -19,12 +20,12 @@
 {#each n.replies ?? [] as r, i (i)}<p class="reply"><b>{r.by}</b> {r.text}</p>{/each}
 <div class="chips-row">
   <button class="chip small" title="Jump" onclick={() => (jump(n), onact())}><Icon name="play" /> <span class="word">Jump</span></button>
-  <button class="chip" disabled={readOnly} onclick={() => ask('reply', '')}>Reply</button>
+  <button class="chip" disabled={waits} onclick={() => ask('reply', '')}>Reply</button>
   <button class="chip small" title={n.done ? 'Reopen' : 'Resolve'} disabled={readOnly} onclick={() => (op({ do: 'comment', comment: n.id, done: !n.done }), onact())}><Icon name="circle-check" /> <span class="word">{n.done ? 'Reopen' : 'Resolve'}</span></button>
   <button class="chip small" aria-label="Share this spot in the song's chat" title="Share this spot in the song's chat" onclick={() => (share(song, open.id, `${n.text.slice(0, 24)}${n.text.length > 24 ? '…' : ''}`, n.from), onact())}><Icon name="map-pin" /> <span class="word">Share</span></button>
   {#if n.mine || core.jam.admin}
-    <button class="chip small" title="Edit" disabled={readOnly} onclick={() => ask('edit', n.text)}><Icon name="pencil" /> <span class="word">Edit</span></button>
-    <button class="chip small" title="Delete" disabled={readOnly} onclick={() => ((noteBox.dropping = { id: n.id, what: 'this note' }), onact('confirm'))}><Icon name="trash-2" /> <span class="word">Delete</span></button>
+    <button class="chip small" title="Edit" disabled={waits} onclick={() => ask('edit', n.text)}><Icon name="pencil" /> <span class="word">Edit</span></button>
+    <button class="chip small" title="Delete" disabled={waits} onclick={() => ((noteBox.dropping = { id: n.id, what: 'this note' }), onact('confirm'))}><Icon name="trash-2" /> <span class="word">Delete</span></button>
   {/if}
 </div>
 

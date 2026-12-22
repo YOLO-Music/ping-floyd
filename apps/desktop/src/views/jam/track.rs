@@ -226,7 +226,7 @@ impl JamView {
             let (me, id) = (me.clone(), t.id.clone());
             MenuItem::new("Duplicate track", move |_, cx| {
                 me.update(cx, |s, cx| {
-                    if !s.id_waits() {
+                    if !s.id_waits([&id]) {
                         s.send(JamCmd::DupTrack(id.clone()));
                     }
                     cx.notify();

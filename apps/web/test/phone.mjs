@@ -3126,13 +3126,16 @@ try {
   const noteSend = async (text) => (await fill(a, '.notes form input', text), a.evaluate(`$('.notes form').requestSubmit()`));
   await noteSend('check the @ann intro');
   check('Notes: a note added at the playhead shows with its bar, under Open', await a.until(`return /check the @ann intro/.test($('.note-list').textContent) && /bar 1, 0:/.test($('.note').textContent) && /1 open/.test($$('.notes h3')[1].textContent)`, 10000), await a.evaluate(`return $('.notes')?.textContent.slice(0, 160)`));
+  // Reply, Edit, Rename and Delete wait for the room to answer the last edit
+  const answered = () => a.until(`return !$('.note-list button:disabled')`, 10000);
+  await answered();
   await clickText(a, '.notes .chip', 'Reply');
   await noteSend('on it');
   check('Notes: a reply shows under the note', await a.until(`return /on it/.test($('.note .reply')?.textContent ?? '')`, 10000));
   await clickText(a, '.notes .segment button', '@me');
   check('Notes: @me lists the note that names you', await a.until(`return /check the @ann intro/.test($('.note-list').textContent)`));
   await clickText(a, '.notes .segment button', 'Mine');
-  check('Notes: Mine lists your own, and Edit changes it', await a.until(`return !!$('.note')`) && (await clickText(a, '.notes .chip', 'Edit'), await noteSend('check the @ann intro, again'), await a.until(`return /again/.test($('.note-text')?.textContent ?? '') && /edited/.test($('.note')?.textContent ?? '')`, 10000)));
+  check('Notes: Mine lists your own, and Edit changes it', await a.until(`return !!$('.note')`) && (await answered()) && (await clickText(a, '.notes .chip', 'Edit'), await noteSend('check the @ann intro, again'), await a.until(`return /again/.test($('.note-text')?.textContent ?? '') && /edited/.test($('.note')?.textContent ?? '')`, 10000)));
   await clickText(a, '.note .chip', 'Resolve');
   check('Notes: Resolve takes it off Open (0 open) and onto Resolved', await a.until(`return /0 open/.test($$('.notes h3')[1].textContent)`, 10000) && (await clickText(a, '.notes .segment button', 'Resolved'), await a.until(`return /again/.test($('.note.done')?.textContent ?? '') && /resolved by ann/.test($('.note.done').textContent)`)));
   await clickText(a, '.note .chip', 'Reopen');
@@ -3152,6 +3155,7 @@ try {
   await a.evaluate(`$('.notes h3').scrollIntoView()`);
   await a.shot('web-phone-song-notes');
   await songOnTablet();
+  await answered();
   await click(a, '[aria-label="Rename Marker 1"]');
   await a.shot('web-rename-marker');
   await a.evaluate(`$('input[aria-label="Marker name"]').value = ''`);
@@ -3165,10 +3169,12 @@ try {
   await a.evaluate(`$('.playhead').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))`);
   await click(a, '.marker .chip');
   check('Markers: tapping one moves the playhead to it', await a.until(`return parseFloat($('.playhead').ariaValueNow) > 0`));
+  await answered();
   await click(a, '[aria-label="Delete Chorus"]');
   check('Markers: delete asks first', await a.evaluate(`return /Delete Chorus\?/.test($('.question')?.textContent ?? '')`));
   await clickText(a, '.question button', 'Delete');
   check('Markers: …and it goes', await a.until(`return !$('.marker') && /No markers/.test($('.notes').textContent)`, 10000));
+  await answered();
   await click(a, '.note .chips-row button:nth-last-child(1)');
   await clickText(a, '.question button', 'Delete');
   check('Notes: delete asks first, then it goes', await a.until(`return !$('.note') && /No open notes/.test($('.notes').textContent)`, 10000));

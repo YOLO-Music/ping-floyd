@@ -151,7 +151,7 @@ impl JamView {
         let fader = {
             let (me, id) = (cx.weak_entity(), gid.clone());
             slider_capped(
-                ("jam-group-volume", k),
+                self.hold_id("jam-group-volume", &gid),
                 &format!("Group {} volume, every track by the same amount", g.name),
                 db,
                 Slider {

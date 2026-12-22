@@ -104,16 +104,20 @@ impl JamView {
         k.offsets.clone_from(&self.rec.offsets);
         k.bt_said = self.rec.bt_said;
         k.follow_off = !self.follow;
-        // never a guessed track: kept once the room has answered (`settled`)
-        self.rec.save_due = self.vm.open.as_ref().is_some_and(|o| o.pending > 0);
-        if !self.rec.save_due {
-            if self.rec.arms.is_empty() {
-                k.songs.remove(song);
-            } else {
-                k.songs.insert(song.clone(), self.rec.arms.clone());
-            }
-            k.inputs.insert(song.clone(), self.rec.inputs.clone());
+        // a guessed track is kept as a new one, and by its id once the room has answered (`settled`)
+        let real = |t: &Value| !self.is_guess(t);
+        let arms: Vec<_> = (self.rec.arms.iter())
+            .map(|(key, t)| (key.clone(), t.clone().filter(real)))
+            .collect();
+        let mut inputs = self.rec.inputs.clone();
+        inputs.retain(|t, _| serde_json::from_str(t).is_ok_and(|t| real(&t)));
+        self.rec.save_due = arms != self.rec.arms || inputs != self.rec.inputs;
+        if arms.is_empty() {
+            k.songs.remove(song);
+        } else {
+            k.songs.insert(song.clone(), arms);
         }
+        k.inputs.insert(song.clone(), inputs);
         let ok = serde_json::to_vec(&k).map_err(std::io::Error::other).and_then(|b| {
             std::fs::create_dir_all(dir)?;
             crate::rooms::write_atomic(&dir.join("rec.json"), &b)
