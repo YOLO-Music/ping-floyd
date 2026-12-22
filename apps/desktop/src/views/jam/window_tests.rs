@@ -3,15 +3,19 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{ExternalPaths, FileDropEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Context, ExternalPaths, FileDropEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext, Window, point, px,
+};
+use pf_core::jam::news::Change;
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::storage::Meter;
-use pf_core::jam::vm::{JamVm, SongVm, TransferVm};
+use pf_core::jam::vm::{JamVm, SongRowVm, SongVm, TransferVm};
 use pf_core::{Command, Phase};
 use serde_json::{Value, json};
 
-use super::RULER_H;
 use super::rec::ArmNext;
+use super::track::Naming;
+use super::{JamView, RULER_H, rows};
 use crate::views::Pane;
 use crate::views::harness::{Harness, shell};
 
@@ -448,4 +452,195 @@ fn arms_hold_still_when_a_strip_is_gone_or_a_take_runs(cx: &mut TestAppContext) 
             });
         })
         .unwrap();
+}
+
+fn draw(v: &mut VisualTestContext) {
+    v.update(|w, _| w.refresh());
+    v.run_until_parked();
+    v.update(|w, _| w.refresh());
+    v.run_until_parked();
+}
+
+/// A joined jam pane on `tracks`, drawn, with the keys bound.
+fn jam_window(name: &str, tracks: &Value, cx: &mut TestAppContext) -> (Harness, VisualTestContext) {
+    let h = shell(name, false, cx);
+    h.room.send_modify(|r| r.phase = Phase::Joined);
+    cx.run_until_parked();
+    cx.update(crate::views::bind_keys);
+    cx.update(crate::widgets::bind_text_field_keys);
+    cx.update(crate::widgets::bind_editor_keys);
+    set(&h, open(tracks), cx);
+    h.window.update(cx, |s, _, _| s.pane = Pane::Jam).unwrap();
+    let mut v = VisualTestContext::from_window(h.window.into(), cx);
+    draw(&mut v);
+    (h, v)
+}
+
+fn jam<R>(
+    h: &Harness,
+    v: &mut VisualTestContext,
+    f: impl FnOnce(&mut JamView, &mut Window, &mut Context<JamView>) -> R,
+) -> R {
+    h.window
+        .update(v, |s, w, cx| s.jam.clone().update(cx, |j, cx| f(j, w, cx)))
+        .unwrap()
+}
+
+fn region(id: u32, start: u32) -> Value {
+    json!({ "id": id, "blob": "b", "start": start, "length": 48_000, "offset": 0 })
+}
+
+/// #1400: the jam room's plain-letter keys are typed into the lyrics box.
+#[gpui::test]
+fn typing_lyrics_runs_no_shortcut(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-lyrics-keys", &json!([track(1, "")]), cx);
+    let click = jam(&h, &mut v, |j, w, cx| {
+        j.toggle_notes(w, cx);
+        j.nt.editing = j.song.as_ref().map(|s| s.id.clone());
+        let focus = gpui::Focusable::focus_handle(j.nt.lyrics.read(cx), cx);
+        w.focus(&focus, cx);
+        cx.notify();
+        j.rec.click
+    });
+    draw(&mut v);
+    v.simulate_input("ik r");
+    v.run_until_parked();
+    let (text, now) = jam(&h, &mut v, |j, _, cx| {
+        (j.nt.lyrics.read(cx).text().to_owned(), j.rec.click)
+    });
+    assert_eq!((text.as_str(), now), ("ik r", click));
+}
+
+/// #1400: Name in the inspector brings the track's head, where the box is, into view.
+#[gpui::test]
+fn renaming_a_track_scrolled_away_brings_it_into_view(cx: &mut TestAppContext) {
+    let tracks: Vec<Value> = (1..=30).map(|i| track(i, "")).collect();
+    let (h, mut v) = jam_window("jam-rename-away", &json!(tracks), cx);
+    jam(&h, &mut v, |j, _, cx| {
+        j.y0 = 1500.;
+        cx.notify();
+    });
+    draw(&mut v);
+    jam(&h, &mut v, |j, w, cx| j.rename(Naming::Track(json!(1)), "Track", w, cx));
+    draw(&mut v);
+    assert_eq!(jam(&h, &mut v, |j, _, _| j.y0), 0.);
+}
+
+/// #1400: another song starts from its own first track, and keeps no tempo box of the last one's.
+#[gpui::test]
+fn another_song_keeps_no_picked_track_or_open_tempo_box(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-carry", &json!([track(1, ""), track(2, "")]), cx);
+    jam(&h, &mut v, |j, _, cx| {
+        j.track = Some("2".into());
+        cx.notify();
+    });
+    draw(&mut v);
+    let at = v.debug_bounds("jam-lcd-bpm").unwrap().center();
+    v.simulate_click(at, Modifiers::none());
+    draw(&mut v);
+    assert!(v.debug_bounds("jam-lcd-bpm").is_none(), "the box is open");
+    v.simulate_input("5"); // a tempo other than the song's
+    let mut other = open(&json!([track(1, ""), track(2, "")]));
+    other.open.as_mut().unwrap().id = "s2".into();
+    h.window
+        .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(other, cx)))
+        .unwrap();
+    draw(&mut v);
+    while h.commands.try_recv().is_ok() {}
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    while let Ok(c) = h.commands.try_recv() {
+        assert!(!matches!(c, Command::Jam(JamCmd::Op(_) | JamCmd::Ops(_))), "{c:?}");
+    }
+    assert_eq!(jam(&h, &mut v, |j, _, _| j.track.clone()), None);
+}
+
+/// #1400: a region picked by a right click or by "next change" picks its track for the inspector too.
+#[gpui::test]
+fn picking_a_region_picks_its_track(cx: &mut TestAppContext) {
+    let tracks = json!([
+        { "id": 1, "name": "Guitar", "clips": [region(1, 0)] },
+        { "id": 2, "name": "Bass", "clips": [region(2, 0)] },
+    ]);
+    let (h, mut v) = jam_window("jam-pick-region", &tracks, cx);
+    let mut vm = open(&tracks);
+    vm.open.as_mut().unwrap().news = vec![Change {
+        track: json!(2),
+        clip: json!(2),
+        at: 0.,
+        by: None,
+        new: true,
+        lane: None,
+    }];
+    h.window
+        .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+        .unwrap();
+    draw(&mut v);
+    jam(&h, &mut v, |j, _, cx| {
+        j.track = Some("1".into());
+        j.next_change(cx);
+    });
+    assert_eq!(
+        jam(&h, &mut v, |j, _, _| j.track.clone()).as_deref(),
+        Some("2"),
+        "next change"
+    );
+    draw(&mut v);
+    let at = jam(&h, &mut v, |j, _, cx| {
+        j.track = Some("1".into());
+        j.sel.clear();
+        cx.notify();
+        let s = j.song.clone().unwrap();
+        let row = &rows(&s, j.size(), j.own_heights(), &j.folders)[1];
+        let o = j.bounds.get().origin;
+        point(o.x + px(4.), o.y + px(RULER_H + row.y + row.h / 2. - j.y0))
+    });
+    v.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    v.run_until_parked();
+    assert_eq!(
+        jam(&h, &mut v, |j, _, _| j.track.clone()).as_deref(),
+        Some("2"),
+        "right click"
+    );
+}
+
+/// #1400: a friend's song played for everyone never cuts a take short unasked.
+#[gpui::test]
+fn a_play_for_everyone_of_another_song_waits_while_you_record(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-take-busy", &json!([track(1, "")]), cx);
+    let mut vm = open(&json!([track(1, "")]));
+    vm.songs = vec![SongRowVm {
+        id: "s2".into(),
+        name: "Red".into(),
+        by: "Bob".into(),
+        changed: 0.,
+        tracks: 1,
+        news: false,
+        kept: false,
+    }];
+    h.window
+        .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+        .unwrap();
+    while h.commands.try_recv().is_ok() {}
+    jam(&h, &mut v, |j, _, _| {
+        j.wait_for_lock();
+        j.played("s2", "Bob", false);
+    });
+    while let Ok(c) = h.commands.try_recv() {
+        assert!(!matches!(c, Command::Jam(JamCmd::Open(_))), "{c:?}");
+    }
+    assert!(jam(&h, &mut v, |j, _, _| j.join_offer.is_some()));
+}
+
+/// #1400: a track with no rack shows no meter rather than a dead one.
+#[gpui::test]
+fn the_inspector_draws_no_meter_without_a_rack(cx: &mut TestAppContext) {
+    let tracks = json!([{ "id": 1, "name": "Guitar", "clips": [region(1, 0)] }]);
+    let (h, mut v) = jam_window("jam-no-meter", &tracks, cx);
+    jam(&h, &mut v, |j, _, cx| {
+        j.inspector = true;
+        cx.notify();
+    });
+    draw(&mut v);
+    assert!(v.debug_bounds("jam-strip-meter").is_none());
 }
