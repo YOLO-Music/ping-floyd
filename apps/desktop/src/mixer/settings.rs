@@ -362,6 +362,7 @@ impl MixerWindow {
                 div()
                     .id(("clip-say", id.0))
                     .role(Role::Alert)
+                    .aria_label(super::CLIP_SAY)
                     .text_size(gpui::rems(11. / 16.))
                     .text_color(rgb(look::ink(RED)))
                     .child(super::CLIP_SAY),

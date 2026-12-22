@@ -455,6 +455,7 @@ impl MixerWindow {
                 div()
                     .id(("note", id.0))
                     .role(Role::Status)
+                    .aria_label(note.clone())
                     .text_size(gpui::rems(11. / 16.))
                     .text_color(rgb(look::ink(AMBER)))
                     .child(note.clone()),
