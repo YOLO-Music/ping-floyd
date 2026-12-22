@@ -127,8 +127,7 @@ impl State {
                 self.jam_takes.retain(|p| crate::jam::rec_file(p).exists());
                 self.jam_takes.extend(takes.iter().map(|t| t.path.clone()));
             }
-            Request::JamRender(_)
-            | Request::JamRecord { .. }
+            Request::JamRecord { .. }
             | Request::OpenEditor { .. }
             | Request::Measure { .. }
             | Request::JamPlay { .. }
@@ -187,15 +186,21 @@ impl State {
         all
     }
 
-    /// Keeps a plug-in state the engine reported, unless the slot holds another plug-in by now, or it would make
+    /// Keeps a plug-in state the engine reported for strip `id` (at `strip` then; strips made without ids go by that),
+    /// wherever it is now, unless the slot holds another plug-in by now, or it would make
     /// the restart's state too big to send.
     pub(super) fn keep_state(
         &mut self,
-        strip: usize,
+        (id, strip): (u32, usize),
         slot: usize,
         uid: &str,
         state: &PluginState,
     ) -> Result<(), String> {
+        let strip = if self.strips.get(strip).is_some_and(|s| s.id == id) {
+            strip
+        } else {
+            self.strips.iter().position(|s| s.id == id).unwrap_or(usize::MAX) // gone: no strip
+        };
         let Some(s) = self.slot(strip, slot).filter(|s| s.uid == uid) else {
             return Ok(());
         };

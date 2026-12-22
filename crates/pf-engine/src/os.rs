@@ -434,9 +434,8 @@ pub(crate) fn pump_windows() {
 /// Runs the main thread's `AppKit` events, so plug-in editors (VST3 and AU) draw and take input. Never blocks: at
 /// most `TICK`'s worth of events, so an editor that keeps posting can't stall the engine's requests. The first call
 /// makes the engine an accessory app: windows of its own, no Dock icon or menu bar.
-/// shortcut: a native Cocoa control (a slider in Apple's generic AU view) tracks a drag inside `sendEvent` until the
-/// mouse is released; meanwhile requests, meters and garbage wait (audio and the call ring don't). Upgrade to a
-/// run-loop timer in the tracking mode if a held drag ever shows in the app.
+/// A native control's drag, a menu or a file dialog runs a loop of its own inside `sendEvent` until it ends;
+/// [`start_timer`]'s timer runs in it.
 #[cfg(target_os = "macos")]
 pub(crate) fn pump_windows() {
     use std::time::Instant;
@@ -455,6 +454,10 @@ pub(crate) fn pump_windows() {
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
     });
+    let held = MODAL.take();
+    if !held.is_zero() {
+        test_track(&app, held);
+    }
     let end = Instant::now() + crate::host::TICK;
     // Our own pool, as `NSApp.run` would make per event: what AppKit and editors autorelease is freed each tick.
     autoreleasepool(|_| {
@@ -473,7 +476,7 @@ pub(crate) fn pump_windows() {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn pump_windows() {}
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 thread_local! {
     /// What the engine thread's timer runs.
     static TIMER: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
@@ -502,8 +505,43 @@ pub(crate) fn start_timer(ms: u32, f: Box<dyn FnMut()>) {
     unsafe { SetTimer(None, 0, ms, Some(tick)) };
 }
 
+/// Runs `f` on this thread every `ms` from its run loop, in the common modes: a native control's drag, a menu and a file
+/// dialog each run the loop in a mode of theirs, which hold up the engine's own loop.
+#[cfg(target_os = "macos")]
+pub(crate) fn start_timer(ms: u32, f: Box<dyn FnMut()>) {
+    use objc2_core_foundation::{CFRunLoop, CFRunLoopTimer, kCFRunLoopCommonModes};
+    unsafe extern "C-unwind" fn tick(_: *mut CFRunLoopTimer, _: *mut std::ffi::c_void) {
+        // a timer inside its own run (a modal loop started from `f`) skips that turn
+        TIMER.with(|t| {
+            if let Ok(mut t) = t.try_borrow_mut()
+                && let Some(f) = t.as_mut()
+            {
+                f();
+            }
+        });
+    }
+    TIMER.with(|t| *t.borrow_mut() = Some(f));
+    // SAFETY: the default allocator, and no context (a null one is allowed); the callback lives for the program and
+    // runs on this thread, whose run loop the timer is added to. A date long past: due at once.
+    let timer = unsafe {
+        CFRunLoopTimer::new(
+            None,
+            0.0,
+            f64::from(ms) / 1000.0,
+            0,
+            0,
+            Some(tick),
+            std::ptr::null_mut(),
+        )
+    };
+    if let Some(run) = CFRunLoop::current() {
+        // SAFETY: a constant of the framework's. The run loop keeps the timer.
+        run.add_timer(timer.as_deref(), unsafe { kCFRunLoopCommonModes });
+    }
+}
+
 /// No editor windows to keep the engine's loop from: the loop itself is enough.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn start_timer(_ms: u32, _f: Box<dyn FnMut()>) {}
 
 /// Test-only: once this thread next pumps its messages, runs a modal loop for `time`, as dragging an editor
@@ -526,8 +564,33 @@ pub(crate) fn test_modal_loop_soon(time: std::time::Duration) {
     unsafe { SetTimer(None, 0, 1, Some(modal)) };
 }
 
-/// Test-only: no modal loops off Windows.
-#[cfg(not(windows))]
+/// Test-only: when this thread next pumps its events, it's held for `time`, as inside `sendEvent` by a slider's drag.
+#[cfg(target_os = "macos")]
+pub(crate) fn test_modal_loop_soon(time: std::time::Duration) {
+    MODAL.set(time);
+}
+
+/// Test-only: waits for the mouse's events for `time` as a Cocoa control tracking a drag does, taking them all.
+#[cfg(target_os = "macos")]
+fn test_track(app: &objc2_app_kit::NSApplication, time: std::time::Duration) {
+    use objc2_app_kit::{NSEventMask, NSEventTrackingRunLoopMode};
+    use objc2_foundation::NSDate;
+    let until = NSDate::dateWithTimeIntervalSinceNow(time.as_secs_f64());
+    while until.timeIntervalSinceNow() > 0.0 {
+        // SAFETY: on the main thread (an `NSApplication` is at hand); the mode is AppKit's own constant.
+        let _ = unsafe {
+            app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&until),
+                NSEventTrackingRunLoopMode,
+                true,
+            )
+        };
+    }
+}
+
+/// Test-only: no modal loops elsewhere.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn test_modal_loop_soon(_time: std::time::Duration) {}
 
 #[cfg(test)]

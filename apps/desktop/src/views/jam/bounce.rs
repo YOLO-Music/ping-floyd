@@ -3,8 +3,7 @@
 //! `bounces/` and goes up as the region's bounce, so everyone hears it.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use gpui::Context;
@@ -18,7 +17,7 @@ use serde_json::Value;
 
 use super::JamView;
 use super::instrument::{HEARD, Here};
-use super::mix::RENDER_MAX;
+use super::mix::in_time;
 use crate::jam_export::part;
 
 /// How long after the last edit a region bounces.
@@ -289,25 +288,8 @@ fn render(folder: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBu
     let (audio, late) = if let Some(rack) = rack {
         let files = folder.join(format!("{stem}.{}.tmp", job.v));
         std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
-        // a hung plug-in never answers: it's given up on after [`RENDER_MAX`]
-        let (cancel, (over, ended)) = (AtomicBool::new(false), std::sync::mpsc::channel::<()>());
-        let got = std::thread::scope(|s| {
-            let cancel = &cancel;
-            s.spawn(move || {
-                if ended.recv_timeout(RENDER_MAX) == Err(RecvTimeoutError::Timeout) {
-                    cancel.store(true, Relaxed);
-                }
-            });
-            let got = rack.render_notes(
-                part::notes(&job.notes, 0.0),
-                length as u64,
-                pf_engine::MAX_TAIL,
-                &files,
-                cancel,
-            );
-            drop(over);
-            got
-        });
+        let notes = part::notes(&job.notes, 0.0);
+        let got = in_time(|cancel| rack.render_notes(notes, length as u64, pf_engine::MAX_TAIL, &files, cancel));
         let _ = std::fs::remove_dir_all(&files);
         // shortcut: a plug-in louder than full scale clips in its bounce; float files when the room takes them
         let (audio, late) = got?.ok_or("its plug-in took too long")?;

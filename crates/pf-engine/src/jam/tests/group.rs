@@ -58,9 +58,9 @@ fn song(tracks: &[Part]) -> Arc<Song> {
         t
     });
     Arc::new(Song {
-        private: false,
         tracks: tracks.collect(),
         stems: true,
+        ..Song::default()
     })
 }
 
@@ -296,9 +296,9 @@ fn an_instrument_in_a_group_plays_on_the_note_and_leaves_none_down() {
     (part.stem, part.rack) = (Some(1), 1);
     part.notes = events(&[note(5_000, 1_000), note(9_000, 8_000), note(20_000, 500)]).into();
     rig.send(Msg::Song(Arc::new(Song {
-        private: false,
         tracks: vec![part],
         stems: true,
+        ..Song::default()
     })));
     rig.send(Msg::Play(0.0, 0.0));
     rig.run(80); // 10,240: the second note is down

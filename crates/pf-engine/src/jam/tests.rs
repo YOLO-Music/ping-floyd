@@ -8,6 +8,15 @@ use assert_no_alloc::assert_no_alloc;
 use super::{Click, Control, Msg, Piece, Song, TakeOut, Track, beside, player, rec_file, recover};
 use crate::wire::{JamArmTake, JamTakeDone, Request};
 
+/// A tap's other end with this audio and these gaps in it.
+fn tapped(audio: rtrb::Consumer<f32>, missing: &[pf_audio::Gap]) -> pf_audio::TapOut {
+    let (mut tx, gaps) = rtrb::RingBuffer::new(missing.len());
+    for g in missing {
+        tx.push(*g).unwrap();
+    }
+    pf_audio::TapOut { audio, gaps }
+}
+
 fn piece(audio: Vec<Vec<f32>>, start: u64, at: u64, len: u64) -> Piece {
     Piece {
         audio: crate::stream::Source::Whole(Arc::new(audio)),
@@ -52,9 +61,8 @@ fn a_piece_plays_its_window_with_gain_fades_and_balance() {
     assert!(
         ends.tx
             .push(Msg::Song(Arc::new(Song {
-                private: false,
                 tracks: vec![t],
-                stems: false
+                ..Song::default()
             })))
             .is_ok()
     );
@@ -77,9 +85,9 @@ fn a_stem_track_plays_into_its_stem_read_ahead_and_wraps_at_the_cycle() {
     ramped.stem = Some(1);
     let plain = track(vec![piece(vec![vec![0.25; 100]], 0, 0, 100)]);
     let song = Song {
-        private: false,
         tracks: vec![ramped, plain],
         stems: true,
+        ..Song::default()
     };
     let mut ahead = [0; super::STEMS];
     ahead[1] = 8;
@@ -124,9 +132,9 @@ fn without_stems_a_stem_track_plays_on_the_pair() {
     let mut t = track(vec![piece(vec![vec![0.5; 8]], 0, 0, 8)]);
     t.stem = Some(0);
     let song = Song {
-        private: false,
         tracks: vec![t],
         stems: true,
+        ..Song::default()
     };
     assert!(ends.tx.push(Msg::Song(Arc::new(song))).is_ok());
     assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
@@ -143,9 +151,8 @@ fn a_mono_track_downmixes_and_the_sum_is_clamped() {
     assert!(
         ends.tx
             .push(Msg::Song(Arc::new(Song {
-                private: false,
                 tracks: vec![t],
-                stems: false
+                ..Song::default()
             })))
             .is_ok()
     );
@@ -158,9 +165,9 @@ fn a_mono_track_downmixes_and_the_sum_is_clamped() {
     assert!(
         ends.tx
             .push(Msg::Song(Arc::new(Song {
-                private: false,
                 tracks: vec![t, loud],
-                stems: false
+                stems: false,
+                ..Song::default()
             })))
             .is_ok()
     );
@@ -294,9 +301,8 @@ fn a_play_at_waits_for_its_moment_then_starts_mid_block_or_late_further_on() {
     assert!(
         ends.tx
             .push(Msg::Song(Arc::new(Song {
-                private: false,
                 tracks: vec![t],
-                stems: false
+                ..Song::default()
             })))
             .is_ok()
     );
@@ -366,7 +372,7 @@ fn a_record_ahead_of_its_restart_is_placed_at_the_old_playhead() {
         p.render(None, None, None, 128);
         assert!(ends.tx.push(then).is_ok());
         p.begin();
-        p.rec.at.load(Relaxed)
+        p.take.at.load(Relaxed)
     };
     let record = || Msg::Record(true, 1, None);
     let play = || Msg::Play(48_000.0, 0.0);
@@ -378,8 +384,7 @@ fn a_record_ahead_of_its_restart_is_placed_at_the_old_playhead() {
 fn a_take_starts_and_ends_on_block_edges_with_its_count_in() {
     use std::sync::atomic::Ordering::Relaxed;
     let (mut ends, mut p) = player();
-    let taps = Vec::new();
-    assert!(ends.tx.push(Msg::Taps(taps)).is_ok());
+    assert!(ends.tx.push(Msg::Taps(super::Taps::default())).is_ok());
     assert!(ends.tx.push(Msg::Record(true, 1, None)).is_ok());
     let (got, on) = p.begin();
     assert!(got.is_some() && !on, "armed, but stopped: no tapping");
@@ -394,17 +399,17 @@ fn a_take_starts_and_ends_on_block_edges_with_its_count_in() {
     assert!(ends.tx.push(Msg::Record(false, 2, None)).is_ok());
     let (_, on) = p.begin();
     assert!(!on);
-    let rec = &p.rec;
+    let take = &p.take;
     assert_eq!(
         (
-            rec.at.load(Relaxed),
-            rec.head.load(Relaxed),
-            rec.frames.load(Relaxed),
-            rec.acked.load(Relaxed)
+            take.at.load(Relaxed),
+            take.head.load(Relaxed),
+            take.frames.load(Relaxed),
+            p.rec.acked.load(Relaxed)
         ),
         (4_800, 256, 384, 2)
     );
-    assert!(!rec.on.load(Relaxed));
+    assert!(!take.on.load(Relaxed));
     assert_eq!(p.render(None, None, None, 128).0, 5_056, "the song plays on");
 }
 
@@ -419,7 +424,7 @@ fn a_take_cut_off_mid_way_knows_its_length() {
     for k in 0..2 * 5_000 {
         ring.push((k as f32 / 10_000.0).sin() * 0.5).unwrap();
     }
-    let mut out = TakeOut::open(from, path.clone(), true, 0);
+    let mut out = TakeOut::open(tapped(from, &[]), path.clone(), true, 0);
     out.drain(); // 5 000 frames: one whole frame of 4 096 written, the rest held
     let bytes = std::fs::read(&path).unwrap();
     drop(out); // never closed
@@ -448,7 +453,7 @@ fn a_take_stopped_before_it_played_reports_none_of_the_last_one() {
     p.render(None, None, None, 128);
     assert!(e.tx.push(Msg::Record(false, 2, None)).is_ok());
     p.begin();
-    assert_eq!(c.rec.frames.load(Relaxed), 128);
+    assert_eq!(p.take.frames.load(Relaxed), 128);
     c.arm(
         vec![JamArmTake {
             strip: 0,
@@ -494,9 +499,10 @@ fn a_punch_out_ends_the_take_on_the_block_edge_its_frames_reach() {
         assert!(blocks < 100, "it never ended");
     }
     // 256 of count-in, then 500 past 4 800 is 756 frames: the sixth block's edge, 768
-    let rec = &p.rec;
-    assert_eq!((blocks, rec.frames.load(Relaxed), rec.ended.load(Relaxed)), (6, 768, 3));
-    assert!(!rec.on.load(Relaxed) && p.playing, "the song plays on");
+    let take = &p.take;
+    let ended = p.rec.ended.load(Relaxed);
+    assert_eq!((blocks, take.frames.load(Relaxed), ended), (6, 768, 3));
+    assert!(!take.on.load(Relaxed) && p.playing, "the song plays on");
 }
 
 /// #1120: the stop is the punch-out plus the slowest armed strip's latency (the device's, what Measure found,
@@ -823,8 +829,8 @@ fn a_take_armed_while_the_device_is_closed_starts_once_it_reopens() {
     let (e, mut p) = c.player();
     c.opened(e, super::Latency::default());
     let (taps, on) = assert_no_alloc(|| p.begin());
-    assert!(taps.is_some_and(|t| t.len() == 1) && on, "armed and tapping");
-    assert_eq!(p.rec.at.load(Relaxed), 9_600);
+    assert!(taps.is_some_and(|t| t.taps.len() == 1) && on, "armed and tapping");
+    assert_eq!(p.take.at.load(Relaxed), 9_600);
     p.render(None, None, None, 128);
     // #1245: its place kept beside it once it taps, for an engine that dies
     let rec = rec_file(&path);
@@ -861,7 +867,7 @@ fn a_dead_engines_take_is_closed_by_what_it_kept() {
         ring.push(0.25).unwrap();
     }
     let (cut, idle, never) = (dir.join("cut.flac"), dir.join("idle.flac"), dir.join("never.flac"));
-    let mut out = TakeOut::open(from, cut.clone(), true, 0);
+    let mut out = TakeOut::open(tapped(from, &[]), cut.clone(), true, 0);
     out.drain();
     let place = JamTakeDone {
         at: 4_800,
@@ -870,12 +876,18 @@ fn a_dead_engines_take_is_closed_by_what_it_kept() {
         latency: 130.0,
         cycle: Some((0.0, 96_000.0)),
         dropped: 0,
+        gap: None,
         moved: 0.0,
         error: None,
     };
     out.keep_place(Some(&place));
     drop(out); // never closed: the engine died
-    drop(TakeOut::open(rtrb::RingBuffer::new(2).1, idle.clone(), true, 0)); // armed, never tapped
+    drop(TakeOut::open(
+        tapped(rtrb::RingBuffer::new(2).1, &[]),
+        idle.clone(),
+        true,
+        0,
+    )); // armed, never tapped
     std::fs::write(&never, b"").unwrap();
     for p in [&cut, &idle, &never] {
         recover(p);
@@ -981,6 +993,7 @@ fn a_take_whose_done_cant_be_written_keeps_its_rec() {
         latency: 0.0,
         cycle: None,
         dropped: 0,
+        gap: None,
         moved: 0.0,
         error: None,
     };
@@ -988,7 +1001,7 @@ fn a_take_whose_done_cant_be_written_keeps_its_rec() {
     for crashed in [false, true] {
         let path = dir.join(format!("{crashed}.flac"));
         std::fs::create_dir_all(beside(&path, "done").join("x")).unwrap();
-        let out = TakeOut::open(rtrb::RingBuffer::new(2).1, path.clone(), true, 0);
+        let out = TakeOut::open(tapped(rtrb::RingBuffer::new(2).1, &[]), path.clone(), true, 0);
         out.keep_place(Some(&place));
         if crashed {
             drop(out);
@@ -1013,7 +1026,7 @@ fn a_dry_copy_starts_its_lag_late() {
     for _ in 0..2 * 1_000 {
         ring.push(0.5).unwrap();
     }
-    let mut out = TakeOut::open(from, path.clone(), true, 100);
+    let mut out = TakeOut::open(tapped(from, &[]), path.clone(), true, 100);
     out.drain();
     out.close(JamTakeDone {
         at: 0,
@@ -1022,6 +1035,7 @@ fn a_dry_copy_starts_its_lag_late() {
         latency: 0.0,
         cycle: None,
         dropped: 0,
+        gap: None,
         moved: 0.0,
         error: None,
     });
@@ -1031,6 +1045,147 @@ fn a_dry_copy_starts_its_lag_late() {
     assert_eq!((d.frames, audio.samples.len()), (1_100, 1_100));
     assert!(audio.samples[..100].iter().all(|&x| x == 0.0));
     assert!(audio.samples[100..].iter().all(|&x| x == 0.5));
+}
+
+/// #1448: a disk that stalls longer than the ring holds drops frames; silence takes their place, so what comes after
+/// them stays in time, and the `.done` says where.
+#[test]
+fn frames_dropped_mid_take_leave_silence_and_what_follows_in_time() {
+    let dir = std::env::temp_dir().join(format!("pf-jam-gap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("g.flac");
+    let (mut ring, from) = rtrb::RingBuffer::new(2 * 1_000);
+    for k in 0..2 * 1_000 {
+        ring.push(if k < 2 * 600 { 0.5 } else { 0.25 }).unwrap();
+    }
+    let gap = |at, frames| pf_audio::Gap { at, frames };
+    let mut out = TakeOut::open(tapped(from, &[gap(600, 300), gap(900, 50)]), path.clone(), true, 100);
+    out.drain();
+    out.close(JamTakeDone {
+        at: 0,
+        head: 0,
+        frames: 0,
+        latency: 0.0,
+        cycle: None,
+        dropped: 350,
+        gap: None,
+        moved: 0.0,
+        error: None,
+    });
+    let d = done_of(&path);
+    let audio = pf_files::decode(std::fs::read(&path).unwrap(), Some("flac")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((d.frames, audio.samples.len(), d.gap), (1_450, 1_450, Some(700)));
+    let part = |from: usize, to: usize, x: f32| assert!(audio.samples[from..to].iter().all(|&s| s == x), "{from}");
+    part(0, 100, 0.0); // its lag
+    part(100, 700, 0.5);
+    part(700, 1_000, 0.0);
+    part(1_000, 1_300, 0.25); // the 300 up to the second
+    part(1_300, 1_350, 0.0);
+    part(1_350, 1_450, 0.25);
+}
+
+/// #1448: Stop, and the interface goes before the callback took it: the take closes with its own numbers, though the
+/// next one is armed and rolling at once.
+#[test]
+fn a_take_stopped_as_its_device_goes_closes_with_its_own_numbers() {
+    let dir = std::env::temp_dir().join(format!("pf-jam-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let arm = |c: &mut Control, name: &str, from: f64| {
+        let take = JamArmTake {
+            strip: 0,
+            path: dir.join(name),
+            dry: false,
+        };
+        c.arm(vec![take], 0.0, |_| true, |_| None);
+        c.request(Request::JamRecord {
+            on: true,
+            until: None,
+            from: None,
+        });
+        c.request(Request::JamPlay { from, lead: 0.0 });
+    };
+    let mut c = Control::start().unwrap();
+    let (e, mut p) = c.player();
+    c.opened(e, super::Latency::default());
+    arm(&mut c, "a.flac", 4_800.0);
+    p.begin();
+    p.render(None, None, None, 128);
+    c.request(Request::JamStop); // never reaches the callback
+    c.closed(Some(4_928));
+    let (e, mut p) = c.player();
+    c.opened(e, super::Latency::default());
+    arm(&mut c, "b.flac", 48_000.0);
+    p.begin();
+    p.render(None, None, None, 256);
+    let first = done_of(&dir.join("a.flac"));
+    assert_eq!((first.at, first.dropped), (4_800, 128), "{first:?}");
+    // the same with the device there: Stop, and the next take, all in one block
+    c.request(Request::JamStop);
+    arm(&mut c, "c.flac", 96_000.0);
+    p.begin();
+    p.render(None, None, None, 64);
+    let second = done_of(&dir.join("b.flac"));
+    assert_eq!((second.at, second.dropped), (48_000, 256), "{second:?}");
+    c.request(Request::JamStop);
+    p.begin();
+    let last = done_of(&dir.join("c.flac"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((last.at, last.dropped), (96_000, 64), "{last:?}");
+}
+
+/// #1448: a decoder's panic on one file costs that file, which is told once, and never the songs after it.
+#[test]
+fn a_file_that_panics_the_decoder_is_told_and_the_next_song_loads() {
+    let dir = std::env::temp_dir().join(format!("pf-jam-panics-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (good, bad) = (dir.join("a.wav"), dir.join("panics.wav"));
+    let bytes = pf_files::wav_bytes(&[vec![0.5; 480]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap();
+    std::fs::write(&good, &bytes).unwrap();
+    std::fs::write(&bad, &bytes).unwrap();
+    let mut c = Control::start().unwrap();
+    let mut load = |files: &[&std::path::PathBuf]| {
+        let piece = |path: &&std::path::PathBuf| crate::wire::JamPiece {
+            path: (*path).clone(),
+            start: 0.0,
+            at: 0.0,
+            len: 1e9,
+            gain: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+        };
+        let track = crate::wire::JamTrack {
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            stem: None,
+            rack: 0,
+            notes: Vec::new(),
+            pieces: files.iter().map(piece).collect(),
+        };
+        c.song = None;
+        c.request(Request::JamSong {
+            tracks: vec![track],
+            private: false,
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let unread = c.tick();
+            if let Some(song) = &c.song {
+                return (unread, song.tracks[0].pieces.len());
+            }
+            assert!(std::time::Instant::now() < end, "the song never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert_eq!(load(&[&bad, &good]), (vec![bad.clone()], 1), "the rest of it plays");
+    assert_eq!(load(&[&good, &bad]), (Vec::new(), 1), "told once");
+    assert_eq!(load(&[&good]), (Vec::new(), 1));
+    assert_eq!(load(&[&bad]), (vec![bad.clone()], 0), "new to this song again");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
