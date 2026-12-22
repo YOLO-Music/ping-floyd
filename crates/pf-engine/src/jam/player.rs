@@ -3,13 +3,13 @@
 #[cfg(test)]
 use super::Piece;
 use super::{
-    CLICK_LEN, Click, Ends, GARBAGE, Lanes, MESSAGES, Msg, Notes, Player, Recording, STEM_FRAMES, STEMS, Song, Track,
-    sample,
+    BUS, CLICK_LEN, Click, Ends, GARBAGE, Lanes, MESSAGES, Msg, Notes, Player, Recording, STEM_FRAMES, STEMS, Song,
+    Track, sample,
 };
 use crate::stream::CHUNK;
 #[cfg(test)]
 use crate::stream::Source;
-use pf_audio::Tap;
+use pf_audio::{Tags, Tap};
 use rtrb::RingBuffer;
 use std::sync::Arc;
 use std::sync::atomic::{Ordering::Relaxed, Ordering::Release};
@@ -39,6 +39,7 @@ pub(crate) fn song_player(level: f32, click: bool) -> (Ends, Player) {
         mono: false,
         pieces: vec![piece],
         stem: None,
+        rack: 0,
         notes: Arc::default(),
     };
     let song = Song {
@@ -83,6 +84,7 @@ pub(super) fn player_with(rec: Arc<Recording>, lanes: Arc<Lanes>) -> (Ends, Play
         tapping: false,
         rec,
         ahead: [0; STEMS],
+        owners: Tags::default(),
         notes: Notes::new(lanes),
         clicks: Box::default(),
     };
@@ -156,6 +158,17 @@ impl Player {
         if let Err(rtrb::PushError::Full(taps)) = self.taps_back.push(taps) {
             std::mem::forget(taps); // only past 16 arms between two main-thread rounds; never free it here
         }
+    }
+
+    /// Who reads each stem in the layout that renders this block: after the messages, before the song. A stem that
+    /// changes hands lets go of its notes.
+    pub(crate) fn route(&mut self, owners: Tags) {
+        for (k, (was, now)) in self.owners.iter().zip(&owners).enumerate() {
+            if was != now {
+                self.notes.rest(k, 0);
+            }
+        }
+        self.owners = owners;
     }
 
     /// Mixes `frames` frames of the song and the click into the pair (when playing), and its stem tracks into
@@ -318,7 +331,11 @@ impl Player {
     fn mix_stems(&mut self, song: &Song, count: usize, offset: usize, frames: usize, stems: &mut [f32]) {
         let wrap = self.cycle.filter(|&(a, b)| b > a && self.pos < b);
         for track in &song.tracks {
-            let Some(stem) = track.stem else { continue };
+            let Some(stem) = stem_of(track, &self.owners) else {
+                continue;
+            };
+            // a group's bus: the tracks without a rack of their own, mixed here; no instrument reads it
+            let bus = self.owners[stem] & BUS != 0;
             let Some(pair) = stems.get_mut(2 * stem * frames..2 * (stem + 1) * frames) else {
                 continue;
             };
@@ -334,8 +351,8 @@ impl Player {
                     }
                     m = m.min((b - at) as usize);
                 }
-                mix_track(track, at, m, offset + done, &mut left, &mut right, true);
-                if !track.notes.is_empty() {
+                mix_track(track, at, m, offset + done, &mut left, &mut right, !bus);
+                if !bus && !track.notes.is_empty() {
                     let heard = self.pos + done as u64;
                     self.notes.play(stem, &track.notes, heard, at, m, offset + done);
                 }
@@ -387,8 +404,8 @@ impl Player {
                 Msg::Song(s) => {
                     // an instrument whose notes changed (or that is gone) lets go of the old ones
                     for stem in 0..STEMS {
-                        let old = self.song.as_ref().and_then(|s| s.notes(stem));
-                        let same = match (old, s.notes(stem)) {
+                        let old = self.song.as_ref().and_then(|s| s.notes(stem, &self.owners));
+                        let same = match (old, s.notes(stem, &self.owners)) {
                             (Some(old), Some(new)) => Arc::ptr_eq(old, new),
                             (old, new) => old.is_none() && new.is_none(),
                         };
@@ -441,6 +458,17 @@ impl Player {
             }
         }
     }
+}
+
+/// The stem `track` plays into now: the one its rack reads in the running layout, or none while that isn't in it.
+pub(super) fn stem_of(track: &Track, owners: &Tags) -> Option<usize> {
+    let k = track.stem?;
+    // a strip's id is in the low half
+    let of = |k: usize| owners[k] as u32;
+    if track.rack == 0 || of(k) == track.rack {
+        return Some(k);
+    }
+    (0..STEMS).find(|&k| of(k) == track.rack)
 }
 
 /// The click over `frames` frames from `offset`, its beat grid at `v0` (signed: a count-in before 0; any other
@@ -511,10 +539,10 @@ fn mix_track(
     offset: usize,
     left: &mut Option<&mut [f32]>,
     right: &mut Option<&mut [f32]>,
-    stem: bool,
+    unity: bool,
 ) {
-    // into a stem at unity: its gain and pan are its strip's fader and pan, after the rack
-    let (gain, bal) = if stem {
+    // into its own rack's stem at unity: its gain and pan are that strip's fader and pan, after the rack
+    let (gain, bal) = if unity {
         (1.0, [1.0, 1.0])
     } else {
         (track.gain, track.bal)

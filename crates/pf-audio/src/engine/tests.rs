@@ -1051,3 +1051,5 @@ fn a_soloed_strip_leaves_the_jam_tracks_racks_playing() {
     }
     assert!((heard[8 * N - 1] - 0.75).abs() < 1e-4, "{}", heard[8 * N - 1]);
 }
+
+mod bus;

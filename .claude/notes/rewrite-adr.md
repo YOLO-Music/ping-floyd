@@ -374,6 +374,7 @@ Four kinds of thread, and nothing else:
 - **Each slot** has bypass, open editor, replace, remove, and a menu with the same actions for keyboard users.
 - **Signal flow per strip:** input → trim → the 15 inserts in order → fader → pan → sends (friends, monitor) and Listen, Solo, Mute. Everything after the inserts works as today.
 - **Latency compensation:** each strip's chain reports its latency. The engine delays the other strips' call path to match the slowest (today: no per-strip compensation in the call; the jam room already compensates).
+- **A track group's rack** (#672) is a strip too (`InputSpec::Bus`): the members with racks (`InputSpec::JamInto`) go into its stem's bus, the jam player mixes the rest into that stem, and it runs after them in the same callback. Each stem is read ahead by its own rack's latency plus the group's. No group rack, no second pass.
 - **TONE3000** stays as today: users install the official plug-in themselves, it's never bundled, it handles NAM and its tone library itself, and the "Powered by TONE3000" credit shows on any slot that holds it.
 - **No NAM inside the app** (owner, 2026-12-16): TONE3000 already handles NAM and its library, so the app doesn't embed NeuralAmpModelerCore. That's the owner's choice, not a licence block: MPL-2.0 Eigen would be allowed now (ADR-050). Phones and the web have no amp today either, so nothing regresses.
 

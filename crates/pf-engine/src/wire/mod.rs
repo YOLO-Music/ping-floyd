@@ -165,6 +165,7 @@ mod tests {
                     mono: true,
                     mute: false,
                     stem: None,
+                    rack: 0,
                     notes: Vec::new(),
                     pieces: vec![super::JamPiece {
                         path: "jam/cache/b1.wav".into(),

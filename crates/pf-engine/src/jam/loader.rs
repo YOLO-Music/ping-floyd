@@ -1,8 +1,10 @@
 //! Off the audio thread: a song's files opened into its tracks and pieces.
 
+use super::player::stem_of;
 use super::{Loader, NoteEvent, Piece, STEMS, Song, Track, WHOLE, events, sample};
 use crate::stream::{Pool, Source};
 use crate::wire::JamTrack;
+use pf_audio::Tags;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -10,8 +12,8 @@ use std::sync::atomic::Ordering::Relaxed;
 
 impl Song {
     /// What the instrument on `stem` plays, if anything.
-    pub(super) fn notes(&self, stem: usize) -> Option<&Arc<[NoteEvent]>> {
-        let track = self.tracks.iter().find(|t| t.stem == Some(stem))?;
+    pub(super) fn notes(&self, stem: usize, owners: &Tags) -> Option<&Arc<[NoteEvent]>> {
+        let track = self.tracks.iter().find(|t| stem_of(t, owners) == Some(stem))?;
         Some(&track.notes).filter(|n| !n.is_empty())
     }
 
@@ -99,6 +101,7 @@ impl Loader {
                 mono: t.mono,
                 pieces,
                 stem,
+                rack: t.rack,
             });
         }
         self.files = files; // files no song plays now go

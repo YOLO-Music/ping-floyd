@@ -2,7 +2,7 @@
 
 use super::{Host, Rack, Slot, state_of};
 use crate::insert::Marked;
-use crate::wire::{GateSpec, InputSpec, InsertSpec, LivePlugin, Request, SlotSpec, StripSpec};
+use crate::wire::{GateSpec, InsertSpec, LivePlugin, Request, SlotSpec, StripSpec};
 use pf_audio::{Command, Edit, Graph, InputRoute, Insert, MAX_STRIPS, SLOTS, SlotOrder, SlotRef, Strip, StripIndex};
 
 use std::sync::Arc;
@@ -78,8 +78,8 @@ impl Host {
         if new.len() > MAX_STRIPS {
             return self.fail("strips", None, format!("more than {MAX_STRIPS} strips"));
         }
-        self.jam.stems(new.iter().map(|s| s.input));
         if self.run.is_none() {
+            self.jam.stems(new.iter().map(|s| s.input));
             self.strips = new;
             return;
         }
@@ -141,7 +141,7 @@ impl Host {
             self.strips.push(spec);
         }
         self.write_live(None);
-        self.jam.remap(&from);
+        let carried_from = from.clone();
         let inputs = self.run.as_ref().map_or(0, |r| r.inputs);
         let mut strips = Vec::with_capacity(from.len());
         for (i, from) in from.into_iter().enumerate() {
@@ -158,9 +158,7 @@ impl Host {
             if spec.instrument {
                 strip = strip.on_instrument_track();
             }
-            if matches!(spec.input, InputSpec::Jam(_)) {
-                strip = strip.on_jam_track();
-            }
+            strip = spec.input.shape(strip);
             let mut kept = None;
             if let Some(gate) = spec.gate {
                 // a carried strip keeps its gate's settings handle: the threshold stays live
@@ -194,10 +192,15 @@ impl Host {
         let strips = (strips.into_iter().zip(&self.strips))
             .map(|(strip, spec)| strip.with_mix(spec.mix.to_mix()))
             .collect();
-        self.seat();
         if let Some(graph) = Graph::try_new(strips) {
-            self.send(Command::Graph(Box::new(graph))); // never past MAX_STRIPS: checked before anything loads
+            let owners = crate::jam::owners(self.strips.iter().map(|s| (s.id, s.input)));
+            self.send(Command::Graph(Box::new(graph.tagged(owners)))); // never past MAX_STRIPS: checked before anything loads
         }
+        // the read-ahead follows the graph: the running layout keeps its own while this one loads
+        self.jam.stems(self.strips.iter().map(|s| s.input));
+        self.jam.remap(&carried_from);
+        // after it: an instrument moved to another stem reads it once the song is mixed that way
+        self.seat();
         self.write_live(None);
         for (strip, slot, uid, state) in tell {
             self.emit_state(strip, slot, uid, state);
@@ -382,10 +385,7 @@ impl Host {
 
     /// The jam stem strip `i` reads.
     fn stem(&self, i: usize) -> Option<usize> {
-        match self.strips.get(i)?.input {
-            InputSpec::Jam(k) => Some(k),
-            _ => None,
-        }
+        self.strips.get(i)?.input.jam_stem()
     }
 
     /// Every instrument reads the notes of its strip's stem.

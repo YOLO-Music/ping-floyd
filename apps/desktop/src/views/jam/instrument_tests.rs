@@ -72,7 +72,7 @@ fn hear(h: &Harness, v: &mut VisualTestContext, vm: &MixerVm) {
             key: "s1".into(),
             tracks,
         });
-        j.player.stems(vec![("1".into(), 0)]);
+        j.player.stems(vec![("1".into(), 0, 0)]);
         j.mix_vm(vm, cx);
     });
     draw(v);
