@@ -82,7 +82,7 @@ impl JamView {
             return say(self, &no);
         }
         self.status = None;
-        self.rec.lost = false;
+        (self.rec.lost, self.rec.silence) = (false, false);
         self.bt_hint();
         #[allow(clippy::cast_possible_truncation)] // at most the mixer's strips
         let takes = routes.len() as u32;
@@ -348,8 +348,8 @@ impl JamView {
             return; // the song changed since
         }
         let said = format!("A file on {} can't be read, so it's silent.", names.join(", "));
-        // never over why a take was lost
-        self.status = Some(match self.status.take().filter(|_| self.rec.lost) {
+        // never over why a take was lost, or where one is silent
+        self.status = Some(match self.status.take().filter(|_| self.rec.lost || self.rec.silence) {
             Some(lost) => format!("{lost} {said}"),
             None => said,
         });
@@ -373,15 +373,17 @@ impl JamView {
                         let what = if t.dry { "A take's dry copy" } else { "A take" };
                         self.status = Some(format!("{what} couldn't be saved: {e}"));
                         self.rec.lost = true;
-                    } else if let Some(gap) = d.gap.and_then(|g| passes(g).pop()).filter(|_| !self.rec.lost) {
+                    } else if self.rec.lost || self.rec.silence {
+                        // already says something worse
+                    } else if let Some(gap) = d.gap.and_then(|g| passes(g).pop()) {
                         // (one in the count-in is never heard)
                         let what = if t.dry { "this take's dry copy" } else { "this take" };
                         self.status = Some(format!(
                             "The disk was too slow for a moment, so {what} has a short silence at {}.",
                             clock(gap.start + gap.length)
                         ));
-                        self.rec.lost = true;
-                    } else if d.moved >= 48.0 && !self.rec.lost {
+                        self.rec.silence = true;
+                    } else if d.moved >= 48.0 {
                         self.status = Some(format!(
                             "Your headphones changed while recording: from there on, this take is up to {:.0} ms out of time.",
                             d.moved / 48.0

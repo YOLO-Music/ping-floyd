@@ -261,6 +261,7 @@ pub(super) fn write_takes(
             Ok(f) => asked = Some(f),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(WRITE_EVERY); // at once from here on: the callback's answer may be blocks away
                 asked.get_or_insert(Finish {
                     seq: None,
                     latency: Vec::new(),
