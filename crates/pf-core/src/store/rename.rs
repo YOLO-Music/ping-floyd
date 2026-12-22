@@ -19,7 +19,12 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         } else {
             if let Some(c) = self.chat.channels.iter_mut().find(|c| c.name == from) {
                 to.clone_into(&mut c.name);
-                c.was = Some(from.to_owned());
+                // every earlier name, oldest first, a line each (names have none): the app moves from whichever it last saw,
+                // and two renames can land before it looks
+                c.was = Some(match c.was.take() {
+                    Some(earlier) => format!("{earlier}\n{from}"),
+                    None => from.to_owned(),
+                });
             }
             move_key(&mut self.reads, from, to);
             move_key(&mut self.read_out, from, to);

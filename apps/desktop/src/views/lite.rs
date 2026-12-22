@@ -222,7 +222,7 @@ impl Shell {
             // a renamed channel's alerted-up-to goes with it, or its whole history would be news
             if let Some(was) = &c.was
                 && !s.newest.contains_key(&c.name)
-                && let Some(t) = s.newest.remove(was)
+                && let Some(t) = was.lines().rev().find_map(|n| s.newest.remove(n))
             {
                 s.newest.insert(c.name.clone(), t);
             }
