@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::transfer::{Meta, RANGE_MAX, RANGED, range_text};
+use libwebrtc::data_channel::DataChannelInit;
+use libwebrtc::prelude::{OfferOptions, SdpType, SessionDescription};
 
 /// A web-style asker (pf-wasm's `streamFile`): offers with `ranged` per `ranged`, then speaks the data channel by hand.
 struct Asker {
