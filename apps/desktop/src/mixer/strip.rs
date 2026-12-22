@@ -203,7 +203,7 @@ impl MixerWindow {
             .child(head);
         // the rows take what's left: the pan, fader and foot under them sit at the same height on every strip
         let upper = div().flex_1().flex().flex_col().child(self.rows(&s, i, rows, this, cx));
-        col = col.child(upper.when(!self.grows(), |d| d.min_h(px(0.)).overflow_hidden()));
+        col = col.child(upper.when(!self.grows(window), |d| d.min_h(px(0.)).overflow_hidden()));
 
         // pan, then the fader with its meter on the same scale
         if rows.pan {

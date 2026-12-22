@@ -237,6 +237,8 @@ struct Confirm {
     back: Option<FocusHandle>,
     /// Asked from the song in its own window: shown there, as today's `ask()` opens where it was asked.
     in_song: bool,
+    /// The jam room's: its words and whether Delete is offered are asked of it at each draw.
+    jam: bool,
     /// Runs when it is closed with Cancel or Escape (a question something waits on).
     declined: Option<Then>,
 }

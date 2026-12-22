@@ -97,7 +97,7 @@ impl JamView {
         let slots = slots(rows, self.lifted());
         for (ti, ((t, r), y)) in s.tracks.iter().zip(rows).zip(slots).enumerate() {
             let top = RULER_H + y - self.y0;
-            if top + r.h < RULER_H || top > view_h {
+            if r.h <= 0. || top + r.h < RULER_H || top > view_h {
                 continue;
             }
             for (ci, c) in t.clips.iter().enumerate() {
@@ -255,8 +255,7 @@ impl JamView {
                                     .hover(|d| d.text_color(rgb(pal().error)))
                                     .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.ask = Some(Ask::Lane(s.asked(op.clone()), take.clone()));
-                                        cx.notify();
+                                        s.ask(Ask::Lane(s.asked(op.clone()), take.clone()), cx);
                                     }))
                                     .child("×")
                                     .into_any_element(),

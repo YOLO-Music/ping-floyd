@@ -10,9 +10,8 @@ use pf_core::jam::vm::WaitingVm;
 
 use super::bar::btn;
 use super::model::{RATE, Song};
-use super::questions::Gone;
 use super::xfer::Ghost;
-use super::{JamView, u};
+use super::{Ask, JamView, u};
 use crate::palette::pal;
 use crate::widgets::notice;
 
@@ -130,7 +129,7 @@ impl JamView {
                 }));
             let discard = btn(("jam-discard-held", i), "Discard…", "Discard this take: asks first")
                 .debug_selector(move || format!("jam-discard-held-{i}"))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Gone::Take(no.clone()))));
+                .on_click(cx.listener(move |s, _, _, cx| s.ask(Ask::Take(no.clone()), cx)));
             div()
                 .flex()
                 .flex_wrap()
@@ -257,7 +256,7 @@ mod tests {
     #[gpui::test]
     fn upload_takes_is_picked_in_song_settings(cx: &mut TestAppContext) {
         let (h, mut v) = jam_window("ask-setting", &json!([]), cx);
-        jam(&h, &mut v, |j, w, cx| j.toggle_bars(w, cx));
+        jam(&h, &mut v, super::super::JamView::toggle_bars);
         draw(&mut v);
         assert!(!jam(&h, &mut v, |j, _, _| j.rec.ask_upload), "right away unless asked");
         click(&mut v, "jam-set-upload-1");

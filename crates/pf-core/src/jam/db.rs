@@ -527,7 +527,8 @@ mod tests {
             let one = db.push_out("r", "take", &json!({"id": "a"}), 5).unwrap();
             let two = db.push_out("r", "take", &json!({"id": "b"}), 0).unwrap();
             assert!(two > one);
-            db.retry_out(one, 2, 40_000).unwrap();
+            db.retry_out(one, 2, 1).unwrap();
+            db.set_out(one, &json!({"id": "a"}), 40_000).unwrap();
             assert_eq!(
                 db.outbox().unwrap(),
                 vec![
