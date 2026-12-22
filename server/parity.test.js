@@ -1320,6 +1320,102 @@ const cases = {
     a.send({ t: 'search', q: 'this song' });
     assert.deepEqual((await a.next('search')).results, []);
   },
+  'song settings (#629): key, count-in, loop and who may edit are saved in the song; bad values are refused; settings wait for a take': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    await b.next('jamSong');
+    assert.deepEqual(['key', 'countIn', 'loop', 'editors'].filter((k) => k in song), [], 'a song without them behaves as before');
+    const edit = (c, change) => c.send({ t: 'jam', do: 'edit', song: song.id, ...change });
+    const got = async () => (await Promise.all([a.next('jamSong'), b.next('jamSong')]))[1].song;
+    edit(b, { key: ' F#m ', countIn: 2, loop: { from: 2, to: 6, more: 1 } }); // anyone who may edit
+    const set = await got();
+    assert.deepEqual([set.key, set.countIn, set.loop], ['F#m', 2, { from: 2, to: 6 }]);
+    for (const bad of [{ countIn: 3 }, { countIn: '1' }, { loop: { from: 4, to: 4 } }, { loop: { from: -1, to: 2 } }, { loop: 'x' }, { key: 5 }, { editors: 'bob' }]) {
+      edit(a, bad);
+      assert.ok((await a.next('notice'))?.text, JSON.stringify(bad));
+    }
+    edit(a, { key: '', countIn: null, loop: null });
+    const cleared = await got();
+    assert.deepEqual(['key', 'countIn', 'loop'].filter((k) => k in cleared), []);
+    edit(b, { editors: 'creator' }); // not bob's song
+    await noticeLike(b, /maker or a room admin can change who/);
+    a.send({ t: 'jam', do: 'lock', song: song.id, tracks: [], takes: 1 }); // a whole-song lock refuses everything anyway
+    await memberIn(b, a.id, (m) => m.rec);
+    for (const change of [{ key: 'C' }, { countIn: 1 }, { loop: { from: 0, to: 4 } }]) {
+      edit(b, change);
+      await noticeLike(b, /is recording: the song's settings wait/);
+    }
+  },
+  'song settings (#629): with editing limited to the maker and admins, every change and take from anyone else is refused, with why': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    await b.next('jamSong');
+    a.send({ t: 'jam', do: 'edit', song: song.id, editors: 'creator' });
+    assert.equal((await b.next('jamSong')).song.editors, 'creator');
+    await a.next('jamSong');
+    const why = "Only the song's maker or a room admin can record or edit this song.";
+    const ids = { song: song.id, track: 1, clip: 2 };
+    for (const m of [
+      { do: 'lock' },
+      { do: 'edit', name: 'Mine now' },
+      { do: 'addtrack' },
+      { do: 'duptrack' },
+      { do: 'track', mute: true },
+      { do: 'deltrack' },
+      { do: 'order', tracks: [] },
+      { do: 'clip', start: 0 },
+      { do: 'copy', start: 0 },
+      { do: 'split', at: 1 },
+      { do: 'join', with: 3 },
+      { do: 'delclip' },
+      { do: 'dellane', lane: 0 },
+      { do: 'midi', start: 0, length: 48000, sound: { kind: 'keys' } },
+      { do: 'marker', at: 0 },
+      { do: 'batch', ops: [{ do: 'addtrack' }] }
+    ]) {
+      b.send({ t: 'jam', ...ids, ...m });
+      assert.equal((await b.next('notice'))?.text, why, m.do);
+    }
+    for (const m of [{}, { bounce: 2 }, { clip: 2 }]) {
+      b.send({ t: 'jam', do: 'upload', song: song.id, track: 1, ext: 'mp3', size: 2000, start: 0, in: 0, length: 48000, req: 1, ...m });
+      assert.equal((await b.next('jamTicket')).error, why, JSON.stringify(m));
+    }
+    // talk stays open (a note), and a copy of the song is the copier's own, unlimited
+    b.send({ t: 'jam', do: 'comment', song: song.id, at: 0, text: 'louder here?' });
+    assert.equal((await b.next('jamSong')).song.comments.length, 1);
+    b.send({ t: 'jam', do: 'dupsong', song: song.id });
+    const copy = (await b.next('jamSong')).song;
+    assert.ok(copy.id !== song.id && !('editors' in copy));
+  },
+  'song settings (#629): a take ticketed before editing was limited is refused when it lands; the maker (no admin) records, an admin edits': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    await b.next('jamSong');
+    const bytes = Buffer.alloc(2000, 7);
+    bytes.write('\xff\xfb\x90\x64', 0, 'latin1');
+    const take = async (c, id) => {
+      c.send({ t: 'jam', do: 'upload', song: id, ext: 'mp3', size: 2000, start: 0, in: 0, length: 48000, req: 1 });
+      const { ticket, error } = await c.next('jamTicket');
+      assert.equal(error, undefined);
+      return () => fetch(`http://127.0.0.1:${s.port}/room/${s.room}/jam/${ticket}`, { method: 'POST', body: bytes });
+    };
+    const post = await take(b, song.id);
+    a.send({ t: 'jam', do: 'edit', song: song.id, editors: 'creator' });
+    await a.next('jamSong');
+    const late = await post();
+    assert.deepEqual([late.status, await late.json()], [409, { error: "Only the song's maker or a room admin can record or edit this song." }]);
+    b.send({ t: 'jam', do: 'new', name: 'Bob' });
+    const own = (await until(b, 'jamSong', (m) => m.created)).song;
+    b.send({ t: 'jam', do: 'edit', song: own.id, editors: 'creator' });
+    await until(b, 'jamSong', (m) => m.song.editors === 'creator');
+    assert.equal((await (await take(b, own.id))()).status, 200, "the maker's take");
+    a.send({ t: 'jam', do: 'edit', song: own.id, name: 'Ours', editors: 'everyone' });
+    const open = (await until(b, 'jamSong', (m) => m.song.name === 'Ours')).song;
+    assert.ok(!('editors' in open) && open.tracks.length === 1);
+  },
   // ---------- declared differences: each backend's own answer
   'link previews: what each server says for a link with none (DIFFERENT: the room server fetches them)': async (s, D) => {
     const a = await member(s, 'alice');

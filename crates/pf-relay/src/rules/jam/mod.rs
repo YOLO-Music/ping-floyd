@@ -125,6 +125,8 @@ const PIC_MAX: usize = 100_000;
 const NOTE_COST: usize = 100;
 const TICKS_MAX: f64 = HOUR * 300.0 / 6000.0;
 const NOTES_BAD: &str = "A region holds up to 4096 notes: whole ticks, keys 0–127, velocities 1–127.";
+const CLOSED: &str = "Only the song's maker or a room admin can record or edit this song.";
+const LOOP_BARS: f64 = 20000.0;
 /// Changes someone else's lock on a track refuses there.
 const HELD: [&str; 9] = [
     "deltrack", "clip", "copy", "split", "join", "delclip", "dellane", "upload", "midi",
