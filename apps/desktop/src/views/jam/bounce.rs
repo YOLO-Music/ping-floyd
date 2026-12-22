@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::Context;
+use pf_core::jam::files::bounce_dir;
 use pf_core::jam::pass::{BounceJob, bounce_job};
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::synth;
@@ -21,13 +22,16 @@ use crate::jam_export::part;
 /// How long after the last edit a region bounces.
 const WAIT: Duration = Duration::from_millis(1_500);
 
+/// One job for the render thread: its song, the folder it renders into, the job, its plug-in.
+type Job = (String, PathBuf, BounceJob, Option<Rack>);
+
 /// Regions waiting for their bounce, and the newest wait's number (an older wait finds it moved on).
 #[derive(Default)]
 pub(super) struct Bounces {
     pub(super) due: Vec<BounceJob>,
     wait: u64,
     /// The one renderer thread's queue: bounces go up in the order they were asked for.
-    worker: Option<std::sync::mpsc::Sender<(String, BounceJob, Option<Rack>)>>,
+    worker: Option<std::sync::mpsc::Sender<Job>>,
     /// How often its plug-in's sound had changed (`JamStripVm::turns`) at each region's last bounce.
     pub(super) made: std::collections::HashMap<String, u32>,
     /// Regions whose last bounce failed (Retry), and those rendering now.
@@ -92,11 +96,11 @@ impl JamView {
         self.status = Some(format!("Bouncing {} MIDI region(s)…", jobs.len()));
         let worker = self.bounces.worker.get_or_insert_with(|| {
             // each job with its song: a result for a song no longer open is dropped (clip ids are per song)
-            let (tx, rx) = std::sync::mpsc::channel::<(String, BounceJob, Option<Rack>)>();
+            let (tx, rx) = std::sync::mpsc::channel::<Job>();
             let (done_tx, mut done) = tokio::sync::mpsc::unbounded_channel();
             std::thread::spawn(move || {
-                for (song, job, rack) in rx {
-                    let got = render(&dir, &job, rack.as_ref());
+                for (song, folder, job, rack) in rx {
+                    let got = render(&folder, &job, rack.as_ref());
                     let clip = job.clip.clone();
                     match got {
                         Ok((path, end, late)) => {
@@ -160,9 +164,10 @@ impl JamView {
             tx
         });
         let song = self.player.song().to_owned();
+        let folder = bounce_dir(&dir, &self.vm.room, &song);
         for (job, rack) in jobs {
             self.bounces.running.push(job.clip.clone());
-            let _ = worker.send((song.clone(), job, rack));
+            let _ = worker.send((song.clone(), folder.clone(), job, rack));
         }
     }
 
@@ -253,14 +258,17 @@ impl JamView {
     }
 }
 
-/// Renders `job` into `bounces/<clip>-<v>.wav` under `dir`: its path, its length in samples, and whether
-/// its plug-in never finished loading.
-fn render(dir: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBuf, f64, bool), String> {
+/// Tells apart two bounces made within one millisecond.
+static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Renders `job` into a new `<track>_<clip>.<version>.<ms>.wav` in `folder` (`bounce_dir`): its path, its length in
+/// samples, and whether its plug-in never finished loading. Nothing is written over or deleted: an older one may still
+/// wait to upload, which only the core knows.
+fn render(folder: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBuf, f64, bool), String> {
     if job.length > pf_core::jam::rules::HOUR {
         return Err("a region past an hour isn't bounced".into());
     }
-    let folder = dir.join("bounces");
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     // the ids are the room's (numbers or text): each character outside [A-Za-z0-9-] becomes `_`
     let safe = |v: &serde_json::Value| -> String {
         let t = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
@@ -270,7 +278,11 @@ fn render(dir: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBuf, 
             .collect()
     };
     let stem = format!("{}_{}", safe(&job.track), safe(&job.clip));
-    let path = folder.join(format!("{stem}.{}.wav", job.v));
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let n = MADE.fetch_add(1, Relaxed); // two within one millisecond
+    let path = folder.join(format!("{stem}.{}.{ms}-{n}.wav", job.v));
     let length = job.length.max(1.0);
     let (audio, late) = if let Some(rack) = rack {
         let files = folder.join(format!("{stem}.{}.tmp", job.v));
@@ -290,19 +302,10 @@ fn render(dir: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBuf, 
     };
     let frames = audio[0].len();
     let bytes = pf_files::wav_bytes(&audio, pf_files::Depth::Int24, 48_000, &mut || 0.0).map_err(|e| e.to_string())?;
-    // written first, so a failed write leaves the region's older bounce in place; then the older ones go (the
-    // room's copy is in the cache)
     std::fs::write(&path, bytes).map_err(|e| {
         let _ = std::fs::remove_file(&path); // a half-written file
         e.to_string()
     })?;
-    if let Ok(old) = std::fs::read_dir(&folder) {
-        for f in old.flatten() {
-            if f.file_name().to_string_lossy().starts_with(&format!("{stem}.")) && f.path() != path {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
-    }
     Ok((path, frames as f64, late))
 }
 
@@ -325,14 +328,17 @@ mod tests {
             length: 48_000.0,
         };
         let (path, end, _) = render(&dir, &job, None).unwrap();
-        assert_eq!(path, dir.join("bounces").join("1_c____1.3.wav"));
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(path.parent() == Some(&dir) && name.starts_with("1_c____1.3."), "{name}");
         assert_eq!(end, 48_000.0 + synth::TAIL);
         let audio = pf_files::decode_48k(std::fs::read(&path).unwrap(), Some("wav")).unwrap();
         assert_eq!(audio[0].len(), end as usize);
         assert!(audio[0][..24_000].iter().any(|s| s.abs() > 0.05));
-        let again = BounceJob { v: 4.0, ..job };
-        let (newer, ..) = render(&dir, &again, None).unwrap();
-        assert!(!path.exists() && newer.exists(), "only the newest bounce is kept");
+        // ids count from 1 in each song, and a bounce waits in the outbox by its path: none is written over or deleted
+        for v in [3.0, 4.0] {
+            let (next, ..) = render(&dir, &BounceJob { v, ..job.clone() }, None).unwrap();
+            assert!(next != path && next.exists() && path.exists(), "{v}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

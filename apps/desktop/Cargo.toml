@@ -72,6 +72,10 @@ smoke = ["gpui/test-support", "gpui_platform/test-support"]
 [lints]
 workspace = true
 
+[build-dependencies]
+# the exe's icon (MIT; already in the tree through gpui)
+embed-resource = "3"
+
 [dev-dependencies]
 # a real window for the views tests
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "272c7ad7bb4aa21169708ff14cc08f085d72d1af", features = ["test-support"] }

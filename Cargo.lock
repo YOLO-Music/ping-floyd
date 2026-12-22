@@ -4764,6 +4764,7 @@ dependencies = [
  "accesskit",
  "anyhow",
  "base64 0.22.1",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "image",

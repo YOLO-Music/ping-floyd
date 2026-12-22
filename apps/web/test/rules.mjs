@@ -1,5 +1,6 @@
 // The web app's pure rules (no browser): which cue a change asks for, a friend's delay and bars, the jam tip's average.
 // phone.mjs runs them first (`rules(check)`); `node apps/web/test/rules.mjs` runs them alone.
+import { readdirSync, readFileSync } from 'node:fs';
 import { stateCue, blipAllowed, diffVoice } from '../src/cue-rules.js';
 import { delayOf, bars, average } from '../src/delay-math.js';
 import { ride, AUTO } from '../src/autolevel.js';
@@ -7,7 +8,14 @@ import { wanted } from '../src/lite-rules.js';
 import { launchNote } from '../src/whats-new.js';
 import { joined, forgotten } from '../src/room-rules.js';
 
+// ADR-027: a screen arranges the controls in src/ui/, it doesn't build its own. Buttons, chips and text fields are the
+// browser's own elements, styled by class in ui/controls.css and style.css.
+const OWN = [/type="range"/, /class="segment/, /class="switch-row/, /<dialog/];
+const SRC = new URL('../src/', import.meta.url);
+
 export function rules(check) {
+  const built = readdirSync(SRC).filter((f) => f.endsWith('.svelte')).flatMap((f) => OWN.filter((r) => r.test(readFileSync(new URL(f, SRC), 'utf8'))).map((r) => `${f}: ${r.source}`));
+  check('no screen builds its own slider, segments, switch or dialog (ui/ has them)', built.length === 0, built.join(', '));
   const off = { muted: false, deafened: false };
   check('cues: Mute, Unmute, Deafen and Undeafen each ask for their own blip; Deafen wins when both change', stateCue(off, { ...off, muted: true }) === 'mute' && stateCue({ ...off, muted: true }, off) === 'unmute' && stateCue(off, { muted: true, deafened: true }) === 'deafen' && stateCue({ muted: true, deafened: true }, { muted: true, deafened: false }) === 'undeafen' && stateCue(off, off) === null);
   check('cues: none while deafened (Deafen itself excepted) and none with the switch off', !blipAllowed('mute', true, true) && blipAllowed('deafen', true, true) && blipAllowed('undeafen', false, true) && !blipAllowed('mute', false, false));

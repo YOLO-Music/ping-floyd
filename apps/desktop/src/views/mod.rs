@@ -228,11 +228,14 @@ pub(super) fn pal() -> crate::palette::Palette {
 type Then = Box<dyn FnOnce(&mut Shell, &mut Context<Shell>)>;
 
 /// A question waiting for Yes.
+#[allow(clippy::struct_excessive_bools)] // one question's flags
 struct Confirm {
     text: String,
     yes: &'static str,
     /// The other button (Cancel unless the question is a choice between two things to do).
     no: &'static str,
+    /// Its "yes" loses nothing: not red.
+    calm: bool,
     then: Then,
     focus: FocusHandle,
     focused: bool,
