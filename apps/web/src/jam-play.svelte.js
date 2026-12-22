@@ -1,7 +1,7 @@
-// The open song's mix on Web Audio (the browser views and listens only, #1134): pf-core says what plays (`jamPlan`:
+// The open song's mix on Web Audio (#1134): pf-core says what plays (`jamPlan`:
 // pieces with their windows, gain and fades, in samples at 48 kHz); this downloads and decodes the takes, lays them on one
 // context and keeps the playhead, the loop and the click. Solo, loop and click are your own; gain, pan and mute are the
-// song's. No recording, no editing.
+// song's. A take (record.svelte.js) plays along through `playTake`. No editing.
 import { jamPlan } from './pkg/pf_wasm.js';
 import { put } from './core.svelte.js';
 import { takeSeconds } from './take-length.js';
@@ -16,7 +16,7 @@ const LEAD = 2.5;
 // a `jam:<song>@<bar>` chat link waiting for its song to open (Song.svelte seeks to the bar)
 export const want = $state({ id: '', bar: 0 });
 /** `loop` is in seconds (whole bars), `decoded` counts takes as they arrive (the waveforms redraw). */
-export const player = $state({ song: null, playing: false, pos: 0, len: 0, loading: false, error: '', loopOn: false, loop: null, click: false, solo: {}, decoded: 0 });
+export const player = $state({ song: null, playing: false, pos: 0, len: 0, loading: false, error: '', loopOn: false, loop: null, click: false, solo: {}, decoded: 0, take: false });
 
 let ctx = null;
 let buffers = new Map(); // blob id -> AudioBuffer, for the open song
@@ -101,18 +101,23 @@ export function use(song, blobUrl) {
   player.len = lengthOf(plan);
   if (player.pos > end()) player.pos = 0;
   load()
-    .then(() => player.playing && restart(here())) // an edit or a new take while playing: the mix follows
+    .then(() => player.playing && !player.take && restart(here())) // an edit or a new take while playing: the mix follows (after your own take)
     .catch(() => {}); // Play says what went wrong
 }
 
+let takeStop = () => Promise.resolve();
+export const beforeRelease = (f) => (takeStop = f);
 export function release() {
+  const c = ctx;
+  const done = takeStop(); // a take under way flushes on this context before it closes
   forget();
   player.song = null;
-  ctx?.close().catch(() => {});
   ctx = null;
+  done.finally(() => c?.close().catch(() => {}));
 }
 
 export function setLoop(from, to, on = true) {
+  if (player.take) return; // a take keeps the timeline it began on
   if (on && player.loopOn && player.loop?.[0] === from && player.loop[1] === to) return; // a drag within a bar
   const at = here();
   player.loop = [from, to];
@@ -128,18 +133,21 @@ export function toggleLoop() {
 }
 
 export function toggleClick() {
+  if (player.take) return;
   player.click = !player.click;
   if (player.playing) restart(here());
 }
 
 export function toggleSolo(id) {
+  if (player.take) return;
   player.solo = { ...player.solo, [id]: !player.solo[id] };
   if (player.playing) restart(here());
 }
 
+export const audio = () => context();
 function context() {
   if (ctx) return ctx;
-  const c = new AudioContext();
+  const c = new AudioContext({ sampleRate: RATE }); // takes are recorded on it, at the room's rate
   // the output picked in the mixer plays the song too; a browser that can't choose keeps its default
   if (localStorage.outId) c.setSinkId?.(localStorage.outId).catch(() => {});
   c.onerror = () => {
@@ -232,7 +240,8 @@ function schedule(from, to, at) {
   });
   if (!player.click) return;
   const beat = spb / beats;
-  for (let n = Math.ceil(from / beat - 1e-6); n * beat < Math.min(to, end()) - 1e-6; n++) {
+  // a take's metronome goes on past the song's end (as long as one take can be)
+  for (let n = Math.ceil(from / beat - 1e-6); n * beat < Math.min(to, player.take ? from + 400 : end()) - 1e-6; n++) {
     const osc = new OscillatorNode(ctx, { frequency: n % beats ? 1000 : 1500 });
     const g = new GainNode(ctx, { gain: 0 });
     const when = Math.max(at, t0 + n * beat);
@@ -249,7 +258,7 @@ function schedule(from, to, at) {
 function here() {
   if (!player.playing || !ctx) return player.pos;
   const pass = passes.findLast((p) => p.at <= ctx.currentTime) ?? passes[0];
-  return pass ? Math.max(0, Math.min(end(), ctx.currentTime - pass.t0)) : player.pos;
+  return pass ? Math.max(0, Math.min(player.take ? Infinity : end(), ctx.currentTime - pass.t0)) : player.pos;
 }
 
 /** The next passes are laid before this one ends, so the loop has no gap; true if it had to start over. */
@@ -270,7 +279,7 @@ function lay() {
 function tick() {
   if (lay()) return;
   player.pos = here();
-  if (next === null && player.pos >= end()) return stop(); // the end: back to the start
+  if (next === null && !player.take && player.pos >= end()) return stop(); // the end: back to the start
   frame = requestAnimationFrame(tick);
 }
 
@@ -286,9 +295,9 @@ function halt() {
   next = null;
 }
 
-function restart(from = player.pos) {
+function restart(from = player.pos, lead = 0) {
   halt();
-  const at = ctx.currentTime + 0.05;
+  const at = ctx.currentTime + 0.05 + lead;
   const loop = looping(from);
   schedule(from, loop ? loop[1] : Infinity, at);
   next = loop ? at + loop[1] - from : null;
@@ -318,23 +327,52 @@ export async function play() {
   restart();
 }
 
+/** For a take (the context is running): the song from `from` s after `lead` s of the click alone, clicking from
+ *  `countFrom` up to the record point. The context time of the song's 0. */
+export async function playTake(from, lead, countFrom, point) {
+  const mine = gen;
+  await load();
+  if (mine !== gen) throw new Error('The song was closed.');
+  player.take = true;
+  player.playing = true;
+  player.pos = from;
+  restart(from, lead);
+  const { t0 } = passes[0];
+  const beat = spb / beats;
+  for (let n = Math.round(countFrom / beat); n * beat < point - 1e-6; n++) {
+    if (player.click && n * beat >= from - 1e-6) continue; // the metronome has that one
+    const osc = new OscillatorNode(ctx, { frequency: ((n % beats) + beats) % beats ? 1000 : 1500 });
+    const g = new GainNode(ctx, { gain: 0 });
+    g.gain.setValueAtTime(0.25, t0 + n * beat);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + n * beat + 0.04);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(t0 + n * beat);
+    osc.stop(t0 + n * beat + 0.05);
+    sources.push(osc);
+  }
+  return t0;
+}
+
 export function pause() {
   if (player.loading) return void (press++, (player.loading = false)); // not playing yet: it mustn't start (the takes still load)
   if (!player.playing) return;
   player.pos = here();
   halt();
   player.playing = false;
+  player.take = false;
 }
 
 /** Stop and (unless `rewind` is false) rewind. */
 export function stop(rewind = true) {
   halt();
   player.playing = false;
+  player.take = false;
   player.loading = false;
   if (rewind) player.pos = 0;
 }
 
 export function seek(seconds) {
+  if (player.take) return;
   player.pos = Math.max(0, seconds);
   if (player.playing) restart();
 }
