@@ -8,7 +8,7 @@ use super::device::{is_cable, is_driver, is_interface};
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceGroup {
     pub heading: String,
-    /// Virtual cables: folded unless the one in use is among them.
+    /// Virtual cables and other software: folded unless the one in use, or the system's default, is among them.
     pub virtual_: bool,
     pub rows: Vec<DeviceRow>,
 }
@@ -61,6 +61,11 @@ fn unnumbered(k: &str) -> &str {
         .map_or(k, |(_, rest)| rest)
 }
 
+/// Software posing as a device: a cable, or a mixer ("… Virtual Audio Device").
+fn is_software(name: &str) -> bool {
+    is_cable(name) || name.to_lowercase().contains("virtual audio device")
+}
+
 /// The last input of a pair the name says (`Quad Cortex (5+6)`, `Analogue 1 + 2`): 6, 2.
 fn pair_end(name: &str) -> Option<u16> {
     let n = name.replace(' ', "");
@@ -97,14 +102,15 @@ pub fn device_groups(list: &[DeviceChoiceVm], inputs: bool) -> Vec<DeviceGroup> 
             _ => groups.push((k, &d.name, vec![d])),
         }
     }
+    let keys: Vec<String> = groups.iter().map(|g| g.0.clone()).collect();
     let mut out: Vec<(u8, DeviceGroup)> = (groups.into_iter())
-        .map(|(_, heading, mut devices)| {
+        .map(|(k, heading, mut devices)| {
             let driver = devices.iter().find(|d| is_driver(&d.id)).map(|d| d.inputs);
             if let Some(most) = driver.filter(|_| inputs) {
                 devices.retain(|d| is_driver(&d.id) || d.picked || pair_end(&d.name).is_none_or(|end| end > most));
             }
             devices.sort_by(|a, b| (!is_driver(&a.id), &a.name, &a.id).cmp(&(!is_driver(&b.id), &b.name, &b.id)));
-            let virtual_ = devices.iter().all(|d| is_cable(&d.name));
+            let virtual_ = devices.iter().all(|d| is_software(&d.name) && !d.default);
             let interface = driver.is_some() || devices.iter().any(|d| is_interface(&d.name));
             let class = match (devices.iter().any(|d| d.picked), virtual_, interface) {
                 (true, ..) => 0,
@@ -113,7 +119,9 @@ pub fn device_groups(list: &[DeviceChoiceVm], inputs: bool) -> Vec<DeviceGroup> 
                 _ => 2,
             };
             let rows = (devices.iter()).map(|d| row(d, heading, inputs, list)).collect();
-            let heading = heading.to_owned();
+            // Windows' number stays only where it tells two of one model apart
+            let alone = keys.iter().filter(|o| unnumbered(o) == unnumbered(&k)).count() == 1;
+            let heading = if alone { unnumbered(heading) } else { heading }.to_owned();
             (
                 class,
                 DeviceGroup {
@@ -268,6 +276,24 @@ mod tests {
         let first = &device_groups(&list, true)[0];
         let ids: Vec<_> = first.rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["asio:Northwind USB ASIO", "w2", "w3"]);
+    }
+
+    #[test]
+    fn software_goes_last_unless_its_the_default_and_a_lone_device_has_no_number() {
+        let mut list = vec![
+            d("m", "Tone - Microphone (Contoso Tone Virtual Audio Device)", 2),
+            d("h", "Microphone (3- Zephyr Headset)", 2),
+        ];
+        let groups = device_groups(&list, true);
+        assert_eq!(
+            headings(&groups),
+            ["Zephyr Headset", "Contoso Tone Virtual Audio Device"]
+        );
+        assert_eq!(groups[0].rows[0].name, "Microphone");
+        assert!(groups[1].virtual_);
+        list[0].default = true;
+        let groups = device_groups(&list, true);
+        assert!(groups.iter().all(|g| !g.virtual_), "the default is never folded away");
     }
 
     #[test]
