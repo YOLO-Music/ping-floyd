@@ -142,6 +142,8 @@ pub enum JamCmd {
         beats: Option<u32>,
     },
     Dup(String),
+    /// A copy of a track of the open song (#667), made by the room: not undoable, delete it instead.
+    DupTrack(Value),
     Delete(String),
     /// One edit on the open song: today's op without `t` and `song` (`{do:'clip', track, clip, start}`).
     Op(Value),
@@ -955,6 +957,15 @@ impl JamState {
                 self.direct(m, now, &mut fx);
             }
             JamCmd::Dup(song) => self.direct(json!({ "t": "jam", "do": "dupsong", "song": song }), now, &mut fx),
+            JamCmd::DupTrack(track) => {
+                if let Some(song) = self.open.as_ref().map(|o| o.id.clone()) {
+                    self.direct(
+                        json!({ "t": "jam", "do": "duptrack", "song": song, "track": track }),
+                        now,
+                        &mut fx,
+                    );
+                }
+            }
             JamCmd::Delete(song) => self.direct(json!({ "t": "jam", "do": "delsong", "song": song }), now, &mut fx),
             JamCmd::Op(op) => self.edit(&[op], now),
             JamCmd::Ops(ops) => self.edit(&ops, now),

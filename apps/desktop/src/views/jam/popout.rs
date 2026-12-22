@@ -325,6 +325,7 @@ mod tests {
             .update(cx, |s, _, cx| {
                 s.chat = std::rc::Rc::new(pf_core::ChatVm {
                     channels: vec![pf_core::ChannelVm {
+                        was: None,
                         name: "general".into(),
                         unread: 1,
                         topic: String::new(),

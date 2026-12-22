@@ -361,6 +361,18 @@ impl Shell {
         let selected = self.channel;
         let picked = self.channel_shown().then_some(selected);
         let rows = self.chat.channels.iter().enumerate().map(|(i, c)| {
+            if let Some(field) = self.renaming(false, &c.name) {
+                return div()
+                    .id(("channel", i))
+                    .flex()
+                    .items_center()
+                    .gap(gpui::rems(6. / 16.))
+                    .px_2()
+                    .py(gpui::rems(5. / 16.))
+                    .child(icon("hash", 18., rgb(pal().muted)))
+                    .child(field.element())
+                    .into_any_element();
+            }
             let n = vm.channels.get(&c.name);
             let unread = n.is_some_and(pf_core::notify::ChannelNotifyVm::looks_unread);
             let muted = n.is_some_and(|n| n.muted.is_some());
@@ -421,6 +433,7 @@ impl Shell {
                     gpui::MouseButton::Right,
                     cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| s.channel_menu(&name, e.position, w, cx)),
                 )
+                .into_any_element()
         });
         focus_ring(
             div()
@@ -483,6 +496,13 @@ impl Shell {
             .collect();
         items.push(MenuItem::sub("Notifications", levels).hint(level.name()));
         items.push(self.mute_item(&url, Some(channel), cx));
+        if self.am_admin() {
+            let (t, c) = (cx.weak_entity(), channel.to_owned());
+            items.push(MenuItem::new("Rename channel", move |w, cx| {
+                t.update(cx, |s, cx| s.start_channel_rename(false, c.clone(), w, cx))
+                    .ok();
+            }));
+        }
         self.open_menu(format!("#{channel}"), at, items, w, cx);
     }
 
@@ -1116,6 +1136,7 @@ mod shown_tests {
                 assert!(s.channel_shown(), "a channel gone to during the call");
                 // a #channel link clicked in a DM or a song's chat (#1399)
                 let channel = |name: &str| pf_core::ChannelVm {
+                    was: None,
                     name: name.into(),
                     topic: String::new(),
                     messages: Vec::new(),

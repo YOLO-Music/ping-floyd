@@ -327,6 +327,7 @@ impl Shell {
         let rooms: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
         let titles: Vec<String> = rooms.iter().map(|r| self.saved.title(r)).collect();
         let icons = rail_icons(&titles);
+        let titles: Vec<String> = rooms.iter().map(|r| self.saved.title_at(r)).collect();
         let here = self.current.as_deref().map(room_id);
         let p = pal();
         let mut rail = div()
