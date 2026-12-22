@@ -1572,7 +1572,7 @@ impl Mutes {
                 let mut old = std::mem::take(&mut self.strips);
                 for new in strips {
                     let was = old.iter().position(|(id, _)| *id == new.id);
-                    let cut = was.map(|j| old.remove(j).1).unwrap_or_default();
+                    let cut = was.map_or_default(|j| old.remove(j).1);
                     cut.store(off(&new.mix), Relaxed);
                     self.strips.push((new.id, cut));
                 }

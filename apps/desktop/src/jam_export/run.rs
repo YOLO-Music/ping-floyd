@@ -449,8 +449,8 @@ mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            let mut hold = std::fs::OpenOptions::new();
-            let held = (hold
+            let mut open = std::fs::OpenOptions::new();
+            let scanner = (open
                 .write(true)
                 .create(true)
                 .share_mode(0)
@@ -459,7 +459,7 @@ mod tests {
             let dir = running.dir.clone();
             drop(running);
             assert!(dir.exists() && dir.with_extension("lock").exists());
-            drop(held);
+            drop(scanner);
             clear_scratch(&jam);
         }
         #[cfg(not(windows))]

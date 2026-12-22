@@ -1714,7 +1714,7 @@ impl Mixer {
             ..o.clone()
         };
         if want.as_ref().map(alone) == self.device.asked.as_ref().map(alone) {
-            let id = want.as_ref().map(|o| o.id.clone()).unwrap_or_default();
+            let id = want.as_ref().map_or_default(|o| o.id.clone());
             match &mut self.device.asked {
                 Some(o) if o.id.is_empty() => o.id = id, // opened by its name, before it was listed
                 Some(o) if o.id != id => return self.open_anew(want),

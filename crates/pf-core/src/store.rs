@@ -27,7 +27,6 @@ const GHOST: Duration = Duration::from_secs(20);
 
 /// How long a room may take to show us in a jam voice we joined (today's 5 s).
 const JAM_VOICE: Duration = Duration::from_secs(5);
-/// How long a jam voice may take to show us in the roster (today's 5 s). const JAM_VOICE: Duration = Duration::from_secs(5);
 /// A quiet connection isn't dropped as idle.
 const PING: Duration = Duration::from_secs(30);
 /// Where a chat file ask's `req` counts from: far above the jam room's, which counts the same socket's `jamTicket`s.
