@@ -216,6 +216,15 @@ impl<const N: usize> Ring<N> {
     }
 }
 
+impl Shared {
+    /// Ends `mark` ([`Self::loading`] or [`Self::slow`]). It beats first: the last beat is as old as the work was
+    /// long, and the watchdog, seeing no mark, would take a long one for a hang (#1396).
+    pub(crate) fn unmark(&self, mark: &AtomicU32) {
+        self.beat.fetch_add(1, Relaxed);
+        mark.store(0, Release);
+    }
+}
+
 impl SharedMeters {
     /// Adds a strip's levels read from pf-audio (which starts its peaks over on each read).
     pub(crate) fn put_strip(&self, strip: usize, level: Level) {
