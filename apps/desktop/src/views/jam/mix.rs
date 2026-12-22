@@ -650,7 +650,7 @@ impl JamView {
         let text = crate::views::ears::db_text(vol as f32);
         let meter = self.mix.meters.get(n).cloned().unwrap_or_default();
         let Some((i, track)) = found else { return col };
-        let (mute, solo) = self.track_lamps(&track, ("jam-mix-mute", "jam-mix-solo"), i, cx);
+        let (mute, solo) = self.track_lamps(&track, ("jam-mix-mute", "jam-mix-solo"), ("Mute", "Solo"), i, cx);
         let pan = {
             let (me, t) = (cx.weak_entity(), track.clone());
             crate::mixer::knob::knob(
@@ -727,6 +727,7 @@ impl JamView {
             )
             .child(
                 foot(true)
+                    .h_auto()
                     .child(div().flex().child(fader_value(text)))
                     .child(div().flex().gap_1().child(mute).child(solo))
                     .child(plate(r.name.clone(), color)),
@@ -764,10 +765,13 @@ impl JamView {
         let Some(name) = &slot.name else {
             return line
                 .child(
-                    btn(("jam-ins-add", id), "+", &slot.label)
+                    btn(("jam-ins-add", id), "", &slot.label)
                         .flex_1()
                         .justify_center()
-                        .text_color(rgb(pal().muted))
+                        .bg(gpui::transparent_black())
+                        .border_1()
+                        .border_color(look::tint(pal().muted, 0.35))
+                        .child(icon("plus", 12., rgb(pal().muted)))
                         .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
                             let items = s.plugin_items("", Some(at), cx);
                             s.open_menu("Add an insert", e.position(), items, w, cx);

@@ -3132,6 +3132,7 @@ impl JamView {
         &self,
         t: &model::Track,
         (m_id, s_id): (&'static str, &'static str),
+        (m_text, s_text): (&'static str, &'static str),
         i: usize,
         cx: &mut Context<Self>,
     ) -> (gpui::Stateful<gpui::Div>, gpui::Stateful<gpui::Div>) {
@@ -3139,7 +3140,7 @@ impl JamView {
         let mute = lamp(
             (m_id, i),
             format!("Mute {} for everyone", t.name),
-            "M",
+            m_text,
             t.mute,
             LED_AMBER,
         )
@@ -3150,7 +3151,7 @@ impl JamView {
         let solo = lamp(
             (s_id, i),
             format!("Solo {} (only you hear it)", t.name),
-            "S",
+            s_text,
             self.solo.contains(&key),
             pal().accent,
         )
@@ -3185,7 +3186,7 @@ impl JamView {
             if top + r.h < 0. || top > view_h {
                 continue;
             }
-            let (mute, solo) = self.track_lamps(t, ("jam-mute", "jam-solo"), i, cx);
+            let (mute, solo) = self.track_lamps(t, ("jam-mute", "jam-solo"), ("M", "S"), i, cx);
             let mute = mute.flex_none().w(u(24.)).h(u(22.));
             let solo = solo.flex_none().w(u(24.)).h(u(22.));
             let db = volume_db(t);
@@ -3380,7 +3381,7 @@ impl JamView {
                         div()
                             .flex()
                             .flex_none()
-                            .h(u(28.))
+                            .h(u(26.))
                             .items_center()
                             .gap(u(4.))
                             .child(volume)
@@ -3407,7 +3408,8 @@ impl JamView {
                     .h(u(r.base))
                     .flex()
                     .gap_2()
-                    .p_1()
+                    .px_1()
+                    .py(u(2.))
                     .overflow_hidden()
                     .border_b_1()
                     .border_color(rgb(pal().row))
