@@ -1,6 +1,7 @@
 //! The ADR-020 dependency rule (plus ADR-010: only `pf-desktop` reaches `gpui`, and ADR-051: where `unsafe_code` may
 //! be allowed). Fails on an edge between our crates the rule doesn't allow, and on a source file over 1,000 lines
 //! (ADR-027).
+use std::collections::BTreeSet;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
@@ -59,35 +60,7 @@ const MAX_LINES: usize = 1_000;
 /// Files still over it (#1452), each with why. One that fits again, or is gone, fails the check until it's taken off.
 const LONG_FILES: &[(&str, &str)] = &[
     (
-        "apps/desktop/src/views/chat.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/files.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
         "apps/desktop/src/views/join.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/notify/mod.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/settings.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/share.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/shortcuts.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/widgets/editor.rs",
         "#1452: a UI file, split after its controls move to the library",
     ),
     (
@@ -100,14 +73,96 @@ const LONG_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The controls `widgets/` has: a view arranges them and doesn't build its own (ADR-027).
+const CONTROL_ROLES: [&str; 7] = [
+    "Button",
+    "Switch",
+    "RadioButton",
+    "CheckBox",
+    "Slider",
+    "Tab",
+    "MenuItem",
+];
+
+/// How many each view still builds by hand: rows, tiles and lamps with a face of their own. More fails; a file with
+/// none left comes off. The jam room is exempt as a whole while its files are being split (#1452).
+const OWN_CONTROLS: &[(&str, usize)] = &[
+    ("apps/desktop/src/mixer/friends.rs", 1),
+    ("apps/desktop/src/mixer/rows.rs", 4),
+    ("apps/desktop/src/mixer/settings.rs", 3),
+    ("apps/desktop/src/mixer/slots.rs", 3),
+    ("apps/desktop/src/mixer/song.rs", 2),
+    ("apps/desktop/src/mixer/strip.rs", 2),
+    ("apps/desktop/src/views/call_view/mod.rs", 5),
+    ("apps/desktop/src/views/chat.rs", 4),
+    ("apps/desktop/src/views/chat/row.rs", 4),
+    ("apps/desktop/src/views/events.rs", 3),
+    ("apps/desktop/src/views/find.rs", 2),
+    ("apps/desktop/src/views/frame.rs", 1),
+    ("apps/desktop/src/views/inbox.rs", 2),
+    ("apps/desktop/src/views/ingame.rs", 1),
+    ("apps/desktop/src/views/join.rs", 3),
+    ("apps/desktop/src/views/notify/channels.rs", 1),
+    ("apps/desktop/src/views/notify/mod.rs", 2),
+    ("apps/desktop/src/views/people.rs", 5),
+    ("apps/desktop/src/views/player.rs", 3),
+    ("apps/desktop/src/views/profile.rs", 2),
+    ("apps/desktop/src/views/rail.rs", 2),
+    ("apps/desktop/src/views/rich.rs", 1),
+    ("apps/desktop/src/views/saved.rs", 1),
+    ("apps/desktop/src/views/settings/app.rs", 2),
+    ("apps/desktop/src/views/share.rs", 2),
+    ("apps/desktop/src/views/shortcuts.rs", 1),
+    ("apps/desktop/src/views/stickers.rs", 1), // a sticker to send, as the GIF beside it
+    ("apps/desktop/src/views/viewer.rs", 1),
+];
+
+fn bad_controls(sources: &[(String, String)], own: &[(&str, usize)]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut found = BTreeSet::new();
+    for (path, source) in sources {
+        let view = path.starts_with("apps/desktop/src/views/") || path.starts_with("apps/desktop/src/mixer/");
+        if !view || path.starts_with("apps/desktop/src/views/jam/") || !limited(path, source) {
+            continue;
+        }
+        let n: usize = beside_tests(source)
+            .iter()
+            .map(|l| {
+                CONTROL_ROLES
+                    .iter()
+                    .filter(|r| l.contains(&format!(".role(Role::{r})")))
+                    .count()
+            })
+            .sum();
+        if n == 0 {
+            continue;
+        }
+        found.insert(path.as_str());
+        let allowed = own.iter().find(|(p, _)| p == path).map_or(0, |(_, n)| *n);
+        if n > allowed {
+            bad.push(format!(
+                "{path}: builds {n} clickable controls of its own, {allowed} listed: use widgets/, or list it in \
+                 depcheck's OWN_CONTROLS"
+            ));
+        }
+    }
+    let gone = own.iter().filter(|(p, _)| !found.contains(p));
+    bad.extend(gone.map(|(p, _)| format!("{p}: builds no control of its own: take it off OWN_CONTROLS")));
+    bad
+}
+
 /// What `source` has beside its `#[cfg(test)]` modules (rustfmt's layout: a module ends at its own indent's `}`).
 fn lines_beside_tests(source: &str) -> usize {
+    beside_tests(source).len()
+}
+
+fn beside_tests(source: &str) -> Vec<&str> {
     let lines: Vec<&str> = source.lines().collect();
-    let (mut count, mut i) = (0, 0);
+    let (mut out, mut i) = (Vec::new(), 0);
     while let Some(line) = lines.get(i) {
         i += 1;
         if line.trim() != "#[cfg(test)]" {
-            count += 1;
+            out.push(*line);
             continue;
         }
         let mut item = i;
@@ -120,7 +175,7 @@ fn lines_beside_tests(source: &str) -> usize {
         let head = lines.get(item).copied().unwrap_or_default();
         let code = head.trim_start();
         if !(code.starts_with("mod ") || code.starts_with("pub") && code.contains(" mod ")) {
-            count += 1;
+            out.push(*line);
             continue;
         }
         let end = format!("{}}}", &head[..head.len() - code.len()]);
@@ -134,7 +189,7 @@ fn lines_beside_tests(source: &str) -> usize {
             item + 1
         };
     }
-    count
+    out
 }
 
 /// Whether a repo path is a source file the limit is for: not tests (a `tests/` or `test/` folder, or a test module's own file,
@@ -313,7 +368,9 @@ fn main() -> Result<()> {
             bad.push(format!("{name} allows unsafe_code (ADR-051)"));
         }
     }
-    bad.extend(bad_sizes(&sources()?, LONG_FILES));
+    let sources = sources()?;
+    bad.extend(bad_sizes(&sources, LONG_FILES));
+    bad.extend(bad_controls(&sources, OWN_CONTROLS));
     if !bad.is_empty() {
         bail!("architecture rule broken:\n{}", bad.join("\n"));
     }
@@ -366,6 +423,16 @@ mod tests {
         );
         // a test-only function is not a module
         assert_eq!(lines_beside_tests("#[cfg(test)]\nfn f() {}\n"), 2);
+    }
+
+    #[test]
+    fn a_view_that_builds_another_control_of_its_own_is_said() {
+        let path = "apps/desktop/src/views/x.rs";
+        let file = |t: &str| vec![(path.to_string(), t.to_string())];
+        let two = ".role(Role::Button)\n.role(Role::Switch)\n#[cfg(test)]\nmod t {\n.role(Role::Tab)\n}\n";
+        assert_eq!(bad_controls(&file(two), &[(path, 2)]), Vec::<String>::new());
+        assert_eq!(bad_controls(&file(two), &[(path, 1)]).len(), 1);
+        assert_eq!(bad_controls(&file("fn f() {}\n"), &[(path, 1)]).len(), 1);
     }
 
     #[test]

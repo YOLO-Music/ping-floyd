@@ -132,7 +132,8 @@ impl JamView {
                 .hint(keymap::hint(cx, Do::Delete))
                 .danger(),
         ];
-        let to = self.track_subs(cx);
+        let mut to = self.track_subs(cx);
+        to.extend(self.upload_dry_item(cx));
         items.splice(items.len() - 1..items.len() - 1, to);
         items
     }
