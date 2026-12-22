@@ -30,9 +30,8 @@ struct Known {
     rev: u64,
     /// Of its text, to see whether ours says more.
     hash: String,
-    /// The times of its first and last message (1 and 0: none).
-    from: u64,
-    to: u64,
+    /// Its messages.
+    lines: usize,
 }
 
 /// `inboxSync:<user>`, kept beside the history: lost together, all of it is fetched again.
@@ -46,8 +45,8 @@ struct Book {
 
 #[derive(Default)]
 pub(super) struct Dms {
-    /// The server keeps them (its settings answers say so).
-    pub(super) kept: bool,
+    /// Whether the server keeps them, as its settings answers say; `None`: no answer yet this run.
+    pub(super) kept: Option<bool>,
     /// The inbox asked at least once this run.
     on: bool,
     /// Ticks until the next upload.
@@ -64,12 +63,15 @@ pub(super) struct Dms {
     evicted: BTreeMap<String, u64>,
 }
 
+fn hash(text: &str) -> String {
+    seal::B64.encode(Sha256::digest(text))
+}
+
 fn known(rev: u64, s: &Shared, text: &str) -> Known {
     Known {
         rev,
-        hash: seal::B64.encode(Sha256::digest(text)),
-        from: s.lines.first().map_or(1, |l| l.t),
-        to: s.lines.last().map_or(0, |l| l.t),
+        hash: hash(text),
+        lines: s.lines.len(),
     }
 }
 
@@ -87,7 +89,12 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     fn dms_of(&self) -> Option<(String, String)> {
         let st = &self.api.st;
         let user = st.get("accountUser").filter(|u| !u.is_empty())?;
-        (self.dms.kept && self.dms.on).then_some((user, st.get("accountKey")?))
+        self.dms_here().then_some((user, st.get("accountKey")?))
+    }
+
+    /// The server keeps them, and there's an inbox here to keep them too (the web app has none).
+    pub(super) fn dms_here(&self) -> bool {
+        self.dms.kept == Some(true) && self.dms.on
     }
 
     fn book(&self, user: &str) -> Book {
@@ -123,8 +130,14 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         }
         self.dms.wait = self.dms.wait.saturating_sub(1);
         if self.dms.wait == 0 {
+            if self.dms.on && !self.dms_server().await {
+                self.dms.wait = RETRY_TICKS;
+                return;
+            }
+            let busy = (self.vm.signed_in.as_ref()).is_some_and(|s| s.dms == DmSync::Busy);
             if self.dms.fetched
                 && !asked
+                && !busy
                 && let Some((user, key)) = self.dms_of()
                 && self.dms_wanted(&user, &key).0.is_empty()
             {
@@ -138,45 +151,68 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             }
         } else if asked && let Some((user, key)) = self.dms_of() {
             // offline: the next round brings them
-            let _ = self.dms_fetch(&user, Some(&key), false).await;
+            if let Err(Fail::Refused { .. }) = self.dms_fetch(&user, Some(&key)).await {
+                self.dms_said(DmSync::Busy);
+            }
+        }
+    }
+
+    /// Started offline: who this is, and whether the server keeps them, asked until it answers.
+    async fn dms_server(&mut self) -> bool {
+        if self.api.st.get("accountUser").is_none() {
+            let Ok(me) = self.call::<api::Refresh>("refresh", json!({})).await else {
+                return false;
+            };
+            self.this_is(me);
+        }
+        self.dms.kept.is_some() || self.settings(json!({})).await.is_ok()
+    }
+
+    fn dms_said(&mut self, now: DmSync) {
+        if let Some(s) = &mut self.vm.signed_in {
+            s.dms = now;
         }
     }
 
     /// Fetches, then sends what this device has more of. `None`: not to be synced.
     async fn dms_sync(&mut self) -> Option<Result<bool, Fail>> {
         let (user, key) = self.dms_of()?;
-        let done = match self.dms_fetch(&user, Some(&key), false).await {
+        let done = match self.dms_fetch(&user, Some(&key)).await {
             Ok(()) => self.dms_send(&user, &key).await,
             Err(e) => Err(e),
         };
-        if let (Ok(all), Some(s)) = (&done, &mut self.vm.signed_in) {
-            s.dms = if *all { DmSync::Synced } else { DmSync::Full };
+        match &done {
+            Ok(true) => self.dms_said(DmSync::Synced),
+            Ok(false) => self.dms_said(DmSync::Full),
+            Err(Fail::Refused { .. }) => self.dms_said(DmSync::Busy),
+            Err(_) => {}
         }
         Some(done)
     }
 
     /// Before a new password: all the account holds onto this device. False if some of it isn't.
     pub(super) async fn dms_fetch_all(&mut self, key: Option<&str>) -> bool {
-        if !self.dms.on {
-            return true; // no inbox here to keep them (the web app): the other devices have theirs
-        }
         let Some(user) = self.api.st.get("accountUser") else {
             return false;
         };
-        self.dms_fetch(&user, key, true).await.is_ok() && self.dms.unread.is_empty()
+        self.dms_fetch(&user, key).await.is_ok() && self.dms.unread.is_empty()
     }
 
-    async fn dms_fetch(&mut self, user: &str, key: Option<&str>, all: bool) -> Result<(), Fail> {
-        let mut revs = self.dms.unread.clone();
-        if !all {
+    /// Every row this device hasn't as it is. They come in parts, each kept as it lands: one that fails on a slow link
+    /// goes on from there.
+    async fn dms_fetch(&mut self, user: &str, key: Option<&str>) -> Result<(), Fail> {
+        for _ in 0..REQUESTS {
+            let mut revs = self.dms.unread.clone();
             revs.extend(self.book(user).known.into_iter().map(|(id, k)| (id, k.rev)));
+            let a: api::Dms = self.call("dms", json!({ "known": revs })).await?;
+            let more = a.more && !a.rows.is_empty();
+            self.dms_arrived(user, key, a.rows);
+            if !more {
+                self.dms.fetched = true;
+                return Ok(());
+            }
         }
-        let a: api::Dms = self
-            .call("dms", json!({ "known": if all { BTreeMap::new() } else { revs } }))
-            .await?;
-        self.dms_arrived(user, key, a.rows);
-        self.dms.fetched = true;
-        Ok(())
+        Err(Fail::Offline)
     }
 
     /// Rows from the account: into the inbox, or left alone if they can't be read.
@@ -252,7 +288,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             });
         }
         // the ones with no messages first: they make room, or are a delete or a block
-        wants.sort_by_key(|w| (w.known.to >= w.known.from, std::cmp::Reverse(w.newest)));
+        wants.sort_by_key(|w| (w.known.lines > 0, std::cmp::Reverse(w.newest)));
         (wants, left_out)
     }
 
@@ -303,7 +339,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let book = self.book(user);
         let oldest = (shared::on_device(&self.api.st, user).shared().into_iter())
             .filter_map(|(s, _)| Some((s.lines.last()?.t, seal::dm_id(key, &s.key))))
-            .filter(|(_, id)| *id != w.id && book.known.get(id).is_some_and(|k| k.to >= k.from))
+            .filter(|(_, id)| *id != w.id && book.known.get(id).is_some_and(|k| k.lines > 0))
             .filter(|(_, id)| !self.dms.unread.contains_key(id))
             .min();
         // a new conversation past the server's count isn't short of room
@@ -319,20 +355,22 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         }
     }
 
-    /// Before a sign-out: syncs, then counts the messages that are only on this device; `None`: it has none at all.
+    /// Before a sign-out: syncs, then counts the messages the account isn't known to hold; `None`: this device has none
+    /// at all. A conversation counts as held only if it's there exactly as this device has it, seen just now.
     pub(super) async fn dms_only_here(&mut self, user: &str) -> Option<usize> {
-        let _ = self.dms_sync().await; // what didn't go is counted
-        let st = &self.api.st;
-        let here = shared::on_device(st, user);
         let mut held = BTreeMap::new();
-        if let Some(key) = st.get("accountKey") {
+        if let Some((_, key)) = self.dms_of()
+            && self.dms_fetch(user, Some(&key)).await.is_ok()
+        {
+            let _ = self.dms_send(user, &key).await; // what didn't go is counted
             let book = self.book(user);
-            for (s, _) in here.shared() {
-                if let Some(k) = book.known.get(&seal::dm_id(&key, &s.key)) {
-                    held.insert(s.key, (k.from, k.to));
+            for (s, _) in shared::on_device(&self.api.st, user).shared() {
+                let there = book.known.get(&seal::dm_id(&key, &s.key));
+                if there.is_some_and(|k| k.hash == hash(&s.text())) {
+                    held.insert(s.key, s.lines.len());
                 }
             }
         }
-        here.only_here(&held)
+        shared::on_device(&self.api.st, user).only_here(&held)
     }
 }

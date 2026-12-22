@@ -140,7 +140,10 @@ async fn an_invite_names_a_room_never_an_address_and_answers_come_back_by_who() 
     let (socket, mut net) = FakeSocket::new();
     let (mut core, task) = spawn(socket, TestClock::default());
     tokio::spawn(task);
-    let give = || Command::GiveAccess { who: "a:bob".into() };
+    let give = || Command::GiveAccess {
+        who: "a:bob".into(),
+        later: false,
+    };
     let answer = |error: Option<&str>| Event::InviteAnswer {
         who: "a:bob".into(),
         error: error.map(str::to_owned),

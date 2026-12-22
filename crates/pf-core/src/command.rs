@@ -41,9 +41,12 @@ pub enum Command {
     Leave,
     /// Ask the room for an invite link (`RoomVm::links`): `Event::InviteLink`, or `Event::InviteRefused`.
     InviteLink,
-    /// Give `who` access to this room (`inviting.rs`): `Event::InviteAnswer`.
+    /// Give `who` access to this room (`inviting.rs`): `Event::InviteAnswer`. `later`: leave them an invite too, as they
+    /// aren't online with us.
     GiveAccess {
         who: String,
+        #[serde(default)]
+        later: bool,
     },
     /// Tell the account `who`, in this room too, that it has access to `room`: `Event::InviteAnswer`.
     Invite {
@@ -273,6 +276,11 @@ pub enum Command {
         instruments: Vec<MemberId>,
         /// Friends whose screen share we're receiving.
         shares: Vec<MemberId>,
+    },
+    /// Someone else is signed in on this device now (or nobody): the room is joined again as them, with a new id. The call
+    /// goes on, the direct messages don't. `key`: this device's admin key for the room.
+    Reidentify {
+        key: Option<String>,
     },
     /// The platform's calls answer [`CallEvent::HandOver`](crate::CallEvent::HandOver): what they send from now on is the
     /// new room's.

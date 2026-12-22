@@ -1,0 +1,6 @@
+# Keeps this folder in git, so server/wrangler.toml's assets folder exists on a clean checkout and
+# `cd server && npx wrangler dev` starts (#1059), serving no web app.
+# The old app's `npm run build` fills this folder (and empties it first, this file too).
+# The Rust web app builds into apps/web/dist (`node apps/web/build.mjs`); serve it locally with
+# `npx wrangler dev --assets ../apps/web/dist`.
+# Wrangler never serves or uploads this file.

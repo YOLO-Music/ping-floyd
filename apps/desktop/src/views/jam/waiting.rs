@@ -164,7 +164,9 @@ impl JamView {
         )
         .debug_selector(|| "jam-waiting-later".into())
         .on_click(cx.listener(flip(false)));
-        Some(panel.children(rows).child(div().flex().child(later)))
+        // Not now sits beside the last take, not on a line of its own
+        let rows = div().flex().flex_col().gap_1().min_w_0().children(rows);
+        Some(panel.child(div().flex().items_end().gap_2().child(rows).child(later.flex_none())))
     }
 }
 

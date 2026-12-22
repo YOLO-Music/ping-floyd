@@ -119,7 +119,7 @@
       <div class="tools">
         <div class="jam-voice">
           <button class="chip" aria-pressed={inVoice} title={talking.length ? `In it: ${talking.join(', ')}` : 'Talk while you listen'} onclick={talk}
-            ><Icon name={inVoice ? 'phone-down' : 'volume-2'} /> <span class="label">{inVoice ? 'Leave jam voice' : 'Join jam voice'}</span></button
+            ><Icon name={inVoice ? 'phone-down' : 'volume-2'} /> <span class="label">{inVoice ? 'Leave jam voice' : core.people.elsewhere === `jam:${open.id}` ? 'Join here' : 'Join jam voice'}</span></button
           >
           <span class="hint" class:idle={!talking.length}>{talking.length ? `In it: ${talking.join(', ')}` : 'Talk while you listen'}</span>
         </div>

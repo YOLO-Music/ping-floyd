@@ -50,6 +50,10 @@ const DM_BYTES = 2 * 1024 * 1024, // per account, all its conversations
 // conversations written a day (in memory, as SYNC_WRITES_*, and apart from them: DMs never use up the settings' writes)
 const DM_WRITES_ACCOUNT = 1000,
   DM_WRITES_ALL = 20000;
+// rows read a day for one account's messages (in memory too): a call reads every row's rev, so 500 conversations synced
+// every 5 minutes on three devices, day and night, stay under it (the free plan has 5 million; DM_READS var: tests)
+const DM_READS = 1000000;
+const DM_PART = 256 * 1024; // the most rows' text in one answer: a slow link brings a full account in parts
 const USER = /^[a-z0-9_.-]{3,32}$/;
 const PASSWORD_MIN = 10;
 const SHORT = `A password is ${PASSWORD_MIN} to 256 characters.`;
@@ -242,6 +246,11 @@ const discordOn = (env) => !!((env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRE
 const DISCORD_REDIRECT = (env) => env.DISCORD_REDIRECT ?? 'https://ping.shittydev.com/auth/discord'; // registered 2026-12-15
 // The cookie that carries the web proof from the callback to discord/finish (never in a URL: Chrome flagged the callback, #556)
 const PROOF_COOKIE = (proof, age) => `pf_discord=${proof}; Path=/account/discord/finish; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
+// Which room server a Worker is: the test site's rooms use this same Accounts object (wrangler.next.toml), and an invite
+// left on one (#548) must never show on the other, where the same name is another room.
+export const siteOf = (env) => new URL(DISCORD_REDIRECT(env)).host;
+const WAITING = 20, // invites waiting for an account (#548)
+  WAITING_MS = 30 * 864e5;
 const FLOW = /^[\w-]{22}$/; // b64u of 16 random bytes
 const FLOW_MS = 10 * 60000,
   TICKET_MS = 2 * 60000; // a flow waits for Discord 10 minutes, its result for the app 2
@@ -296,7 +305,8 @@ const ACTIONS = [
   'discord/finish',
   'discord/unlink',
   'identity',
-  'access'
+  'access',
+  'invites'
 ];
 const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
 
@@ -424,6 +434,7 @@ export async function accountHttp(req, env) {
   // the web proof only from the callback's cookie (never the body: no proof in a URL to copy), cleared on use
   const cookie = what === 'discord/finish' && /(?:^|;\s*)pf_discord=([^;]*)/.exec(req.headers.get('Cookie') ?? '');
   if (what === 'discord/finish') body.proof = cookie?.[1];
+  if (what === 'invites') body.site = siteOf(env); // ours to say, never the app's
   try {
     const { status = 200, ...res } = await accounts(env).act(what, body, lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'));
     // Discord sends the browser back to this Worker's callback (the same address unless the Accounts object is another Worker's)
@@ -468,6 +479,7 @@ export class Accounts extends DurableObject {
   declare dailyAll: Times;
   declare dmDaily: Times;
   declare dmDailyAll: Times;
+  declare dmReads: Map<string, { day: number; n: number }>;
   declare busyFlows: Set<string>;
   declare dummy: string;
   declare signer: Promise<any>;
@@ -493,6 +505,7 @@ export class Accounts extends DurableObject {
     if (!this.sql("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'dname'").length) ctx.storage.sql.exec('ALTER TABLE accounts ADD COLUMN dname TEXT');
     ctx.storage.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_discord ON accounts (discord);
       CREATE TABLE IF NOT EXISTS allowed (name TEXT PRIMARY KEY, by TEXT, at INTEGER);
+      CREATE TABLE IF NOT EXISTS waiting (account TEXT, site TEXT, room TEXT, by TEXT, name TEXT, at INTEGER, PRIMARY KEY (account, site, room, by)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, web INTEGER, until INTEGER, done TEXT, proof TEXT, tries INTEGER)`);
   }
   sql(q: string, ...args): any[] {
@@ -505,6 +518,8 @@ export class Accounts extends DurableObject {
       if (body.pass) this.sql('UPDATE accounts SET pass = ?, ksalt = NULL WHERE user = ?', body.pass, body.user);
       if (body.expire) this.sql('UPDATE flows SET until = 0 WHERE id = ?', body.expire); // a Discord flow that ran out
       if (body.stale) this.sql('UPDATE devices SET created = 0 WHERE account = (SELECT id FROM accounts WHERE user = ?)', body.user); // signed in long ago
+      if (body.age) this.sql('UPDATE waiting SET at = at - ? WHERE account = (SELECT id FROM accounts WHERE user = ?)', body.age, body.user); // invites left long ago
+      if (body.site) this.sql('UPDATE waiting SET site = ? WHERE account = (SELECT id FROM accounts WHERE user = ?)', body.site, body.user); // …or on the other site
       if (body.settings) this.sql('UPDATE accounts SET settings = ? WHERE user = ?', JSON.stringify(body.settings), body.user); // an older account's doc
       return {
         ...this.sql('SELECT pass, ksalt, settings, discord, dname FROM accounts WHERE user = ?', body.user)[0],
@@ -671,6 +686,27 @@ export class Accounts extends DurableObject {
     const now = Date.now();
     this.sql('UPDATE devices SET last = ?, expires = ? WHERE hash = ? AND last < ?', now, now + SESSION_MS, me.hash, now - 864e5);
     return { user: me.user, device: me.device, discord: !!me.discord }; // discord: the join card's mark
+  }
+  // ---------- invites waiting for someone who was away (#548)
+  // RPC, from a room of ours only (never a route: act answers what ACTIONS lists), which checked that by may invite there and
+  // gave this account access first. One per sender and room, the oldest give way. An unknown account is nobody's business:
+  // no error. One write, and one for each that gives way.
+  leaveInvite(account: string, { site, room, by, name }: { site: string; room: string; by: string; name: string }) {
+    if (!this.sql('SELECT 1 FROM accounts WHERE id = ?', account).length) return;
+    const now = Date.now();
+    this.sql('INSERT OR REPLACE INTO waiting VALUES (?, ?, ?, ?, ?, ?)', account, site, room, by, name, now);
+    this.sql('DELETE FROM waiting WHERE account = ? AND at <= ?', account, now - WAITING_MS);
+    const over = this.sql('SELECT site, room, by FROM waiting WHERE account = ? ORDER BY at DESC LIMIT -1 OFFSET ?', account, WAITING);
+    for (const w of over) this.sql('DELETE FROM waiting WHERE account = ? AND site = ? AND room = ? AND by = ?', account, w.site, w.room, w.by);
+  }
+  // The ones waiting for me on this site, oldest first; answered: { room, by? }[] that go first, everyone's to that room or
+  // one sender's (accepted, declined or blocked: nobody is told which). Only reading writes nothing.
+  invites(body: Untrusted, ip, me) {
+    const answered = Array.isArray(body.answered) ? body.answered.slice(0, WAITING) : [];
+    for (const a of answered)
+      if (isObj(a) && typeof a.room === 'string')
+        this.sql('DELETE FROM waiting WHERE account = ?1 AND site = ?2 AND room = ?3 AND (?4 IS NULL OR by = ?4)', me.account, body.site, a.room, typeof a.by === 'string' ? a.by : null);
+    return { invites: this.sql('SELECT room, by, name FROM waiting WHERE account = ? AND site = ? AND at > ? ORDER BY at', me.account, body.site, Date.now() - WAITING_MS) };
   }
   // This device (nothing given), another of yours (device: its id), or all of them (all: true)
   logout(body: Untrusted, ip, me) {
@@ -1009,19 +1045,35 @@ export class Accounts extends DurableObject {
 
   // Direct message history. known: { id: rev } this device has; answers the rows that differ. set: { id: { v, base } }
   // (base: the rev it was made from, 0 for a new one): one written since comes back in rows instead (null: gone), for the
-  // device to unite with its own and send again; revs: the ones written; full: the ones there's no room for.
+  // device to unite with its own and send again; revs: the ones written; full: the ones there's no room for. more: rows were
+  // left out of this part: the same question again, with these in known, brings the next.
   dms(body: Untrusted, ip, me) {
-    const at = () => Object.fromEntries(this.sql('SELECT id, rev, size FROM dms WHERE account = ?', me.account).map((r) => [r.id, r]));
-    const row = (id) => this.sql('SELECT v, rev FROM dms WHERE account = ? AND id = ?', me.account, id)[0] ?? null;
+    const today = Math.floor(Date.now() / 864e5);
+    let reads = (this.dmReads ??= new Map()).get(me.account);
+    if (reads?.day !== today) this.dmReads.set(me.account, (reads = { day: today, n: 0 }));
+    if (reads.n >= (Number(this.env.DM_READS) || DM_READS)) return { status: 429, error: SYNC_BUSY };
+    const at = () => {
+      const rows = this.sql('SELECT id, rev, size FROM dms WHERE account = ?', me.account);
+      reads.n += rows.length + 1;
+      return Object.fromEntries(rows.map((r) => [r.id, r]));
+    };
+    let part = 0;
+    // past the part's size, but always one
+    const fits = (size) => !part || part + size <= DM_PART;
+    const row = (id) => {
+      const r = this.sql('SELECT v, rev FROM dms WHERE account = ? AND id = ?', me.account, id)[0] ?? null;
+      reads.n++;
+      part += r?.v.length ?? 0;
+      return r;
+    };
     if (body.set === undefined) {
       const known = isObj(body.known) ? body.known : {};
-      return {
-        rows: Object.fromEntries(
-          Object.values<any>(at())
-            .filter((r) => known[r.id] !== r.rev)
-            .map((r) => [r.id, row(r.id)])
-        )
-      };
+      const out = { rows: {}, more: false };
+      for (const r of Object.values<any>(at()).filter((r) => known[r.id] !== r.rev)) {
+        if (fits(r.size)) out.rows[r.id] = row(r.id);
+        else out.more = true;
+      }
+      return out;
     }
     const set = isObj(body.set) ? Object.entries<any>(body.set) : [];
     if (!set.length || set.length > DM_ROWS || set.some(([id, e]) => !DM_ID.test(id) || !isObj(e) || !Number.isSafeInteger(e.base) || typeof e.v !== 'string' || !sealed(e.v)))
@@ -1038,7 +1090,7 @@ export class Accounts extends DurableObject {
       const v = sealed(e.v)!,
         was = now[id];
       if ((was?.rev ?? 0) !== e.base) {
-        out.rows[id] = row(id);
+        if (fits(was?.size ?? 0)) out.rows[id] = row(id); // else it's asked again
         continue;
       }
       const grown = v.length - (was?.size ?? 0);

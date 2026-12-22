@@ -60,11 +60,13 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 let body = json!({ "user": user.trim(), "code": code, "password": password, "device": self.device });
                 self.password_sign_in("recover", body, &password, Mode::Existing).await;
             }
-            // an answer nobody asked for
+            // an answer nobody asked for, and the two `run` takes itself
             AccountCommand::AddRooms(_)
             | AccountCommand::RemoveSecrets(_)
             | AccountCommand::SignOutUnsaved(_)
-            | AccountCommand::PasswordAnyway(_) => {}
+            | AccountCommand::PasswordAnyway(_)
+            | AccountCommand::LookForInvites
+            | AccountCommand::AnswerInvite { .. } => {}
             AccountCommand::SignOut { everywhere } => self.sign_out(everywhere).await,
             AccountCommand::SignOutDevice(id) => self.sign_out_device(&id).await,
             AccountCommand::Devices => self.devices().await,
@@ -129,12 +131,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let Ok(me) = self.call::<api::Refresh>("refresh", json!({})).await else {
             return;
         };
-        self.paint();
-        self.api.st.set("accountUser", &me.user);
-        if let Some(s) = &mut self.vm.signed_in {
-            s.user = me.user;
-            s.discord = me.discord;
-        }
+        self.this_is(me);
         if self.api.st.unsure() {
             return; // the ticks go on once everything can be read; what's newer waits for the next launch
         }
@@ -150,6 +147,15 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             && self.apply_remote(&remote, false, false).await == Some(true)
         {
             self.event(AccountEvent::SettingsChanged);
+        }
+    }
+
+    pub(super) fn this_is(&mut self, me: api::Refresh) {
+        self.paint();
+        self.api.st.set("accountUser", &me.user);
+        if let Some(s) = &mut self.vm.signed_in {
+            s.user = me.user;
+            s.discord = me.discord;
         }
     }
 
@@ -703,8 +709,16 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 .filter(|_| !current.is_empty())
                 .map(|s| seal::sync_key(current, s))
         });
+        // a wrong password is said first: with no key here it's also what would open the messages
+        if !first
+            && self.dms_here()
+            && let Err(e) = self.call::<Value>("unlock", json!({ "password": current })).await
+        {
+            return self.error(&e);
+        }
         // the server drops its messages with the old key: what's only there comes here first
-        if self.dms.kept && !self.dms_fetch_all(old.as_deref()).await && !self.ask(AccountEvent::AskPasswordDms).await {
+        if self.dms_here() && !self.dms_fetch_all(old.as_deref()).await && !self.ask(AccountEvent::AskPasswordDms).await
+        {
             return;
         }
         self.unite_rooms(&a.settings, self.clock.now_ms());

@@ -70,11 +70,7 @@ pub fn blip(cue: Cue, r: BlipRules) -> Option<Cue> {
 /// and aren't deafened. A ghost (dropped, maybe back in 20 s) hasn't left.
 #[must_use]
 pub fn roster_cues(before: &PeopleVm, after: &PeopleVm, deafened: bool) -> Option<Cue> {
-    let mine = |p: &PeopleVm| match p.members.iter().find(|m| m.is_me).map(|m| &m.voice) {
-        Some(Voice::In(c)) => Some(c.clone()),
-        _ => None,
-    };
-    let (Some(c), Some(c2)) = (mine(before), mine(after)) else {
+    let (Some(c), Some(c2)) = (before.my_voice(), after.my_voice()) else {
         return None;
     };
     if c != c2 || deafened {
@@ -83,7 +79,7 @@ pub fn roster_cues(before: &PeopleVm, after: &PeopleVm, deafened: bool) -> Optio
     let here = |p: &PeopleVm| -> Vec<pf_proto::MemberId> {
         p.members
             .iter()
-            .filter(|m| !m.is_me && m.voice == Voice::In(c.clone()))
+            .filter(|m| !m.is_me && m.voice == Voice::In(c.to_owned()))
             .map(|m| m.id.clone())
             .collect()
     };

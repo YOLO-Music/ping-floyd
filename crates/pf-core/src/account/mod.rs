@@ -15,11 +15,12 @@ mod sync;
 pub use kept::{ROOMS_GONE_MAX, ROOMS_MAX, rooms_cut};
 pub use owner::is_ours;
 
-pub(crate) use sync::as_kept;
+pub(crate) use sync::{as_kept, sync_hash};
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use base64::Engine as _;
 use pf_proto::{IdentityAnswer, Ms, SettingsAnswer};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -101,7 +102,26 @@ pub enum AccountCommand {
     DiscordResume(String),
     DiscordCancel,
     DiscordUnlink,
+    /// The app is back in front: look for invites (#548), at most every [`LOOK_EVERY`].
+    LookForInvites,
+    /// Invites to `room` were answered (accepted, declined, or their sender blocked: `by`): they stop waiting.
+    AnswerInvite {
+        room: String,
+        #[serde(default)]
+        by: Option<String>,
+    },
 }
+
+/// An invite left while this account was away (#548), always to a room on this app's own server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaitingInvite {
+    pub room: String,
+    /// Who sent it (`a:<id>`), for Block, and the name they had then.
+    pub by: String,
+    pub name: String,
+}
+
+const LOOK_EVERY: u64 = 60_000;
 
 /// One-off things for the UI.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -130,6 +150,8 @@ pub enum AccountEvent {
     /// The recovery code: show it once (monospace, Copy, I saved it). `reload`: settings came from the account too, so
     /// after I saved it do what `SettingsChanged` says (today's reload waits for the code).
     Recovery { code: String, reload: bool },
+    /// Invites that waited for this account: at launch, a sign-in, and when the app comes back.
+    Invites(Vec<WaitingInvite>),
     /// Settings came from the account: read them again and rejoin (today's reload).
     SettingsChanged,
     /// A sync changed the saved scenes or strip presets: the mixer reads them again.
@@ -199,6 +221,8 @@ pub enum DmSync {
     Synced,
     /// Synced, but some of the oldest messages are only on this device: the account has no room for them.
     Full,
+    /// The server refused for now (too many today, or no room at all): new ones wait on this device.
+    Busy,
 }
 
 /// The account as the UI draws it.
@@ -278,6 +302,10 @@ pub fn spawn_account<H: Http, St: Storage, C: Clock>(
         flow: None,
         dms: dms::Dms::default(),
         timer,
+        looking: None,
+        looked: 0,
+        answered: Vec::new(),
+        telling: 0,
     };
     (AccountCore { commands, vm, events }, identity, account.run())
 }
@@ -298,7 +326,7 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
     fn fresh(&self, url: RoomUrl) -> impl Future<Output = Option<String>> + MaybeSend + use<H, St, C> {
         let (api, clock, relink) = (self.api.clone(), self.clock.clone(), self.relink.clone());
         async move {
-            api.st.get("account")?;
+            let token = api.st.get("account")?;
             let aud = origin(&url.0)?;
             let out: IdentityAnswer = match tokio::select! {
                 r = api.call("identity", json!({ "aud": aud })) => Some(r),
@@ -313,6 +341,12 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
                 Err(_) => return None,
             };
             let _ = relink.send(Some(out.relink == Some(true)));
+            // before the room hears it, and only while it's still this session's
+            if let Some(who) = who_of(&out.identity)
+                && api.st.get("account").as_deref() == Some(&token)
+            {
+                api.st.set("accountWho", &format!("{} {who}", sync::sync_hash(&token)));
+            }
             Some(out.identity)
         }
     }
@@ -324,6 +358,21 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
     fn owner_keys(&self, url: &RoomUrl) -> Vec<String> {
         owner::keys(&self.api.st, &url.0, &self.api.base)
     }
+}
+
+/// Who a signed identity is for, as rooms name them (`a:<id>`). Not checked: it's our own.
+pub(crate) fn who_of(identity: &str) -> Option<String> {
+    let body = seal::B64.decode(identity.split('.').next()?).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    Some(format!("a:{}", claims.get("sub")?.as_str()?))
+}
+
+/// `user`'s id in rooms (`a:<id>`), if they are who is signed in here now and a room was joined as them. Tied to the
+/// session, so it's never the last person's.
+pub fn account_who<St: Storage>(st: &St, user: &str) -> Option<String> {
+    let (token, kept) = (st.get("account")?, st.get("accountWho")?);
+    let (of, who) = kept.split_once(' ')?;
+    (st.get("accountUser")? == user && of == sync::sync_hash(&token)).then(|| who.to_owned())
 }
 
 /// A socket's address as the HTTP one beside it (`wss://h` → `https://h`); any other URL as it is.
@@ -360,6 +409,12 @@ struct Account<H, St, C> {
     flow: Option<String>,
     dms: dms::Dms,
     timer: Sleep,
+    /// Asking for waiting invites, beside the commands: a slow server mustn't hold them up.
+    looking: Option<BoxFuture<Option<Vec<WaitingInvite>>>>,
+    looked: u64,
+    /// Answered here, not yet told: kept until the server heard it.
+    answered: Vec<serde_json::Value>,
+    telling: usize,
 }
 
 impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
@@ -378,6 +433,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let discord = self.api.discord_on();
         tokio::pin!(discord);
         let mut asked = false;
+        self.look();
         loop {
             let cmd = if let Some(c) = self.later.pop_front() {
                 c
@@ -408,6 +464,16 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                         }
                         continue;
                     }
+                    found = async {
+                        match &mut self.looking {
+                            Some(l) => l.await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        self.looking = None;
+                        self.found(found);
+                        continue;
+                    }
                     () = &mut self.timer => {
                         self.timer = Box::pin(self.clock.sleep(TICK));
                         self.tick().await;
@@ -416,12 +482,55 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                     }
                 }
             };
+            match cmd {
+                AccountCommand::LookForInvites => {
+                    if self.clock.now_ms().saturating_sub(self.looked) >= LOOK_EVERY {
+                        self.look();
+                    }
+                    continue;
+                }
+                AccountCommand::AnswerInvite { room, by } => {
+                    self.answered.push(json!({ "room": room, "by": by }));
+                    self.look();
+                    continue;
+                }
+                _ => {}
+            }
+            let was = self.api.st.get("account");
             self.vm.busy = true;
             self.publish();
             self.command(cmd).await;
+            if self.api.st.get("account") != was {
+                self.answered.clear(); // someone else's
+                self.look();
+            }
             self.vm.busy = false;
             self.paint();
             self.publish();
+        }
+    }
+
+    /// Asks for the invites that wait, telling which were answered. An older server has none: nothing happens.
+    fn look(&mut self) {
+        self.looking = None;
+        if self.api.st.get("account").is_none() {
+            return;
+        }
+        self.looked = self.clock.now_ms();
+        self.telling = self.answered.len();
+        let ask = self
+            .api
+            .call::<api::Waiting>("invites", json!({ "answered": self.answered }));
+        self.looking = Some(Box::pin(async move { ask.await.ok().map(|w| w.invites) }));
+    }
+
+    fn found(&mut self, found: Option<Vec<WaitingInvite>>) {
+        let Some(mut invites) = found else { return };
+        self.answered.drain(..self.telling.min(self.answered.len()));
+        // a room's name only: an address would point the app at someone's own server
+        invites.retain(|i| crate::invite::is_name(&i.room) && i.by.starts_with("a:"));
+        if !invites.is_empty() && self.api.st.get("account").is_some() {
+            self.event(AccountEvent::Invites(invites));
         }
     }
 
@@ -537,6 +646,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         for k in [
             "account",
             "accountUser",
+            "accountWho",
             "accountKey",
             "accountKsalt",
             "accountSync",
@@ -568,7 +678,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         } else {
             self.api.st.remove("racksTaken");
         }
-        self.dms.kept = a.dms == Some(true);
+        self.dms.kept = Some(a.dms == Some(true));
         Ok(a)
     }
 

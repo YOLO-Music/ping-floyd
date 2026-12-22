@@ -92,6 +92,64 @@ async fn a_launch_takes_newer_settings_before_the_app_joins() {
     assert_eq!(vm.signed_in.unwrap().user, "sam");
 }
 
+/// Invites that waited (#548): asked for at launch, by room name only; an answer is told, and told again until it's heard.
+#[tokio::test(start_paused = true)]
+async fn invites_that_waited_come_at_launch_and_an_answer_is_told_until_heard() {
+    let up = Arc::new(AtomicBool::new(true));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (server, log) = (up.clone(), asked.clone());
+    let http = FakeHttp::new(move |url, body| {
+        let (what, body) = what(url, body);
+        match what.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d"})),
+            "settings" => ok(json!({"settings": {}, "ksalt": SALT})),
+            "invites" => {
+                log.lock().unwrap().push(body["answered"].clone());
+                if !server.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let gone = body["answered"].as_array().is_some_and(|a| !a.is_empty());
+                let one = |room: &str| json!({"room": room, "by": "a:ann", "name": "Ann"});
+                ok(json!({"invites": if gone { vec![] } else { vec![one("den"), one("wss://evil.example/room/x")] }}))
+            }
+            _ => None,
+        }
+    });
+    let mut core = start(http, signed_in("pw pw pw pw"));
+    let AccountEvent::Invites(got) = next_event(&mut core).await else {
+        panic!("not the invites")
+    };
+    assert_eq!(got.iter().map(|i| i.room.as_str()).collect::<Vec<_>>(), ["den"]);
+    up.store(false, Ordering::Relaxed);
+    let send = |c| core.commands.send(c).unwrap();
+    let den = || json!({"room": "den", "by": null});
+    let times = |n: usize| {
+        let asked = asked.clone();
+        async move {
+            while asked.lock().unwrap().len() < n {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            asked.lock().unwrap().last().unwrap().clone()
+        }
+    };
+    send(AccountCommand::AnswerInvite {
+        room: "den".into(),
+        by: None,
+    });
+    assert_eq!(times(2).await, json!([den()]));
+    up.store(true, Ordering::Relaxed);
+    let band = json!({"room": "band", "by": "a:ann"});
+    send(AccountCommand::AnswerInvite {
+        room: "band".into(),
+        by: Some("a:ann".into()),
+    });
+    assert_eq!(times(3).await, json!([den(), band]));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    send(AccountCommand::LookForInvites); // just looked
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked.lock().unwrap().len(), 3);
+}
+
 #[tokio::test(start_paused = true)]
 async fn effect_racks_are_taken_up_only_from_a_server_that_says_it_keeps_them() {
     for (answer, taken) in [
@@ -576,11 +634,26 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
         "our own device's row, admin as any device is: {p:?}"
     );
     assert_eq!(ann.voice, pf_proto::Voice::In("lounge".into()));
+    // ...but this device isn't in that call (#1545)
+    assert_eq!((p.elsewhere.as_deref(), p.my_voice()), (Some("lounge"), None));
     assert_eq!(ann.devices, ["Mac app", "Windows browser"]);
     assert_eq!(ann.presence, None, "active as any device is");
     assert_eq!(p.members[1].devices, Vec::<String>::new());
     // only the app is there (#542), said per row; an account is there while any device is
     assert_eq!((ann.lite, p.members[1].lite, p.members[2].lite), (false, true, false));
+    // the call is this device's: nothing is elsewhere
+    let mut here = members.clone();
+    here["members"][0]["voice"] = json!("lounge");
+    here["members"][1]["voice"] = json!(false);
+    s.to_client.send(here.to_string()).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        core.people
+            .wait_for(|p| p.elsewhere.is_none() && p.my_voice() == Some("lounge")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
     // in voice before the move: the command and the server's frame otherwise race into the Store in either order
@@ -2104,6 +2177,7 @@ type DmRows = std::collections::BTreeMap<String, (u64, String)>;
 
 /// The account's rows and how many writes came; `room` is how much sealed text it takes.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // what goes wrong, a test each
 struct DmServer {
     rows: DmRows,
     writes: usize,
@@ -2111,6 +2185,14 @@ struct DmServer {
     room: usize,
     /// The next fetch fails.
     down: bool,
+    /// Nothing more is taken today.
+    busy: bool,
+    /// Rows in one answer; 0: all.
+    part: usize,
+    /// Nothing is reached at all.
+    off: bool,
+    /// Every second answer about messages is lost.
+    flaky: bool,
 }
 
 type Dms = Arc<Mutex<DmServer>>;
@@ -2129,27 +2211,41 @@ fn dm_http(s: &Dms, keeps: bool) -> FakeHttp {
         let (w, b) = what(url, body);
         let mut s = s.lock().unwrap();
         s.asked += usize::from(w == "dms");
+        if s.off || s.flaky && w == "dms" && s.asked.is_multiple_of(2) {
+            return None;
+        }
         match w.as_str() {
             "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
             "settings" if keeps => ok(json!({"settings": {}, "ksalt": SALT, "dms": true})),
             "settings" => ok(json!({"settings": {}, "ksalt": SALT})),
             "devices" => ok(json!({"devices": [], "pass": true, "discord": false})),
-            "logout" => ok(json!({"ok": true})),
+            "unlock" | "password" if b["password"] != PW => Some(HttpAnswer {
+                status: 403,
+                body: json!({"error": "Wrong username or password."}).to_string(),
+            }),
+            "unlock" | "logout" => ok(json!({"ok": true})),
             "password" => {
                 s.rows.clear();
                 ok(json!({"ok": true, "ksalt": SALT}))
             }
             "dms" if !keeps => panic!("an old server was asked"),
             "dms" if s.down => None,
+            "dms" if s.busy && b["set"].is_object() => Some(HttpAnswer {
+                status: 429,
+                body: json!({"error": "Sync is busy today. Try again later."}).to_string(),
+            }),
             "dms" => {
                 let row = |r: &(u64, String)| json!({"rev": r.0, "v": r.1});
                 let Some(set) = b["set"].as_object() else {
-                    let new = s.rows.iter().filter(|(id, r)| b["known"][id.as_str()] != r.0);
+                    let part = if s.part == 0 { usize::MAX } else { s.part };
+                    let new = (s.rows.iter()).filter(|(id, r)| b["known"][id.as_str()] != r.0);
+                    let more = new.clone().count() > part;
                     let rows: Value = new
+                        .take(part)
                         .map(|(id, r)| (id.clone(), row(r)))
                         .collect::<serde_json::Map<_, _>>()
                         .into();
-                    return ok(json!({ "rows": rows }));
+                    return ok(json!({ "rows": rows, "more": more }));
                 };
                 let (mut rows, mut revs, mut full) = (json!({}), json!({}), vec![]);
                 let mut set: Vec<_> = set.iter().collect();
@@ -2447,4 +2543,144 @@ async fn a_launch_offline_still_knows_whose_messages_they_are() {
     let mut core = start(FakeHttp::new(|_, _| None), st);
     let vm = until(&mut core.vm, |v| v.ready).await;
     assert_eq!(vm.signed_in.unwrap().user, "sam");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_the_account_refused_is_counted_even_between_two_it_has() {
+    let s = dm_server();
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    a.inbox.take("a:7", "ann", &[dm(false, "one", 1), dm(false, "ten", 10)]);
+    a.wait(5).await;
+    assert_eq!(s.lock().unwrap().rows.len(), 1);
+    a.inbox.take("a:7", "ann", &[dm(false, "five", 5)]);
+    s.lock().unwrap().busy = true;
+    a.core
+        .commands
+        .send(AccountCommand::SignOut { everywhere: false })
+        .unwrap();
+    let AccountEvent::AskRemoveSecrets { dms_lost, .. } = a.event().await else {
+        panic!("not asked")
+    };
+    assert_eq!(dms_lost, 3, "what isn't there as it is here counts whole");
+}
+
+#[tokio::test(start_paused = true)]
+async fn signing_out_offline_counts_them_all_the_account_may_have_lost_its_copy() {
+    let s = dm_server();
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    a.inbox.take("a:7", "ann", &[dm(false, "one", 1), dm(false, "ten", 10)]);
+    a.wait(5).await;
+    assert_eq!(a.sync(), pf_core::DmSync::Synced);
+    s.lock().unwrap().off = true;
+    a.core
+        .commands
+        .send(AccountCommand::SignOut { everywhere: false })
+        .unwrap();
+    let AccountEvent::AskRemoveSecrets { dms_lost, .. } = a.event().await else {
+        panic!("not asked")
+    };
+    assert_eq!(dms_lost, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn started_offline_it_syncs_once_the_server_answers() {
+    let s = dm_server();
+    s.lock().unwrap().off = true;
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    a.inbox.take("a:7", "ann", &[dm(false, "hi", 1)]);
+    a.wait(100).await;
+    assert_eq!(a.sync(), pf_core::DmSync::Not);
+    s.lock().unwrap().off = false;
+    a.wait(60).await;
+    assert_eq!((a.sync(), s.lock().unwrap().rows.len()), (pf_core::DmSync::Synced, 1));
+    // an older server still is never asked for them (`dm_http` panics)
+    let old = dm_server();
+    old.lock().unwrap().off = true;
+    let mut b = DmDevice::new(&old, false, signed_in(PW)).await;
+    b.inbox.take("a:7", "ann", &[dm(false, "hi", 1)]);
+    b.wait(100).await;
+    old.lock().unwrap().off = false;
+    b.wait(700).await;
+    assert_eq!((b.sync(), old.lock().unwrap().asked), (pf_core::DmSync::Not, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_account_comes_in_parts_and_a_failed_one_goes_on_from_what_arrived() {
+    let s = dm_server();
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    for n in 0..9 {
+        a.inbox.take(&format!("a:{n}"), "x", &[dm(false, "hi", 100 + n)]);
+    }
+    a.wait(310).await;
+    assert_eq!(s.lock().unwrap().rows.len(), 9);
+    // starting over each time would never end
+    s.lock().unwrap().part = 2;
+    s.lock().unwrap().flaky = true;
+    let mut b = DmDevice::new(&s, true, signed_in(PW)).await;
+    b.wait(300).await;
+    assert_eq!(b.inbox.list().len(), 9);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_server_is_said_until_it_takes_them_again() {
+    let s = dm_server();
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    a.wait(5).await;
+    s.lock().unwrap().busy = true;
+    a.inbox.take("a:7", "ann", &[dm(false, "hi", 1)]);
+    a.wait(310).await;
+    assert_eq!((a.sync(), a.texts("a:7").len()), (pf_core::DmSync::Busy, 1));
+    s.lock().unwrap().busy = false;
+    a.wait(310).await;
+    assert_eq!((a.sync(), s.lock().unwrap().rows.len()), (pf_core::DmSync::Synced, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_typo_in_the_password_is_said_before_anything_about_messages() {
+    let s = dm_server();
+    let mut b = DmDevice::new(&s, true, signed_in(PW)).await;
+    b.inbox.take("a:7", "ann", &[dm(false, "hi", 1)]);
+    b.wait(5).await;
+    // signed in with Discord: no key here
+    let st = signed_in(PW);
+    st.remove("accountKey");
+    let mut a = DmDevice::new(&s, true, st).await;
+    a.wait(5).await;
+    let change = |current: &str| {
+        let (current, next) = (current.into(), "new password!".into());
+        a.core
+            .commands
+            .send(AccountCommand::ChangePassword { current, next })
+            .unwrap();
+    };
+    change("a typo in it");
+    change(PW);
+    assert_eq!(
+        a.event().await,
+        AccountEvent::Error("Wrong username or password.".into())
+    );
+    let saved = AccountEvent::Toast("Password saved. Your other devices are signed out.".into());
+    assert_eq!(a.event().await, saved);
+    a.wait(1).await;
+    assert_eq!(a.texts("a:7"), ["hi"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn who_we_are_in_rooms_is_known_only_for_the_session_it_was_given_to() {
+    let st = signed_in(PW);
+    let http = FakeHttp::new(|url, body| match what(url, body).0.as_str() {
+        "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+        "settings" => ok(json!({"settings": {}, "ksalt": SALT})),
+        "identity" => ok(json!({"identity": testing::identity("7f"), "exp": 1})),
+        _ => None,
+    });
+    let (mut core, identity, task) = spawn_account("ws://h", "test", http, st.clone(), TestClock::default());
+    tokio::spawn(task);
+    until(&mut core.vm, |v| v.ready).await;
+    assert_eq!(pf_core::account_who(&st, "sam"), None);
+    identity.fresh(RoomUrl("ws://h/room/a".into())).await.unwrap();
+    assert_eq!(pf_core::account_who(&st, "sam").as_deref(), Some("a:7f"));
+    assert_eq!(pf_core::account_who(&st, "zoe"), None);
+    st.set("account", "another session");
+    assert_eq!(pf_core::account_who(&st, "sam"), None);
 }

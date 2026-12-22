@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Conv, Data, KEEP, Line};
+use super::{Conv, Data, KEEP, Line, is_account};
 use crate::Storage;
 
 /// The most bytes of JSON one conversation may be: the server's 132,000 base64 characters, less the cipher's 16 bytes.
@@ -48,7 +48,7 @@ impl Shared {
     pub(crate) fn read(plain: &str) -> Option<Self> {
         serde_json::from_str(plain)
             .ok()
-            .filter(|s: &Self| s.format == FORMAT && s.key.starts_with("a:"))
+            .filter(|s: &Self| s.format == FORMAT && is_account(&s.key))
     }
 
     pub(crate) fn text(&self) -> String {
@@ -138,7 +138,7 @@ impl Data {
         keys.sort();
         keys.dedup();
         let none = Conv::default();
-        (keys.into_iter().filter(|k| k.starts_with("a:")))
+        (keys.into_iter().filter(|k| is_account(k)))
             .filter_map(|k| {
                 let c = self.convs.get(k).unwrap_or(&none);
                 let on = self.blocked.contains_key(k);
@@ -228,16 +228,11 @@ impl Data {
         changed
     }
 
-    /// The messages only this device has, given the times the account holds of each conversation; `None`: there's
+    /// The messages only this device has, given how many the account holds of each conversation; `None`: there's
     /// nothing of anyone's here at all.
-    pub(crate) fn only_here(&self, held: &BTreeMap<String, (u64, u64)>) -> Option<usize> {
+    pub(crate) fn only_here(&self, held: &BTreeMap<String, usize>) -> Option<usize> {
         let lost = (self.convs.iter())
-            .map(|(k, c)| {
-                let (from, to) = held.get(k).copied().unwrap_or((1, 0));
-                (c.lines.iter())
-                    .filter(|l| l.waiting || !(from..=to).contains(&l.ts))
-                    .count()
-            })
+            .map(|(k, c)| c.lines.len().saturating_sub(held.get(k).copied().unwrap_or(0)))
             .sum();
         (!self.blocked.is_empty() || self.convs.values().any(|c| !c.lines.is_empty())).then_some(lost)
     }
@@ -538,5 +533,28 @@ mod tests {
         again.set_owner("sam");
         assert!(again.off() && again.conv("a:7").is_none());
         assert!(!a.st.keys().iter().any(|k| k.starts_with("inboxIn:")));
+    }
+
+    #[test]
+    fn only_an_accounts_conversation_leaves_the_device_and_one_under_an_old_key_still_opens() {
+        let st = MemStorage::default();
+        // as saved before someone with no `who` was only their connection (#1565)
+        let old = r#"{"convs":{"den bo":{"name":"bo","unread":1,"lines":[{"id":1,"mine":false,"text":"from before","ts":5}]}},"blocked":{"den max":"max"},"next":1}"#;
+        st.set("inbox:sam", old);
+        let mut i = Inbox::new(st.clone());
+        i.set_owner("sam");
+        i.take("den #4 bo", "bo", &[msg(false, "by connection", 6)]);
+        i.take("a:80 g:1", "guest", &[msg(false, "in a room at a host called a", 7)]);
+        i.take("a:7", "ann", &[msg(false, "hi", 8)]);
+        let i = Inbox::new(st.clone());
+        assert!(i.list().is_empty(), "not the signed-out inbox's");
+        let mut i = i;
+        i.set_owner("sam");
+        assert_eq!(i.list().len(), 4);
+        i.open("den bo", "bo");
+        assert_eq!(i.conv("den bo").unwrap().lines[0].text, "from before");
+        assert!(i.blocked().contains_key("den max"), "still listed, to let back");
+        let sent = on_device(&st, "sam").shared();
+        assert_eq!(sent.iter().map(|(s, _)| s.key.as_str()).collect::<Vec<_>>(), ["a:7"]);
     }
 }

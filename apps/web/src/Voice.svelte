@@ -108,8 +108,8 @@
         use:longpress={() => (menu = c)}
       >
         <h3><Icon name="volume-2" /> {c}</h3>
-        <p class="who-in">{inChannel(c).map((m) => m.name).join(', ') || 'Nobody yet'}</p>
-        <button class="primary join-voice" onclick={() => joinVoice(c)}>Join</button>
+        <p class="who-in">{inChannel(c).map((m) => (m.isMe && core.people.elsewhere === c ? `${m.name} (on another device)` : m.name)).join(', ') || 'Nobody yet'}</p>
+        <button class="primary join-voice" onclick={() => joinVoice(c)}>{core.people.elsewhere === c ? 'Join here' : 'Join'}</button>
       </li>
     {:else}
       <li class="empty">This room has no voice channels.</li>
@@ -123,7 +123,7 @@
       {#if here === menu}
         <button onclick={() => (send('setVoice', null), (menu = null))}>Leave voice</button>
       {:else}
-        <button onclick={() => (joinVoice(menu), (menu = null))}>Join {menu}</button>
+        <button onclick={() => (joinVoice(menu), (menu = null))}>{core.people.elsewhere === menu ? 'Join here' : `Join ${menu}`}</button>
       {/if}
       <button onclick={() => copyLink(menu)}><Icon name="link" /> Copy link</button>
     </div>

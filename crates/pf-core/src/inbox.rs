@@ -78,13 +78,23 @@ pub struct Send {
 }
 
 /// The conversation's key: the account (`a:<id>`) in every room on the room server (`ours`); anyone else only in that
-/// room, and everyone in a room someone hosts, whose host could say anyone is any account.
+/// room, and everyone in a room someone hosts, whose host could say anyone is any account. Someone with no `who` (they
+/// joined without a key) is only that connection: a name is no proof, and could be made to look like another's `who`.
 #[must_use]
-pub fn key_of(room: &str, ours: bool, who: Option<&str>, name: &str) -> String {
+// shortcut: a host that restarts can give the same id out again; ids kept across restarts in pf-relay if that matters
+pub fn key_of(room: &str, ours: bool, who: Option<&str>, id: &MemberId, name: &str) -> String {
     match who {
         Some(w) if ours && w.starts_with("a:") => w.to_owned(),
-        _ => format!("{room} {}", who.unwrap_or(name)),
+        Some(w) => format!("{room} {w}"),
+        None => format!("{room} #{} {name}", id.0),
     }
+}
+
+/// Whether a conversation's key is an account's: the only ones another device, or the account, could use. (A host may be
+/// called `a:80`; what stays with a room has a space after it.)
+#[must_use]
+pub fn is_account(key: &str) -> bool {
+    key.starts_with("a:") && !key.contains(' ')
 }
 
 fn cut(text: &str) -> &str {
@@ -411,20 +421,31 @@ mod tests {
 
     #[test]
     fn an_account_is_one_conversation_and_a_guests_stays_with_its_room() {
+        let id = &MemberId(3);
         assert_eq!(
-            key_of("one", true, Some("a:7"), "ann"),
-            key_of("two", true, Some("a:7"), "Ann B")
+            key_of("one", true, Some("a:7"), id, "ann"),
+            key_of("two", true, Some("a:7"), id, "Ann B")
         );
         assert_ne!(
-            key_of("one", true, Some("a:7"), "ann"),
-            key_of("203.0.113.5", false, Some("a:7"), "ann"),
+            key_of("one", true, Some("a:7"), id, "ann"),
+            key_of("203.0.113.5", false, Some("a:7"), id, "ann"),
             "a host can't pass someone off as an account"
         );
         assert_ne!(
-            key_of("one", true, Some("g:1"), "bo"),
-            key_of("two", true, Some("g:1"), "bo")
+            key_of("one", true, Some("g:1"), id, "bo"),
+            key_of("two", true, Some("g:1"), id, "bo")
         );
-        assert_ne!(key_of("one", true, None, "bo"), key_of("two", true, None, "bo"));
+        assert_ne!(key_of("one", true, None, id, "bo"), key_of("two", true, None, id, "bo"));
+        for ours in [true, false] {
+            let bo = key_of("one", ours, Some("g:1"), id, "bo");
+            assert_ne!(bo, key_of("one", ours, None, id, "g:1"), "a name is not a who");
+            let old = key_of("one", ours, None, id, "bo");
+            assert_ne!(
+                old,
+                key_of("one", ours, None, &MemberId(4), "bo"),
+                "nor proof of who had it"
+            );
+        }
     }
 
     #[test]

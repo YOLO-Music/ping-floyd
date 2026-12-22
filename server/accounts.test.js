@@ -424,9 +424,25 @@ test('direct message history (#625): sealed rows apart from the settings, writte
   const swap = await dms({ set: { [id(41)]: { v: big, base: 0 }, [id(11)]: { v: one, base: 1 } } });
   assert.deepStrictEqual([swap.full, Object.keys(swap.revs).sort()], [[], [id(11), id(41)]]);
 
+  // a full account comes in parts, each going on from what arrived, and all of it once
+  const known = {};
+  let parts = 0;
+  for (let more = true; more; parts++) {
+    const a = await dms({ known });
+    const size = Object.values(a.rows).reduce((n, r) => n + r.v.length, 0);
+    assert.ok(size > 0 && size <= 256 * 1024, `a part of ${size}`);
+    for (const [k, r] of Object.entries(a.rows)) {
+      assert.ok(!(k in known), 'none twice');
+      known[k] = r.rev;
+    }
+    more = a.more;
+  }
+  assert.ok(parts > 5, `${parts} parts`);
+  assert.deepStrictEqual(await dms({ known }).then((a) => [a.rows, a.more]), [{}, false]);
+
   // a password change drops them in the same write (the old key sealed them), and a wrong password doesn't
   await call('password', { token, password: 'wrong password 1', next: 'message password 2' }, ip);
-  assert.ok(Object.keys((await dms({})).rows).length > 10);
+  assert.equal((await dms({})).more, true, 'all still there');
   assert.equal((await call('password', { token, password: pw, next: 'message password 2' }, ip)).status, 200);
   assert.deepStrictEqual((await dms({})).rows, {});
   assert.equal((await dms({ set: { [id(1)]: { v: one, base: 0 } } }, other)).status, 401);
@@ -999,7 +1015,7 @@ test('settings writes are rationed a day: per account, then all accounts togethe
     ip: '127.0.0.1',
     persist: false,
     logLevel: 'error',
-    vars: { SYNC_WRITES_ACCOUNT: '3', SYNC_WRITES_ALL: '5' },
+    vars: { SYNC_WRITES_ACCOUNT: '3', SYNC_WRITES_ALL: '5', DM_READS: '4' },
     experimental: { disableExperimentalWarning: true }
   });
   const at = async (what, body, ip) => {
@@ -1016,6 +1032,12 @@ test('settings writes are rationed a day: per account, then all accounts togethe
     assert.equal((await at('settings', { token: ann }, '10.2.0.3')).settings.name.v, 'N2'); // reading is not a write
     for (let i = 0; i < 2; i++) assert.equal((await write(bob, i)).status, 200, String(i)); // 5 in all
     assert.deepStrictEqual([(await write(bob, 2)).status, (await write(bob, 3)).error], [429, 'Sync is busy today. Try again later.']);
+    // reading direct messages is, per account (here one row a call), and the settings go on
+    for (let i = 0; i < 4; i++) assert.equal((await at('dms', { token: ann }, '10.2.0.4')).status, 200, String(i));
+    const fifth = await at('dms', { token: ann }, '10.2.0.4');
+    assert.deepStrictEqual([fifth.status, fifth.error], [429, 'Sync is busy today. Try again later.']);
+    assert.equal((await at('dms', { token: bob }, '10.2.0.4')).status, 200);
+    assert.equal((await at('settings', { token: ann }, '10.2.0.4')).status, 200);
   } finally {
     await small.stop();
   }
@@ -1236,4 +1258,37 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     await worker.stop();
     worker = open;
   }
+});
+
+test('invites waiting (#548): 20 at most, the oldest give way; gone after 30 days; only a room leaves one, and only its own site shows it', async () => {
+  const ip = '10.6.5.1';
+  const [ann, bob] = [await call('signup', { user: 'leaver548', password: 'long enough' }, ip), await call('signup', { user: 'waits548', password: 'long enough' }, ip)];
+  const aud = 'ws://ping.shittydev.com';
+  const identity = (await call('identity', { token: ann.token, aud }, ip)).identity;
+  const who = `a:${JSON.parse(Buffer.from((await call('identity', { token: bob.token, aud }, ip)).identity.split('.').at(-2), 'base64url')).sub}`;
+  const waits = async (more = {}) => (await call('invites', { token: bob.token, ...more }, ip)).invites.map((i) => i.room);
+  const { client } = require('./test-client');
+  for (let i = 0; i < 22; i++) {
+    const c = client(`waits-${i}`, { port: worker.port, ip: `10.6.6.${i}` });
+    await c.send({ t: 'join', v: 2, name: 'ann', password: 'pw', identity });
+    assert.ok(await c.next('welcome'));
+    await c.send({ t: 'grant', who, later: true });
+    assert.equal((await c.next('grant')).error, undefined);
+    c.ws.close();
+  }
+  assert.deepStrictEqual(
+    await waits(),
+    Array.from({ length: 20 }, (_, i) => `waits-${i + 2}`)
+  );
+  // no route leaves one, and none without a session
+  for (const what of ['leaveInvite', 'leaveinvite', 'waiting']) assert.equal((await call(what, { token: ann.token, account: who.slice(2) }, ip)).status, 404);
+  assert.equal((await call('invites', { token: 'x'.repeat(43) }, ip)).status, 401);
+  assert.deepStrictEqual((await call('invites', { token: ann.token, answered: [{ room: 'waits-5' }] }, ip)).invites, []);
+  assert.equal((await waits({ answered: [{ room: 'waits-5' }] })).length, 19);
+  await call('peek', { user: 'waits548', site: 'next.shittydev.com' }, ip);
+  assert.deepStrictEqual(await waits({ site: 'next.shittydev.com', answered: [{ room: 'waits-6' }] }), []);
+  await call('peek', { user: 'waits548', site: '127.0.0.1' }, ip); // this Worker's own (DISCORD_REDIRECT above)
+  assert.equal((await waits()).length, 19, 'answering here left the other site alone');
+  await call('peek', { user: 'waits548', age: 31 * 864e5 }, ip);
+  assert.deepStrictEqual(await waits(), []);
 });

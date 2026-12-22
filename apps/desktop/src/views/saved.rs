@@ -231,6 +231,7 @@ impl Shell {
             focus_ring(
                 div()
                     .id(id)
+                    .debug_selector(move || id.0.into())
                     .role(Role::Button)
                     .aria_label(label)
                     .focusable()
@@ -240,6 +241,7 @@ impl Shell {
         };
         let mut jump = button(("saved", i), label.clone())
             .flex_1()
+            .min_w_0()
             .py_1()
             .rounded(gpui::rems(4. / 16.))
             .hover(|s| s.bg(rgb(pal().row)))
@@ -282,25 +284,61 @@ impl Shell {
                 }
                 cx.notify();
             }));
+        // the date on its own line, as today's app has it: beside the message it pushed both buttons out of the dialog
         div()
+            .debug_selector(|| "saved-row".into())
             .flex()
-            .items_center()
-            .gap_1()
-            .child(jump)
+            .flex_col()
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(jump)
+                    .child(remind)
+                    .child(remove),
+            )
+            .child(
+                div()
+                    .px_2()
                     .text_size(gpui::rems(12. / 16.))
                     .text_color(rgb(pal().muted))
                     .child(when),
             )
-            .child(remind)
-            .child(remove)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_reminder_leaves_the_rows_buttons_in_the_dialog(cx: &mut gpui::TestAppContext) {
+        let h = super::super::harness::shell("saved-reminder", false, cx);
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        h.window
+            .update(cx, |s, w, cx| {
+                s.entered = true;
+                let mut m = saved(Some(100));
+                m.snippet = "a long line about the bridge ".repeat(4);
+                s.saved_msgs = vec![m];
+                s.saved_dialog(w, cx);
+            })
+            .unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+        v.run_until_parked();
+        let row = v.debug_bounds("saved-row").unwrap();
+        for button in ["saved-remind", "saved-x"] {
+            let b = v.debug_bounds(button).unwrap();
+            assert!(
+                b.right() <= row.right(),
+                "{button} ends at {:?}, the row at {:?}",
+                b.right(),
+                row.right()
+            );
+        }
+    }
 
     fn saved(remind_at: Option<u64>) -> SavedMsg {
         SavedMsg {

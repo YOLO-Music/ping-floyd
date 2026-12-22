@@ -40,7 +40,7 @@ mod vm;
 
 pub use account::{
     AccessVm, AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, DeviceVm, DmSync, ROOMS_GONE_MAX,
-    ROOMS_MAX, SignedInVm, http_url, is_ours, rooms_cut, spawn_account,
+    ROOMS_MAX, SignedInVm, WaitingInvite, account_who, http_url, is_ours, rooms_cut, spawn_account,
 };
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
 pub use call::{AudioQuality, CallEvent, CallVm, Ears, Gains, VoiceBuffer};

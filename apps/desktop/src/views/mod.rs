@@ -460,6 +460,11 @@ impl Shell {
             self.riff_drop_recording(); // nothing keeps recording behind the join screen
             self.joining = None;
             self.current = None;
+            // put out of the room: its settings page and its last news don't stay over the join screen
+            if self.entered {
+                self.close_settings(cx);
+                self.notice = None;
+            }
             self.entered = false;
             self.focus = Some(Focus::Join);
             self.switching = None;
@@ -614,12 +619,15 @@ impl Shell {
                     self.board_play(url, cx);
                 }
             }
+            // our account joined voice on another device (today's words)
+            Event::Moved => {
+                let moved = "You joined voice on another device, so you left voice here.";
+                self.announcer.say(moved);
+                self.notice = Some(moved.into());
+                cx.notify();
+            }
             // an invite: `room_event` has it, with its room
-            Event::Moved
-            | Event::InviteLink(_)
-            | Event::InviteRefused(_)
-            | Event::InviteAnswer { .. }
-            | Event::Invited { .. } => {}
+            Event::InviteLink(_) | Event::InviteRefused(_) | Event::InviteAnswer { .. } | Event::Invited { .. } => {}
             Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
                 let sounds = self.notify_ui.fx.play(&e);

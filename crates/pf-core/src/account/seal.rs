@@ -15,7 +15,7 @@ const ITERATIONS: u32 = 600_000;
 const SEALED_MAX: usize = 132_000;
 
 /// base64url without padding; reading takes it with or without (as `atob` does).
-pub(super) const B64: GeneralPurpose = GeneralPurpose::new(
+pub(crate) const B64: GeneralPurpose = GeneralPurpose::new(
     &URL_SAFE,
     GeneralPurposeConfig::new()
         .with_encode_padding(false)

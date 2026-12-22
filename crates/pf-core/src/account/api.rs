@@ -124,6 +124,12 @@ pub(crate) struct DiscordOn {
     pub private: bool,
 }
 
+/// `invites`: what waits for this account (#548).
+#[derive(Deserialize)]
+pub(crate) struct Waiting {
+    pub invites: Vec<super::WaitingInvite>,
+}
+
 /// `refresh`
 #[derive(Deserialize)]
 pub(crate) struct Refresh {
@@ -193,6 +199,9 @@ pub(crate) struct Dms {
     pub revs: BTreeMap<String, u64>,
     #[serde(default)]
     pub full: Vec<String>,
+    /// There are more rows: ask again.
+    #[serde(default)]
+    pub more: bool,
 }
 
 #[derive(Deserialize)]

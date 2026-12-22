@@ -48,7 +48,7 @@ pub(super) struct JoinAccount {
     /// Launch's room, joined once the account's launch sync is done (it may bring a new identity).
     launch: Option<SavedRoom>,
     /// Where the account keeps what it syncs (rooms, name): a forgotten room is noted there.
-    store: SyncStorage,
+    pub(super) store: SyncStorage,
 }
 
 impl JoinAccount {
@@ -125,6 +125,11 @@ impl JoinAccount {
         }
     }
 
+    /// `user`'s id in rooms, while they are who is signed in here.
+    pub(super) fn who(&self, user: &str) -> Option<String> {
+        pf_core::account_who(&self.store, user)
+    }
+
     pub(super) fn send(&self, c: AccountCommand) {
         // the account task ends only with the app
         let _ = self.tx.send(c);
@@ -143,13 +148,15 @@ fn open_discord(url: &str, test_copy: bool, cx: &mut gpui::App) {
     }
 }
 
-/// What "Remove them" loses of the direct messages: the ones no account holds.
+/// What "Remove them" loses of the direct messages: the ones the account isn't known to hold, and what may happen to
+/// the rest later.
 fn dms_gone(lost: usize) -> String {
-    match lost {
+    let lost = match lost {
         0 => String::new(),
-        1 => " 1 direct message is only on this device and will be gone for good.".into(),
-        n => format!(" {n} direct messages are only on this device and will be gone for good."),
-    }
+        1 => " 1 direct message isn't known to be on your account and will be gone for good.".into(),
+        n => format!(" {n} direct messages aren't known to be on your account and will be gone for good."),
+    };
+    format!("{lost} Changing or resetting your password on another device can delete your account's copy too.")
 }
 
 impl Shell {
@@ -221,7 +228,7 @@ impl Shell {
                     format!(
                         "Also remove your rooms, admin keys{} jam key from this device?{stay}{}",
                         if dms { ", direct messages and" } else { " and" },
-                        dms_gone(dms_lost)
+                        if dms { dms_gone(dms_lost) } else { String::new() }
                     ),
                     "Remove them",
                     move |_, _| drop(yes.send(AccountCommand::RemoveSecrets(true))),
@@ -291,7 +298,9 @@ impl Shell {
             AccountEvent::SettingsChanged => self.reload_synced(cx),
             AccountEvent::ListsChanged => self.lists_changed(cx),
             AccountEvent::RoomsCut(said) => self.rooms_cut(Some(said)),
+            AccountEvent::Invites(waited) => self.invites_waited(waited),
             AccountEvent::SignedOut => {
+                self.inviting.cards.clear(); // theirs, not the next person's
                 self.reload_synced(cx); // "remove my rooms" may have emptied them
                 self.account_mode(super::account::Mode::SignIn, cx); // not left on Create account
                 self.info = Some("Signed out.".into());
@@ -1219,9 +1228,9 @@ mod shell_tests {
                 };
                 assert_eq!(
                     ask(true, 12),
-                    "Also remove your rooms, admin keys, direct messages and jam key from this device? 12 direct messages are only on this device and will be gone for good."
+                    "Also remove your rooms, admin keys, direct messages and jam key from this device? 12 direct messages aren't known to be on your account and will be gone for good. Changing or resetting your password on another device can delete your account's copy too."
                 );
-                assert!(ask(true, 0).ends_with("from this device?"));
+                assert!(ask(true, 0).contains("from this device? Changing or"));
                 assert!(!ask(false, 0).contains("direct"));
             })
             .unwrap();
