@@ -3321,3 +3321,29 @@ fn a_daw_strip_stays_on_a_cable_when_another_cable_is_picked_on_it() {
     );
     assert!(!m.vm().strips[1].cable);
 }
+
+#[test]
+fn an_output_chip_never_moves_the_output_pair_you_hear_on() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Devices(vec![
+            device("own", 2, 2, None),
+            device("big", 2, 8, None),
+            device("other", 0, 2, None),
+        ]),
+        &st,
+    );
+    m.apply(C::Shown, &st);
+    m.apply(C::OutputDevice(Some("big".into())), &st);
+    m.apply(C::Output(2), &st);
+    let pair = |m: &Mixer| m.vm().outputs.iter().find(|o| o.picked).and_then(|o| o.channel);
+    assert_eq!(pair(&m), Some(2));
+    // the chip already picked
+    m.apply(C::OutputDevice(Some("big".into())), &st);
+    assert_eq!(pair(&m), Some(2));
+    // another one, during a take
+    m.apply(C::Taking(true), &st);
+    m.apply(C::OutputDevice(Some("other".into())), &st);
+    assert_eq!(pair(&m), Some(2));
+}

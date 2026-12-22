@@ -1593,6 +1593,7 @@ impl Mixer {
             C::Channel { .. }
                 | C::LowLatency { .. }
                 | C::Device(_)
+                | C::OutputDevice(_)
                 | C::StripDevice { .. }
                 | C::Buffer(_)
                 | C::Measure

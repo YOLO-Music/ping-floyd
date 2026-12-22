@@ -515,26 +515,29 @@ impl MixerWindow {
                     .debug_selector(move || format!("fader-{}", id.0))
                     // no fader of its own while it's the only plain input: pf-core keeps it at 0 dB
                     .when(s.lone, |d| d.opacity(0.4))
-                    .child(fader(
-                        ("fader", id.0),
-                        &format!("Input {n} level"),
-                        f64::from(s.fader_db),
-                        f64::from(s.fader_max_db),
-                        &s.fader_text,
-                        None,
-                        hex(&s.color),
-                        move |db, _, cx| {
-                            t.update(cx, |m, _| {
-                                m.send(C::Fader {
-                                    strip: id,
-                                    db: db as f32,
-                                });
-                            })
-                            .ok();
-                        },
-                        window,
-                        cx,
-                    ))
+                    .child(
+                        fader(
+                            ("fader", id.0),
+                            &format!("Input {n} level"),
+                            f64::from(s.fader_db),
+                            f64::from(s.fader_max_db),
+                            &s.fader_text,
+                            None,
+                            hex(&s.color),
+                            move |db, _, cx| {
+                                t.update(cx, |m, _| {
+                                    m.send(C::Fader {
+                                        strip: id,
+                                        db: db as f32,
+                                    });
+                                })
+                                .ok();
+                            },
+                            window,
+                            cx,
+                        )
+                        .when(s.lone, |d| d.aria_disabled(true)),
+                    )
                     // the scale sits between them, so it reads for both
                     .child(scale(f64::from(s.fader_max_db)))
                     .child(bar),

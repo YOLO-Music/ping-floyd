@@ -5,6 +5,8 @@ pub mod call_model;
 pub mod call_view;
 mod chat;
 mod demo;
+#[cfg(feature = "smoke")]
+mod drive;
 pub mod ears;
 mod frame;
 #[cfg(test)]
