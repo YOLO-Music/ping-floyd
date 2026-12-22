@@ -400,6 +400,8 @@ pub struct Shell {
     confirm: Option<Confirm>,
     /// What had focus before the settings page took it.
     settings_back: Option<gpui::FocusHandle>,
+    /// What the open Search dialog asked for.
+    asked: Option<String>,
     /// "+" in the rail: the join card over the room we are in.
     adding: bool,
     /// The room we are leaving for, while it connects (the room view's "Connecting to …" pill).
@@ -712,6 +714,7 @@ impl Shell {
             settings_ui: None,
             confirm: None,
             settings_back: None,
+            asked: None,
             host_ui: host::HostUi::new(w.host, cx),
             adding: false,
             switching: None,

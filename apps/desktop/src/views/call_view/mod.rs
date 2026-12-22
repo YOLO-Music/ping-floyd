@@ -865,7 +865,10 @@ impl Shell {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
+                    .child(
+                        crate::widgets::button::quiet("cancel", "Cancel")
+                            .on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))),
+                    )
                     .child(crate::widgets::button::danger("delete", "Delete").on_click(cx.listener(
                         move |s, _, w, cx| {
                             if let Some(c) = CallAction::DeleteVoice(name.clone()).command() {
