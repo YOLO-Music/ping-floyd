@@ -28,4 +28,4 @@ export type ClientMsg = { "t": "join" } & Join | { "t": "chat" } & Chat | { "t":
 /**
  * KLIPY stickers, not GIFs (#623).
  */
-stickers?: boolean, } | { "t": "preview", url: string, } | { "t": "grant", who: string, } | { "t": "link" } | { "t": "drive" } & DriveReq | { "t": "admin" } & AdminReq | { "t": "jam" } & JamReq;
+stickers?: boolean, } | { "t": "preview", url: string, } | { "t": "grant", who: string, } | { "t": "invite", who: string, room: string, } | { "t": "link" } | { "t": "drive" } & DriveReq | { "t": "admin" } & AdminReq | { "t": "jam" } & JamReq;

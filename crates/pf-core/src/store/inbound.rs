@@ -97,6 +97,16 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.room.baby_seed = seed.filter(|_| on);
             }
             ServerMsg::Ee { ee } => self.ee = ee,
+            ServerMsg::Grant { who, error } | ServerMsg::Invited { who, error } => {
+                self.event(Event::InviteAnswer { who, error });
+            }
+            // a room's name only: an address would point the app at someone's own server
+            ServerMsg::Invite { from, room } if crate::invite::is_name(&room) => {
+                self.event(Event::Invited {
+                    from,
+                    room: room.to_lowercase(),
+                });
+            }
             ServerMsg::Link { code, error } => self.invite_answer(code.as_deref(), error),
             ServerMsg::Access { grants, invites } => {
                 self.room.grants = grants;
@@ -336,6 +346,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.room.lite = true;
                 self.room.open = l.open == Some(true);
                 self.room.links = l.links == Some(true);
+                self.room.may_invite = l.may_invite == Some(true);
                 self.set_look(l.room_name, l.room_pic);
                 self.room.voice_channels = l.voice_channels;
                 self.take_key(l.key);
@@ -408,6 +419,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.jam.set_key(f.jam_key.clone());
         self.room.file_max = f.file_max;
         self.room.links = f.links == Some(true);
+        self.room.may_invite = f.may_invite == Some(true);
         if f.file_max.is_some() {
             // only a room server has a Drive; it says whether one is linked
             self.send(&ClientMsg::Drive(DriveReq::Status));

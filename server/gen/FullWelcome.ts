@@ -27,6 +27,10 @@ roomName?: string,
  */
 roomPic?: string, jams: Array<JamListItem>, jamKey?: string, ee?: Array<string>, open?: boolean, babytalk?: boolean, babySeed?: number, iceServers?: Array<IceServer>, offline?: Array<OfflineMember>, fileMax?: number, 
 /**
+ * We may invite people here (worker only; #547): an admin, or with access where members invite.
+ */
+mayInvite?: boolean, 
+/**
  * The room makes invite links (`ClientMsg::Link`, worker only).
  */
 links?: boolean, key?: string, };

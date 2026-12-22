@@ -58,6 +58,9 @@ pub struct FullWelcome {
     pub offline: Option<Vec<OfflineMember>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_max: Option<u32>,
+    /// We may invite people here (worker only; #547): an admin, or with access where members invite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_invite: Option<bool>,
     /// The room makes invite links (`ClientMsg::Link`, worker only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<bool>,
@@ -84,6 +87,9 @@ pub struct LiteWelcome {
     pub room_pic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<bool>,
+    /// We may invite people here (worker only; #547): an admin, or with access where members invite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_invite: Option<bool>,
     /// The room makes invite links (`ClientMsg::Link`, worker only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<bool>,
@@ -410,6 +416,23 @@ pub enum ServerMsg {
     Drive(DriveAnswer),
     Magic {
         magic: MagicWords,
+    },
+    /// The answer to our `ClientMsg::Grant`: they have access now, or why not.
+    Grant {
+        who: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Someone here gave our account access to another room on this server and says so (#547): a room's name only.
+    Invite {
+        from: MemberId,
+        room: String,
+    },
+    /// The answer to our `ClientMsg::Invite`: they were told, or why not.
+    Invited {
+        who: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// The invite link we asked for (`ClientMsg::Link`): its `code`, or why not.
     Link {

@@ -72,6 +72,16 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
     }
 
+    /// `Command::GiveAccess` and `Command::Invite`: never queued, so nobody is let in later than asked.
+    pub(super) fn ask_about(&mut self, who: String, msg: &ClientMsg) {
+        if self.is_joined() {
+            self.send(msg);
+        } else {
+            let error = Some("Not connected to the room.".into());
+            self.event(Event::InviteAnswer { who, error });
+        }
+    }
+
     /// The room's answer, only when we asked: it goes to the clipboard.
     pub(super) fn invite_answer(&mut self, code: Option<&str>, error: Option<String>) {
         if !std::mem::take(&mut self.invite_asked) {
