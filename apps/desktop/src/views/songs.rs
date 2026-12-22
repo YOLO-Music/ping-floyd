@@ -1,0 +1,403 @@
+//! The sidebar's songs (#631): each with its Chat and Jam voice under it. What starts expanded, the counts and who is
+//! in voice are pf-core's (`jam::tree`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::Path;
+
+use gpui::prelude::*;
+use gpui::{Context, FocusHandle, Focusable as _, KeyDownEvent, Role, SharedString, Window, div, px, rgb};
+use pf_core::Command;
+use pf_core::jam::tree::{self, Row, SongNode, Step};
+
+use super::call_view::voice_people;
+use super::frame::badge;
+use super::people::now_ms;
+use super::{Pane, Shell, pal};
+use crate::widgets::a11y::focus_ring;
+use crate::widgets::icon;
+
+const FOLDS: &str = "jam-tree.json";
+
+pub(super) struct SongUi {
+    /// The tree is one Tab stop; the arrows move inside it.
+    focus: FocusHandle,
+    cursor: usize,
+    /// The songs you opened or closed yourself, kept on this device.
+    fold: BTreeMap<String, bool>,
+}
+
+impl SongUi {
+    pub fn new(settings: &Path, cx: &mut Context<Shell>) -> Self {
+        Self {
+            focus: cx.focus_handle().tab_stop(true),
+            cursor: 0,
+            fold: crate::rooms::read_json(&settings.join(FOLDS)),
+        }
+    }
+}
+
+impl Shell {
+    fn song_tree(&self) -> Vec<SongNode> {
+        let jam = self.jam_vm.borrow();
+        let url = self.here_url().unwrap_or_default();
+        let muted: BTreeSet<String> = (self.chat.songs.iter())
+            .filter(|c| (self.notify_ui.core.muted(&url, Some(&c.name), now_ms())).is_some())
+            .map(|c| c.name.clone())
+            .collect();
+        tree::song_tree(
+            &jam.songs,
+            jam.open.as_ref().map(|o| o.id.as_str()),
+            self.people.members.iter().map(|p| (&p.id, &p.voice)),
+            self.people.members.iter().find(|p| p.is_me).map(|p| &p.id),
+            &self.chat.songs,
+            &muted,
+            &self.song_ui.fold,
+        )
+    }
+
+    /// What the voice panel calls where we are: a song's jam voice by its name.
+    pub(super) fn voice_name(&self, channel: String, _: &Context<Self>) -> String {
+        let jam = self.jam_vm.borrow();
+        let song = channel.strip_prefix("jam:");
+        match jam.songs.iter().find(|s| song == Some(s.id.as_str())) {
+            Some(s) => format!("♫ {}", s.name),
+            None => channel,
+        }
+    }
+
+    fn fold_song(&mut self, id: String, open: bool, cx: &mut Context<Self>) {
+        self.song_ui.fold.insert(id, open);
+        let saved = serde_json::to_vec(&self.song_ui.fold)
+            .map_err(std::io::Error::other)
+            .and_then(|b| crate::rooms::write_atomic(&self.settings.join(FOLDS), &b));
+        if let Err(e) = saved {
+            tracing::warn!("keeping the open songs: {e}");
+        }
+        cx.notify();
+    }
+
+    /// Opens a song from the sidebar, with its chat beside it when asked.
+    fn go_to_song(&mut self, id: &str, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane = Pane::Jam;
+        let jam = self.jam.clone();
+        jam.update(cx, |j, _| j.open_song(id));
+        // the song is in its own window: bring that forward instead
+        let popped = self.jam_window.is_some_and(|h| {
+            h.update(cx, |_, w, cx| {
+                w.activate_window();
+                if chat {
+                    jam.update(cx, |j, cx| j.show_chat(id, w, cx));
+                }
+            })
+            .is_ok()
+        });
+        if !popped {
+            if chat {
+                jam.update(cx, |j, cx| j.show_chat(id, window, cx));
+            } else {
+                window.focus(&jam.focus_handle(cx), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn jam_voice(&mut self, id: &str, here: bool, cx: &mut Context<Self>) {
+        if here {
+            self.send_command(Command::LeaveJamVoice);
+        } else {
+            // joining from here leaves the middle column as it is
+            self.voice_ui.show_chat = true;
+            // macOS turned the mic off for us: friends would hear silence, so say where to allow it (#1031)
+            if crate::platform::permission(crate::platform::Permission::Mic) == crate::platform::Access::Denied {
+                self.notice = Some(crate::platform::how_to_allow(crate::platform::Permission::Mic));
+            }
+            self.send_command(Command::SetVoice(Some(format!("jam:{id}"))));
+        }
+        cx.notify();
+    }
+
+    /// A click, or Enter, on a row.
+    fn press_song_row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tree = self.song_tree();
+        let Some(&row) = tree::rows(&tree).get(at) else { return };
+        let (Row::Song(i) | Row::Chat(i) | Row::Voice(i)) = row;
+        let Some(song) = tree.get(i) else { return };
+        self.song_ui.cursor = at;
+        match row {
+            Row::Song(_) => self.go_to_song(&song.id, false, window, cx),
+            Row::Chat(_) => self.go_to_song(&song.id, true, window, cx),
+            Row::Voice(_) => self.jam_voice(&song.id, song.here, cx),
+        }
+    }
+
+    fn song_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        if e.keystroke.modifiers.modified() {
+            return;
+        }
+        if key == "enter" || key == "space" {
+            self.press_song_row(self.song_ui.cursor, window, cx);
+        } else {
+            match tree::key(&self.song_tree(), self.song_ui.cursor, key) {
+                Some(Step::To(at)) => self.song_ui.cursor = at,
+                Some(Step::Fold(id, open)) => self.fold_song(id, open, cx),
+                None => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The songs under the Jam room row.
+    pub(super) fn render_songs(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let tree = self.song_tree();
+        if tree.is_empty() {
+            return None;
+        }
+        let rows = tree::rows(&tree);
+        self.song_ui.cursor = self.song_ui.cursor.min(rows.len().saturating_sub(1));
+        let cursor = (self.song_ui.focus.is_focused(window)).then_some(self.song_ui.cursor);
+        let mut out = focus_ring(div().id("songs"))
+            .track_focus(&self.song_ui.focus)
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(Self::song_key));
+        let mut list = Vec::new();
+        for (at, row) in rows.iter().enumerate() {
+            let (Row::Song(i) | Row::Chat(i) | Row::Voice(i)) = *row;
+            let Some(song) = tree.get(i) else { continue };
+            let el = self.song_row(at, *row, song, cx);
+            list.push(el.when(cursor == Some(at), |d| d.bg(rgb(pal().row))).into_any_element());
+            if matches!(row, Row::Voice(_)) && !song.voice.is_empty() {
+                // the same people rows as a voice channel's
+                let channel = format!("jam:{}", song.id);
+                let on = Self::on_action(cx);
+                for c in super::call_model::voice_list(&[channel], &self.people, &self.voice_ui.feed) {
+                    let people = voice_people(&c, &on).into_iter();
+                    list.push(div().pl(gpui::rems(1.)).children(people).into_any_element());
+                }
+            }
+        }
+        out = out.children(list);
+        Some(div().child(out.role(Role::Tree).aria_label("Songs")))
+    }
+
+    fn song_row(&self, at: usize, row: Row, song: &SongNode, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let p = pal();
+        let count = song.voice.len();
+        // what the row says, and whether it looks new
+        let (kind, mut label, bright) = match row {
+            Row::Song(_) => ("song", song.name.clone(), song.news || song.unread),
+            Row::Chat(_) => ("song-chat", format!("{} chat", song.name), song.unread),
+            Row::Voice(_) if song.here => ("song-voice", format!("Leave {} jam voice", song.name), false),
+            Row::Voice(_) => ("song-voice", format!("Join {} jam voice", song.name), false),
+        };
+        // a closed song says for its chat and voice
+        let closed = matches!(row, Row::Song(_)) && !song.expanded;
+        let mentions = if closed || matches!(row, Row::Chat(_)) {
+            song.mentions
+        } else {
+            0
+        };
+        if mentions > 0 {
+            let _ = write!(label, ", {mentions} mentioning you");
+        } else if bright {
+            label.push_str(", unread");
+        }
+        if closed && count > 0 {
+            let _ = write!(label, ", {count} in jam voice");
+        }
+        let el = div()
+            .id(SharedString::from(format!("{kind}-{}", song.id)))
+            .debug_selector(|| format!("{kind}-{}", song.id))
+            .role(Role::TreeItem)
+            .aria_label(SharedString::from(label))
+            .aria_selected(self.song_ui.cursor == at)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(gpui::rems(6. / 16.))
+            .px_2()
+            .py(gpui::rems(4. / 16.))
+            .rounded(gpui::rems(4. / 16.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(pal().row)))
+            .text_color(rgb(if bright || song.here && kind == "song-voice" {
+                p.text
+            } else {
+                p.muted
+            }))
+            .when(bright, |d| {
+                d.font_weight(gpui::FontWeight::BOLD).child(
+                    div()
+                        .absolute()
+                        .left(gpui::rems(-8. / 16.))
+                        .top(gpui::rems(10. / 16.))
+                        .w(gpui::rems(4. / 16.))
+                        .h(gpui::rems(8. / 16.))
+                        .rounded_r(gpui::rems(4. / 16.))
+                        .bg(rgb(p.text)),
+                )
+            })
+            .on_click(cx.listener(move |s, _, w, cx| s.press_song_row(at, w, cx)));
+        let name = |text: String| div().flex_1().min_w(px(0.)).truncate().child(text);
+        let el = match row {
+            Row::Song(_) => {
+                let (id, open) = (song.id.clone(), !song.expanded);
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("fold-{}", song.id)))
+                        .debug_selector(|| format!("fold-{}", song.id))
+                        .rounded(gpui::rems(4. / 16.))
+                        .hover(|s| s.bg(rgb(pal().deep)))
+                        .child(icon(
+                            if song.expanded { "chevron-down" } else { "chevron-right" },
+                            16.,
+                            rgb(p.muted),
+                        ))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.fold_song(id.clone(), open, cx);
+                        })),
+                )
+                .child(name(song.name.clone()))
+                .when(closed && count > 0, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(gpui::rems(2. / 16.))
+                            .text_size(gpui::rems(12. / 16.))
+                            .text_color(rgb(p.positive))
+                            .child(icon("volume-2", 14., rgb(p.positive)))
+                            .child(count.to_string()),
+                    )
+                })
+            }
+            Row::Chat(_) => el
+                .pl(gpui::rems(28. / 16.))
+                .child(icon("message-square", 16., rgb(p.muted)))
+                .child(name("Chat".into())),
+            Row::Voice(_) => el
+                .pl(gpui::rems(28. / 16.))
+                .child(icon("volume-2", 16., rgb(if song.here { p.positive } else { p.muted })))
+                .child(name("Jam voice".into())),
+        };
+        el.when(mentions > 0, |d| d.child(badge(mentions)))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use pf_core::jam::state::JamCmd;
+    use pf_core::jam::storage::Meter;
+    use pf_core::jam::vm::{JamVm, SongRowVm, SongVm};
+
+    use super::super::harness::{Harness, shell};
+    use super::*;
+
+    fn songs(open: Option<bool>) -> JamVm {
+        JamVm {
+            songs: vec![SongRowVm {
+                id: "s1".into(),
+                name: "Sunrise".into(),
+                by: "Ada".into(),
+                changed: 0.0,
+                tracks: 0,
+                news: false,
+                kept: false,
+            }],
+            // `Some(false)`: opened, its doc still on the way
+            open: open.map(|arrived| SongVm {
+                coming: std::collections::BTreeSet::new(),
+                id: "s1".into(),
+                song: arrived.then(|| Arc::new(serde_json::json!({ "name": "Sunrise", "bpm": 120, "tracks": [] }))),
+                offline: false,
+                pending: 0,
+                can_undo: false,
+                can_redo: false,
+                locks: Vec::new(),
+                news: Vec::new(),
+                meter: Meter {
+                    mine: 0.0,
+                    member_max: 1.0,
+                    room: 0.0,
+                    room_max: 1.0,
+                },
+                unused: Vec::new(),
+                movable: 0,
+            }),
+            ..JamVm::default()
+        }
+    }
+
+    fn click(h: &Harness, what: &'static str, cx: &mut TestAppContext) {
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.run_until_parked();
+        let at = v.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
+        v.simulate_click(at, Modifiers::none());
+        v.run_until_parked();
+    }
+
+    fn shown(h: &Harness, what: &'static str, cx: &mut TestAppContext) -> bool {
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.run_until_parked();
+        v.debug_bounds(what).is_some()
+    }
+
+    fn asked(h: &mut Harness) -> Vec<Command> {
+        std::iter::from_fn(|| h.commands.try_recv().ok()).collect()
+    }
+
+    fn room(name: &str, cx: &mut TestAppContext) -> Harness {
+        let h = shell(name, false, cx);
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        h.window.update(cx, |s, _, _| s.entered = true).unwrap();
+        h.jam.send(songs(None)).unwrap();
+        cx.run_until_parked();
+        h
+    }
+
+    #[gpui::test]
+    fn a_song_folds_by_its_arrow_or_the_keys_and_its_rows_join_voice(cx: &mut TestAppContext) {
+        let mut h = room("song-tree", cx);
+        assert!(shown(&h, "song-s1", cx) && !shown(&h, "song-chat-s1", cx));
+        click(&h, "fold-s1", cx);
+        assert!(shown(&h, "song-chat-s1", cx) && shown(&h, "song-voice-s1", cx));
+        let folds = h.window.update(cx, |s, _, _| s.settings.join(FOLDS)).unwrap();
+        let kept: BTreeMap<String, bool> = crate::rooms::read_json(&folds);
+        assert_eq!(kept.get("s1"), Some(&true), "kept on this device");
+
+        asked(&mut h);
+        h.window.update(cx, |s, w, cx| w.focus(&s.song_ui.focus, cx)).unwrap();
+        cx.simulate_keystrokes(h.window.into(), "left");
+        assert!(!shown(&h, "song-chat-s1", cx), "Left closes it");
+        cx.simulate_keystrokes(h.window.into(), "right down down enter");
+        let sent = asked(&mut h);
+        let voice = Command::SetVoice(Some("jam:s1".into()));
+        assert!(sent.contains(&voice), "{sent:?}");
+    }
+
+    #[gpui::test]
+    fn the_chat_row_opens_the_song_and_its_chat_shows_once_the_doc_is_here(cx: &mut TestAppContext) {
+        let mut h = room("song-chat", cx);
+        click(&h, "fold-s1", cx);
+        asked(&mut h);
+        click(&h, "song-chat-s1", cx);
+        let sent = asked(&mut h);
+        assert!(sent.contains(&Command::Jam(JamCmd::Open("s1".into()))), "{sent:?}");
+        let chat = |h: &Harness, cx: &mut TestAppContext| {
+            h.window.update(cx, |s, _, cx| s.jam.read(cx).song_chat_open()).unwrap()
+        };
+        for (arrived, want) in [(false, None), (true, Some("jam:s1".to_owned()))] {
+            h.jam.send(songs(Some(arrived))).unwrap();
+            cx.run_until_parked();
+            assert_eq!(chat(&h, cx), want, "doc arrived: {arrived}");
+        }
+    }
+}
