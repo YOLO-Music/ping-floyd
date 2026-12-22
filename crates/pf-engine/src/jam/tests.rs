@@ -1140,3 +1140,5 @@ fn the_loader_keeps_decoded_files_and_skips_bad_ones() {
     assert!(loader.files.is_empty(), "nothing plays it now");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+mod group;

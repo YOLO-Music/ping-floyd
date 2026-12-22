@@ -108,7 +108,9 @@ pub(crate) enum Msg {
     /// Record (while it plays), the request's number for [`Recording::acked`], and the playhead at which the take
     /// ends by itself (a punch-out, its latency past it).
     Record(bool, u64, Option<u64>),
-    /// How far ahead each stem is read: its strip's latency, so its rack's output lands in time.
+    /// The stems a bus strip reads, a bit each: their tracks go in at their own gain and pan.
+    Buses(u32),
+    /// How far ahead each stem is read: its racks' latency, so their output lands in time.
     Ahead([u64; STEMS]),
     /// A key played live on a stem's instrument, and its velocity (0: let go).
     Key(usize, u8, u8),
@@ -256,6 +258,9 @@ pub(crate) struct Control {
     /// The strip reading each stem, and how far ahead each is read as last sent.
     stem_strips: [Option<usize>; STEMS],
     ahead: [u64; STEMS],
+    /// The bus each stem's strip goes into, and the stems a bus strip reads.
+    into: [Option<usize>; STEMS],
+    buses: u32,
     /// Where the player leaves the instruments their notes.
     lanes: Arc<Lanes>,
     /// The last seek or play's playhead.
@@ -296,6 +301,7 @@ pub(crate) struct Player {
     tapping: bool,
     rec: Arc<Recording>,
     ahead: [u64; STEMS],
+    buses: u32,
     notes: Notes,
     /// The clicks of the last render, left then right, when kept apart from the song ([`Player::clicks_apart`]).
     clicks: Box<[f32]>,

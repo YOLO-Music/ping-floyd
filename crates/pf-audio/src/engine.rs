@@ -22,13 +22,26 @@ const CALL_FRAMES: usize = 4_800;
 #[derive(Default)]
 pub struct Graph {
     strips: Vec<Strip>,
+    /// Some strip sums a bus: the strips run in two passes.
+    bused: bool,
 }
 
 impl Graph {
     /// `None` past [`MAX_STRIPS`] strips.
     #[must_use]
-    pub fn try_new(strips: Vec<Strip>) -> Option<Self> {
-        (strips.len() <= MAX_STRIPS).then_some(Self { strips })
+    pub fn try_new(mut strips: Vec<Strip>) -> Option<Self> {
+        let mut read = [false; MAX_STRIPS];
+        for (bus, _) in strips.iter().filter_map(|s| s.sums) {
+            read[bus] = true;
+        }
+        for strip in &mut strips {
+            // a bus nobody sums, and a bus into a bus (none nest), goes to the jam tracks as before
+            if strip.into.is_some_and(|b| !read[b] || strip.sums.is_some()) {
+                strip.into = None;
+            }
+        }
+        let bused = read.contains(&true);
+        (strips.len() <= MAX_STRIPS).then_some(Self { strips, bused })
     }
 }
 
@@ -187,6 +200,8 @@ pub struct Engine {
     instrument_bus: [f32; 2 * MAX_BLOCK],
     /// The jam tracks' racks ([`Strip::on_jam_track`]): onto the monitor after its master, so heard with it off.
     jam_bus: [f32; 2 * MAX_BLOCK],
+    /// The buses strips send into ([`Strip::into_bus`]): a planar pair each, for one piece.
+    buses: Box<[f32]>,
     /// The song's level on that bus: where the next piece glides from, and to ([`Engine::glide_jam`]).
     jam_gain: (f32, f32),
     /// Protect on each call bus, as today's `makeBus` (one `ProtectParams`: the master shows the larger reduction).
@@ -244,6 +259,7 @@ impl Engine {
             call_bus: [0.0; 2 * MAX_BLOCK],
             instrument_bus: [0.0; 2 * MAX_BLOCK],
             jam_bus: [0.0; 2 * MAX_BLOCK],
+            buses: vec![0.0; 2 * MAX_BLOCK * MAX_STRIPS].into(),
             jam_gain: (1.0, 1.0),
             call_protect: Fx::new(Protect::new(rate, protect.clone())),
             instrument_protect: Fx::new(Protect::new(rate, protect.clone())),
@@ -378,22 +394,9 @@ impl Engine {
         }
     }
 
-    fn render(&mut self, input: &Planar<'_>, output: &mut Planar<'_>, offset: usize, frames: usize) {
+    /// The strips over one piece, onto the buses (empty ones).
+    fn run_strips(&mut self, input: &Planar<'_>, offset: usize, frames: usize) {
         let any_solo = self.graph.strips.iter().any(|s| s.mix.solo && !s.jam);
-        for (i, strip) in self.graph.strips.iter_mut().enumerate() {
-            // marked told only once the event is in the ring, so a full ring retries next block
-            if let Some(frames) = strip.update_latency()
-                && self
-                    .events
-                    .push(Event::Latency {
-                        strip: StripIndex(i),
-                        frames,
-                    })
-                    .is_ok()
-            {
-                strip.reported(frames);
-            }
-        }
         let slowest = self
             .graph
             .strips
@@ -411,18 +414,63 @@ impl Engine {
         call.fill(0.0);
         instrument.fill(0.0);
         jam.fill(0.0);
-        for (i, strip) in self.graph.strips.iter_mut().enumerate() {
-            if let Some(meter) = self.meters.strip_meter(i) {
-                let delay = slowest.saturating_sub(strip.latency());
-                let bus = if strip.instrument { &mut *instrument } else { &mut *call };
-                let (heard, solo) = if strip.jam {
-                    (&mut *jam, false)
-                } else {
-                    (&mut *monitor, any_solo)
-                };
-                strip.process(input, offset, frames, solo, heard, bus, delay, meter);
+        let pair = 2 * frames;
+        // each summed bus starts as its own audio; then the strips into it run, then the ones that sum it
+        for strip in self.graph.strips.iter().filter(|_| self.graph.bused) {
+            if let Some((b, from)) = strip.sums {
+                Strip::fill_bus(from, input, offset, &mut self.buses[b * pair..][..pair]);
             }
         }
+        for summing in [false, true] {
+            if summing && !self.graph.bused {
+                break;
+            }
+            for (i, strip) in self.graph.strips.iter_mut().enumerate() {
+                if strip.sums.is_some() != summing {
+                    continue;
+                }
+                let Some(meter) = self.meters.strip_meter(i) else {
+                    continue;
+                };
+                let delay = slowest.saturating_sub(strip.latency());
+                let bus = if strip.instrument { &mut *instrument } else { &mut *call };
+                if let Some((b, _)) = strip.sums {
+                    // a bus's pair is never empty, so this always holds; a bus strip is a jam track's
+                    if let Some(sum) = Planar::try_new(&mut self.buses[b * pair..][..pair], frames) {
+                        strip.process(&sum, 0, frames, false, jam, bus, delay, meter);
+                    }
+                } else {
+                    let (heard, solo) = match strip.into {
+                        Some(b) => (&mut self.buses[b * pair..][..pair], false),
+                        None if strip.jam => (&mut *jam, false),
+                        None => (&mut *monitor, any_solo),
+                    };
+                    strip.process(input, offset, frames, solo, heard, bus, delay, meter);
+                }
+            }
+        }
+    }
+
+    fn render(&mut self, input: &Planar<'_>, output: &mut Planar<'_>, offset: usize, frames: usize) {
+        for (i, strip) in self.graph.strips.iter_mut().enumerate() {
+            // marked told only once the event is in the ring, so a full ring retries next block
+            if let Some(frames) = strip.update_latency()
+                && self
+                    .events
+                    .push(Event::Latency {
+                        strip: StripIndex(i),
+                        frames,
+                    })
+                    .is_ok()
+            {
+                strip.reported(frames);
+            }
+        }
+        self.run_strips(input, offset, frames);
+        let monitor = &mut self.monitor_bus[..2 * frames];
+        let call = &mut self.call_bus[..2 * frames];
+        let instrument = &mut self.instrument_bus[..2 * frames];
+        let jam = &mut self.jam_bus[..2 * frames];
         if self.tapping {
             tap(&mut self.taps, &self.graph.strips, input, offset, frames);
         }

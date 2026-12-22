@@ -274,3 +274,37 @@ fn an_instrument_track_bounces_on_the_sample_with_its_tail_or_says_why_not() {
     let refused = jam.rack(0).unwrap().render(audio, 0, &dir, &never).unwrap_err();
     assert_eq!(refused, "an instrument plays notes, not audio");
 }
+
+#[test]
+fn an_instrument_in_a_track_group_sounds_through_the_groups_rack() {
+    let (client, notices) = start("groupsynth");
+    let member = strip(InputSpec::JamInto(3, 5), instrument("pf-engine:test", "synth"));
+    let mut group = strip(InputSpec::Bus(5), instrument("pf-engine:test", "synth"));
+    group.slots.clear();
+    client.send(&Request::Strips {
+        strips: vec![member, group],
+    });
+    let jam = client.jam();
+    let track = JamTrack {
+        gain: 1.0,
+        pan: 0.0,
+        mono: false,
+        mute: false,
+        pieces: Vec::new(),
+        stem: Some(3),
+        notes: (0..40).map(|i| note(f64::from(i) * 4_800.0, 2_400.0, 64)).collect(),
+    };
+    jam.send(&Request::JamSong {
+        tracks: vec![track],
+        private: false,
+    });
+    open(&client);
+    wait_for(&notices, opened);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let (mut peak, end) = (0f32, Instant::now() + Duration::from_secs(5));
+    while peak < 0.5 && Instant::now() < end {
+        peak = peak.max(client.strip_level(1).map_or(0.0, |l| l.peak));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(peak, 0.5, "the member's notes, on the group's strip");
+}

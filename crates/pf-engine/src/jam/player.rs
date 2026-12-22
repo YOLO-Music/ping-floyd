@@ -83,6 +83,7 @@ pub(super) fn player_with(rec: Arc<Recording>, lanes: Arc<Lanes>) -> (Ends, Play
         tapping: false,
         rec,
         ahead: [0; STEMS],
+        buses: 0,
         notes: Notes::new(lanes),
         clicks: Box::default(),
     };
@@ -319,6 +320,8 @@ impl Player {
         let wrap = self.cycle.filter(|&(a, b)| b > a && self.pos < b);
         for track in &song.tracks {
             let Some(stem) = track.stem else { continue };
+            // a group's bus: the tracks without a rack of their own, mixed here; no instrument reads it
+            let bus = self.buses & (1 << stem) != 0;
             let Some(pair) = stems.get_mut(2 * stem * frames..2 * (stem + 1) * frames) else {
                 continue;
             };
@@ -334,8 +337,8 @@ impl Player {
                     }
                     m = m.min((b - at) as usize);
                 }
-                mix_track(track, at, m, offset + done, &mut left, &mut right, true);
-                if !track.notes.is_empty() {
+                mix_track(track, at, m, offset + done, &mut left, &mut right, !bus);
+                if !bus && !track.notes.is_empty() {
                     let heard = self.pos + done as u64;
                     self.notes.play(stem, &track.notes, heard, at, m, offset + done);
                 }
@@ -436,6 +439,7 @@ impl Player {
                     self.rec.acked.store(seq, Release);
                 }
                 Msg::Ahead(ahead) => self.ahead = ahead,
+                Msg::Buses(buses) => self.buses = buses,
                 Msg::Key(stem, key, velocity) => self.notes.live(stem, key, velocity),
                 Msg::KeysUp => self.notes.live_up(),
             }
@@ -511,10 +515,10 @@ fn mix_track(
     offset: usize,
     left: &mut Option<&mut [f32]>,
     right: &mut Option<&mut [f32]>,
-    stem: bool,
+    unity: bool,
 ) {
-    // into a stem at unity: its gain and pan are its strip's fader and pan, after the rack
-    let (gain, bal) = if stem {
+    // into its own rack's stem at unity: its gain and pan are that strip's fader and pan, after the rack
+    let (gain, bal) = if unity {
         (1.0, [1.0, 1.0])
     } else {
         (track.gain, track.bal)

@@ -2,7 +2,7 @@
 
 use super::{Host, Rack, Slot, state_of};
 use crate::insert::Marked;
-use crate::wire::{GateSpec, InputSpec, InsertSpec, LivePlugin, Request, SlotSpec, StripSpec};
+use crate::wire::{GateSpec, InsertSpec, LivePlugin, Request, SlotSpec, StripSpec};
 use pf_audio::{Command, Edit, Graph, InputRoute, Insert, MAX_STRIPS, SLOTS, SlotOrder, SlotRef, Strip, StripIndex};
 
 use std::sync::Arc;
@@ -158,9 +158,7 @@ impl Host {
             if spec.instrument {
                 strip = strip.on_instrument_track();
             }
-            if matches!(spec.input, InputSpec::Jam(_)) {
-                strip = strip.on_jam_track();
-            }
+            strip = spec.input.shape(strip);
             let mut kept = None;
             if let Some(gate) = spec.gate {
                 // a carried strip keeps its gate's settings handle: the threshold stays live
@@ -382,10 +380,7 @@ impl Host {
 
     /// The jam stem strip `i` reads.
     fn stem(&self, i: usize) -> Option<usize> {
-        match self.strips.get(i)?.input {
-            InputSpec::Jam(k) => Some(k),
-            _ => None,
-        }
+        self.strips.get(i)?.input.jam_stem()
     }
 
     /// Every instrument reads the notes of its strip's stem.
