@@ -34,6 +34,7 @@ fn person(id: u32, name: &str, voice: Option<&str>) -> PersonVm {
         guest: false,
         devices: Vec::new(),
         who: None,
+        lite: false,
         ears: pf_core::Ears::default(),
     }
 }
