@@ -866,3 +866,30 @@ fn a_friends_drag_is_drawn_until_they_let_go_leave_or_go_quiet() {
         [json!({ "t": "jamDrag", "song": "s1", "at": [{ "track": 1, "start": 0, "length": 5 }] })]
     );
 }
+
+/// #1589: an older room's songs carry no `req`, and with the song closed my own landing take was taken for the answer to
+/// the edit still in flight.
+#[test]
+fn with_the_song_closed_an_older_rooms_landing_take_is_not_my_edits_answer() {
+    let (mut r, _) = Room::new();
+    r.cmd(JamCmd::Op(
+        json!({ "do": "clip", "track": 1, "clip": 2, "start": 4800 }),
+    ));
+    assert!(
+        r.cmd(JamCmd::Op(json!({ "do": "clip", "track": 1, "clip": 2, "gain": 0.5 })))
+            .send
+            .is_empty()
+    );
+    r.cmd(JamCmd::Close);
+    // my take lands before the room has my move
+    let mut take = r.song["tracks"][0]["clips"][1].clone();
+    take["id"] = json!(900);
+    r.song["tracks"][0]["clips"].as_array_mut().unwrap().push(take);
+    assert!(r.jam_song(Some(ME), None).send.is_empty(), "not the move's answer");
+    // the real one is: the next edit goes, also with the song open again meanwhile
+    r.cmd(JamCmd::Open("s1".into()));
+    clip_set(&mut r.song, 2, "start", json!(4800));
+    let b = r.jam_song(Some(ME), None);
+    assert_eq!(b.send.len(), 1);
+    assert_eq!(b.send[0]["gain"], 0.5);
+}

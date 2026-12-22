@@ -154,6 +154,11 @@ impl JamState {
 
     /// The song as you leave it: what's new next time is against it.
     pub(super) fn keep_seen(&mut self, o: &Open, now: u64) {
+        if let Some(c) = &o.confirmed
+            && self.pending.iter().any(|p| p.song == o.id)
+        {
+            self.left.insert(o.id.clone(), c.clone());
+        }
         let (Some(c), true) = (&o.confirmed, o.fresh) else {
             return;
         };

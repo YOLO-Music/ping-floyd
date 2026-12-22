@@ -193,6 +193,9 @@ impl JamState {
             p.makes
         });
         self.settle(song, ids);
+        if self.left.remove(&id).is_some() && self.pending.iter().any(|p| p.song == id) {
+            self.left.insert(id.clone(), song.clone());
+        }
         if get(v, "created") == Some(&Value::Bool(true)) && from_me {
             // ours: the app that made it opens it, as today
             self.open_song(&id, fx);
@@ -247,15 +250,11 @@ impl JamState {
     /// An older room's song from me is the in-flight op's ack only if it is that op's change on the song we had (a song
     /// we don't hold: taken as it, today's assumption).
     fn own_change(&self, p: &Pending, song: &Value, now: u64) -> bool {
-        let Some(had) = self
-            .open
-            .as_ref()
-            .filter(|o| o.id == p.song)
-            .and_then(|o| o.confirmed.as_ref())
-        else {
+        let open = self.open.as_ref().filter(|o| o.id == p.song);
+        let Some(had) = open.map_or_else(|| self.left.get(&p.song), |o| o.confirmed.as_ref()) else {
             return true;
         };
-        let made = self.open.as_ref().map_or(&[][..], |o| o.made.as_slice());
+        let made = open.map_or(&[][..], |o| o.made.as_slice());
         self.apply(had, &p.msg, now, made)
             .is_ok_and(|want| same_change(&want, song))
     }

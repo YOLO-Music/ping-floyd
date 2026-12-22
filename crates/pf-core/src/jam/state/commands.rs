@@ -371,9 +371,9 @@ impl JamState {
         let row = self.db.0.as_ref().map(|d| d.song(&self.room, id));
         let row = self.db_ok(row).flatten();
         let parse = |s: &str| serde_json::from_str::<Value>(s).ok();
-        let confirmed = row
-            .as_ref()
-            .and_then(|r| parse(&r.json))
+        // one left with ops waiting is newer than this device's copy
+        let confirmed = (self.left.remove(id))
+            .or_else(|| row.as_ref().and_then(|r| parse(&r.json)))
             .filter(|c| over_limits(c).is_none());
         let seen = row.as_ref().and_then(|r| r.seen.as_deref()).and_then(parse);
         let news = confirmed

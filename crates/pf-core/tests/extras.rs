@@ -349,7 +349,10 @@ async fn a_picture_goes_with_its_size_and_only_a_small_jpeg_or_gif_does() {
         .iter()
         .find(|m| m.id.is_some() && !m.mine && m.image.is_some())
         .unwrap();
-    assert_eq!(theirs.image.as_ref().unwrap().src.as_ref(), "data:image/jpeg;base64,/9j/");
+    assert_eq!(
+        theirs.image.as_ref().unwrap().src.as_ref(),
+        "data:image/jpeg;base64,/9j/"
+    );
 }
 
 #[tokio::test(start_paused = true)]
