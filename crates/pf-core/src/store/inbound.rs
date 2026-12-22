@@ -305,6 +305,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             let unsent = self.unsent(&id);
             let (key, lite) = (self.room.key.clone(), self.room.lite);
             self.raw.clear();
+            self.watch_again.clear();
             self.mine.clear();
             self.pics.clear();
             self.profiles.clear();

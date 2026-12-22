@@ -124,6 +124,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         ghost_timer: None,
         voice_back: None,
         signals_lost: false,
+        watch_again: BTreeMap::new(),
         lost_dms: BTreeMap::new(),
         jam_voice_timer: None,
         deadlines: Vec::new(),
@@ -224,6 +225,8 @@ struct Store<S, C, I, R> {
     voice_back: Option<String>,
     /// The room or a friend was away: signals may be lost, so the calls hear `Back` once nobody is missing.
     signals_lost: bool,
+    /// Watch or Stop pressed meanwhile, the newest per friend: said again with the calls' `Back`.
+    watch_again: BTreeMap<MemberId, pf_proto::Signal>,
     /// Conversations kept for their unsent messages when the ids started over, by the stand-in id each has until its
     /// friend is found (`find_dms`): who they were, if the room said.
     lost_dms: BTreeMap<MemberId, Option<String>>,
