@@ -183,11 +183,23 @@ impl From<::windows::core::Error> for Error {
 /// # Errors
 /// COM failing to list endpoints.
 pub fn default_output() -> Result<Option<DeviceId>, Error> {
+    default_endpoint(eRender)
+}
+
+/// Windows' default input endpoint (the console role's), by its id; `None` with no input at all.
+///
+/// # Errors
+/// COM failing to list endpoints.
+pub fn default_input() -> Result<Option<DeviceId>, Error> {
+    default_endpoint(eCapture)
+}
+
+fn default_endpoint(flow: EDataFlow) -> Result<Option<DeviceId>, Error> {
     com_on_caller();
     // SAFETY: COM is initialised on this thread; the id string is freed once copied.
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let Ok(device) = all.GetDefaultAudioEndpoint(eRender, eConsole) else {
+        let Ok(device) = all.GetDefaultAudioEndpoint(flow, eConsole) else {
             return Ok(None);
         };
         let p = device.GetId()?;

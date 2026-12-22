@@ -23,7 +23,7 @@ use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioValueRange};
 use objc2_core_foundation::{CFRetained, CFString};
 use pf_audio::{AudioCallback, BufferSize, SampleRate, StreamConfig};
 
-pub use default_output::{DefaultOutputWatch, default_output, watch_default_output};
+pub use default_output::{DefaultOutputWatch, default_input, default_output, watch_default_output};
 pub use workgroup::Workgroup;
 
 use crate::{Backend, DeviceId, DeviceInfo, Error, Stream};

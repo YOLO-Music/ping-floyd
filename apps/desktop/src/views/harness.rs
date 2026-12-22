@@ -26,7 +26,7 @@ pub(crate) fn engine_exe() -> std::path::PathBuf {
     let name = if cfg!(windows) { "pf-engine.exe" } else { "pf-engine" };
     exe.ancestors()
         .map(|d| d.join(name))
-        .find(|p| p.exists())
+        .find(|p| p.is_file()) // cargo's build/pf-engine is a folder
         .expect("build the engine first: cargo build -p pf-engine")
 }
 

@@ -222,7 +222,7 @@ pub fn fader(
 }
 
 /// The cap's metal face: rim, gradient and shadow (grown and brighter while `lift`).
-pub(super) fn metal(lift: bool) -> gpui::Div {
+fn metal(lift: bool) -> gpui::Div {
     let light = look::light();
     let (top, bottom) = if light {
         (0xff_ffff, 0xd5_d8dd)

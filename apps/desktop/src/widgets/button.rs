@@ -3,7 +3,8 @@ use gpui::{InteractiveElement as _, ParentElement as _, Role, StatefulInteractiv
 
 use super::a11y::focus_ring;
 use super::icon;
-use crate::mixer::look::{LED_AMBER, ink};
+use super::lamp::lamp_look;
+use crate::mixer::look::{self, LED_AMBER, ink};
 use crate::palette::{RED, away_from, current as pal};
 
 /// A labelled button a screen reader can find and press.
@@ -57,6 +58,27 @@ pub fn small<E: Styled>(e: E) -> E {
         .flex()
         .items_center()
         .text_size(gpui::rems(11. / 16.))
+}
+
+/// A toolbar's icon button: the lamp's face with an icon, lit in `lit` while `on`. `label` is its name.
+pub fn tool_btn(
+    id: impl Into<gpui::ElementId>,
+    name: &'static str,
+    label: &str,
+    on: bool,
+    lit: u32,
+) -> gpui::Stateful<gpui::Div> {
+    let color = if on { look::lamp_text(lit) } else { pal().text };
+    let b = focus_ring(div().id(id))
+        .role(Role::Button)
+        .aria_label(gpui::SharedString::from(label.to_owned()))
+        .focusable()
+        .tab_stop(true);
+    lamp_look(b, on, lit)
+        .flex_none()
+        .w(gpui::rems(30. / 16.))
+        .h(gpui::rems(26. / 16.))
+        .child(icon(name, 16., rgb(color)))
 }
 
 /// A small square icon button (a Lucide icon; its label is the name a screen reader reads). Pressed, Mute and Deafen are

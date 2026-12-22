@@ -877,7 +877,9 @@ impl Supervisor {
             let mut child = match self.spawn() {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = self.notices.send(Notice::SpawnFailed(e.to_string()));
+                    let _ = self
+                        .notices
+                        .send(Notice::SpawnFailed(format!("{}: {e}", self.config.exe.display())));
                     // as after giving up: an Open (the mixer's Retry) tries again, and says Restarted once it runs
                     restarted = true;
                     if !self.wait_for_revive() {

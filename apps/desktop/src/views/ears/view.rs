@@ -20,7 +20,7 @@ use crate::views::call_view::{GREEN, OnAction, TILE};
 use crate::widgets::a11y::{FocusRule, focus_ring};
 use crate::widgets::button::{quiet, small};
 use crate::widgets::lamp::lamp;
-use crate::widgets::{Slider, level_slider};
+use crate::widgets::{Slider, slider_capped};
 use pf_core::people::ink_on;
 
 /// A volume fader's range: −∞ to 0 dB in 0.5 dB steps (no boost, as today).
@@ -50,7 +50,7 @@ pub fn fader_row(
     let id = SharedString::from(format!("{key}-{:?}", f.track));
     let (track, name) = (f.track, name.to_string());
     let (a, b, n2) = (on.clone(), on.clone(), name.clone());
-    let fader = level_slider(
+    let fader = slider_capped(
         id.clone(),
         &f.label,
         f64::from(f.db),

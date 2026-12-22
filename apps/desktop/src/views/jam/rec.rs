@@ -22,9 +22,10 @@ use pf_engine::{DeviceState, JamArmTake, JamTakeDone};
 use serde_json::Value;
 
 use super::model::Track;
-use super::{INK as BG, JamView, btn, ibtn, u};
+use super::{JamView, btn, u};
 use crate::mixer::meter::Meter;
 use crate::palette::pal;
+use crate::widgets::button::tool_btn;
 use crate::widgets::{MenuItem, TextInput};
 
 const REC: u32 = 0x00f3_8ba8;
@@ -117,6 +118,13 @@ fn drop_gone(arms: &mut Vec<(String, Option<Value>)>, strips: &[(String, String)
     let n = arms.len();
     arms.retain(|a| strips.iter().any(|s| s.0 == a.0));
     arms.len() != n
+}
+
+/// A track head's recording parts: its R, what an armed input adds beside it, and "No signal".
+pub(super) struct Arm {
+    pub(super) r: gpui::AnyElement,
+    pub(super) extras: Vec<gpui::AnyElement>,
+    pub(super) quiet: Option<gpui::AnyElement>,
 }
 
 fn kept(dir: &std::path::Path) -> Kept {
@@ -217,8 +225,20 @@ impl JamView {
     pub fn uploading(&self) -> Vec<String> {
         (self.vm.transfers.iter())
             .filter(|t| t.up)
-            .map(|t| t.name.clone())
+            .map(|t| self.transfer_name(t))
             .collect()
+    }
+
+    /// What an upload or download is called: its track's name; a new take has no name yet, only an id.
+    pub(super) fn transfer_name(&self, t: &pf_core::jam::vm::TransferVm) -> String {
+        let track = (t.track.as_ref()).and_then(|id| self.song.as_ref()?.tracks.iter().find(|x| &x.id == id));
+        match track {
+            Some(x) => x.name.clone(),
+            None if t.name.len() >= 12 && t.name.chars().all(|c| c.is_ascii_hexdigit() || c == '-') => {
+                "your take".into()
+            }
+            None => t.name.clone(),
+        }
     }
 
     /// The song's ←: mid-take it asks first (the shell's `StopAsk`).
@@ -803,11 +823,11 @@ impl JamView {
         };
         let on = self.rec.busy();
         let mut out = vec![
-            ibtn("jam-rec", "circle", tip, on, REC)
+            tool_btn("jam-rec", "circle", tip, on, REC)
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .on_click(cx.listener(|s, _, _, cx| s.record(cx)))
                 .into_any_element(),
-            ibtn("jam-click", "audio-lines", "The metronome", self.rec.click, REC)
+            tool_btn("jam-click", "metronome", "The metronome", self.rec.click, REC)
                 .aria_toggled(if self.rec.click {
                     gpui::Toggled::True
                 } else {
@@ -822,7 +842,7 @@ impl JamView {
         ];
         let n = self.rec.count_in;
         out.push(
-            ibtn(
+            tool_btn(
                 "jam-count-in",
                 "timer",
                 "Bars counted in before a take (none, 1, 2)",
@@ -848,7 +868,7 @@ impl JamView {
             .into_any_element(),
         );
         out.push(
-            ibtn(
+            tool_btn(
                 "jam-punch",
                 "arrow-right-to-line",
                 "Punch: record only inside the red punch brace under the cycle's, after a bar of pre-roll",
@@ -882,19 +902,23 @@ impl JamView {
             };
             let k = key.clone();
             out.push(
-                btn(("jam-arm", i), text, &format!("Arm {name} to record onto a new track"))
-                    .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .when(on, |d| d.bg(rgb(REC)).text_color(rgb(BG)))
-                    .on_click(cx.listener(move |s, _, _, cx| s.press_arm(&k, cx)))
-                    .into_any_element(),
+                super::chip(
+                    ("jam-arm", i),
+                    format!("Arm {name} to record onto a new track"),
+                    on,
+                    REC,
+                    26.,
+                )
+                .child(text)
+                .on_click(cx.listener(move |s, _, _, cx| s.press_arm(&k, cx)))
+                .into_any_element(),
             );
         }
-        out.extend(self.render_offset(cx));
         out
     }
 
-    /// The recording offset of the device the strips run on (today's ⚙ field), after the arms.
-    fn render_offset(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    /// The recording offset of the device the strips run on (today's ⚙ field), in the click menu.
+    pub(super) fn render_offset(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let dev = self.player.device()?;
         let field = (self.rec.offset_field)
             .get_or_init(|| {
@@ -934,59 +958,34 @@ impl JamView {
     /// An armed track's input, on its name line: the strip's colour, name and input meter (green, amber, red, a peak
     /// line, a clip lamp).
     pub(super) fn track_input(&self, t: &Track) -> Option<gpui::Div> {
-        const H: f32 = 14.0;
         let key = &self.rec.arms.iter().find(|a| a.1.as_ref() == Some(&t.id))?.0;
         let (_, v) = self.player.strip_vm(key)?;
         let name = self.player.strips().into_iter().find(|s| &s.0 == key)?.1;
         let hue = u32::from_str_radix(v.color.trim_start_matches('#'), 16).unwrap_or(0x0089_b4fa);
         let m = self.rec.levels.borrow().get(key).cloned().unwrap_or_default();
-        #[allow(clippy::cast_possible_truncation)] // 0 to 1
-        let at = |db: f64| (((db + 60.0) / 60.0).clamp(0.0, 1.0)) as f32 * H;
-        let color = |db: f64| match db {
-            d if d >= -3.0 => pal().error,
-            d if d >= -12.0 => pal().caution,
-            _ => pal().positive,
-        };
-        let bar = div()
-            .relative()
-            .w(u(5.))
-            .h(u(H))
-            .bg(rgb(pal().deep))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .bottom_0()
-                    .w_full()
-                    .h(u(at(m.now_db)))
-                    .bg(rgb(color(m.now_db))),
-            )
-            .when(m.held_db > -60.0, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .bottom(u(at(m.held_db) - 1.0))
-                        .w_full()
-                        .h(u(1.))
-                        .bg(rgb(color(m.held_db))),
-                )
-            })
-            .when(m.clipping(Instant::now()), |d| {
-                d.child(div().absolute().left_0().top_0().w_full().h(u(4.)).bg(rgb(pal().error)))
-            });
+        let bar = crate::mixer::look::meter(
+            gpui::SharedString::from(format!("jam-in-meter-{}", t.id)),
+            format!("{name} input level"),
+            m.now_db,
+            m.held_db,
+            m.clipping(Instant::now()),
+            0.0,
+            10.0,
+            0.0,
+        )
+        .h(u(16.))
+        .min_h(u(0.));
         Some(
             div()
                 .flex()
-                .flex_1()
-                .min_w(u(0.))
-                .justify_end()
+                .flex_none()
+                .max_w(u(100.))
                 .items_center()
                 .gap(u(3.))
                 .text_size(u(11.))
                 .child(div().flex_none().size(u(7.)).rounded_full().bg(rgb(hue)))
-                .child(div().overflow_hidden().whitespace_nowrap().child(name))
-                .child(bar.flex_none()),
+                .child(div().min_w(u(0.)).truncate().child(name))
+                .child(bar),
         )
     }
 
@@ -1015,7 +1014,7 @@ impl JamView {
     /// A track's R (#1102, today's menu): "Record <strip> here" for each of the mixer's strips, ticked on the one
     /// armed here, and Don't record here. Not on an instrument track.
     #[allow(clippy::too_many_lines)] // one R: its menu, its warnings
-    pub(super) fn track_arm(&self, t: &Track, i: usize, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn track_arm(&self, t: &Track, i: usize, cx: &mut Context<Self>) -> Option<Arm> {
         if t.instrument || self.read_only() {
             return None;
         }
@@ -1032,67 +1031,70 @@ impl JamView {
             let n = strips.iter().find(|s| &s.0 == k)?.1.clone();
             self.rec_quiet(k, cx).then_some(n)
         });
-        let r = btn(("jam-track-arm", i), "R", &format!("Record on {track}…"))
-            .aria_toggled(if here.is_some() {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .when(here.is_some(), |d| d.bg(rgb(REC)).text_color(rgb(BG)))
-            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
-                if s.rec.busy() {
-                    s.status = Some("The arms wait for the take.".into());
-                    return cx.notify();
-                }
-                let me = cx.weak_entity();
-                let id2 = id.clone();
-                let arm = move |key: Option<String>| {
-                    let (me, id) = (me.clone(), id2.clone());
-                    move |_: &mut Window, cx: &mut gpui::App| {
-                        me.update(cx, |s, cx| {
-                            s.drop_dead_arms();
-                            s.rec.arms.retain(|a| a.1.as_ref() != Some(&id));
-                            if let Some(k) = &key {
-                                // one strip records onto one place
-                                s.rec.arms.retain(|a| &a.0 != k);
-                                s.rec.arms.push((k.clone(), Some(id.clone())));
-                            }
-                            s.rec_save();
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                };
-                let mut items: Vec<MenuItem> = s
-                    .player
-                    .strips()
-                    .into_iter()
-                    .map(|(k, n)| {
-                        let on = s.rec.arms.iter().any(|a| a.0 == k && a.1.as_ref() == Some(&id));
-                        MenuItem::new(format!("Record {n} here"), arm(Some(k))).checked(on)
+        let r = crate::widgets::lamp::lamp(
+            ("jam-track-arm", i),
+            format!("Record on {track}…"),
+            "R",
+            here.is_some(),
+            REC,
+        )
+        .flex_none()
+        .w(u(24.))
+        .h(u(22.))
+        .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+            if s.rec.busy() {
+                s.status = Some("The arms wait for the take.".into());
+                return cx.notify();
+            }
+            let me = cx.weak_entity();
+            let id2 = id.clone();
+            let arm = move |key: Option<String>| {
+                let (me, id) = (me.clone(), id2.clone());
+                move |_: &mut Window, cx: &mut gpui::App| {
+                    me.update(cx, |s, cx| {
+                        s.drop_dead_arms();
+                        s.rec.arms.retain(|a| a.1.as_ref() != Some(&id));
+                        if let Some(k) = &key {
+                            // one strip records onto one place
+                            s.rec.arms.retain(|a| &a.0 != k);
+                            s.rec.arms.push((k.clone(), Some(id.clone())));
+                        }
+                        s.rec_save();
+                        cx.notify();
                     })
-                    .collect();
-                if items.is_empty() {
-                    items.push(MenuItem::new("Add an input in the mixer to record", |_, _| {}));
+                    .ok();
                 }
-                // today's Record a dry copy (#1121): the strip's input before its rack too, to re-amp later
-                // (the strip's own setting, as its DRY chip in the mixer)
-                if let Some((strip, Some(on))) = (s.rec.arms.iter().find(|a| a.1.as_ref() == Some(&id)))
-                    .and_then(|a| s.player.strip_vm(&a.0))
-                    .map(|(_, v)| (v.id, v.record_dry))
-                {
-                    let me = cx.weak_entity();
-                    items.push(
-                        MenuItem::new("Record a dry copy too (re-amp later)", move |_, cx| {
-                            me.update(cx, |s, _| s.player.mixer(MixerCommand::RecordDry { strip, on: !on }))
-                                .ok();
-                        })
-                        .checked(on),
-                    );
-                }
-                items.push(MenuItem::new("Don't record here", arm(None)));
-                s.open_menu(format!("Record on {track}"), e.position(), items, w, cx);
-            }));
+            };
+            let mut items: Vec<MenuItem> = s
+                .player
+                .strips()
+                .into_iter()
+                .map(|(k, n)| {
+                    let on = s.rec.arms.iter().any(|a| a.0 == k && a.1.as_ref() == Some(&id));
+                    MenuItem::new(format!("Record {n} here"), arm(Some(k))).checked(on)
+                })
+                .collect();
+            if items.is_empty() {
+                items.push(MenuItem::new("Add an input in the mixer to record", |_, _| {}));
+            }
+            // today's Record a dry copy (#1121): the strip's input before its rack too, to re-amp later
+            // (the strip's own setting, as its DRY chip in the mixer)
+            if let Some((strip, Some(on))) = (s.rec.arms.iter().find(|a| a.1.as_ref() == Some(&id)))
+                .and_then(|a| s.player.strip_vm(&a.0))
+                .map(|(_, v)| (v.id, v.record_dry))
+            {
+                let me = cx.weak_entity();
+                items.push(
+                    MenuItem::new("Record a dry copy too (re-amp later)", move |_, cx| {
+                        me.update(cx, |s, _| s.player.mixer(MixerCommand::RecordDry { strip, on: !on }))
+                            .ok();
+                    })
+                    .checked(on),
+                );
+            }
+            items.push(MenuItem::new("Don't record here", arm(None)));
+            s.open_menu(format!("Record on {track}"), e.position(), items, w, cx);
+        }));
         let bang = late.map(|(why, s)| late_bang(&t.name, i, why, &s, cx));
         let rack = here.as_ref().and_then(|k| self.rack_button(k, &t.name, i, cx));
         // today's tiny DRY tag (#639): armed here, and its strip also records a dry copy
@@ -1112,29 +1114,29 @@ impl JamView {
                     .border_color(rgb(pal().positive))
                     .child("DRY")
             });
-        let none = quiet.map(|n| {
+        let quiet = quiet.map(|n| {
             div()
                 .id(("jam-no-signal", i))
                 .role(Role::Status)
                 .aria_label(format!(
                     "Nothing from {n} for 3 s: check its input and fader in the Mixer"
                 ))
-                .text_size(u(10.))
+                .flex_none()
+                .text_size(u(11.))
                 .text_color(rgb(pal().caution))
                 .child("No signal")
+                .into_any_element()
         });
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(r)
-                .children(rack)
-                .children(dry)
-                .children(bang)
-                .children(none)
-                .into_any_element(),
-        )
+        let extras = [
+            bang.map(IntoElement::into_any_element),
+            rack.map(IntoElement::into_any_element),
+            dry.map(IntoElement::into_any_element),
+        ];
+        Some(Arm {
+            r: r.into_any_element(),
+            extras: extras.into_iter().flatten().collect(),
+            quiet,
+        })
     }
 
     /// A take's count-in (or pre-roll) is playing: the LCD says so.
@@ -1179,8 +1181,12 @@ fn bluetooth(name: &str) -> bool {
 /// and offers the fix, Low latency on, else the recording Offset.
 fn late_bang(track: &str, i: usize, why: String, s: &StripVm, cx: &mut Context<JamView>) -> gpui::Stateful<gpui::Div> {
     let (strip, can) = (s.id, s.can_low_latency);
-    btn(("jam-late", i), "!", &format!("Timing warning for {track}"))
-        .text_color(rgb(pal().caution))
+    btn(("jam-late", i), "Latency", &format!("Timing warning for {track}"))
+        .flex_none()
+        .py_0()
+        .text_size(u(11.))
+        .text_color(rgb(crate::mixer::look::ink(crate::palette::AMBER)))
+        .tooltip(crate::views::people::tip(why.clone()))
         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
             s.status = Some(why.clone());
             let me = cx.weak_entity();
@@ -1191,10 +1197,21 @@ fn late_bang(track: &str, i: usize, why: String, s: &StripVm, cx: &mut Context<J
                 })
             } else {
                 MenuItem::new("Set recording offset", move |w, cx| {
-                    let f = me.upgrade().and_then(|m| m.read(cx).rec.offset_field.get().cloned());
-                    if let Some(f) = f {
-                        w.focus(&f.read(cx).focus_handle(cx), cx);
-                    }
+                    me.update(cx, |s, cx| {
+                        if s.bars.is_none() {
+                            s.toggle_bars(w, cx); // the field is in the click menu
+                        }
+                    })
+                    .ok();
+                    let me = me.clone();
+                    w.on_next_frame(move |w, _| {
+                        w.on_next_frame(move |w, cx| {
+                            let f = me.upgrade().and_then(|m| m.read(cx).rec.offset_field.get().cloned());
+                            if let Some(f) = f {
+                                w.focus(&f.read(cx).focus_handle(cx), cx);
+                            }
+                        });
+                    });
                 })
             };
             s.open_menu("Timing warning", e.position(), vec![fix], w, cx);

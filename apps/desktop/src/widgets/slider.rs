@@ -4,9 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AccessibleAction, App, Bounds, DispatchPhase, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
-    rgb,
+    AccessibleAction, App, Bounds, DispatchPhase, ElementId, InteractiveElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas, div, rgb,
 };
 
 /// A slider's range and step.
@@ -70,7 +69,7 @@ pub fn slider(
 }
 
 /// `slider` with its fill in `fill` (a jam track's colour).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // one control
 pub fn slider_tinted(
     id: impl Into<ElementId>,
     label: &str,
@@ -81,24 +80,22 @@ pub fn slider_tinted(
     cx: &mut App,
     fill: u32,
 ) -> gpui::Stateful<gpui::Div> {
-    let knob = |frac: f32| {
-        // the 14 px thumb, kept inside the track
-        div()
-            .absolute()
-            .top(gpui::rems(5. / 16.))
-            .left(gpui::relative(frac))
-            .ml(gpui::rems(-7. * frac / 8.))
-            .size(gpui::rems(14. / 16.))
-            .rounded_full()
-            .bg(rgb(crate::palette::pal().text))
-            .shadow(vec![crate::mixer::look::shadow(1., 3., 0.4, false)])
-    };
-    bar(id, label, value, range, on_change, window, cx, fill, knob)
+    build(
+        id.into(),
+        label,
+        value,
+        range,
+        &(Rc::new(on_change) as OnChange),
+        window,
+        cx,
+        fill,
+        false,
+    )
 }
 
-/// A level: the console's fader cap lying down, where there is no height for `fader`. Its fill is `fill`.
-#[allow(clippy::too_many_arguments)]
-pub fn level_slider(
+/// `slider_tinted` with the mixer fader's cap, lying on its side, for a knob (a jam track's volume).
+#[allow(clippy::too_many_arguments)] // one control
+pub fn slider_capped(
     id: impl Into<ElementId>,
     label: &str,
     value: f64,
@@ -108,34 +105,37 @@ pub fn level_slider(
     cx: &mut App,
     fill: u32,
 ) -> gpui::Stateful<gpui::Div> {
-    let cap = |frac: f32| {
-        super::fader::metal(false)
-            .absolute()
-            .top(gpui::rems(2. / 16.))
-            .left(gpui::relative(frac))
-            .ml(gpui::rems(-14. * frac / 16.))
-            .w(gpui::rems(14. / 16.))
-            .h(gpui::rems(20. / 16.))
-            .flex()
-            .justify_center()
-            .child(div().w(gpui::px(2.)).h_full().bg(rgb(0x1b_1d20)))
-    };
-    bar(id, label, value, range, on_change, window, cx, fill, cap)
+    build(
+        id.into(),
+        label,
+        value,
+        range,
+        &(Rc::new(on_change) as OnChange),
+        window,
+        cx,
+        fill,
+        true,
+    )
 }
 
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // one control: track, thumb, keys, drag
-fn bar<T: IntoElement>(
-    id: impl Into<ElementId>,
+type OnChange = Rc<dyn Fn(f64, &mut Window, &mut App)>;
+
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools
+)] // one control: track, thumb, keys, drag
+fn build(
+    id: ElementId,
     label: &str,
     value: f64,
     range: Slider,
-    on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
+    cb: &OnChange,
     window: &mut Window,
     cx: &mut App,
     fill: u32,
-    thumb: impl FnOnce(f32) -> T,
+    capped: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let id: ElementId = id.into();
     // The track's bounds: written by the canvas in prepaint, read by mouse events.
     let track = window
         .use_keyed_state(
@@ -145,7 +145,6 @@ fn bar<T: IntoElement>(
         )
         .read(cx)
         .clone();
-    let cb = Rc::new(on_change);
     let frac = if range.max > range.min {
         ((value - range.min) / (range.max - range.min)).clamp(0.0, 1.0)
     } else {
@@ -244,7 +243,48 @@ fn bar<T: IntoElement>(
             .size_full()
             .absolute(),
         )
-        .child(thumb(frac as f32))
+        .child(if capped { cap(frac as f32) } else { thumb(frac as f32) })
+}
+
+/// The 14 px thumb, kept inside the track.
+fn thumb(frac: f32) -> gpui::Div {
+    div()
+        .absolute()
+        .top(gpui::rems(5. / 16.))
+        .left(gpui::relative(frac))
+        .ml(gpui::rems(-7. * frac / 8.))
+        .size(gpui::rems(14. / 16.))
+        .rounded_full()
+        .bg(rgb(crate::palette::pal().text))
+        .shadow(vec![crate::mixer::look::shadow(1., 3., 0.4, false)])
+}
+
+/// The fader's metal cap on its side: 10 × 16, a dark reading line on the value.
+fn cap(frac: f32) -> gpui::Div {
+    let (top, bottom, rim) = if crate::mixer::look::light() {
+        (0xff_ffff, 0xd5_d8dd, 0x8a_9099)
+    } else {
+        (0xe9_ebee, 0x9a_a0a8, 0x2a_2c30)
+    };
+    div()
+        .absolute()
+        .top(gpui::rems(0.))
+        .bottom(gpui::rems(0.))
+        .left(gpui::relative(frac))
+        .ml(gpui::rems(-10. * frac / 16.))
+        .w(gpui::rems(10. / 16.))
+        .rounded(gpui::rems(3. / 16.))
+        .border_1()
+        .border_color(rgb(rim))
+        .bg(gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(rgb(top), 0.),
+            gpui::linear_color_stop(rgb(bottom), 1.),
+        ))
+        .shadow(vec![crate::mixer::look::shadow(1., 3., 0.45, false)])
+        .flex()
+        .justify_center()
+        .child(div().w(gpui::px(2.)).h_full().bg(rgb(0x1b_1d20)))
 }
 
 #[cfg(test)]
