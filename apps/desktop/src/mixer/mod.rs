@@ -1172,7 +1172,7 @@ impl Render for MixerWindow {
                     self.fader_height(window),
                     compact,
                     // To call's help: gone before it would be cut off (a small or zoomed window)
-                    f32::from(window.viewport_size().height) / strip::zoom(window) >= 560.,
+                    f32::from(window.viewport_size().height) / strip::zoom(window) >= 640.,
                     cx,
                 ),
             ))
