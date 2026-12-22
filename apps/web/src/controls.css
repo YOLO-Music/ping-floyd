@@ -21,7 +21,8 @@ body:not(.phone) .segment button { padding-inline: 14px; }
 /* a staying error takes its own strip at the top (ui/Notice.svelte) */
 body.noticed { padding-top: calc(env(safe-area-inset-top) + var(--notice, 0px) + 8px); }
 body.noticed .top { padding-top: 8px; }
-body.noticed .toasts { top: calc(4px + env(safe-area-inset-top)); }
+body.noticed .drawer { top: calc(env(safe-area-inset-top) + var(--notice, 0px) + 8px); } /* the phone's drawer is fixed: its first room sat under the notice */
+body.noticed .toasts:not(dialog .toasts) { top: calc(4px + env(safe-area-inset-top)); }
 .toast-card { pointer-events: auto; display: grid; text-align: left; gap: 2px; max-width: min(420px, 100%); background: var(--bg-3); border: 1px solid var(--accent); padding: 10px 14px; border-radius: 10px; }
 .toast-card span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chan.muted, .title.muted { color: #f0b232; } /* an amber muted channel (#998) */
