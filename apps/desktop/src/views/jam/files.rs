@@ -135,6 +135,11 @@ impl JamView {
     }
 
     /// Your racks, Dry flips and solo as they play now, for an Export (also a whole track dragged out).
+    /// An export is running: quitting would lose it.
+    pub(in crate::views) fn exporting(&self, cx: &gpui::App) -> bool {
+        self.export.as_ref().is_some_and(|p| p.read(cx).busy())
+    }
+
     pub(in crate::views) fn heard(&self) -> crate::jam_export::Heard {
         let racks = self.instrument_racks();
         crate::jam_export::Heard {

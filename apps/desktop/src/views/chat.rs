@@ -17,6 +17,7 @@ use pf_core::chat::tools::{self, Action};
 use pf_core::{ChatVm, Command, Delivery, MessageVm, PollVm};
 use pf_proto::{Ms, MsgId, Reply, Src};
 
+use super::people::now_ms;
 use super::{Shell, pal, time};
 use crate::widgets::{Editor, MenuItem, editor};
 
@@ -150,7 +151,8 @@ impl Shell {
 
     fn save_react_use(&self) {
         let file = self.settings.join("reactions.json");
-        if let Err(e) = serde_json::to_string(&self.react_use).map(|s| std::fs::write(file, s)) {
+        let saved = serde_json::to_vec(&self.react_use).map_err(std::io::Error::other);
+        if let Err(e) = saved.and_then(|b| crate::rooms::write_fresh(&file, &b)) {
             tracing::warn!("saving reactions: {e}");
         }
     }
@@ -582,12 +584,6 @@ impl Shell {
             cx.stop_propagation();
         }
     }
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// A row to pick in a dialog's list.

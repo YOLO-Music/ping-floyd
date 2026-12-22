@@ -28,7 +28,7 @@ fn init_logging(settings: &Path) -> anyhow::Result<()> {
     };
     let logs = settings.join("logs");
     std::fs::create_dir_all(&logs)?;
-    let file = std::fs::File::create(logs.join("pf-next.log"))?;
+    let file = new_log(&logs)?;
     // libwebrtc's ICE noise (failed sends on VPN candidates…) drowned our own lines: only its errors (#1069)
     let only = Targets::new()
         .with_default(LevelFilter::INFO)
@@ -37,7 +37,31 @@ fn init_logging(settings: &Path) -> anyhow::Result<()> {
         .with_writer(std::io::stderr.and(Arc::new(file)))
         .with_ansi(false);
     tracing_subscriber::registry().with(out).with(only).init();
+    log_panics();
     Ok(())
+}
+
+/// The last run's log is kept beside the new one: what a crash wrote is still there after the restart.
+fn new_log(logs: &Path) -> std::io::Result<std::fs::File> {
+    let log = logs.join("pf-next.log");
+    let _ = std::fs::rename(&log, logs.join("pf-next.log.old")); // none on the first run
+    std::fs::File::create(log)
+}
+
+/// A panic goes to the log too (a windowed app's stderr goes nowhere): its place and message, nothing else.
+fn log_panics() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let at = info.location().map_or_default(ToString::to_string);
+        let message = panic_words(info.payload_as_str().unwrap_or("no message"));
+        tracing::error!("panic at {at}: {message}");
+        before(info);
+    }));
+}
+
+/// A panic's message without the text a string slicing one quotes at its end: it may be someone's words.
+fn panic_words(message: &str) -> &str {
+    message.split(" of `").next().unwrap_or(message)
 }
 
 /// The mixer (its own task, pf-core) and the calls, on the app's one engine: fed from the mixer on a plain thread (a
@@ -237,6 +261,7 @@ fn main() -> anyhow::Result<()> {
         }
     });
     app.run(move |cx| {
+        pf_desktop::rooms::mark_ui_thread(); // from here its saves flush to disk on a thread of their own
         bind_text_field_keys(cx);
         bind_editor_keys(cx);
         pf_desktop::views::bind_keys(cx);
@@ -365,4 +390,26 @@ fn main() -> anyhow::Result<()> {
         return Err(anyhow!("could not open the window"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    #[test]
+    fn the_last_log_is_kept_and_a_panic_quotes_no_text() {
+        let dir = std::env::temp_dir().join(format!("pf-logs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pf-next.log"), "crashed here").unwrap();
+        super::new_log(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pf-next.log.old")).unwrap(),
+            "crashed here"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("pf-next.log")).unwrap(), "");
+        let cut = "byte index 1 is not a char boundary; it is inside 'é' (bytes 0..2) of `é a secret`";
+        assert!(!super::panic_words(cut).contains("secret"));
+        assert_eq!(super::panic_words("index out of bounds"), "index out of bounds");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
