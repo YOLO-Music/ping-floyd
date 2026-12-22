@@ -7,6 +7,7 @@
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
 mod bounce;
+mod inspector;
 mod lcd;
 mod members;
 mod midi;
@@ -145,21 +146,23 @@ mod keys {
             Paste,
             AddMarker,
             AddNote,
-            ToggleMix
+            ToggleMix,
+            ToggleInspector,
+            ToggleClick
         ]
     );
 }
 use keys::{
     AddMarker, AddNote, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, Enter, Escape, Fit, FitTracks, Fwd,
     FwdBar, FwdFine, GainDown, GainUp, Join, NextChange, Paste, PlayStop, Record, Redo, SelectAll, Shorter, Split,
-    Taller, ToStart, ToggleCycle, ToggleMix, Undo, ZoomIn, ZoomOut,
+    Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix, Undo, ZoomIn, ZoomOut,
 };
 
 /// The jam room's keys (Logic's where it has one; today's otherwise), only while the jam room has the keyboard.
 pub fn bind_keys(cx: &mut App) {
-    let c = Some("Jam");
+    let c = Some("Jam && !Menu");
     // plain letters and the space bar are shortcuts only when no text box has the focus (typing "record" in a note hit R)
-    let k = Some("Jam && !TextInput");
+    let k = Some("Jam && !TextInput && !Menu");
     // ⌘ on a Mac, Ctrl elsewhere: KeyBinding::new has no OS to read "secondary-" with
     let (zin, zout, split, join, undo, redo, all) = if cfg!(target_os = "macos") {
         (
@@ -215,6 +218,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-n", NextChange, k),
         KeyBinding::new("m", AddMarker, k),
         KeyBinding::new("x", ToggleMix, k), // Logic's mixer key: Jam | Mix
+        KeyBinding::new("i", ToggleInspector, k),
+        KeyBinding::new("k", ToggleClick, k),
         KeyBinding::new("alt-shift-up", Taller, c),
         KeyBinding::new("alt-shift-down", Shorter, c),
         KeyBinding::new("shift-z", FitTracks, k),
@@ -375,6 +380,12 @@ pub struct JamView {
     pub(super) text_channel: Option<String>,
     /// A marker being dragged: its id, and the beat it would land on (a press that never moves only seeks).
     pub(super) mark_drag: Option<(Value, u32)>,
+    /// The inspector shows now (yours to say; until then, a wide window has it).
+    inspector: bool,
+    /// The track the inspector follows (its id): the last head or region clicked.
+    track: Option<String>,
+    /// Its Region and Track sections folded away.
+    folded: [bool; 2],
     /// A note flag being dragged (its writer's own): its id, where it would land in song samples, and whether the
     /// pointer moved (a press that never moves opens the Notes panel).
     pub(super) note_drag: Option<(Value, f64, bool)>,
@@ -504,6 +515,9 @@ impl JamView {
             text_channel: None,
             mark_drag: None,
             note_drag: None,
+            inspector: false,
+            track: None,
+            folded: [false; 2],
         }
     }
 
@@ -1531,6 +1545,13 @@ impl JamView {
         self.free = e.modifiers.alt || e.modifiers.shift;
         self.moved = false;
         self.status = None;
+        if y >= RULER_H {
+            let at = y - RULER_H + self.y0;
+            let i = rows.iter().position(|r| (r.y..r.y + r.h).contains(&at));
+            if let Some(t) = i.and_then(|i| s.tracks.get(i)) {
+                self.track = Some(t.id.to_string());
+            }
+        }
         let ro = self.read_only();
         let brace = |punch: bool, was: Option<(f64, f64)>, at: f64| {
             let near = |p: f64| (self.geo.x(p) - x).abs() < 6.0;
@@ -2677,7 +2698,7 @@ impl JamView {
     }
 
     #[allow(clippy::too_many_lines)] // the control bar: one row of controls
-    fn render_bar(&self, s: &Song, pos: f64, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_bar(&self, s: &Song, pos: f64, cx: &mut Context<Self>) -> (gpui::Div, gpui::Div) {
         let (bar, beat, sub) = s.bar_beat(pos);
         let playing = self.transport.playing();
         // the tempo and meter are the song's, for everyone (the room waits them out during a take)
@@ -2816,9 +2837,9 @@ impl JamView {
             );
         // the pane's width as last painted (timeline and heads). Every group has one place at a width; only the
         // window's width moves one: nothing that shows or goes pushes another around.
-        let w = un(self.bounds.get().size.width) + HEAD_W;
-        // one row that never wraps; below 1100 the strip keeps less and ⋯ holds the rest (#1194)
-        let (wide, compact) = (w >= 1100., w < 760.);
+        let w = self.bar_width();
+        let (wide, compact) = self.room();
+        let narrow_row = w < 760.;
         let seg = |id: &'static str, icon_name: &'static str, tip: &str, on: bool| {
             tool_btn(id, icon_name, tip, on, pal().accent).aria_toggled(if on { Toggled::True } else { Toggled::False })
         };
@@ -2836,7 +2857,7 @@ impl JamView {
             .left_0()
             .children(self.render_click_menu(s, cx));
         let mut click_well = bar_well().children(click).children(count_in);
-        let more = if compact {
+        let more = if narrow_row {
             // no room for the gear: the click menu is in ⋯ and opens under it
             div()
                 .relative()
@@ -2845,7 +2866,9 @@ impl JamView {
                 .child(click_menu)
         } else {
             click_well = click_well.child(div().relative().child(gear).child(click_menu));
-            div().flex_none().child(Self::more_button(cx))
+            div()
+                .flex_none()
+                .children((!wide || !self.popped).then(|| Self::more_button(cx)))
         };
         let zoom_well = bar_well()
             .child(
@@ -2961,15 +2984,41 @@ impl JamView {
             .flex()
             .flex_none()
             .items_center()
-            .gap(u(if compact { 2. } else { 8. }))
-            .px(u(if compact { 2. } else { 8. }))
+            .gap(u(if narrow_row { 2. } else { 8. }))
+            .px(u(if narrow_row { 2. } else { 8. }))
             .h(u(54.))
             .overflow_x_scroll()
-            .child(side().child(back).children(name))
+            .child(
+                side()
+                    .child(back)
+                    .child(
+                        tool_btn(
+                            "jam-inspector-toggle",
+                            "panel-left",
+                            "Inspector (I)",
+                            self.inspector,
+                            pal().accent,
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.toggle_inspector(cx))),
+                    )
+                    .children(name),
+            )
             .child(transport)
             .child(lcd)
             .child(click_well)
             .child(side().justify_end().child(self.render_mix_switch(cx)).child(more));
+        let (can_undo, can_redo) = (self.vm.open.as_ref()).map_or((false, false), |o| (o.can_undo, o.can_redo));
+        let history = bar_well()
+            .child(
+                tool_btn("jam-undo", "undo-2", "Undo (Ctrl/⌘ + Z)", false, pal().accent)
+                    .when(!can_undo, |d| d.opacity(0.4))
+                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Undo))),
+            )
+            .child(
+                tool_btn("jam-redo", "redo-2", "Redo (Ctrl/⌘ + Shift + Z)", false, pal().accent)
+                    .when(!can_redo, |d| d.opacity(0.4))
+                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Redo))),
+            );
         // the strip over the timeline: the song's tools over the track heads, the view's over the tracks
         let (plays_for, together) = self.render_together(cx);
         let armed = div()
@@ -2998,7 +3047,7 @@ impl JamView {
                     .w(u(HEAD_W))
                     .overflow_hidden()
                     .child(files)
-                    .children(plays_for),
+                    .children(plays_for.filter(|_| !self.inspector)),
             )
             .child(
                 div()
@@ -3009,6 +3058,7 @@ impl JamView {
                     .gap(u(6.))
                     .px(u(4.))
                     .overflow_hidden()
+                    .when(!self.read_only(), |d| d.child(history))
                     .child(armed)
                     .children(together)
                     .when(!compact, |d| {
@@ -3019,20 +3069,46 @@ impl JamView {
                     .when(wide, |d| d.child(self.notes_button(cx))),
             );
         // Mix tints the song (today's `.jam.mixing`): an accent line under the bar
-        div()
-            .flex()
-            .flex_col()
+        let strip = strip
             .flex_none()
             .bg(rgb(pal().panel))
             .border_b_3() // one width either way, so the lanes don't jump on a toggle
-            .border_color(rgb(if self.mix.on { pal().accent } else { line() }))
-            .child(row)
-            .child(strip)
+            .border_color(rgb(if self.mix.on { pal().accent } else { line() }));
+        (div().flex_none().bg(rgb(pal().panel)).child(row), strip)
+    }
+
+    /// The pane's room as last painted: (wide: everything has a place on screen, compact: the strip keeps the least).
+    /// One row that never wraps: what has no place goes to ⋯ (#1194).
+    fn room(&self) -> (bool, bool) {
+        let w = un(self.bounds.get().size.width) + HEAD_W;
+        (w >= 1100., w < 760.)
+    }
+
+    /// The control bar spans the inspector too.
+    fn bar_width(&self) -> f32 {
+        let inspector = if self.inspector { un(px(inspector::WIDTH)) } else { 0.0 };
+        un(self.bounds.get().size.width) + HEAD_W + inspector
     }
 
     /// The selection's tools on one row (Logic's region inspector): gain, fades, split, join, delete.
     #[allow(clippy::too_many_lines)] // the selection's tools on one row
     fn render_region_bar(&self, s: &Song, cx: &mut Context<Self>) -> Option<crate::widgets::Scrollbar> {
+        let tools = self.region_tools(s, false, cx)?;
+        Some(crate::widgets::scroll(
+            "jam-region-scroll",
+            div()
+                .id("jam-region-bar")
+                .flex()
+                .flex_none()
+                .overflow_x_scroll()
+                .bg(rgb(pal().panel))
+                .child(tools),
+        ))
+    }
+
+    /// The picked regions' values and actions: one row, or `stacked` (wrapped, in the inspector).
+    #[allow(clippy::too_many_lines)] // the selection's tools
+    fn region_tools(&self, s: &Song, stacked: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if self.read_only() {
             return None;
         }
@@ -3073,7 +3149,7 @@ impl JamView {
                 .bg(rgb(LCD_BG))
                 .child(self.lcd_field(f, inner, cx))
         };
-        let gap = || div().flex_none().w(u(1.)).h(u(22.)).bg(rgb(line()));
+        let gap = || (!stacked).then(|| div().flex_none().w(u(1.)).h(u(22.)).bg(rgb(line())));
         // one region: its grip drags it out as a file (#1007's)
         let grip = match (&self.drag_out, &self.src, picked.len()) {
             (Some(out), Some(song), 1) => model::track_raw(song, &first_t.id).map(|track| {
@@ -3104,11 +3180,14 @@ impl JamView {
             .gap(u(6.))
             .px_2()
             .py(u(4.))
-            .child(div().text_color(rgb(pal().muted)).child(if picked.len() == 1 {
-                format!("{} · {}", first_t.name, first.by)
-            } else {
-                format!("{} takes", picked.len())
-            }))
+            .when(stacked, |d| d.flex_wrap().w_full())
+            .when(!stacked, |d| {
+                d.child(div().text_color(rgb(pal().muted)).child(if picked.len() == 1 {
+                    format!("{} · {}", first_t.name, first.by)
+                } else {
+                    format!("{} takes", picked.len())
+                }))
+            })
             .child(value(lcd::Field::Gain, "GAIN"))
             .child(step(
                 "jam-gain-0",
@@ -3118,7 +3197,7 @@ impl JamView {
             ))
             .child(value(lcd::Field::FadeIn, "FADE IN"))
             .child(value(lcd::Field::FadeOut, "FADE OUT"))
-            .child(gap())
+            .children(gap())
             .child(step(
                 "jam-split",
                 "Split",
@@ -3151,16 +3230,7 @@ impl JamView {
                     .text_color(rgb(pal().error))
                     .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
             );
-        Some(crate::widgets::scroll(
-            "jam-region-scroll",
-            div()
-                .id("jam-region-bar")
-                .flex()
-                .flex_none()
-                .overflow_x_scroll()
-                .bg(rgb(pal().panel))
-                .child(tools),
-        ))
+        Some(tools)
     }
 
     /// A track's M (for everyone) and S (yours), for its head and its Mix strip.
@@ -3216,6 +3286,7 @@ impl JamView {
         let order = (0..s.tracks.len().min(rows.len())).filter(|k| Some(*k) != lifted.map(|l| l.0));
         for i in order.chain(lifted.map(|l| l.0)) {
             let (t, r) = (&s.tracks[i], &rows[i]);
+            let picked = self.inspector && i == self.picked_track(s);
             let up = matches!(lifted, Some((f, ..)) if f == i);
             let top = slots[i] - self.y0;
             let ry = r.y;
@@ -3267,6 +3338,7 @@ impl JamView {
                         })
                         .ok();
                     },
+                    false,
                     window,
                     cx,
                 )
@@ -3315,6 +3387,10 @@ impl JamView {
                 focus_ring(div().id(SharedString::from(format!("jam-grip-{tid}"))))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("Move {} (drag, or Up and Down)", t.name)))
+                    .debug_selector({
+                        let tid = tid.clone();
+                        move || format!("jam-grip-{tid}")
+                    })
                     .focusable()
                     .tab_stop(true)
                     .flex_none()
@@ -3331,7 +3407,6 @@ impl JamView {
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
                             let y = s.local(e.position).1 - RULER_H + s.y0;
                             s.lift(id.clone(), y, y - ry, cx);
-                            cx.stop_propagation();
                         }),
                     )
                     .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
@@ -3450,6 +3525,17 @@ impl JamView {
                     .border_b_1()
                     .border_color(rgb(pal().row))
                     .bg(rgb(if up { pal().row } else { pal().panel }))
+                    // opaque: a tint would let the column under it through
+                    .when(picked && !up, |d| {
+                        d.bg(rgb(crate::mixer::look::mix(pal().panel, pal().accent, 0.16)))
+                    })
+                    .capture_any_mouse_down({
+                        let tid = tid.clone();
+                        cx.listener(move |s, _, _, cx| {
+                            s.track = Some(tid.clone());
+                            cx.notify();
+                        })
+                    })
                     .when(up, |d| d.shadow(vec![shadow(4., 12., 0.4, false)]))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -4357,7 +4443,12 @@ impl JamView {
             .on_action(cx.listener(|s, _: &Delete, _, cx| s.delete(cx)))
             .on_action(cx.listener(|s, _: &Undo, _, _| s.send(JamCmd::Undo)))
             .on_action(cx.listener(|s, _: &Redo, _, _| s.send(JamCmd::Redo)))
+            .on_action(cx.listener(|s, _: &ToggleInspector, _, cx| s.toggle_inspector(cx)))
+            .on_action(cx.listener(|s, _: &ToggleClick, _, cx| s.toggle_metronome(cx)))
             .on_action(cx.listener(|s, _: &Escape, window, cx| {
+                if s.lcd_cancel(window, cx) {
+                    return;
+                }
                 // the rename box's own Escape never runs: this one comes first, and hands the keys back
                 if s.naming.take().is_some() {
                     window.focus(&s.focus, cx);
@@ -4597,7 +4688,10 @@ impl Render for JamView {
                     .child(self.render_corner(cx)),
             )
             .child(self.render_heads(&shown, &rows, window, cx));
-        let bar = self.render_bar(&shown, pos, cx);
+        let wide_window = f32::from(window.viewport_size().width) >= inspector::OPEN_FROM;
+        self.inspector = self.vm.layout.inspector_open.unwrap_or(wide_window);
+        self.lcd_follow_selection(window, cx);
+        let (bar, strip) = self.render_bar(&shown, pos, cx);
         // Export's popover over the tracks' top-left, the open menu where it was opened
         let export = self.export.clone().map(|p| {
             deferred(
@@ -4612,7 +4706,15 @@ impl Render for JamView {
             .menu
             .as_ref()
             .map(|m| deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone())).with_priority(2));
-        root.child(bar)
+        let inspector = self.inspector.then(|| self.render_inspector(&shown, window, cx));
+        let region_bar = (!self.inspector).then(|| self.render_region_bar(&shown, cx)).flatten();
+        let main = div()
+            .flex_1()
+            .min_w(u(0.))
+            .min_h(u(0.))
+            .flex()
+            .flex_col()
+            .child(strip)
             .children(self.render_ask(cx))
             .child(
                 div()
@@ -4625,9 +4727,11 @@ impl Render for JamView {
             )
             .children(self.render_console(window, cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
-            .children(self.render_region_bar(&shown, cx))
+            .children(region_bar)
             .children(self.render_transfers(cx))
-            .children(self.render_status())
+            .children(self.render_status());
+        root.child(bar)
+            .child(div().flex_1().min_h(u(0.)).flex().children(inspector).child(main))
             .children(export)
             .children(menu)
     }

@@ -471,6 +471,7 @@ impl MixerWindow {
                         })
                         .ok();
                     },
+                    true,
                     window,
                     cx,
                 ))

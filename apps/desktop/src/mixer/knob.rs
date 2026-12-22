@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::f32::consts::PI;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AccessibleAction, App, DispatchPhase, ElementId, InteractiveElement, MouseButton, MouseMoveEvent, MouseUpEvent,
     ParentElement, PathBuilder, Role, ScrollEvent, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
@@ -46,6 +47,7 @@ pub fn knob(
     label: &str,
     value: f64,
     on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
+    wheel_turns: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
@@ -132,14 +134,16 @@ pub fn knob(
             keys(v, w, cx);
             cx.stop_propagation();
         })
-        .on_scroll(move |e: &ScrollEvent, w, cx| {
-            let dy = f32::from(e.delta.pixel_delta(px(16.)).y);
-            wheel(
-                range.nudged(l_wheel.get(), f64::from((dy / 4.0).clamp(-5.0, 5.0))),
-                w,
-                cx,
-            );
-            cx.stop_propagation();
+        .when(wheel_turns, |d| {
+            d.on_scroll(move |e: &ScrollEvent, w, cx| {
+                let dy = f32::from(e.delta.pixel_delta(px(16.)).y);
+                wheel(
+                    range.nudged(l_wheel.get(), f64::from((dy / 4.0).clamp(-5.0, 5.0))),
+                    w,
+                    cx,
+                );
+                cx.stop_propagation();
+            })
         })
         .on_mouse_down(MouseButton::Left, move |e, w, cx| {
             if e.click_count == 2 {

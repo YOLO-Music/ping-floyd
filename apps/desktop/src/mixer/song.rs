@@ -373,6 +373,7 @@ pub(crate) fn plays_for_picker(
                 .focusable()
                 .tab_stop(ok)
                 .map(|e| lamp_look(e, on, pal().accent))
+                .min_w(px(0.)) // three fit a 124 px strip
                 .when(!ok, |d| d.opacity(0.4))
                 // icon-only choices: the name and why one is off show on hover
                 .tooltip(crate::views::people::tip(format!("{name}: {tip}")))

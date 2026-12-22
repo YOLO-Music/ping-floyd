@@ -22,6 +22,7 @@ icons!(
     "magnet",
     "maximize-2",
     "metronome",
+    "panel-left",
     "tracks",
     "redo-2",
     "refresh-cw",

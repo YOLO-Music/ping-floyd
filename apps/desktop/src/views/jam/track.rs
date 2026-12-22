@@ -64,27 +64,36 @@ impl JamView {
         if self.read_only() {
             return bar.into_any_element();
         }
-        let (id, name, now) = (t.id.clone(), t.name.clone(), t.color);
+        let (track, name) = (t.clone(), t.name.clone());
         bar.role(Role::Button)
             .aria_label(format!("Color of {name} (for everyone)"))
             .focusable()
             .tab_stop(true)
             .cursor(CursorStyle::PointingHand)
-            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                let items = (COLOR_NAMES.iter().zip(COLORS).enumerate())
-                    .map(|(k, (n, c))| {
-                        let (me, id) = (cx.weak_entity(), id.clone());
-                        MenuItem::new(*n, move |_, cx| {
-                            let op = json!({ "do": "track", "track": id, "color": k });
-                            me.update(cx, |s, _| s.send(JamCmd::Op(op))).ok();
-                        })
-                        .checked(now == Some(k))
-                        .swatch(c)
-                    })
-                    .collect();
-                s.open_menu(format!("Color of {name}"), e.position(), items, w, cx);
-            }))
+            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| s.color_menu(&track, e.position(), w, cx)))
             .into_any_element()
+    }
+
+    /// The 12 colours for track `t`, the one it has ticked.
+    pub(super) fn color_menu(
+        &mut self,
+        t: &Track,
+        at: gpui::Point<gpui::Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = (COLOR_NAMES.iter().zip(COLORS).enumerate())
+            .map(|(k, (n, c))| {
+                let (me, id) = (cx.weak_entity(), t.id.clone());
+                MenuItem::new(*n, move |_, cx| {
+                    let op = json!({ "do": "track", "track": id, "color": k });
+                    me.update(cx, |s, _| s.send(JamCmd::Op(op))).ok();
+                })
+                .checked(t.color == Some(k))
+                .swatch(c)
+            })
+            .collect();
+        self.open_menu(format!("Color of {}", t.name), at, items, w, cx);
     }
 
     /// ST or MO: the track plays in stereo or mono, for everyone (today's toggle).
@@ -109,7 +118,7 @@ impl JamView {
 }
 
 impl JamView {
-    fn rename(&mut self, what: Naming, now: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn rename(&mut self, what: Naming, now: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only() {
             return;
         }
