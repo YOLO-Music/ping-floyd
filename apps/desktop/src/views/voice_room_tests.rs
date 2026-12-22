@@ -499,6 +499,62 @@ fn an_invite_asks_the_room_first_then_tells_them_where_you_see_them(cx: &mut Tes
     assert_eq!(sent(&mut h), []);
 }
 
+/// What waits for someone who left goes to them only: not to whoever joins with no key (so no `who`) under a name made to
+/// look like theirs, nor to someone who took the same name.
+#[gpui::test]
+fn a_waiting_message_never_goes_to_someone_who_only_took_the_name(cx: &mut TestAppContext) {
+    const BO: &str = "g:0123456789abcdef";
+    let (mut h, _a) = apart("vr-spoof", cx);
+    let bob = |id: u32, name: &str, who: Option<&str>| PersonVm {
+        who: who.map(Into::into),
+        ..person(id, name, false, Voice::Out)
+    };
+    let with = |p: Option<PersonVm>| {
+        let me = person(2, "ann", true, Voice::Out);
+        roster("room-b", std::iter::once(me).chain(p).collect())
+    };
+    let dms = |h: &mut Harness| -> Vec<u32> {
+        (sent(h).iter())
+            .filter_map(|c| match c {
+                Command::SendDm { to, .. } => Some(to.0),
+                _ => None,
+            })
+            .collect()
+    };
+    h.window
+        .update(cx, |s, _, cx| {
+            s.set_room(room("room-b", 2, Phase::Joined), cx);
+            for p in [bob(5, "bo", Some(BO)), bob(6, "old app", None)] {
+                let key = s.inbox_key("room-b", &p);
+                s.inbox.core.open(&key, &p.name);
+                assert!(s.inbox.core.queue(&key, "for you only", 1));
+            }
+        })
+        .unwrap();
+    let mut arrives = |p: PersonVm, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |s, _, cx| {
+                s.set_people(with(Some(p)), cx);
+                s.inbox_flush(cx);
+                s.set_people(with(None), cx);
+                s.inbox_flush(cx);
+            })
+            .unwrap();
+        dms(&mut h)
+    };
+    assert_eq!(
+        arrives(bob(7, BO, None), cx),
+        [0u32; 0],
+        "a name that is their public id"
+    );
+    assert_eq!(
+        arrives(bob(8, "old app", None), cx),
+        [0u32; 0],
+        "the same name, someone else"
+    );
+    assert_eq!(arrives(bob(9, "bo", Some(BO)), cx), [9], "them, back");
+}
+
 #[gpui::test]
 fn invites_that_waited_show_once_and_never_from_someone_blocked_or_to_a_room_we_are_in(cx: &mut TestAppContext) {
     let (h, _a) = apart("vr-waited", cx);
