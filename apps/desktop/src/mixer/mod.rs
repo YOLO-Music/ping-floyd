@@ -8,6 +8,7 @@ mod fx_install;
 pub(crate) mod knob;
 pub(crate) mod look;
 pub(crate) mod meter;
+mod pick;
 pub mod racks;
 mod saved;
 mod scenes;
@@ -27,7 +28,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
     WindowOptions, div, point, px, rgb, size,
 };
-use pf_core::{AddGuess, DeviceChoiceVm, MixerCommand, MixerVm, SlotAt, StripId};
+use pf_core::{AddGuess, MixerCommand, MixerVm, SlotAt, StripId};
 use pf_proto::MemberId;
 use tokio::sync::{mpsc, watch};
 
@@ -42,6 +43,7 @@ use crate::views::{
 };
 use crate::widgets::a11y::{Announcer, FocusRule, disclosure, focus_ring};
 use crate::widgets::icon;
+use crate::widgets::picker::{Picked, Picker};
 use crate::widgets::strip::readout_color;
 use crate::widgets::{TextInput, fader, row_face};
 
@@ -95,8 +97,6 @@ pub(crate) enum Open {
     Actions(SlotAt),
     /// The plug-in picker for a slot.
     Picker(SlotAt),
-    /// The list of inputs for a strip's device.
-    Source(StripId),
 }
 
 /// A strip being dragged by its grip.
@@ -193,6 +193,11 @@ pub struct MixerWindow {
     pub(crate) shown: Shown,
     /// Where the button of the open mic list or settings is, so only a press on it is kept from reaching it.
     pub(crate) opener_at: Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
+    /// Each strip's device button and list (#1450), and the output's.
+    pickers: std::collections::HashMap<StripId, gpui::Entity<Picker>>,
+    out_picker: gpui::Entity<Picker>,
+    /// When the engine last opened a device: what it drops while starting is not counted.
+    opened: Instant,
     /// Add input's button: it isn't drawn while its chooser is, so its handle is kept here.
     add_focus: gpui::FocusHandle,
     /// How far the lane scrolls each frame while a dragged strip is at its edge.
@@ -238,6 +243,8 @@ pub(crate) fn to_main<A: gpui::Action + Clone>(raise: bool) -> impl Fn(&A, &mut 
 
 /// A fader this tall still has 0, −12, −24 and −∞ clear of each other on the longest scale (+18).
 const SHORTEST: f32 = 80.0;
+/// How long a stream takes to start: a driver open usually misses a deadline, with nothing wrong.
+const STARTING: std::time::Duration = std::time::Duration::from_millis(1500);
 /// The longest: past it a tall window shows more slots.
 const TALLEST: f32 = 2.0 * fader::FADER_H;
 /// The key the window's last size and place are saved under.
@@ -428,6 +435,18 @@ impl MixerWindow {
             shown: Shown::default(),
             opener_at: Rc::default(),
             add_focus: cx.focus_handle().tab_stop(true),
+            pickers: std::collections::HashMap::new(),
+            out_picker: {
+                let (to, from) = (cx.weak_entity(), cx.weak_entity());
+                pick::output_picker(
+                    Rc::new(move |c, cx: &mut App| {
+                        to.update(cx, |m, _| m.send(c)).ok();
+                    }),
+                    move |cx| from.upgrade().map(|m| m.read(cx).vm.clone()),
+                    cx,
+                )
+            },
+            opened: Instant::now(),
             edge: 0.0,
             drops: (0, 0, 0),
             help_low: false,
@@ -437,6 +456,7 @@ impl MixerWindow {
             mute_audio: w.mute_audio,
             song: song::Song::default(),
         };
+        m.keep_pickers(cx);
         if !already.is_empty() {
             m.say(already.join(" "), cx);
         }
@@ -596,12 +616,9 @@ impl MixerWindow {
             .collect();
         self.inputs.resize(vm.strips.len(), meter::SILENT_DB);
         if let Some(
-            Open::Settings(id)
-            | Open::Source(id)
-            | Open::Actions(SlotAt { strip: id, .. })
-            | Open::Picker(SlotAt { strip: id, .. }),
+            Open::Settings(id) | Open::Actions(SlotAt { strip: id, .. }) | Open::Picker(SlotAt { strip: id, .. }),
         ) = self.open
-            && (!vm.strips.iter().any(|s| s.id == id) || (vm.taking && self.open == Some(Open::Source(id))))
+            && !vm.strips.iter().any(|s| s.id == id)
         {
             self.open = None;
         }
@@ -610,8 +627,43 @@ impl MixerWindow {
             self.say(news.join(" "), cx);
         }
         self.adding &= !vm.taking;
+        let running = |vm: &MixerVm| vm.strips.iter().find_map(|s| s.device.as_ref().map(|d| d.text.clone()));
+        if running(&vm) != running(&self.vm) {
+            self.opened = Instant::now();
+        }
         self.vm = vm;
+        self.keep_pickers(cx);
         cx.notify();
+    }
+
+    fn keep_pickers(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.vm.strips.iter().map(|s| s.id).collect();
+        self.pickers.retain(|id, _| ids.contains(id));
+        for id in ids {
+            let this = cx.weak_entity();
+            self.pickers.entry(id).or_insert_with(|| {
+                cx.new(|cx| {
+                    Picker::new(
+                        move |picked, _, cx| {
+                            this.update(cx, |m, _| m.strip_picked(id, picked)).ok();
+                        },
+                        cx,
+                    )
+                })
+            });
+        }
+    }
+
+    fn strip_picked(&mut self, strip: StripId, picked: Picked) {
+        match picked {
+            Picked::Row(id) => self.send(MixerCommand::StripDevice { strip, id }),
+            Picked::Chip(k) => {
+                let chip = (self.vm.strips.iter().find(|s| s.id == strip)).and_then(|s| s.channels.get(k));
+                if let Some(channel) = chip.map(|c| c.channel) {
+                    self.send(MixerCommand::Channel { strip, channel });
+                }
+            }
+        }
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -668,6 +720,9 @@ impl MixerWindow {
         // a reopened stream counts from 0 again: what it has now is all new
         self.drops.0 += if raw >= self.drops.1 { raw - self.drops.1 } else { raw };
         self.drops.1 = raw;
+        if self.opened.elapsed() < STARTING {
+            self.drops.2 = self.drops.0;
+        }
         // a dragged strip resting at the lane's edge keeps it scrolling
         if !cx.has_active_drag() {
             self.edge = 0.0;
@@ -833,80 +888,10 @@ pub(crate) fn sends(
     }
 }
 
-/// One device of a picker: its name (wrapping: it's what tells devices apart), a note under it, the one in use lit.
-pub(crate) fn device_row(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    name: String,
-    note: String,
-    picked: bool,
-) -> gpui::Stateful<gpui::Div> {
-    menu_face(id, label)
-        .role(Role::RadioButton)
-        .aria_toggled(if picked {
-            accesskit::Toggled::True
-        } else {
-            accesskit::Toggled::False
-        })
-        .h_auto()
-        .py_1()
-        .flex_col()
-        .items_start()
-        .gap_0()
-        .when(picked, |d| d.bg(look::tint(pal().accent, 0.3)))
-        .child(div().w_full().child(name))
-        .child(
-            div()
-                .text_size(gpui::rems(10. / 16.))
-                .text_color(rgb(pal().muted))
-                .child(note),
-        )
-}
+pub(crate) use pick::{output as output_content, output_picker};
 
 /// Where a picker sends its pick: the mixer's window or the shell.
 pub(crate) type SendTo = Rc<dyn Fn(MixerCommand, &mut App)>;
-
-/// The Output setting, the same wherever it shows (the mixer's Output and You hear strips, User settings): every device
-/// friends can play on, the one in use lit, and why it isn't the one picked or can't change.
-pub(crate) fn output_list(vm: &MixerVm, send: &SendTo) -> gpui::Stateful<gpui::Div> {
-    let note = |text: String, color: u32| {
-        div()
-            .text_size(gpui::rems(11. / 16.))
-            .text_color(rgb(color))
-            .child(text)
-    };
-    let rows = vm.output_devices.iter().enumerate().map(|(i, d)| {
-        let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
-        let send = send.clone();
-        take_locked(
-            device_row(
-                ("output-device", i),
-                d.label.clone(),
-                d.name.clone(),
-                d.detail.clone(),
-                d.picked,
-            ),
-            vm.taking,
-            move |_, _, cx| send(MixerCommand::OutputDevice(pick.clone()), cx),
-        )
-    });
-    div()
-        .id("output-devices")
-        .role(Role::RadioGroup)
-        .aria_label("Which device you hear friends on")
-        .flex()
-        .flex_col()
-        .gap(gpui::rems(2. / 16.))
-        .children(rows)
-        .when(vm.output_devices.is_empty(), |d| {
-            let text = vm.devices_text.clone().unwrap_or_else(|| "No output device".into());
-            d.child(note(text, pal().muted))
-        })
-        .when(vm.taking, |d| {
-            d.child(note("Stop the take to change the output".into(), pal().muted))
-        })
-        .children(vm.output_problem.clone().map(|p| note(p, look::ink(AMBER))))
-}
 
 /// `e` with its click, or shown off while a take runs (core refuses then too).
 pub(crate) fn take_locked<E>(e: E, taking: bool, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> E
@@ -995,19 +980,6 @@ pub(crate) fn menu_face(id: impl Into<gpui::ElementId>, label: String) -> gpui::
         .focusable()
         .tab_stop(true);
     focus_ring(row_face(row))
-}
-
-/// Which one device `id` is among those with its name (two mics of one model): 1, 2… by id, so it keeps its number
-/// from one listing to the next. `None` for a name of its own.
-pub(crate) fn twin_number(devices: &[DeviceChoiceVm], id: &str) -> Option<usize> {
-    let name = &devices.iter().find(|d| d.id == id)?.name;
-    let mut alike: Vec<&str> = devices
-        .iter()
-        .filter(|d| d.name == *name)
-        .map(|d| d.id.as_str())
-        .collect();
-    alike.sort_unstable();
-    (alike.len() > 1).then(|| alike.iter().position(|a| *a == id).map_or(1, |k| k + 1))
 }
 
 /// `#rrggbb` as a colour; anything else is the console's gray.
@@ -1183,7 +1155,6 @@ impl Render for MixerWindow {
                 self.grows(),
                 compact,
                 crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
-                Some(self.render_output(cx)),
                 self.render_master(
                     self.fader_height(window),
                     compact,
@@ -1229,51 +1200,10 @@ impl Render for MixerWindow {
 }
 
 impl MixerWindow {
-    /// The header: the device the strips run on (every listed device a chip, the one in use lit) and Rescan.
-    #[allow(clippy::too_many_lines)] // the header's row, left to right
+    /// The header: Inputs and Friends, Scenes and Rescan; under them, what's wrong, each on a line of its own.
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        let mut devices = div()
-            .id("devices")
-            .role(Role::RadioGroup)
-            .aria_label("Audio device")
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .flex_1();
-        if let Some(text) = &self.vm.devices_text {
-            devices = devices.child(div().text_color(rgb(pal().muted)).child(text.clone()));
-        }
-        for (k, d) in self.vm.devices.iter().enumerate() {
-            devices = devices.child(take_locked(
-                div()
-                    .id(("device", k))
-                    .role(Role::RadioButton)
-                    .aria_label(d.label.clone())
-                    .aria_toggled(if d.picked {
-                        accesskit::Toggled::True
-                    } else {
-                        accesskit::Toggled::False
-                    })
-                    .focusable()
-                    .tab_stop(true)
-                    .map(|e| face(e, d.picked).gap_1())
-                    .child(d.name.clone())
-                    .children(twin_number(&self.vm.devices, &d.id).map(|k| format!("#{k}")))
-                    .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone())),
-                self.vm.taking,
-                sends(&this, MixerCommand::Device(d.id.clone())),
-            ));
-        }
-        if self.vm.taking {
-            devices = devices.child(
-                div()
-                    .debug_selector(|| "devices-locked".into())
-                    .text_color(rgb(pal().muted))
-                    .child("Stop the take to change inputs"),
-            );
-        }
-        div()
+        let row = div()
             .flex()
             .items_center()
             .gap_2()
@@ -1285,19 +1215,20 @@ impl MixerWindow {
                     .id("moved")
                     .role(Role::Status)
                     .text_color(rgb(pal().muted))
-                    // a long one must not push the devices and Rescan off the window
+                    // a long one must not push Scenes and Rescan off the window
                     .min_w(px(0.))
                     .truncate()
                     .child(t)
             }))
             .children((self.drops.0 > self.drops.2).then(|| {
                 let n = self.drops.0 - self.drops.2;
+                let s = if n == 1 { "" } else { "s" };
                 chip(
                     "dropouts",
                     format!(
-                        "{n} audio dropouts: the device missed its deadline (a larger buffer may help). Tap to clear"
+                        "{n} audio dropout{s}: the device missed its deadline (a larger buffer may help). Tap to clear"
                     ),
-                    format!("{n} dropouts"),
+                    format!("{n} dropout{s}"),
                 )
                 .text_color(rgb(look::ink(AMBER)))
                 .on_click(cx.listener(|m, _, _, cx| {
@@ -1305,21 +1236,7 @@ impl MixerWindow {
                     cx.notify();
                 }))
             }))
-            .children(
-                self.vm
-                    .engine_problem
-                    .clone()
-                    .map(|p| engine_problem(p, self.engine.client().is_some(), &this)),
-            )
-            // friends and Hear fell back to the strips' device (the Friends view says it by its Output)
-            .children(
-                (!self.friends_view)
-                    .then(|| self.vm.output_problem.clone())
-                    .flatten()
-                    .map(|p| div().text_color(rgb(look::ink(AMBER))).child(p)),
-            )
-            .child(div().text_color(rgb(pal().muted)).child("Device"))
-            .child(devices)
+            .child(div().flex_1())
             .child(disclosure(
                 picked_chip("scenes", "Scenes".into(), "Scenes".into(), self.scenes.is_some()),
                 self.scenes.is_some(),
@@ -1338,8 +1255,40 @@ impl MixerWindow {
                 )
                 .aria_disabled(self.scanning)
                 .on_click(cx.listener(|m, _, _, cx| m.rescan(cx))),
+            );
+        // friends and Hear fell back to the strips' device (the Friends view says it by its Output)
+        let fell_back = self.vm.output_problem.clone().filter(|_| !self.friends_view);
+        let said = (self.vm.devices_text.clone().map(|t| (t, pal().muted)).into_iter())
+            .chain(fell_back.map(|t| (t, look::ink(AMBER))))
+            .enumerate()
+            .map(|(i, (text, color))| problem_line(("header-said", i), text, color).px_2());
+        div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .children(
+                self.vm
+                    .engine_problem
+                    .clone()
+                    .map(|p| engine_problem(p, self.engine.client().is_some(), &this).px_2()),
             )
+            .children(said)
     }
+}
+
+/// A line that wraps, two at most, with the whole of it in its tooltip: a driver's error can be very long.
+fn problem_line(id: impl Into<gpui::ElementId>, text: String, color: u32) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(|| "problem-line".into())
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .min_w(px(0.))
+        .w_full()
+        .line_clamp(2)
+        .text_color(rgb(color))
+        .child(text.clone())
+        .tooltip(crate::widgets::tooltip::tip(text))
 }
 
 /// The engine can't run: why, and Retry (an open starts a stopped engine again).
@@ -1349,11 +1298,9 @@ fn engine_problem(p: String, retry: bool, this: &WeakEntity<MixerWindow>) -> gpu
         .items_center()
         .gap_1()
         .child(
-            div()
-                .id("engine-problem")
-                .role(Role::Alert)
-                .text_color(rgb(look::ink(RED)))
-                .child(p),
+            problem_line("engine-problem", p, look::ink(RED))
+                .flex_1()
+                .role(Role::Alert),
         )
         // no client at all: only the app's next launch starts one, as the line says
         .when(retry, |d| {
@@ -1441,26 +1388,6 @@ impl MixerWindow {
         if shown < 3 { 0 } else { slots }
     }
 
-    #[allow(clippy::too_many_lines)] // the bus strip's element tree
-    /// Where friends, Hear and Solo play: beside To call, as a console's output strip.
-    fn render_output(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let this = cx.weak_entity();
-        let list = output_list(
-            &self.vm,
-            &(Rc::new(move |c, cx: &mut App| {
-                this.update(cx, |m, _| m.send(c)).ok();
-            }) as SendTo),
-        );
-        let scrolled = div()
-            .id("output-list")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .child(list);
-        pinned("output", "Output", (look::LED_LISTEN, look::LED_LISTEN))
-            .child(crate::widgets::scroll("output-bar", scrolled))
-    }
-
     #[allow(clippy::too_many_lines)] // one strip's element tree
     fn render_master(
         &self,
@@ -1475,7 +1402,17 @@ impl MixerWindow {
         let (peak, tone) = self.master.readout();
         // the strips' scale with To call's own +6 as its top, so every 0 is level
         let top = self.scale_top();
+        let content = pick::output(&self.vm);
+        self.out_picker.update(cx, |p, _| p.set(content));
         pinned("master", "To call", (pal().accent, look::LED_LISTEN))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(gpui::rems(10. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child("You hear on"),
+            )
+            .child(div().flex_none().child(self.out_picker.clone()))
             .child(
                 div()
                     .flex_1()
@@ -1661,7 +1598,6 @@ fn console(
     open: bool,
     compact: bool,
     lane: crate::widgets::Scrollbar,
-    output: Option<gpui::Stateful<gpui::Div>>,
     pinned: gpui::Stateful<gpui::Div>,
 ) -> crate::widgets::Scrollbar {
     let rows = div()
@@ -1678,7 +1614,6 @@ fn console(
                 .min_h(px(if compact { ROWS_COMPACT } else { ROWS_MIN }))
                 .flex()
                 .child(lane)
-                .children(output)
                 .child(pinned),
         );
     crate::widgets::scroll("rows-bar", rows)
@@ -1709,18 +1644,18 @@ mod tests {
 
     #[test]
     fn a_strip_shows_as_many_rows_as_fit_in_order() {
-        let shown = |height: f32, slots| strip::fit_rows(height, height < 600.0, slots, 3).0;
+        let shown = |height: f32, slots| strip::fit_rows(height, height < 600.0, slots).0;
         // mic, noise and gate, effects, pan, channels, Low latency, track, what it says
-        for (height, rows) in [(300., 0), (342., 1), (382., 2), (418., 3), (456., 4), (520., 6)] {
+        for (height, rows) in [(300., 0), (354., 1), (394., 2), (430., 3), (468., 4), (520., 6)] {
             assert_eq!(shown(height, 1), rows, "{height}");
         }
         // no jump to everything at 600: the fader keeps its height
-        assert_eq!(shown(600., 1), 5);
-        assert_eq!(shown(680., 1), 8);
-        assert_eq!(shown(750., 1), 8);
+        assert_eq!(shown(600., 1), 4);
+        assert_eq!(shown(680., 1), 7);
+        assert_eq!(shown(750., 1), 7);
         for height in [342_u16, 520, 600, 640, 680, 750] {
             let h = f32::from(height);
-            let left = h - strip::fit_rows(h, h < 600.0, 1, 3).1;
+            let left = h - strip::fit_rows(h, h < 600.0, 1).1;
             assert!(left >= 100.0, "{h}: a {left} px fader");
         }
     }

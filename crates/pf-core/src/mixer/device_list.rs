@@ -101,7 +101,7 @@ pub fn device_groups(list: &[DeviceChoiceVm], inputs: bool) -> Vec<DeviceGroup> 
         .map(|(_, heading, mut devices)| {
             let driver = devices.iter().find(|d| is_driver(&d.id)).map(|d| d.inputs);
             if let Some(most) = driver.filter(|_| inputs) {
-                devices.retain(|d| is_driver(&d.id) || d.picked || !pair_end(&d.name).is_some_and(|end| end <= most));
+                devices.retain(|d| is_driver(&d.id) || d.picked || pair_end(&d.name).is_none_or(|end| end > most));
             }
             devices.sort_by(|a, b| (!is_driver(&a.id), &a.name, &a.id).cmp(&(!is_driver(&b.id), &b.name, &b.id)));
             let virtual_ = devices.iter().all(|d| is_cable(&d.name));
@@ -239,7 +239,11 @@ mod tests {
         // the driver is the way in, its pairs are covered by it
         let rows = |k: usize| groups[k].rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>();
         assert_eq!(rows(0), ["ASIO"]);
-        assert_eq!(rows(1), ["ASIO", "Loopback 9 + 10"], "past the driver's 8 inputs: not covered by it");
+        assert_eq!(
+            rows(1),
+            ["ASIO", "Loopback 9 + 10"],
+            "past the driver's 8 inputs: not covered by it"
+        );
         assert_eq!(groups[0].rows[0].note, "lowest delay · 8 in");
         assert_eq!(groups[3].rows[0].note, "1 in");
         assert!(groups[7].virtual_ && groups[8].virtual_ && !groups[0].virtual_);

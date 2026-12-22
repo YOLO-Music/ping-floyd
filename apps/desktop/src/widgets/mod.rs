@@ -14,6 +14,7 @@ mod list;
 mod menu;
 pub mod modal;
 pub mod notice;
+pub mod picker;
 pub mod popover;
 mod scroll;
 pub mod segmented;

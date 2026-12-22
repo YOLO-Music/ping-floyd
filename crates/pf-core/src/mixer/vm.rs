@@ -73,6 +73,8 @@ pub struct StripVm {
     /// The listed device it's on (one of [`MixerVm::devices`]), for [`super::MixerCommand::StripDevice`]; `None` for an
     /// app or a cable, or while it isn't plugged in.
     pub source_id: Option<String>,
+    /// How many other strips a pick of another device here moves too (the lead's: those with none of their own).
+    pub moves: usize,
     pub track: Track,
     /// `Voice track` or `Instrument track`.
     pub track_text: String,
@@ -567,6 +569,7 @@ impl Mixer {
             daw: s.daw(),
             cable: matches!(s.aux(), Some(super::AuxSource::Device { .. })),
             source_id: self.strip_device(s).filter(|_| s.aux().is_none()).map(|d| d.id.clone()),
+            moves: self.moves_with(i),
             track: if self.on_instrument(s) { Track::Instrument } else { Track::Voice },
             track_text: if self.on_instrument(s) { "Instrument track" } else { "Voice track" }.into(),
             lone: self.lone_plain(),

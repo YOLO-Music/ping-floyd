@@ -337,7 +337,7 @@ fn every_strip_has_one_width_and_its_fader_at_the_same_place_in_it(cx: &mut Test
             );
         }
         let strip = px(crate::widgets::strip::WIDTH);
-        for whole in ["strip-song", "To call", "Output"] {
+        for whole in ["strip-song", "To call"] {
             assert_eq!(b(whole).size.width, strip, "{whole} at {w}");
         }
     }
@@ -566,7 +566,7 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     m.apply(C::Devices(vec![mic("b", "Studio Mic")]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
-    assert!(v.debug_bounds("source-state-0: Pick your mic").is_some());
+    assert!(v.debug_bounds("source-0-state: Pick your mic").is_some());
     click(&mut v, "source-0");
     assert!(v.debug_bounds("Studio Mic, unplugged").is_some());
     // its button closes it: the press isn't also taken as one outside, which would open it again
@@ -579,7 +579,7 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     m.apply(C::Devices(vec![mic("w", "Webcam")]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
-    assert!(v.debug_bounds("source-state-0: Unplugged").is_some());
+    assert!(v.debug_bounds("source-0-state: Unplugged").is_some());
 
     // only speakers are left: still said
     let mut speakers = mic("s", "Speakers");
@@ -587,7 +587,7 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     m.apply(C::Devices(vec![speakers]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
-    assert!(v.debug_bounds("source-state-0: Unplugged").is_some());
+    assert!(v.debug_bounds("source-0-state: Unplugged").is_some());
     m.apply(C::Devices(vec![mic("w", "Webcam")]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
@@ -597,7 +597,7 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     m.apply(C::Taking(true), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
-    assert!(v.debug_bounds("source-locked-0").is_some());
+    assert!(v.debug_bounds("source-0-locked").is_some());
     assert!(v.debug_bounds("Input 1: use Webcam").is_none());
     click(&mut v, "source-0");
     assert!(v.debug_bounds("Input 1: use Webcam").is_none());
@@ -639,7 +639,7 @@ fn a_focused_row_of_the_device_list_never_turns_into_another_device(cx: &mut Tes
     let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
     let mut v = VisualTestContext::from_window(mixer.into(), cx);
     click(&mut v, "source-0");
-    v.simulate_keystrokes("tab tab"); // on Two
+    v.simulate_keystrokes("down down"); // on Two
     m.apply(C::Devices(vec![mic("a", "One"), mic("c", "Three")]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
@@ -681,7 +681,7 @@ fn during_a_take_the_mixers_inputs_are_off(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
     let mut v = VisualTestContext::from_window(mixer.into(), cx);
-    assert!(v.debug_bounds("devices-locked").is_some());
+    assert!(v.debug_bounds("source-0-locked").is_some());
     assert!(
         v.debug_bounds("Remove input 2").is_none(),
         "no × while its track records"

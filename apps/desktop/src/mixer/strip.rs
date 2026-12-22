@@ -14,7 +14,7 @@ use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotV
 use super::look;
 use super::{
     AMBER, DragSlot, DragStrip, GREEN, Ghost, MixerWindow, Open, RED, chip, face, hex, icon_chip, lamp, menu_row,
-    sends, take_locked, twin_number, x_chip,
+    sends, take_locked, x_chip,
 };
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
@@ -35,6 +35,8 @@ const COMPACT_BELOW: f32 = 600.0;
 const AROUND: f32 = 256.0;
 /// The same for a compact strip.
 const AROUND_C: f32 = 214.0;
+/// The device button: the device and its input, two lines.
+const PICK_H: f32 = 40.0;
 /// One slot of a rack.
 pub(super) const SLOT_H: f32 = 28.0;
 /// The settings panel's width: Off, Standard and Strong side by side with room.
@@ -43,14 +45,14 @@ const SETTINGS_W: f32 = 280.0;
 /// How many of a strip's rows fit a window `height` (at 100% zoom), most important first (mic, noise and gate,
 /// effects, pan, channels, Low latency, track, the status line), and the height of everything but the fader then.
 /// The same rule at every height, and for every strip, so their faders line up.
-pub(super) fn fit_rows(height: f32, compact: bool, slots: usize, channels: usize) -> (usize, f32) {
+pub(super) fn fit_rows(height: f32, compact: bool, slots: usize) -> (usize, f32) {
     // the fader's height a row has to leave
     let (mut taken, fader) = if compact { (AROUND_C, 100.) } else { (AROUND, 130.) };
     #[allow(clippy::cast_precision_loss)] // a few
-    let (effects, chips) = (8. + SLOT_H * slots as f32, 26. * channels.div_ceil(3) as f32);
+    let effects = 8. + SLOT_H * slots as f32;
     // four values go two by two
     let well = if compact { 40. } else { 76. };
-    let shown = [28., well, effects, 38., chips, 30., 22., 22.]
+    let shown = [PICK_H, well, effects, 38., 30., 22., 22.]
         .iter()
         .take_while(|&&row| {
             let fits = taken + row + fader <= height;
@@ -71,7 +73,6 @@ struct Rows {
     noise: bool,
     effects: bool,
     pan: bool,
-    channels: bool,
     latency: bool,
     track: bool,
     /// One line of what the strip has to say; the whole of it is in the settings.
@@ -92,7 +93,6 @@ impl Rows {
             noise: !self.noise,
             effects: !self.effects,
             pan: !self.pan,
-            channels: !self.channels,
             latency: !self.latency,
             track: !self.track,
             say: false,
@@ -169,14 +169,13 @@ impl MixerWindow {
         let slot_open = matches!(self.open, Some(Open::Actions(at) | Open::Picker(at)) if at.strip == id);
         let fit = self.fit(window).0;
         let rows = Rows {
-            mic: fit > 0 || self.open == Some(Open::Source(id)),
+            mic: fit > 0,
             noise: fit > 1,
             effects: fit > 2 || slot_open,
             pan: fit > 3,
-            channels: fit > 4,
-            latency: fit > 5,
-            track: fit > 6,
-            say: fit > 7,
+            latency: fit > 4,
+            track: fit > 5,
+            say: fit > 6,
             settings: false,
             spare: self.spare_slots(window),
             all_values: full,
@@ -486,9 +485,8 @@ impl MixerWindow {
     /// How many rows the strips show in this window, and the height at 100% of all but their faders.
     pub(super) fn fit(&self, window: &Window) -> (usize, f32) {
         let slots = self.vm.strips.iter().map(|s| s.slots_shown).max().unwrap_or(1);
-        let channels = self.vm.strips.iter().map(|s| s.channels.len()).max().unwrap_or(0);
         let height = f32::from(window.viewport_size().height) / zoom(window);
-        fit_rows(height, compact(window), slots, channels)
+        fit_rows(height, compact(window), slots)
     }
 
     #[allow(clippy::too_many_arguments)] // one overlay
@@ -547,29 +545,7 @@ impl MixerWindow {
         let (id, n) = (s.id, s.number);
         let mut mid = div().flex().flex_col().gap_1();
         if show.mic {
-            mid = mid.child(self.source(s, this));
-        }
-        if show.mic && self.open == Some(Open::Source(id)) {
-            // over the strip, not in it: the lamps stay where they are, and in the window
-            let t = this.clone();
-            let button = self.opener_at.clone();
-            let list = self
-                .source_list(s, this)
-                // Tab stays inside, as it's drawn after everything else
-                .on_action(cx.listener(|m, _: &FocusNext, w, cx| walk(&m.focus.first, false, w, cx)))
-                .on_action(cx.listener(|m, _: &FocusPrev, w, cx| walk(&m.focus.first, true, w, cx)))
-                .on_mouse_down_out(move |e, _, cx| {
-                    if button.get().contains(&e.position) {
-                        cx.stop_propagation(); // else the name's own button opens it again
-                    }
-                    t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
-                });
-            // from an empty line under the button (taking back its gap), so the button stays in sight
-            let list = deferred(anchored().snap_to_window_with_margin(px(8.)).child(list));
-            mid = mid.child(div().h_0().mt(gpui::rems(-4. / 16.)).child(list));
-        }
-        if show.channels && !s.channels.is_empty() {
-            mid = mid.child(channel_chips(s, self.vm.taking, this));
+            mid = mid.child(self.source(s, cx));
         }
         if show.settings && s.daw {
             mid = mid.child(self.daw_help(s, i));
@@ -876,8 +852,13 @@ impl MixerWindow {
         let color = if warn.is_some() { look::ink(AMBER) } else { pal().muted };
         let text = warn
             .or_else(|| s.status.clone())
-            .or_else(|| s.daw.then(|| "Your DAW comes through\u{a0}✓".to_owned()))
-            .or_else(|| device.map(|d| d.text.clone()).filter(|t| !t.is_empty()))?;
+            .or_else(|| s.daw.then(|| "DAW signal\u{a0}✓".to_owned()))
+            // what runs is on the button: the rest of the device's line is said here
+            .or_else(|| {
+                device
+                    .map(|d| d.text.clone())
+                    .filter(|t| !t.is_empty() && !t.starts_with("Running on"))
+            })?;
         Some(
             div()
                 .id(("say", id.0))
@@ -1249,180 +1230,30 @@ impl MixerWindow {
 
     /// The strip's device: its name opens the list of inputs (an app strip has none, so just its name). What's
     /// wrong with it, or why it can't be changed now, is said on it.
-    fn source(&self, s: &StripVm, this: &WeakEntity<MixerWindow>) -> AnyElement {
-        let (id, n) = (s.id, s.number);
-        let well = look::well()
-            .px_2()
-            .min_h(px(24.))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .text_size(gpui::rems(11. / 16.))
-            .overflow_hidden();
-        let name = div()
-            .id(("source-name", id.0))
-            .flex_1()
-            .min_w(px(0.))
-            .truncate()
-            .child(s.source.clone());
-        // an app's sound has no device (nor a dry copy)
-        if s.record_dry.is_none() {
-            return well.text_color(rgb(pal().muted)).child(name).into_any_element();
-        }
-        let taking = self.vm.taking;
-        let state = if s.pick_mic {
-            Some("Pick your mic")
-        } else {
-            s.unplugged.then_some("Unplugged")
-        };
-        let number = s.source_id.as_deref().and_then(|d| twin_number(&self.vm.devices, d));
-        let full_name = match number {
-            Some(k) => format!("{} #{k}", s.source),
-            None => s.source.clone(),
-        };
-        let label = format!(
-            "Input {n} device: {full_name}{}",
-            match (state, taking) {
-                (_, true) => ", stop the take to change it".to_owned(),
-                (Some(state), false) => format!(", {}", state.to_lowercase()),
-                (None, false) => String::new(),
+    /// Its device and input, as one button that opens the picker; an app's sound only says which app.
+    fn source(&self, s: &StripVm, cx: &mut Context<Self>) -> AnyElement {
+        match (super::pick::input(&self.vm, s), self.pickers.get(&s.id)) {
+            (Some(content), Some(picker)) => {
+                picker.update(cx, |p, _| p.set(content));
+                picker.clone().into_any_element()
             }
-        );
-        let button = well
-            .id(("source", id.0))
-            .debug_selector(move || format!("source-{}", id.0))
-            .role(Role::Button)
-            .aria_label(label)
-            .focusable()
-            .tab_stop(true)
-            .map(focus_ring)
-            .when(s.pick_mic, |d| {
-                d.bg(look::tint(AMBER, 0.35))
-                    .border_1()
-                    .border_color(rgb(look::ink(AMBER)))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(gpui::rems(2. / 16.))
-                    .when(taking, |d| d.opacity(0.5))
-                    // on the name only: over the arrow it would cover it
-                    .child(name.tooltip(crate::widgets::tooltip::tip(full_name)))
-                    .children(number.map(|k| div().flex_none().child(format!("#{k}"))))
-                    .child(icon("chevron-down", 10., rgb(pal().muted))),
-            )
-            .children(state.map(|t| {
-                div()
-                    .debug_selector(move || format!("source-state-{}: {t}", id.0))
-                    .text_size(gpui::rems(10. / 16.))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgb(if s.pick_mic { pal().text } else { look::ink(AMBER) }))
-                    .child(t)
-            }));
-        if taking {
-            return div()
+            _ => look::well()
+                .px_2()
+                .min_h(px(24.))
                 .flex()
-                .flex_col()
-                .child(button.aria_disabled(true))
+                .items_center()
+                .text_size(gpui::rems(11. / 16.))
+                .text_color(rgb(pal().muted))
                 .child(
                     div()
-                        .debug_selector(move || format!("source-locked-{}", id.0))
-                        .text_size(gpui::rems(10. / 16.))
-                        .text_color(rgb(pal().muted))
-                        .child("Stop the take to change"),
+                        .id(("source-name", s.id.0))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(s.source.clone()),
                 )
-                .into_any_element();
+                .into_any_element(),
         }
-        let t = this.clone();
-        let open = self.open == Some(Open::Source(id));
-        let at = self.opener_at.clone();
-        let button = button.when(open, |d| d.relative().child(mark(at, false)));
-        disclosure(button, open, move |_, cx| {
-            t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
-        })
-        .into_any_element()
-    }
-
-    /// Every input the engine lists, the strip's own picked; one that's unplugged stays, picked and saying so.
-    fn source_list(&self, s: &StripVm, this: &WeakEntity<MixerWindow>) -> gpui::Stateful<gpui::Div> {
-        let (id, n) = (s.id, s.number);
-        let mut p = div()
-            .id(("sources", id.0))
-            .role(Role::Dialog)
-            .aria_label(format!("Input {n}: pick its device"))
-            .track_focus(&self.focus.first)
-            .flex()
-            .flex_col()
-            .gap(gpui::rems(2. / 16.))
-            .p_1()
-            .w(gpui::rems(240. / 16.))
-            .max_h(px(320.))
-            .overflow_y_scroll()
-            .accessibility_id(crate::widgets::SCROLLS)
-            .occlude()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(look::line()))
-            .shadow(vec![look::shadow(4., 16., 0.35, false)])
-            .bg(rgb(pal().bg));
-        // keyed by device, so a relist never moves the focus to another one
-        let row = |key: &str, label: String, name: String, note: String, picked: bool| {
-            let key = (gpui::ElementId::from(("source-row", id.0)), key.to_owned());
-            super::device_row(key, label, name, note, picked)
-        };
-        if s.unplugged {
-            p = p.child(row(
-                "",
-                format!("{}, unplugged", s.source),
-                s.source.clone(),
-                "Unplugged".into(),
-                true,
-            ));
-        }
-        for d in &self.vm.devices {
-            // a cable has no `source_id`: it's known by its name
-            let picked = s.source_id.as_deref() == Some(d.id.as_str()) || (s.cable && s.source == d.name);
-            let name = match twin_number(&self.vm.devices, &d.id) {
-                Some(x) => format!("{} #{x}", d.name),
-                None => d.name.clone(),
-            };
-            // which strips are on it already: the way to tell two alike apart
-            let used = (self.vm.strips.iter())
-                .filter(|o| o.id != id && o.source_id.as_deref() == Some(d.id.as_str()))
-                .map(|o| format!(" · Input {}", o.number))
-                .collect::<Vec<_>>()
-                .concat();
-            let t = this.clone();
-            let device = d.id.clone();
-            p = p.child(
-                row(
-                    &d.id,
-                    format!("Input {n}: use {name}"),
-                    name,
-                    format!("{}{used}", d.detail),
-                    picked,
-                )
-                .on_click(move |_, _, cx| {
-                    t.update(cx, |m, cx| {
-                        // picking the one it's on would only put it back on In 1 + 2
-                        if !picked {
-                            m.send(C::StripDevice {
-                                strip: id,
-                                id: device.clone(),
-                            });
-                        }
-                        m.open = None;
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-            );
-        }
-        p.when_some(
-            self.vm.devices_text.clone().filter(|_| self.vm.devices.is_empty()),
-            |p, t| p.child(div().text_color(rgb(pal().muted)).child(t)),
-        )
     }
 
     /// A DAW strip's hookup: the signal check (its meter), the steps for the DAW found running, and a warning
@@ -1721,44 +1552,6 @@ impl MixerWindow {
         }
         p
     }
-}
-
-/// The strip's input on the device, one chip each: the picked one lit, on the surface.
-fn channel_chips(s: &StripVm, taking: bool, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
-    let (id, n) = (s.id, s.number);
-    let mut row = div()
-        .id(("channels", id.0))
-        .role(Role::RadioGroup)
-        .aria_label(format!("Input {n} input on the device"))
-        .flex()
-        .flex_wrap()
-        .gap(px(2.));
-    for (k, c) in s.channels.iter().enumerate() {
-        row = row.child(take_locked(
-            div()
-                .id(SharedId::channel(id.0, k))
-                .role(Role::RadioButton)
-                .aria_label(format!("Input {n}: {}", c.text))
-                .aria_toggled(if c.picked {
-                    accesskit::Toggled::True
-                } else {
-                    accesskit::Toggled::False
-                })
-                .focusable()
-                .tab_stop(true)
-                .map(|e| face(e, c.picked).px_1())
-                .child(c.text.clone()),
-            taking,
-            sends(
-                this,
-                C::Channel {
-                    strip: id,
-                    channel: c.channel,
-                },
-            ),
-        ));
-    }
-    row
 }
 
 /// The device line on the strip whose input it is: where it runs, why the buffer moved, and what went wrong (with
@@ -2085,9 +1878,6 @@ impl SharedId {
     }
     fn actions(at: SlotAt) -> gpui::SharedString {
         format!("actions-{}-{}", at.strip.0, at.slot).into()
-    }
-    fn channel(strip: u32, k: usize) -> gpui::ElementId {
-        gpui::ElementId::Name(format!("channel-{strip}-{k}").into())
     }
     fn color(strip: u32, name: &str) -> gpui::ElementId {
         gpui::ElementId::Name(format!("color-{strip}-{name}").into())

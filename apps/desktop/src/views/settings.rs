@@ -15,6 +15,7 @@ use crate::prefs::{Prefs, ZOOMS};
 use crate::settings_nav::{self, Section};
 use crate::update::update_box;
 use crate::widgets::button::pick;
+use crate::widgets::picker::Picker;
 use crate::widgets::segmented::segment as choice;
 pub(super) use crate::widgets::switch::{info, switch, titled};
 use crate::widgets::{TextInput, list_picking};
@@ -54,6 +55,8 @@ pub struct SettingsUi {
     search: Entity<TextInput>,
     hit: Option<usize>,
     hex: Entity<TextInput>,
+    /// The Output setting's button and list, the mixer's own.
+    output: Entity<Picker>,
 }
 
 impl SettingsUi {
@@ -71,6 +74,16 @@ impl SettingsUi {
             search: cx.new(|cx| TextInput::new("Search settings", "Search settings", cx)),
             hit: None,
             hex: cx.new(|cx| TextInput::new("Custom accent colour", "#rrggbb", cx)),
+            output: {
+                let (to, from) = (cx.weak_entity(), cx.weak_entity());
+                crate::mixer::output_picker(
+                    std::rc::Rc::new(move |c, cx: &mut gpui::App| {
+                        to.update(cx, |s, _| s.mixer.commands.send(c).ok()).ok();
+                    }),
+                    move |cx| from.upgrade().map(|s| s.read(cx).mixer.vm.borrow().clone()),
+                    cx,
+                )
+            },
         }
     }
 }
@@ -140,6 +153,10 @@ impl Shell {
 
     #[allow(clippy::too_many_lines)] // one flat element tree
     pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let Some(picker) = self.settings_ui.as_ref().map(|u| u.output.clone()) {
+            let content = crate::mixer::output_content(&self.mixer.vm.borrow());
+            picker.update(cx, |p, _| p.set(content));
+        }
         let this = cx.weak_entity();
         let p = pal();
         let admin = self.am_admin() && self.entered;
@@ -617,14 +634,10 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The mixer's own output button and list; [`Self::render_settings`] fills it.
     fn output_setting(&self) -> impl IntoElement + use<> {
-        let commands = self.mixer.commands.clone();
-        crate::mixer::output_list(
-            &self.mixer.vm.borrow(),
-            &(std::rc::Rc::new(move |c, _: &mut gpui::App| {
-                let _ = commands.send(c);
-            }) as crate::mixer::SendTo),
-        )
+        let picker = self.settings_ui.as_ref().map(|u| u.output.clone());
+        div().w(gpui::rems(240. / 16.)).children(picker)
     }
 
     /// Opens the mixer, or raises it when it's open (the Mixer button by your name closes it instead).
