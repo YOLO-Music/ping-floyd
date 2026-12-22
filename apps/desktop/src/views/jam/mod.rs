@@ -2559,7 +2559,7 @@ impl JamView {
     }
 
     /// Plays for; then the Join offer and jam voice.
-    fn render_together(&self, cx: &mut Context<Self>) -> (Option<gpui::AnyElement>, Vec<gpui::AnyElement>) {
+    fn render_together(&self, cx: &mut Context<Self>) -> (Option<gpui::Stateful<gpui::Div>>, Vec<gpui::AnyElement>) {
         let (mut plays_for, mut out) = (None, vec![]);
         if let Some((song, text)) = &self.join_offer {
             let song = song.clone();
@@ -2592,14 +2592,9 @@ impl JamView {
                 let note = div().flex_none().text_xs().text_color(rgb(pal().muted)).child(text);
                 out.push(note.into_any_element());
             }
-            plays_for = Some(
-                crate::mixer::plays_for_picker("jam-plays-for", &v, move |p, _, cx| {
-                    this.update(cx, |s, cx| s.pick_plays_for(p, cx)).ok();
-                })
-                .w(u(120.))
-                .flex_none()
-                .into_any_element(),
-            );
+            plays_for = Some(crate::mixer::plays_for_picker("jam-plays-for", &v, move |p, _, cx| {
+                this.update(cx, |s, cx| s.pick_plays_for(p, cx)).ok();
+            }));
         }
         out.extend(self.voice_button(cx));
         (plays_for, out)
@@ -2639,14 +2634,14 @@ impl JamView {
             }))
     }
 
-    /// The click menu under the gear: the Loop and Punch bars, Click for all, and the recording's timing.
+    /// The click menu under the gear: the Loop and Punch bars, Click for everyone, and the recording's timing.
     fn render_click_menu(&self, s: &Song, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let bars = self.render_bars(s, cx)?;
         let click_on = self.vm.together.click.is_some();
         let click_all = lamp(
             "jam-click-all",
             "Click for everyone in your voice channel, on the song's tempo".to_owned(),
-            "Click for all",
+            "Click for everyone",
             click_on,
             pal().accent,
         )
@@ -2861,7 +2856,7 @@ impl JamView {
         let gear = tool_btn(
             "jam-bars",
             "settings",
-            "Click settings: Loop and Punch bars, Click for all, the recording's timing",
+            "Click settings: Loop and Punch bars, Click for everyone, the recording's timing",
             self.bars.is_some(),
             pal().accent,
         )
@@ -3062,7 +3057,11 @@ impl JamView {
                     .w(u(HEAD_W))
                     .overflow_hidden()
                     .child(files)
-                    .children(plays_for.filter(|_| !self.inspector)),
+                    .children(
+                        plays_for
+                            .filter(|_| !self.inspector)
+                            .map(|p| p.w(u(120.)).flex_none()),
+                    ),
             )
             .child(
                 div()

@@ -49,6 +49,10 @@ pub(super) struct Mix {
     pub(super) first: usize,
     /// A meter per rack, fed at 30 Hz while Mix is on.
     meters: Vec<Meter>,
+    /// The Song strip's meter, fed while the inspector shows: the engine's peak has this one reader.
+    pub(super) song_meter: Meter,
+    /// What the Song strip last drew of the mixer: its volume, Mute and Plays for.
+    song: Option<(f32, bool, pf_core::PlaysFor)>,
     /// A rebounce under way (its region).
     pub(super) rebouncing: Option<Value>,
     /// The regions you flipped to Dry (Wet/Dry, Re-amp): heard so only while Mix is on, and only by you. The mixer
@@ -132,7 +136,7 @@ impl JamView {
                 cx.background_executor().timer(Duration::from_millis(33)).await;
                 let gone = this.update(cx, |s, cx| {
                     s.end_for_everyone();
-                    if (s.mix.on || s.inspector) && !s.mix.racks.is_empty() {
+                    if s.mix.on && !s.mix.racks.is_empty() || s.inspector {
                         let (now, calm) = (Instant::now(), cx.reduce_motion());
                         // in quarter dB from the floor: a silent meter redraws nothing
                         let step = |m: &Meter| [m.now_db, m.held_db].map(|db| (db.max(-60.0) * 4.0).round() as i32);
@@ -141,6 +145,11 @@ impl JamView {
                             let was = step(m);
                             m.feed(s.player.peak(s.mix.first + k), now, calm);
                             moved |= step(m) != was;
+                        }
+                        if s.inspector {
+                            let was = step(&s.mix.song_meter);
+                            s.mix.song_meter.feed(s.player.song_peak(), now, calm);
+                            moved |= step(&s.mix.song_meter) != was;
                         }
                         if moved {
                             cx.notify();
@@ -157,6 +166,11 @@ impl JamView {
 
     fn mix_vm(&mut self, v: &MixerVm, cx: &mut Context<Self>) {
         self.mix.first = v.strips.len();
+        let song = Some((v.song_db, v.song_muted, v.plays_for));
+        if song != self.mix.song {
+            self.mix.song = song;
+            cx.notify();
+        }
         if v.jam != self.mix.racks || v.plugins != self.mix.plugins || v.jam_over != self.mix.over {
             self.mix.over.clone_from(&v.jam_over);
             if let Some((track, uid)) = self.mix.adding.clone() {
@@ -415,13 +429,12 @@ impl JamView {
             let at = SlotAt { strip, slot: s.index };
             let id = SharedString::from(format!("jam-fx-{key}-{}", s.index));
             Some(
-                btn(
-                    id,
-                    SharedString::from(name),
-                    &format!("{}: open, bypass, replace or remove", s.label),
-                )
+                btn(id, "", &format!("{}: open, bypass, replace or remove", s.label))
+                // the name in a box of its own: the button's own text is cut without an …
+                .child(div().min_w(px(0.)).truncate().child(name.clone()))
+                .tooltip(crate::views::people::tip(name))
                 .min_w(px(0.))
-                .truncate()
+                .overflow_hidden()
                 .py_0()
                 .text_size(px(11.))
                 .when(s.bypass, |d| d.opacity(0.45))
@@ -840,12 +853,13 @@ impl JamView {
                 })),
         )
         .child(
-            btn(("jam-ins-open", id), SharedString::from(name.clone()), &slot.label)
+            btn(("jam-ins-open", id), "", &slot.label)
+                .child(div().min_w(px(0.)).truncate().child(name.clone()))
+                .tooltip(crate::views::people::tip(name.clone()))
                 .flex_1()
                 .min_w(px(0.))
                 .px_1()
                 .overflow_hidden()
-                .whitespace_nowrap()
                 .when(slot.problem.is_some(), |d| {
                     d.text_color(rgb(look::ink(crate::palette::RED)))
                 })

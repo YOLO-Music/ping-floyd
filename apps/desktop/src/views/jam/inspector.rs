@@ -1,17 +1,21 @@
 //! The inspector (ADR-031), down the left of the tracks: the picked region, the picked track, and two channel strips,
 //! the track's and the song's output. Everything in it is the Mix view's, the region bar's and the head's own code.
 
+use std::time::Instant;
+
 use gpui::{ClickEvent, Context, IntoElement, Role, SharedString, Styled, Window, div, prelude::*, px, rgb};
-use pf_core::{MixerCommand, PlaysFor};
+use pf_core::{MixerCommand, PlaysFor, SONG_MAX_DB};
 
 use super::model::{self, Song};
 use super::track::Naming;
 use super::{JamView, btn, color_of, u};
 use crate::mixer::look;
+use crate::mixer::meter::SILENT_DB;
 use crate::palette::pal;
+use crate::widgets::fader::{FADER_H, fader, scale};
 use crate::widgets::icon;
 use crate::widgets::lamp::lamp;
-use crate::widgets::strip::{frame, head_name, plate};
+use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
 
 /// The pane: two of the Mix view's strips and the gaps around them.
 pub(super) const WIDTH: f32 = 268.;
@@ -94,7 +98,7 @@ impl JamView {
                 .border_t_1()
                 .border_color(rgb(look::line()))
                 .child(self.console_strip(i, window, cx))
-                .child(self.output_strip(cx)),
+                .child(self.output_strip(window, cx)),
         )
     }
 
@@ -230,24 +234,96 @@ impl JamView {
         col
     }
 
-    /// Where the track goes: the song's output. The engine has no volume or meter of the song's own, so this strip
-    /// holds only who hears it.
-    fn output_strip(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// Where the track goes: the song's output, with its own volume and Mute on this computer, and who hears it.
+    fn output_strip(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let (picker, _) = self.render_together(cx);
-        let says = match self.player.mixer_vms().map(|v| v.borrow().plays_for) {
-            Some(PlaysFor::Everyone) => "Everyone in voice plays their own copy",
-            Some(PlaysFor::Call) => "You, and friends through the call",
-            _ => "Only you hear it",
+        let (plays_for, db, text, is_muted) = self.player.mixer_vms().map_or_else(
+            || (PlaysFor::Me, 0.0, String::new(), false),
+            |v| {
+                let v = v.borrow();
+                (v.plays_for, v.song_db, v.song_text.clone(), v.song_muted)
+            },
+        );
+        let says = match plays_for {
+            PlaysFor::Everyone => "Everyone in voice plays their own copy",
+            PlaysFor::Call => "You, and friends through the call",
+            PlaysFor::Me => "Only you hear it",
         };
+        let me = cx.weak_entity();
+        let level = fader(
+            "jam-song-fader",
+            "Song volume (what you hear and send into the call)",
+            f64::from(db),
+            f64::from(SONG_MAX_DB),
+            &text,
+            None,
+            pal().accent,
+            move |v, _, cx| {
+                #[allow(clippy::cast_possible_truncation)] // dB
+                me.update(cx, |s, _| s.player.mixer(MixerCommand::SongVolume(v as f32)))
+                    .ok();
+            },
+            window,
+            cx,
+        );
+        let meter = &self.mix.song_meter;
+        let bar = look::meter(
+            "jam-song-meter",
+            "Song level".to_owned(),
+            meter.now_db,
+            meter.held_db,
+            meter.clipping(Instant::now()),
+            f64::from(SONG_MAX_DB),
+            look::METER_W,
+            FADER_H,
+        );
+        let peak = peak_readout("jam-song-peak", "Song", meter).on_click(cx.listener(|s, _, _, cx| {
+            s.mix.song_meter.max_db = SILENT_DB;
+            cx.notify();
+        }));
+        let mute = lamp(
+            "jam-song-mute",
+            "Mute the song (only your copy, and what you send)".to_owned(),
+            "M",
+            is_muted,
+            look::LED_AMBER,
+        )
+        .flex_none()
+        .w(u(24.))
+        .h(u(22.))
+        .on_click(cx.listener(move |s, _, _, _| s.player.mixer(MixerCommand::SongMute(!is_muted))));
         frame("jam-out", pal().accent)
             .w(px(124.))
             .h_full()
             .child(div().flex().child(head_name(div()).child("Song")))
-            .child(muted("Plays for"))
-            .children(picker)
-            .child(muted(says))
-            .child(div().flex_1())
-            .child(plate("Song out".to_owned(), pal().accent))
+            // where the track strip has its inserts, so the two faders line up
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(44.))
+                    .gap_1()
+                    .overflow_hidden()
+                    .child(muted("Plays for"))
+                    .children(picker.map(|p| p.w_full()))
+                    .child(muted(says)),
+            )
+            .child(pan_row())
+            .child(peak)
+            .child(
+                fader_zone(look::FADER_YIELDS, FADER_H)
+                    .child(level)
+                    .child(scale(f64::from(SONG_MAX_DB)))
+                    .child(bar),
+            )
+            .child(
+                foot(true)
+                    .h_auto()
+                    .child(div().flex().child(fader_value(text)))
+                    .child(div().flex().child(mute))
+                    .child(plate("Song out".to_owned(), pal().accent)),
+            )
     }
 }
 

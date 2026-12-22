@@ -275,6 +275,11 @@ impl Player {
             .map_or(0.0, |l| l.peak)
     }
 
+    /// The song's peak after its own volume since the last read, linear.
+    pub fn song_peak(&self) -> f32 {
+        self.engine.as_ref().map_or(0.0, JamHandle::song_peak)
+    }
+
     /// Engine strip `strip`'s level (RMS after its fader), read without taking the meters' peaks.
     pub fn rms(&self, strip: usize) -> f32 {
         (self.engine.as_ref()).and_then(|e| e.strip_rms(strip)).unwrap_or(0.0)
