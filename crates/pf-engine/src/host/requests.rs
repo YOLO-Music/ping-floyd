@@ -89,6 +89,8 @@ impl Host {
             | Request::JamPlayAt { .. }
             | Request::JamGroupClick { .. }
             | Request::JamStop
+            | Request::JamKey { .. }
+            | Request::JamKeysUp
             | Request::JamSeek { .. }
             | Request::JamLoop { .. }
             | Request::JamClick { .. }
@@ -124,6 +126,10 @@ impl Host {
             let Some(spec) = spec.as_ref().filter(|s| !s.bypass) else {
                 continue;
             };
+            if spec.insert.is_instrument() {
+                drop(chain); // as below
+                return crate::render::refuse(&r.out, "An instrument plays notes: there's no take to rebounce.");
+            }
             let mut insert = spec.insert.clone();
             let live = self.live.get(r.strip).and_then(|l| l.get(k)?.as_ref());
             if let Some(state) = live.filter(|s| s.uid == spec.uid).and_then(|s| s.instance.state()) {

@@ -32,6 +32,8 @@ impl Host {
                     | Request::JamPlayAt { .. }
                     | Request::JamGroupClick { .. }
                     | Request::JamStop
+                    | Request::JamKey { .. }
+                    | Request::JamKeysUp
                     | Request::JamSeek { .. }
                     | Request::JamLoop { .. }
                     | Request::JamClick { .. }

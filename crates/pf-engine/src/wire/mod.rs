@@ -12,7 +12,7 @@ mod plugins;
 mod request;
 mod spec;
 pub use event::EngineEvent;
-pub use jam::{JamArmTake, JamPiece, JamRender, JamTakeDone, JamTrack};
+pub use jam::{JamArmTake, JamNote, JamPiece, JamRender, JamTakeDone, JamTrack};
 pub(crate) use plugins::{LIVE_PLUGINS, LivePlugin, LivePlugins};
 pub use request::Request;
 pub use spec::{
@@ -165,6 +165,12 @@ mod tests {
                     mono: true,
                     mute: false,
                     stem: None,
+                    notes: vec![super::JamNote {
+                        start: 480.0,
+                        len: 240.0,
+                        key: 60,
+                        velocity: 100,
+                    }],
                     pieces: vec![super::JamPiece {
                         path: "jam/cache/b1.wav".into(),
                         start: 960.0,
@@ -181,6 +187,12 @@ mod tests {
                 lead: 0.0,
             },
             Request::JamStop,
+            Request::JamKey {
+                stem: 2,
+                key: 60,
+                velocity: 0,
+            },
+            Request::JamKeysUp,
             Request::JamSeek { to: 12.5 },
             Request::JamLoop {
                 span: Some((0.0, 192_000.0)),
@@ -333,9 +345,18 @@ mod tests {
                 class: "0".repeat(32),
                 component,
                 controller: vec![1, 2],
+                instrument: false,
             },
             bypass: false,
         }
+    }
+
+    #[test]
+    fn a_track_without_notes_and_a_plugin_that_doesnt_say_are_as_before() {
+        let track = r#"{"gain":1.0,"pan":0.0,"mono":false,"mute":false,"pieces":[]}"#;
+        assert!(serde_json::from_str::<super::JamTrack>(track).unwrap().notes.is_empty());
+        let insert = r#"{"kind":"vst3","bundle":"x.vst3","class":"0"}"#;
+        assert!(!serde_json::from_str::<InsertSpec>(insert).unwrap().is_instrument());
     }
 
     #[test]

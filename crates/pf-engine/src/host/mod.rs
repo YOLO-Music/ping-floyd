@@ -71,6 +71,8 @@ struct Slot {
     name: String,
     /// Waiting for its processor to come back, to be activated again (its latency or buses changed).
     reactivate: bool,
+    /// An instrument's: where it reads its notes.
+    seat: Option<jam::Seat>,
 }
 
 type Receiver = mpsc::Receiver<Result<Request, String>>;
@@ -347,6 +349,7 @@ mod tests {
                 class: "0".repeat(32),
                 component,
                 controller: Vec::new(),
+                instrument: false,
             },
             bypass: false,
         })
