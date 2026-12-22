@@ -1283,7 +1283,11 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
             }],
             adjust: 0.0,
         });
-        jam.send(&Request::JamRecord { on: true, until: None });
+        jam.send(&Request::JamRecord {
+            on: true,
+            until: None,
+            from: None,
+        });
         jam.send(&Request::JamPlay {
             from: 4_800.0,
             lead: 2_400.0,
@@ -1410,6 +1414,7 @@ fn a_punched_take_ends_by_itself_and_its_dry_copy_lines_up() {
     jam.send(&Request::JamRecord {
         on: true,
         until: Some(until),
+        from: None,
     });
     jam.send(&Request::JamPlay {
         from: 4_800.0,
@@ -1507,7 +1512,11 @@ fn a_take_cut_by_an_engine_kill_still_lands_and_a_close_stops_the_song() {
         }],
         adjust: 0.0,
     });
-    jam.send(&Request::JamRecord { on: true, until: None });
+    jam.send(&Request::JamRecord {
+        on: true,
+        until: None,
+        from: None,
+    });
     jam.send(&Request::JamPlay {
         from: 4_800.0,
         lead: 0.0,
@@ -1676,7 +1685,11 @@ fn only_an_aux_strip_opens_the_output_alone_and_records() {
         }],
         adjust: 0.0,
     });
-    jam.send(&Request::JamRecord { on: true, until: None });
+    jam.send(&Request::JamRecord {
+        on: true,
+        until: None,
+        from: None,
+    });
     jam.send(&Request::JamPlay {
         from: 4_800.0,
         lead: 0.0,
@@ -1992,7 +2005,11 @@ fn arm(jam: &pf_engine::JamHandle, take: &std::path::Path) {
         }],
         adjust: 0.0,
     });
-    jam.send(&Request::JamRecord { on: true, until: None });
+    jam.send(&Request::JamRecord {
+        on: true,
+        until: None,
+        from: None,
+    });
 }
 
 /// The app records only while the engine says a device runs: with none a take waits for ever, unrecorded.
@@ -2357,6 +2374,7 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
             one("model"),
             one("restless"),
             one("growing"),
+            one("fickle"),
         ],
     });
     let pid = client.engine_pid();
@@ -2392,6 +2410,11 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     assert_eq!(
         run(10, 0, &never).unwrap_err(),
         "growing kept starting over, so part of it may be missing: try again"
+    );
+    // later only once its last run ended: that file is out of time too (#1396)
+    assert_eq!(
+        run(11, 0, &never).unwrap_err(),
+        "fickle kept starting over, so part of it may be missing: try again"
     );
 
     assert_eq!(

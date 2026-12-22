@@ -223,7 +223,7 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
     let mut late = [None; TURNS];
     for turn in 0..TURNS {
         let chain = set_up(&mut instances, &task.slots)?;
-        late[turn] = Some(chain.iter().map(|i| i.latency_frames()).sum::<usize>());
+        late[turn] = Some(latency(&chain));
         run_through(task, chain)?;
         if let Some((_, slot)) = (instances.iter().zip(&task.slots)).find(|(i, _)| i.silenced_blocks() > 0) {
             return Err(format!(
@@ -240,8 +240,13 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
             }
         }
         // one that asks after every run and is never later for it: the last file is as good as any (#1393's review)
-        let settled = turn + 1 == TURNS && late[turn] == late[turn - 1];
-        if asked.is_none() || settled {
+        // its latency now read again: that last request may have been for a new one (#1396)
+        let settled = |instances: &mut [_]| -> Result<bool, String> {
+            Ok(turn + 1 == TURNS
+                && late[turn] == late[turn - 1]
+                && late[turn] == Some(latency(&set_up(instances, &task.slots)?)))
+        };
+        if asked.is_none() || settled(&mut instances)? {
             return std::fs::rename(part(&task.out), &task.out).map_err(|e| e.to_string());
         }
     }
@@ -249,6 +254,11 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
     Err(format!(
         "{name} kept starting over, so part of it may be missing: try again"
     ))
+}
+
+/// The chain's latency in frames.
+fn latency(chain: &[Box<dyn Insert>]) -> usize {
+    chain.iter().map(|i| i.latency_frames()).sum()
 }
 
 /// Every plug-in's processor, once they had their time to load.
@@ -298,7 +308,7 @@ fn run_through(task: &Task, mut chain: Vec<Box<dyn Insert>>) -> Result<(), Strin
 /// `from` through `chain` into `to`, the chain's latency taken off the front, then its tail: until [`QUIET`] or `tail`
 /// frames. The frames to keep of what was written: the source's, and the tail to its last sound.
 fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box<dyn Insert>]) -> std::io::Result<u64> {
-    let mut skip: usize = chain.iter().map(|i| i.latency_frames()).sum();
+    let mut skip = latency(chain);
     let mut bytes = vec![0u8; BLOCK * FRAME];
     let mut buf = vec![0f32; 2 * BLOCK];
     let (mut length, mut ended) = (0u64, false);
