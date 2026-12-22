@@ -705,16 +705,6 @@ impl Shell {
             };
             self.voice_ui.cue(dock_cue(a, mic, rules));
         }
-        if let CallAction::Ring(to) = a {
-            // their ring lasts RING_MS; the card says so and then offers it again
-            let ringing = std::time::Duration::from_millis(super::call_model::RING_MS);
-            self.rang = Some((to.clone(), std::time::Instant::now() + ringing));
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(ringing).await;
-                this.update(cx, |_, cx| cx.notify()).ok();
-            })
-            .detach();
-        }
         if matches!(a, CallAction::RingJoin(_)) {
             self.voice_ui.ringing = None;
         }

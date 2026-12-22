@@ -382,6 +382,17 @@ impl Shell {
 
     /// The person card: a band in their colour, a bigger picture with its dot, name, status, about me, chips; Message
     /// and ⋯; the voice part (#1011's: delay, Volume, Ring).
+    /// Their ring lasts `RING_MS`: the card says it's ringing for that long, then offers it again.
+    fn said_ringing(&mut self, to: MemberId, cx: &mut Context<Self>) {
+        let ringing = std::time::Duration::from_millis(super::call_model::RING_MS);
+        self.rang = Some((to, std::time::Instant::now() + ringing));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ringing).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     fn render_card(&mut self, id: &MemberId, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.person(id)?.clone();
         let shown = people::presence_of(p.presence.as_ref());
@@ -401,6 +412,9 @@ impl Shell {
         let t = cx.weak_entity();
         let on: super::call_view::OnAction = Rc::new(move |a, _, cx| {
             t.update(cx, |s, cx| {
+                if let super::call_model::CallAction::Ring(to) = &a {
+                    s.said_ringing(to.clone(), cx);
+                }
                 if let Some(c) = a.command() {
                     s.send_command(c);
                 }
