@@ -56,7 +56,7 @@ mod status;
 mod transport;
 mod waiting;
 mod zoom;
-use bar::{bar_well, btn, chip};
+use bar::{bar_well, btn, chip, fx_chip};
 use files::note_uploads;
 
 // what the tests below and in `window_tests` reach through `super`

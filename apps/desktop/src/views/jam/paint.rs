@@ -64,7 +64,17 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     let g = p.geo;
     // (corner radius, border width) in design pixels: set around a region's own quads, else square fills
     let st = Cell::new((0f32, 0f32));
-    let mut q = |r: Bounds<Pixels>, c: Rgba| {
+    // nothing of the lanes paints above this (the ruler's foot while they're drawn)
+    let floor = Cell::new(Pixels::MIN);
+    let mut q = |mut r: Bounds<Pixels>, c: Rgba| {
+        let cut = floor.get() - r.origin.y;
+        if cut > Pixels::ZERO {
+            if cut >= r.size.height {
+                return;
+            }
+            r.origin.y = floor.get();
+            r.size.height -= cut;
+        }
         let (rad, bw) = st.get();
         let pq = if bw > 0. {
             fill(r, gpui::transparent_black()).border_widths(u(bw)).border_color(c)
@@ -120,6 +130,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(CYCLE, 0.06));
         }
     }
+    floor.set(a.r(0., RULER_H, 0., 0.).origin.y);
     let mut band = |(x, y, w, h): (f32, f32, f32, f32), c| q(a.r(x, y, w, h), c);
     paint_groups(&p.song, &p.rows, &g, |y| RULER_H + y - p.y0, &mut band);
     for o in &p.others {
@@ -270,6 +281,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         q(r, alpha(pal().accent, 0.12));
         outline(&mut q, r, alpha(pal().accent, 0.8), 1.);
     }
+    floor.set(Pixels::MIN);
     let x = (g.x(p.head) as f32).round();
     if (0.0..=w).contains(&x) {
         // a soft glow, the 1 px line, and its head sitting on the ruler (12×9, pointing down)
