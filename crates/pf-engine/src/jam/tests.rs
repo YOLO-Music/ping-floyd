@@ -1145,3 +1145,49 @@ fn the_loader_keeps_decoded_files_and_skips_bad_ones() {
 }
 
 mod group;
+
+/// One long file on two tracks, each read by its rack's own read-ahead (#1553): a stream follows one reader.
+#[test]
+fn a_long_file_on_two_racked_tracks_streams_to_both_read_aheads() {
+    let path = std::env::temp_dir().join(format!("pf-jam-two-readers-{}.wav", std::process::id()));
+    let long = vec![vec![0.25f32; 11 * 48_000]];
+    let bytes = pf_files::wav_bytes(&long, pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let t = |stem: usize| crate::wire::JamTrack {
+        gain: 1.0,
+        pan: 0.0,
+        mono: false,
+        mute: false,
+        stem: Some(stem),
+        rack: 0,
+        notes: Vec::new(),
+        pieces: vec![crate::wire::JamPiece {
+            path: path.clone(),
+            start: 0.0,
+            at: 0.0,
+            len: 1e9,
+            gain: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+        }],
+    };
+    let mut loader = super::Loader::new(Some(crate::stream::Pool::start().unwrap()));
+    let song = loader.song(&[t(0), t(1)]);
+    let [a, b] = [0, 1].map(|i| song.tracks[i].pieces[0].audio.clone());
+    // two seconds in real time, the second track 9,600 frames ahead; the first half second is the start
+    let (from, mut wrong) = (std::time::Instant::now(), 0);
+    for block in 0..1_500u64 {
+        let at = block * crate::stream::CHUNK as u64;
+        for (source, ahead) in [(&a, 0), (&b, 9_600)] {
+            let mut out = [[0f32; crate::stream::CHUNK]; 2];
+            source.read(at + ahead, crate::stream::CHUNK, &mut out);
+            if at >= 24_000 {
+                wrong += out[0].iter().filter(|&&x| (x - 0.25).abs() > 1e-3).count();
+            }
+        }
+        let due = std::time::Duration::from_micros((block + 1) * 4_000 / 3);
+        std::thread::sleep(due.saturating_sub(from.elapsed()));
+    }
+    assert_eq!(wrong, 0, "frames starved");
+    std::fs::remove_file(&path).unwrap();
+}
