@@ -89,6 +89,8 @@ struct Member {
     by_key: Option<String>,
     by_keys: Vec<String>,
     lite: bool,
+    /// The jam song it last opened: who others' drags in it are told (#697).
+    song: Option<String>,
     st: chat::Obj,
     admin: bool,
     who: Option<String>,

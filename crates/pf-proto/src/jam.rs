@@ -152,6 +152,15 @@ pub struct Track {
     pub clips: Vec<Clip>,
 }
 
+/// A dragged region, where it would land (#697): samples on the song's timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamDragAt {
+    pub track: u32,
+    pub start: u32,
+    pub length: u32,
+}
+
 /// A ruler marker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

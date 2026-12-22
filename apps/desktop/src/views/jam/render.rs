@@ -163,7 +163,10 @@ impl Render for JamView {
             _ => None,
         };
         let p_tops = slots(&rows, self.lifted());
+        let others = self.others(&shown);
+        let other_names = self.other_names(&others, &p_tops, &rows.iter().map(|r| r.h).collect::<Vec<_>>());
         let p = Paint {
+            others,
             bands: self.note_bands(&shown),
             song: shown.clone(),
             geo: self.geo,
@@ -219,6 +222,7 @@ impl Render for JamView {
                 .absolute()
                 .size_full(),
             )
+            .children(other_names)
             .children(self.render_labels(&shown, &rows, cx))
             .children(self.render_pins(&shown, &rows, &p_tops, cx))
             .children(self.drag_overlay(&rows))

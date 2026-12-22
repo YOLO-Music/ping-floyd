@@ -50,7 +50,7 @@ pub(crate) const CLIENT_T: &[&str] = &[
     "join", "chat", "forward", "react", "edit", "delete", "pin", "vote", "pins", "search", "typing", "read",
     "songNews", "dm", "rename", "avatar", "profile", "status", "leave", "voice", "mic", "clip", "signal", "ring",
     "sound", "time", "click", "play", "sounds", "board", "emoji", "sticker", "event", "gifs", "preview", "grant",
-    "link", "drive", "admin", "jam",
+    "link", "drive", "admin", "jam", "jamDrag",
 ];
 pub(crate) const SERVER_T: &[&str] = &[
     "welcome",
@@ -73,6 +73,7 @@ pub(crate) const SERVER_T: &[&str] = &[
     "pins",
     "search",
     "typing",
+    "jamDrag",
     "read",
     "avatar",
     "profile",

@@ -258,7 +258,7 @@ The messages are unchanged (`click`, `play`), so a group play mixes apps freely.
 
 | Idea | Why not |
 |---|---|
-| Live presence or cursors (#697's drag outlines) | Friends work async; low value per cost. Keep #697 as a later issue. |
+| Live presence or cursors | Friends work async; low value per cost. (#697's drag outlines are built: `views/jam/others.rs`.) |
 | A 7-day trash for deleted takes | It costs room storage against tight caps; deletes are already asked and owner-checked. |
 | A timecode or chirp for mic takes (#534/#538) | Closed by the owner's supported-setups rule; 2.2 fixes the supported setup. |
 | Mono files for mono inputs | FLAC's side channel already makes identical channels nearly free. |

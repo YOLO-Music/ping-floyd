@@ -1,5 +1,6 @@
 //! The room's jam frames: a song as it came, and the room's refusals.
 
+use pf_proto::ServerMsg;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -105,6 +106,8 @@ struct Head<'a> {
     t: &'a str,
 }
 
+const DRAG_MS: u64 = 2_000;
+
 impl JamState {
     /// A frame from the room; jam ones are ours (`jamSong`, a `notice` answering our `req`). Others: nothing.
     pub fn frame(&mut self, text: &str, now: u64) -> Effects {
@@ -115,6 +118,10 @@ impl JamState {
         if matches!(head.t, "time" | "click" | "play") {
             self.together_frame(head.t, text, now, &mut fx);
             self.paint();
+            return fx;
+        }
+        if head.t == "jamDrag" {
+            self.drag_frame(text, now);
             return fx;
         }
         if !matches!(head.t, "jamSong" | "notice" | "jamTicket") {
@@ -141,6 +148,23 @@ impl JamState {
             self.song(&v, req, now, &mut fx);
         }
         fx
+    }
+
+    /// A friend's drag (#697): drawn until they let go, or for 2 s of silence.
+    fn drag_frame(&mut self, text: &str, now: u64) {
+        let Ok(Some(ServerMsg::JamDrag { id, song, at })) = pf_proto::parse_server(text) else {
+            return;
+        };
+        if self.open.as_ref().is_none_or(|o| o.id != song.0) {
+            return;
+        }
+        let id = u64::from(id.0);
+        if at.is_empty() {
+            self.drags.remove(&id);
+        } else {
+            self.drags.insert(id, (now + DRAG_MS, at));
+        }
+        self.paint();
     }
 
     fn mine_from(&self, from: Option<&Value>) -> bool {

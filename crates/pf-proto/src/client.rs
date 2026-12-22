@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ClickState, JamReq, Loop, MemberId, Ms, MsgId, PollSpec, Presence, Profile, Reply, Signal, SongId, Src};
+use crate::{
+    ClickState, JamDragAt, JamReq, Loop, MemberId, Ms, MsgId, PollSpec, Presence, Profile, Reply, Signal, SongId, Src,
+};
 
 /// A seamless reconnect: this member id back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -488,4 +490,10 @@ pub enum ClientMsg {
     Drive(DriveReq),
     Admin(AdminReq),
     Jam(JamReq),
+    /// Regions being dragged, for the others who have that song open (#697); no `at` ends it.
+    JamDrag {
+        song: SongId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        at: Vec<JamDragAt>,
+    },
 }
