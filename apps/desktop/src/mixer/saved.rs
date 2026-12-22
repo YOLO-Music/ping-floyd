@@ -25,8 +25,10 @@ impl FileStorage {
     /// Reads `path`. A missing file is empty; a damaged one is set aside first, so no save writes over it.
     #[must_use]
     pub fn open(path: PathBuf) -> Self {
-        // one that can't be read at all stays where it is and is never written (`read_settled`)
+        // one that can't be read at all stays where it is and is never written (`rooms::writable`)
         let read = crate::rooms::read_settled(&path);
+        let found = !matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        crate::rooms::loaded(&path, read.is_ok() || !found);
         let damaged = matches!(&read, Ok(b) if serde_json::from_slice::<BTreeMap<String, String>>(b).is_err());
         let map = read.ok().and_then(|b| serde_json::from_slice(&b).ok());
         if damaged {
@@ -73,18 +75,11 @@ impl FileStorage {
     }
 
     fn write(&self, map: &BTreeMap<String, String>) {
-        if let Err(e) = crate::rooms::writable(&self.path) {
-            tracing::warn!("not saving {}: {e}", self.path.display());
-            return;
-        }
-        // through a temp file and a rename, so a crash mid-write never leaves half a file
-        let tmp = self.path.with_extension("json.tmp");
         let done = serde_json::to_vec(map)
             .map_err(std::io::Error::other)
-            .and_then(|b| std::fs::write(&tmp, b))
-            .and_then(|()| std::fs::rename(&tmp, &self.path));
+            .and_then(|b| crate::rooms::write_atomic(&self.path, &b));
         if let Err(e) = done {
-            tracing::warn!("saving the mixer: {e}");
+            tracing::warn!("not saving {}: {e}", self.path.display());
         }
     }
 }

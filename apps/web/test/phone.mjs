@@ -694,7 +694,7 @@ async function roomLooks() {
   await enter(r, room, 'rio');
   const sam = client(room, { port: WR });
   await sam.join('sam', 'pf-web-test-pw');
-  const samId = (await sam.next('welcome')).id;
+  await sam.next('welcome');
   const settings = async (p) => {
     await click(p, '[aria-label="More"]');
     await p.until(`return $$('.sheet .rows button').some((b) => b.textContent.includes('Room settings'))`, 10000);
@@ -731,7 +731,6 @@ async function roomLooks() {
   await r.key('Escape');
   await r.until(`return !$('dialog')`);
   // the join screen remembers it, apart from the synced rooms
-  await sam.send({ t: 'admin', do: 'ping' });
   await r.evaluate(`localStorage.theme = 'light'`);
   await r.go(SITE);
   await r.until(`return !!$('.join-card .rooms li')`, 15000);
@@ -759,10 +758,11 @@ async function roomLooks() {
   await sleep(1500);
   await sam.send({ t: 'admin', do: 'roomname', name: 'Friday crew' });
   check('room look: a saved room kept live in the background updates its rail name', await r.until(`return $$('.room-icon').some((b) => b.getAttribute('aria-label').startsWith('Friday crew'))`, 20000), await r.evaluate(`return $$('.room-icon').map((b) => b.getAttribute('aria-label')).join()`));
-  // only checked picture data is read back
+  // only checked picture data is read back (on the join screen: no live room to overwrite it)
   await r.evaluate(`localStorage.roomLooks = JSON.stringify({ '${room}': { name: 'x'.repeat(60), pic: 'https://example.invalid/a.png' } })`);
-  await enter(r, other, 'rio');
-  check('room look: a stored look is checked when read (40 characters, image data only)', await r.until(`const b = $$('.room-icon').find((b) => b.getAttribute('aria-label').startsWith('xxx')); return !!b && b.getAttribute('aria-label').replace(', unread', '').length === 40 && !b.querySelector('img')`, 10000) || (await r.until(`return $$('.room-icon').some((b) => b.getAttribute('aria-label').startsWith('Friday crew'))`, 1000)), await r.evaluate(`return $$('.room-icon').map((b) => b.outerHTML).join().slice(0, 400)`));
+  await r.go(SITE);
+  await r.until(`return !!$('.join-card .rooms li')`, 15000);
+  check('room look: a stored look is checked when read (40 characters, image data only)', await r.evaluate(`const li = $$('.rooms li').find((l) => l.textContent.startsWith('xxx')); return !!li && li.querySelector('.row-name').firstChild.textContent.trim().length === 40 && !li.querySelector('img')`), await r.evaluate(`return $('.rooms')?.innerHTML.slice(0, 400)`));
   await r.close();
   // back to the named room on a phone, at 390 and 320 px
   const ph = await page(true, chromes[2]);
@@ -788,7 +788,6 @@ async function roomLooks() {
   // the admin's page on a phone
   await ph.evaluate(`localStorage.theme = 'light'`);
   await enter(ph, room, 'pip320');
-  await sam.send({ t: 'admin', do: 'admin', id: (await ph.evaluate(`return 0`)) || samId });
   await sam.send({ t: 'admin', do: 'roompic', pic: null });
   await sam.send({ t: 'admin', do: 'roomname', name: '' });
   check('room look: clearing the name and picture brings the address back', await ph.until(`return !$('.top .room-pic') && !$('.title-room') && !JSON.parse(localStorage.roomLooks)['${room}']?.name`, 10000), await ph.evaluate(`return localStorage.roomLooks`));

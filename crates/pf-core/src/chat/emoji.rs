@@ -1,8 +1,11 @@
 //! The emoji picker's list, shortcodes and search (`renderer/emoji.ts` for the list, `chat-send.ts` for the rest).
-//! The list is Unicode's emoji and CLDR names (Unicode License v3), kept as `fixtures/emoji_list.json`, which the
+//! The list is Unicode's emoji and CLDR names (Unicode License v3), kept as `fixtures/emoji_list.json` (pf-core), which the
 //! fixture script copies from the TS: a change there changes the data here.
 
-use super::{js, jsre};
+// A port of today's TypeScript, kept close to it so the fixtures match bit for bit.
+#![allow(clippy::map_unwrap_or)]
+
+use crate::{js, jsre};
 use fancy_regex::Regex;
 use std::sync::LazyLock;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -65,7 +68,8 @@ pub fn parse_list(groups: &[(String, String)]) -> Vec<Emoji> {
 /// Every emoji of the picker.
 pub fn all() -> &'static [Emoji] {
     static ALL: LazyLock<Vec<Emoji>> = LazyLock::new(|| {
-        let raw: serde_json::Value = serde_json::from_str(include_str!("fixtures/emoji_list.json")).unwrap_or_default();
+        let raw: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/emoji_list.json")).unwrap_or_default();
         let groups: Vec<(String, String)> = raw
             .as_array()
             .map(|a| {
@@ -148,4 +152,53 @@ fn underscored_keep(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+// Tests may unwrap: a bad fixture should fail loudly.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use crate::chat::emoji;
+    use crate::testing::ts::same;
+    use crate::testing::ts::{cases, load};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn emoji_matches_the_ts() {
+        let f = load(include_str!("../../fixtures/emoji.json"));
+        let all = emoji::all();
+        assert_eq!(all.len() as u64, f["count"].as_u64().unwrap());
+        for n in f["names"].as_array().unwrap() {
+            same!(json!(emoji::code_of(n[0].as_str().unwrap())), n[1], "{n}");
+        }
+        let by_name = |name: &str, code: &str| all.iter().any(|x| x.name == name && x.code == code);
+        assert!(by_name("face with tears of joy", "face_with_tears_of_joy"));
+        let room: Vec<(String, String)> = f["room"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r[0].as_str().unwrap().into(), r[1].as_str().unwrap().into()))
+            .collect();
+        let room = emoji::room_emoji(&room);
+        for (i, o) in cases(&f, "finds") {
+            let got: Vec<&str> = emoji::find(i.as_str().unwrap(), &room, all)
+                .into_iter()
+                .map(|x| x.e.as_str())
+                .collect();
+            same!(json!(got), o, "{i}");
+        }
+        for (i, o) in cases(&f, "suggestions") {
+            let got = emoji::suggestions(i.as_str().unwrap(), &room, all).map_or(Value::Null, |l| {
+                Value::Array(
+                    l.into_iter()
+                        .map(|s| json!({"text": s.text, "label": s.label, "pic": s.pic, "help": s.help}))
+                        .collect(),
+                )
+            });
+            same!(got, o, "{i}");
+        }
+        for (i, o) in cases(&f, "queryOf") {
+            same!(json!(emoji::query_of(i.as_str().unwrap())), o, "{i}");
+        }
+    }
 }

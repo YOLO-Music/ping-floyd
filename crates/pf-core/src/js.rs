@@ -1,5 +1,8 @@
 //! JavaScript's own string and number rules, where Rust's differ (the fixtures are cut from the TS, so we match it).
 
+// A port of today's TypeScript, kept close to it so the fixtures match bit for bit.
+#![allow(clippy::cast_possible_wrap, clippy::many_single_char_names)]
+
 /// JS `String.prototype.trim` / `\s` whitespace.
 pub(crate) fn is_space(c: char) -> bool {
     matches!(

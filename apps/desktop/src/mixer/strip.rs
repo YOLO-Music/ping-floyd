@@ -19,7 +19,7 @@ use super::{
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::{disclosure, focus_ring};
-use crate::widgets::fader::{fader, scale_at};
+use crate::widgets::fader::{fader, scale};
 use crate::widgets::icon;
 use crate::widgets::notice::notice;
 use crate::widgets::slider_capped;
@@ -345,7 +345,7 @@ impl MixerWindow {
                         }),
                     )
                     // the scale sits between them, so it reads for both
-                    .child(scale_at(f64::from(s.fader_max_db), height))
+                    .child(scale(f64::from(s.fader_max_db)))
                     .child(bar),
             );
         let c = hex(&s.color);
@@ -2026,13 +2026,14 @@ fn set_slot(
         .focusable()
         .tab_stop(true)
         .map(focus_ring)
-        .flex_auto() // by their words: "Noise" is wider than "Gate"
-        .min_w(gpui::rems(46. / 16.))
+        .flex_basis(gpui::relative(0.4)) // two to a row, whatever the strip's width; a lone one takes it all
+        .flex_grow(1.)
+        .min_w(px(0.))
         .overflow_hidden()
         .whitespace_nowrap()
         .flex()
         .flex_col()
-        .px(gpui::rems(4. / 16.))
+        .px(gpui::rems(3. / 16.))
         .py(gpui::rems(2. / 16.))
         .bg(rgb(pal().bg))
         .text_size(gpui::rems(10. / 16.))

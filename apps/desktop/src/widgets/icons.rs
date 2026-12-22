@@ -33,6 +33,7 @@ icons!(
     "upload",
     "zoom-in",
     "zoom-out",
+    "keyboard",
     "at-sign",
     "ban",
     "eye-off",

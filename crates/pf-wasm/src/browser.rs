@@ -693,7 +693,7 @@ impl Lite {
 #[allow(clippy::needless_pass_by_value)] // wasm-bindgen hands over an owned string
 #[must_use]
 pub fn scenes_from(text: Option<String>) -> String {
-    pf_core::helpers::presets::Json::Arr(pf_core::helpers::presets::scenes_from(text.as_deref())).stringify()
+    pf_core::presets::Json::Arr(pf_core::presets::scenes_from(text.as_deref())).stringify()
 }
 
 /// A file's 📎 line as every app writes it (`📎 name (size)`): a DM's small GIF goes with it.

@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use fancy_regex::Regex;
 
-use crate::helpers::jsre;
+use crate::jsre;
 
 /// A run of a message's text and how it looks (serialized for the web page: `{t, c}`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -69,7 +69,7 @@ pub enum Block {
         start: Option<u32>,
         items: Vec<Vec<Span>>,
     },
-    /// A fenced block: colour it with `helpers::highlight::tokens(code, lang)`, label it with `lang`, offer Copy.
+    /// A fenced block: colour it with `chat::highlight::tokens(code, lang)`, label it with `lang`, offer Copy.
     Code {
         lang: String,
         code: String,

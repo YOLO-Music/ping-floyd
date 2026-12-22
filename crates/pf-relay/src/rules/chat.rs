@@ -351,8 +351,8 @@ pub fn message_change(
     let Some(m) = m.filter(|m| m.get("deleted").is_none() && m.get("channel") == msg.get("channel")) else {
         return err("That message is gone.");
     };
-    let Some(mo) = m.as_object() else {
-        return err("That message is gone.");
+    let Some(mo) = m.as_object().filter(|o| !o.contains_key("system")) else {
+        return err("That message is gone."); // a system line is nobody's (#637)
     };
     let t = str_of(msg.get("t"));
     let now = now_ms();
@@ -711,7 +711,10 @@ pub enum To<'a> {
     Member(u32),
 }
 pub fn forward_entry(m: Option<&Value>, me: &Who, to: To<'_>) -> Result<Obj, String> {
-    let Some(m) = m.filter(|m| m.get("deleted").is_none()).and_then(Value::as_object) else {
+    let Some(m) = m
+        .filter(|m| m.get("deleted").is_none() && m.get("system").is_none())
+        .and_then(Value::as_object)
+    else {
         return Err("That message is gone.".into());
     };
     let text = m.get("text").and_then(Value::as_str).unwrap_or("");

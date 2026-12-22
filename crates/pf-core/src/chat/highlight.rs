@@ -2,7 +2,10 @@
 //! (comments, its own extras, strings, keywords, numbers, function and type names), leftmost match wins, ties go to the
 //! earlier rule. Unknown languages stay plain. The UI turns the tokens into styled spans (text only, never markup).
 
-use super::jsre;
+// A port of today's TypeScript, kept close to it so the fixtures match bit for bit.
+#![allow(clippy::many_single_char_names, clippy::too_many_lines)]
+
+use crate::jsre;
 use fancy_regex::Regex;
 use std::{
     collections::HashMap,
@@ -311,4 +314,26 @@ pub fn tokens(code: &str, lang: Option<&str>) -> Vec<Token> {
         out.push((None, code[last..].to_string()));
     }
     out
+}
+
+#[cfg(test)]
+// Tests may unwrap: a bad fixture should fail loudly.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use crate::chat::highlight;
+    use crate::testing::ts::same;
+    use crate::testing::ts::{load, opt_str};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn highlight_matches_the_ts() {
+        let f = load(include_str!("../../fixtures/highlight.json"));
+        for (i, o) in f.as_array().unwrap().iter().map(|c| (&c["in"], &c["out"])) {
+            let got: Vec<Value> = highlight::tokens(i[0].as_str().unwrap(), opt_str(&i[1]))
+                .into_iter()
+                .map(|(c, t)| json!([c, t]))
+                .collect();
+            same!(Value::Array(got), *o, "{i}");
+        }
+    }
 }

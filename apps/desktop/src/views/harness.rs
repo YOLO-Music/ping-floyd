@@ -31,10 +31,14 @@ pub(crate) fn engine_exe() -> std::path::PathBuf {
         .expect("build the engine first: cargo build -p pf-engine")
 }
 
+pub(super) fn harness_dir(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("pf-shell-test-{}-{name}", std::process::id()))
+}
+
 pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harness {
     cx.executor().allow_parking(); // the core's and the engine's threads are real
     crate::platform::TEST_COPY.store(true, std::sync::atomic::Ordering::Relaxed); // no browser, no OS settings
-    let dir = std::env::temp_dir().join(format!("pf-shell-test-{}-{name}", std::process::id()));
+    let dir = harness_dir(name);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

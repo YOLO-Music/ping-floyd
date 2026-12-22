@@ -9,7 +9,7 @@
 use pf_proto::{ClickState, MemberId};
 use serde_json::{Value, json};
 
-use crate::helpers::clock::{ClockOffset, Sample, clock_of};
+use crate::jam::clock::{ClockOffset, Sample, clock_of};
 
 /// Round trips in one sync, one after another.
 const ROUNDS: usize = 8;
