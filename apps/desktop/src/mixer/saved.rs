@@ -22,13 +22,14 @@ pub struct FileStorage {
 }
 
 impl FileStorage {
-    /// Reads `path`. A missing file is empty; one that can't be read is set aside first, so no save writes over it.
+    /// Reads `path`. A missing file is empty; a damaged one is set aside first, so no save writes over it.
     #[must_use]
     pub fn open(path: PathBuf) -> Self {
-        let read = std::fs::read(&path);
-        let missing = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        // one that can't be read at all stays where it is and is never written (`read_settled`)
+        let read = crate::rooms::read_settled(&path);
+        let damaged = matches!(&read, Ok(b) if serde_json::from_slice::<BTreeMap<String, String>>(b).is_err());
         let map = read.ok().and_then(|b| serde_json::from_slice(&b).ok());
-        if map.is_none() && !missing {
+        if damaged {
             let at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
@@ -72,6 +73,10 @@ impl FileStorage {
     }
 
     fn write(&self, map: &BTreeMap<String, String>) {
+        if let Err(e) = crate::rooms::writable(&self.path) {
+            tracing::warn!("not saving {}: {e}", self.path.display());
+            return;
+        }
         // through a temp file and a rename, so a crash mid-write never leaves half a file
         let tmp = self.path.with_extension("json.tmp");
         let done = serde_json::to_vec(map)
@@ -140,6 +145,25 @@ mod tests {
         assert_eq!(aside.len(), 1);
         assert_ne!(aside[0], path);
         assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), "{\"scenes\": half");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_stays_as_it_is() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pf-mixer-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixer.json");
+        std::fs::write(&path, "{\"protect\":\"off\"}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let st = FileStorage::open(path.clone());
+        st.set("protect", "on");
+        while std::sync::Arc::strong_count(&st.map) > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"protect\":\"off\"}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

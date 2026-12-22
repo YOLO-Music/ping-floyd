@@ -9,6 +9,8 @@ mod person;
 pub(crate) mod seal;
 mod sync;
 
+pub(crate) use sync::as_kept;
+
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -91,8 +93,6 @@ pub enum AccountCommand {
     DiscordResume(String),
     DiscordCancel,
     DiscordUnlink,
-    /// Closing: scan and send what waits now.
-    Flush,
 }
 
 /// One-off things for the UI.
@@ -468,6 +468,10 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
 
     /// Forgets the session here: a 401, a stale key, or a sign-out. Settings stay.
     fn forget(&mut self) {
+        // the mixer's panel shows the racks: it reads again once they're gone
+        let shown = ["racksOffered", "racksSaving"]
+            .iter()
+            .any(|k| self.api.st.get(k).is_some());
         for k in [
             "account",
             "accountKey",
@@ -478,9 +482,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             "racksTaken",
             "racksSaving",
             "racksPull",
-            // what this account last held; `:more`, the lists' overflow, stays: it may be only here
-            "scenes:base",
-            "stripPresets:base",
+            "accountChanging",
         ] {
             self.api.st.remove(k);
         }
@@ -488,6 +490,9 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         self.flow = None;
         self.vm.discord_waiting = false;
         self.vm.signed_in = None;
+        if shown {
+            self.event(AccountEvent::ListsChanged);
+        }
     }
 
     /// `POST /account/settings`, noting whether this server keeps effect racks: only then are they offered.
@@ -509,7 +514,13 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     ) -> Result<T, api::Fail> {
         let r = self.api.call(what, body).await;
         if let Err(api::Fail::SignedOut(_)) = &r {
+            let lost = self.racks_unsaved();
             self.forget();
+            if lost {
+                self.event(AccountEvent::Toast(
+                    "Signed out before the racks you saved reached your account. Sign in and save them again.".into(),
+                ));
+            }
         }
         r
     }

@@ -1,7 +1,8 @@
 //! Rooms joined on this device and the name last used, in Next's own settings folder (ADR-003, ADR-040).
 //! `rooms.json` has today's `localStorage.rooms` shape: `[{address, password, t}]`, newest first.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::{fs, io};
 
 use pf_core::RoomUrl;
@@ -64,8 +65,55 @@ pub fn room_url(server: &str, address: &str) -> RoomUrl {
     })
 }
 
+/// Files that are there but couldn't be read: what's in them is unknown, so nothing writes over them until a restart.
+static UNREADABLE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// `path`'s bytes, trying again for a moment (a scanner or a backup may hold it). A file that still can't be read is
+/// never written this run (`writable`).
+pub(crate) fn read_settled(path: &Path) -> io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match fs::read(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                tries += 1;
+                if tries == 4 {
+                    tracing::warn!("reading {}: {e}; leaving it as it is", path.display());
+                    if let Ok(mut u) = UNREADABLE.lock() {
+                        u.insert(path.to_path_buf());
+                    }
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
+pub(crate) fn writable(path: &Path) -> io::Result<()> {
+    if UNREADABLE.lock().is_ok_and(|u| u.contains(path)) {
+        return Err(io::Error::other("it couldn't be read, so it isn't written over"));
+    }
+    Ok(())
+}
+
+/// What to tell the user about the files under `dir` this run won't write, if any.
+pub(crate) fn cant_read(dir: &Path) -> Option<String> {
+    let u = UNREADABLE.lock().ok()?;
+    let names: Vec<String> = (u.iter().filter(|p| p.parent() == Some(dir)))
+        .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Couldn't read {}, so changes to it aren't saved. Restart the app to try again.",
+            names.join(", ")
+        )
+    })
+}
+
 /// Writes `bytes` to `path` through a temp file and a rename, so a crash leaves the old file or the new one, never half.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    writable(path)?;
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes)?;
     fs::rename(&tmp, path)
@@ -74,10 +122,10 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Reads a JSON file. A file that is missing is the default. One that won't parse is set aside as `<file>.bad-<ms>`
 /// (never overwritten by the next save) and the default is used.
 pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(bytes) = read_settled(path) else {
         return T::default();
     };
-    serde_json::from_str(&text).unwrap_or_else(|e| {
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
@@ -297,5 +345,25 @@ mod tests {
         assert!(address_error("my room").unwrap().starts_with("Room names use"));
         assert!(address_error(&"a".repeat(41)).unwrap().starts_with("Room names use"));
         assert!(address_error("x#join=abc").unwrap().contains("invite link"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_written_over() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tmp("locked");
+        let path = dir.join("admin-keys.json");
+        fs::write(&path, r#"{"a":"made-up"}"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let mut s = Saved::load(&dir);
+        assert!(s.set_key("b", "k").is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            s.set_key("c", "k").is_err(),
+            "nor once it reads again: what's in it was never loaded"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"a":"made-up"}"#);
+        assert!(cant_read(&dir).unwrap().contains("admin-keys.json"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
