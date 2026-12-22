@@ -61,7 +61,12 @@ pub fn unused(song: &Value, mine: &[Value]) -> Vec<Unused> {
                     track: t["id"].clone(),
                     clip: c["id"].clone(),
                     lane: k,
-                    bytes: nan(l, "size"),
+                    // its uploaded dry take goes with it
+                    bytes: nan(l, "size")
+                        + get(l, "dry")
+                            .and_then(|d| num(d, "size"))
+                            .filter(|_| truthy(get(l, "dry").and_then(|d| get(d, "blob"))))
+                            .unwrap_or(0.0),
                 });
             }
         }
@@ -86,11 +91,12 @@ mod tests {
     fn only_my_unplayed_passes_with_their_own_file() {
         let song = json!({ "tracks": [{ "id": 1, "clips": [{
             "id": 2, "blob": "a", "lane": 3, "comp": [{ "lane": 3, "from": 0 }, { "lane": 1, "from": 9 }],
-            "lanes": [{ "blob": "x", "size": 5 }, { "blob": "y", "size": 6 }, {}, { "blob": "z", "size": 7 }, { "blob": "w", "size": 8 }],
+            "lanes": [{ "blob": "x", "size": 5, "dry": { "blob": "xd", "size": 100 } }, { "blob": "y", "size": 6 }, {}, { "blob": "z", "size": 7 }, { "blob": "w", "size": 8 }],
         }] }] });
         let mine = [json!("x"), json!("y"), json!("z")];
         let u = unused(&song, &mine);
         assert_eq!(u.iter().map(|u| u.lane).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(u[0].bytes, 105.0, "its uploaded dry take goes with it");
         let ops = delete_ops(&[
             Unused {
                 track: json!(1),
