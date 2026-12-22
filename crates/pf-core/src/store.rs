@@ -857,15 +857,19 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     /// Into a voice channel, or out of voice.
     fn set_voice(&mut self, channel: Option<String>) {
         let jam = |v: &Option<String>| v.as_deref().is_some_and(|v| v.starts_with("jam:"));
+        // asked twice (a double click): the wait for the room's answer goes on
+        if self.voice == channel {
+            return;
+        }
         self.jam_voice_timer = None;
-        if !jam(&channel) {
-            self.voice_back = None;
-        } else if self.voice != channel {
+        if jam(&channel) {
             if !jam(&self.voice) {
                 self.voice_back.clone_from(&self.voice);
             }
             // an older room server ignores a jam voice: its roster never has us there
             self.jam_voice_timer = Some(Box::pin(self.clock.sleep(JAM_VOICE)));
+        } else {
+            self.voice_back = None;
         }
         self.voice.clone_from(&channel);
         self.send_voice(None);
@@ -874,6 +878,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     }
 
     fn leave_jam_voice(&mut self) {
+        // a second Leave would drop you out of the channel you went back to
+        if !self.voice.as_deref().is_some_and(|v| v.starts_with("jam:")) {
+            return;
+        }
         let back = self.voice_back.take();
         self.set_voice(back.filter(|b| self.room.voice_channels.contains(b)));
     }

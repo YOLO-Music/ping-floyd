@@ -5,7 +5,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
     Role, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, rgb,
 };
-use pf_core::{MixerCommand as C, SavedVm, SceneCommand as S, StripVm};
+use pf_core::{MixerCommand as C, RacksVm, SavedVm, SceneCommand as S, StripVm};
 
 use super::{GREEN, MixerWindow, chip, lamp, picked_chip, sends, x_chip};
 use crate::palette::pal;
@@ -18,6 +18,8 @@ pub(crate) struct Scenes {
     renaming: Option<(bool, String)>,
     /// A scene waiting for "Load it" (this mix isn't saved).
     confirm: Option<SavedVm>,
+    /// "Start from my PC's racks" waiting for "Load them".
+    confirm_racks: bool,
 }
 
 /// Now, in ms since 1970, as today's `Date.now()`.
@@ -51,7 +53,9 @@ impl MixerWindow {
                 field,
                 renaming: None,
                 confirm: None,
+                confirm_racks: false,
             });
+            self.send(C::Scene(S::Look));
         }
         cx.notify();
     }
@@ -180,6 +184,7 @@ impl MixerWindow {
                     ),
             );
         }
+        panel = panel.children(vm.account_racks.as_ref().map(|r| Self::account_racks(sc, r, cx)));
         let (label, text) = match &sc.renaming {
             Some(_) => ("Rename to the name in the field", "Rename"),
             None => ("Save this mix as a scene", "Save"),
@@ -211,6 +216,52 @@ impl MixerWindow {
             panel = panel.child(small(status.clone()));
         }
         Some(panel)
+    }
+
+    /// The account's effect racks: keep these there, or (after a question) start from what it holds.
+    fn account_racks(sc: &Scenes, saved: &RacksVm, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .items_center()
+            .child(small("Racks on your account"));
+        if let (true, Some(from)) = (sc.confirm_racks, &saved.from) {
+            return row
+                .child(format!(
+                    "Replace this mix with the racks from your {from}? Its plug-in settings go."
+                ))
+                .child(
+                    picked_chip("confirm-racks", "Load them".into(), "Load them".into(), true).on_click(cx.listener(
+                        |m, _, _, cx| {
+                            m.ask_racks(false, cx);
+                            m.send(C::Scene(S::LoadRacks));
+                        },
+                    )),
+                )
+                .child(
+                    chip("cancel-racks", "Keep this mix".into(), "Keep this mix".into())
+                        .on_click(cx.listener(|m, _, _, cx| m.ask_racks(false, cx))),
+                );
+        }
+        let save = if saved.from.is_some() {
+            "Save these instead"
+        } else {
+            "Save my racks"
+        };
+        let this = cx.weak_entity();
+        row.children(saved.from.as_ref().map(|from| {
+            let text = format!("Start from my {from}'s racks");
+            chip("load-racks", text.clone(), text).on_click(cx.listener(|m, _, _, cx| m.ask_racks(true, cx)))
+        }))
+        .child(chip("save-racks", save.into(), save.into()).on_click(sends(&this, C::Scene(S::SaveRacks))))
+    }
+
+    fn ask_racks(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(sc) = self.scenes.as_mut() {
+            sc.confirm_racks = on;
+        }
+        cx.notify();
     }
 
     /// A strip's presets in its settings: those that fit it (a click loads one onto it), and Save with or

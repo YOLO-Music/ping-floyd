@@ -497,6 +497,22 @@ impl Shell {
             pw: cx.new(|cx| TextInput::new("New room password", "new password", cx).secret()),
             pw2: cx.new(|cx| TextInput::new("Confirm the password", "type it again", cx).secret()),
         };
+        // User settings shows the mixer's Output setting
+        let mut outputs = w.mixer.vm.clone();
+        cx.spawn(async move |s, cx| {
+            let of = |v: &pf_core::MixerVm| (v.output_devices.clone(), v.output_problem.clone(), v.taking);
+            let mut seen = of(&outputs.borrow());
+            while outputs.changed().await.is_ok() {
+                let now = of(&outputs.borrow_and_update());
+                if now != seen {
+                    seen = now;
+                    if s.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
         // the song plays on the app's one engine, and an open song holds its device open
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
         let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()), Some(w.mixer.vm.clone()));
@@ -826,6 +842,10 @@ impl Shell {
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
         self.keep_my_name(&v, cx);
         self.voice_roster(&v);
+        let was = call_model::my_channel(&self.people);
+        if was.is_some() && was != call_model::my_channel(&v) {
+            let _ = self.mixer.commands.send(pf_core::MixerCommand::LeftChannel);
+        }
         if in_voice(&self.people) && !in_voice(&v) {
             self.left_voice();
         }
@@ -1076,6 +1096,10 @@ impl Shell {
     /// The shell's one way to open a song: its own window comes forward when it's out (true), else the jam room
     /// shows here, and moves out from there if Settings says so.
     pub(super) fn open_song(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        // mid-take the question comes instead, where the song is
+        if !self.jam.update(cx, |j, cx| j.may_open(id, cx)) {
+            return self.front_jam_window(cx);
+        }
         self.jam.update(cx, |j, cx| j.show(Some(id), cx));
         self.send_command(Command::Jam(pf_core::jam::state::JamCmd::Open(id.to_owned())));
         let out = self.front_jam_window(cx);

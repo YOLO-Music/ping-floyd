@@ -139,13 +139,7 @@ impl Mixer {
                 vec![self.monitor_change()]
             }
             MixerCommand::OutputDevice(id) => {
-                st.set("monitorDevice", id.as_deref().unwrap_or_default());
-                // the device already heard (picked, or the default standing in) keeps its output pair
-                if id != self.output_device() {
-                    self.other_output = 0;
-                    st.set("monitorDeviceOutput", "0");
-                }
-                self.output_pick = id;
+                self.pick_output(id, st);
                 vec![] // `sync` tells the engine
             }
             MixerCommand::OutputProblem(problem) => {
@@ -175,6 +169,20 @@ impl Mixer {
             }
             _ => vec![],
         }
+    }
+
+    fn pick_output(&mut self, id: Option<String>, st: &impl Storage) {
+        st.set("monitorDevice", id.as_deref().unwrap_or_default());
+        // the device already heard (picked, or the default standing in) keeps its output pair
+        if id != self.output_device() {
+            self.other_output = 0;
+            st.set("monitorDeviceOutput", "0");
+        }
+        self.output_name = (id.as_deref())
+            .and_then(|id| self.outputs_now().iter().find(|d| d.id == id))
+            .map(|d| d.name.clone());
+        st.set("monitorDeviceName", self.output_name.as_deref().unwrap_or_default());
+        self.output_pick = id;
     }
 
     /// A strip whose device was found by its name (moved to another port, or saved by today's app) is saved on that
@@ -229,12 +237,25 @@ impl Mixer {
             .map(|d| d.id.clone())
     }
 
-    /// The device the strips run on: the lead's, or with no input to run on the system's output, which then clocks them.
+    /// The device the strips run on: the lead's, or with none named (a "Default mic" strip, or no input at all) the
+    /// system's output, where the engine then plays.
     fn own_device(&self) -> Option<&AudioDevice> {
-        match self.lead() {
-            Some(_) => self.lead_device(),
-            None => self.listed().iter().find(|d| d.default_output),
+        self.lead_device()
+            .or_else(|| self.listed().iter().find(|d| d.default_output))
+            // a platform that names no default (the test backend): the one the engine opened
+            .or_else(|| self.current_device())
+    }
+
+    /// The device picked for friends isn't there: which one, and where they play meanwhile.
+    pub(super) fn output_unplugged(&self) -> Option<String> {
+        let id = self.output_pick.as_ref()?;
+        let list = self.outputs_now();
+        if list.is_empty() || list.iter().any(|d| d.id == *id && d.outputs > 0) {
+            return None;
         }
+        let name = self.output_name.as_deref().unwrap_or("The output you picked");
+        let now = self.output_devices_vm().into_iter().find(|d| d.picked)?.name;
+        Some(format!("{name} is unplugged: you hear on {now} until it's back"))
     }
 
     /// The devices friends can play on, as chips: the strips' own (when it has an output pair), then the others.
@@ -253,7 +274,11 @@ impl Mixer {
                     // empty: back on the device the strips run on
                     id: if d.id == own.id { String::new() } else { d.id.clone() },
                     name: d.name.clone(),
-                    detail: format!("{} out", d.outputs),
+                    detail: if d.default_output {
+                        format!("{} out · system default", d.outputs)
+                    } else {
+                        format!("{} out", d.outputs)
+                    },
                     picked,
                 }
             })

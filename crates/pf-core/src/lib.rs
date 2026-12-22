@@ -18,6 +18,7 @@ mod loss;
 mod mixer;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+pub mod notice;
 pub mod notify;
 /// People and status rules the UIs share (#998).
 pub mod people;
@@ -42,8 +43,8 @@ pub use loss::{UpLoss, loss_hint};
 pub use mixer::{
     AddGuess, AudioDevice, AudioDeviceVm, AuxSource, BUFFERS, COLORS, DeviceChoiceVm, EngineChange, EngineInput,
     EngineMix, EngineOpen, EngineSlot, EngineStrip, FLOOR_DB, GATE_DB, GateVm, InputChoiceVm, JamRack, JamStripVm,
-    MAX_STRIPS, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm, NoiseMode, PlaysFor, Plugin, SLOTS, SONG_MAX_DB,
-    SavedVm, SceneCommand, SlotAt, SlotVm, StripId, StripVm, Track, spawn_mixer,
+    MAX_STRIPS, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm, NoiseMode, PlaysFor, Plugin, RacksVm, SLOTS,
+    SONG_MAX_DB, SavedVm, SceneCommand, SlotAt, SlotVm, StripId, StripVm, Track, spawn_mixer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};

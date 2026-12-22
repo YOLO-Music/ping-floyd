@@ -197,7 +197,7 @@ impl Shell {
             .child(jam_row)
             .children(self.render_songs(window, cx));
         if self.room.phase != pf_core::Phase::Joined {
-            scroll = scroll.child(div().id("reconnecting").role(Role::Status).p_2().child("Reconnecting…"));
+            scroll = scroll.child(crate::widgets::notice::line("reconnecting", "Reconnecting…".into()).p_2());
         }
         let t2 = this.clone();
         let update_wanted = matches!(
@@ -208,6 +208,7 @@ impl Shell {
             t2.update(cx, Self::press_update).ok();
         });
 
+        let update = update.items_center();
         let mut me_panel = div().flex().flex_col().bg(rgb(p.deep));
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
@@ -295,8 +296,20 @@ impl Shell {
                         if deafened { "Undeafen" } else { "Deafen" },
                         Some(deafened),
                     )
-                    .on_click(cx.listener(|s, _, _, _| s.toggle_deafen())),
-                );
+                    .on_click(cx.listener(|s, _, _, _| s.toggle_deafen()))
+                    .on_mouse_down(gpui::MouseButton::Right, {
+                        let s = cx.weak_entity();
+                        move |e, w, cx| {
+                            w.prevent_default(); // else the button takes the focus back from the menu
+                            s.update(cx, |s, cx| s.output_menu(e.position, w, cx)).ok();
+                        }
+                    }),
+                )
+                .child(crate::views::call_view::output_arrow().on_click(cx.listener(
+                    |s, e: &gpui::ClickEvent, w, cx| {
+                        s.output_menu(e.position(), w, cx);
+                    },
+                )));
         } else if self.room.call.voice.is_none() {
             // out of voice the mixer is opened from here (in voice, from the voice panel above or the dock)
             row = row.child(

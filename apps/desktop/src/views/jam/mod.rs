@@ -736,6 +736,7 @@ impl JamView {
             self.mix_sync(); // off for a song closed; a new one's racks follow its plan
             self.sel.clear();
             self.track = None;
+            self.bars = None; // the menu's boxes were the last song's
             self.lcd.scrub = None; // the typing box goes in `lcd_follow_selection`, which has the window
             self.folders.clear();
             // clip ids are per song: another's would light the wrong region
@@ -2238,8 +2239,7 @@ impl JamView {
             Some(move |i: usize, _: &mut Window, cx: &mut App| {
                 t2.update(cx, |s, cx| {
                     if let Some(id) = s.vm.songs.get(i).map(|r| r.id.clone()) {
-                        s.show(Some(&id), cx);
-                        s.send(JamCmd::Open(id));
+                        s.open_asked(&id, cx);
                     }
                 })
                 .ok();
@@ -2691,7 +2691,6 @@ impl JamView {
             }))
     }
 
-    /// The click menu under the gear: the Loop and Punch bars, Click for everyone, and the recording's timing.
     #[allow(clippy::too_many_lines)] // the control bar: one row of controls
     fn render_bar(&self, s: &Song, pos: f64, cx: &mut Context<Self>) -> (gpui::Div, gpui::Div) {
         let (bar, beat, sub) = s.bar_beat(pos);
@@ -3407,7 +3406,7 @@ impl JamView {
             // one grid for every state: the name and its input; M S R, stereo and what an armed input adds; the
             // volume with its value, the inserts under it, and the pan knob beside them
             let big = r.base >= model::row_h(TrackSize::M);
-            let (r_lamp, mut extras, quiet) = match self.track_arm(t, i, cx) {
+            let (r_lamp, mut extras, quiet) = match self.track_arm(t, i, u(22.).into(), cx) {
                 Some(a) => (Some(a.r), a.extras, a.quiet),
                 None => (None, Vec::new(), None),
             };
@@ -4070,7 +4069,7 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             fades(&mut q, a, &g, c, span, body);
             if p.sel.contains(&c.key) {
                 st.set((rad, 2.));
-                q(a.r(l, top + 1., rr - l, bh), rgb(0x00ff_ffff));
+                q(a.r(l, top + 1., rr - l, bh), rgb(pal().text)); // white on dark, ink on light
                 st.set((0., 0.));
             }
             if let Some(done) = p.loading.get(&c.key) {

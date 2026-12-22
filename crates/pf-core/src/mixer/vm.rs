@@ -210,6 +210,8 @@ pub struct MixerVm {
     pub can_add_app: bool,
     pub scenes: Vec<SavedVm>,
     pub presets: Vec<SavedVm>,
+    /// Effect racks on the account: `None` when signed out, without the sync key, or the server doesn't keep them.
+    pub account_racks: Option<super::RacksVm>,
     /// Loading a scene asks first: the mix isn't a saved scene, or a Low latency strip is in it.
     pub ask_before_load: bool,
     /// The Scenes panel's last word.
@@ -383,13 +385,18 @@ impl Mixer {
             devices_text,
             outputs: self.outputs_vm(),
             output_devices: self.output_devices_vm(),
-            output_problem: self.output_problem.clone().or_else(|| {
-                (self.current_device().is_some() && self.open_outputs() == 0 && self.output_device().is_none())
-                    .then(|| "No output to hear on: plug in headphones or speakers, then Rescan".into())
-            }),
+            output_problem: self
+                .output_problem
+                .clone()
+                .or_else(|| self.output_unplugged())
+                .or_else(|| {
+                    (self.current_device().is_some() && self.open_outputs() == 0 && self.output_device().is_none())
+                        .then(|| "No output to hear on: plug in headphones or speakers, then Rescan".into())
+                }),
             can_add_app: count < super::MAX_STRIPS && self.aux_slots().iter().any(Option::is_none),
             scenes,
             presets,
+            account_racks: self.account_racks.clone(),
             ask_before_load: self.ask_before_load(),
             scene_status: self.scene_status.clone(),
             taking: self.taking.0,

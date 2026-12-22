@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, Focusable, IntoElement, Role, StatefulInteractiveElement, Styled,
-    Window, div, prelude::*, rgb,
+    ClickEvent, Context, Entity, EventEmitter, Focusable, IntoElement, Length, Role, StatefulInteractiveElement,
+    Styled, Window, div, prelude::*, rgb,
 };
 use pf_core::jam::files::{dry_file, take_file};
 use pf_core::jam::pass::Span;
@@ -287,6 +287,23 @@ impl JamView {
                 "your take".into()
             }
             None => t.name.clone(),
+        }
+    }
+
+    /// Before opening `id` over what is open: mid-take another song is not opened, and the shell asks (`StopAsk`).
+    pub fn may_open(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let held = self.taking() && self.song_id.as_deref() != Some(id);
+        if held {
+            cx.emit(StopAsk);
+        }
+        !held
+    }
+
+    /// A click on a song in the jam room's own list or menu.
+    pub(super) fn open_asked(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.may_open(id, cx) {
+            self.show(Some(id), cx);
+            self.send(JamCmd::Open(id.to_owned()));
         }
     }
 
@@ -1159,7 +1176,7 @@ impl JamView {
     /// A track's R (#1102, today's menu): "Record <strip> here" for each of the mixer's strips, ticked on the one
     /// armed here, and Don't record here. Not on an instrument track.
     #[allow(clippy::too_many_lines)] // one R: its menu, its warnings
-    pub(super) fn track_arm(&self, t: &Track, i: usize, cx: &mut Context<Self>) -> Option<Arm> {
+    pub(super) fn track_arm(&self, t: &Track, i: usize, h: Length, cx: &mut Context<Self>) -> Option<Arm> {
         if t.instrument || self.read_only() {
             return None;
         }
@@ -1185,7 +1202,7 @@ impl JamView {
         )
         .flex_none()
         .w(u(24.))
-        .h(u(22.))
+        .h(h) // as tall as the M and S beside it
         .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
             if s.rec.busy() {
                 s.status = Some("The arms wait for the take.".into());

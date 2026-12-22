@@ -3,6 +3,8 @@
 //! Low latency strips' racks of each under `presetRacks:<uuid>` (`{racks: {<key>: rack}}`, today's
 //! `presets/<uuid>.json`), which never leave the computer.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use super::{EngineChange, Input, Mixer, StripId, new_key};
@@ -19,6 +21,38 @@ pub struct SavedVm {
     pub name: String,
     /// A strip preset for Low latency strips.
     pub low_latency: bool,
+}
+
+/// The effect racks an account keeps, as the panel offers them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RacksVm {
+    /// The kind of computer that saved them (`PC`, `Mac`); `None`: nothing saved yet.
+    pub from: Option<String>,
+}
+
+/// The saved racks' plain-text cap, bytes: sealed, it fits the server's 132,000 characters (`server/accounts.ts`).
+const RACKS_MAX: usize = 96 * 1024;
+const THIS_COMPUTER: &str = if cfg!(windows) { "PC" } else { "Mac" };
+
+/// Names the plug-ins whose settings didn't fit, the biggest left out first.
+fn fit(racks: &mut Value) -> Vec<String> {
+    let mut left = Vec::new();
+    while racks.to_string().len() > RACKS_MAX {
+        let biggest = (racks["racks"].as_object().into_iter().flatten())
+            .flat_map(|(k, r)| {
+                let slots = r["slots"].as_array().into_iter().flatten().enumerate();
+                slots.filter_map(move |(i, s)| Some((s["state"].as_str()?.len(), k.clone(), i)))
+            })
+            .max();
+        let Some((_, key, i)) = biggest else { break };
+        let slot = &mut racks["racks"][&key]["slots"][i];
+        let uid = slot["uid"].as_str().unwrap_or_default().to_owned();
+        if let Some(s) = slot.as_object_mut() {
+            s.remove("state");
+        }
+        left.push(uid);
+    }
+    left
 }
 
 /// What the Scenes panel and the strip settings ask.
@@ -51,6 +85,12 @@ pub enum SceneCommand {
         name: String,
     },
     DeletePreset(String),
+    /// Keep this mix's racks on the account, in place of what it held (#1093).
+    SaveRacks,
+    /// Replace this mix with the racks the account holds.
+    LoadRacks,
+    /// Read what's saved again (the panel opening: a sync may have brought newer).
+    Look,
 }
 
 fn json_of(input: &Input) -> Json {
@@ -127,6 +167,14 @@ impl Mixer {
         self.scenes = scenes_from(st.get("scenes").as_deref());
         self.name_scene_strips(st);
         self.presets = presets_from(st.get("stripPresets").as_deref());
+        let saved: Option<Value> = st.get("racks").and_then(|t| serde_json::from_str(&t).ok());
+        self.rack_names = saved
+            .as_ref()
+            .and_then(|v| serde_json::from_value(v["names"].clone()).ok())
+            .unwrap_or_default();
+        self.account_racks = st.get("racksOffered").map(|_| RacksVm {
+            from: saved.and_then(|v| v["from"].as_str().map(str::to_owned)),
+        });
     }
 
     pub(super) fn scenes_vm(&self) -> (Vec<SavedVm>, Vec<SavedVm>) {
@@ -177,6 +225,13 @@ impl Mixer {
             }
             S::RenamePreset { id, name } => Self::rename("stripPresets", &id, &name, st),
             S::DeletePreset(id) => self.delete("stripPresets", &id, st),
+            S::SaveRacks => self.save_racks(st),
+            S::LoadRacks => {
+                let out = self.load_racks(st);
+                self.reread(st);
+                return out;
+            }
+            S::Look => {}
         }
         self.reread(st);
         vec![]
@@ -251,6 +306,61 @@ impl Mixer {
         self.scene_status = Some(format!("Saved {name}"));
     }
 
+    /// The mix (as a scene keeps it) with its strips' racks and the plug-ins' names, for another computer.
+    fn save_racks(&mut self, st: &impl Storage) {
+        if st.get("racksOffered").is_none() {
+            return;
+        }
+        let inputs = scene_inputs(&self.inputs_json());
+        // every keyed strip gets an entry, empty without plug-ins: a load then knows none is missing
+        let racks: serde_json::Map<String, Value> = (self.strips.iter())
+            .filter_map(|s| s.input.key.clone())
+            .map(|k| {
+                let rack = (st.get(&format!("rack:{k}"))).and_then(|t| serde_json::from_str(&t).ok());
+                (k, rack.unwrap_or_else(|| serde_json::json!({})))
+            })
+            .collect();
+        let names: BTreeMap<&str, String> = (self.strips.iter())
+            .flat_map(|s| s.slots.iter().flatten())
+            .map(|x| (x.saved.uid.as_str(), self.plugin_name(&x.saved.uid)))
+            .collect();
+        let mut value = serde_json::json!({
+            "from": THIS_COMPUTER,
+            "inputs": serde_json::from_str::<Value>(&Json::Arr(inputs).stringify()).unwrap_or_default(),
+            "protect": self.protect,
+            "names": names,
+            "racks": racks,
+        });
+        let left: Vec<String> = fit(&mut value).iter().map(|uid| self.plugin_name(uid)).collect();
+        if value.to_string().len() > RACKS_MAX {
+            self.scene_status = Some("Too much to save to your account".into());
+            return;
+        }
+        st.set("racks", &value.to_string());
+        self.scene_status = Some(if left.is_empty() {
+            "Saved your racks to your account".into()
+        } else {
+            format!(
+                "Saved your racks to your account. Too large to save, so these keep only their place: {}",
+                left.join(", ")
+            )
+        });
+    }
+
+    /// The account's racks in place of this mix, as a scene loads.
+    fn load_racks(&mut self, st: &impl Storage) -> Vec<EngineChange> {
+        if self.taking.0 {
+            self.scene_status = Some("Stop the take first".into());
+            return vec![];
+        }
+        let Some(saved) = st.get("racks").and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+            return vec![];
+        };
+        let from = saved["from"].as_str().unwrap_or("other computer");
+        let name = format!("the racks from your {from}");
+        self.load_mix(&Json::from_value(&saved), &name, &saved, st)
+    }
+
     /// Reset strip: see [`super::MixerCommand::ResetStrip`]. A Low latency strip gets a new, empty rack; refused
     /// during a take, which it would change.
     pub(super) fn reset_strip(&mut self, strip: StripId, st: &impl Storage) -> Vec<EngineChange> {
@@ -307,12 +417,19 @@ impl Mixer {
         else {
             return vec![];
         };
+        let racks = Self::preset_racks(id, st);
+        let name = name_of(&scene);
+        self.load_mix(&scene, &name, &racks, st)
+    }
+
+    /// Replaces the mix with `scene`'s, its racks copied from `racks` (`{racks: {<key>: rack}}`).
+    fn load_mix(&mut self, scene: &Json, name: &str, racks: &Value, st: &impl Storage) -> Vec<EngineChange> {
         let with = Recall {
             mics: &[], // `keep_ids` below finds a mic by its name, and never takes one for its twin
             low_ok: true,
             apps_ok: cfg!(windows),
         };
-        let mut recalled = recall_scene(&scene, &with, new_key);
+        let mut recalled = recall_scene(scene, &with, new_key);
         // today's recall re-keys only Low latency strips; in Next any strip can hold plug-ins, so a mic strip saved
         // with a rack gets a new key for it too (the kept inputs are the saved ones less apps this computer can't run)
         let saved = match scene.get("inputs") {
@@ -338,10 +455,10 @@ impl Mixer {
             .take(super::MAX_STRIPS)
             .collect();
         if inputs.is_empty() {
-            self.scene_status = Some(format!("{} has no input this computer can run", name_of(&scene)));
+            self.scene_status = Some(format!("No input in {name} can run on this computer"));
             return vec![];
         }
-        let missing = Self::copy_racks(id, &recalled.racks, st);
+        let missing = Self::copy_racks(racks, &recalled.racks, st);
         // the old strips' racks go, as each strip's × takes its own
         for s in &self.strips {
             if let Some(k) = s.rack_key() {
@@ -360,7 +477,7 @@ impl Mixer {
         self.settle_lone();
         self.save_inputs(st);
         self.last_scene = Some(self.sig());
-        let mut said = vec![format!("Loaded {}", name_of(&scene))];
+        let mut said = vec![format!("Loaded {name}")];
         if !recalled.skipped.is_empty() {
             said.push(format!(
                 "Left out (this computer can't run them): {}",
@@ -380,12 +497,15 @@ impl Mixer {
         out
     }
 
-    /// Copies saved racks (saved key → new key) from `presetRacks:<id>`; true if any wasn't on this computer.
-    fn copy_racks(id: &str, pairs: &[(String, String)], st: &impl Storage) -> bool {
-        let saved: Value = st
-            .get(&format!("presetRacks:{id}"))
+    /// A scene's or strip preset's racks as kept on this computer.
+    fn preset_racks(id: &str, st: &impl Storage) -> Value {
+        st.get(&format!("presetRacks:{id}"))
             .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or(Value::Null);
+            .unwrap_or(Value::Null)
+    }
+
+    /// Copies saved racks (saved key → new key) out of `saved`; true if any wasn't in it.
+    fn copy_racks(saved: &Value, pairs: &[(String, String)], st: &impl Storage) -> bool {
         let mut missing = false;
         for (from, to) in pairs {
             match saved.get("racks").and_then(|r| r.get(from)).filter(|r| r.is_object()) {
@@ -449,7 +569,7 @@ impl Mixer {
         }
         let mut missing = false;
         for (from, to, old) in &onto.racks {
-            let copied = !Self::copy_racks(id, &[(from.clone(), to.clone())], st);
+            let copied = !Self::copy_racks(&Self::preset_racks(id, st), &[(from.clone(), to.clone())], st);
             match old.as_ref().map(|k| format!("rack:{k}")) {
                 // the strip's own channels and Record a dry copy stay
                 Some(old) if copied => st.remove(&old),

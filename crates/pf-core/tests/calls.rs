@@ -338,6 +338,32 @@ async fn an_older_server_without_jam_voice_sends_you_back_after_5_s() {
     assert_eq!(next_voice(&mut s).await, Value::Null);
 }
 
+#[tokio::test(start_paused = true)]
+async fn asking_twice_for_jam_voice_or_to_leave_it_does_it_once() {
+    let (mut core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    songs(&s, &["a"]);
+    set_voice(&core, &mut s, "lounge").await;
+    roster(&s, &[(5, "alice", json!("lounge"))]);
+    // a double click on join: the 5 s wait for an older server still runs
+    set_voice(&core, &mut s, "jam:a").await;
+    core.commands.send(Command::SetVoice(Some("jam:a".into()))).unwrap();
+    assert_eq!(next_voice(&mut s).await, "lounge");
+    assert_eq!(
+        next_notice(&mut core).await,
+        "This room's server doesn't have jam voice yet."
+    );
+    // a double click on Leave: still in the channel we went back to
+    set_voice(&core, &mut s, "jam:a").await;
+    roster(&s, &[(5, "alice", json!("jam:a"))]);
+    core.commands.send(Command::LeaveJamVoice).unwrap();
+    core.commands.send(Command::LeaveJamVoice).unwrap();
+    assert_eq!(next_voice(&mut s).await, "lounge");
+    core.commands.send(Command::SetVoice(None)).unwrap();
+    assert_eq!(next_voice(&mut s).await, Value::Null, "nothing in between");
+    core.room.wait_for(|r| r.call.voice.is_none()).await.unwrap();
+}
+
 fn mic(core: &Core, muted: bool, deafened: bool) {
     core.commands.send(Command::SetMic { muted, deafened }).unwrap();
 }

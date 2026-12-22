@@ -292,6 +292,20 @@ fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction) -> gpui::Statefu
     opens_ears(el, t, on)
 }
 
+/// Deafen's small arrow: the outputs, for a quick switch.
+pub(super) fn output_arrow() -> gpui::Stateful<gpui::Div> {
+    focus_ring(div().id("deafen-outputs"))
+        .role(Role::Button)
+        .aria_label("Choose the output device")
+        .tooltip(tip("Output device"))
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .flex_none()
+        .rounded(gpui::rems(4. / 16.))
+        .child(crate::widgets::icon("chevron-down", 12., rgb(pal().muted)))
+}
+
 fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
     let lit = b.pressed == Some(true);
     let glyph = match b.id {
@@ -346,15 +360,9 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
     el
 }
 
-/// The call view: the channel and status, the tiles fitted into what `measured` says is left, the dock under them.
-/// While someone shares (`x.stage`), the share fills the area and the tiles become a strip under it, as today.
-pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnAction) -> gpui::Div {
-    let status_color = if s.status == Status::Connecting {
-        pal().caution
-    } else {
-        pal().positive
-    };
-    let dock = div()
+/// The dock: the call's controls, Deafen with its output arrow and right-click.
+fn call_dock(s: &CallScreen, on: &OnAction) -> gpui::Stateful<gpui::Div> {
+    div()
         .id("call-dock")
         .role(Role::Toolbar)
         .aria_label("Call controls")
@@ -364,7 +372,32 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnActi
         .p_2()
         .rounded_full()
         .bg(rgb(pal().panel))
-        .children(s.dock.iter().map(|b| dock_button(b, on)));
+        .children(s.dock.iter().flat_map(|b| {
+            let button = dock_button(b, on);
+            if b.id != "deafen" {
+                return vec![button.into_any_element()];
+            }
+            let (right, arrow) = (on.clone(), on.clone());
+            let button = button.on_mouse_down(gpui::MouseButton::Right, move |_, w, cx| {
+                w.prevent_default(); // else the button takes the focus back from the menu
+                right(CallAction::OutputMenu, w, cx);
+            });
+            let arrow = output_arrow()
+                .ml(gpui::rems(-6. / 16.))
+                .on_click(move |_, w, cx| arrow(CallAction::OutputMenu, w, cx));
+            vec![button.into_any_element(), arrow.into_any_element()]
+        }))
+}
+
+/// The call view: the channel and status, the tiles fitted into what `measured` says is left, the dock under them.
+/// While someone shares (`x.stage`), the share fills the area and the tiles become a strip under it, as today.
+pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnAction) -> gpui::Div {
+    let status_color = if s.status == Status::Connecting {
+        pal().caution
+    } else {
+        pal().positive
+    };
+    let dock = call_dock(s, on);
     let head = div()
         .w_full()
         .flex()
@@ -692,6 +725,7 @@ impl Shell {
                 pf_core::ShareCommand::StopShare
             }),
             CallAction::Mixer => self.toggle_mixer(cx),
+            CallAction::OutputMenu => self.output_menu(window.mouse_position(), window, cx),
             // the shared metronome lives in the jam room's core; the dock only starts and stops it
             // starting asks for the tempo and beats first (today's together popover); stopping needs no question
             CallAction::Click(true) => self.ask_click(window, cx),
@@ -768,6 +802,33 @@ impl Shell {
             cx.notify();
         });
         pop
+    }
+
+    /// The Output setting as a menu, by Deafen.
+    pub(super) fn output_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let vm = self.mixer.vm.borrow().clone();
+        let mut items: Vec<MenuItem> = (vm.output_devices.iter())
+            .map(|d| {
+                let commands = self.mixer.commands.clone();
+                let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
+                let pick = pf_core::MixerCommand::OutputDevice(pick);
+                // during a take core refuses it; the line below says why
+                MenuItem::new(d.name.clone(), move |_, _| {
+                    let _ = commands.send(pick.clone());
+                })
+                .hint(d.detail.clone())
+                .checked(d.picked)
+            })
+            .collect();
+        let none = items
+            .is_empty()
+            .then(|| vm.devices_text.clone().unwrap_or_else(|| "No output device".into()));
+        let why = (vm.taking).then(|| "Stop the take to change the output".to_owned());
+        // a menu row doesn't wrap: what's wrong, then what happens instead
+        let problem = vm.output_problem.iter().flat_map(|p| p.split(": ")).map(str::to_owned);
+        let lines = none.into_iter().chain(why).chain(problem);
+        items.extend(lines.map(|line| MenuItem::new(line, |_, _| {})));
+        self.open_menu("Output device", at, items, window, cx);
     }
 
     fn voice_menu(&mut self, name: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {

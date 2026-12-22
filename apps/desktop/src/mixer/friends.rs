@@ -14,7 +14,7 @@ use pf_proto::Voice;
 use tokio::sync::{mpsc, watch};
 
 use super::meter::{Meter, SILENT_DB};
-use super::{AMBER, MixerWindow, face, lamp, look, picked_chip, sends, strip, take_locked};
+use super::{MixerWindow, face, lamp, look, picked_chip, sends, strip, take_locked};
 use crate::call::FriendLevels;
 use crate::palette::pal;
 use crate::views::call_model::CallFeed;
@@ -139,6 +139,7 @@ impl MixerWindow {
             false,
             compact,
             crate::widgets::scroll("lane-bar", lane),
+            None, // "You hear" has the Output setting here
             self.you_hear(compact, cx),
         )
     }
@@ -332,17 +333,12 @@ impl MixerWindow {
                 sends(&this, MixerCommand::Output(first)),
             )
         }));
-        // which device friends play on: the strips' own or another (an input-only device has none of its own)
-        let choice = self.vm.output_devices.len() > 1 || self.vm.output_devices.iter().any(|d| !d.id.is_empty());
-        let devices = group("output-devices", "Which device you hear friends on").children(
-            self.vm.output_devices.iter().enumerate().map(|(i, d)| {
-                let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
-                take_locked(
-                    radio(("output-device", i), d.label.clone(), d.picked).child(choice_text(d.name.clone())),
-                    self.vm.taking,
-                    sends(&this, MixerCommand::OutputDevice(pick)),
-                )
-            }),
+        let to = this.clone();
+        let devices = super::output_list(
+            &self.vm,
+            &(std::rc::Rc::new(move |c, cx: &mut gpui::App| {
+                to.update(cx, |m, _| m.send(c)).ok();
+            }) as super::SendTo),
         );
         // today's Hear on row: with a mic heard back (a DAW strip's cable is its own sound), the song bleeds in from speakers
         let wear = self.vm.strips.iter().any(|s| s.listen && !s.cable);
@@ -355,9 +351,8 @@ impl MixerWindow {
             .flex_col()
             .gap_1()
             .child(note("Output", pal().muted))
-            .when(choice, |d| d.child(devices))
+            .child(devices)
             .child(outputs)
-            .children(self.vm.output_problem.as_deref().map(|p| note(p, look::ink(AMBER))))
             .when(wear, |d| {
                 d.child(
                     note(
