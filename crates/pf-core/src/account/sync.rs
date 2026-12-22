@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pf_proto::{Ms, SettingEntry};
 use serde::Deserialize;
+use serde_json::Value;
 use serde_json::value::RawValue;
 
 use super::seal;
@@ -61,6 +62,14 @@ const PRESETS_MAX: usize = 24;
 const SCENES_CHARS: usize = 12_288;
 const PRESETS_CHARS: usize = 6_144;
 const GONE_MAX: usize = 100;
+
+/// The saved scenes, strip presets and deleted ids: united both ways, and only a delete (`presetsGone`) removes.
+pub(crate) const LISTS: &[&str] = &["scenes", "stripPresets", "presetsGone"];
+/// Kept copies: a device that lost its own never removes the account's. Nothing removes one of these on purpose (a
+/// forgotten room goes by `roomsGone`), so a missing one is a damaged or unreadable file.
+fn never_removed(k: &str) -> bool {
+    matches!(k, "racks" | "rooms" | "ownerKey") || k.starts_with("adminKey:") || LISTS.contains(&k)
+}
 
 /// JavaScript's `length`: UTF-16 code units.
 fn js_len(s: &str) -> usize {
@@ -242,30 +251,156 @@ fn listed(s: Option<&str>, scenes: bool, max: usize) -> Vec<(String, Box<RawValu
     out
 }
 
+/// An item without its name and without what only Next keeps (the server drops `arm` and `cable`), numbers alike.
+fn content(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => Value::Object(
+            (o.iter())
+                .filter(|(k, _)| !matches!(k.as_str(), "name" | "arm" | "cable"))
+                .map(|(k, v)| (k.clone(), content(v)))
+                .collect(),
+        ),
+        Value::Array(a) => a.iter().map(content).collect(),
+        Value::Number(n) => n.as_f64().into(),
+        other => other.clone(),
+    }
+}
+
+fn value_of(r: &RawValue) -> Value {
+    serde_json::from_str(r.get()).unwrap_or_default()
+}
+
+/// Whether the account holds what's here, so nothing needs to go up.
+fn same_list(a: &str, b: Option<&str>) -> bool {
+    let of = |s: &str| -> Vec<(Value, Value)> {
+        items(Some(s))
+            .iter()
+            .map(|r| value_of(r))
+            .map(|v| (v["name"].clone(), content(&v)))
+            .collect()
+    };
+    b.is_some_and(|b| of(a) == of(b))
+}
+
+/// The same scene or preset on both sides: the device's copy (it has what the server drops), under the device's name
+/// only if it was renamed here since the account last had it (`base`), else the account's.
+fn one_of(account: &RawValue, device: &RawValue, base: Option<&RawValue>) -> Box<RawValue> {
+    let (a, mut d) = (value_of(account), value_of(device));
+    if content(&a) != content(&d) {
+        return account.to_owned();
+    }
+    let renamed_here = base.is_some_and(|b| value_of(b)["name"] != d["name"]);
+    if renamed_here || a["name"] == d["name"] {
+        return device.to_owned();
+    }
+    d["name"] = a["name"].clone();
+    serde_json::value::to_raw_value(&d).unwrap_or_else(|_| account.to_owned())
+}
+
 /// The account's scenes (or strip presets) and this device's united: the account's first, then this device's it lacks,
-/// minus the deleted ids, within the caps (`listUnion`).
-pub(crate) fn list_union(remote: Option<&str>, local: Option<&str>, scenes: bool, gone: &[String]) -> String {
+/// minus the deleted ids. What passes the account's caps is returned apart, to be kept on this device (`more`) and
+/// united again once there's room: nothing is dropped.
+fn list_union(
+    account: Option<&str>,
+    device: Option<&str>,
+    more: Option<&str>,
+    base: Option<&str>,
+    scenes: bool,
+    gone: &[String],
+) -> (String, Option<String>) {
     let (max, chars) = if scenes {
         (SCENES_MAX, SCENES_CHARS)
     } else {
         (PRESETS_MAX, PRESETS_CHARS)
     };
-    let mut all = listed(remote, scenes, max);
-    for (id, r) in listed(local, scenes, max) {
-        if !all.iter().any(|(x, _)| *x == id) {
-            all.push((id, r));
+    let of = |s| listed(s, scenes, usize::MAX);
+    let find = |l: &[(String, Box<RawValue>)], id: &str| l.iter().find(|(x, _)| x == id).map(|(_, r)| r.clone());
+    let mut here = of(device);
+    for x in of(more) {
+        if find(&here, &x.0).is_none() {
+            here.push(x);
         }
     }
-    let mut list: Vec<&RawValue> = all
-        .iter()
-        .filter(|(id, _)| !gone.contains(id))
-        .map(|(_, r)| &**r)
-        .take(max)
+    let base = of(base);
+    let mut all: Vec<(String, Box<RawValue>)> = (of(account).into_iter())
+        .map(|(id, a)| match find(&here, &id) {
+            Some(d) => {
+                let one = one_of(&a, &d, find(&base, &id).as_deref());
+                (id, one)
+            }
+            None => (id, a),
+        })
         .collect();
-    while !list.is_empty() && js_len(&join(&list)) > chars {
-        list.pop();
+    for x in here {
+        if find(&all, &x.0).is_none() {
+            all.push(x);
+        }
     }
-    join(&list)
+    let (mut list, mut over): (Vec<&RawValue>, Vec<&RawValue>) = (vec![], vec![]);
+    for (_, r) in all.iter().filter(|(id, _)| !gone.contains(id)) {
+        list.push(r);
+        if list.len() > max || js_len(&join(&list)) > chars {
+            list.pop();
+            over.push(r);
+        }
+    }
+    (join(&list), (!over.is_empty()).then(|| join(&over)))
+}
+
+/// The account's scenes, presets and deleted ids united into this device's (`UNITED`): safe to run at any time, and
+/// run before any of them goes up, so a write never replaces what it hasn't seen. True when anything here changed.
+pub(crate) fn unite(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, now: u64) -> bool {
+    let scope = Scope::of(st);
+    let v = |k: &str| remote.get(k).and_then(|e| e.v.as_deref());
+    let gone = gone_union(v("presetsGone"), st.get("presetsGone").as_deref());
+    let mut changed = false;
+    for &k in LISTS {
+        let r = remote.get(k);
+        let rv = v(k).filter(|s| !s.is_empty());
+        let (more_key, base_key) = (format!("{k}:more"), format!("{k}:base"));
+        let (local, more) = (st.get(k), st.get(&more_key));
+        if !scope.synced(k) || (rv.is_none() && local.is_none() && more.is_none()) {
+            continue;
+        }
+        let (value, over) = if k == "presetsGone" {
+            (serde_json::to_string(&gone).unwrap_or_default(), None)
+        } else {
+            let base = st.get(&base_key);
+            list_union(
+                rv,
+                local.as_deref(),
+                more.as_deref(),
+                base.as_deref(),
+                k == "scenes",
+                &gone,
+            )
+        };
+        if local.as_deref() != Some(value.as_str()) {
+            st.set(k, &value);
+            changed = true;
+        }
+        match over {
+            Some(o) => st.set(&more_key, &o),
+            None => st.remove(&more_key),
+        }
+        if k != "presetsGone"
+            && let Some(rv) = rv
+        {
+            st.set(&base_key, rv);
+        }
+        let held = if k == "presetsGone" {
+            rv == Some(value.as_str())
+        } else {
+            same_list(&value, rv)
+        };
+        // past the account's own time, so a slower clock here still counts as newer
+        let s = match r {
+            Some(e) if held => stamp(e.t.0, Some(&value), false),
+            _ => stamp(now.max(r.map_or(0, |e| e.t.0 + 1)), Some(&value), true),
+        };
+        stamps.insert(k.to_owned(), s);
+    }
+    changed
 }
 
 /// A synced key's `[changed (ms), fingerprint of its value, waiting to go up]` (`localStorage.accountSync`).
@@ -389,10 +524,10 @@ pub(crate) fn apply(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, first:
             stamps.insert(k.clone(), stamp(e.t.0, v, false));
         }
     }
+    let lists = unite(st, stamps, remote, now);
     let v = |k: &str| remote.get(k).and_then(|e| e.v.as_deref());
-    let gone = gone_union(v("presetsGone"), st.get("presetsGone").as_deref());
     let rooms_gone = rooms_gone_union(v("roomsGone"), st.get("roomsGone").as_deref());
-    for &k in UNITED {
+    for &k in UNITED.iter().filter(|k| !LISTS.contains(k)) {
         let r = remote.get(k);
         let rv = r.and_then(|e| e.v.as_deref());
         let local = st.get(k);
@@ -404,10 +539,8 @@ pub(crate) fn apply(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, first:
             continue;
         }
         let value = match k {
-            "presetsGone" => serde_json::to_string(&gone).unwrap_or_default(),
             "roomsGone" => rooms_gone.clone(),
-            "rooms" => rooms_union(rv, local.as_deref(), &rooms_gone),
-            _ => list_union(rv, local.as_deref(), k == "scenes", &gone),
+            _ => rooms_union(rv, local.as_deref(), &rooms_gone),
         };
         put(k, Some(&value));
         let s = match r {
@@ -426,7 +559,7 @@ pub(crate) fn apply(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, first:
             }
         }
     }
-    changed
+    changed || lists
 }
 
 fn stamp(t: u64, v: Option<&str>, up: bool) -> Stamp {
@@ -447,22 +580,17 @@ pub(crate) fn scan(st: &impl Storage, stamps: &mut Stamps, now: u64) -> bool {
             continue;
         }
         let h = st.get(&k).as_deref().map(sync_hash);
-        // the racks are a backup: a computer that lost its copy never removes the account's, and takes it again
-        if k == "racks" && h.is_none() {
+        // a computer that lost its copy of a backup never removes the account's, and takes it again
+        if never_removed(&k) && h.is_none() {
             stamps.remove(&k);
             continue;
         }
         if stamps.get(&k).and_then(|s| s.hash.clone()) == h {
             continue;
         }
-        stamps.insert(
-            k,
-            Stamp {
-                t: now,
-                hash: h,
-                up: true,
-            },
-        );
+        // past the value it replaces, so a slow clock here still counts as newer
+        let t = now.max(stamps.get(&k).map_or(0, |s| s.t + 1));
+        stamps.insert(k, Stamp { t, hash: h, up: true });
         changed = true;
     }
     changed
@@ -475,6 +603,9 @@ pub(crate) fn waiting(st: &impl Storage, stamps: &Stamps) -> BTreeMap<String, Se
     for (k, s) in stamps.iter().filter(|(_, s)| s.up) {
         let secret = seal::is_secret(k);
         let v = st.get(k);
+        if v.is_none() && never_removed(k) {
+            continue;
+        }
         let v = match (&key, v, secret) {
             (Some(key), Some(v), true) => match seal::seal(key, k, &v) {
                 Some(sealed) => Some(sealed),
@@ -606,7 +737,7 @@ mod tests {
         let local = format!("[{},{}]", scene(S3), scene(S1));
         let gone = gone_union(Some(&format!(r#"["{S2}"]"#)), None);
         assert_eq!(
-            list_union(Some(&remote), Some(&local), true, &gone),
+            list_union(Some(&remote), Some(&local), None, None, true, &gone).0,
             format!("[{},{}]", scene(S1), scene(S3))
         );
     }
