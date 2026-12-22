@@ -7,6 +7,7 @@
   import { ui } from './page.svelte.js';
   import { dbText } from './db.js';
   import Sheet from './Sheet.svelte';
+  import { longpress } from './longpress.js';
   import Icon from './Icon.svelte';
 
   let { song } = $props();
@@ -192,7 +193,7 @@
         <li class="track" class:muted={t.mute} style:--tc={colorOfTrack(t, i)}>
           <div class="row">
             <div class="head">
-              <button class="track-row" aria-expanded={ui.phone ? undefined : !!shown[t.id]} aria-haspopup={ui.phone ? 'dialog' : undefined} onclick={() => (ui.phone ? (sheet = t.id) : (shown[t.id] = !shown[t.id]))}>
+              <button class="track-row" use:longpress={() => ui.phone && (sheet = t.id)} aria-expanded={ui.phone ? undefined : !!shown[t.id]} aria-haspopup={ui.phone ? 'dialog' : undefined} onclick={() => (ui.phone ? (sheet = t.id) : (shown[t.id] = !shown[t.id]))}>
                 <span class="track-name">{t.name}</span>
                 <span class="hint">{t.by}{t.mute ? ' · muted' : ''} · {count(t)}</span>
               </button>

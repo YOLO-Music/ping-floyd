@@ -40,6 +40,6 @@
 <style>
   .emoji-grid { display: flex; flex-wrap: wrap; gap: 2px; max-height: 40vh; overflow-y: auto; margin-top: 8px; }
   .tabs-row { margin-top: 8px; overflow-x: auto; flex-wrap: nowrap; }
-  .tabs-row .chip { white-space: nowrap; }
+  .tabs-row .chip { flex: none; white-space: nowrap; }
   .emoji { height: 28px; width: 28px; }
 </style>

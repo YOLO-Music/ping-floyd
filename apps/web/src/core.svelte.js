@@ -105,6 +105,15 @@ function onAccountVm(v) {
   resume = null;
 }
 
+// read them again (today's reload), into the room the sign-in started from; a sign-in still to finish keeps it
+function settingsCame() {
+  reloading = true;
+  if (signin.card) sessionStorage.card = JSON.stringify(signin.card);
+  if (resume) return;
+  if (sessionStorage.discordRejoin) sessionStorage.retry = sessionStorage.discordRejoin;
+  delete sessionStorage.discordRejoin;
+}
+
 function onAccount({ t, c }) {
   if (t === 'openDiscord') {
     sessionStorage.discordFlow = c.flow; // only this tab picks the sign-in up when Discord sends it back
@@ -117,17 +126,13 @@ function onAccount({ t, c }) {
   } else if (t === 'toast') {
     if (reloading) sessionStorage.notice = c;
     else notice(c);
-  } else if (t === 'settingsChanged') {
-    // read them again (today's reload), into the room the sign-in started from; a sign-in still to finish keeps it
-    reloading = true;
-    if (signin.card) sessionStorage.card = JSON.stringify(signin.card);
-    if (resume) return;
-    if (sessionStorage.discordRejoin) sessionStorage.retry = sessionStorage.discordRejoin;
-    delete sessionStorage.discordRejoin;
-  }
+  } else if (t === 'settingsChanged') settingsCame();
   else if (t === 'askAddRooms') signin.ask = 'addRooms';
   else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay);
-  else if (t === 'recovery') signin.recovery = c.code;
+  else if (t === 'recovery') {
+    signin.recovery = c.code; // the reload waits for I saved it
+    if (c.reload) settingsCame();
+  }
   else if (t === 'signedOut') signin.dialog = null;
 }
 
@@ -304,7 +309,7 @@ export function setMix(patch) {
   Object.assign(mixer, patch);
   for (const [k, v] of Object.entries(patch)) if (['gate', 'protect', 'send', 'noise'].includes(k)) put(k, v ? 'on' : 'off'); else if (['pan', 'threshold'].includes(k)) put(k, v);
   chain.set({ pan: mixer.pan, gate: mixer.gate, threshold: mixer.threshold, protect: mixer.protect, listen: mixer.listen, solo: mixer.solo, send: mixer.send });
-  if ('noise' in patch) app.setNoise(mixer.noise).then(() => chain.sync(), (e) => notice(`Microphone: ${e?.message || e}`));
+  if ('noise' in patch) app.setNoise(mixer.noise).then(() => (watchMic(), chain.sync()), (e) => notice(`Microphone: ${e?.message || e}`));
 }
 /** The mic's RMS now, 0 to 1, after the gain (what the auto level rides). */
 export const micRms = () => chain.level().rms;
