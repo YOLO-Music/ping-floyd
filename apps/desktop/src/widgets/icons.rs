@@ -49,6 +49,7 @@ icons!(
     "ellipsis",
     "file",
     "file-audio",
+    "grip-vertical",
     "flask-conical",
     "forward",
     "guitar",

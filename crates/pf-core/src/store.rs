@@ -24,6 +24,9 @@ use crate::vm::{
 
 /// How long a friend missing after our reconnect stays on the roster (as `GHOST_MS` today).
 const GHOST: Duration = Duration::from_secs(20);
+
+/// How long a room may take to show us in a jam voice we joined (today's 5 s).
+const JAM_VOICE: Duration = Duration::from_secs(5);
 /// A quiet connection isn't dropped as idle.
 const PING: Duration = Duration::from_secs(30);
 /// Where a chat file ask's `req` counts from: far above the jam room's, which counts the same socket's `jamTicket`s.
@@ -110,6 +113,8 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         people: PeopleVm::default(),
         link: Link::Down,
         ghost_timer: None,
+        voice_back: None,
+        jam_voice_timer: None,
         deadlines: Vec::new(),
         typing: Vec::new(),
         read_out: BTreeMap::new(),
@@ -231,6 +236,10 @@ struct Store<S, C, I, R> {
     people: PeopleVm,
     link: Link,
     ghost_timer: Option<Sleep>,
+    /// The voice channel we were in before a song's jam voice.
+    voice_back: Option<String>,
+    /// When a jam voice we joined must show us in the roster.
+    jam_voice_timer: Option<Sleep>,
     /// One per message awaiting its echo, by nonce.
     deadlines: Vec<(String, Sleep)>,
     /// Messages shown as pending or not sent, by nonce.
@@ -426,6 +435,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     self.ghosts.clear();
                     self.paint_people();
                     self.paint_dms();
+                }
+                () = async { match &mut self.jam_voice_timer { Some(t) => t.await, None => std::future::pending().await } } => {
+                    self.jam_voice_timer = None;
+                    self.jam_voice_due();
                 }
                 () = async { match &mut self.read_timer { Some(t) => t.await, None => std::future::pending().await } } => {
                     // the throttle is over: send what waited, and wait again only if something did
@@ -726,12 +739,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Command::Gifs { q, pos } => self.gifs(q, pos),
             Command::Preview { url } => self.preview(&url),
             Command::Typing { channel } => self.send(&ClientMsg::Typing { channel }),
-            Command::SetVoice(channel) => {
-                self.voice.clone_from(&channel);
-                self.send_voice(None);
-                let fx = self.jam.voice_asked(channel, self.clock.now_ms());
-                self.jam_effects(fx);
-            }
+            Command::SetVoice(channel) => self.set_voice(channel),
+            Command::LeaveJamVoice => self.leave_jam_voice(),
             Command::SetMic { muted, deafened } => {
                 let (was_muted, was_deafened) = self.mic.replace((muted, deafened)).unwrap_or_default();
                 // your own Mute or Unmute now: a take's end doesn't undo it. Deafen alone leaves the take's mute to
@@ -843,6 +852,50 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.sent_profile = profile_json(Some(&profile));
         self.profile_at = self.clock.now_ms();
         self.send(&ClientMsg::Profile { profile });
+    }
+
+    /// Into a voice channel, or out of voice.
+    fn set_voice(&mut self, channel: Option<String>) {
+        let jam = |v: &Option<String>| v.as_deref().is_some_and(|v| v.starts_with("jam:"));
+        self.jam_voice_timer = None;
+        if !jam(&channel) {
+            self.voice_back = None;
+        } else if self.voice != channel {
+            if !jam(&self.voice) {
+                self.voice_back.clone_from(&self.voice);
+            }
+            // an older room server ignores a jam voice: its roster never has us there
+            self.jam_voice_timer = Some(Box::pin(self.clock.sleep(JAM_VOICE)));
+        }
+        self.voice.clone_from(&channel);
+        self.send_voice(None);
+        let fx = self.jam.voice_asked(channel, self.clock.now_ms());
+        self.jam_effects(fx);
+    }
+
+    fn leave_jam_voice(&mut self) {
+        let back = self.voice_back.take();
+        self.set_voice(back.filter(|b| self.room.voice_channels.contains(b)));
+    }
+
+    /// `JAM_VOICE` after joining a song's jam voice: a room that hasn't put us there never will.
+    fn jam_voice_due(&mut self) {
+        let there = (self.raw.iter())
+            .find(|m| Some(&m.id) == self.room.me.as_ref())
+            .is_some_and(|m| matches!(&m.voice, Voice::In(c) if Some(c) == self.voice.as_ref()));
+        if !there && self.is_joined() {
+            self.leave_jam_voice();
+            self.event(Event::Notice("This room's server doesn't have jam voice yet.".into()));
+        }
+    }
+
+    /// The room's songs: ours deleted while we're in its jam voice puts us out of voice (the room has us out too, #1194).
+    fn jam_voice_kept(&mut self, jams: &[pf_proto::JamListItem]) {
+        let song = self.voice.as_deref().and_then(|v| v.strip_prefix("jam:"));
+        if song.is_some_and(|s| !jams.iter().any(|j| j.id.0 == s)) {
+            self.set_voice(None);
+            self.event(Event::Notice("The song was deleted, so you left its jam voice.".into()));
+        }
     }
 
     fn send_voice(&mut self, click: Option<pf_proto::ClickState>) {
@@ -1422,6 +1475,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.link = Link::Down;
         self.file_asks.clear();
         self.ghost_timer = None;
+        self.voice_back = None;
+        self.jam_voice_timer = None;
         self.deadlines.clear();
         self.typing.clear();
         self.outgoing.clear();
@@ -1753,6 +1808,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                         .any(|j| c.name.strip_prefix("jam:") == Some(j.id.0.as_str()))
                 });
                 self.jam_watch.list(&jams);
+                self.jam_voice_kept(&jams);
                 self.jam.list(jams);
             }
             ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
@@ -1944,6 +2000,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             .jam
             .welcome(id.clone(), &name, &room, f.jams.clone(), self.clock.now_ms());
         self.jam_effects(fx);
+        self.jam_voice_kept(&f.jams);
         self.resume = f.resume.map(|secret| Resume { id, secret });
         self.room.lite = false;
         self.room.open = f.open == Some(true);

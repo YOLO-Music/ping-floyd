@@ -278,6 +278,8 @@ pub(crate) struct TestInstance {
     class: String,
     latency: u32,
     asked: bool,
+    /// The "model" is in.
+    ready: bool,
     loaded: std::time::Instant,
 }
 
@@ -296,7 +298,9 @@ impl TestInstance {
                 }
             }
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
-            "abort" | "echo" | "latency" | "hiss" | "late" | "fails" | "hang-audio" | "hang-editor" | "modal" => {}
+            "slower-load" => std::thread::sleep(std::time::Duration::from_millis(2_500)),
+            "abort" | "echo" | "latency" | "hiss" | "late" | "model" | "restless" | "fails" | "hang-audio"
+            | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -307,6 +311,7 @@ impl TestInstance {
             class: class.into(),
             latency,
             asked: false,
+            ready: false,
             loaded: std::time::Instant::now(),
         })
     }
@@ -325,7 +330,8 @@ impl Instance for TestInstance {
             }),
             class => Box::new(TestPass {
                 latency: self.latency as usize,
-                slow: class == "late" && self.latency == 0,
+                slow: (class == "late" && self.latency == 0) || (class == "model" && !self.ready),
+                silent: class == "model" && !self.ready,
                 _token: token,
             }),
         })
@@ -339,6 +345,14 @@ impl Instance for TestInstance {
         // a model that takes longer to load than an Export waits: its latency comes once the render runs
         if self.class == "late" && self.latency == 0 && self.loaded.elapsed().as_millis() > 1_200 {
             self.latency = 64;
+            return true;
+        }
+        // the same, but only its sound changes; and one that never settles
+        if self.class == "model" && !self.ready && self.loaded.elapsed().as_millis() > 1_200 {
+            self.ready = true;
+            return true;
+        }
+        if self.class == "restless" {
             return true;
         }
         std::mem::take(&mut self.asked)
@@ -375,13 +389,18 @@ struct TestPass {
     latency: usize,
     /// Takes its time over each block.
     slow: bool,
+    /// Its model isn't in yet.
+    silent: bool,
     _token: Arc<()>,
 }
 
 impl Insert for TestPass {
-    fn process(&mut self, _audio: &mut Planar<'_>) {
+    fn process(&mut self, audio: &mut Planar<'_>) {
         if self.slow {
             std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if self.silent {
+            audio.channels_mut().for_each(|c| c.fill(0.0));
         }
     }
 

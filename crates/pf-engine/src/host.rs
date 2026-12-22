@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{
-    AtomicBool, AtomicUsize,
+    AtomicBool, AtomicU32, AtomicUsize,
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, mpsc};
@@ -128,6 +128,8 @@ struct Host {
     measuring: bool,
     /// The track bus's Send and its delay, shared with each callback.
     track_send: Arc<TrackSend>,
+    /// The jam song's level (f32 bits), shared with each callback.
+    song_out: Arc<AtomicU32>,
     /// The open asked last (`Open` or `OpenInput`), for a driver reset to reopen it.
     opening: Option<Request>,
     /// The app's requests: an open that blocks looks for a close or another open sent meanwhile.
@@ -251,6 +253,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         opening: None,
         probe: Arc::default(),
         track_send: Arc::default(),
+        song_out: Arc::new(AtomicU32::new(1f32.to_bits())),
         measuring: false,
         rx: Rc::clone(&rx),
         cuts: Vec::new(),
@@ -314,6 +317,7 @@ impl Host {
                     | Request::Monitor { .. }
                     | Request::Protect { .. }
                     | Request::TrackSend { .. }
+                    | Request::SongOut { .. }
                     | Request::Direct { .. }
                     | Request::JamSong { .. }
                     | Request::JamPlay { .. }
@@ -386,6 +390,10 @@ impl Host {
                 self.send(Command::Protect { on });
             }
             Request::TrackSend { on } => self.track_send.on.store(on, Relaxed),
+            Request::SongOut { gain } => {
+                let gain = if gain.is_finite() { gain.clamp(0.0, 2.0) } else { 1.0 };
+                self.song_out.store(gain.to_bits(), Relaxed);
+            }
             Request::Direct { on } => {
                 self.direct = on;
                 self.send(Command::Direct { on });
@@ -612,7 +620,9 @@ impl Host {
                 .flatten()
                 .and_then(|id| endpoints.iter().find(|d| d.id.0 == id));
             let label = default.map_or(input.label.as_str(), |d| &d.name);
-            policy::device_for(label, &asio, &endpoints, &others)
+            // the default's is the one it is now, whatever the app listed
+            let id = default.map_or(input.id.as_str(), |d| &d.id.0);
+            policy::device_for(label, id, &asio, &endpoints, &others)
         };
         let (device, api, kind) = match picked {
             Some(Pick::Asio(d)) => (d.clone(), Api::Asio, BackendKind::Asio),
@@ -677,7 +687,7 @@ impl Host {
         let mut plugs = None;
         let opened = {
             let (shared, first_output, probe, jam) = (&self.shared, &self.first_output, &self.probe, &self.jam);
-            let track_send = &self.track_send;
+            let (track_send, song_out) = (&self.track_send, &self.song_out);
             let backing = &mut self.backing;
             let mut make = || -> Box<dyn AudioCallback> {
                 let (engine, mut c) = Engine::new();
@@ -696,7 +706,8 @@ impl Host {
                 .with_jam(player)
                 .with_racks(racks)
                 .with_backing(backing.player(shared))
-                .with_track_send(Arc::clone(track_send));
+                .with_track_send(Arc::clone(track_send))
+                .with_song_out(Arc::clone(song_out));
                 let (edge, p) = edge::edge(Box::new(callback));
                 plugs = Some(p);
                 Box::new(edge)
@@ -1518,11 +1529,15 @@ impl Host {
     }
 
     fn fail(&mut self, what: &str, at: Option<(usize, usize)>, reason: String) {
+        let uid = match &self.opening {
+            Some(Request::OpenInput { input }) if what == "open" => Some(input.label.clone()),
+            _ => None,
+        };
         self.emit(&EngineEvent::Failed {
             what: what.into(),
             at,
             reason,
-            uid: None,
+            uid,
         });
     }
 
@@ -1539,9 +1554,10 @@ impl Host {
 
 /// Mute and Send off, taken straight from the pipe to the running strips: the main thread may be loading a plug-in for
 /// seconds, and someone who has just muted isn't heard meanwhile. A strip that goes on in the next layout keeps its
-/// [`Cut`], so a mute meant for that layout silences it in this one too.
+/// [`Cut`], so a mute meant for that layout silences it in this one too; one that's gone from it is off at once.
 struct Mutes {
-    strips: Vec<(StripSpec, Cut)>,
+    /// Each strip's id ([`StripSpec::id`]).
+    strips: Vec<(u32, Cut)>,
     layouts: mpsc::Sender<Vec<Cut>>,
 }
 
@@ -1562,28 +1578,15 @@ impl Mutes {
                 }
             }
             Request::Strips { strips } => {
-                let mut old: Vec<_> = std::mem::take(&mut self.strips).into_iter().map(Some).collect();
-                let mut cuts: Vec<Option<Cut>> = vec![None; strips.len()];
-                // the same strip: its place and its plug-ins, as [`Host::set_strips`], then its input
-                for (anywhere, rack) in [(false, true), (true, true), (false, false), (true, false)] {
-                    for (i, (new, cut)) in strips
-                        .iter()
-                        .zip(&mut cuts)
-                        .enumerate()
-                        .filter(|(_, (_, c))| c.is_none())
-                    {
-                        let same = |o: &StripSpec| o.input == new.input && (!rack || same_rack(o, new));
-                        let found = old.iter_mut().enumerate().find_map(|(j, o)| {
-                            ((anywhere || j == i) && o.as_ref().is_some_and(|(o, _)| same(o))).then(|| o.take())?
-                        });
-                        *cut = found.map(|(_, cut)| cut);
-                    }
-                }
-                self.strips = (strips.iter().cloned())
-                    .zip(cuts.into_iter().map(Option::unwrap_or_default))
-                    .collect();
-                for (new, cut) in &self.strips {
+                let mut old = std::mem::take(&mut self.strips);
+                for new in strips {
+                    let was = old.iter().position(|(id, _)| *id == new.id);
+                    let cut = was.map_or_default(|j| old.remove(j).1);
                     cut.store(off(&new.mix), Relaxed);
+                    self.strips.push((new.id, cut));
+                }
+                for (_, cut) in old {
+                    cut.store(true, Relaxed);
                 }
                 let _ = (self.layouts).send(self.strips.iter().map(|(_, c)| Arc::clone(c)).collect());
             }
@@ -1862,6 +1865,7 @@ mod tests {
 
     fn strip(slots: Vec<Option<SlotSpec>>) -> StripSpec {
         StripSpec {
+            id: 0,
             input: InputSpec::Mono(0),
             mix: MixSpec::default(),
             slots,

@@ -52,11 +52,12 @@ impl Mixer {
         let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
         let inputs: Vec<_> = list.iter().filter(|d| d.inputs > 0).collect();
         for (a, b) in inputs.iter().flat_map(|a| inputs.iter().map(move |b| (a, b))) {
-            if a.id != b.id && unnumbered(&a.name) == unnumbered(&b.name) {
-                self.twins.insert((a.name.clone(), b.id.clone()));
+            if a.id != b.id && a.name == b.name {
+                self.twins.insert(a.id.clone());
             }
         }
         self.devices = Some(list);
+        self.keep_ids(st);
         self.aux_back(st);
         // one unplugged, or back
         let now = self.strips.iter().map(|s| self.engine_strip(s).input);
@@ -164,12 +165,37 @@ impl Mixer {
         }
     }
 
+    /// A strip whose device was found by its name (moved to another port, or saved by today's app) is saved on that
+    /// device's id from now on, so another strip saved on it never counts as someone else's.
+    fn keep_ids(&mut self, st: &impl Storage) {
+        let found: Vec<_> = (self.strips.iter())
+            .map(|s| {
+                let d = self
+                    .strip_device(s)
+                    .filter(|_| s.aux().is_none() && !follows_default(&s.input))?;
+                (d.id != s.input.id).then(|| d.id.clone())
+            })
+            .collect();
+        if found.iter().all(Option::is_none) {
+            return;
+        }
+        for (s, id) in self.strips.iter_mut().zip(found) {
+            s.input.id = id.unwrap_or_else(|| std::mem::take(&mut s.input.id));
+        }
+        self.save_inputs(st);
+    }
+
+    /// The devices friends can play on: as plugged in now, also while a take holds back what concerns the inputs.
+    fn outputs_now(&self) -> &[AudioDevice] {
+        self.held_list.as_deref().unwrap_or(self.listed())
+    }
+
     /// Where friends and Hear play when not on the device the strips run on: the device picked, while listed; else,
     /// for a device without an output pair (a built-in mic), the system's default output, else (a platform that
     /// can't say) the first listed one with a pair.
     pub(super) fn output_device(&self) -> Option<String> {
         let own = self.own_device()?.id.clone();
-        let list = self.listed();
+        let list = self.outputs_now();
         let picked =
             (self.output_pick.as_ref()).filter(|id| **id != own && list.iter().any(|d| d.id == **id && d.outputs > 0));
         if picked.is_some() {
@@ -200,7 +226,7 @@ impl Mixer {
             return vec![];
         };
         let elsewhere = self.output_device();
-        self.listed()
+        self.outputs_now()
             .iter()
             .filter(|d| if d.id == own.id { d.outputs >= 2 } else { d.outputs > 0 })
             .map(|d| {
@@ -258,21 +284,28 @@ impl Mixer {
         out
     }
 
-    /// The listed input device `id` or `label` names: by id, else by its name, else the only one named so but for the
-    /// number Windows gives a replugged one ("2- …", on a new id), unless it was connected beside the missing one.
+    /// The listed input device `id` or `label` names: by id, else the only one with its name, unless that one is known
+    /// to be another (a strip is saved on it, or it was connected beside one named the same). A replugged mic under
+    /// Windows' new number ("2- …") can't be told from a second one alike: the strip asks ([`Self::pick_mic`]).
     fn find_input(&self, id: &str, label: &str) -> Option<&AudioDevice> {
-        let inputs = || self.listed().iter().filter(|d| d.inputs > 0 && !d.name.is_empty());
-        let exact = || inputs().filter(|d| names(label, &d.name)).max_by_key(|d| d.name.len());
-        let again = || {
-            let bare = unnumbered(label);
-            let mut like = inputs().filter(|d| names(&bare, &unnumbered(&d.name)));
-            let beside = |d: &AudioDevice| (self.twins.iter()).any(|(name, id)| *id == d.id && names(label, name));
-            like.next().filter(|d| like.next().is_none() && !beside(d))
-        };
-        (self.listed().iter())
-            .find(|d| d.inputs > 0 && !id.is_empty() && d.id == id)
-            .or_else(exact)
-            .or_else(again)
+        let by_id = (self.listed().iter()).find(|d| d.inputs > 0 && !id.is_empty() && d.id == id);
+        by_id.or_else(|| {
+            let named =
+                || (self.listed().iter()).filter(|d| d.inputs > 0 && !d.name.is_empty() && names(label, &d.name));
+            let most = named().map(|d| d.name.len()).max()?;
+            let mut like = named().filter(|d| d.name.len() == most);
+            let another = |d: &AudioDevice| {
+                self.twins.contains(&d.id) || (self.strips.iter()).any(|s| s.aux().is_none() && s.input.id == d.id)
+            };
+            like.next().filter(|d| like.next().is_none() && !another(d))
+        })
+    }
+
+    /// Its mic isn't found, but one alike is there: which it is, only the user knows.
+    pub(super) fn pick_mic(&self, s: &super::Strip) -> bool {
+        let label = unnumbered(s.input.label.as_deref().unwrap_or_default());
+        self.missing(s)
+            && (self.listed().iter()).any(|d| d.inputs > 0 && !d.name.is_empty() && names(&label, &unnumbered(&d.name)))
     }
 
     /// The listed device a strip on a device asks for.
@@ -353,7 +386,9 @@ impl Mixer {
     /// driver's, so only a listed one), else the one the lead strip asks for, by id, then by name.
     pub(super) fn current_device(&self) -> Option<&AudioDevice> {
         let list = self.listed();
-        let by_name = |n: &str| list.iter().find(|d| d.name == n);
+        // of two named alike, the lead's
+        let by_name =
+            |n: &str| (self.lead_device().filter(|d| d.name == n)).or_else(|| list.iter().find(|d| d.name == n));
         self.device
             .name
             .as_deref()
@@ -370,7 +405,7 @@ impl Mixer {
     /// The outputs of the device friends play on when it isn't the strips' ([`Self::output_device`]).
     fn outputs_elsewhere(&self) -> u16 {
         let on = self.output_device();
-        (self.listed().iter().find(|d| Some(&d.id) == on.as_ref())).map_or(0, |d| d.outputs.min(CHANNELS))
+        (self.outputs_now().iter().find(|d| Some(&d.id) == on.as_ref())).map_or(0, |d| d.outputs.min(CHANNELS))
     }
 
     /// The pair friends and Hear play on there: the one picked while it has it, else Out 1 + 2.

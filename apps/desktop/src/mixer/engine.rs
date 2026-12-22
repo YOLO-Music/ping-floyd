@@ -83,6 +83,7 @@ fn slot(s: &EngineSlot, found: &BTreeMap<String, Found>) -> Option<SlotSpec> {
 
 fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
     StripSpec {
+        id: s.id,
         input: match s.input {
             EngineInput::Mono(c) => InputSpec::Mono(usize::from(c)),
             EngineInput::Stereo(c) => InputSpec::Stereo(usize::from(c)),
@@ -109,6 +110,7 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
 fn pick(o: &EngineOpen, backend: BackendKind) -> InputPick {
     InputPick {
         label: o.label.clone(),
+        id: o.id.clone(),
         others: o.others.clone(),
         backend,
         output: None,
@@ -179,6 +181,7 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
         EngineChange::Close => Request::Close,
         EngineChange::Direct(on) => Request::Direct { on: *on },
         EngineChange::TrackSend { on } => Request::TrackSend { on: *on },
+        EngineChange::SongOut { gain } => Request::SongOut { gain: *gain },
         EngineChange::Aux { slot, source } => Request::Aux {
             slot: *slot,
             source: source.clone().map(|s| match s {
@@ -248,8 +251,8 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         Notice::Engine(EngineEvent::Picked { device, path, refused }) => {
             Some(MixerCommand::Picked { device, path, refused })
         }
-        Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "open" => {
-            Some(MixerCommand::DeviceProblem(reason))
+        Notice::Engine(EngineEvent::Failed { what, reason, uid, .. }) if what == "open" => {
+            Some(MixerCommand::OpenFailed { label: uid, reason })
         }
         Notice::Engine(EngineEvent::Ended { reason }) => Some(MixerCommand::DeviceProblem(reason)),
         Notice::GaveUp => Some(MixerCommand::EngineDown(Some(
@@ -625,6 +628,7 @@ mod tests {
             mute: false,
         };
         let s = EngineStrip {
+            id: 7,
             input: EngineInput::Mono(1),
             mix,
             instrument: true,
@@ -709,6 +713,7 @@ mod tests {
     fn the_device_opens_through_the_engines_pick_on_the_backend_asked() {
         let open = EngineChange::Open(EngineOpen {
             label: "Line (Focusrite USB Audio)".into(),
+            id: "in-2".into(),
             others: vec!["Yeti".into()],
             shared: false,
             inputs: 8,
@@ -729,6 +734,7 @@ mod tests {
             ("Line (Focusrite USB Audio)", BackendKind::Null, false, 48_000, 8)
         );
         assert_eq!(input.others, ["Yeti"]);
+        assert_eq!(input.id, "in-2");
         assert_eq!(
             to_request(&EngineChange::Close, &found(), BackendKind::Null),
             Some(Request::Close)

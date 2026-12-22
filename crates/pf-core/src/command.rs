@@ -178,6 +178,8 @@ pub enum Command {
     },
     /// Join a voice channel, or leave voice with `None`; calls follow the roster (`CallEvent::Peers`).
     SetVoice(Option<String>),
+    /// Leave a song's jam voice: back to the voice channel you came from, if it's still there, else out of voice.
+    LeaveJamVoice,
     /// Our mute and deafen, as friends see them.
     SetMic {
         muted: bool,

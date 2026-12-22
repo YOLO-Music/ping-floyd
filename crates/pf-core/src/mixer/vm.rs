@@ -101,6 +101,8 @@ pub struct StripVm {
     pub slots_shown: usize,
     /// One line under the strip: the hint for a cut built-in it holds.
     pub note: Option<String>,
+    /// Its mic isn't there, but one alike is: silent until the user picks which (its `note` says so).
+    pub pick_mic: bool,
     /// Its rack at a glance: `2 plug-ins · 3.1 ms` (the ones on, and the delay they add); `None` while empty.
     pub status: Option<String>,
     /// A lone plain mic: sent to friends as captured (the Direct chip).
@@ -218,6 +220,10 @@ pub struct MixerVm {
     pub engine_problem: Option<String>,
     /// Who the Song plays for (the Song strip's and the jam bar's pick).
     pub plays_for: super::PlaysFor,
+    /// The jam song's own volume, dB (−60 is −∞, at most +6), as text, and its Mute. Its level: `Client::jam().song_peak()`.
+    pub song_db: f32,
+    pub song_text: String,
+    pub song_muted: bool,
     /// "In sync (+N ms)", while the song plays Into the call: it goes that much later, in line with your playing.
     pub in_sync: Option<String>,
     /// Into the call needs a Low latency strip (the engine delays the song by its round trip).
@@ -388,6 +394,9 @@ impl Mixer {
             mute_the_call: self.mute_the_call(),
             engine_problem: self.engine_problem.clone(),
             plays_for: self.plays_for,
+            song_db: self.song.0,
+            song_text: db_text(self.song.0),
+            song_muted: self.song.1,
             in_sync: (self.track_delay.filter(|_| self.plays_for == super::PlaysFor::Call))
                 .map(|f| format!("In sync (+{:.0} ms)", f64::from(f) / 48.0)),
             can_play_call: self.strips.iter().any(super::Strip::low_latency),
@@ -584,6 +593,10 @@ impl Mixer {
                 _ if self.aux_of(s).is_some() => {
                     Some("Four apps, cables or other devices already play: remove one to hear this one".into())
                 }
+                _ if self.pick_mic(s) => Some(format!(
+                    "Can't tell which mic is {}: silent until you pick it",
+                    s.input.label.as_deref().unwrap_or_default()
+                )),
                 _ if self.missing(s) => Some(match s.input.label.as_deref().unwrap_or_default() {
                     "" => "No mic is plugged in: silent until one is".into(),
                     name => format!("{name} isn't plugged in: silent until it is, or pick another input"),
@@ -608,6 +621,7 @@ impl Mixer {
                     (n, _) => format!("{n} plug-ins · {ms:.1} ms"),
                 })
             },
+            pick_mic: self.pick_mic(s),
             direct: self.direct(),
             record_dry: s.input.app.is_none().then(|| s.input.rest.get("recordDry") == Some(&serde_json::Value::Bool(true))),
             device: self.device_vm(i),

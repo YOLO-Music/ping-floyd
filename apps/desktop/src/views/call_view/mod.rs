@@ -139,8 +139,8 @@ fn chip(text: &'static str) -> gpui::Div {
     div()
         .px_1()
         .rounded_sm()
-        .bg(rgb(RED))
-        .text_color(rgb(0x00ff_ffff))
+        .bg(rgb(crate::mixer::look::LED_AMBER))
+        .text_color(rgb(0x001b_1d20))
         .text_xs()
         .child(text)
 }
