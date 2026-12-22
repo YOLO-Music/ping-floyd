@@ -231,7 +231,7 @@
     <p class="hint">They get in without the password.</p>
     <ul class="rs-list">
       {#each room.grants as g (g.who)}
-        <li><span>{who(g)}<small class="hint">{g.by === 'password' ? 'joined with the password' : g.by === 'admin' ? 'admin' : 'invited'}, {new Date(g.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small></span><button class="icon" aria-label={`Remove access for ${who(g)}`} onclick={() => confirm(`Remove ${who(g)}'s access? They'll need the password or a new invite to come back.`, 'Remove access', () => access({ do: 'revoke', who: g.who }))}><Icon name="x" /></button></li>
+        <li class="grant"><span>{who(g)}<small class="hint">{g.by === 'password' ? 'joined with the password' : g.by === 'admin' ? 'admin' : 'invited'}, {new Date(g.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small></span><button class="icon" aria-label={`Remove access for ${who(g)}`} onclick={() => confirm(`Remove ${who(g)}'s access? They'll need the password or a new invite to come back.`, 'Remove access', () => access({ do: 'revoke', who: g.who }))}><Icon name="x" /></button></li>
       {:else}{#if room.invites}<li class="empty">Nobody yet.</li>{/if}{/each}
     </ul>
     <div class="chips-row"><button class="chip" onclick={() => confirm("Remove everyone's access? They'll need the password or a new invite, and open invite links stop working.", 'Remove access', () => access({ do: 'revokeall' }))}>Remove everyone's access</button></div>
@@ -297,6 +297,8 @@
   .rs-list li > span:first-child { display: inline-flex; flex: 1; min-width: 8em; flex-wrap: wrap; align-items: center; gap: 6px; }
   .rs-list li > :last-child:not(:first-child) { flex: none; margin-left: auto; }
   .rs-list .chips-row { padding: 0; }
+  .rs-list .grant > span { flex-direction: column; align-items: flex-start; gap: 0; }
+  .grant small { padding: 0; }
   .rs-form { display: grid; gap: 8px; padding: 8px; }
   .rs-pad { padding: 0 8px; }
   .sections button { justify-content: space-between; }
