@@ -1,47 +1,64 @@
-//! FLAC files (a take's upload), 24-bit as pf-host writes them. Our own encoder from the format's public description
+//! FLAC files (a take's upload), 24-bit as pf-host writes them, or 16-bit with dither (a bounce, about half the size). Our own encoder from the format's public description
 //! (RFC 9639): 4096-sample frames, each channel a constant, verbatim or fixed-predictor subframe (the smallest), its
 //! residual Rice-coded in up to 16 partitions. No MD5 (0: "not computed", which the format allows).
 // shortcut: no LPC or stereo decorrelation (~10% bigger than `flac -5` on music); upgrade if takes' uploads get slow.
 // flacenc (Apache-2.0) was tried first: at 24 bits it wrote frames bigger than verbatim, and a 33 MB broken last frame.
 use crate::Error;
 use crate::error::check_channels;
-use crate::wav::js_round;
+use crate::wav::{Depth, js_round};
 
 const BLOCK: usize = 4096;
-const BITS: u32 = 24;
 
 /// A whole 24-bit FLAC of 1 or 2 channels at `rate` Hz: samples clamped to ±1 (NaN as 0) and rounded, as the 24-bit WAV.
 pub fn flac_bytes<C: AsRef<[f32]>>(channels: &[C], rate: u32) -> Result<Vec<u8>, Error> {
+    whole(channels, rate, Depth::Int24, &mut || 0.0)
+}
+
+/// [`flac_bytes`] at 16 bits, with the 16-bit WAV's dither (`rand`: [`crate::dither`]).
+pub fn flac_bytes_16<C: AsRef<[f32]>>(
+    channels: &[C],
+    rate: u32,
+    rand: &mut dyn FnMut() -> f64,
+) -> Result<Vec<u8>, Error> {
+    whole(channels, rate, Depth::Int16, rand)
+}
+
+fn whole<C: AsRef<[f32]>>(
+    channels: &[C],
+    rate: u32,
+    depth: Depth,
+    rand: &mut dyn FnMut() -> f64,
+) -> Result<Vec<u8>, Error> {
     let n = check_channels(channels)?;
     if !(1..1 << 20).contains(&rate) || n as u64 >= 1 << 36 {
         return Err(Error::Unsupported("FLAC rate or length"));
     }
     let mut w = Bits::default();
     w.out.reserve(n * channels.len() * 2); // ~2 of a sample's 3 bytes
-    head(&mut w, rate, channels.len(), n as u64);
+    head(&mut w, rate, channels.len(), n as u64, depth);
     for (f, at) in (0..n).step_by(BLOCK).enumerate() {
-        frame(&mut w, channels, f as u64, at..n.min(at + BLOCK), rate);
+        frame(&mut w, channels, f as u64, at..n.min(at + BLOCK), rate, (depth, rand));
     }
     Ok(w.out)
 }
 
 /// "fLaC" and STREAMINFO for `n` samples (0: not known, which decoders read to the end).
-fn head(w: &mut Bits, rate: u32, channels: usize, n: u64) {
+fn head(w: &mut Bits, rate: u32, channels: usize, n: u64, depth: Depth) {
     w.out.extend_from_slice(b"fLaC");
     w.put(1 << 7, 8); // the last metadata block, STREAMINFO
     w.put(34, 24);
     w.put(BLOCK as u64, 16);
     w.put(BLOCK as u64, 16);
     w.put(0, 48); // frame sizes unknown
-    w.out.extend_from_slice(&info(rate, channels, n));
+    w.out.extend_from_slice(&info(rate, channels, n, depth));
     w.put(0, 64);
     w.put(0, 64); // MD5 not computed
 }
 
 /// STREAMINFO's rate, channels, bits and length: the 8 bytes at [`FLAC_LENGTH_AT`].
-fn info(rate: u32, channels: usize, n: u64) -> [u8; 8] {
-    let v =
-        (u64::from(rate) << 44) | ((channels as u64 - 1) << 41) | (u64::from(BITS - 1) << 36) | (n & ((1 << 36) - 1));
+fn info(rate: u32, channels: usize, n: u64, depth: Depth) -> [u8; 8] {
+    let bits = u64::from(depth.bits());
+    let v = (u64::from(rate) << 44) | ((channels as u64 - 1) << 41) | ((bits - 1) << 36) | (n & ((1 << 36) - 1));
     v.to_be_bytes()
 }
 
@@ -84,7 +101,7 @@ impl FlacStream {
     /// The file's first bytes.
     pub fn head(&self) -> Vec<u8> {
         let mut w = Bits::default();
-        head(&mut w, self.rate, self.held.len(), 0);
+        head(&mut w, self.rate, self.held.len(), 0, Depth::Int24);
         w.out
     }
 
@@ -117,12 +134,19 @@ impl FlacStream {
 
     /// The 8 bytes to write at [`FLAC_LENGTH_AT`] for the frames given so far.
     pub fn length(&self) -> [u8; 8] {
-        info(self.rate, self.held.len(), self.total)
+        info(self.rate, self.held.len(), self.total, Depth::Int24)
     }
 
     fn frame(&mut self, w: &mut Bits) {
         let len = self.held[0].len();
-        frame(w, &self.held, self.frames, 0..len, self.rate);
+        frame(
+            w,
+            &self.held,
+            self.frames,
+            0..len,
+            self.rate,
+            (Depth::Int24, &mut || 0.0),
+        );
         self.frames += 1;
         self.total += len as u64;
         for h in &mut self.held {
@@ -131,8 +155,16 @@ impl FlacStream {
     }
 }
 
-/// One frame of `range`, each channel's block converted to 24-bit here (not the whole input at once).
-fn frame<C: AsRef<[f32]>>(w: &mut Bits, channels: &[C], number: u64, range: std::ops::Range<usize>, rate: u32) {
+/// One frame of `range`, each channel's block converted to `depth` here (not the whole input at once); its dither from
+/// `rand`.
+fn frame<C: AsRef<[f32]>>(
+    w: &mut Bits,
+    channels: &[C],
+    number: u64,
+    range: std::ops::Range<usize>,
+    rate: u32,
+    (depth, rand): (Depth, &mut dyn FnMut() -> f64),
+) {
     let start = w.out.len();
     let len = range.len();
     w.put(0xFFF8, 16); // sync, reserved, fixed block size
@@ -151,7 +183,11 @@ fn frame<C: AsRef<[f32]>>(w: &mut Bits, channels: &[C], number: u64, range: std:
         4,
     );
     w.put(channels.len() as u64 - 1, 4); // independent channels
-    w.put(0b110 << 1, 4); // 24 bits, reserved
+    let size_code = match depth {
+        Depth::Int16 => 0b100,
+        Depth::Int24 => 0b110,
+    };
+    w.put(size_code << 1, 4); // and a reserved bit
     for b in utf8(number) {
         w.put(u64::from(b), 8);
     }
@@ -162,39 +198,41 @@ fn frame<C: AsRef<[f32]>>(w: &mut Bits, channels: &[C], number: u64, range: std:
     }
     let crc = crc8(&w.out[start..]);
     w.put(u64::from(crc), 8);
-    let top = f64::from((1 << 23) - 1);
+    let top = f64::from((1 << (depth.bits() - 1)) - 1);
     let mut x = Vec::with_capacity(len);
     for ch in channels {
         x.clear();
         x.extend(ch.as_ref()[range.clone()].iter().map(|&v| {
-            if v.is_nan() {
-                0
+            let x = if v.is_nan() {
+                0.0
             } else {
-                js_round(f64::from(v.clamp(-1.0, 1.0)) * top) as i32
-            }
+                f64::from(v.clamp(-1.0, 1.0)) * top
+            };
+            let x = if depth == Depth::Int16 { x + rand() - rand() } else { x };
+            js_round(x).clamp(-top - 1.0, top) as i32 // the dither can pass full scale
         }));
-        subframe(w, &x);
+        subframe(w, &x, u32::from(depth.bits()));
     }
     w.align();
     let crc = crc16(&w.out[start..]);
     w.put(u64::from(crc), 16);
 }
 
-/// The smallest of constant, verbatim and fixed orders 0-4.
-fn subframe(w: &mut Bits, x: &[i32]) {
-    let sample = |w: &mut Bits, v: i32| w.put(i64::from(v) as u64, BITS);
+/// The smallest of constant, verbatim and fixed orders 0-4, for samples of `size` bits.
+fn subframe(w: &mut Bits, x: &[i32], size: u32) {
+    let sample = |w: &mut Bits, v: i32| w.put(i64::from(v) as u64, size);
     if x.iter().all(|&v| v == x[0]) {
         w.put(0, 8); // constant
         sample(w, x[0]);
         return;
     }
-    let verbatim = u64::from(BITS) * x.len() as u64;
+    let verbatim = u64::from(size) * x.len() as u64;
     let best = (0..=4usize)
         .filter(|&order| x.len() > order)
         .map(|order| {
             let u: Vec<u64> = (order..x.len()).map(|i| zigzag(residual(x, i, order))).collect();
             let rice = Rice::best(&u, x.len(), order);
-            (u64::from(BITS) * order as u64 + rice.bits, order, u, rice)
+            (u64::from(size) * order as u64 + rice.bits, order, u, rice)
         })
         .min_by_key(|(bits, ..)| *bits);
     match best {

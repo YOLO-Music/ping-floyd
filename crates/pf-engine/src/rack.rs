@@ -25,9 +25,17 @@ pub const MAX_TAIL: u64 = 480_000;
 const QUIET: u64 = 96_000;
 /// …silence being under −90 dBFS.
 const SILENT: f32 = 3.2e-5;
+/// Or the tail is a steady hiss (an amp's or a tape's): this many windows in a row, half a second each, alike…
+const STEADY: usize = 4;
+const WINDOW: u32 = 24_000;
+/// …within 1 dB, and all under −40 dBFS. It's cut where the hiss alone begins.
+const ALIKE: f64 = 1.12;
+const HISS: f64 = 0.01;
 /// How long the plug-ins get to finish loading in the background (an amp's model) before the first block.
 /// shortcut: a fixed time; one that loads longer renders its first blocks without its model.
 const SETTLE: Duration = Duration::from_secs(1);
+/// How often a rack is set up and run again because a plug-in's latency changed while it ran.
+const TURNS: usize = 3;
 /// Bytes of a frame.
 const FRAME: usize = 8;
 
@@ -65,7 +73,7 @@ impl Rack {
     /// already. Blocks until done, `Ok(None)` once `cancel` is set; the process is gone when this returns.
     pub fn render(
         &self,
-        audio: &[Vec<f32>; 2],
+        audio: [Vec<f32>; 2],
         tail: u64,
         dir: &Path,
         cancel: &AtomicBool,
@@ -84,7 +92,9 @@ impl Rack {
             }
         };
         clean();
-        let done = write_raw(&task.source, audio)
+        let wrote = write_raw(&task.source, &audio);
+        drop(audio); // it's in the file: a long track isn't held twice while the plug-ins run
+        let done = wrote
             .and_then(|()| std::fs::write(&told, serde_json::to_vec(&task)?))
             .map_err(|e| e.to_string())
             .and_then(|()| self.run(&told, &task.out, cancel))
@@ -117,18 +127,18 @@ impl Rack {
         }
         let mut child = command
             .spawn()
-            .map_err(|e| format!("the effects couldn't start ({e})"))?;
+            .map_err(|e| format!("the effects couldn't start ({}: {e})", self.program.0.display()))?;
         let _ = job.assign(&child);
         let end = loop {
             if cancel.load(Relaxed) {
                 break Ok(false);
             }
-            let ended = child.try_wait().map_or(true, |s| s.is_some());
+            let ended = child.try_wait().unwrap_or_default();
             if out.exists() {
                 break Ok(true); // whole (renamed): how its plug-ins unload doesn't matter
             }
-            if ended {
-                break Err(std::fs::read_to_string(err_path(out)).unwrap_or_else(|_| "a plug-in crashed".into()));
+            if let Some(status) = ended {
+                break Err(why(std::fs::read_to_string(err_path(out)).ok(), status.code()));
             }
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -136,6 +146,18 @@ impl Rack {
         let _ = child.wait();
         end
     }
+}
+
+/// Why the process ended with no output: `said`, else by its exit code. 1 is a failure it knew of ([`child`]) but
+/// couldn't write down; a crash ends otherwise.
+fn why(said: Option<String>, code: Option<i32>) -> String {
+    said.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        match code {
+            Some(1) => "its files couldn't be written: is the disk full?",
+            _ => "a plug-in crashed",
+        }
+        .into()
+    })
 }
 
 /// `<out>.part`, until it's whole.
@@ -190,20 +212,51 @@ pub(crate) fn child(told: &Path, test_inserts: bool) -> Result<(), Error> {
 
 fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
     let mut instances: Vec<Box<dyn Instance>> = Vec::new();
-    let mut chain = Vec::new();
     for slot in &task.slots {
-        let failed = |e: String| format!("{} won't load: {e}", slot.name);
-        let mut i = crate::host::load(&slot.insert, test_inserts).map_err(failed)?;
+        let mut i =
+            crate::host::load(&slot.insert, test_inserts).map_err(|e| format!("{} won't load: {e}", slot.name))?;
         i.offline();
-        chain.push(i.activate(Arc::new(())).map_err(failed)?);
         instances.push(i);
+    }
+    let mut last = None;
+    for _ in 0..TURNS {
+        let chain = set_up(&mut instances, &task.slots)?;
+        let latency: usize = chain.iter().map(|i| i.latency_frames()).sum();
+        if last.replace(latency) == Some(latency) {
+            break; // it asked, but nothing moved: what came out is in time
+        }
+        run_through(task, chain)?;
+        if let Some((_, slot)) = (instances.iter().zip(&task.slots)).find(|(i, _)| i.silenced_blocks() > 0) {
+            return Err(format!(
+                "{} stopped working partway, so part of it is silent",
+                slot.name
+            ));
+        }
+        // one whose latency changed after all (a model that loaded late): the whole file came out of time
+        let mut asked = false;
+        for i in &mut instances {
+            asked |= i.needs_reactivation(); // every one is asked: it clears its request
+        }
+        if !asked {
+            break;
+        }
+    }
+    std::fs::rename(part(&task.out), &task.out).map_err(|e| e.to_string())
+}
+
+/// Every plug-in's processor, once they had their time to load.
+fn set_up(instances: &mut [Box<dyn Instance>], slots: &[SlotSpec]) -> Result<Vec<Box<dyn Insert>>, String> {
+    let mut chain = Vec::new();
+    for (i, slot) in instances.iter_mut().zip(slots) {
+        let made = i.activate(Arc::new(()));
+        chain.push(made.map_err(|e| format!("{} won't start: {e}", slot.name))?);
     }
     let until = Instant::now() + SETTLE;
     while Instant::now() < until {
         os::pump_windows();
         std::thread::sleep(Duration::from_millis(5));
     }
-    for ((i, slot), insert) in instances.iter_mut().zip(&task.slots).zip(&mut chain) {
+    for ((i, slot), insert) in instances.iter_mut().zip(slots).zip(&mut chain) {
         if i.needs_reactivation() {
             // set up again, as live (its latency changed once it had loaded); its processor goes first
             *insert = Box::new(crate::insert::Silent);
@@ -212,16 +265,18 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
                 .map_err(|e| format!("{} won't start: {e}", slot.name))?;
         }
     }
+    Ok(chain)
+}
+
+/// The source through `chain`, into the output's `.part`.
+fn run_through(task: &Task, mut chain: Vec<Box<dyn Insert>>) -> Result<(), String> {
     let (source, out, tail) = (task.source.clone(), task.out.clone(), task.tail);
     let render = std::thread::spawn(move || -> std::io::Result<()> {
-        let to = part(&out);
-        let mut w = BufWriter::new(File::create(&to)?);
+        let mut w = BufWriter::new(File::create(part(&out))?);
         let keep = stream(&mut BufReader::new(File::open(source)?), &mut w, tail, &mut chain)?;
         drop(chain); // the processors before their instances
         let file = w.into_inner().map_err(std::io::IntoInnerError::into_error)?;
-        file.set_len(keep * FRAME as u64)?;
-        drop(file);
-        std::fs::rename(&to, &out)
+        file.set_len(keep * FRAME as u64)
     });
     while !render.is_finished() {
         os::pump_windows(); // a plug-in may wait for its main thread
@@ -242,6 +297,8 @@ fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box
     let (mut length, mut ended) = (0u64, false);
     // frames written, and those up to the last sound
     let (mut wrote, mut loud) = (0u64, 0u64);
+    // the tail's level in each of the last windows, and the one under way: its sum of squares and frames
+    let (mut levels, mut sum, mut frames) = ([f64::MAX; STEADY], 0.0f64, 0u32);
     loop {
         let mut got = 0;
         while !ended && got < bytes.len() {
@@ -253,6 +310,10 @@ fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box
         length += (got / FRAME) as u64;
         if ended && (wrote >= length + tail || wrote >= length.max(loud) + QUIET) {
             return Ok(loud.min(length + tail).max(length));
+        }
+        let (low, high) = levels.iter().fold((f64::MAX, 0f64), |(a, b), &x| (a.min(x), b.max(x)));
+        if high < HISS && high <= low * ALIKE {
+            return Ok((wrote - u64::from(frames) - STEADY as u64 * u64::from(WINDOW)).max(length));
         }
         bytes[got / FRAME * FRAME..].fill(0);
         let (l, r) = buf.split_at_mut(BLOCK);
@@ -274,6 +335,29 @@ fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box
             if l.abs().max(r.abs()) > SILENT {
                 loud = wrote;
             }
+            if ended && wrote > length {
+                sum += f64::from(l * l + r * r) / 2.0;
+                frames += 1;
+                if frames == WINDOW {
+                    levels.rotate_left(1);
+                    levels[STEADY - 1] = (sum / f64::from(WINDOW)).sqrt();
+                    (sum, frames) = (0.0, 0);
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::why;
+
+    #[test]
+    fn a_full_disk_is_no_plug_in_crash() {
+        assert_eq!(why(Some("Amp won't load".into()), Some(1)), "Amp won't load");
+        assert!(why(None, Some(1)).contains("disk full"));
+        assert!(why(Some(String::new()), Some(1)).contains("disk full"));
+        assert_eq!(why(None, Some(-1_073_740_791)), "a plug-in crashed");
+        assert_eq!(why(None, None), "a plug-in crashed");
     }
 }

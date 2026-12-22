@@ -101,7 +101,7 @@ jobs:
       - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
       - run: cargo build -p pf-desktop
 
   # pf-relay against today's app: server/parity.test.js on the relay backend, and a muted Electron pair joining a relay

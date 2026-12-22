@@ -19,7 +19,7 @@ mod wav;
 
 pub use decode::{Decoded, decode, decode_48k, decode_48k_file, decode_48k_max, decode_chunks};
 pub use error::Error;
-pub use flac::{FLAC_LENGTH_AT, FlacStream, flac_bytes, flac_length};
+pub use flac::{FLAC_LENGTH_AT, FlacStream, flac_bytes, flac_bytes_16, flac_length};
 pub use mixdown::{MAX, MixClip, MixTrack, RATE, mixdown};
 pub use mp3::{DECODER_DELAY, encode_mp3};
 pub use reader::Reader;

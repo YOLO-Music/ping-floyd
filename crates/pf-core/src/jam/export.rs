@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::js::{get, list, nan, num, or0, same, str_of, truthy};
 use super::pass::{Played, playable};
-use pf_files::{Depth, MixClip, MixTrack, RATE, clamp, dither, encode_mp3, flac_bytes, mixdown, wav_bytes};
+use pf_files::{Depth, MixClip, MixTrack, RATE, clamp, dither, encode_mp3, flac_bytes_16, mixdown, wav_bytes};
 
 pub use pf_files::MAX;
 
@@ -20,7 +20,7 @@ pub enum Format {
     Wav16,
     /// CBR at 128, 192, 256 or 320 kbps.
     Mp3(u32),
-    /// 24-bit, for a bounce to a new track.
+    /// 16-bit with TPDF dither, for a bounce to a new track: a song twice as long fits what the room takes.
     Flac,
 }
 
@@ -228,7 +228,7 @@ pub fn encode(
         Format::Wav24 => wav_bytes(&channels, Depth::Int24, RATE, &mut || 0.0)?,
         Format::Wav16 => wav_bytes(&channels, Depth::Int16, RATE, &mut dither())?,
         Format::Mp3(kbps) => encode_mp3(&channels, RATE, kbps, progress)?,
-        Format::Flac => flac_bytes(&channels, RATE)?,
+        Format::Flac => flac_bytes_16(&channels, RATE, &mut dither())?,
     };
     Ok((bytes, clipped))
 }

@@ -1,6 +1,9 @@
 //! A channel strip (ADR-030): input → trim → 15 insert slots → fader → pan, then Send (the call) and Listen
 //! (the monitor), Solo and Mute.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 use pf_dsp::{AutoLevel, Denoise, Fx, Gate, GateParams};
 
 use crate::meter::{StripMeter, Window};
@@ -183,6 +186,8 @@ pub struct Strip {
     pub(crate) instrument: bool,
     /// A jam track's rack ([`Strip::on_jam_track`]).
     pub(crate) jam: bool,
+    /// Off the call at once, whatever its mix says ([`Strip::with_cut`]).
+    cut: Arc<AtomicBool>,
     /// A mic strip's noise gate, after the trim and before the slots (today's place for it).
     gate: Option<Fx<Gate>>,
     /// A mic strip's Strong noise suppression (`RNNoise`), after the trim and before the gate.
@@ -222,6 +227,7 @@ impl Strip {
             carry: None,
             instrument: false,
             jam: false,
+            cut: Arc::default(),
             gate: None,
             denoise: None,
             auto: None,
@@ -233,6 +239,13 @@ impl Strip {
     #[must_use]
     pub fn with_mix(mut self, mix: Mix) -> Self {
         self.mix = mix;
+        self
+    }
+
+    /// While `cut` is set, friends don't hear it, whatever its mix says: a Mute that can't wait for the commands before it.
+    #[must_use]
+    pub fn with_cut(mut self, cut: Arc<AtomicBool>) -> Self {
+        self.cut = cut;
         self
     }
 
@@ -520,7 +533,7 @@ impl Strip {
         add(run.monitor[0].next(side[0] * heard, frames), l, ml);
         add(run.monitor[1].next(side[1] * heard, frames), r, mr);
 
-        let sent = on(mix.send && !mix.mute && !self.jam);
+        let sent = on(mix.send && !mix.mute && !self.jam && !self.cut.load(Relaxed));
         let (left, left_step) = run.call[0].next(side[0] * sent, frames);
         let (right, right_step) = run.call[1].next(side[1] * sent, frames);
         let (cl, cr) = call.split_at_mut(frames);
