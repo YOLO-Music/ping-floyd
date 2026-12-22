@@ -36,6 +36,7 @@ pub(super) fn harness_dir(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("pf-shell-test-{}-{name}", std::process::id()))
 }
 
+#[allow(clippy::too_many_lines)] // the shell's whole wiring, once
 pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harness {
     cx.executor().allow_parking(); // the core's and the engine's threads are real
     crate::platform::TEST_COPY.store(true, std::sync::atomic::Ordering::Relaxed); // no browser, no OS settings

@@ -96,7 +96,7 @@ impl Shell {
             _ => {}
         }
         if let Some(h) = self.voice_room.held.take() {
-            self.apart_over(h, cx);
+            self.apart_over(&h, cx);
         }
         if let Some(a) = now {
             self.apart_begins(a, cx);
@@ -159,7 +159,7 @@ impl Shell {
     }
 
     /// The room is on screen again, or the call left it: over, moved to the room on screen, or the room threw us out.
-    fn apart_over(&mut self, h: Held, cx: &mut Context<Self>) {
+    fn apart_over(&mut self, h: &Held, cx: &mut Context<Self>) {
         let key = room_id(&h.address);
         self.lite_let_go(&key);
         if !self.other_room(Some(&h.apart.url)) {

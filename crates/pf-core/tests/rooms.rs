@@ -30,6 +30,7 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(1)).await;
 }
 
+#[allow(clippy::unnecessary_wraps)] // as the events name it
 fn url(u: &str) -> Option<RoomUrl> {
     Some(RoomUrl(u.into()))
 }
@@ -252,7 +253,8 @@ async fn joining_voice_here_ends_the_call_there_first() {
     settle().await;
     calls(&mut r);
     settle().await;
-    (got(&mut a), got(&mut b));
+    got(&mut a);
+    got(&mut b);
     roster(&b, &[(2, "ann", json!("lounge")), (1, "cat", json!("lounge"))]);
     send(&r, Command::SetVoice(Some("lounge".into())));
     settle().await;

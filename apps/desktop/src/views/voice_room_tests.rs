@@ -28,6 +28,7 @@ fn person(id: u32, name: &str, me: bool, voice: Voice) -> PersonVm {
         emoji: None,
         presence: None,
         activity: None,
+        lite: false,
         ghost: false,
         pic: None,
         profile: None,
@@ -86,7 +87,7 @@ struct A {
     room: watch::Sender<RoomVm>,
     chat: watch::Sender<ChatVm>,
     people: watch::Sender<PeopleVm>,
-    _jam: watch::Sender<JamVm>,
+    jam: watch::Sender<JamVm>,
     commands: mpsc::UnboundedReceiver<Command>,
     mixer: mpsc::UnboundedReceiver<MixerCommand>,
 }
@@ -140,7 +141,7 @@ fn apart(name: &str, cx: &mut TestAppContext) -> (Harness, A) {
         })
         .0,
         people: watch::channel(people_a()).0,
-        _jam: watch::channel(JamVm::default()).0,
+        jam: watch::channel(JamVm::default()).0,
         commands: from_shell,
         mixer,
     };
@@ -150,7 +151,7 @@ fn apart(name: &str, cx: &mut TestAppContext) -> (Harness, A) {
         room: a.room.subscribe(),
         chat: a.chat.subscribe(),
         people: a.people.subscribe(),
-        jam: a._jam.subscribe(),
+        jam: a.jam.subscribe(),
     }));
     h.window
         .update(cx, |s, _, cx| {
@@ -217,7 +218,7 @@ fn a_take_is_asked_about_before_the_other_room_opens(cx: &mut TestAppContext) {
             assert!(s.confirm.is_some(), "the voice panel's way back asks too");
         })
         .unwrap();
-    assert!(joins(&sent(&mut h)).is_empty());
+    assert_eq!(joins(&sent(&mut h)), [] as [RoomUrl; 0]);
 }
 
 #[gpui::test]
@@ -308,7 +309,7 @@ fn a_kick_from_the_calls_room_ends_the_call_and_nothing_else(cx: &mut TestAppCon
     h.apart.send_replace(None);
     cx.run_until_parked();
     assert!(a.left_channel());
-    assert!(joins(&sent(&mut h)).is_empty());
+    assert_eq!(joins(&sent(&mut h)), [] as [RoomUrl; 0]);
     h.window
         .update(cx, |s, _, _| {
             assert_eq!(s.notice.as_deref(), Some("room-a: You were kicked."));
