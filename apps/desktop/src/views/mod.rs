@@ -803,8 +803,9 @@ impl Shell {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
-                if let Err(e) = self.saved.remember(&j.address, &j.password, &j.name, now) {
-                    self.not_saved("this room", &e);
+                match self.saved.remember(&j.address, &j.password, &j.name, now) {
+                    Ok(cut) => self.rooms_cut(pf_core::rooms_cut(&cut)),
+                    Err(e) => self.not_saved("this room", &e),
                 }
                 self.current = Some(j.address);
             }
@@ -817,9 +818,11 @@ impl Shell {
                 .current
                 .clone()
                 .or_else(|| self.joining.as_ref().map(|j| j.address.clone()))
-            && let Err(e) = self.saved.forget(&a)
         {
-            self.not_saved("your rooms", &e);
+            if let Err(e) = self.saved.forget(&a) {
+                self.not_saved("your rooms", &e);
+            }
+            self.acct.forgot(&a); // else the account's list brings it back
         }
         if matches!(v.phase, Phase::Idle | Phase::Failed(_) | Phase::Removed(_)) {
             self.left_voice();

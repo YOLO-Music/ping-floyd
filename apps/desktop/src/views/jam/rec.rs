@@ -342,6 +342,11 @@ impl JamView {
     }
 
     fn set_count_in(&mut self, bars: u32, cx: &mut Context<Self>) {
+        if self.song_count_in().is_some() {
+            self.status = Some("The song sets the count-in (Song settings).".into());
+            cx.notify();
+            return;
+        }
         self.rec.count_in = bars;
         self.rec_save();
         cx.notify();

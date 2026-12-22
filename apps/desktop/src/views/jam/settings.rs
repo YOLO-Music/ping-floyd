@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, anchored, deferred, div, rgb,
 };
 use pf_core::jam::state::JamCmd;
+use serde_json::{Value, json};
 
 use super::model::Song;
 use super::{Ask, JamView, btn, lcd, side, u};
@@ -12,6 +13,30 @@ use crate::mixer::look::{line, shadow};
 use crate::palette::pal;
 use crate::widgets::lamp::lamp;
 use crate::widgets::switch::switch;
+
+/// The keys the steppers walk; `m` (minor) is its own switch.
+const KEYS: [&str; 13] = ["", "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+
+/// `key` one step along [`KEYS`], staying major or minor; off the list (another app's text): from the start.
+fn key_step(key: &str, up: bool) -> String {
+    let root = key.strip_suffix('m').unwrap_or(key);
+    let at = KEYS.iter().position(|k| *k == root).unwrap_or(0);
+    let next = KEYS[(at + if up { 1 } else { KEYS.len() - 1 }) % KEYS.len()];
+    let minor = if key.ends_with('m') && !next.is_empty() {
+        "m"
+    } else {
+        ""
+    };
+    format!("{next}{minor}")
+}
+
+/// One choice of a row, as the count-in's.
+fn choice(id: (&'static str, usize), label: &'static str, tip: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    lamp(id, tip.to_owned(), label, on, pal().accent)
+        .flex_none()
+        .h(u(22.))
+        .px(u(8.))
+}
 
 fn heading(text: &'static str) -> gpui::Div {
     div()
@@ -36,6 +61,143 @@ impl JamView {
             self.send(JamCmd::Op(op));
         }
         cx.notify();
+    }
+
+    /// One of the song's settings (#629) as the room sent it.
+    fn song_setting(&self, field: &str) -> Option<&Value> {
+        self.src.as_ref()?.get(field)
+    }
+
+    /// The count-in the song sets for everyone.
+    pub(super) fn song_count_in(&self) -> Option<u32> {
+        self.song_setting("countIn")?.as_u64().map(|n| n.min(2) as u32)
+    }
+
+    /// Bars counted in before a take: the song's, else your own.
+    pub(super) fn count_in(&self) -> u32 {
+        self.song_count_in().unwrap_or(self.rec.count_in)
+    }
+
+    /// The song's default loop braces, while you have set none of your own.
+    pub(super) fn default_loop(&mut self) {
+        let bars = |k: &str| self.song_setting("loop")?.get(k)?.as_f64();
+        if self.cycle.is_none()
+            && let (Some(from), Some(to), Some(s)) = (bars("from"), bars("to"), &self.song)
+        {
+            self.cycle = Some((from * s.bar(), to * s.bar()));
+        }
+    }
+
+    fn edit_song(&mut self, field: &str, to: Value, cx: &mut Context<Self>) {
+        if !self.read_only() {
+            let mut op = json!({ "do": "edit" });
+            op[field] = to;
+            self.send(JamCmd::Op(op));
+        }
+        cx.notify();
+    }
+
+    fn settings_song(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let row = |label: &'static str| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(div().w(u(64.)).child(label))
+        };
+        let key = self
+            .song_setting("key")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let minor = key.ends_with('m');
+        let step = |id: &'static str, label: &'static str, tip: &'static str, to: String| {
+            btn(id, label, tip).on_click(cx.listener(move |s, _, _, cx| s.edit_song("key", json!(to), cx)))
+        };
+        let shown = if key.is_empty() { "—".to_owned() } else { key.clone() };
+        let other = match key.strip_suffix('m') {
+            Some(root) => root.to_owned(),
+            None if key.is_empty() => String::new(),
+            None => format!("{key}m"),
+        };
+        let keys = row("Key")
+            .child(step("jam-set-key-down", "−", "Key down", key_step(&key, false)))
+            .child(div().w(u(36.)).flex().justify_center().child(shown))
+            .child(step("jam-set-key-up", "+", "Key up", key_step(&key, true)))
+            .child(
+                choice(("jam-set-minor", 0), "Minor", "The key is minor", minor)
+                    .on_click(cx.listener(move |s, _, _, cx| s.edit_song("key", json!(other), cx))),
+            );
+        let now = self.song_count_in();
+        let mut count = row("Count-in");
+        for (i, (to, label, tip)) in [
+            (None, "Own", "Each person's own count-in"),
+            (Some(0), "Off", "No count-in, for everyone"),
+            (Some(1), "1 bar", "One bar counted in, for everyone"),
+            (Some(2), "2 bars", "Two bars counted in, for everyone"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            count = count.child(
+                choice(("jam-set-song-count", i), label, tip, now == to)
+                    .on_click(cx.listener(move |s, _, _, cx| s.edit_song("countIn", json!(to), cx))),
+            );
+        }
+        let bars = |k: &str| self.song_setting("loop").and_then(|l| l.get(k)).and_then(Value::as_u64);
+        let range = match (bars("from"), bars("to")) {
+            (Some(a), Some(b)) => format!("bars {}–{b}", a + 1),
+            _ => "none".to_owned(),
+        };
+        let looped = row("Loop")
+            .child(range)
+            .child(
+                btn("jam-set-loop", "Use mine", "Make your loop the song's default loop").on_click(cx.listener(
+                    |s, _, _, cx| {
+                        let span = s.cycle.zip(s.song.as_ref().map(|g| g.bar()));
+                        if let Some(((a, b), bar)) = span {
+                            let from = (a / bar).round().max(0.0) as u32;
+                            let to = ((b / bar).round() as u32).max(from + 1);
+                            s.edit_song("loop", json!({ "from": from, "to": to }), cx);
+                        } else {
+                            s.status = Some("Set a loop first: drag along the top of the ruler.".into());
+                            cx.notify();
+                        }
+                    },
+                )),
+            )
+            .child(
+                btn("jam-set-loop-clear", "Clear", "No default loop")
+                    .on_click(cx.listener(|s, _, _, cx| s.edit_song("loop", Value::Null, cx))),
+            );
+        let limited = self.song_setting("editors").and_then(Value::as_str) == Some("creator");
+        let mut who = row("Record & edit");
+        for (i, (to, label, tip)) in [
+            ("everyone", "Everyone", "Everyone in the room records and edits"),
+            (
+                "creator",
+                "Maker + admins",
+                "Only the song's maker and room admins record and edit",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            who = who.child(
+                choice(("jam-set-editors", i), label, tip, limited == (to == "creator"))
+                    .on_click(cx.listener(move |s, _, _, cx| s.edit_song("editors", json!(to), cx))),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(keys)
+            .child(count)
+            .child(looped)
+            .child(who)
     }
 
     pub(super) fn render_song_settings(&self, s: &Song, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -99,7 +261,7 @@ impl JamView {
         }));
         let id = self.song_id.clone();
         div()
-            .w(u(220.))
+            .w(u(260.))
             .flex()
             .flex_col()
             .items_start()
@@ -122,8 +284,9 @@ impl JamView {
                 div()
                     .text_size(u(11.))
                     .text_color(rgb(pal().muted))
-                    .child("Tempo and meter wait while someone records."),
+                    .child("The song's settings wait while someone records."),
             )
+            .child(self.settings_song(cx))
             .child(click_all)
             .child(
                 div()
@@ -179,7 +342,10 @@ impl JamView {
                     me.update(cx, JamView::toggle_metronome).ok();
                 }
             }))
-            .child(self.count_in_choice(cx))
+            .child(match self.song_count_in() {
+                Some(_) => div().child("Count-in: set by the song"),
+                None => self.count_in_choice(cx),
+            })
             .child(switch("jam-set-notes", "Show notes", "", !self.vm.layout.hide_notes, {
                 let me = cx.weak_entity();
                 move |_, _, cx| {
@@ -209,5 +375,19 @@ impl JamView {
             .children(measure)
             .children(trip)
             .children(self.render_offset(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_step;
+
+    #[test]
+    fn the_key_steps_wrap_and_stay_minor() {
+        assert_eq!(key_step("", true), "C");
+        assert_eq!(key_step("", false), "B");
+        assert_eq!(key_step("Bm", true), "");
+        assert_eq!(key_step("F#m", true), "Gm");
+        assert_eq!(key_step("D dorian", true), "C", "another app's text");
     }
 }
