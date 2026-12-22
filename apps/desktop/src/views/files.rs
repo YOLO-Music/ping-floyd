@@ -959,17 +959,20 @@ pub(super) fn file_card(
                 .child(f.size.clone()),
         )
         .when_some(chip, |d, (text, why)| {
+            // in a row of its own: a column would stretch the chip into something like a field
             d.child(
-                div()
-                    .id(SharedString::from(format!("file-chip-{}", f.id)))
-                    .px_1()
-                    .rounded(gpui::rems(4. / 16.))
-                    .border_1()
-                    .border_color(rgb(p.row))
-                    .text_size(gpui::rems(11. / 16.))
-                    .text_color(rgb(p.muted))
-                    .tooltip(super::call_view::tip(why))
-                    .child(text),
+                div().flex().child(
+                    div()
+                        .id(SharedString::from(format!("file-chip-{}", f.id)))
+                        .px_1()
+                        .rounded(gpui::rems(4. / 16.))
+                        .border_1()
+                        .border_color(rgb(p.row))
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(rgb(p.muted))
+                        .tooltip(super::call_view::tip(why))
+                        .child(text),
+                ),
             )
         })
         .when(!status.is_empty(), |d| {

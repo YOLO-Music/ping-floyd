@@ -131,6 +131,9 @@ struct Snap {
     title: Entity<TextInput>,
 }
 
+/// The calendar's width at 100% zoom: seven 34 px days and their gaps.
+const GRID_W: f32 = 262.;
+
 fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
     crate::widgets::button::pick(id, label, on).aria_toggled(on.into())
 }
@@ -412,14 +415,15 @@ impl Shell {
             }));
         let hours = (1..=12i8).map(|h| {
             let st = st.clone();
-            chip(("hour", usize::from(h.unsigned_abs())), h.to_string(), f.hour == h).on_click(cx.listener(
-                move |_, _, _, cx| {
+            chip(("hour", usize::from(h.unsigned_abs())), h.to_string(), f.hour == h)
+                .w(rems(40. / 16.))
+                .px_0()
+                .on_click(cx.listener(move |_, _, _, cx| {
                     if let Some(form) = st.borrow_mut().form.as_mut() {
                         form.hour = h;
                     }
                     cx.notify();
-                },
-            ))
+                }))
         });
         let minutes = (0..12i8).map(|k| {
             let m = k * 5;
@@ -429,6 +433,8 @@ impl Shell {
                 format!(":{m:02}"),
                 f.minute == m,
             )
+            .w(rems(40. / 16.))
+            .px_0()
             .on_click(cx.listener(move |_, _, _, cx| {
                 if let Some(form) = st.borrow_mut().form.as_mut() {
                     form.minute = m;
@@ -505,7 +511,7 @@ impl Shell {
         };
         let back = {
             let st = st.clone();
-            super::button("event-back", "Back")
+            crate::widgets::button::quiet("event-back", "Back")
                 .debug_selector(|| "event-back".into())
                 .on_click(cx.listener(move |_, _, _, cx| {
                     st.borrow_mut().form = None;
@@ -524,13 +530,31 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .w(rems(GRID_W / 16.))
                     .child(nav("month-prev", "Previous month", -1))
                     .child(div().flex_1().flex().justify_center().child(head))
                     .child(nav("month-next", "Next month", 1)),
             )
             .child(week_head)
             .child(grid)
-            .child(label("Time"))
+            .child(
+                div()
+                    .flex()
+                    .pt_2()
+                    .items_center()
+                    .justify_between()
+                    .w(rems(GRID_W / 16.))
+                    .child(div().font_weight(gpui::FontWeight::BOLD).child("Time"))
+                    .child(
+                        div()
+                            .id("ampm")
+                            .role(Role::Group)
+                            .aria_label("AM or PM")
+                            .flex()
+                            .gap_1()
+                            .children(ampm),
+                    ),
+            )
             .child(
                 div()
                     .id("hours")
@@ -538,6 +562,7 @@ impl Shell {
                     .aria_label("Hour")
                     .flex()
                     .flex_wrap()
+                    .w(rems(GRID_W / 16.))
                     .gap_1()
                     .children(hours),
             )
@@ -548,17 +573,9 @@ impl Shell {
                     .aria_label("Minute")
                     .flex()
                     .flex_wrap()
+                    .w(rems(GRID_W / 16.))
                     .gap_1()
                     .children(minutes),
-            )
-            .child(
-                div()
-                    .id("ampm")
-                    .role(Role::Group)
-                    .aria_label("AM or PM")
-                    .flex()
-                    .gap_1()
-                    .children(ampm),
             )
             .child(label("Voice channel"))
             .child(
@@ -579,7 +596,13 @@ impl Shell {
             .gap_2()
             .child(crate::widgets::scroll(
                 "event-fields-bar",
-                fields.id("event-fields").max_h(room_for).overflow_y_scroll(),
+                // the scrollbar sits in the card's padding, not over the title field (as in `widgets::modal`)
+                fields
+                    .id("event-fields")
+                    .max_h(room_for)
+                    .overflow_y_scroll()
+                    .mr(rems(-12. / 16.))
+                    .pr_3(),
             ))
             .child(
                 div()
@@ -597,7 +620,7 @@ impl Shell {
                     .text_color(rgb(p.error))
                     .child(e)
             }))
-            .child(div().flex().gap_2().child(save).child(back))
+            .child(div().flex().justify_end().gap_2().child(back).child(save))
             .into_any_element()
     }
 }

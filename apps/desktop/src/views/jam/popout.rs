@@ -81,7 +81,7 @@ pub fn open(
     };
     cx.open_window(opts, move |window, cx| {
         let (back, done2) = (jam.clone(), done.clone());
-        window.on_window_should_close(cx, move |window, cx| {
+        crate::widgets::title_bar::on_should_close(window, cx, move |window, cx| {
             // a take is asked about first, as the song's ← does; Stop closes the song, and the window goes with it
             if back.read(cx).taking() {
                 back.update(cx, JamView::close_asked);
