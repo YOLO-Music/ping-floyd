@@ -63,8 +63,6 @@ pub(super) fn element(cmds: Vec<Cmd>) -> AnyElement {
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-                #[cfg(feature = "smoke")]
-                let _clock = super::stage::PaintClock(std::time::Instant::now());
                 paint(&run, origin, window, cx);
             },
         )

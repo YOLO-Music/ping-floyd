@@ -1,8 +1,5 @@
 //! A test copy's (`--features smoke`) view of the effects: `{"do":"fx",…}` holds them at one moment, to set beside
-//! today's app, and playing ones report what their frames cost.
-use std::cell::{Cell, RefCell};
-use std::time::Instant;
-
+//! today's app, and with `bench` times their frames (`views/drive.rs`).
 use pf_core::chat::beth::Effect;
 use serde_json::Value;
 
@@ -52,7 +49,6 @@ impl RoomFx {
     /// `{"at_s":1.5,"seed":1,"still":false,"plain":true,"words":[marker,…],"party":"text"|true,"choco":true,
     /// "baby":true|false}`; with no `at_s`, back to live with nothing playing.
     pub(crate) fn stage(&mut self, st: &Value) {
-        self.timings.report();
         self.playing.clear();
         self.shakes.clear();
         self.last.clear();
@@ -81,61 +77,5 @@ impl RoomFx {
             effects.push(Effect::Magic { fx: marker.to_string() });
         }
         self.play(&effects);
-    }
-}
-
-thread_local! {
-    static PAINTED: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
-    static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
-}
-
-/// Times one paint, from here to its drop.
-pub(super) struct PaintClock(pub Instant);
-
-impl Drop for PaintClock {
-    fn drop(&mut self) {
-        PAINTED.with_borrow_mut(|p| p.push(self.0.elapsed().as_secs_f32() * 1000.0));
-    }
-}
-
-/// What a run of frames cost, in ms: between frames, to make each list, to paint it.
-#[derive(Default)]
-pub(super) struct Timings {
-    between: Vec<f32>,
-    built: Vec<f32>,
-}
-
-impl Timings {
-    pub fn built(&mut self, started: Instant) {
-        self.built.push(started.elapsed().as_secs_f32() * 1000.0);
-        if let Some(last) = LAST.with(|l| l.replace(Some(started))) {
-            self.between.push(started.duration_since(last).as_secs_f32() * 1000.0);
-        }
-    }
-
-    pub fn report(&mut self) {
-        if self.built.is_empty() {
-            return;
-        }
-        let painted = PAINTED.with_borrow_mut(std::mem::take);
-        let said = |name: &str, v: &mut Vec<f32>| {
-            v.sort_by(f32::total_cmp);
-            let at = |q: usize| {
-                v.get((v.len().saturating_sub(1)) * q / 100)
-                    .copied()
-                    .unwrap_or_default()
-            };
-            format!("{name} median {:.2} p95 {:.2} max {:.2}", at(50), at(95), at(100))
-        };
-        eprintln!(
-            "fx: {} frames; {}; {}; {} (ms)",
-            self.built.len(),
-            said("between", &mut self.between),
-            said("build", &mut self.built),
-            said("paint", &mut { painted }),
-        );
-        self.built.clear();
-        self.between.clear();
-        LAST.with(|l| l.set(None));
     }
 }

@@ -79,8 +79,6 @@ pub(crate) struct RoomFx {
     /// A test copy's still picture (`effects/stage.rs`).
     #[cfg(feature = "smoke")]
     stage: Option<stage::Stage>,
-    #[cfg(feature = "smoke")]
-    timings: stage::Timings,
 }
 
 impl RoomFx {
@@ -365,13 +363,9 @@ impl RoomFx {
         if self.stage.is_some() {
             stage::dark(&mut view);
         }
-        #[cfg(feature = "smoke")]
-        let started = Instant::now();
         #[allow(unused_mut)] // a test copy's still picture goes over a plain ground
         let Some(mut draws) = self.frame(&view, Instant::now()) else {
             self.gallery.clear(window);
-            #[cfg(feature = "smoke")]
-            self.timings.report();
             return None;
         };
         #[cfg(feature = "smoke")]
@@ -397,8 +391,6 @@ impl RoomFx {
                 paint::Cmd { draw, picture }
             })
             .collect();
-        #[cfg(feature = "smoke")]
-        self.timings.built(started);
         // the message itself is already in the chat: nothing here for a screen reader, and no mouse handlers
         Some(paint::element(cmds))
     }

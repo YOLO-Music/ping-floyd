@@ -191,8 +191,7 @@ fn fx(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
         .downcast::<Shell>()
         .ok_or("effects play in the main window")?;
     for one in st["each"].as_array().map_or_else(|| vec![st], |a| a.iter().collect()) {
-        win.update(cx, |shell, window, cx| {
-            eprintln!("fx: window visible {}", window.is_visible());
+        win.update(cx, |shell, _, cx| {
             shell.notify_ui.fx.stage(one);
             cx.notify();
         })

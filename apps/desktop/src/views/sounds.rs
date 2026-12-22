@@ -500,10 +500,9 @@ pub(super) fn message(kind: Kind, custom: Option<&[f32]>) -> Vec<f32> {
     done(b)
 }
 
-/// Every effect's sound set off together, mixed into one (the cue path plays one at a time); a second fanfare waits for
-/// the first's, else the two sound as one.
-/// `fanfare_at`: seconds from now until a fanfare already playing ends; the next one waits for it (cues.ts, #735),
-/// and it comes back as when the last one here ends.
+/// Every effect's sound set off together, mixed into one buffer. A fanfare waits for the one before it (cues.ts, #735),
+/// else two sound as one: `fanfare_at` is in how many seconds one already playing ends, and comes back as when the last
+/// one here does.
 pub(super) fn effects(sounds: &[FxSound], fanfare_at: &mut f32) -> Vec<f32> {
     let (mut b, mut n) = (Buf::new(RATE), Noise(0x2545_f491));
     for s in sounds {
