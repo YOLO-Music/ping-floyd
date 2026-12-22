@@ -839,11 +839,16 @@ impl Shell {
                 return self.ask_stop_take(cx);
             }
             // the restart exits at once, with no quit hook: hang up first, so friends don't hold our tile
-            if self.me_in_voice().is_some() {
+            let voice = self.me_in_voice();
+            if voice.is_some() {
                 self.send_command(pf_core::Command::SetVoice(None));
                 std::thread::sleep(std::time::Duration::from_millis(80)); // the core's thread sends it
             }
             self.updater.restart_to_update();
+            // still here, so the installer didn't start: back into the call
+            if voice.is_some() {
+                self.send_command(pf_core::Command::SetVoice(voice));
+            }
         } else {
             self.updater.check();
         }
