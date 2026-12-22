@@ -1,6 +1,6 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
 import { joined, forgotten } from './room-rules.js';
-import init, { App, roomUrl, roomsMax, roomsCut, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
+import init, { App, accessName as accessNameOf, roomUrl, roomsMax, roomsCut, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
 import { onTicket } from './record.svelte.js';
@@ -508,6 +508,9 @@ export function openLite(address, name, password, onUpdate) {
 }
 
 /** Joins `address` (a room name); throws the Room box's reason when it can't be joined from a browser. */
+/** Whose access it is, by name (pf-core's `access_name`). */
+export const accessName = (who) => accessNameOf(JSON.stringify($state.snapshot(core.people)), who);
+
 export function join(address, name, password, retry = false) {
   const url = roomUrl(location.origin, address);
   Object.assign(session, { address: address.trim().toLowerCase(), url, password });

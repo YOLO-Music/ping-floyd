@@ -1,5 +1,8 @@
 //! Room settings > Access (#546): the password, the open switch, who can invite and who has access.
+use pf_core::people::access_name;
+
 use super::*;
+use crate::widgets::button::danger;
 
 impl Shell {
     pub(super) fn access_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
@@ -14,19 +17,7 @@ impl Shell {
                     .gap_2()
                     .child(quiet("save-password", "Change password").on_click(click(this, Self::change_password)))
                     .children(server.then(|| {
-                        danger("remove-password", "Remove password").on_click(click(this, |s, cx| {
-                            s.ask(
-                                "Remove the room password? People without access will need an invite.",
-                                "Remove password",
-                                |s, _| {
-                                    s.new_password = None;
-                                    s.admin(AdminReq::Password {
-                                        password: String::new(),
-                                    });
-                                },
-                                cx,
-                            );
-                        }))
+                        danger("remove-password", "Remove password").on_click(click(this, Self::remove_password))
                     })),
             );
         let open = card("Open room").child(switch(
@@ -82,6 +73,39 @@ impl Shell {
         cx.notify();
     }
 
+    fn remove_password(&mut self, cx: &mut Context<Self>) {
+        self.ask(
+            "Remove the room password? People without access will need an invite.",
+            "Remove password",
+            |s, _| {
+                s.new_password = None;
+                s.admin(AdminReq::Password {
+                    password: String::new(),
+                });
+            },
+            cx,
+        );
+    }
+
+    fn remove_access(&mut self, who: String, cx: &mut Context<Self>) {
+        let name = access_name(&self.people, &who);
+        self.ask(
+            format!("Remove {name}'s access? They'll need the password or a new invite to come back."),
+            "Remove access",
+            move |s, _| s.access_change(AdminReq::Revoke { who }),
+            cx,
+        );
+    }
+
+    fn remove_everyone(&mut self, cx: &mut Context<Self>) {
+        self.ask(
+            "Remove everyone's access? They'll need the password or a new invite, and open invite links stop working.",
+            "Remove access",
+            |s, _| s.access_change(AdminReq::RevokeAll),
+            cx,
+        );
+    }
+
     fn who_can_invite(&self, this: &WeakEntity<Self>) -> gpui::Div {
         let row = [
             ("invites-members", "Members", Invites::Members),
@@ -105,8 +129,7 @@ impl Shell {
             return c.child("Nobody yet.");
         }
         for (i, g) in self.room.grants.iter().enumerate() {
-            let (who, name) = (g.who.clone(), pf_core::people::access_name(&self.people, &g.who));
-            let ask = format!("Remove {name}'s access? They'll need the password or a new invite to come back.");
+            let (who, name) = (g.who.clone(), access_name(&self.people, &g.who));
             c = c.child(
                 div()
                     .flex()
@@ -116,29 +139,14 @@ impl Shell {
                     .child(
                         quiet(("revoke", i), "Remove")
                             .aria_label(format!("Remove access for {name}"))
-                            .on_click(click(this, move |s, cx| {
-                                let who = who.clone();
-                                s.ask(
-                                    ask.clone(),
-                                    "Remove access",
-                                    move |s, _| s.access_change(AdminReq::Revoke { who }),
-                                    cx,
-                                );
-                            })),
+                            .on_click(click(this, move |s, cx| s.remove_access(who.clone(), cx))),
                     ),
             );
         }
         c.child(
-            div().flex().child(
-                danger("revoke-all", "Remove everyone's access").on_click(click(this, |s, cx| {
-                    s.ask(
-                        "Remove everyone's access? They'll need the password or a new invite. Invite links not used yet stop working.",
-                        "Remove access",
-                        |s, _| s.access_change(AdminReq::RevokeAll),
-                        cx,
-                    );
-                })),
-            ),
+            div()
+                .flex()
+                .child(danger("revoke-all", "Remove everyone's access").on_click(click(this, Self::remove_everyone))),
         )
     }
 
@@ -160,9 +168,8 @@ impl Shell {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use gpui::TestAppContext;
-    use pf_core::RoomVm;
-    use pf_proto::Grant;
 
+    use super::super::super::call_model::tests::roster;
     use super::super::super::harness::{Harness, shell};
     use super::*;
 
@@ -177,47 +184,47 @@ mod tests {
 
     #[gpui::test]
     fn taking_access_away_asks_first_then_reads_the_list_again(cx: &mut TestAppContext) {
-        let mut h = shell("access", true, cx);
+        let mut h = shell("access", false, cx);
         cx.run_until_parked();
         let win = h.window;
-        let mut room = RoomVm::default();
-        win.update(cx, |s, _, cx| {
-            room = s.room.clone();
-            room.file_max = Some(1);
-            room.invites = Some(Invites::Members);
-            room.grants = vec![Grant {
-                who: "g:12ab34cd12ab34cd".into(),
-                by: "password".into(),
-                at: pf_proto::Ms(1),
-            }];
-            s.set_room(room.clone(), cx);
-            s.open_settings(cx);
-            s.enter_section(Section::Access, cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(sent(&mut h), [AdminReq::Access], "the list is asked for as the section opens");
-        for (label, first) in [
-            ("remove-password", AdminReq::Password { password: String::new() }),
+        let who = "g:12ab34cd12ab34cd".to_owned();
+        let password = String::new();
+        type Press = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
+        let revoke = who.clone();
+        let cases: [(Press, Vec<AdminReq>); 3] = [
+            (Box::new(Shell::remove_password), vec![AdminReq::Password { password }]),
             (
-                "revoke",
-                AdminReq::Revoke {
-                    who: "g:12ab34cd12ab34cd".into(),
-                },
+                Box::new(move |s, cx| s.remove_access(revoke.clone(), cx)),
+                vec![AdminReq::Revoke { who }, AdminReq::Access],
             ),
-            ("revoke-all", AdminReq::RevokeAll),
-        ] {
+            (Box::new(Shell::remove_everyone), vec![AdminReq::RevokeAll, AdminReq::Access]),
+        ];
+        for (press, want) in cases {
+            win.update(cx, |s, _, cx| press(s, cx)).unwrap();
+            assert!(sent(&mut h).is_empty(), "asks first");
+            win.update(cx, |s, _, cx| (s.confirm.take().unwrap().then)(s, cx)).unwrap();
+            assert_eq!(sent(&mut h), want);
+        }
+    }
+
+    #[gpui::test]
+    fn the_list_is_asked_for_only_by_an_admin_where_the_room_keeps_one(cx: &mut TestAppContext) {
+        let mut h = shell("access-list", false, cx);
+        cx.run_until_parked();
+        let win = h.window;
+        let mut opened = |admin: bool, file_max: Option<u32>| {
             win.update(cx, |s, _, cx| {
-                let this = cx.weak_entity();
-                let _ = this;
-                s.press_access(label, cx);
+                s.people = roster();
+                s.people.members[0].admin = admin;
+                s.room.me = Some(s.people.members[0].id.clone());
+                s.room.file_max = file_max;
+                s.enter_section(Section::Access, cx);
             })
             .unwrap();
-            assert!(sent(&mut h).is_empty(), "{label} asks first");
-            win.update(cx, |s, _, cx| s.answer_yes(cx)).unwrap();
-            let got = sent(&mut h);
-            assert_eq!(got[0], first);
-            assert_eq!(got.len(), if label == "remove-password" { 1 } else { 2 });
-        }
+            sent(&mut h)
+        };
+        assert_eq!(opened(true, Some(1)), [AdminReq::Access]);
+        assert!(opened(false, Some(1)).is_empty());
+        assert!(opened(true, None).is_empty(), "a host has only its password");
     }
 }
