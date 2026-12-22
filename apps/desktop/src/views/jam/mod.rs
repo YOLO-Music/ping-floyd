@@ -3057,11 +3057,7 @@ impl JamView {
                     .w(u(HEAD_W))
                     .overflow_hidden()
                     .child(files)
-                    .children(
-                        plays_for
-                            .filter(|_| !self.inspector)
-                            .map(|p| p.w(u(120.)).flex_none()),
-                    ),
+                    .children(plays_for.filter(|_| !self.inspector).map(|p| p.w(u(120.)).flex_none())),
             )
             .child(
                 div()

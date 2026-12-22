@@ -22,7 +22,7 @@ pub(super) const WIDTH: f32 = 268.;
 /// Until you say otherwise, it shows in a window at least this wide (a 1440 one, less its frame).
 pub(super) const OPEN_FROM: f32 = 1400.;
 /// The strips never squash below a rack of a few inserts and a fader; a shorter window scrolls the pane.
-const STRIPS_MIN: f32 = 420.;
+const STRIPS_MIN: f32 = 390.;
 
 impl JamView {
     pub(super) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
@@ -97,7 +97,7 @@ impl JamView {
                 .p(px(6.))
                 .border_t_1()
                 .border_color(rgb(look::line()))
-                .child(self.console_strip(i, window, cx))
+                .child(self.console_strip(i, FADER_H, window, cx))
                 .child(self.output_strip(window, cx)),
         )
     }
@@ -301,10 +301,8 @@ impl JamView {
                 div()
                     .flex()
                     .flex_col()
-                    .flex_1()
-                    .min_h(px(44.))
+                    .flex_1() // never below its buttons: a short window takes from the fader
                     .gap_1()
-                    .overflow_hidden()
                     .child(muted("Plays for"))
                     .children(picker.map(|p| p.w_full()))
                     .child(muted(says)),

@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, ExternalPaths, FileDropEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext, Window, point, px};
+use gpui::{
+    Context, ExternalPaths, FileDropEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext, Window, point, px,
+};
 use pf_core::jam::news::Change;
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::storage::Meter;
@@ -348,8 +350,7 @@ fn an_upload_of_another_song_is_not_named_after_this_songs_track(cx: &mut TestAp
 /// #1377's review: a bounce comes in as an import onto its own song, and says so only then.
 #[gpui::test]
 fn a_bounce_is_imported_into_its_own_song_or_says_it_wasnt(cx: &mut TestAppContext) {
-
-use pf_core::jam::state::JamCmd;
+    use pf_core::jam::state::JamCmd;
     let mut h = shell("jam-bounced", false, cx);
     let dir = std::env::temp_dir().join(format!("pf-bounced-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -475,7 +476,11 @@ fn jam_window(name: &str, tracks: &Value, cx: &mut TestAppContext) -> (Harness, 
     (h, v)
 }
 
-fn jam<R>(h: &Harness, v: &mut VisualTestContext, f: impl FnOnce(&mut JamView, &mut Window, &mut Context<JamView>) -> R) -> R {
+fn jam<R>(
+    h: &Harness,
+    v: &mut VisualTestContext,
+    f: impl FnOnce(&mut JamView, &mut Window, &mut Context<JamView>) -> R,
+) -> R {
     h.window
         .update(v, |s, w, cx| s.jam.clone().update(cx, |j, cx| f(j, w, cx)))
         .unwrap()
@@ -500,7 +505,9 @@ fn typing_lyrics_runs_no_shortcut(cx: &mut TestAppContext) {
     draw(&mut v);
     v.simulate_input("ik r");
     v.run_until_parked();
-    let (text, now) = jam(&h, &mut v, |j, _, cx| (j.nt.lyrics.read(cx).text().to_owned(), j.rec.click));
+    let (text, now) = jam(&h, &mut v, |j, _, cx| {
+        (j.nt.lyrics.read(cx).text().to_owned(), j.rec.click)
+    });
     assert_eq!((text.as_str(), now), ("ik r", click));
 }
 
@@ -573,7 +580,11 @@ fn picking_a_region_picks_its_track(cx: &mut TestAppContext) {
         j.track = Some("1".into());
         j.next_change(cx);
     });
-    assert_eq!(jam(&h, &mut v, |j, _, _| j.track.clone()).as_deref(), Some("2"), "next change");
+    assert_eq!(
+        jam(&h, &mut v, |j, _, _| j.track.clone()).as_deref(),
+        Some("2"),
+        "next change"
+    );
     draw(&mut v);
     let at = jam(&h, &mut v, |j, _, cx| {
         j.track = Some("1".into());
@@ -586,7 +597,11 @@ fn picking_a_region_picks_its_track(cx: &mut TestAppContext) {
     });
     v.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     v.run_until_parked();
-    assert_eq!(jam(&h, &mut v, |j, _, _| j.track.clone()).as_deref(), Some("2"), "right click");
+    assert_eq!(
+        jam(&h, &mut v, |j, _, _| j.track.clone()).as_deref(),
+        Some("2"),
+        "right click"
+    );
 }
 
 /// #1400: a friend's song played for everyone never cuts a take short unasked.

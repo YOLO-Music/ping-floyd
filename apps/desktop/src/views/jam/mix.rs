@@ -19,7 +19,7 @@ use crate::mixer::meter::{Meter, SILENT_DB};
 use crate::mixer::{DragSlot, Ghost};
 use crate::palette::pal;
 use crate::widgets::button::tool_btn;
-use crate::widgets::fader::{FADER_H, fader, scale};
+use crate::widgets::fader::{FADER_H, fader, scale_at};
 use crate::widgets::lamp::lamp;
 use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
 use crate::widgets::{MenuItem, icon};
@@ -112,6 +112,11 @@ fn racks(
             }
         })
         .collect()
+}
+
+/// The Console's height.
+fn console_h(window: &Window) -> f32 {
+    (f32::from(window.viewport_size().height) * 0.5).clamp(300., 470.)
 }
 
 impl JamView {
@@ -430,16 +435,18 @@ impl JamView {
             let id = SharedString::from(format!("jam-fx-{key}-{}", s.index));
             Some(
                 btn(id, "", &format!("{}: open, bypass, replace or remove", s.label))
-                // the name in a box of its own: the button's own text is cut without an …
-                .child(div().min_w(px(0.)).truncate().child(name.clone()))
-                .tooltip(crate::views::people::tip(name))
-                .min_w(px(0.))
-                .overflow_hidden()
-                .py_0()
-                .text_size(px(11.))
-                .when(s.bypass, |d| d.opacity(0.45))
-                .when(s.problem.is_some(), |d| d.text_color(rgb(0x00ff_6b6b)))
-                .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| s.insert_menu(at, e.position(), w, cx))),
+                    // the name in a box of its own: the button's own text is cut without an …
+                    .child(div().min_w(px(0.)).truncate().child(name.clone()))
+                    .tooltip(crate::views::people::tip(name))
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .py_0()
+                    .text_size(px(11.))
+                    .when(s.bypass, |d| d.opacity(0.45))
+                    .when(s.problem.is_some(), |d| d.text_color(rgb(0x00ff_6b6b)))
+                    .on_click(
+                        cx.listener(move |s, e: &gpui::ClickEvent, w, cx| s.insert_menu(at, e.position(), w, cx)),
+                    ),
             )
         });
         let room = rack.is_none_or(|r| r.slots.iter().any(|s| s.name.is_none()));
@@ -614,7 +621,7 @@ impl JamView {
             return None;
         }
         // tall enough for a rack and a fader, and never so tall the tracks above are gone (a 720 high window)
-        let tall = (f32::from(window.viewport_size().height) * 0.5).clamp(300., 470.);
+        let tall = console_h(window);
         let mut row = div()
             .id("jam-console")
             .flex()
@@ -638,7 +645,8 @@ impl JamView {
             let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
             let found = (self.song.as_ref()).and_then(|s| s.tracks.iter().position(|t| t.id == id));
             if let Some(i) = found {
-                row = row.child(self.console_strip(i, window, cx));
+                // the fader gets what its strip's other rows leave of the Console
+                row = row.child(self.console_strip(i, console_h(window) - 240., window, cx));
             }
         }
         Some(crate::widgets::scroll("jam-console-bar", row))
@@ -647,7 +655,13 @@ impl JamView {
     /// Track `i`'s strip, made of the mixer's parts: its name, inserts, pan, peak, fader and meter, M, S and R. In the
     /// Console and in the inspector. A track with no rack (no region, or no insert outside Mix) has no meter.
     #[allow(clippy::too_many_lines)] // one strip, top to bottom
-    pub(super) fn console_strip(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn console_strip(
+        &self,
+        i: usize,
+        fader_h: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let Some(track) = self.song.as_ref().and_then(|s| s.tracks.get(i)).cloned() else {
             return div().into_any_element();
         };
@@ -785,7 +799,7 @@ impl JamView {
             .child(
                 fader_zone(look::FADER_YIELDS, FADER_H)
                     .child(level)
-                    .child(scale(TOP_DB))
+                    .child(scale_at(TOP_DB, fader_h))
                     .children(rack_at.map(|_| bar)),
             )
             .child(
