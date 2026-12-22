@@ -1,6 +1,6 @@
-//! Cameras: one open at a time.
+//! Cameras, each open once at a time.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use crate::{CaptureError, Fps, Res, VideoStream, platform};
 
@@ -34,22 +34,33 @@ pub fn cameras() -> Result<Vec<Camera>, CaptureError> {
     platform::cameras()
 }
 
-/// Whether a camera is open: opening two at once made a Logitech BRIO time out (voice-call.md).
-static OPEN: AtomicBool = AtomicBool::new(false);
+/// The cameras open now: opening one twice at once made a Logitech BRIO time out (voice-call.md).
+static OPEN: Mutex<Vec<CameraId>> = Mutex::new(Vec::new());
 
-/// Opens camera `id` at most at `res` and `fps`. Fails with `CameraBusy` while another is open:
-/// drop its stream first (switching cameras stops the old one first, as today).
+fn closed(id: &CameraId) {
+    OPEN.lock().unwrap_or_else(PoisonError::into_inner).retain(|o| o != id);
+}
+
+/// Opens camera `id` at most at `res` and `fps`. Fails with `CameraBusy` while it is open: drop its stream first.
+/// Stop another camera first too, as today; only one that won't stop (#1595) is no reason to wait.
 pub fn start_camera(id: &CameraId, res: Res, fps: Fps) -> Result<VideoStream, CaptureError> {
-    if OPEN.swap(true, Ordering::AcqRel) {
-        return Err(CaptureError::CameraBusy);
+    {
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if open.contains(id) {
+            return Err(CaptureError::CameraBusy);
+        }
+        open.push(id.clone());
     }
     match platform::start_camera(id, res, fps) {
         Ok(VideoStream { frames, running }) => Ok(VideoStream {
             frames,
-            running: running.then(|| OPEN.store(false, Ordering::Release)),
+            running: running.then({
+                let id = id.clone();
+                move || closed(&id)
+            }),
         }),
         Err(e) => {
-            OPEN.store(false, Ordering::Release);
+            closed(id);
             Err(e)
         }
     }
