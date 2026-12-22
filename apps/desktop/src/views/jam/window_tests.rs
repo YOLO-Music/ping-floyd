@@ -1114,3 +1114,289 @@ fn a_drag_within_a_beat_rebuilds_nothing(cx: &mut TestAppContext) {
     v.run_until_parked();
     assert_eq!(count.get(), before + 1);
 }
+
+/// Draws, then clicks what has this debug selector.
+fn press(v: &mut VisualTestContext, selector: &'static str) {
+    draw(v);
+    let at = v
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no {selector}"))
+        .center();
+    v.simulate_click(at, Modifiers::none());
+    draw(v);
+}
+
+fn shows(v: &mut VisualTestContext, selector: &'static str) -> bool {
+    draw(v);
+    v.debug_bounds(selector).is_some()
+}
+
+/// The song of `drag_room` with these notes.
+fn noted(h: &Harness, v: &mut VisualTestContext, tracks: &Value, comments: &Value) {
+    let mut vm = open(tracks);
+    vm.me = "Ann".into();
+    vm.open.as_mut().unwrap().song = Some(Arc::new(
+        json!({ "id": "s1", "name": "Blue", "bpm": 120, "tracks": tracks, "comments": comments }),
+    ));
+    h.window
+        .update(v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+        .unwrap();
+    draw(v);
+}
+
+fn lanes() -> Value {
+    json!([
+        { "id": 1, "name": "Guitar", "clips": [region(1, 96_000)] },
+        { "id": 2, "name": "Bass", "clips": [] },
+    ])
+}
+
+fn note(id: u32, at: u32, track: Option<u32>, text: &str) -> Value {
+    let mut n = json!({ "id": id, "by": "Bo", "ts": 1, "at": at, "text": text });
+    if let Some(t) = track {
+        n["track"] = json!(t);
+    }
+    n
+}
+
+/// #836: a note with a track is a pin in its lane; without one (an old note, a server that dropped the field, a
+/// deleted track) it is a flag on the ruler. A region's note follows its region.
+#[gpui::test]
+fn a_note_is_a_pin_on_its_track_and_else_a_flag(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-pin-or-flag", &lanes(), cx);
+    let mut on_region = note(3, 100, Some(2), "on the take");
+    on_region["clip"] = json!(1);
+    let notes = json!([
+        note(1, 48_000, Some(2), "on bass"),
+        note(2, 48_000, None, "old"),
+        on_region,
+        note(4, 0, Some(9), "gone")
+    ]);
+    noted(&h, &mut v, &lanes(), &notes);
+    let has = |v: &mut VisualTestContext, a: &'static str| shows(v, a);
+    assert!(has(&mut v, "jam-pin-n0") && !has(&mut v, "jam-flag-n0"));
+    assert!(has(&mut v, "jam-flag-n1") && !has(&mut v, "jam-pin-n1"));
+    assert!(has(&mut v, "jam-flag-n3") && !has(&mut v, "jam-pin-n3"));
+    jam(&h, &mut v, |j, _, _| {
+        let s = j.song.clone().unwrap();
+        // the region's track (Guitar), not the one the note still names, from the region's start
+        assert_eq!(s.pin_of(&s.notes[2]), Some((0, 96_100.0)));
+        assert_eq!(s.pin_of(&s.notes[0]), Some((1, 48_000.0)));
+    });
+}
+
+/// #836: Show notes is this device's; a note naming you and a followed chat link still show.
+#[gpui::test]
+fn hidden_notes_show_no_pin_or_flag_until_named_or_linked(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-notes-hidden", &lanes(), cx);
+    let notes = json!([
+        note(1, 0, Some(2), "plain"),
+        note(2, 96_000 * 3, None, "later"),
+        note(3, 96_000, Some(2), "@Ann look")
+    ]);
+    noted(&h, &mut v, &lanes(), &notes);
+    sent(&mut h);
+    jam(&h, &mut v, |j, _, cx| j.toggle_show_notes(cx));
+    let layouts = sent(&mut h);
+    assert!(
+        layouts
+            .iter()
+            .any(|c| matches!(c, Command::Jam(JamCmd::Layout(l)) if l.hide_notes))
+    );
+    assert_eq!(
+        layouts
+            .iter()
+            .filter(|c| matches!(c, Command::Jam(JamCmd::Op(_))))
+            .count(),
+        0,
+        "never synced"
+    );
+    assert!(!shows(&mut v, "jam-pin-n0") && !shows(&mut v, "jam-flag-n1") && shows(&mut v, "jam-pin-n2"));
+    // the note at bar 4
+    jam(&h, &mut v, |j, _, cx| {
+        j.vm.songs = vec![SongRowVm {
+            id: "s1".into(),
+            name: "Blue".into(),
+            by: "Bo".into(),
+            changed: 0.0,
+            tracks: 2,
+            news: false,
+            kept: false,
+        }];
+        j.open_at("s1", 4, cx);
+    });
+    assert!(shows(&mut v, "jam-flag-n1") && !shows(&mut v, "jam-pin-n0"));
+}
+
+/// #836: N notes the picked track; a right-click on a lane or a region notes the point there.
+#[gpui::test]
+fn a_note_lands_on_the_picked_or_clicked_track(cx: &mut TestAppContext) {
+    let (mut h, mut v, _, at) = drag_room("jam-pin-place", cx);
+    let write = |h: &mut Harness, v: &mut VisualTestContext| {
+        sent(h);
+        jam(h, v, |j, _, cx| j.note_submit("hi", cx));
+        jam_ops(h, v)
+    };
+    jam(&h, &mut v, |j, w, cx| {
+        j.track = Some("2".into());
+        j.compose_note(super::notes::Mode::New, w, cx);
+    });
+    assert_eq!(
+        write(&mut h, &mut v),
+        [json!({ "do": "comment", "at": 0.0, "text": "hi", "track": 2 })]
+    );
+    // an empty stretch of the Keys lane, then the take on Guitar
+    for (x, row, menu, want) in [
+        (
+            40.,
+            2,
+            "menu-row-Add note here",
+            json!({ "do": "comment", "at": 48_000.0, "text": "hi", "track": 3 }),
+        ),
+        (
+            100.,
+            0,
+            "menu-row-Add note here",
+            json!({ "do": "comment", "at": 24_000.0, "text": "hi", "track": 1, "clip": 1 }),
+        ),
+    ] {
+        v.simulate_mouse_down(at(x, row), MouseButton::Right, Modifiers::none());
+        press(&mut v, menu);
+        assert_eq!(write(&mut h, &mut v), [want]);
+    }
+}
+
+/// #836: pins that would overlap are one, and it lists them.
+#[gpui::test]
+fn close_pins_stack_into_one(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-pin-stack", &lanes(), cx);
+    let notes = json!([
+        note(1, 48_000, Some(2), "a"),
+        note(2, 49_000, Some(2), "b"),
+        note(3, 96_000 * 2, Some(2), "c")
+    ]);
+    noted(&h, &mut v, &lanes(), &notes);
+    assert!(shows(&mut v, "jam-pin-n0") && !shows(&mut v, "jam-pin-n1") && shows(&mut v, "jam-pin-n2"));
+    press(&mut v, "jam-pin-n0");
+    press(&mut v, "menu-row-Bo: b");
+    let open = jam(&h, &mut v, |j, _, _| j.nt.open.as_ref().map(|o| o.0.clone()));
+    assert_eq!(open, Some(json!(2)));
+}
+
+/// #836: the pin opens its popover by click and by keyboard, Escape closes it, and a region let go over a pin is
+/// still a drop.
+#[gpui::test]
+fn a_pin_opens_by_click_and_key_and_never_eats_a_region_drop(cx: &mut TestAppContext) {
+    let (mut h, mut v, from, _) = drag_room("jam-pin-open", cx);
+    let tracks = json!([
+        { "id": 1, "name": "Guitar", "clips": [region(1, 96_000)] },
+        { "id": 2, "name": "Bass", "clips": [] },
+    ]);
+    noted(&h, &mut v, &tracks, &json!([note(1, 240_000, Some(2), "here")]));
+    press(&mut v, "jam-pin-n0");
+    assert!(shows(&mut v, "jam-pin-popover"));
+    v.simulate_keystrokes("escape");
+    assert!(!shows(&mut v, "jam-pin-popover"));
+    // by keyboard alone: Tab to the pin; Enter and Space open it, and Tab goes on to its actions
+    let tabbed = (1..30).find(|n| {
+        jam(&h, &mut v, |j, w, cx| w.focus(&j.focus, cx));
+        draw(&mut v);
+        for _ in 0..*n {
+            v.simulate_keystrokes("shift-tab");
+            draw(&mut v);
+        }
+        v.simulate_keystrokes("enter");
+        shows(&mut v, "jam-pin-popover")
+    });
+    assert!(tabbed.is_some(), "Tab reaches the pin and Enter opens it");
+    v.simulate_keystrokes("escape");
+    for key in ["enter", "space"] {
+        v.simulate_keystrokes(key);
+        assert!(shows(&mut v, "jam-pin-popover"), "{key} on the pin");
+        v.simulate_keystrokes("escape");
+    }
+    sent(&mut h);
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    // Jump, Reply, Resolve; a button clicks on the key's release
+    for _ in 0..3 {
+        v.simulate_keystrokes("tab");
+        draw(&mut v);
+    }
+    v.simulate_keystrokes("enter");
+    v.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(
+        jam_ops(&mut h, &mut v),
+        [json!({ "do": "comment", "comment": 1, "done": true })]
+    );
+    v.simulate_keystrokes("escape");
+
+    sent(&mut h);
+    let over = v.debug_bounds("jam-pin-n0").unwrap().center();
+    v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(over, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_up(over, MouseButton::Left, Modifiers::none());
+    assert_eq!(jam_ops(&mut h, &mut v).len(), 1, "the region moved");
+    assert!(!shows(&mut v, "jam-pin-popover"));
+}
+
+/// #697's leftover: a region held still at the edge keeps the view scrolling; a press that never moved doesn't.
+#[gpui::test]
+fn a_region_held_at_an_edge_keeps_scrolling(cx: &mut TestAppContext) {
+    let (h, mut v, from, _) = drag_room("jam-drag-held", cx);
+    let x0 = |h: &Harness, v: &mut VisualTestContext| jam(h, v, |j, _, _| j.geo.x0);
+    let wait = |v: &mut VisualTestContext| {
+        for _ in 0..5 {
+            v.executor().advance_clock(Duration::from_millis(16));
+            v.run_until_parked();
+        }
+    };
+    let (origin, width) = jam(&h, &mut v, |j, _, _| (j.bounds.get().origin, j.geo.width));
+    #[allow(clippy::cast_possible_truncation)] // a window's width
+    let edge = point(origin.x + px(width as f32 - 2.), from.y);
+    v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(edge, MouseButton::Left, Modifiers::none());
+    let once = x0(&h, &mut v);
+    wait(&mut v);
+    assert!(x0(&h, &mut v) > once, "it went on scrolling");
+    v.simulate_mouse_up(edge, MouseButton::Left, Modifiers::none());
+    let done = x0(&h, &mut v);
+    wait(&mut v);
+    assert!((x0(&h, &mut v) - done).abs() < f64::EPSILON, "let go: it stops");
+}
+
+/// #697's leftover: "To track…" and the take menu's two submenus by click; with nowhere to go it says why.
+#[gpui::test]
+fn to_track_and_the_menus_submenus_move_and_copy(cx: &mut TestAppContext) {
+    let (mut h, mut v, from, _) = drag_room("jam-to-track", cx);
+    jam(&h, &mut v, |j, _, cx| {
+        j.sel = [j.song.as_ref().unwrap().tracks[0].clips[0].key.clone()].into();
+        cx.notify();
+    });
+    let moved = json!({ "do": "clip", "track": 1, "clip": 1, "start": 96_000.0, "to": 2 });
+    let copied = json!({ "do": "copy", "track": 1, "clip": 1, "start": 96_000.0, "to": 2 });
+    sent(&mut h);
+    press(&mut v, "jam-to-track");
+    press(&mut v, "menu-row-Move to track");
+    press(&mut v, "menu-row-Bass");
+    assert_eq!(jam_ops(&mut h, &mut v), std::slice::from_ref(&moved));
+    for (sub, want) in [("menu-row-Move to track", moved), ("menu-row-Copy to track", copied)] {
+        v.simulate_mouse_down(from, MouseButton::Right, Modifiers::none());
+        press(&mut v, sub);
+        press(&mut v, "menu-row-Bass");
+        assert_eq!(jam_ops(&mut h, &mut v), [want]);
+    }
+    noted(
+        &h,
+        &mut v,
+        &json!([{ "id": 1, "name": "Guitar", "clips": [region(1, 96_000)] }]),
+        &json!([]),
+    );
+    press(&mut v, "jam-to-track");
+    assert_eq!(
+        jam(&h, &mut v, |j, _, _| j.status.clone()).as_deref(),
+        Some("No other audio track to take this: add one first.")
+    );
+}
