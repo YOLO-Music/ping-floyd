@@ -1064,6 +1064,7 @@ fn an_input_opened_by_the_policy_says_what_it_picked_and_runs() {
         device: "Null (test)".into(),
         path: "Null (test)".into(),
         refused: None,
+        driver: None,
     });
     assert!(seen.contains(&picked), "{seen:?}");
     assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
