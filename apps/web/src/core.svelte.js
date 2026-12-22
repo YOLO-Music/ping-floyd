@@ -5,7 +5,7 @@ import init, { App, noticeIsError, roomUrl, roomsMax, roomsCut, fileLine, fileKi
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
 import { onTicket } from './record.svelte.js';
-import { onEffects } from './effects.svelte.js';
+import { onEffects, babyFanfare } from './effects.svelte.js';
 import * as chain from './mic-chain.js';
 import { dropTake } from './take-store.js';
 import { readInvite, codeFor, inviteAnswer } from './invite.svelte.js';
@@ -87,6 +87,7 @@ function onEvent({ t, c }) {
   if (t === 'sound') playSound(c.from, c.url);
   else if (t === 'notice') notice(c);
   else if (t === 'effects') onEffects(c);
+  else if (t === 'babytalk') babyFanfare(c);
   else if (t === 'fileTicket' || t === 'fileRefused') onTicket(t, c) || onFileEvent(t, c);
   else if (t === 'key' && session.url)
     put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time

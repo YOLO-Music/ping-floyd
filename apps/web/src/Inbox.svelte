@@ -2,6 +2,7 @@
   // One inbox for direct messages across rooms (#625): the conversations, beside the open one where there's room for
   // both, else one screen at a time (a phone: the whole screen). The rules are pf-core's (pf-wasm's inbox.rs).
   import { onDestroy } from 'svelte';
+  import { baby } from './effects.svelte.js';
   import { core, inbox } from './core.svelte.js';
   import { ui, showInbox } from './page.svelte.js';
   import { longpress } from './longpress.js';
@@ -32,7 +33,7 @@
 </script>
 
 {#snippet face(name, member)}
-  <span class="avatar" aria-hidden="true">{#if person(member)?.pic}<img src={person(member).pic} alt="" />{:else}{name.slice(0, 1).toUpperCase()}{/if}</span>
+  <span class="avatar" {@attach baby(name)} aria-hidden="true">{#if person(member)?.pic}<img src={person(member).pic} alt="" />{:else}{name.slice(0, 1).toUpperCase()}{/if}</span>
 {/snippet}
 
 <div class="inbox" class:one={thread}>

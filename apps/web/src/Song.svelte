@@ -1,5 +1,6 @@
 <script>
   import Segments from './ui/Segments.svelte';
+  import { partied, partyKey } from './effects.svelte.js';
   // An open song (#1134): the mix with a playhead, its tracks and takes, who is recording, and the song's chat.
   // Everything is pf-core's `JamVm.open` (the song as the room will have it); the page only draws it and plays it.
   import { untrack, onDestroy, tick } from 'svelte';
@@ -103,7 +104,7 @@
         {#if m.system}
           <li class="system">{m.text}</li>
         {:else}
-          <li class="msg" tabindex="-1" use:longpress={(el) => actionsFor(m, el)}>
+          <li class="msg" class:beth={partied.has(partyKey(m))} tabindex="-1" use:longpress={(el) => actionsFor(m, el)}>
             <b>{m.name}</b>
             {#if m.poll}<PollCard {m} channel={chat.name} />{:else}<Linked text={m.text} />{/if}
             <button type="button" class="tools-toggle icon" aria-label="Message actions" onclick={(e) => actionsFor(m, e.currentTarget.closest('li'))}><Icon name="ellipsis" /></button>

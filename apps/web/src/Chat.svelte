@@ -19,6 +19,7 @@
   import EmojiPicker from './EmojiPicker.svelte';
   import Player from './Player.svelte';
   import Icon from './Icon.svelte';
+  import { partied, partyKey } from './effects.svelte.js';
   import { uploads, store, mine, urls } from './upload.svelte.js';
   import { streamDirect } from './direct.js';
 
@@ -433,6 +434,7 @@
         class="msg"
         class:mine={m.mine}
         class:mention={m.mentionsMe}
+        class:beth={channel && partied.has(partyKey(m))}
         tabindex="-1"
         use:longpress={(el) => open(m, el)}
       >

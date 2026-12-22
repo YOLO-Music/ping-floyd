@@ -10,7 +10,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { BUILTIN } from '../src/room-effects.js';
 import { takeSeconds } from '../src/take-length.js';
 import { rules } from './rules.mjs';
 
@@ -3570,7 +3569,7 @@ try {
   await clickText(a, '[aria-label="Built-in room effects"] .chip', 'rain');
   await fill(a, '[aria-label="Word"]', 'jamword');
   await fill(a, '[aria-label="One to three emoji"]', '🎸🥁');
-  await clickText(a, '[aria-label="Look"] .chip', 'Burst');
+  await clickText(a, '[aria-label="Look"] .mw-style', 'Burst');
   await a.evaluate(`$('.rs-form button[type=submit]').click()`);
   check('Room effects: add a word of your own (look, emoji, sound); it lists with its look', await a.until(`return /🎸🥁 jamword/.test($('.rs-list').textContent) && /Burst/.test($('.rs-list').textContent)`, 10000));
   await a.evaluate(`$('[aria-label="jamword on"]').click()`);
@@ -3903,15 +3902,128 @@ try {
   check('paste: HTML alone becomes its text (no markup, no script text, paragraphs kept)', await b.until(`return $('.composer textarea').value === 'one two\\nthree'`));
   await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true }))`);
 
-  // room effects: a live message that matches one draws an overlay on the page; reduced motion draws a still one
-  const [fxWord] = BUILTIN[0];
+  // chat effects (#1617): today's looks and sounds, on a live message only. a (the phone, an admin) watches what b says.
+  // Sounds are counted (__oscn: oscillators made), never heard.
+  const tell = (p, text) => p.evaluate(`const i = $('.composer textarea'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  const heard = (p) => p.evaluate(`return __oscn`);
+  const arrived = (p, text) => p.until(`return $$('.msg').some((m) => m.textContent.includes(${JSON.stringify(text)}))`);
+  const later = (p) => p.evaluate(`const now = Date.now; Date.now = () => now() + 11000`); // past every effect's 10 s
+  let osc = await heard(a);
+  await tell(b, 'it will snow');
+  check(
+    'effects: a built-in word has its own look (snow settles, 70 flakes), over the page, decorative, never taking a tap',
+    await a.until(`const l = $('.mw-settle'); return !!l && l.querySelectorAll('i').length === 70 && l.getAttribute('aria-hidden') === 'true' && getComputedStyle(l).pointerEvents === 'none' && getComputedStyle($('.mw-settle i')).animationName === 'mw-settle'`)
+  );
+  check('effects: …and its own sound (a chime, four notes)', (await heard(a)) === osc + 4, `${(await heard(a)) - osc}`);
+  await tell(b, 'snow once more');
+  await arrived(a, 'once more');
+  check('effects: each at most every 10 s (the same word again draws nothing more)', (await a.evaluate(`return $$('.mw-settle').length`)) === 1);
+  await tell(b, 'a storm');
+  check(
+    'effects: layered looks (storm: a dark wash, 110 drops, a flash, the page shakes)',
+    await a.until(`return $('.mw-wash')?.dataset.tone === 'dark' && $$('.mw-rain i.drop').length === 110 && !!$('.mw-flash') && document.body.getAnimations().length > 0`)
+  );
+
+  // Room settings: a preview per word and per style, then a word of the room's own
+  await a.tap('.tabs .tab:nth-child(1)');
+  await a.tap('.top [aria-label="More"]');
+  await clickText(a, '.rows button', 'Room settings');
+  await click(a, '[data-section=effects]');
+  await a.until(`return !!$('[aria-label="Preview rocket"]')`, 10000);
+  await click(a, '[aria-label="Preview rocket"]');
+  check('effects: a built-in word previews over the open sheet (only you)', await a.until(`return !!$('dialog[open] .mw-rocket i')`));
+  check('effects: each custom look is a tile that plays itself', await a.evaluate(`return $$('.mw-style .mw-mini').length === 8 && $$('.mw-style .mw-mini i').length > 20`));
+  await fill(a, '[aria-label="Word"]', 'zorpword');
+  await fill(a, '[aria-label="One to three emoji"]', '🎸');
+  await clickText(a, '[aria-label="Look"] .mw-style', 'Walk');
+  await a.evaluate(`$('.rs-form button[type=submit]').click()`);
+  await a.until(`return /zorpword/.test($('.rs-list').textContent)`, 10000);
+  await a.key('Escape');
+  await a.key('Escape');
+  await a.until(`return !$('dialog[open]')`);
+  await tell(b, 'a zorpword here');
+  check("effects: the room's own word walks its emoji along the bottom", await a.until(`const l = $$('.mw-walk i'); return l.length === 3 && l.every((i) => i.textContent === '🎸')`));
+
+  // the party: the banner, confetti, the fanfare, and a rainbow on the message
+  osc = await heard(a);
+  await tell(b, 'beth is gay');
+  check(
+    'party: banner, 90 bits of confetti, the fanfare, a rainbow on the message',
+    (await a.until(`return $('.beth-banner')?.textContent.includes('BETH IS GAY') && $$('.beth-party i').length === 90 && !!$$('.msg.beth').find((m) => m.textContent.includes('beth is gay'))`)) && (await heard(a)) === osc + 8,
+    `${(await heard(a)) - osc}`
+  );
+  await tell(a, '/ee add purple <b>monkey');
+  await sleep(500);
+  await later(a);
+  await tell(b, 'PURPLE <b>monkey!');
+  check(
+    "party: the room's own phrase is the banner, as text (never markup), and its message gets the rainbow",
+    await a.until(`return $('.beth-banner')?.textContent.includes('PURPLE B MONKEY') && !$('.beth-banner b') && $$('.msg.beth').length === 2`)
+  );
+  await tell(a, '/ee remove purple <b>monkey');
+  check(
+    "party: the rainbow paints in a song's chat too (not the message list)",
+    await a.evaluate(`const s = document.createElement('section'); s.className = 'song-chat'; s.innerHTML = '<ul class="found"><li class="msg beth">x</li></ul>'; document.body.append(s); const on = getComputedStyle(s.querySelector('li')).backgroundImage.startsWith('linear-gradient'); s.remove(); return on`)
+  );
+
+  osc = await heard(a);
+  await tell(b, 'chocolate milk');
+  check('chocolate milk: the glass with its straw, and its sounds', (await a.until(`return !!$('.choco .choco-milk') && !!$('.choco .choco-straw') && getComputedStyle($('.choco')).animationName === 'choco-rise'`)) && (await heard(a)) > osc + 8, `${(await heard(a)) - osc}`);
+  check('chocolate milk: then it splatters (28 splats, some drip)', await a.until(`return $$('.choco-splat i').length === 28 && $$('.choco-splat i.drip').length === 7`, 4000));
+
+  // Deafen (the room keeps it only in a call, so b joins one) and Do Not Disturb
+  await b.evaluate(`$('.sidebar .voice-chan').click()`);
+  await b.until(`return !!$('.voice-card.picked .join-voice') || !!$('.voice-bar')`);
+  await b.evaluate(`$('.voice-card.picked .join-voice')?.click()`);
+  await b.until(`return !!$('.voice-bar [aria-label="Deafen"]')`, 15000);
+  await click(b, '.voice-bar [aria-label="Deafen"]');
+  await b.until(`return !!$('.voice-bar [aria-label="Undeafen"]')`);
+  await sleep(1000); // its own blips
+  osc = await heard(b);
+  await tell(a, 'pizza night');
+  check('effects: deafened: the look, no sound', (await b.until(`return $$('.mw-rain i').some((i) => i.textContent === '🍕')`)) && (await heard(b)) === osc, `${(await heard(b)) - osc}`);
+  await click(b, '.voice-bar [aria-label="Leave voice"]');
+  await b.until(`return !$('.voice-bar')`, 10000);
+  await b.evaluate(`$$('.sidebar .chan').find((c) => !c.matches('.voice-chan')).click()`);
+  await b.until(`return !!$('.composer textarea')`);
+  await sleep(1000);
+  await b.evaluate(`localStorage.presence = 'dnd'`);
+  osc = await heard(b);
+  await tell(a, 'taco night');
+  check('effects: Do Not Disturb: the look, no sound', (await b.until(`return $$('.mw-rain i').some((i) => i.textContent === '🌮')`)) && (await heard(b)) === osc, `${(await heard(b)) - osc}`);
+  await later(b);
+  await tell(a, 'so, beth is gay');
+  check('party: its fanfare plays under Do Not Disturb (only Deafen stops it)', (await b.until(`return !!$('.beth-party')`)) && (await heard(b)) === osc + 8, `${(await heard(b)) - osc}`);
+  await b.evaluate(`delete localStorage.presence`);
+
   await a.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-  await typeIn(b, `look ${fxWord} here`);
-  await b.evaluate(`$('.composer button[type=submit]').click()`);
-  check('room effects: a live matching message draws the overlay (decorative, never takes a tap)', await b.until(`const f = $('.fx'); return f && f.getAttribute('aria-hidden') === 'true' && getComputedStyle(f).pointerEvents === 'none' && !!f.querySelector('.layer span')`));
-  check('room effects: under reduced motion the overlay is one still emoji', await a.until(`const l = $('.fx .layer'); return l && l.classList.contains('still') && l.querySelectorAll('span').length === 1`));
+  await later(a);
+  await tell(b, 'disco time');
+  check(
+    'reduced motion: still bits, no moving lights',
+    await a.until(`return !!$('.mw-ball.still i') && !$('.mw-lights') && getComputedStyle($('.mw-ball.still i')).animationName === 'mw-still' && getComputedStyle($('.mw-wash')).animationName === 'none'`)
+  );
+  await tell(b, 'beth is so gay');
+  check('reduced motion: a still banner and no confetti', await a.until(`return !!$('.beth-banner') && !$('.beth-party i') && getComputedStyle($('.beth-banner')).animationName === 'none'`));
   await a.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
-  check('room effects: and it is gone again after a few seconds', await b.until(`return !$('.fx .layer')`, 8000));
+
+  // baby talk, turned on and off by the admin
+  osc = await heard(a);
+  await tell(a, '/babytalk on');
+  check(
+    'baby talk on: the banner with rattles, 45 raining bits, its cue',
+    (await a.until(`return $('.baby-banner')?.textContent.includes('BABY TAWK ACTIVATED') && $$('.baby-rattle').length === 2 && $$('.baby-party i').length === 45`)) && (await heard(a)) > osc,
+    `${(await heard(a)) - osc}`
+  );
+  check(
+    "baby talk on: everyone's picture ripples into their baby, and the header says so",
+    await b.until(`const avs = $$('.members .avatar'); return document.body.classList.contains('babytalk') && avs.length > 1 && avs.every((v) => !v.classList.contains('baby-flip') && getComputedStyle(v).backgroundImage.startsWith('url("data:image/svg+xml')) && !!$('.baby-chip')`)
+  );
+  await tell(a, '/babytalk off');
+  check(
+    'baby talk off: the pacifier pops off and the pictures come back',
+    await b.until(`return !!$('.baby-paci') && !document.body.classList.contains('babytalk') && !$('.baby-chip') && $$('.members .avatar').every((v) => !v.classList.contains('baby-flip') && getComputedStyle(v).backgroundImage === 'none')`)
+  );
 
   // the release status page (status.html + status.js, today's renderer/status.ts): served by the Worker's assets
   const st = await page(false);

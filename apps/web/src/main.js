@@ -4,6 +4,7 @@ import { start } from './core.svelte.js';
 import { watchForCrash } from './crash.js';
 import './style.css';
 import './ui/controls.css';
+import './effects.css';
 import './appearance.js';
 
 watchForCrash();
