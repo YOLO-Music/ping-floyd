@@ -1184,6 +1184,7 @@ fn the_jam_song_plays_on_the_output_pair_and_its_playhead_moves_loops_and_stops(
             mono: false,
             mute: false,
             stem: None,
+            rack: 0,
             notes: Vec::new(),
             pieces: vec![JamPiece {
                 path: wav,
@@ -1256,6 +1257,7 @@ fn a_take_of_the_loopback_lands_on_the_sample_at_48_and_converted_from_44_1() {
             mono: false,
             mute: false,
             stem: None,
+            rack: 0,
             notes: Vec::new(),
             pieces: vec![JamPiece {
                 path: wav,
@@ -1397,6 +1399,7 @@ fn a_punched_take_ends_by_itself_and_its_dry_copy_lines_up() {
             mono: false,
             mute: false,
             stem: None,
+            rack: 0,
             notes: Vec::new(),
             pieces: vec![JamPiece {
                 path: wav,
@@ -1741,6 +1744,7 @@ fn a_stem_track_plays_through_its_jam_strip_only() {
             mono: false,
             mute: false,
             stem: Some(0),
+            rack: 0,
             notes: Vec::new(),
             pieces: vec![JamPiece {
                 path: wav,
@@ -1771,6 +1775,135 @@ fn a_stem_track_plays_through_its_jam_strip_only() {
     let mut buf = vec![0.0; 48_000];
     let n = played.read(&mut buf);
     assert!(buf[..n].iter().all(|&s| s == 0.0), "not on the pair as well");
+}
+
+/// A group's rack that moves or appears while its layout loads a slow plug-in: nothing gets louder than the track
+/// is set, before, during or after; a reopened device still mixes it at that; and a group's rack has no dry take.
+#[test]
+fn a_track_group_keeps_its_level_while_a_layout_loads_and_through_a_reopen() {
+    const SET: f32 = 0.05;
+    let (client, notices, _reader) = start("group", &["--test-inserts"]);
+    let wav = state_dir("group").join("take.wav");
+    std::fs::write(
+        &wav,
+        pf_files::wav_bytes(
+            &[vec![0.5_f32; 48_000 * 60]],
+            pf_files::Depth::Int24,
+            48_000,
+            &mut || 0.0,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let jam = client.jam();
+    let rack = |id, input, fader_db, slow: bool| {
+        let slots = if slow {
+            vec![Some(test_plugin("slower-load", &[]))]
+        } else {
+            vec![]
+        };
+        let mut s = strip(slots);
+        (s.id, s.input) = (id, input);
+        (s.mix.listen, s.mix.fader_db) = (true, fader_db);
+        s
+    };
+    let song = |named: u32| Request::JamSong {
+        private: false,
+        tracks: vec![JamTrack {
+            gain: 0.1,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            stem: Some(0),
+            rack: named,
+            notes: Vec::new(),
+            pieces: vec![JamPiece {
+                path: wav.clone(),
+                start: 0.0,
+                at: 0.0,
+                len: 48_000.0 * 60.0,
+                gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+            }],
+        }],
+    };
+    let loudest = |time: Duration| {
+        let (end, mut peak) = (Instant::now() + time, 0.0_f32);
+        while Instant::now() < end {
+            peak = peak.max(client.monitor_peak());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        peak
+    };
+    let settles = |when: &str, want: f32| {
+        let _ = loudest(Duration::from_millis(100));
+        let peak = loudest(Duration::from_millis(200));
+        assert!((peak - want).abs() < 0.005, "{peak}, not {want}, {when}");
+    };
+    client.send(&Request::Strips {
+        strips: vec![rack(10, InputSpec::Bus(0), 0.0, false)],
+    });
+    jam.send(&song(10));
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let _ = loudest(Duration::from_millis(400));
+    settles("at the start", SET);
+    // another rack takes its stem and it moves up, the new one's plug-in slow to load
+    client.send(&Request::Strips {
+        strips: vec![
+            rack(11, InputSpec::Jam(0), 0.0, true),
+            rack(10, InputSpec::Bus(1), 0.0, false),
+        ],
+    });
+    let peak = loudest(Duration::from_millis(3_500));
+    assert!(peak < SET + 0.005, "{peak} while the group's rack moved");
+    settles("after the move", SET);
+    // the stem becomes a track's rack with the track's volume on its fader, and back into a group's
+    jam.send(&song(12));
+    client.send(&Request::Strips {
+        strips: vec![rack(12, InputSpec::Jam(0), -20.0, false)],
+    });
+    let _ = loudest(Duration::from_millis(300));
+    settles("as a track rack", SET);
+    client.send(&Request::Strips {
+        strips: vec![rack(13, InputSpec::Bus(0), 0.0, true)],
+    });
+    let peak = loudest(Duration::from_millis(3_500));
+    assert!(peak < SET + 0.005, "{peak} while the stem became a group's");
+    jam.send(&song(13));
+    let _ = loudest(Duration::from_millis(300));
+    settles("as a group again", SET);
+    // closed and opened again: the layout is built anew, and the song mixed by it
+    client.send(&Request::Close);
+    let playing = |on: bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while jam.position().1 != on && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(jam.position().1, on, "playing");
+    };
+    playing(false);
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    playing(true);
+    let _ = loudest(Duration::from_millis(300));
+    settles("after the reopen", SET);
+    jam.send(&Request::JamArm {
+        takes: vec![JamArmTake {
+            strip: 0,
+            path: state_dir("group").join("dry.wav"),
+            dry: true,
+        }],
+        adjust: 0.0,
+    });
+    wait_for(
+        &notices,
+        Duration::from_secs(10),
+        |n| matches!(n, Notice::Engine(EngineEvent::Failed { what, .. }) if what == "arm"),
+    );
 }
 
 /// #1396: In 1 + 2 on a one-input device is that input on both sides, also beside an aux strip or a song with stems
@@ -1807,6 +1940,7 @@ fn a_one_input_devices_pair_is_on_both_sides_beside_an_aux_strip_or_stems() {
                     mono: false,
                     mute: false,
                     stem: Some(0),
+                    rack: 0,
                     notes: Vec::new(),
                     pieces: vec![],
                 }],
@@ -2202,6 +2336,7 @@ fn into_the_call_carries_a_song_with_one_racked_track_and_mix_mode_none_of_it() 
             mono: false,
             mute: false,
             stem,
+            rack: 0,
             notes: Vec::new(),
             pieces: vec![JamPiece {
                 path,

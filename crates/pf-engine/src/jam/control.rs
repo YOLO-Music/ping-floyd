@@ -110,10 +110,7 @@ impl Control {
                 }
             }
         }
-        if buses != self.buses {
-            self.buses = buses;
-            self.send(Msg::Buses(buses));
-        }
+        self.buses = buses;
         self.send_ahead(false);
     }
 
@@ -122,12 +119,12 @@ impl Control {
         let chain = |k: usize| {
             self.stem_strips[k]
                 .and_then(|s| self.chains.get(s))
-                .map_or(0, |&f| f as u64)
+                .map_or(0, |&f| (f as u64).min(MAX_AHEAD))
         };
         // a strip into a bus is heard after both racks
         let ahead = std::array::from_fn(|k| {
             let bus = self.into[k].filter(|&b| self.buses & (1 << b) != 0);
-            (chain(k) + bus.map_or(0, chain)).min(MAX_AHEAD)
+            chain(k) + bus.map_or(0, chain)
         });
         if always || ahead != self.ahead {
             self.ahead = ahead;
@@ -366,7 +363,6 @@ impl Control {
     pub(crate) fn opened(&mut self, ends: Ends, latency: Latency) {
         self.ends = Some(ends);
         self.latency = latency;
-        self.send(Msg::Buses(self.buses));
         if let Some(s) = self.song.clone() {
             self.send(Msg::Song(s));
         }

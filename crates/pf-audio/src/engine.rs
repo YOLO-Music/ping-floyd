@@ -24,15 +24,23 @@ pub struct Graph {
     strips: Vec<Strip>,
     /// Some strip sums a bus: the strips run in two passes.
     bused: bool,
+    tags: Tags,
 }
+
+/// What a graph's builder says about it, opaque here: it takes effect with the graph ([`Engine::begin_block`]).
+pub type Tags = [u64; MAX_STRIPS];
 
 impl Graph {
     /// `None` past [`MAX_STRIPS`] strips.
     #[must_use]
     pub fn try_new(mut strips: Vec<Strip>) -> Option<Self> {
         let mut read = [false; MAX_STRIPS];
-        for (bus, _) in strips.iter().filter_map(|s| s.sums) {
-            read[bus] = true;
+        for strip in &mut strips {
+            let Some((bus, _)) = strip.sums else { continue };
+            // one strip sums a bus, or it would be heard twice: a second plays nothing
+            if std::mem::replace(&mut read[bus], true) {
+                strip.sum_nothing();
+            }
         }
         for strip in &mut strips {
             // a bus nobody sums, and a bus into a bus (none nest), goes to the jam tracks as before
@@ -41,7 +49,20 @@ impl Graph {
             }
         }
         let bused = read.contains(&true);
-        (strips.len() <= MAX_STRIPS).then_some(Self { strips, bused })
+        (strips.len() <= MAX_STRIPS).then_some(Self {
+            strips,
+            bused,
+            tags: Tags::default(),
+        })
+    }
+}
+
+impl Graph {
+    /// With `tags` for whoever runs the engine.
+    #[must_use]
+    pub fn tagged(mut self, tags: Tags) -> Self {
+        self.tags = tags;
+        self
     }
 }
 
@@ -211,6 +232,8 @@ pub struct Engine {
     direct: bool,
     /// This thread has made Strong noise suppression's one-time allocations.
     warm: bool,
+    /// The next block's commands have run ([`Engine::begin_block`]).
+    begun: bool,
 }
 
 /// The core's side of the engine, on a normal thread.
@@ -265,6 +288,7 @@ impl Engine {
             instrument_protect: Fx::new(Protect::new(rate, protect.clone())),
             direct: false,
             warm: false,
+            begun: false,
         };
         let controller = Controller {
             commands: commands_in,
@@ -277,6 +301,15 @@ impl Engine {
             protect,
         };
         (engine, controller)
+    }
+
+    /// Runs the waiting commands, a new graph too, ahead of the block [`AudioCallback::process`] renders next, and
+    /// gives the running graph's tags: for whoever makes that block's input by what the graph does with it. Audio
+    /// thread only.
+    pub fn begin_block(&mut self) -> Tags {
+        self.drain_commands();
+        self.begun = true;
+        self.graph.tags
     }
 
     /// The song's level on the jam tracks' racks, heard and handed on: the next block's first [`MAX_BLOCK`] frames
@@ -594,7 +627,9 @@ fn tap(taps: &mut [Tap], strips: &[Strip], input: &Planar<'_>, offset: usize, fr
 
 impl AudioCallback for Engine {
     fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
-        self.drain_commands();
+        if !std::mem::take(&mut self.begun) {
+            self.drain_commands();
+        }
         if !self.warm && self.graph.strips.iter().any(Strip::has_denoise) {
             // RNNoise's FFT plans are per thread: made the block its strip arrives (as the stream starts), not at
             // its first frame of sound, mid-song

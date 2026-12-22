@@ -91,3 +91,26 @@ fn a_member_that_leaves_and_a_bus_strip_that_goes_take_effect_in_one_swap() {
     let out = heard(&mut engine, &mut c, 40).0;
     settled(&out, 0.1 + 0.2 + 0.01 + 0.02);
 }
+
+#[test]
+fn a_second_strip_on_a_bus_plays_nothing() {
+    let mut strips = grouped();
+    strips.push(jam(2).summing(3));
+    let (mut engine, mut c) = engine_with(strips);
+    settled(
+        &heard(&mut engine, &mut c, 40).0,
+        0.5 * (0.1 + 0.2 + 0.05) + 0.01 + 0.02,
+    );
+}
+
+#[test]
+fn a_graphs_tags_arrive_with_it() {
+    let (mut engine, mut c) = Engine::new();
+    let graph = |id| Box::new(Graph::try_new(Vec::new()).unwrap().tagged([id; crate::MAX_STRIPS]));
+    send(&mut c, Command::Graph(graph(7)));
+    assert_eq!(engine.begin_block()[0], 7);
+    // one sent after the block began waits for the next, and its audio with it
+    send(&mut c, Command::Graph(graph(8)));
+    block(&mut engine, &mut input(), 5);
+    assert_eq!(engine.begin_block()[0], 8);
+}

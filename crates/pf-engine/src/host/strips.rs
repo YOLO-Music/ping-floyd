@@ -192,10 +192,12 @@ impl Host {
         let strips = (strips.into_iter().zip(&self.strips))
             .map(|(strip, spec)| strip.with_mix(spec.mix.to_mix()))
             .collect();
-        self.seat();
         if let Some(graph) = Graph::try_new(strips) {
-            self.send(Command::Graph(Box::new(graph))); // never past MAX_STRIPS: checked before anything loads
+            let owners = crate::jam::owners(self.strips.iter().map(|s| (s.id, s.input)));
+            self.send(Command::Graph(Box::new(graph.tagged(owners)))); // never past MAX_STRIPS: checked before anything loads
         }
+        // after it: an instrument moved to another stem reads it once the song is mixed that way
+        self.seat();
         self.write_live(None);
         for (strip, slot, uid, state) in tell {
             self.emit_state(strip, slot, uid, state);

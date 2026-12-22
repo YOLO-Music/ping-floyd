@@ -135,6 +135,7 @@ fn an_instrument_plays_its_track_and_live_keys_and_keeps_its_state_through_a_res
         mute: false,
         pieces: Vec::new(),
         stem: Some(3),
+        rack: 0,
         notes: (0..40).map(|i| note(f64::from(i) * 4_800.0, 2_400.0, 64)).collect(),
     };
     jam.send(&Request::JamSong {
@@ -292,6 +293,7 @@ fn an_instrument_in_a_track_group_sounds_through_the_groups_rack() {
         mute: false,
         pieces: Vec::new(),
         stem: Some(3),
+        rack: 0,
         notes: (0..40).map(|i| note(f64::from(i) * 4_800.0, 2_400.0, 64)).collect(),
     };
     jam.send(&Request::JamSong {

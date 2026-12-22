@@ -29,8 +29,8 @@ pub struct Player {
     looped: Option<(f64, f64)>,
     /// Your solo (track ids): only these play while any is soloed.
     solo: Vec<serde_json::Value>,
-    /// Mix mode: each track (its id as JSON text) with a rack plays into this stem.
-    stems: Vec<(String, usize)>,
+    /// Mix mode: each track (its id as JSON text) with a rack plays into this stem, read by the strip with this id.
+    stems: Vec<(String, usize, u32)>,
     /// Mix mode: the song never goes to friends.
     private: bool,
     /// The song the plan is of (its id).
@@ -81,7 +81,9 @@ impl Player {
                 let mut j = track(t);
                 j.mute |= !self.solo.is_empty() && !self.solo.contains(&t.id);
                 let id = t.id.to_string();
-                j.stem = self.stems.iter().find(|(k, _)| *k == id).map(|&(_, n)| n);
+                if let Some(&(_, n, rack)) = self.stems.iter().find(|s| s.0 == id) {
+                    (j.stem, j.rack) = (Some(n), rack);
+                }
                 j
             })
             .collect();
@@ -99,8 +101,8 @@ impl Player {
         }
     }
 
-    /// The racks' stems (track id as JSON text, stem): the song goes again when they changed.
-    pub fn stems(&mut self, stems: Vec<(String, usize)>) {
+    /// The racks' stems (track id as JSON text, stem, strip id): the song goes again when they changed.
+    pub fn stems(&mut self, stems: Vec<(String, usize, u32)>) {
         if stems != self.stems {
             self.stems = stems;
             self.send_song();
@@ -111,7 +113,7 @@ impl Player {
     pub fn racks(&self, first: usize) -> Vec<(String, pf_engine::Rack)> {
         let Some(engine) = &self.engine else { return Vec::new() };
         (self.stems.iter())
-            .filter_map(|(track, stem)| Some((track.clone(), engine.rack(first + stem)?)))
+            .filter_map(|(track, stem, _)| Some((track.clone(), engine.rack(first + stem)?)))
             .collect()
     }
 
@@ -330,6 +332,7 @@ fn track(t: &TrackPlan) -> JamTrack {
         mono: t.mix.mono,
         mute: t.mix.mute,
         stem: None,
+        rack: 0,
         notes: Vec::new(),
         pieces: t
             .pieces

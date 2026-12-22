@@ -290,6 +290,12 @@ impl Strip {
         self.on_jam_track()
     }
 
+    /// A second strip on a bus: it sums nothing and reads no input.
+    pub(crate) fn sum_nothing(&mut self) {
+        self.sums = None;
+        self.input = InputRoute::Stereo(u16::MAX - 1);
+    }
+
     /// The channels a bus's own audio comes from.
     pub(crate) fn fill_bus(from: InputRoute, input: &Planar<'_>, offset: usize, bus: &mut [f32]) {
         let (first, second) = match from {
