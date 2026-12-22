@@ -17,6 +17,9 @@ tag=webrtc-a6e4448
 ffmpeg=ad41607c61898cf7150e0fb20fe4bbabd44922a3
 grep -q "WEBRTC_TAG: &str = \"$tag\"" "$sys_build" || die "WEBRTC_TAG moved from $tag: update the FFmpeg source here"
 
+# the list covers every platform's crates, and the build fetched only this one's (cargo-about runs offline)
+cargo fetch --locked --manifest-path "$root/Cargo.toml" >&2
+
 licences=() # each target's libwebrtc LICENSE.md, from the very copy that was linked
 for triple in "$@"; do
   if [ -n "${LK_CUSTOM_WEBRTC:-}" ]; then
@@ -73,7 +76,10 @@ TEXT
 
   # C code with further licence files inside its crate
   for name in aws-lc-sys ring; do
-    for version in $(awk -v n="name = \"$name\"" '$0 == n { getline; gsub(/"/, "", $3); print $3 }' "$root/Cargo.lock"); do
+    # a Windows checkout has CRLF
+    versions=$(tr -d '\r' < "$root/Cargo.lock" | awk -v n="name = \"$name\"" '$0 == n { getline; gsub(/"/, "", $3); print $3 }')
+    [ -n "$versions" ] || die "no $name in Cargo.lock"
+    for version in $versions; do
       for dir in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$name-$version"; do
         [ -d "$dir" ] || die "$name $version isn't in the cargo registry"
         find "$dir" -maxdepth 3 \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) | sort | while IFS= read -r f; do
