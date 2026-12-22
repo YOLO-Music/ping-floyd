@@ -160,7 +160,7 @@ impl JamView {
             let me = cx.weak_entity();
             let track = t.clone();
             let volume = slider_capped(
-                ("jam-volume", i),
+                self.hold_id("jam-volume", &t.id),
                 &format!("{} volume for everyone", t.name),
                 db.max(-60.0),
                 Slider {
@@ -180,7 +180,7 @@ impl JamView {
                 cx,
                 color_of(t, i),
             )
-            .debug_selector(move || format!("rv-vol{i}"))
+            .debug_selector(move || format!("jam-volume-{i}"))
             .flex_1()
             .min_w(u(30.))
             .h(u(16.))
@@ -188,7 +188,7 @@ impl JamView {
             let pan = {
                 let (me, track) = (cx.weak_entity(), t.clone());
                 crate::widgets::knob::knob(
-                    ("jam-pan", i),
+                    self.hold_id("jam-pan", &t.id),
                     &format!("{} pan for everyone (centre is 0)", t.name),
                     t.pan,
                     move |v, _, cx| {

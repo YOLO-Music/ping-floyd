@@ -176,7 +176,7 @@ impl JamView {
         let pan = {
             let (me, t) = (cx.weak_entity(), track.clone());
             crate::widgets::knob::knob(
-                ("jam-mix-pan", n),
+                self.hold_id("jam-mix-pan", n),
                 &format!("{name} pan for everyone (centre is 0)"),
                 t.pan,
                 move |v, _, cx| {
@@ -195,7 +195,7 @@ impl JamView {
         let level = {
             let (me, t) = (cx.weak_entity(), track.clone());
             fader(
-                ("jam-fader", n),
+                self.hold_id("jam-fader", n),
                 &format!("{name} volume for everyone"),
                 vol,
                 TOP_DB,

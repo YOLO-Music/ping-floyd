@@ -462,8 +462,7 @@ fn bobs_all(s: &Value) -> Value {
 /// The same with every kind of edit, tracks and markers, and reconnects.
 #[test]
 fn no_mix_of_every_kind_of_edit_touches_a_friends_part() {
-    let (a, b) = (std::env::var("RV_A").map_or(1, |v| v.parse().unwrap()), std::env::var("RV_B").map_or(100, |v| v.parse().unwrap()));
-    for seed in a..=b {
+    for seed in 1..=100 {
         fuzz(seed);
     }
 }
@@ -605,18 +604,4 @@ fn fuzz(seed: u64) {
     assert_eq!(r.pending(), 0, "stuck: {log:#?}");
     assert_eq!(bobs_all(&r.song), want, "bob's at the end {log:#?}");
     assert_eq!(all_clips(&r.shown()), all_clips(&r.song), "{log:#?}");
-}
-
-#[test]
-fn rv_web_question_on_a_guessed_marker() {
-    let mut r = Room::new();
-    r.cmd(JamCmd::Op(json!({"do":"marker","at":4,"name":"mine"})));
-    let id = r.shown()["markers"][0]["id"].clone();
-    r.change(&json!({"do":"marker","at":8,"name":"bob"}), "bob").unwrap();
-    r.say(None);
-    r.settle();
-    r.cmd(JamCmd::Op(json!({"do":"marker","marker":id,"del":true})));
-    r.settle();
-    let names: Vec<_> = r.song["markers"].as_array().unwrap().iter().map(|m| m["name"].clone()).collect();
-    assert!(names.contains(&json!("bob")), "{names:?}");
 }

@@ -877,6 +877,9 @@ impl JamState {
         let gone = text.starts_with("That ") && text.ends_with(" is gone.") && text != "That song is gone.";
         if gone && (has(msg, "bounce") || has(msg, "into")) {
             // rendered of a region that's gone: it has no place any more
+            if has(msg, "into") {
+                self.status = Some(format!("Rebounce dropped: {text}"));
+            }
             if let Some(p) = str_of(&r.payload, "path") {
                 disk::remove(p.as_ref());
             }
