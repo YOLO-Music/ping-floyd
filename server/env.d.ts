@@ -20,6 +20,7 @@ declare namespace Cloudflare {
     ACCOUNTS_WORKER?: string; // the Worker whose Accounts object this uses (wrangler.next.toml): Discord sign-in on without keys here
     ACCOUNTS_TEST?: string;
     ADDR_WRITES?: string;
+    RENAME_ROWS?: string; // tests: the room's rows a day that renames may rewrite (#667)
     BUSY_CACHE_MS?: string;
     CHAT_KEEP?: string;
     CHAT_FILE_MS?: string; // tests: how long a chat file stays stored (#642)

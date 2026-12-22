@@ -49,11 +49,7 @@ impl Shell {
     /// Before `new` replaces our chat: moves a renamed channel's draft, bell, mute and alerts to its new name. The
     /// `(from, to)` pairs that moved.
     pub(super) fn follow_renames(&mut self, new: &ChatVm) -> Vec<(String, String)> {
-        let has = |v: &ChatVm, name: &str| v.channels.iter().any(|c| c.name == name);
-        let moved: Vec<(String, String)> = (new.channels.iter())
-            .filter_map(|c| Some((c.was.clone()?, c.name.clone())))
-            .filter(|(from, to)| has(&self.chat, from) && !has(&self.chat, to))
-            .collect();
+        let moved = moves(&self.chat, new);
         if moved.is_empty() {
             return moved;
         }
@@ -65,5 +61,59 @@ impl Shell {
             }
         }
         moved
+    }
+}
+
+/// The renamed channels `old` still holds under an earlier name.
+fn moves(old: &ChatVm, new: &ChatVm) -> Vec<(String, String)> {
+    let has = |v: &ChatVm, name: &str| v.channels.iter().any(|c| c.name == name);
+    (new.channels.iter())
+        .filter(|c| !has(old, &c.name))
+        .filter_map(|c| {
+            // the latest of its earlier names that we hold (`was`: oldest first)
+            let from = c.was.as_deref()?.lines().rev().find(|n| has(old, n))?;
+            Some((from.to_owned(), c.name.clone()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use pf_core::{ChannelVm, ChatVm};
+
+    use super::moves;
+
+    fn chat(name: &str, was: Option<&str>) -> ChatVm {
+        ChatVm {
+            channels: vec![ChannelVm {
+                was: was.map(str::to_owned),
+                name: name.into(),
+                topic: String::new(),
+                messages: Vec::new(),
+                read: pf_proto::Ms(0),
+                unread: 0,
+                mentions: 0,
+                typing: Vec::new(),
+                pins: Vec::new(),
+            }],
+            ..ChatVm::default()
+        }
+    }
+
+    #[test]
+    fn the_app_moves_from_whichever_earlier_name_it_last_saw() {
+        let hall = chat("hall", Some("general\nlobby"));
+        let from = |old: &str| moves(&chat(old, None), &hall);
+        assert_eq!(
+            from("general"),
+            [("general".to_owned(), "hall".to_owned())],
+            "two renames in one go"
+        );
+        assert_eq!(
+            from("lobby"),
+            [("lobby".to_owned(), "hall".to_owned())],
+            "it saw the first"
+        );
+        assert!(from("hall").is_empty(), "it saw both");
     }
 }
