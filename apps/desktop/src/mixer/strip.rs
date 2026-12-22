@@ -7,12 +7,12 @@ use gpui::{
     AnyElement, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
-use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotVm, StripVm};
+use pf_core::{AudioDeviceVm, COLORS, DeviceChoiceVm, MixerCommand as C, NoiseMode, SlotAt, SlotVm, StripVm};
 
 use super::look;
 use super::{
-    AMBER, DragSlot, DragStrip, GREEN, Ghost, MixerWindow, Open, RED, chip, face, hex, icon_chip, lamp, menu_row,
-    sends, x_chip,
+    AMBER, DragSlot, DragStrip, GREEN, Ghost, MixerWindow, Open, RED, chip, face, hex, icon_chip, lamp, menu_face,
+    menu_row, sends, twin_number, x_chip,
 };
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
@@ -82,7 +82,7 @@ impl MixerWindow {
         let count = self.vm.strips.len();
         // compact: the rows below the surface show only while the strip's settings are open
         let compact = compact(window);
-        let full = !compact || self.open == Some(Open::Settings(id));
+        let full = !compact || matches!(self.open, Some(Open::Settings(o) | Open::Source(o)) if o == id);
 
         let t = this.clone();
         let grip = div()
@@ -173,17 +173,15 @@ impl MixerWindow {
             .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
             .child(head);
         // the secondary rows: hidden on a compact strip until its settings open
-        let mut mid = div().flex().flex_col().gap_1().when(!full, gpui::Styled::hidden).child(
-            look::well()
-                .px_2()
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .text_color(rgb(pal().muted))
-                .text_size(gpui::rems(11. / 16.))
-                .overflow_hidden()
-                .child(s.source.clone()),
-        );
+        let mut mid = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(!full, gpui::Styled::hidden)
+            .child(self.source(&s, this));
+        if self.open == Some(Open::Source(id)) {
+            mid = mid.child(self.source_list(&s, this));
+        }
         if !s.channels.is_empty() {
             mid = mid.child(channel_chips(&s, this));
         }
@@ -972,6 +970,185 @@ impl MixerWindow {
         p
     }
 
+    /// The strip's device: its name opens the list of inputs (an app strip has none, so just its name). What's
+    /// wrong with it, or why it can't be changed now, is said on it.
+    fn source(&self, s: &StripVm, this: &WeakEntity<MixerWindow>) -> AnyElement {
+        let (id, n) = (s.id, s.number);
+        let well = look::well()
+            .px_2()
+            .min_h(px(24.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .text_size(gpui::rems(11. / 16.))
+            .overflow_hidden();
+        let name = div().flex_1().min_w(px(0.)).truncate().child(s.source.clone());
+        // an app's sound has no device (nor a dry copy)
+        if s.record_dry.is_none() {
+            return well.text_color(rgb(pal().muted)).child(name).into_any_element();
+        }
+        let taking = self.vm.taking;
+        let state = if s.pick_mic {
+            Some("Pick your mic")
+        } else {
+            unplugged(s, &self.vm.devices).then_some("Unplugged")
+        };
+        let number = s.source_id.as_deref().and_then(|d| twin_number(&self.vm.devices, d));
+        let full_name = match number {
+            Some(k) => format!("{} #{k}", s.source),
+            None => s.source.clone(),
+        };
+        let label = format!(
+            "Input {n} device: {full_name}{}",
+            match (state, taking) {
+                (_, true) => ", stop the take to change it".to_owned(),
+                (Some(state), false) => format!(", {}", state.to_lowercase()),
+                (None, false) => String::new(),
+            }
+        );
+        let button = well
+            .id(("source", id.0))
+            .debug_selector(move || format!("source-{}", id.0))
+            .role(Role::Button)
+            .aria_label(label)
+            .focusable()
+            .tab_stop(true)
+            .map(focus_ring)
+            .tooltip(crate::widgets::tooltip::tip(full_name))
+            .when(s.pick_mic, |d| {
+                d.bg(look::tint(AMBER, 0.35))
+                    .border_1()
+                    .border_color(rgb(look::ink(AMBER)))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(gpui::rems(2. / 16.))
+                    .when(taking, |d| d.opacity(0.5))
+                    .child(name)
+                    .children(number.map(|k| div().flex_none().child(format!("#{k}"))))
+                    .child(icon("chevron-down", 10., rgb(pal().muted))),
+            )
+            .children(state.map(|t| {
+                div()
+                    .debug_selector(move || format!("source-state-{}: {t}", id.0))
+                    .text_size(gpui::rems(10. / 16.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(if s.pick_mic { pal().text } else { look::ink(AMBER) }))
+                    .child(t)
+            }));
+        if taking {
+            return div()
+                .flex()
+                .flex_col()
+                .child(button.aria_disabled(true))
+                .child(
+                    div()
+                        .debug_selector(move || format!("source-locked-{}", id.0))
+                        .text_size(gpui::rems(10. / 16.))
+                        .text_color(rgb(pal().muted))
+                        .child("Stop the take to change"),
+                )
+                .into_any_element();
+        }
+        let t = this.clone();
+        disclosure(button, self.open == Some(Open::Source(id)), move |_, cx| {
+            t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
+        })
+        .into_any_element()
+    }
+
+    /// Every input the engine lists, the strip's own picked; one that's unplugged stays, picked and saying so.
+    fn source_list(&self, s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+        let (id, n) = (s.id, s.number);
+        let mut p = div()
+            .id(("sources", id.0))
+            .role(Role::Dialog)
+            .aria_label(format!("Input {n}: pick its device"))
+            .track_focus(&self.focus.first)
+            .flex()
+            .flex_col()
+            .gap(gpui::rems(2. / 16.))
+            .p_1()
+            .bg(rgb(pal().bg));
+        let row = |key: usize, label: String, name: String, note: String, picked: bool| {
+            menu_face((gpui::ElementId::from(("source-row", id.0)), key.to_string()), label)
+                .role(Role::RadioButton)
+                .aria_toggled(if picked {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
+                // the name wraps: it's what tells devices apart
+                .h_auto()
+                .py_1()
+                .flex_col()
+                .items_start()
+                .gap_0()
+                .when(picked, |d| d.bg(look::tint(pal().accent, 0.3)))
+                .child(div().w_full().child(name))
+                .child(
+                    div()
+                        .text_size(gpui::rems(10. / 16.))
+                        .text_color(rgb(pal().muted))
+                        .child(note),
+                )
+        };
+        if unplugged(s, &self.vm.devices) {
+            p = p.child(row(
+                self.vm.devices.len(),
+                format!("{}, unplugged", s.source),
+                s.source.clone(),
+                "Unplugged".into(),
+                true,
+            ));
+        }
+        for (k, d) in self.vm.devices.iter().enumerate() {
+            // a cable has no `source_id`: it's known by its name
+            let picked = s.source_id.as_deref() == Some(d.id.as_str()) || (s.cable && s.source == d.name);
+            let name = match twin_number(&self.vm.devices, &d.id) {
+                Some(x) => format!("{} #{x}", d.name),
+                None => d.name.clone(),
+            };
+            // which strips are on it already: the way to tell two alike apart
+            let used = (self.vm.strips.iter())
+                .filter(|o| o.id != id && o.source_id.as_deref() == Some(d.id.as_str()))
+                .map(|o| format!(" · Input {}", o.number))
+                .collect::<Vec<_>>()
+                .concat();
+            let t = this.clone();
+            let device = d.id.clone();
+            p = p.child(
+                row(
+                    k,
+                    format!("Input {n}: use {name}"),
+                    name,
+                    format!("{}{used}", d.detail),
+                    picked,
+                )
+                .on_click(move |_, _, cx| {
+                    t.update(cx, |m, cx| {
+                        // picking the one it's on would only put it back on In 1 + 2
+                        if !picked {
+                            m.send(C::StripDevice {
+                                strip: id,
+                                id: device.clone(),
+                            });
+                        }
+                        m.open = None;
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+            );
+        }
+        p.when_some(
+            self.vm.devices_text.clone().filter(|_| self.vm.devices.is_empty()),
+            |p, t| p.child(div().text_color(rgb(pal().muted)).child(t)),
+        )
+    }
+
     /// A DAW strip's hookup: the signal check (its meter), the steps for the DAW found running, and a warning
     /// while Hear is on (the DAW already plays on this device), or why Hear is off.
     fn daw_help(&self, s: &StripVm, i: usize) -> impl IntoElement + use<> {
@@ -1273,6 +1450,12 @@ impl MixerWindow {
     }
 }
 
+/// Its own device (not an app's or a cable) isn't among those listed.
+fn unplugged(s: &StripVm, devices: &[DeviceChoiceVm]) -> bool {
+    // "Default mic" is a strip that hasn't been given one: there is nothing of its own to miss
+    s.source_id.is_none() && !s.cable && s.record_dry.is_some() && !devices.is_empty() && s.source != "Default mic"
+}
+
 /// The strip's input on the device, one chip each: the picked one lit, on the surface.
 fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
     let (id, n) = (s.id, s.number);
@@ -1320,10 +1503,8 @@ fn device_line(d: &AudioDeviceVm, id: pf_core::StripId, n: usize, this: &WeakEnt
         .gap_1()
         .when(!d.text.is_empty(), |c| {
             c.child(
-                notice(("device", n), pal().muted, d.text.clone())
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis(),
+                // wraps: the whole of it can be read on the narrowest strip
+                notice(("device", n), pal().muted, d.text.clone()),
             )
         })
         .when_some(d.buffer_note.clone(), |c, t| {

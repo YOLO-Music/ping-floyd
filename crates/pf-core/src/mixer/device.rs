@@ -280,8 +280,11 @@ impl Mixer {
     }
 
     /// Strip `strip` alone on the device `id`, In 1 + 2 of it: another one than the others' plays in an aux slot,
-    /// unless it's the lead (then the engine moves to it).
+    /// unless it's the lead (then the engine moves to it). Refused during a take: its input is being recorded.
     fn pick_strip_device(&mut self, strip: StripId, id: &str, st: &impl Storage) -> Vec<EngineChange> {
+        if self.taking.0 {
+            return vec![];
+        }
         let d = self.listed().iter().find(|d| d.id == id && d.inputs > 0).cloned();
         let i = self.at(strip).filter(|&i| self.strips[i].input.app.is_none());
         let (Some(d), Some(i)) = (d, i) else {

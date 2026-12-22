@@ -3221,3 +3221,18 @@ fn of_two_mics_alike_the_one_meant_opens_when_the_list_comes_before_the_failure(
     m.apply(failed(name), &st);
     assert_eq!(opened(&m.apply(alone, &st)).as_deref(), Some("b"));
 }
+
+#[test]
+fn a_strips_device_is_not_changed_during_a_take() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Devices(vec![device("a", 2, 2, None), device("b", 2, 2, None)]), &st);
+    let strip = m.vm().strips[0].id;
+    m.apply(C::StripDevice { strip, id: "a".into() }, &st);
+    m.apply(C::Taking(true), &st);
+    assert_eq!(m.apply(C::StripDevice { strip, id: "b".into() }, &st), []);
+    assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("a"));
+    m.apply(C::Taking(false), &st);
+    m.apply(C::StripDevice { strip, id: "b".into() }, &st);
+    assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("b"));
+}
