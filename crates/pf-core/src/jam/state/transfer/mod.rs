@@ -60,8 +60,8 @@ fn skipped(text: &str) -> bool {
 }
 
 impl JamState {
-    /// The jam folder, its db and cache, and every take a crash left behind, queued again.
-    pub(super) fn init(&mut self, dir: Option<PathBuf>, now: u64) {
+    /// The jam folder, its db and cache.
+    pub(super) fn init(&mut self, dir: Option<PathBuf>) {
         if let Some(d) = &dir {
             disk::ensure(d);
         }
@@ -77,12 +77,11 @@ impl JamState {
         self.cache_bytes = files.iter().map(|f| f.2).sum();
         self.have = files.into_iter().map(|f| f.0).collect();
         self.dir = dir;
-        self.recover(now);
     }
 
     /// Takes on disk not in the outbox (a crash between the take and its row, or mid-take) go in; rows whose file is
     /// gone (landed, then the crash) go out.
-    fn recover(&mut self, now: u64) {
+    pub(super) fn recover(&mut self, now: u64) {
         let Some(dir) = self.dir.clone() else { return };
         let rows = self.db.0.as_ref().map(JamDb::outbox);
         let rows = self.db_ok(rows).unwrap_or_default();

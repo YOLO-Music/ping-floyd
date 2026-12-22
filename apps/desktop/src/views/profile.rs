@@ -426,7 +426,7 @@ impl Shell {
             })
             .ok();
         });
-        let voice = super::ears::card_voice(&self.people, &self.voice_ui.feed, &p.id, now_ms()).map(|mut vm| {
+        let voice = super::ears::card_voice(&self.people, self.view_feed(), &p.id, now_ms()).map(|mut vm| {
             let now = std::time::Instant::now();
             vm.ringing = (self.rang.as_ref()).is_some_and(|(id, until)| *id == p.id && now < *until);
             super::ears::draw_card_voice(&vm, &p.id, &p.name, &on, window, cx)
