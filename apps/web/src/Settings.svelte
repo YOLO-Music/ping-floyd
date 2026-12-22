@@ -7,7 +7,7 @@
   import { PRESENCE, COLORS, FONTS, presence, statusText, profile, setPresence, setStatusText, setProfile, avatar, avatarFrom, setAvatar } from './me.js';
   import AudioQuality from './AudioQuality.svelte';
   import { ui } from './page.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose, onnotify } = $props();

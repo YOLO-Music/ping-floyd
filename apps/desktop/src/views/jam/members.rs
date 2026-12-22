@@ -2,8 +2,8 @@
 //! avatars). A member is anyone whose track is in the song; those in the song's jam voice carry the online dot.
 
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, rgb,
+    Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    div, rgb,
 };
 
 use super::model::Song;
@@ -76,15 +76,13 @@ impl JamView {
                 .rounded(u(12.))
                 .hover(|d| d.bg(rgb(pal().hover)))
                 .child(stack)
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|s, e: &MouseDownEvent, window, cx| s.members_menu(e, window, cx)),
-                )
+                // a click, so Enter and Space open it too
+                .on_click(cx.listener(|s, e: &gpui::ClickEvent, window, cx| s.members_menu(e.position(), window, cx)))
                 .into_any_element(),
         )
     }
 
-    fn members_menu(&mut self, e: &MouseDownEvent, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    fn members_menu(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(song) = self.song.clone() else { return };
         let voice = self
             .song_id
@@ -104,7 +102,7 @@ impl JamView {
                 MenuItem::new(format!("{n} · {tracks}{live}"), |_, _| {})
             })
             .collect();
-        self.open_menu("In this song", e.position, items, window, cx);
+        self.open_menu("In this song", at, items, window, cx);
     }
 }
 

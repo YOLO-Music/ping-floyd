@@ -28,7 +28,7 @@ fn a_groups_r_arms_the_members_that_had_an_input_and_folding_is_yours(cx: &mut T
                 j.group_arm(&g, cx);
                 assert_eq!(j.rec.arms, vec![("mic".to_owned(), Some(one))]);
                 j.group_arm(&g, cx);
-                assert!(j.rec.arms.is_empty());
+                assert_eq!(j.rec.arms, vec![]);
 
                 j.toggle_fold(&g, cx);
                 let s = j.song.clone().unwrap();

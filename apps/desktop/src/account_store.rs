@@ -15,8 +15,6 @@ use crate::mixer::FileStorage;
 use crate::prefs::Prefs;
 use crate::rooms::{read_fresh, read_settled, writable, write_fresh};
 
-/// How many forgotten rooms are kept (today's `ROOMS_GONE_MAX`).
-const GONE_MAX: usize = 30;
 const ADMIN: &str = "adminKey:";
 /// The synced keys the mixer keeps, so they're in its file; each with what a sync keeps beside it (`scenes:more`).
 const MIXER: [&str; 6] = [
@@ -251,7 +249,7 @@ impl SyncStorage {
             .unwrap_or_default();
         gone.retain(|g| g.get("address").and_then(|a| a.as_str()) != Some(address));
         gone.insert(0, serde_json::json!({ "address": address, "t": now_ms }));
-        gone.truncate(GONE_MAX);
+        gone.truncate(pf_core::ROOMS_GONE_MAX);
         self.set("roomsGone", &serde_json::Value::from(gone).to_string());
     }
 }
@@ -529,6 +527,10 @@ mod tests {
             s.get("roomsGone").unwrap(),
             r#"[{"address":"old","t":7},{"address":"older","t":6}]"#
         );
+        for i in 0..49 {
+            s.forgot(&format!("r{i}"), 10 + i);
+        }
+        assert!(s.get("roomsGone").unwrap().contains("older"), "none of 50 falls off");
         // what an account syncs lands in Next's own files, by today's keys
         s.set("statusText", "practising");
         s.set("statusEmoji", "🎸");

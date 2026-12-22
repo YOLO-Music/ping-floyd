@@ -1,4 +1,4 @@
-/** `rooms` with this one just joined at `t`: first. How many are kept is pf-core's (roomsKept). `p` is when its password was
+/** `rooms` with this one just joined at `t`: first. How many are kept is pf-core's (roomsMax). `p` is when its password was
     saved, if before `t`: joining again proves nothing about it (the server lets a remembered person in with any), so of two
     computers' passwords the later `p` is kept (pf-core's rooms_union, the desktop's SavedRoom). */
 export function joined(rooms, address, password, t) {

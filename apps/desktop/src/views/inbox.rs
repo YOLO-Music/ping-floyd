@@ -577,6 +577,7 @@ mod window_tests {
             ears: pf_core::Ears::default(),
             devices: Vec::new(),
             who: Some("a:bob".into()),
+            lite: false,
         };
         PeopleVm {
             members: vec![bob],

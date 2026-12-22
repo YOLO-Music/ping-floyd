@@ -20,6 +20,7 @@ mod notes;
 pub mod play;
 pub mod popout;
 pub mod rec;
+pub(super) mod roll;
 mod settings;
 pub mod side;
 mod smoke;
@@ -170,7 +171,17 @@ mod keys {
             ToggleInspector,
             GroupTracks,
             ToggleClick,
-            OpenKeys
+            OpenKeys,
+            EditNotes,
+            NoteUp,
+            NoteDown,
+            OctaveUp,
+            OctaveDown,
+            Duplicate,
+            Quantize,
+            PrevNote,
+            NextNote,
+            DrawNote
         ]
     );
 }
@@ -267,6 +278,7 @@ pub struct JamView {
     player: play::Player,
     mix: mix::Mix,
     bounces: bounce::Bounces,
+    roll: roll::Roll,
     rec: rec::Rec,
     /// Your solo: track ids (as JSON text). Your own, never the song's.
     solo: BTreeSet<String>,
@@ -429,6 +441,7 @@ impl JamView {
             player,
             mix: mix::Mix::default(),
             bounces: bounce::Bounces::default(),
+            roll: roll::Roll::new(cx.focus_handle()),
             rec: rec::Rec::default(),
             solo: BTreeSet::new(),
             heads: BTreeSet::new(),
