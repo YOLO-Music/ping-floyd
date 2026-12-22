@@ -40,6 +40,7 @@ declare namespace Cloudflare {
     JOIN_LIMIT?: string;
     JOIN_WAIT_MS?: string;
     KLIPY_API?: string;
+    LINK_MS?: string; // tests: how long an invite link works (#545)
     PRIVATE_SERVER?: string; // "1": private even with no ALLOWED_DISCORD names (nobody gets in then)
     MYINSTANTS?: string;
     PREVIEW_API?: string;

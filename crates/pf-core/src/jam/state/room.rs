@@ -118,6 +118,11 @@ impl JamState {
         self.admin = admin;
         let mut fx = Effects::default();
         self.names = members.iter().map(|m| (u64::from(m.id.0), m.name.clone())).collect();
+        let dragging = self.drags.len();
+        self.drags.retain(|id, _| self.names.contains_key(id));
+        if dragging != self.drags.len() {
+            self.touch();
+        }
         let mut voices: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for m in members {
             if let Voice::In(c) = &m.voice

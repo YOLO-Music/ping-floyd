@@ -146,6 +146,8 @@ pub struct JamVm {
     pub moving: Option<MovingVm>,
     /// The room clock, the click and the play for everyone.
     pub together: super::together::TogetherVm,
+    /// What others are dragging in the open song (#697): their faint outlines.
+    pub drags: Vec<DragVm>,
     /// Who is in each song's jam voice, by song id.
     pub voices: std::collections::BTreeMap<String, Vec<String>>,
     /// The song whose jam voice we are in.
@@ -156,6 +158,13 @@ pub struct JamVm {
     pub rec_muted: bool,
     /// We are an admin of the room: a lane's × shows on every lane.
     pub admin: bool,
+}
+
+/// A friend dragging regions: their name, and where the regions would land.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DragVm {
+    pub name: String,
+    pub at: Vec<pf_proto::JamDragAt>,
 }
 
 /// A move to Google Drive under way.

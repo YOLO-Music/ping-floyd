@@ -225,6 +225,8 @@ pub struct JamState {
     /// The voice channel we're in (`jam:<id>` for a song's), and the room's names by member id.
     voice: Option<String>,
     names: BTreeMap<u64, String>,
+    /// What others are dragging in the open song (#697), by member id: until when it's drawn, and where.
+    drags: BTreeMap<u64, (u64, Vec<pf_proto::JamDragAt>)>,
     /// The tempo and meter our running click last followed the song to (a song's jam voice).
     followed: Option<(f64, u32)>,
     /// Who is in each song's jam voice (`jam:<song id>`), by song id.
@@ -250,7 +252,14 @@ impl JamState {
             .together
             .resync_at()
             .filter(|_| self.online && self.voice.is_some());
-        ration.into_iter().chain(slow).chain(retry).chain(sync).min()
+        let drag = self.drags.values().map(|d| d.0).min();
+        ration
+            .into_iter()
+            .chain(slow)
+            .chain(retry)
+            .chain(sync)
+            .chain(drag)
+            .min()
     }
 
     /// The song a take of ours is under way on.
@@ -290,6 +299,7 @@ impl JamState {
         if self.online && self.voice.is_some() && self.together.resync_at().is_some_and(|t| t <= now) {
             fx.send.push(self.together.start_round(now));
         }
+        self.drags.retain(|_, d| d.0 > now);
         self.pump(now, &mut fx);
         self.pump_out(now, &mut fx);
         self.paint();

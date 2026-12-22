@@ -41,7 +41,7 @@ impl Shell {
                 })
         });
         let password = cx.new(|cx| {
-            TextInput::new("Room password", "a new room: pick one", cx)
+            TextInput::new("Room password", super::access::NEW_ROOM, cx)
                 .tall()
                 .secret()
                 .on_submit(submit(t3, Self::join_another))
@@ -256,6 +256,7 @@ impl Shell {
             voice_room: voice_room::VoiceRoom::new(w.apart),
             player: player::Player::default(),
             joining: None,
+            invite: None,
             current: None,
             current_url: None,
             entered: false,
