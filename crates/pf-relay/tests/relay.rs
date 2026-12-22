@@ -133,6 +133,33 @@ async fn a_blank_password_refuses_to_host() {
 }
 
 #[tokio::test]
+async fn a_rooms_name_and_picture_survive_a_restart() {
+    let data = dir("look").join("chat.json");
+    let pic = "data:image/gif;base64,R0lGODlh";
+    let r = start(&data).await;
+    let mut a = open(&r).await;
+    join(&mut a, "alice", "pw").await;
+    let w = next_t(&mut a, "welcome").await.unwrap();
+    assert!(w.get("roomName").is_none() && w.get("roomPic").is_none());
+    for m in [
+        json!({"t": "admin", "do": "roomname", "name": "The Band"}),
+        json!({"t": "admin", "do": "roompic", "pic": pic}),
+    ] {
+        a.send(Message::text(m.to_string())).await.unwrap();
+        assert!(next_t(&mut a, "roomLook").await.is_some());
+    }
+    r.close().await;
+    let r = start(&data).await;
+    let mut a = open(&r).await;
+    join(&mut a, "alice", "pw").await;
+    let w = next_t(&mut a, "welcome").await.unwrap();
+    assert_eq!(
+        (w["roomName"].as_str(), w["roomPic"].as_str()),
+        (Some("The Band"), Some(pic))
+    );
+}
+
+#[tokio::test]
 async fn history_survives_a_restart_and_a_corrupt_file_is_kept_aside() {
     let data = dir("hist").join("chat.json");
     let r = start(&data).await;

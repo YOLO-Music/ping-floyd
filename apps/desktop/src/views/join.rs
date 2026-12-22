@@ -8,7 +8,7 @@ use gpui::{
 use pf_core::{AccountCommand, AccountCore, AccountEvent, AccountVm, Phase};
 use tokio::sync::mpsc;
 
-use super::rail::rail_icons;
+use super::rail::{rail_icons, room_face};
 use super::{Focus, Shell, button, pal, problem_text, quiet, retry_text};
 use crate::account_store::SyncStorage;
 use crate::rooms::{Saved, SavedRoom, room_id};
@@ -427,11 +427,27 @@ impl Shell {
             )
         };
 
+        // the picture of the room being joined, or typed, if this device has seen it
+        let room = if waiting {
+            self.joining_room()
+        } else {
+            Some(typed.clone())
+        };
+        if let Some(i) = room.and_then(|r| self.saved.pic(&r)).and_then(super::people::pic_image) {
+            card = card.child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .child(gpui::img(i).size(gpui::rems(64. / 16.)).rounded(gpui::rems(1.))),
+            );
+        }
+
         // a join on its way (launch, a retry, a switch): only its status and Cancel, never the form (no flash of it)
         if waiting {
-            let joining = self
-                .joining_room()
-                .map_or_else(|| "Connecting…".into(), |r| format!("Joining {r}…"));
+            let joining = self.joining_room().map_or_else(
+                || "Connecting…".into(),
+                |r| format!("Joining {}…", self.saved.title(&r)),
+            );
             // a server that's down is retried like a reconnect, said under it
             let status = match &self.room.phase {
                 Phase::Reconnecting { attempt } => format!("{joining}\n{}", retry_text(*attempt)),
@@ -703,7 +719,7 @@ impl Shell {
     fn your_rooms(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let p = pal();
-        let addrs: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
+        let titles: Vec<String> = self.saved.rooms.iter().map(|r| self.saved.title(&r.address)).collect();
         let mut list = div()
             .id("recent")
             .role(Role::List)
@@ -711,14 +727,21 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_1();
-        for (i, (r, icon)) in self.saved.rooms.iter().zip(rail_icons(&addrs)).enumerate() {
+        for (i, ((r, icon), title)) in self
+            .saved
+            .rooms
+            .iter()
+            .zip(rail_icons(&titles))
+            .zip(&titles)
+            .enumerate()
+        {
             let color = pf_core::people::color_of(&room_id(&r.address));
             let (t1, t2, room, addr) = (this.clone(), this.clone(), r.clone(), r.address.clone());
             let join = crate::widgets::a11y::focus_ring(
                 div()
                     .id(("room-row", i))
                     .role(Role::Button)
-                    .aria_label(format!("Join {}", r.address))
+                    .aria_label(format!("Join {title}"))
                     .focusable()
                     .tab_stop(true)
                     .flex_1()
@@ -740,9 +763,9 @@ impl Shell {
                             .text_color(rgb(pf_core::people::ink_on(color)))
                             .text_size(gpui::rems(12. / 16.))
                             .font_weight(FontWeight::BOLD)
-                            .child(icon),
+                            .child(room_face(self.saved.pic(&r.address), icon, gpui::rems(18. / 16.))),
                     )
-                    .child(r.address.clone())
+                    .child(title.clone())
                     .on_click(move |_, _, cx| {
                         t1.update(cx, |s, cx| {
                             s.address.update(cx, |t, cx| t.set_text(&room.address, cx));
@@ -756,7 +779,7 @@ impl Shell {
                 div()
                     .id(("room-forget", i))
                     .role(Role::Button)
-                    .aria_label(format!("Forget {addr}"))
+                    .aria_label(format!("Forget {title}"))
                     .focusable()
                     .tab_stop(true)
                     .p_1()

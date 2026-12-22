@@ -29,6 +29,7 @@ pub enum Section {
     Appearance,
     Notifications,
     App,
+    Room,
     Channels,
     Emoji,
     Magic,
@@ -39,11 +40,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Account,
         Self::Appearance,
         Self::Notifications,
         Self::App,
+        Self::Room,
         Self::Channels,
         Self::Emoji,
         Self::Magic,
@@ -60,6 +62,7 @@ impl Section {
             Self::Appearance => "Appearance",
             Self::Notifications => "Notifications",
             Self::App => "App",
+            Self::Room => "Name and picture",
             Self::Channels => "Channels",
             Self::Emoji => "Room emoji",
             Self::Magic => "Magic words",
@@ -102,7 +105,7 @@ const fn e(section: Section, control: &'static str, words: &'static str) -> Entr
 }
 
 /// Every control, in section order.
-pub const ENTRIES: [Entry; 26] = [
+pub const ENTRIES: [Entry; 28] = [
     e(
         Section::Account,
         "Sign in with Discord",
@@ -131,6 +134,8 @@ pub const ENTRIES: [Entry; 26] = [
     e(Section::App, "Show Dock icon", "mac"),
     e(Section::App, "In-game overlay", "game corner hotkey mute deafen voice"),
     e(Section::App, "Version", "update release what's new"),
+    e(Section::Room, "Room name", "rename display title address"),
+    e(Section::Room, "Room picture", "icon image logo avatar rail"),
     e(Section::Channels, "Text channels", "add delete topic"),
     e(Section::Channels, "Voice channels", "add delete"),
     e(Section::People, "Admins", "make admin remove"),

@@ -93,6 +93,7 @@ pub(crate) const SERVER_T: &[&str] = &[
     "jamSong",
     "jamTicket",
     "ee",
+    "roomLook",
 ];
 pub(crate) const JAM_DO: &[&str] = &[
     "open", "new", "dupsong", "edit", "delsong", "addtrack", "track", "deltrack", "order", "clip", "copy", "split",

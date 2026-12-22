@@ -25,6 +25,18 @@ pub struct SavedRoom {
     pub t: u64,
 }
 
+/// The display name and picture a saved room last said it has (#621, #622), for the rail before connecting. Next's own
+/// file: `rooms.json` is synced and keeps today's shape.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    /// The admin's display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A PNG or GIF data URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pic: Option<String>,
+}
+
 /// The saved rooms and name, on disk.
 #[derive(Debug, Clone)]
 pub struct Saved {
@@ -35,6 +47,8 @@ pub struct Saved {
     pub name: String,
     /// Admin keys by room URL.
     keys: BTreeMap<String, String>,
+    /// Looks by room id.
+    looks: BTreeMap<String, Look>,
 }
 
 /// A room's id: a room name is case-less, a host's address stays as typed.
@@ -168,6 +182,7 @@ impl Saved {
             rooms: read_json(&dir.join("rooms.json")),
             name,
             keys: read_json(&dir.join("admin-keys.json")),
+            looks: read_json(&dir.join("room-looks.json")),
         }
     }
 
@@ -208,7 +223,48 @@ impl Saved {
     pub fn forget(&mut self, address: &str) -> io::Result<()> {
         let id = room_id(address);
         self.rooms.retain(|r| !r.address.eq_ignore_ascii_case(&id));
+        if self.looks.remove(&id).is_some() {
+            self.write_looks()?;
+        }
         self.write()
+    }
+
+    /// What to call a room: its display name, else its address.
+    #[must_use]
+    pub fn title(&self, address: &str) -> String {
+        let name = self.looks.get(&room_id(address)).and_then(|l| l.name.clone());
+        name.unwrap_or_else(|| address.to_string())
+    }
+
+    /// The room's picture, a data URL, if it has one.
+    #[must_use]
+    pub fn pic(&self, address: &str) -> Option<&str> {
+        self.looks.get(&room_id(address))?.pic.as_deref()
+    }
+
+    /// Keeps what a room says it looks like; writes only on a change.
+    pub fn set_look(&mut self, address: &str, name: Option<&str>, pic: Option<&str>) -> io::Result<()> {
+        let id = room_id(address);
+        let look = Look {
+            name: name.map(str::to_string),
+            pic: pic.map(str::to_string),
+        };
+        if self.looks.get(&id).cloned().unwrap_or_default() == look {
+            return Ok(());
+        }
+        if look == Look::default() {
+            self.looks.remove(&id);
+        } else {
+            self.looks.insert(id, look);
+        }
+        self.write_looks()
+    }
+
+    fn write_looks(&self) -> io::Result<()> {
+        write_atomic(
+            &self.dir.join("room-looks.json"),
+            serde_json::to_string(&self.looks)?.as_bytes(),
+        )
     }
 
     /// This room's admin key, if the room gave us one.
@@ -266,6 +322,29 @@ mod tests {
         let mut back = back;
         back.forget("jam").unwrap();
         assert_eq!(Saved::load(&dir).rooms.len(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_room_keeps_its_name_and_picture_until_it_is_forgotten() {
+        let dir = tmp("look");
+        let mut s = Saved::load(&dir);
+        s.remember("jam", "pw", "Ann", 1).unwrap();
+        assert_eq!((s.title("jam"), s.pic("jam")), ("jam".to_string(), None));
+        s.set_look("Jam", Some("The Band"), Some("data:image/png;base64,AA"))
+            .unwrap();
+        let mut s = Saved::load(&dir);
+        assert_eq!(
+            (s.title("jam").as_str(), s.pic("JAM")),
+            ("The Band", Some("data:image/png;base64,AA"))
+        );
+        let synced = fs::read_to_string(dir.join("rooms.json")).unwrap();
+        assert_eq!(synced, r#"[{"address":"jam","password":"pw","t":1}]"#, "today's shape");
+        s.set_look("jam", None, None).unwrap();
+        assert_eq!(Saved::load(&dir).title("jam"), "jam");
+        s.set_look("jam", Some("Again"), None).unwrap();
+        s.forget("jam").unwrap();
+        assert_eq!(Saved::load(&dir).title("jam"), "jam");
         fs::remove_dir_all(&dir).unwrap();
     }
 

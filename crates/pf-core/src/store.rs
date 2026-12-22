@@ -1708,6 +1708,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.event(Event::Moved);
             }
             ServerMsg::Open { open } => self.room.open = open,
+            ServerMsg::RoomLook { name, pic } => self.set_look(name, pic),
             ServerMsg::Babytalk { on, seed } => {
                 if on != self.room.babytalk {
                     self.event(Event::Babytalk(on));
@@ -1932,6 +1933,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.resume = None;
                 self.room.lite = true;
                 self.room.open = l.open == Some(true);
+                self.set_look(l.room_name, l.room_pic);
                 self.room.voice_channels = l.voice_channels;
                 self.take_key(l.key);
                 self.mine.extend(l.mine);
@@ -1969,6 +1971,15 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
         self.sent_profile = NO_PROFILE.into();
         self.send_profile();
+    }
+
+    /// The room's name and picture as it says them, held to the limits (a friend's host is not ours).
+    fn set_look(&mut self, name: Option<String>, pic: Option<String>) {
+        self.room.name = name
+            .map(|n| n.chars().filter(|c| !c.is_control()).take(40).collect::<String>())
+            .filter(|n| !n.is_empty());
+        self.room.pic =
+            pic.filter(|p| p.len() <= 65536 && (p.starts_with("data:image/png;") || p.starts_with("data:image/gif;")));
     }
 
     /// The room's Drive: its status (every member), or the sign-in page an admin asked for (`Command::Drive`).
@@ -2012,6 +2023,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.resume = f.resume.map(|secret| Resume { id, secret });
         self.room.lite = false;
         self.room.open = f.open == Some(true);
+        self.set_look(f.room_name, f.room_pic);
         self.room.voice_channels = f.voice_channels.unwrap_or_default();
         self.take_key(f.key);
         self.room.babytalk = f.babytalk == Some(true);
