@@ -410,3 +410,26 @@ async fn a_failed_save_is_told_tried_again_and_cleared() {
     assert_eq!(n, 1);
     r.close().await;
 }
+
+/// A restarted host still knows the reconnect secrets (kept as hashes, as the room server keeps them), and never gives an
+/// id out twice: the laptop, back first, doesn't get the desktop's (#1589).
+#[test]
+fn a_reconnect_outlives_a_restart_of_the_host() {
+    let mut r = room(None);
+    let mut a = conn(&mut r, 1, "10.0.0.1");
+    let ann = join(&mut r, 1, &mut a, "ann", None).unwrap();
+    let saved = r.snapshot();
+    assert!(!saved.contains(ann["resume"].as_str().unwrap()), "only the hash is kept");
+
+    let mut r = room(Some(serde_json::from_str(&saved).unwrap()));
+    let mut l = conn(&mut r, 1, "10.0.0.2");
+    say(&mut r, 1, &json!({"t": "join", "name": "ann", "password": "pw", "lite": {"since": {}}}));
+    let laptop = drain(&mut l).into_iter().find(|m| m["t"] == "welcome").unwrap();
+    assert_ne!(laptop["id"], ann["id"], "an id is never given out twice");
+    let mut d = conn(&mut r, 2, "10.0.0.3");
+    let wrong = json!({"id": ann["id"], "resume": "00000000-0000-0000-0000-000000000000"});
+    assert!(join(&mut r, 2, &mut d, "ann", Some(&wrong)).is_none(), "another secret is nobody");
+    let mut d = conn(&mut r, 3, "10.0.0.3");
+    let back = join(&mut r, 3, &mut d, "ann", Some(&ann)).expect("not refused their own name");
+    assert_eq!((&back["id"], &back["resumed"]), (&ann["id"], &json!(true)));
+}

@@ -283,6 +283,10 @@ impl Room {
         if let Some(Value::Array(b)) = take(l, "!bans") {
             self.bans = b.into_iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
         }
+        self.resumes = take(l, "!resumes")
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let next_id = take(l, "!nextId").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
         // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel
         l.retain(|k, v| !k.starts_with('!') && v.is_array());
         self.history = l
@@ -301,6 +305,7 @@ impl Room {
             .max()
             .unwrap_or(0)
             .max(0) as u32;
+        self.next_id = self.next_id.max(next_id.unwrap_or(0));
         self.next_msg = 1 + stored
             .iter()
             .filter_map(|m| int_of(m.get("id")))
@@ -338,6 +343,9 @@ impl Room {
         bans.sort();
         o.insert("!bans".into(), json!(bans));
         o.insert("!lastJoin".into(), json!(self.last_join));
+        // as the room server's `resumes` and `nextId`: a restart still knows who may come back, and gives no id twice
+        o.insert("!resumes".into(), json!(self.resumes)); // hashes only
+        o.insert("!nextId".into(), json!(self.next_id));
         Value::Object(o).to_string()
     }
 
