@@ -257,6 +257,8 @@ impl Render for Menu {
         }
         let menu = div()
             .id("menu")
+            // its keys are its own: a view's Escape, Enter and arrows bind with `!Menu`
+            .key_context("Menu")
             .role(Role::Menu)
             .aria_label(self.label.clone())
             .track_focus(&self.focus)

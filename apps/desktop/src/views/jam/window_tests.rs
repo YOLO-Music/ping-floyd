@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{ExternalPaths, FileDropEvent, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{ExternalPaths, FileDropEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::storage::Meter;
 use pf_core::jam::vm::{JamVm, SongVm, TransferVm};
@@ -206,6 +206,58 @@ fn leaving_the_room_asks_while_a_take_is_still_going_up(cx: &mut TestAppContext)
     h.window.update(cx, |s, _, cx| s.leave_room(cx)).unwrap();
     cx.run_until_parked();
     assert!(h.commands.try_recv().is_err(), "it asks before it leaves");
+}
+
+/// parity "drag to reorder by its grip": the drag moves the track for everyone, Escape puts it back, the arrow keys on
+/// the grip move it too.
+#[gpui::test]
+fn a_track_moves_by_its_grip_and_escape_puts_a_dragged_one_back(cx: &mut TestAppContext) {
+    let mut h = shell("jam-reorder", false, cx);
+    h.room.send_modify(|r| r.phase = Phase::Joined);
+    cx.run_until_parked();
+    cx.update(crate::views::bind_keys);
+    set(&h, open(&json!([track(1, ""), track(2, ""), track(3, "")])), cx);
+    h.window.update(cx, |s, _, _| s.pane = Pane::Jam).unwrap();
+    let mut v = VisualTestContext::from_window(h.window.into(), cx);
+    // twice: the heads are laid out from the size the frame before painted
+    v.update(|w, _| w.refresh());
+    v.run_until_parked();
+    v.update(|w, _| w.refresh());
+    v.run_until_parked();
+    let mut orders = |v: &mut VisualTestContext| {
+        v.run_until_parked();
+        let mut got = Vec::new();
+        while let Ok(c) = h.commands.try_recv() {
+            if let Command::Jam(JamCmd::Op(op)) = c
+                && op["do"] == "order"
+            {
+                got.push(op["tracks"].clone());
+            }
+        }
+        got
+    };
+    let drag = |v: &mut VisualTestContext, escape: bool| {
+        let from = v.debug_bounds("jam-grip-1").unwrap().center();
+        let to = v.debug_bounds("jam-grip-3").unwrap().center() + point(px(0.), px(20.));
+        v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        v.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        if escape {
+            v.simulate_keystrokes("escape");
+        }
+        v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    };
+    orders(&mut v);
+    drag(&mut v, true);
+    assert_eq!(orders(&mut v), Vec::<Value>::new(), "Escape put it back");
+    drag(&mut v, false);
+    assert_eq!(orders(&mut v), [json!([2, 3, 1])]);
+    let grip = v.debug_bounds("jam-grip-2").unwrap().center();
+    v.simulate_click(grip, Modifiers::none());
+    v.update(|w, _| w.refresh()); // the menu is drawn before it takes keys
+    v.run_until_parked();
+    v.simulate_keystrokes("escape"); // the click's menu
+    v.simulate_keystrokes("down");
+    assert_eq!(orders(&mut v).len(), 1, "arrows on the grip");
 }
 
 /// #1377's review: a bounce comes in as an import onto its own song, and says so only then.

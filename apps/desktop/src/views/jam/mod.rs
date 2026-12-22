@@ -157,9 +157,9 @@ use keys::{
 
 /// The jam room's keys (Logic's where it has one; today's otherwise), only while the jam room has the keyboard.
 pub fn bind_keys(cx: &mut App) {
-    let c = Some("Jam");
+    let c = Some("Jam && !Menu");
     // plain letters and the space bar are shortcuts only when no text box has the focus (typing "record" in a note hit R)
-    let k = Some("Jam && !TextInput");
+    let k = Some("Jam && !TextInput && !Menu");
     // ⌘ on a Mac, Ctrl elsewhere: KeyBinding::new has no OS to read "secondary-" with
     let (zin, zout, split, join, undo, redo, all) = if cfg!(target_os = "macos") {
         (
@@ -3308,6 +3308,10 @@ impl JamView {
                 focus_ring(div().id(SharedString::from(format!("jam-grip-{tid}"))))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("Move {} (drag, or Up and Down)", t.name)))
+                    .debug_selector({
+                        let tid = tid.clone();
+                        move || format!("jam-grip-{tid}")
+                    })
                     .focusable()
                     .tab_stop(true)
                     .flex_none()
@@ -3324,7 +3328,6 @@ impl JamView {
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
                             let y = s.local(e.position).1 - RULER_H + s.y0;
                             s.lift(id.clone(), y, y - ry, cx);
-                            cx.stop_propagation();
                         }),
                     )
                     .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
