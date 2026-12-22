@@ -1369,7 +1369,7 @@ mod tests {
         );
         assert_eq!(names(true)[0][0]["do"], "copy");
         s.tracks[1].instrument = true;
-        assert!(onto(&s, &sel, false).is_empty());
+        assert_eq!(onto(&s, &sel, false).len(), 0);
     }
 
     #[test]
