@@ -23,7 +23,7 @@ pub struct Player {
     /// The mixer's strips, in the engine's order: what a take can record.
     strips: Option<watch::Receiver<MixerVm>>,
     /// The click the engine was last told.
-    clicked: Option<(bool, f64, u32)>,
+    clicked: Option<(bool, f64, u32, f64)>,
     plan: Vec<TrackPlan>,
     /// The cycle the engine was last told.
     looped: Option<(f64, f64)>,
@@ -160,13 +160,13 @@ impl Player {
     }
 
     /// The click for everyone on its grid (`None`: stopped).
-    pub fn group_click(&self, grid: Option<Grid>) {
+    pub fn group_click(&self, grid: Option<Grid>, level: f64) {
         self.send(&Request::JamGroupClick {
             on: grid.is_some(),
             at: grid.map_or(0.0, |g| g.at),
             bpm: grid.map_or(120.0, |g| g.bpm),
             beats: grid.map_or(4, |g| g.beats),
-            level: 0.5,
+            level,
         });
     }
 
@@ -220,15 +220,10 @@ impl Player {
     }
 
     /// The metronome (and the count-in's tempo), sent only when it changed.
-    pub fn click(&mut self, on: bool, bpm: f64, beats: u32) {
-        if self.clicked != Some((on, bpm, beats)) {
-            self.clicked = Some((on, bpm, beats));
-            self.send(&Request::JamClick {
-                on,
-                bpm,
-                beats,
-                level: 0.5,
-            });
+    pub fn click(&mut self, on: bool, bpm: f64, beats: u32, level: f64) {
+        if self.clicked != Some((on, bpm, beats, level)) {
+            self.clicked = Some((on, bpm, beats, level));
+            self.send(&Request::JamClick { on, bpm, beats, level });
         }
     }
 
