@@ -2,7 +2,9 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::jam::edit::{Dir, Edit, EditKind, Whole, clip_edit, copy_ref, edit_step, group_edits, step_sent};
+use crate::jam::edit::{
+    Dir, Edit, EditKind, Whole, clip_edit, copy_ref, edit_step, group_edits, make_edit, make_ref, step_sent,
+};
 
 use crate::jam::js::{deep_eq, get, has, list, n, nan, same, str_of};
 
@@ -194,6 +196,10 @@ fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
     let track = get(msg, "track")?;
     if op_of(msg) == "track" {
         return gain_edit(shown, msg);
+    }
+    if op_of(msg) == "midi" {
+        // a .mid import's regions, each on a new track, aren't undone
+        return Some(make_edit(track, n(nan(shown, "next") + copies), msg));
     }
     let clips = list(shown, "tracks")
         .iter()
@@ -418,12 +424,12 @@ impl JamState {
         let reqs = self.queue(whole, &id);
         if let Some(o) = &mut self.open {
             // a copy's new id is a guess (the song's next): remapped to the room's once the song shows it
-            o.parts.extend(
-                ops.iter()
-                    .zip(&edits)
-                    .filter(|(m, _)| op_of(m) == "copy")
-                    .filter_map(|(m, e)| copy_ref(e, m)),
-            );
+            o.parts
+                .extend(ops.iter().zip(&edits).filter_map(|(m, e)| match op_of(m) {
+                    "copy" => copy_ref(e, m),
+                    "midi" => make_ref(e),
+                    _ => None,
+                }));
             if !edits.is_empty() && !o.undo.last_mut().is_some_and(|top| merged(top, &edits, &reqs)) {
                 o.undo.push(Step { edits, reqs });
                 if o.undo.len() > UNDO_MAX {

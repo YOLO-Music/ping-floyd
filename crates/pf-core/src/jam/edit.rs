@@ -46,6 +46,8 @@ pub enum EditKind {
     Join,
     Move,
     Copy,
+    /// An empty MIDI region made (#1387): `clip` its id, `whole` its place.
+    Make,
     Order,
     /// A track group (#672): `track` its number, `before`/`after` what it was (`None`: there was none).
     Group,
@@ -214,6 +216,25 @@ pub fn edit_step(song: &Value, e: &Edit, dir: Dir) -> Option<Value> {
         m.insert("to".to_owned(), to.clone());
         m.extend(put.clone());
         return Some(Value::Object(m));
+    }
+    if e.kind == EditKind::Make {
+        let whole = e.whole?;
+        if dir == Dir::Redo {
+            list(song, "tracks")
+                .iter()
+                .find(|t| same(get(t, "id"), Some(&e.track)))?;
+            return Some(json!({
+                "do": "midi", "track": e.track, "start": super::js::n(whole.start),
+                "length": super::js::n(whole.length), "notes": [],
+            }));
+        }
+        // still as it was made: a friend may have drawn in it since
+        let (clips, ci) = find(song, &e.track, &e.clip)?;
+        let c = &clips[ci];
+        if !list(c, "notes").is_empty() || nan(c, "start") != whole.start || nan(c, "length") != whole.length {
+            return None;
+        }
+        return Some(json!({ "do": "delclip", "track": e.track, "clip": e.clip }));
     }
     if e.kind == EditKind::Copy {
         let (at, src) = (e.at?, e.before.as_ref()?);
@@ -385,6 +406,7 @@ fn group_step(song: &Value, e: &Edit, dir: Dir) -> Option<Value> {
 pub struct PartRef {
     pub part: Value,
     pub track: Value,
+    /// Null: an empty MIDI region made, `part` its guessed id.
     pub clip: Value,
     pub at: f64,
     /// A copy: the track it lands on (`track`/`clip` are its source).
@@ -407,6 +429,7 @@ pub fn step_sent(e: &mut Edit, msg: &Value) -> Option<PartRef> {
             dest: None,
         }),
         Some("copy") => copy_ref(e, msg),
+        Some("midi") => make_ref(e),
         _ => None,
     }
 }
@@ -423,8 +446,56 @@ pub fn copy_ref(e: &Edit, msg: &Value) -> Option<PartRef> {
     })
 }
 
+/// The undo entry for `msg`'s empty MIDI region on `track`, `id` its guessed id.
+pub fn make_edit(track: &Value, id: Value, msg: &Value) -> Edit {
+    Edit {
+        kind: EditKind::Make,
+        track: track.clone(),
+        clip: id,
+        before: None,
+        after: None,
+        at: None,
+        whole: Some(Whole {
+            start: nan(msg, "start"),
+            length: nan(msg, "length"),
+        }),
+        part: None,
+    }
+}
+
+/// [`copy_ref`] for an empty MIDI region.
+pub fn make_ref(e: &Edit) -> Option<PartRef> {
+    Some(PartRef {
+        part: e.clip.clone(),
+        track: e.track.clone(),
+        clip: Value::Null,
+        at: e.whole?.start,
+        dest: None,
+    })
+}
+
+/// The MIDI region of mine that `r` asked for: ids count up, so it has the guessed one or a later.
+fn made<'a>(song: &'a Value, r: &PartRef) -> Option<&'a Value> {
+    let t = list(song, "tracks")
+        .iter()
+        .find(|t| same(get(t, "id"), Some(&r.track)))?;
+    let id = list(t, "clips")
+        .iter()
+        .filter(|c| get(c, "notes").is_some() && num(c, "start") == Some(r.at))
+        .filter_map(|c| get(c, "id"))
+        .find(|id| id.as_f64() >= r.part.as_f64() && list(song, "mine").iter().any(|m| same(Some(m), Some(id))))?;
+    Some(id)
+}
+
 /// Entries naming the old part name the new one: true once that part is in the song.
 pub fn remap_part(song: &Value, r: &PartRef, stacks: &mut [&mut Vec<Edit>]) -> bool {
+    if r.clip.is_null() {
+        let id = made(song, r);
+        if let Some(id) = id {
+            rename(stacks, &r.part, id);
+        }
+        return id.is_some();
+    }
     let Some((clips, ci)) = find(song, &r.track, &r.clip) else {
         return false;
     };
@@ -446,11 +517,14 @@ pub fn remap_part(song: &Value, r: &PartRef, stacks: &mut [&mut Vec<Edit>]) -> b
     }) else {
         return false;
     };
-    let id = get(b.1, "id").cloned().unwrap_or(Value::Null);
+    rename(stacks, &r.part, get(b.1, "id").unwrap_or(&Value::Null));
+    true
+}
+
+fn rename(stacks: &mut [&mut Vec<Edit>], old: &Value, new: &Value) {
     for e in stacks.iter_mut().flat_map(|s| s.iter_mut()) {
-        if same(Some(&e.clip), Some(&r.part)) {
-            e.clip = id.clone();
+        if same(Some(&e.clip), Some(old)) {
+            e.clip = new.clone();
         }
     }
-    true
 }
