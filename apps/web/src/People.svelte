@@ -9,12 +9,15 @@
   import LiveTag from './LiveTag.svelte';
 
   let menu = $state(null);
+  // Invisible, or only their app watching in the background (pf-core marks both), reads as Offline (#550)
+  const here = $derived(core.people.members.filter((p) => p.presence !== 'invisible'));
+  const away = $derived(core.people.members.filter((p) => p.presence === 'invisible'));
 </script>
 
 <section class="people" aria-label="People">
-  <h3>Here — {core.people.members.length}</h3>
+  <h3>Here — {here.length}</h3>
   <ul>
-    {#each core.people.members as p (p.id)}
+    {#each here as p (p.id)}
       <li class:ghost={p.ghost}>
         <button
           class="person"
@@ -31,9 +34,17 @@
       </li>
     {/each}
   </ul>
-  {#if core.people.offline.length}
-    <h3>Offline — {core.people.offline.length}</h3>
+  {#if away.length || core.people.offline.length}
+    <h3>Offline — {away.length + core.people.offline.length}</h3>
     <ul>
+      {#each away as p (p.id)}
+        <li class="offline">
+          <button class="person" use:longpress={() => (menu = p)} onclick={() => (ui.card = p)}>
+            <span class="avatar" aria-hidden="true">{#if p.pic}<img src={p.pic} alt="" />{:else}{p.name.slice(0, 1).toUpperCase()}{/if}</span>
+            <span class="who">{p.name}{p.isMe ? ' (you)' : ''}</span>
+          </button>
+        </li>
+      {/each}
       {#each core.people.offline as o (o.who)}
         <li class="offline"><span class="avatar" aria-hidden="true">{o.name.slice(0, 1).toUpperCase()}</span> <span class="who">{o.name}</span></li>
       {/each}
@@ -50,3 +61,8 @@
     </div>
   </Sheet>
 {/if}
+
+<style>
+  /* a row that opens a card lines up with the rows above it */
+  li.offline:has(.person) { padding: 0; }
+</style>

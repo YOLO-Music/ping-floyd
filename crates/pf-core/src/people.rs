@@ -1,9 +1,9 @@
 //! People and status (#998): what the member list, the person card and your own status show, as pure rules ported from
 //! today's me.ts, people.ts and profiles.ts. The UI draws these; the Store only carries the roster.
-use pf_proto::{Presence, Profile};
+use pf_proto::{Presence, Profile, Voice};
 use serde::{Deserialize, Serialize};
 
-use crate::{Command, OfflineVm, PeopleVm, PersonVm};
+use crate::{Command, OfflineVm, PeopleVm, PersonVm, is_ours};
 
 /// Idle on its own after this long without input (me.ts `IDLE_MS`).
 pub const IDLE_MS: u64 = 10 * 60_000;
@@ -193,6 +193,34 @@ pub fn voice_title(channel: &str) -> String {
             .chain(c.map(|c| if c == '-' || c == '_' { ' ' } else { c }))
             .collect()
     })
+}
+
+/// "Also in" (#550): the rooms of `others` (keyed however the app likes) where the person of `here`'s card is too, and
+/// whether in voice there. Accounts only, and only as our own room server (`server`) says so: a hosted room can claim
+/// anyone is anyone, and guests are never matched. A lite connection (their app watching in the background) is not being
+/// there, and a room where they're invisible never shows.
+pub fn also_in<'a, K>(
+    person: &PersonVm,
+    here: &PeopleVm,
+    others: impl IntoIterator<Item = (K, &'a PeopleVm)>,
+    server: &str,
+) -> Vec<(K, bool)> {
+    let ours = |v: &PeopleVm| v.room.as_ref().is_some_and(|r| is_ours(&r.0, server));
+    let invisible = |p: &PersonVm| p.presence == Some(Presence::Invisible);
+    let Some(who) = person.who.as_deref().filter(|w| w.starts_with("a:")) else {
+        return Vec::new();
+    };
+    // a lite one here reads as invisible (we can't tell); where they are, their own status decides
+    if person.is_me || !person.lite && invisible(person) || !ours(here) {
+        return Vec::new();
+    }
+    (others.into_iter())
+        .filter(|(_, v)| v.room != here.room && ours(v))
+        .filter_map(|(key, v)| {
+            let p = (v.members.iter()).find(|p| p.who.as_deref() == Some(who))?;
+            (!p.lite && !p.ghost && !invisible(p)).then(|| (key, p.voice != Voice::Out))
+        })
+        .collect()
 }
 
 /// The member list's groups (people.ts `renderMembers`): Online (signed in), Guests, and Offline (invisible people here,
