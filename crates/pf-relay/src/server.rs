@@ -156,7 +156,6 @@ impl Relay {
             .parent()
             .map_or_else(|| PathBuf::from("jam"), |p| p.join("jam"));
         store::drop_parts(&jam_dir);
-        store::drop_orphans(&jam_dir, loaded.as_ref()); // before any upload is taken
         let room = Room::new(
             &Config {
                 password: opts.password,
