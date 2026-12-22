@@ -174,7 +174,11 @@ impl JamView {
         }
         let (me, id) = (cx.weak_entity(), id.to_owned());
         items.push(MenuItem::new("Open", move |_, cx| {
-            me.update(cx, |s, _| s.send(JamCmd::Open(id.clone()))).ok();
+            me.update(cx, |s, cx| {
+                s.show(Some(&id), cx);
+                s.send(JamCmd::Open(id.clone()));
+            })
+            .ok();
         }));
         self.open_menu(format!("♫ {name}"), at, items, w, cx);
     }
@@ -584,6 +588,7 @@ impl JamView {
         }
         self.link_song = Some(id.to_owned());
         self.go_bar = Some(bar);
+        self.show(Some(id), cx);
         if self.song_id.as_deref() != Some(id) {
             self.commands
                 .send(Command::Jam(pf_core::jam::state::JamCmd::Open(id.to_owned())))

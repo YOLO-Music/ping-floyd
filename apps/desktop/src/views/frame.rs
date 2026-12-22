@@ -172,6 +172,12 @@ impl Shell {
                 };
                 if s.pane == super::Pane::Jam {
                     window.focus(&s.jam.focus_handle(cx), cx);
+                    // a song that opened quietly now shows where Settings says
+                    s.jam.update(cx, |j, cx| {
+                        if let Some(id) = j.open_id() {
+                            j.show(Some(&id), cx);
+                        }
+                    });
                 } else {
                     s.focus = Some(super::Focus::Message);
                 }
