@@ -3,7 +3,7 @@
   // Room settings for an admin (the computer app's Room settings, plus the room emoji and the room effects): a section
   // list, then one page with Back. Every change is an admin command to the room, which checks it and answers with the new
   // list; nothing here decides who may. Names come from other people: only ever shown as text.
-  import { core, send, session, notice, driveSignIn, accessName } from './core.svelte.js';
+  import { core, send, session, notice, driveSignIn } from './core.svelte.js';
   import { STYLES, SOUNDS, BUILTIN } from './room-effects.js';
   import { emojiPic, roomPic } from './emoji-pic.js';
   import Sheet from './ui/Sheet.svelte';
@@ -31,7 +31,12 @@
   const room = $derived(core.room);
   const keeps = $derived(room.fileMax != null); // a room server's room keeps who has access; a host or an older server has only its password
   const members = $derived(core.people.members);
-  const who = (g) => accessName(g.who);
+  // as pf-core's `access_name`: who is here or was seen here, else the account's name or the start of a guest's id
+  const who = (g) => {
+    const here = members.find((m) => m.who === g.who);
+    if (here) return here.name + (g.who.startsWith('g:') ? ' (guest)' : '');
+    return core.people.offline.find((o) => o.who === g.who)?.name ?? (g.who.startsWith('a:') ? g.who.slice(2) : `Guest ${g.who.slice(2, 6)}`);
+  };
   let roomName = $state('');
   const go = (k) => {
     page = k;

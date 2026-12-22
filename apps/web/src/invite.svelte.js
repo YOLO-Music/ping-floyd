@@ -51,12 +51,24 @@ export function doneInvite(address) {
   delete sessionStorage.invite;
 }
 
-let waiting = null;
+let waiting = null; // { address, link, resolve, reject }: the one we asked this room for
 /** The room's answer to Copy invite link. */
 export function inviteAnswer(link, why) {
   if (link) waiting?.resolve(link);
   else waiting?.reject(new Error(why));
   waiting = null;
+}
+/** This room's link: a second tap waits for the same one. A room left before it answered never does. */
+function askLink() {
+  const { address } = session;
+  if (waiting?.address === address) return waiting.link;
+  inviteAnswer(null, 'You left the room before its invite link came.');
+  const asked = { address };
+  asked.link = new Promise((resolve, reject) => Object.assign(asked, { resolve, reject }));
+  waiting = asked;
+  setTimeout(() => waiting === asked && inviteAnswer(null, "The room didn't answer. Try again."), 10000);
+  send('inviteLink');
+  return asked.link;
 }
 
 // Safari copies only within the tap, so the link still on its way is handed over as a promise
@@ -75,13 +87,11 @@ export async function copyInvite() {
   try {
     let ok;
     if (once) {
-      const link = new Promise((resolve, reject) => (waiting = { resolve, reject }));
-      send('inviteLink');
-      ok = await copyLater(link);
+      ok = await copyLater(askLink());
     } else ok = await copyText(inviteLink(location.origin, session.address, session.password));
     if (!ok) notice("Couldn't copy the invite link.");
-    else if (once) notice('Invite link copied. It works once, for a week.');
-    else notice(`Invite link copied.${session.password ? ' It carries the room password: share it only with friends.' : ''}`);
+    else if (once) notice('Invite link copied. It works once, for a week.', true);
+    else notice(`Invite link copied.${session.password ? ' It carries the room password: share it only with friends.' : ''}`, true);
   } catch (e) {
     notice(e.message);
   }

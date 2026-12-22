@@ -15,7 +15,9 @@ use pf_core::jam::vm::{JamVm, SongRowVm, SongVm, TransferVm};
 use pf_core::{Command, JamStripVm, Phase, StripId};
 use serde_json::{Value, json};
 
+use super::questions::Gone;
 use super::rec::ArmNext;
+use super::side::{Compose, Side};
 use super::track::Naming;
 use super::{JamView, RULER_H, rows};
 use crate::views::Pane;
@@ -888,6 +890,7 @@ fn song_settings_holds_the_songs_and_your_own(cx: &mut TestAppContext) {
         j.dir = Some(dir);
         j.rec_load(Some("s1"));
         assert!(!j.follow);
+        j.vm.admin = true; // Delete is off for who may not
     });
     draw(&mut v);
     let at = v.debug_bounds("jam-set-delete").unwrap().center();
@@ -1668,4 +1671,62 @@ mod key_map {
         });
         assert!(found);
     }
+}
+
+/// #1452: the song's name is renamed in place, so a click elsewhere keeps what was typed.
+#[gpui::test]
+fn a_click_elsewhere_keeps_the_songs_new_name(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-rename-song", &json!([track(1, "")]), cx);
+    v.simulate_resize(gpui::size(px(1900.), px(900.))); // the control bar names the song only when it's wide
+    draw(&mut v);
+    jam(&h, &mut v, |j, w, cx| j.rename(Naming::Song, "Blue", w, cx));
+    draw(&mut v);
+    v.simulate_input("s"); // after the old name
+    sent(&mut h);
+    v.simulate_click(point(px(5.), px(400.)), Modifiers::none());
+    assert_eq!(jam_ops(&mut h, &mut v), [json!({ "do": "edit", "name": "Blues" })]);
+    jam(&h, &mut v, |j, w, cx| j.rename(Naming::Song, "Blue", w, cx));
+    draw(&mut v);
+    v.simulate_input("y");
+    v.simulate_keystrokes("escape");
+    assert_eq!(jam_ops(&mut h, &mut v), Vec::<Value>::new());
+    assert!(jam(&h, &mut v, |j, w, _| j.naming.is_none() && j.focus.is_focused(w)));
+}
+
+/// #1452: a message of yours and a marker go only after the shared question, and Escape drops a reply.
+#[gpui::test]
+fn deleting_a_chat_message_or_a_marker_asks_and_escape_drops_a_reply(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-asks", &json!([track(1, "")]), cx);
+    for gone in [
+        Gone::Msg("jam:s1".into(), pf_proto::MsgId(7)),
+        Gone::Marker(json!({ "del": true })),
+    ] {
+        sent(&mut h);
+        jam(&h, &mut v, |_, _, cx| cx.emit(gone.clone()));
+        draw(&mut v);
+        assert!(sent(&mut h).is_empty(), "not before you say so");
+        let yes = v.debug_bounds("confirm-yes").expect("the question").center();
+        v.simulate_click(yes, Modifiers::none());
+        v.run_until_parked();
+        let went = sent(&mut h);
+        assert!(
+            went.iter()
+                .any(|c| matches!(c, Command::Delete { .. } | Command::Jam(JamCmd::Op(_)))),
+            "{went:?}"
+        );
+    }
+    jam(&h, &mut v, |j, w, cx| {
+        j.side = Side::Chat;
+        j.sc.compose = Compose::Reply(pf_proto::Reply {
+            id: pf_proto::MsgId(7),
+            name: "Robin".into(),
+            text: "hi".into(),
+        });
+        let input = gpui::Focusable::focus_handle(j.sc.input.read(cx), cx);
+        w.focus(&input, cx);
+        cx.notify();
+    });
+    draw(&mut v);
+    v.simulate_keystrokes("escape");
+    assert!(jam(&h, &mut v, |j, _, _| matches!(j.sc.compose, Compose::New)));
 }

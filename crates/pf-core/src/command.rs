@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use pf_proto::{
-    AdminReq, BoardReq, DriveReq, EmojiReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src,
+    AdminReq, BoardReq, DriveReq, EmojiReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src, StickerReq,
 };
 
 use crate::call::{AudioQuality, Ears, VoiceBuffer};
@@ -164,7 +164,12 @@ pub enum Command {
     Gifs {
         q: String,
         pos: Option<String>,
+        /// KLIPY stickers instead.
+        #[serde(default)]
+        stickers: bool,
     },
+    /// A room sticker's picture, or (admins) adding or removing one.
+    Sticker(StickerReq),
     /// Ask for a link's preview card, once per URL per session.
     Preview {
         url: String,
@@ -260,6 +265,9 @@ pub enum Command {
         /// Friends whose screen share we're receiving.
         shares: Vec<MemberId>,
     },
+    /// The platform's calls answer [`CallEvent::HandOver`](crate::CallEvent::HandOver): what they send from now on is the
+    /// new room's.
+    HandedOver,
     /// Scheduled jams: add, edit, answer, delete (the list is `RoomVm.schedule`).
     Schedule(crate::schedule::ScheduleCmd),
 }

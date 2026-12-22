@@ -551,7 +551,8 @@ mod tests {
             pic: None,
             seen: Ms(1),
         }];
-        let names = ["a:ann1", "g:12ab34cd12ab34cd", "a:cal7", "a:dee", "g:99ff00aa99ff00aa"].map(|w| access_name(&p, w));
+        let names =
+            ["a:ann1", "g:12ab34cd12ab34cd", "a:cal7", "a:dee", "g:99ff00aa99ff00aa"].map(|w| access_name(&p, w));
         assert_eq!(names, ["Ann", "Bea (guest)", "Cal", "dee", "Guest 99ff"]);
     }
 

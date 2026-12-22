@@ -157,7 +157,7 @@
         </ul>
       {/if}
       <label>Room <input bind:value={address} oninput={() => address.includes('#join=') && pasteInvite(address)} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="a room name" /></label>
-      <label>Room password <input type="password" bind:value={password} autocomplete="current-password" placeholder="a new room: pick one" /></label>
+      <label>Room password <input type="password" bind:value={password} autocomplete="current-password" placeholder={invited ? 'not needed: you have an invite' : 'a new room: pick one'} /></label>
       {@render line()}
       <button class="primary" type="submit" disabled={!core.ready || !acct.ready || phase.kind === 'connecting' || acct.discordWaiting}>{core.ready && acct.ready ? 'Join' : 'Loading…'}</button>
     {:else}

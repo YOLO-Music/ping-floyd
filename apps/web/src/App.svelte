@@ -122,6 +122,3 @@
 <Notify />
 <Account />
 <Effects />
-{#if core.notice && core.room.phase.kind !== 'joined' && core.room.phase.kind !== 'reconnecting'}
-  <div class="toast" role="status">{core.notice}</div>
-{/if}

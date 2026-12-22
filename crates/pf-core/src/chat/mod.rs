@@ -16,8 +16,10 @@ pub mod look;
 pub mod media;
 pub mod paste;
 pub mod slash;
+pub mod sticker;
 pub mod suggest;
 pub mod tools;
 
 pub use format::{Block, Names, Span, format};
 pub use media::{Pic, Shown, pics_of};
+pub use sticker::{Sticker, sticker_of};

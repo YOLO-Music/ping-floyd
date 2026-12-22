@@ -16,9 +16,8 @@ impl Shell {
             channel,
             since_ms,
         });
-        let ui = &self.voice_ui;
-        if let Some(v) = (ui.ringing.as_ref())
-            .and_then(|r| ring_vm(r, &self.people, &ui.feed, since_ms))
+        if let Some(v) = (self.voice_ui.ringing.as_ref())
+            .and_then(|r| ring_vm(r, &self.people, self.view_feed(), since_ms))
             .filter(|v| v.tone)
         {
             self.ring_attention(&v.title, from, cx);
@@ -27,10 +26,9 @@ impl Shell {
             let mut at = 0;
             while at < RING_MS {
                 let ringing = this.update(cx, |s, cx| {
-                    let ui = &s.voice_ui;
-                    let vm = (ui.ringing.as_ref())
+                    let vm = (s.voice_ui.ringing.as_ref())
                         .filter(|r| r.since_ms == since_ms) // a newer ring runs its own
-                        .and_then(|r| ring_vm(r, &s.people, &ui.feed, now_ms()));
+                        .and_then(|r| ring_vm(r, &s.people, s.view_feed(), now_ms()));
                     if vm.as_ref().is_some_and(|v| v.tone) {
                         s.voice_ui.cue(Some(Cue::Ring));
                     }
@@ -225,7 +223,7 @@ impl Shell {
     }
 
     pub(super) fn voice_menu(&mut self, name: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let list = crate::views::call_model::voice_list(&self.room.voice_channels, &self.people, &self.voice_ui.feed);
+        let list = crate::views::call_model::voice_list(&self.room.voice_channels, &self.people, self.view_feed());
         let Some(c) = list.iter().find(|c| c.name == name) else {
             return;
         };
@@ -372,11 +370,11 @@ impl Shell {
     }
 
     /// A new roster's knock or door, before it replaces ours (`set_people`), so none waits for a frame.
-    pub(in crate::views) fn voice_roster(&mut self, next: &PeopleVm) {
-        let deafened = my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
-        self.voice_ui.cue(roster_cues(&self.people, next, deafened));
+    pub(in crate::views) fn voice_roster(&mut self, was: &PeopleVm, next: &PeopleVm) {
+        let deafened = my_mic(was, &self.voice_ui.feed).is_some_and(|m| m.1);
+        self.voice_ui.cue(roster_cues(was, next, deafened));
         if let Some(out) = &self.voice_ui.cue_out
-            && crate::views::in_voice(&self.people)
+            && crate::views::in_voice(was)
             && !crate::views::in_voice(next)
         {
             out.stop_kind(pf_engine::Kind::Board); // Leave stops soundboard sounds
@@ -400,8 +398,8 @@ impl Shell {
     /// dock (Mute, Deafen, Leave), as today keeps them by your name there.
     pub(in crate::views) fn render_voice_list(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let on = Self::on_action(cx);
-        let list = crate::views::call_model::voice_list(&self.room.voice_channels, &self.people, &self.voice_ui.feed);
-        let feed = &self.voice_ui.feed;
+        let list = crate::views::call_model::voice_list(&self.room.voice_channels, &self.people, self.view_feed());
+        let feed = self.view_feed();
         let open = self.voice_ui.ears_open.clone();
         // a friend who left voice takes their popover with them
         let vm = open
@@ -418,8 +416,7 @@ impl Shell {
             cx.notify();
         });
         let can_add = can_add_voice(self.am_admin(), list.len());
-        let ring =
-            (self.voice_ui.ringing.as_ref()).and_then(|r| ring_vm(r, &self.people, &self.voice_ui.feed, now_ms()));
+        let ring = (self.voice_ui.ringing.as_ref()).and_then(|r| ring_vm(r, &self.people, self.view_feed(), now_ms()));
         if ring.is_none() {
             self.voice_ui.ringing = None;
         }

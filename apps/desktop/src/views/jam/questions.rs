@@ -2,8 +2,12 @@
 use super::bar::btn;
 use super::{Ask, JamView};
 use crate::palette::pal;
-use gpui::{Context, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, rgb};
+use gpui::{
+    Context, EventEmitter, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, rgb,
+};
+use pf_core::Command;
 use pf_core::jam::state::JamCmd;
+use pf_proto::MsgId;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -30,7 +34,39 @@ pub(super) fn track_question(name: &str, takes: bool, uploads: usize, recording:
     format!("Delete “{name}”{takes} for everyone?{coming}")
 }
 
+/// What the shell's one question box asks before it goes (#1452).
+#[derive(Debug, Clone)]
+pub enum Gone {
+    /// A message of yours in the song's chat: channel and id.
+    Msg(String, MsgId),
+    /// The `marker` op that deletes it.
+    Marker(Value),
+}
+
+impl EventEmitter<Gone> for JamView {}
+
+impl Gone {
+    pub(in crate::views) fn question(&self) -> &'static str {
+        match self {
+            Self::Msg(..) => "Delete this message?",
+            Self::Marker(_) => "Delete this marker for everyone?",
+        }
+    }
+}
+
 impl JamView {
+    /// Yes on [`Gone`]'s question.
+    pub(in crate::views) fn delete_gone(&mut self, gone: Gone, cx: &mut Context<Self>) {
+        match gone {
+            Gone::Msg(channel, id) => {
+                self.chat_cmd(Command::Delete { channel, id });
+                self.sc.picked = None;
+            }
+            Gone::Marker(op) => self.send(JamCmd::Op(op)),
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_ask(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let mut allowed = true;
         let q = match self.ask.as_ref()? {

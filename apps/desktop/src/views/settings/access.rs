@@ -112,12 +112,16 @@ impl Shell {
             ("invites-admins", "Only admins", Invites::Admins),
         ];
         let row = row.map(|(id, label, invites)| {
-            let on = self.room.invites == Some(invites);
+            let on = self.room.invites.as_ref() == Some(&invites);
             choice(
                 id,
                 label,
                 on,
-                click(this, move |s, _| s.access_change(AdminReq::Invites { invites })),
+                click(this, move |s, _| {
+                    s.access_change(AdminReq::Invites {
+                        invites: invites.clone(),
+                    });
+                }),
             )
         });
         card("Who can invite").child(div().flex().gap_1().children(row))
@@ -173,6 +177,8 @@ mod tests {
     use super::super::super::harness::{Harness, shell};
     use super::*;
 
+    type Press = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
+
     fn sent(h: &mut Harness) -> Vec<AdminReq> {
         std::iter::from_fn(|| h.commands.try_recv().ok())
             .filter_map(|c| match c {
@@ -189,7 +195,6 @@ mod tests {
         let win = h.window;
         let who = "g:12ab34cd12ab34cd".to_owned();
         let password = String::new();
-        type Press = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
         let revoke = who.clone();
         let cases: [(Press, Vec<AdminReq>); 3] = [
             (Box::new(Shell::remove_password), vec![AdminReq::Password { password }]),
@@ -197,12 +202,16 @@ mod tests {
                 Box::new(move |s, cx| s.remove_access(revoke.clone(), cx)),
                 vec![AdminReq::Revoke { who }, AdminReq::Access],
             ),
-            (Box::new(Shell::remove_everyone), vec![AdminReq::RevokeAll, AdminReq::Access]),
+            (
+                Box::new(Shell::remove_everyone),
+                vec![AdminReq::RevokeAll, AdminReq::Access],
+            ),
         ];
         for (press, want) in cases {
             win.update(cx, |s, _, cx| press(s, cx)).unwrap();
             assert!(sent(&mut h).is_empty(), "asks first");
-            win.update(cx, |s, _, cx| (s.confirm.take().unwrap().then)(s, cx)).unwrap();
+            win.update(cx, |s, _, cx| (s.confirm.take().unwrap().then)(s, cx))
+                .unwrap();
             assert_eq!(sent(&mut h), want);
         }
     }
@@ -214,8 +223,9 @@ mod tests {
         let win = h.window;
         let mut opened = |admin: bool, file_max: Option<u32>| {
             win.update(cx, |s, _, cx| {
-                s.people = roster();
-                s.people.members[0].admin = admin;
+                let mut people = roster();
+                people.members[0].admin = admin;
+                s.people = people.into();
                 s.room.me = Some(s.people.members[0].id.clone());
                 s.room.file_max = file_max;
                 s.enter_section(Section::Access, cx);
@@ -224,7 +234,7 @@ mod tests {
             sent(&mut h)
         };
         assert_eq!(opened(true, Some(1)), [AdminReq::Access]);
-        assert!(opened(false, Some(1)).is_empty());
-        assert!(opened(true, None).is_empty(), "a host has only its password");
+        assert_eq!(opened(false, Some(1)), [] as [AdminReq; 0]);
+        assert_eq!(opened(true, None), [] as [AdminReq; 0], "a host has only its password");
     }
 }
