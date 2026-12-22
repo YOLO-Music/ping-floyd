@@ -187,7 +187,8 @@ impl JamView {
         match e {
             TogetherEvent::Click(g) => {
                 tracing::info!(?g, "together: the click's grid");
-                self.player.group_click(g);
+                self.player
+                    .group_click(g, self.rec.click_level.unwrap_or(super::settings::CLICK_LEVEL));
                 self.click_held = g.is_some();
                 self.hold_device();
             }

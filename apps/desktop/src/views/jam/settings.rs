@@ -1,8 +1,8 @@
 //! Song settings (#629), the gear's menu: what everyone hears (saved in the song, or played for the channel) on the
 //! left, what is yours on this device on the right.
 use gpui::{
-    ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div, rgb,
+    App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, rgb,
 };
 use pf_core::jam::state::JamCmd;
 use serde_json::{Value, json};
@@ -12,30 +12,112 @@ use super::{Ask, JamView, btn, lcd, side, u};
 use crate::mixer::look::{line, shadow};
 use crate::palette::pal;
 use crate::widgets::lamp::lamp;
+use crate::widgets::picker::{Choice, Content, Face, Picked, Picker, Section};
+use crate::widgets::segmented::{segment, segment_off};
 use crate::widgets::switch::switch;
 
-/// The keys the steppers walk; `m` (minor) is its own switch.
-const KEYS: [&str; 13] = ["", "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+/// The keys' roots; `m` after one is minor.
+const ROOTS: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 
-/// `key` one step along [`KEYS`], staying major or minor; off the list (another app's text): from the start.
-fn key_step(key: &str, up: bool) -> String {
-    let root = key.strip_suffix('m').unwrap_or(key);
-    let at = KEYS.iter().position(|k| *k == root).unwrap_or(0);
-    let next = KEYS[(at + if up { 1 } else { KEYS.len() - 1 }) % KEYS.len()];
-    let minor = if key.ends_with('m') && !next.is_empty() {
-        "m"
-    } else {
-        ""
-    };
-    format!("{next}{minor}")
+/// Your click's level while you have picked none.
+pub(super) const CLICK_LEVEL: f64 = 0.5;
+
+/// The key's picker, made with the menu.
+pub(super) fn key_picker(cx: &mut Context<JamView>) -> Entity<Picker> {
+    let me = cx.weak_entity();
+    cx.new(|cx| {
+        Picker::new(
+            move |picked, _, cx| {
+                if let Picked::Row(key) = picked {
+                    me.update(cx, |s, cx| s.edit_song("key", json!(key), cx)).ok();
+                }
+            },
+            cx,
+        )
+    })
 }
 
-/// One choice of a row, as the count-in's.
-fn choice(id: (&'static str, usize), label: &'static str, tip: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
-    lamp(id, tip.to_owned(), label, on, pal().accent)
-        .flex_none()
-        .h(u(22.))
-        .px(u(8.))
+/// "No key", the 12 major and the 12 minor ones. A key off the list (another app's text) shows on the button.
+fn key_list(key: &str, off: bool) -> Content {
+    let row = |k: String| {
+        let name = if k.is_empty() { "No key".to_owned() } else { k.clone() };
+        Choice {
+            label: format!("Key {name}"),
+            name,
+            picked: k == key,
+            key: k,
+            ..Choice::default()
+        }
+    };
+    let section = |heading: &str, rows: Vec<Choice>| Section {
+        heading: heading.to_owned(),
+        folded: false,
+        rows,
+    };
+    let shown = if key.is_empty() { "—" } else { key };
+    Content {
+        face: Face {
+            lines: (shown.to_owned(), String::new()),
+            label: format!("Key: {shown}"),
+            tip: "The song's key, for everyone".to_owned(),
+            selector: "jam-set-key".to_owned(),
+            warn: None,
+            // the reason is at the top of the column
+            locked: off.then(String::new),
+        },
+        title: "Key".to_owned(),
+        sections: vec![
+            section("", vec![row(String::new())]),
+            section("Major", ROOTS.iter().map(|r| row((*r).to_owned())).collect()),
+            section("Minor", ROOTS.iter().map(|r| row(format!("{r}m"))).collect()),
+        ],
+        note: None,
+        empty: String::new(),
+    }
+}
+
+/// A row of the menu: its controls start at the same edge as every other row's.
+fn row(label: &'static str) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(div().w(u(64.)).flex_none().child(label))
+}
+
+/// `row` with one segment a choice, `now` picked; each segment's test name is `id-n`.
+fn choices<T: Copy + PartialEq + 'static>(
+    mut row: gpui::Div,
+    id: &'static str,
+    now: T,
+    list: &[(T, &'static str)],
+    off: bool,
+    pick: impl Fn(&mut JamView, T, &mut Context<JamView>) + Copy + 'static,
+    cx: &mut Context<JamView>,
+) -> gpui::Div {
+    for (i, &(to, label)) in list.iter().enumerate() {
+        let seg = if off {
+            segment_off((id, i), label, now == to).into_any_element()
+        } else {
+            let on_click = cx.listener(move |s, _: &ClickEvent, _, cx| pick(s, to, cx));
+            segment((id, i), label, now == to, on_click).into_any_element()
+        };
+        row = row.child(div().debug_selector(move || format!("{id}-{i}")).child(seg));
+    }
+    row
+}
+
+/// `el` with its click, or dimmed and dead while `off`.
+fn live(
+    el: gpui::Stateful<gpui::Div>,
+    off: bool,
+    h: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    if off {
+        el.opacity(0.4).aria_disabled(true)
+    } else {
+        el.on_click(h)
+    }
 }
 
 fn heading(text: &'static str) -> gpui::Div {
@@ -43,6 +125,10 @@ fn heading(text: &'static str) -> gpui::Div {
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(pal().muted))
         .child(text)
+}
+
+fn quiet_line(text: impl Into<gpui::SharedString>) -> gpui::Div {
+    div().text_size(u(11.)).text_color(rgb(pal().muted)).child(text.into())
 }
 
 impl JamView {
@@ -55,10 +141,8 @@ impl JamView {
             (s.beats, 1.0, 12.0)
         };
         let to = (now.round() + by).clamp(lo, hi);
-        if to != now && !self.read_only() {
-            let mut op = serde_json::json!({ "do": "edit" });
-            op[field] = serde_json::json!(to);
-            self.send(JamCmd::Op(op));
+        if to != now {
+            self.edit_song(field, json!(to), cx);
         }
         cx.notify();
     }
@@ -66,6 +150,34 @@ impl JamView {
     /// One of the song's settings (#629) as the room sent it.
     fn song_setting(&self, field: &str) -> Option<&Value> {
         self.src.as_ref()?.get(field)
+    }
+
+    /// The song's key, if it has one.
+    pub(super) fn song_key(&self) -> Option<&str> {
+        self.song_setting("key")?.as_str().filter(|k| !k.is_empty())
+    }
+
+    /// You are the song's maker (its `mine` names it) or a room admin.
+    fn song_maker(&self) -> bool {
+        let made = || {
+            let id = self.song_setting("id")?;
+            Some(self.song_setting("mine")?.as_array()?.contains(id))
+        };
+        self.vm.admin || made() == Some(true)
+    }
+
+    /// Why you can't change the song's own settings now.
+    pub(super) fn song_off(&self) -> Option<String> {
+        if self.song_setting("editors").and_then(Value::as_str) == Some("creator") && !self.song_maker() {
+            return Some("Only the song's maker or a room admin can change the song.".to_owned());
+        }
+        let locks = self.vm.open.as_ref().map_or(&[][..], |o| &o.locks[..]);
+        let who = match locks.iter().find(|l| !l.mine) {
+            Some(l) => format!("{} is", l.name),
+            None if self.rec.busy() || !locks.is_empty() => "You are".to_owned(),
+            None => return None,
+        };
+        Some(format!("{who} recording: the song's settings wait for the take."))
     }
 
     /// The count-in the song sets for everyone.
@@ -88,8 +200,11 @@ impl JamView {
         }
     }
 
-    fn edit_song(&mut self, field: &str, to: Value, cx: &mut Context<Self>) {
-        if !self.read_only() {
+    /// Sends one change to the song, or says why it can't be changed now.
+    pub(super) fn edit_song(&mut self, field: &str, to: Value, cx: &mut Context<Self>) {
+        if let Some(why) = self.song_off() {
+            self.status = Some(why);
+        } else if !self.read_only() {
             let mut op = json!({ "do": "edit" });
             op[field] = to;
             self.send(JamCmd::Op(op));
@@ -97,107 +212,75 @@ impl JamView {
         cx.notify();
     }
 
-    fn settings_song(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let row = |label: &'static str| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .child(div().w(u(64.)).child(label))
-        };
-        let key = self
-            .song_setting("key")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let minor = key.ends_with('m');
-        let step = |id: &'static str, label: &'static str, tip: &'static str, to: String| {
-            btn(id, label, tip).on_click(cx.listener(move |s, _, _, cx| s.edit_song("key", json!(to), cx)))
-        };
-        let shown = if key.is_empty() { "—".to_owned() } else { key.clone() };
-        let other = match key.strip_suffix('m') {
-            Some(root) => root.to_owned(),
-            None if key.is_empty() => String::new(),
-            None => format!("{key}m"),
-        };
-        let keys = row("Key")
-            .child(step("jam-set-key-down", "−", "Key down", key_step(&key, false)))
-            .child(div().w(u(36.)).flex().justify_center().child(shown))
-            .child(step("jam-set-key-up", "+", "Key up", key_step(&key, true)))
-            .child(
-                choice(("jam-set-minor", 0), "Minor", "The key is minor", minor)
-                    .on_click(cx.listener(move |s, _, _, cx| s.edit_song("key", json!(other), cx))),
-            );
-        let now = self.song_count_in();
-        let mut count = row("Count-in");
-        for (i, (to, label, tip)) in [
-            (None, "Own", "Each person's own count-in"),
-            (Some(0), "Off", "No count-in, for everyone"),
-            (Some(1), "1 bar", "One bar counted in, for everyone"),
-            (Some(2), "2 bars", "Two bars counted in, for everyone"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            count = count.child(
-                choice(("jam-set-song-count", i), label, tip, now == to)
-                    .on_click(cx.listener(move |s, _, _, cx| s.edit_song("countIn", json!(to), cx))),
-            );
-        }
+    /// Key, count-in, default loop and who edits.
+    fn settings_song(&self, b: &lcd::Bars, off: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let key = self.song_key().unwrap_or("").to_owned();
+        b.key.update(cx, |p, _| p.set(key_list(&key, off)));
+        let count = choices(
+            row("Count-in"),
+            "jam-set-song-count",
+            self.song_count_in(),
+            &[
+                (None, "Each person's"),
+                (Some(0), "Off"),
+                (Some(1), "1 bar"),
+                (Some(2), "2 bars"),
+            ],
+            off,
+            |s, to, cx| s.edit_song("countIn", json!(to), cx),
+            cx,
+        );
         let bars = |k: &str| self.song_setting("loop").and_then(|l| l.get(k)).and_then(Value::as_u64);
-        let range = match (bars("from"), bars("to")) {
-            (Some(a), Some(b)) => format!("bars {}–{b}", a + 1),
-            _ => "none".to_owned(),
-        };
+        let range = bars("from").zip(bars("to"));
+        let use_mine = cx.listener(|s, _: &ClickEvent, _, cx| {
+            let span = s.cycle.zip(s.song.as_ref().map(|g| g.bar()));
+            if let Some(((a, b), bar)) = span {
+                let from = (a / bar).round().max(0.0) as u32;
+                let to = ((b / bar).round() as u32).max(from + 1);
+                s.edit_song("loop", json!({ "from": from, "to": to }), cx);
+            } else {
+                s.status = Some("Set a loop first: drag along the top of the ruler.".into());
+                cx.notify();
+            }
+        });
+        let clear = cx.listener(|s, _: &ClickEvent, _, cx| s.edit_song("loop", Value::Null, cx));
         let looped = row("Loop")
-            .child(range)
-            .child(
-                btn("jam-set-loop", "Use mine", "Make your loop the song's default loop").on_click(cx.listener(
-                    |s, _, _, cx| {
-                        let span = s.cycle.zip(s.song.as_ref().map(|g| g.bar()));
-                        if let Some(((a, b), bar)) = span {
-                            let from = (a / bar).round().max(0.0) as u32;
-                            let to = ((b / bar).round() as u32).max(from + 1);
-                            s.edit_song("loop", json!({ "from": from, "to": to }), cx);
-                        } else {
-                            s.status = Some("Set a loop first: drag along the top of the ruler.".into());
-                            cx.notify();
-                        }
-                    },
-                )),
-            )
-            .child(
-                btn("jam-set-loop-clear", "Clear", "No default loop")
-                    .on_click(cx.listener(|s, _, _, cx| s.edit_song("loop", Value::Null, cx))),
-            );
+            .child(range.map_or_else(|| "none".to_owned(), |(a, b)| format!("bars {}–{b}", a + 1)))
+            .child(live(
+                btn("jam-set-loop", "Use mine", "Make your loop the song's default loop")
+                    .debug_selector(|| "jam-set-loop".into()),
+                off,
+                use_mine,
+            ))
+            .children(range.map(|_| {
+                live(
+                    btn("jam-set-loop-clear", "Clear", "No default loop")
+                        .debug_selector(|| "jam-set-loop-clear".into()),
+                    off,
+                    clear,
+                )
+            }));
         let limited = self.song_setting("editors").and_then(Value::as_str) == Some("creator");
-        let mut who = row("Record & edit");
-        for (i, (to, label, tip)) in [
-            ("everyone", "Everyone", "Everyone in the room records and edits"),
-            (
-                "creator",
-                "Maker + admins",
-                "Only the song's maker and room admins record and edit",
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            who = who.child(
-                choice(("jam-set-editors", i), label, tip, limited == (to == "creator"))
-                    .on_click(cx.listener(move |s, _, _, cx| s.edit_song("editors", json!(to), cx))),
-            );
-        }
+        let maker = self.song_maker();
+        let who = choices(
+            row("Editing"),
+            "jam-set-editors",
+            limited,
+            &[(false, "Everyone"), (true, "Maker + admins")],
+            off || !maker,
+            |s, to, cx| s.edit_song("editors", json!(if to { "creator" } else { "everyone" }), cx),
+            cx,
+        );
         div()
             .flex()
             .flex_col()
             .items_start()
             .gap_2()
-            .child(keys)
+            .child(row("Key").child(div().w(u(120.)).child(b.key.clone())))
             .child(count)
             .child(looped)
             .child(who)
+            .children((!off && !maker).then(|| quiet_line("Only the song's maker or a room admin can change Editing.")))
     }
 
     pub(super) fn render_song_settings(&self, s: &Song, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -229,13 +312,28 @@ impl JamView {
     }
 
     fn settings_everyone(&self, s: &Song, b: &lcd::Bars, cx: &mut Context<Self>) -> gpui::Div {
+        let why = self.song_off();
+        let off = why.is_some();
         let step = |id: &'static str, label: &'static str, tip: &'static str, field: &'static str, by: f64| {
-            btn(id, label, tip).on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+            let h = cx.listener(move |s, e: &ClickEvent, _, cx| {
                 s.step_song(field, if e.modifiers().shift { by * 10.0 } else { by }, cx);
-            }))
+            });
+            live(btn(id, label, tip).debug_selector(move || id.into()), off, h)
         };
-        let row = |label: &'static str| div().flex().items_center().gap_1().child(div().w(u(44.)).child(label));
         let value = |v: String| div().w(u(36.)).flex().justify_center().child(v);
+        let name = if off {
+            div().opacity(0.6).child(s.name.clone())
+        } else {
+            div().w(u(160.)).child(b.name.clone())
+        };
+        let tempo = row("Tempo")
+            .child(step("jam-set-bpm-down", "−", "Tempo down (Shift: 10)", "bpm", -1.0))
+            .child(value(s.bpm.to_string()))
+            .child(step("jam-set-bpm-up", "+", "Tempo up (Shift: 10)", "bpm", 1.0));
+        let meter = row("Meter")
+            .child(step("jam-set-beats-down", "−", "Fewer beats in a bar", "beats", -1.0))
+            .child(value(format!("{}/4", s.beats)))
+            .child(step("jam-set-beats-up", "+", "More beats in a bar", "beats", 1.0));
         let click_on = self.vm.together.click.is_some();
         let click_all = lamp(
             "jam-click-all",
@@ -261,40 +359,19 @@ impl JamView {
         }));
         let id = self.song_id.clone();
         div()
-            .w(u(260.))
+            .w(u(340.))
             .flex()
             .flex_col()
             .items_start()
             .gap_2()
             .child(heading("Song · for everyone"))
-            .child(row("Name").child(div().w(u(160.)).child(b.name.clone())))
-            .child(
-                row("Tempo")
-                    .child(step("jam-set-bpm-down", "−", "Tempo down (Shift: 10)", "bpm", -1.0))
-                    .child(value(s.bpm.to_string()))
-                    .child(step("jam-set-bpm-up", "+", "Tempo up (Shift: 10)", "bpm", 1.0)),
-            )
-            .child(
-                row("Meter")
-                    .child(step("jam-set-beats-down", "−", "Fewer beats in a bar", "beats", -1.0))
-                    .child(value(format!("{}/4", s.beats)))
-                    .child(step("jam-set-beats-up", "+", "More beats in a bar", "beats", 1.0)),
-            )
-            .child(
-                div()
-                    .text_size(u(11.))
-                    .text_color(rgb(pal().muted))
-                    .child("The song's settings wait while someone records."),
-            )
-            .child(self.settings_song(cx))
+            .children(why.map(|why| quiet_line(why).debug_selector(|| "jam-set-why".into())))
+            .child(row("Name").child(name))
+            .child(tempo)
+            .child(meter)
+            .child(self.settings_song(b, off, cx))
             .child(click_all)
-            .child(
-                div()
-                    .text_size(u(11.))
-                    .text_color(rgb(pal().muted))
-                    .child(self.sync_status()),
-            )
-            .child(div().h(u(8.)))
+            .child(quiet_line(self.sync_status()))
             .child(
                 btn("jam-set-delete", "Delete song…", "Delete song (its maker or an admin)")
                     .debug_selector(|| "jam-set-delete".into())
@@ -329,6 +406,27 @@ impl JamView {
                 .text_color(rgb(pal().muted))
                 .child(r)
         });
+        let click_level = choices(
+            row("Volume"),
+            "jam-set-click-level",
+            self.rec.click_level.unwrap_or(CLICK_LEVEL),
+            &[(0.25, "Quiet"), (CLICK_LEVEL, "Normal"), (1.0, "Loud")],
+            false,
+            JamView::set_click_level,
+            cx,
+        );
+        let count_in = match self.song_count_in() {
+            Some(_) => div().child("Count-in: set by the song"),
+            None => choices(
+                row("Count-in"),
+                "jam-set-count",
+                self.rec.count_in,
+                &[(0, "Off"), (1, "1 bar"), (2, "2 bars")],
+                false,
+                JamView::set_count_in,
+                cx,
+            ),
+        };
         div()
             .w(u(400.))
             .flex()
@@ -342,10 +440,8 @@ impl JamView {
                     me.update(cx, JamView::toggle_metronome).ok();
                 }
             }))
-            .child(match self.song_count_in() {
-                Some(_) => div().child("Count-in: set by the song"),
-                None => self.count_in_choice(cx),
-            })
+            .child(click_level)
+            .child(count_in)
             .child(switch("jam-set-notes", "Show notes", "", !self.vm.layout.hide_notes, {
                 let me = cx.weak_entity();
                 move |_, _, cx| {
@@ -380,14 +476,115 @@ impl JamView {
 
 #[cfg(test)]
 mod tests {
-    use super::key_step;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use pf_core::Command;
+    use pf_core::jam::state::JamCmd;
+    use pf_core::jam::vm::LockVm;
+    use serde_json::{Value, json};
+
+    use super::super::window_tests::{draw, jam, jam_window, open};
+    use super::key_list;
+    use crate::views::harness::Harness;
 
     #[test]
-    fn the_key_steps_wrap_and_stay_minor() {
-        assert_eq!(key_step("", true), "C");
-        assert_eq!(key_step("", false), "B");
-        assert_eq!(key_step("Bm", true), "");
-        assert_eq!(key_step("F#m", true), "Gm");
-        assert_eq!(key_step("D dorian", true), "C", "another app's text");
+    fn the_keys_are_none_and_24_and_another_apps_text_still_shows() {
+        let c = key_list("F#m", false);
+        let rows: Vec<_> = c.sections.iter().flat_map(|s| &s.rows).collect();
+        assert_eq!(rows.len(), 25);
+        assert_eq!(
+            rows.iter().filter(|r| r.picked).map(|r| &r.key).collect::<Vec<_>>(),
+            ["F#m"]
+        );
+        let other = key_list("D dorian", false);
+        assert_eq!(other.face.lines.0, "D dorian");
+        assert!(other.sections.iter().flat_map(|s| &s.rows).all(|r| !r.picked));
+    }
+
+    /// The menu open on a song with `extra` fields, `lock` held on it.
+    fn menu(name: &str, extra: &Value, lock: Option<LockVm>, cx: &mut TestAppContext) -> (Harness, VisualTestContext) {
+        let (h, mut v) = jam_window(name, &json!([]), cx);
+        let mut vm = open(&json!([]));
+        let mut song = json!({ "id": "s1", "name": "Blue", "bpm": 120, "beats": 4, "tracks": [] });
+        for (k, x) in extra.as_object().unwrap() {
+            song[k] = x.clone();
+        }
+        let o = vm.open.as_mut().unwrap();
+        o.song = Some(std::sync::Arc::new(song));
+        o.locks = lock.into_iter().collect();
+        jam(&h, &mut v, |j, w, cx| {
+            j.set_vm(vm, cx);
+            j.toggle_bars(w, cx);
+        });
+        draw(&mut v);
+        (h, v)
+    }
+
+    fn click(v: &mut VisualTestContext, what: &'static str) {
+        let at = v.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
+        v.simulate_click(at, Modifiers::none());
+        draw(v);
+    }
+
+    fn edits(h: &mut Harness) -> Vec<Value> {
+        std::iter::from_fn(|| h.commands.try_recv().ok())
+            .filter_map(|c| match c {
+                Command::Jam(JamCmd::Op(op)) => Some(op),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_key_is_picked_from_the_list_over_the_menu(cx: &mut TestAppContext) {
+        let (mut h, mut v) = menu("set-key", &json!({}), None, cx);
+        assert!(v.debug_bounds("jam-set-why").is_none());
+        assert!(v.debug_bounds("jam-set-loop-clear").is_none(), "nothing to clear");
+        click(&mut v, "jam-set-key");
+        click(&mut v, "Key C#");
+        assert_eq!(edits(&mut h), [json!({ "do": "edit", "key": "C#" })]);
+        click(&mut v, "jam-set-editors-1");
+        assert_eq!(edits(&mut h).len(), 0, "not the maker");
+    }
+
+    #[gpui::test]
+    fn the_songs_controls_are_off_for_who_may_not_edit_and_say_why(cx: &mut TestAppContext) {
+        let (mut h, mut v) = menu("set-closed", &json!({ "editors": "creator" }), None, cx);
+        assert!(v.debug_bounds("jam-set-why").is_some());
+        for what in ["jam-set-bpm-up", "jam-set-song-count-2", "jam-set-loop", "jam-set-key"] {
+            click(&mut v, what);
+        }
+        assert!(v.debug_bounds("Key C#").is_none(), "the list stays shut");
+        assert_eq!(edits(&mut h).len(), 0);
+        click(&mut v, "jam-set-count-2");
+        assert_eq!(jam(&h, &mut v, |j, _, _| j.rec.count_in), 2, "your own stays usable");
+    }
+
+    #[gpui::test]
+    fn the_maker_edits_and_a_take_holds_the_settings(cx: &mut TestAppContext) {
+        let made = json!({ "editors": "creator", "mine": ["s1"] });
+        let (mut h, mut v) = menu("set-maker", &made, None, cx);
+        click(&mut v, "jam-set-editors-0");
+        assert_eq!(edits(&mut h), [json!({ "do": "edit", "editors": "everyone" })]);
+        let lock = LockVm {
+            name: "bob".into(),
+            tracks: Some(vec![json!(1)]),
+            mine: false,
+        };
+        let (mut h, mut v) = menu("set-locked", &made, Some(lock), cx);
+        assert!(v.debug_bounds("jam-set-why").is_some());
+        click(&mut v, "jam-set-bpm-up");
+        click(&mut v, "jam-set-editors-0");
+        assert_eq!(edits(&mut h).len(), 0);
+    }
+
+    #[gpui::test]
+    fn the_top_bar_shows_the_key_where_there_is_room(cx: &mut TestAppContext) {
+        let (_h, mut v) = menu("set-bar-key", &json!({ "key": "F#m" }), None, cx);
+        for (width, shown) in [(1440., true), (940., false)] {
+            v.simulate_resize(gpui::size(gpui::px(width), gpui::px(700.)));
+            draw(&mut v);
+            draw(&mut v);
+            assert_eq!(v.debug_bounds("jam-lcd-key").is_some(), shown, "{width}");
+        }
     }
 }

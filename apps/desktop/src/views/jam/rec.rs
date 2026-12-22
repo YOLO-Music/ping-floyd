@@ -51,6 +51,8 @@ pub(super) struct Rec {
     /// Strip key → the track it records onto (`None`: a new track).
     pub(super) arms: Vec<(String, Option<Value>)>,
     pub(super) click: bool,
+    /// Your click's volume (none picked: the usual).
+    pub(super) click_level: Option<f64>,
     /// The song to open once the take under way has landed (Stop, asked by a click on it).
     then_open: Option<String>,
     /// Bars of count-in: 0, 1 or 2.
@@ -341,13 +343,20 @@ impl JamView {
         cx.notify();
     }
 
-    fn set_count_in(&mut self, bars: u32, cx: &mut Context<Self>) {
+    pub(super) fn set_count_in(&mut self, bars: u32, cx: &mut Context<Self>) {
         if self.song_count_in().is_some() {
             self.status = Some("The song sets the count-in (Song settings).".into());
             cx.notify();
             return;
         }
         self.rec.count_in = bars;
+        self.rec_save();
+        cx.notify();
+    }
+
+    /// Your click's volume, kept on this computer.
+    pub(super) fn set_click_level(&mut self, level: f64, cx: &mut Context<Self>) {
+        self.rec.click_level = Some(level);
         self.rec_save();
         cx.notify();
     }
@@ -385,7 +394,8 @@ impl JamView {
         if let Some(s) = &self.song {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1 to 12 beats
             let beats = s.beats.round().clamp(1.0, 12.0) as u32;
-            self.player.click(self.rec.click || counting, s.bpm, beats);
+            let level = self.rec.click_level.unwrap_or(super::settings::CLICK_LEVEL);
+            self.player.click(self.rec.click || counting, s.bpm, beats, level);
         }
     }
 

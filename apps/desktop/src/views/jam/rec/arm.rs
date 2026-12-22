@@ -23,6 +23,8 @@ pub(crate) struct Kept {
     /// Follow the playhead is off (it starts on).
     #[serde(default)]
     pub(crate) follow_off: bool,
+    #[serde(default)]
+    pub(crate) click_level: Option<f64>,
 }
 
 /// + Track with an input: the strip, the tracks there were, and when to give up (the room or we refused it).
@@ -70,6 +72,7 @@ impl JamView {
         let Some(dir) = &self.dir else { return };
         let k = kept(dir);
         self.rec.click = k.click;
+        self.rec.click_level = k.click_level;
         self.rec.count_in = k.count_in.min(2);
         self.rec.arms = song.and_then(|s| k.songs.get(s).cloned()).unwrap_or_default();
         self.rec.offsets = k.offsets;
@@ -85,6 +88,7 @@ impl JamView {
         };
         let mut k = kept(dir);
         k.click = self.rec.click;
+        k.click_level = self.rec.click_level;
         k.count_in = self.rec.count_in;
         k.offsets.clone_from(&self.rec.offsets);
         k.bt_said = self.rec.bt_said;

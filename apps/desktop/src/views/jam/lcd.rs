@@ -9,7 +9,6 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div,
 };
-use pf_core::jam::state::JamCmd;
 
 use super::model::{self, Song, fade_ops, gain_ops};
 use super::{JamView, LCD_TEXT, u, un};
@@ -279,7 +278,7 @@ impl JamView {
             return;
         }
         match f {
-            Field::Bpm | Field::Beats => self.send(JamCmd::Op(serde_json::json!({ "do": "edit", f.key(): to }))),
+            Field::Bpm | Field::Beats => self.edit_song(f.key(), serde_json::json!(to), cx),
             Field::Gain => self.with_song(|s, sel, _| gain_ops(s, sel, Some(to - f.of(s, sel))), cx),
             Field::FadeIn | Field::FadeOut => self.with_song(
                 |s, sel, _| fade_ops(s, sel, f == Field::FadeOut, (to - f.of(s, sel)) * s.beat()),
@@ -330,6 +329,7 @@ fn bar_end(range: (f64, f64), end: bool, v: f64, inclusive: bool, step: f64, bar
 
 /// The ⚙ row while open: Loop from and through, Punch in and out, and the numbers last written into them.
 pub(super) struct Bars {
+    pub(super) key: Entity<crate::widgets::picker::Picker>,
     pub(super) inputs: [Entity<TextInput>; 4],
     pub(super) name: Entity<TextInput>,
     /// The song's name as the box last heard it, and what was last sent from the box.
@@ -391,6 +391,7 @@ impl JamView {
         let f = name.read(cx).focus_handle(cx);
         let name_left = cx.on_blur(&f, window, |s, _, cx| s.name_apply(cx));
         self.bars = Some(Bars {
+            key: super::settings::key_picker(cx),
             name,
             name_seen: std::cell::RefCell::default(),
             inputs,
