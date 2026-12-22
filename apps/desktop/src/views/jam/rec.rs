@@ -1354,6 +1354,28 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// #1400: Stop on a play for everyone (yours or a friend's) ends the take too.
+    #[gpui::test]
+    fn the_rooms_stop_ends_a_take(cx: &mut TestAppContext) {
+        let mut h = shell("jam-room-stop", false, cx);
+        sent(&mut h);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, cx| {
+                    j.rec.phase = Phase::Recording {
+                        takes: Vec::new(),
+                        until: None,
+                        cut: None,
+                    };
+                    j.transport.play_cycled(Instant::now(), 0., None);
+                    j.together(pf_core::jam::together::TogetherEvent::Stopped, cx);
+                    assert!(!j.rec_tick(cx));
+                });
+            })
+            .unwrap();
+        assert_eq!(sent(&mut h), ["unlock"]);
+    }
+
     #[test]
     fn record_needs_a_running_device_and_says_what_is_missing() {
         use super::{DeviceState as D, cant_record};

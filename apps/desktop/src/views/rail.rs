@@ -11,6 +11,7 @@ use crate::invite::{invite_link, invite_of};
 use crate::rooms::{is_room, room_id};
 use crate::settings_nav::Section;
 use crate::widgets::MenuItem;
+use crate::widgets::modal::{card, scrim};
 
 /// The red @mention count on a rail icon's corner (99+ past 99).
 fn mention_badge(n: u32) -> gpui::Div {
@@ -416,7 +417,6 @@ impl Shell {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let p = pal();
         let c = self.confirm.as_mut()?;
         if !c.focused {
             c.focused = true;
@@ -443,18 +443,11 @@ impl Shell {
             }
         }));
         Some(
-            div()
+            scrim()
                 .id("confirm")
                 .role(Role::AlertDialog)
                 .aria_label(text.clone())
                 .track_focus(&focus)
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .justify_center()
-                .items_center()
-                .bg(gpui::rgba(0x0000_0099))
                 .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "escape" {
                         if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
@@ -464,14 +457,7 @@ impl Shell {
                     }
                 }))
                 .child(
-                    div()
-                        .w(gpui::rems(420. / 16.))
-                        .p(gpui::rems(24. / 16.))
-                        .gap_3()
-                        .flex()
-                        .flex_col()
-                        .rounded(gpui::rems(12. / 16.))
-                        .bg(rgb(p.deep))
+                    card(420.)
                         // untrusted names arrive as plain text children
                         .child(text)
                         .child(div().flex().gap_2().child(no).child(yes)),

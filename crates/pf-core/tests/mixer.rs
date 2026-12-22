@@ -562,8 +562,8 @@ fn slots_take_any_plug_in_bypass_reorder_move_copy_and_are_saved() {
     let back = Mixer::load(&st).vm();
     assert_eq!(
         back.strips[1].slots[0].name.as_deref(),
-        Some("VST3-fuzz"),
-        "named by uid until a scan"
+        Some("Plug-in not found"),
+        "never the id, before a scan too"
     );
     assert!(back.strips[1].slots[0].bypass);
     assert_eq!(back.strips[1].slots[4].uid.as_deref(), Some("VST3-t3k"));

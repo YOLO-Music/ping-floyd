@@ -22,6 +22,7 @@ use crate::platform;
 use crate::rooms::room_id;
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::button::{icon_btn, quiet};
 use crate::widgets::icon;
 
 /// How often due Saved reminders are looked for (as today).
@@ -132,8 +133,10 @@ impl Shell {
     }
 
     /// The chat column is showing (not the jam room, nor the call in place of the chat).
-    fn chat_shown(&self) -> bool {
-        self.pane == super::Pane::Chat && (self.voice_ui.show_chat || !super::in_voice(&self.people))
+    pub(super) fn chat_shown(&self) -> bool {
+        // a jam popped out into its own window leaves the column to the chat
+        !(self.pane == super::Pane::Jam && self.jam_window.is_none())
+            && (self.voice_ui.show_chat || !super::in_voice(&self.people))
     }
 
     /// The open channel is what's on screen (no conversation over it).
@@ -340,6 +343,7 @@ impl Shell {
         let vm = self.notify_ui.core.vm(now_ms());
         let count = self.chat.channels.len();
         let selected = self.channel;
+        let picked = self.channel_shown().then_some(selected);
         let rows = self.chat.channels.iter().enumerate().map(|(i, c)| {
             let n = vm.channels.get(&c.name);
             let unread = n.is_some_and(pf_core::notify::ChannelNotifyVm::looks_unread);
@@ -361,7 +365,7 @@ impl Shell {
                 .aria_label(SharedString::from(label))
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
-                .aria_selected(i == selected)
+                .aria_selected(picked == Some(i))
                 .relative()
                 .py(gpui::rems(5. / 16.))
                 .rounded(gpui::rems(4. / 16.))
@@ -370,8 +374,8 @@ impl Shell {
                 .items_center()
                 .gap(gpui::rems(6. / 16.))
                 .hover(|s| s.bg(rgb(pal().row)))
-                .when(i == selected, |d| d.bg(rgb(pal().row)))
-                .text_color(rgb(if unread || i == selected {
+                .when(picked == Some(i), |d| d.bg(rgb(pal().row)))
+                .text_color(rgb(if unread || picked == Some(i) {
                     pal().text
                 } else {
                     pal().muted
@@ -421,7 +425,7 @@ impl Shell {
                 _ => None,
             };
             if let Some(i) = next.filter(|_| count > 0) {
-                s.open_channel(i, cx);
+                s.show_channel(i, cx); // as a click: out of the call or the jam, so the pick is seen
                 cx.stop_propagation();
             } else if ((k == "f10" && e.keystroke.modifiers.shift) || k == "menu")
                 && let Some(name) = s.chat.channels.get(selected).map(|c| c.name.clone())
@@ -652,12 +656,10 @@ impl Shell {
                     .child(Self::levels_row("room", &url, None, n.room_level(&url), cx))
                     .child(Self::mutes_row("room-mute", &url, None, n.muted(&url, None, now), cx))
                     .child(
-                        super::button("notify-settings", "Notification settings").on_click(cx.listener(
-                            |s, _, w, cx| {
-                                s.close_modal(w, cx);
-                                s.open_settings(crate::settings_nav::Section::Notifications, cx);
-                            },
-                        )),
+                        quiet("notify-settings", "Notification settings").on_click(cx.listener(|s, _, w, cx| {
+                            s.close_modal(w, cx);
+                            s.open_settings(crate::settings_nav::Section::Notifications, cx);
+                        })),
                     );
                 col.into_any_element()
             },
@@ -777,7 +779,7 @@ impl Shell {
                         .child(format!("Muted {}", until(end))),
                 )
                 .child(
-                    super::button(
+                    quiet(
                         id,
                         if channel.is_some() {
                             "Unmute channel"
@@ -845,11 +847,9 @@ impl Shell {
                             .child(platform::how_to_allow(platform::Permission::Notifications)),
                     )
                     .when(cfg!(any(target_os = "macos", windows)), |d| {
-                        d.child(
-                            super::button("notify-open-settings", "Open settings").on_click(|_, _, cx| {
-                                platform::open_settings(platform::Permission::Notifications, cx);
-                            }),
-                        )
+                        d.child(quiet("notify-open-settings", "Open settings").on_click(|_, _, cx| {
+                            platform::open_settings(platform::Permission::Notifications, cx);
+                        }))
                     }),
             );
         }
@@ -881,15 +881,17 @@ impl Shell {
             }
             if sw == Switch::Toast {
                 col = col.child(
-                    super::button("notify-test", "Send a test notification").on_click(cx.listener(|s, _, _, _| {
-                        let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
-                        os::show(
-                            crate::APP_NAME,
-                            "Notifications are on.",
-                            &s.notify_ui.clicks,
-                            Target::Channel(general),
-                        );
-                    })),
+                    quiet("notify-test", "Send a test notification")
+                        .self_start()
+                        .on_click(cx.listener(|s, _, _, _| {
+                            let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
+                            os::show(
+                                crate::APP_NAME,
+                                "Notifications are on.",
+                                &s.notify_ui.clicks,
+                                Target::Channel(general),
+                            );
+                        })),
                 );
             }
         }
@@ -945,13 +947,11 @@ impl Shell {
         }
         if kind == Kind::Custom {
             row = row.child(
-                super::button("msg-sound-pick", "Choose file…")
-                    .on_click(cx.listener(|_, _, _, cx| Shell::pick_msg_file(cx))),
+                quiet("msg-sound-pick", "Choose file…").on_click(cx.listener(|_, _, _, cx| Shell::pick_msg_file(cx))),
             );
         }
         row = row.child(
-            super::button("msg-sound-play", "▶")
-                .aria_label("Play the message sound")
+            icon_btn("msg-sound-play", "play", "Play the message sound", None)
                 .on_click(cx.listener(|s, _, _, _| s.message_sound())),
         );
         let note = match (&file, kind) {
@@ -1040,5 +1040,57 @@ impl Shell {
             window,
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod shown_tests {
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+    use pf_core::{PeopleVm, PersonVm};
+    use pf_proto::{MemberId, Voice};
+
+    use crate::views::{Pane, harness};
+
+    /// #1399: the sidebar's picked channel is `channel_shown`.
+    #[gpui::test]
+    fn a_channel_looks_picked_only_while_it_is_on_screen(cx: &mut TestAppContext) {
+        let h = harness::shell("channel-shown", false, cx);
+        h.window
+            .update(cx, |s, _, _| {
+                assert!(s.channel_shown(), "the chat");
+                s.pane = Pane::Jam;
+                assert!(!s.channel_shown(), "the jam room has the column");
+                s.pane = Pane::Chat;
+                let me = PersonVm {
+                    id: MemberId(1),
+                    name: "alice".into(),
+                    is_me: true,
+                    voice: Voice::In("lounge".into()),
+                    admin: false,
+                    muted: false,
+                    deafened: false,
+                    status: None,
+                    emoji: None,
+                    presence: None,
+                    activity: None,
+                    ghost: false,
+                    pic: None,
+                    profile: None,
+                    guest: false,
+                    ears: pf_core::Ears::default(),
+                    devices: Vec::new(),
+                };
+                s.people = Rc::new(PeopleVm {
+                    members: vec![me],
+                    ..PeopleVm::default()
+                });
+                assert!(!s.channel_shown(), "the call has the column");
+                s.voice_ui.show_chat = true;
+                assert!(s.channel_shown(), "a channel picked during the call");
+            })
+            .unwrap();
     }
 }

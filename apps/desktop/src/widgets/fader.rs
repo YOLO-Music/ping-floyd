@@ -283,19 +283,11 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
     )
 }
 
-/// The dB numbers and ticks beside a fader, on its scale (`+6 0 −6 −12 −24 −36 −48 −∞`): a label within 12 px of
-/// one already kept is dropped, as fitFaders does.
-pub fn scale(travel: impl Into<Travel>) -> impl IntoElement {
-    let Travel { top: max, limit } = travel.into();
-    let muted = crate::palette::pal().muted;
-    let mut s = div()
-        .w(px(SCALE_W))
-        .h_full()
-        .min_h(px(FADER_MIN))
-        .flex_none()
-        .relative();
+/// The labels that clear each other by 12 px on a track `h` px tall; 0 dB wins over +6.
+fn marks(max: f64, limit: f64, h: f32) -> Vec<(f64, &'static str)> {
+    let y = |db: f64| (1.0 - fraction(db, max) as f32) * h;
     let mut last = f32::MIN;
-    for (db, text) in [
+    [
         (6.0, "+6"),
         (0.0, "0"),
         (-6.0, "−6"),
@@ -304,16 +296,37 @@ pub fn scale(travel: impl Into<Travel>) -> impl IntoElement {
         (-36.0, "−36"),
         (-48.0, "−48"),
         (FLOOR_DB, "−∞"),
-    ] {
-        if db > limit {
-            continue;
+    ]
+    .into_iter()
+    .filter(|&(db, _)| {
+        let crowds_zero = db > 0.0 && limit >= 0.0 && y(0.0) - y(db) < 12.0;
+        if db > limit || crowds_zero || y(db) - last < 12.0 {
+            return false;
         }
+        last = y(db);
+        true
+    })
+    .collect()
+}
+
+/// The dB numbers and ticks beside a fader, on its scale (`+6 0 −6 −12 −24 −36 −48 −∞`): a label within 12 px of
+/// one already kept is dropped, as fitFaders does.
+pub fn scale(travel: impl Into<Travel>) -> impl IntoElement {
+    scale_at(travel, FADER_H)
+}
+
+/// [`scale`] for a fader `height` px tall: fewer labels on a short one.
+pub fn scale_at(travel: impl Into<Travel>, height: f32) -> impl IntoElement {
+    let Travel { top: max, limit } = travel.into();
+    let muted = crate::palette::pal().muted;
+    let mut s = div()
+        .w(px(SCALE_W))
+        .h_full()
+        .min_h(px(FADER_MIN))
+        .flex_none()
+        .relative();
+    for (db, text) in marks(max, limit, height) {
         let at = 1.0 - fraction(db, max) as f32;
-        let y = at * FADER_H; // the labels kept are those that clear each other at full height
-        if y - last < 12.0 {
-            continue;
-        }
-        last = y;
         let zero = db == 0.0;
         s = s
             .child(
@@ -343,6 +356,13 @@ pub fn scale(travel: impl Into<Travel>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_fader_has_fewer_marks_and_keeps_zero() {
+        let texts = |h| marks(6.0, 6.0, h).into_iter().map(|m| m.1).collect::<Vec<_>>();
+        assert_eq!(texts(FADER_H)[..3], ["+6", "0", "−6"]);
+        assert_eq!(texts(120.), ["0", "−12", "−24", "−36", "−48", "−∞"]);
+    }
 
     #[test]
     fn the_scale_is_shared_with_the_meter_and_steps_in_half_db() {
