@@ -184,6 +184,7 @@ impl JamView {
         .into_iter()
         .flatten()
         .collect();
+        items.extend(self.group_items(i, cx));
         items.extend(self.track_items(t, cx));
         self.open_menu("Track", at, items, window, cx);
     }
