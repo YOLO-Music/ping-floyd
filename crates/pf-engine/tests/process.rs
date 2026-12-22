@@ -50,6 +50,7 @@ fn start(test: &str, args: &[&str]) -> (Engine, Receiver<Notice>, CallReader) {
 
 fn strip(slots: Vec<Option<SlotSpec>>) -> StripSpec {
     StripSpec {
+        id: 0,
         input: InputSpec::Mono(0),
         mix: MixSpec::default(),
         slots,
@@ -993,6 +994,7 @@ fn a_named_input_that_isnt_there_is_refused() {
     client.send(&Request::OpenInput {
         input: InputPick {
             label: "Microphone (Yeti)".into(),
+            id: String::new(),
             others: vec!["Null (test)".into()],
             backend: BackendKind::Null,
             output: None,
@@ -1021,6 +1023,7 @@ fn an_input_opened_by_the_policy_says_what_it_picked_and_runs() {
     client.send(&Request::OpenInput {
         input: InputPick {
             label: "Default - Null (test)".into(),
+            id: String::new(),
             others: Vec::new(),
             backend: BackendKind::Null,
             output: None,
@@ -1624,6 +1627,7 @@ fn only_an_aux_strip_opens_the_output_alone_and_records() {
     client.send(&Request::OpenInput {
         input: InputPick {
             label: String::new(),
+            id: String::new(),
             others: Vec::new(),
             backend: BackendKind::Null,
             output: None,
@@ -2111,6 +2115,7 @@ fn strips_come_and_go_without_a_gap_on_the_call() {
     let (client, notices, mut reader) = start("nogap", &["--test-inserts"]);
     let quiet = || {
         let mut s = strip(vec![Some(test_plugin("slow-load", &[]))]);
+        s.id = 1; // the app numbers its strips
         s.mix.send = false;
         s
     };
@@ -2166,6 +2171,7 @@ fn a_send_turned_off_while_a_strip_loads_never_reaches_friends() {
     client.send(&Request::Strips {
         strips: vec![
             StripSpec {
+                id: 0,
                 mix: off,
                 ..strip(vec![])
             },
@@ -2190,9 +2196,12 @@ fn a_mute_while_a_strip_loads_is_heard_at_once() {
     open_null(&client);
     wait_for(&notices, Duration::from_secs(10), opened);
     let mut other = strip(vec![Some(test_plugin("slow-load", &[]))]);
+    other.id = 1;
     other.input = InputSpec::Mono(1);
+    let mut moved = strip(vec![]);
+    moved.input = InputSpec::Mono(0);
     client.send(&Request::Strips {
-        strips: vec![other, strip(vec![])],
+        strips: vec![other, moved],
     });
     std::thread::sleep(Duration::from_millis(100));
     let _ = call_peak(&mut reader, Duration::from_millis(20));
@@ -2200,6 +2209,7 @@ fn a_mute_while_a_strip_loads_is_heard_at_once() {
         call_peak(&mut reader, Duration::from_millis(50)) > 0.2,
         "the running layout plays on"
     );
+    // it plays through another input in that layout (the new one leads): still the same strip
     let mut mute = strip(vec![]).mix;
     mute.mute = true;
     client.send(&Request::Mix { strip: 1, mix: mute });
@@ -2208,6 +2218,28 @@ fn a_mute_while_a_strip_loads_is_heard_at_once() {
     // 250 of the load's 600 ms are gone: silent before it ends, and after
     assert_eq!(call_peak(&mut reader, Duration::from_millis(150)), 0.0);
     assert_eq!(call_peak(&mut reader, Duration::from_millis(1_000)), 0.0);
+}
+
+/// #1386's review: a strip taken out while another's plug-in loads is off the call at once, not when that has loaded.
+#[test]
+fn a_strip_removed_while_another_loads_is_off_at_once() {
+    let (client, notices, mut reader) = start("gonenow", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let mut other = strip(vec![Some(test_plugin("slow-load", &[]))]);
+    other.id = 1;
+    other.mix.mute = true;
+    client.send(&Request::Strips { strips: vec![other] });
+    std::thread::sleep(Duration::from_millis(160));
+    let _ = call_peak(&mut reader, Duration::from_millis(20));
+    assert_eq!(
+        call_peak(&mut reader, Duration::from_millis(150)),
+        0.0,
+        "of the load's 600 ms"
+    );
 }
 
 /// "In sync (+N ms)": the app hears how late the song goes into the call, on opening and again once measured.
@@ -2285,12 +2317,14 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
             one("late"),
             one("fails"),
             one("hiss"),
+            one("model"),
+            one("restless"),
         ],
     });
     let pid = client.engine_pid();
     let jam = client.jam();
     assert!(jam.rack(4).is_none(), "nothing on");
-    assert!(jam.rack(9).is_none(), "no such strip");
+    assert!(jam.rack(12).is_none(), "no such strip");
     let never = AtomicBool::new(false);
     // 1.5 loud: raw floats, so nothing clips on the way
     let audio = [vec![1.5f32; 10_000], vec![-0.5f32; 10_000]];
@@ -2310,6 +2344,14 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     let step = [(0..10_000).map(|i| i as f32).collect::<Vec<f32>>(), vec![0.0; 10_000]];
     let [l, _] = (jam.rack(5).unwrap().render(step, 0, &dir, &never)).unwrap().unwrap();
     assert_eq!((l.len(), l[0], l[100]), (10_000, 64.0, 164.0));
+
+    // the same with a model that came in late without a word of its latency: never the silence before it
+    let [l, _] = run(8, 0, &never).unwrap().unwrap();
+    assert_eq!((l.len(), l[0], l[9_999]), (10_000, 1.5, 1.5));
+    assert_eq!(
+        run(9, 0, &never).unwrap_err(),
+        "restless kept starting over, so part of it may be missing: try again"
+    );
 
     assert_eq!(
         run(6, 0, &never).unwrap_err(),

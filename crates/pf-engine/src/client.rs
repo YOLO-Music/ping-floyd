@@ -1154,6 +1154,7 @@ mod tests {
 
     fn strip() -> StripSpec {
         StripSpec {
+            id: 0,
             input: InputSpec::Mono(0),
             mix: MixSpec::default(),
             slots: Vec::new(),

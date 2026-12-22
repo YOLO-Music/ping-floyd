@@ -751,6 +751,7 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
     let open = |label: &str, others: &[&str], shared| {
         EngineChange::Open(EngineOpen {
             label: label.into(),
+            id: String::new(),
             others: others.iter().map(|o| (*o).into()).collect(),
             shared,
             inputs: 2,
@@ -900,6 +901,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
         out.iter().find(|c| matches!(c, EngineChange::Open(_))),
         Some(&EngineChange::Open(EngineOpen {
             label: "Scarlett 2i2 USB".into(),
+            id: "2i2".into(),
             others: vec![],
             shared: true,
             inputs: 2,
@@ -1437,6 +1439,7 @@ fn only_app_strips_open_the_output_alone() {
         out.iter().find(|c| matches!(c, EngineChange::Open(_))),
         Some(&EngineChange::Open(EngineOpen {
             label: String::new(),
+            id: String::new(),
             others: Vec::new(),
             shared: true,
             inputs: 0,
@@ -2569,13 +2572,13 @@ fn an_unplugged_mic_keeps_its_place_and_comes_back() {
     m.apply(C::Devices(vec![mic("y1", yeti)]), &st);
     let out = m.apply(C::Devices(vec![device("spk", 0, 2, None)]), &st);
     assert_eq!(opened(&out), Some((String::new(), 0)), "{out:?}");
-    // back on another port
-    let again = "Analogue 1 + 2 (2- Scarlett Solo USB)";
-    let out = m.apply(C::Devices(vec![mic("s2", again), mic("y2", yeti)]), &st);
+    // back on another port, and saved there: a second strip on the same interface silences neither
+    let out = m.apply(C::Devices(vec![mic("s2", solo), mic("y2", yeti)]), &st);
     assert_eq!(inputs(&out), [EngineInput::Stereo(0), EngineInput::Aux(0)]);
-    assert_eq!(opened(&out), Some((again.into(), 2)));
+    assert_eq!(opened(&out), Some((solo.into(), 2)));
     assert!(out.contains(&other("y2")), "{out:?}");
     assert_eq!(m.vm().strips[0].note, None);
+    assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("s2"));
     // a failed listing says nothing: nobody goes silent
     assert_eq!(m.apply(C::DevicesFailed, &st), []);
 }
@@ -2676,7 +2679,7 @@ fn a_device_list_waits_for_the_takes_end() {
     assert!(out.iter().any(|c| matches!(c, EngineChange::Open(_))), "{out:?}");
 }
 
-/// #1375's review: of two mics alike, "2- …" is the other one, not the first come back.
+/// #1386's review: a mic is found by its id, else by its exact name alone; one that may be another is never taken.
 #[test]
 fn two_mics_alike_are_told_apart() {
     let st = MemStorage::default();
@@ -2691,28 +2694,149 @@ fn two_mics_alike_are_told_apart() {
         m.apply(C::Shown, &st);
         m
     };
-    // the first is unplugged: the second was beside it, so it isn't it
+    let asks = |m: &Mixer| {
+        let s = &m.vm().strips[0];
+        s.pick_mic && s.note.as_ref().unwrap().contains("pick it")
+    };
+    // the first is unplugged
     let mut m = load("a");
     m.apply(C::Devices(vec![mic("a", one), mic("b", two)]), &st);
     m.apply(C::Devices(vec![mic("b", two)]), &st);
-    assert!(m.vm().strips[0].note.as_ref().unwrap().contains("isn't plugged in"));
-    // two could be it: neither is taken
-    let three = "Microphone (3- USB Audio Device)";
-    m.apply(C::Devices(vec![mic("b", two), mic("c", three)]), &st);
-    assert!(m.vm().strips[0].note.is_some());
+    assert!(asks(&m));
+    // unplugged before the start: nobody saw the two together, so it asks too
+    let mut m = load("a");
+    let out = m.apply(C::Devices(vec![mic("b", two)]), &st);
+    assert!(asks(&m));
+    assert_eq!(strips(&out)[0].input, EngineInput::Aux(4), "silent");
+    // the user says it's that one
+    let strip = m.vm().strips[0].id;
+    m.apply(C::StripDevice { strip, id: "b".into() }, &st);
+    assert_eq!((m.vm().strips[0].pick_mic, &m.vm().strips[0].note), (false, &None));
+    // another mic altogether: nothing to pick from
+    let mut m = load("a");
+    m.apply(C::Devices(vec![mic("w", "Webcam")]), &st);
+    assert!(!m.vm().strips[0].pick_mic);
     // an unknown id (another computer's settings): its exact name, though "2- …" is longer
     let mut m = load("gone");
     m.apply(C::Devices(vec![mic("b", two), mic("a", one)]), &st);
     let vm = m.vm();
     assert_eq!(vm.strips[0].note, None);
     assert_eq!(vm.devices.iter().find(|d| d.picked).map(|d| d.id.as_str()), Some("a"));
-    // alone under a new number: it came back
-    let mut m = load("gone");
-    let out = m.apply(C::Devices(vec![mic("b", two)]), &st);
-    assert!(
-        out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.label == two)),
-        "{out:?}"
+}
+
+/// #1386's review: two mics with the very same name (a Mac gives no "2-"): the open names the one meant by its id, and
+/// one is never taken for the other.
+#[test]
+fn two_mics_with_one_name_are_told_apart_by_id() {
+    let st = MemStorage::default();
+    let name = "USB Audio Device";
+    let mic = |id: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 2, 2, None)
+    };
+    let opened = |out: &[EngineChange]| {
+        out.iter().find_map(|c| match c {
+            EngineChange::Open(o) => Some(o.id.clone()),
+            _ => None,
+        })
+    };
+    let load = |ids: &[&str]| {
+        let inputs: Vec<_> = ids.iter().map(|id| json!({ "id": id, "label": name })).collect();
+        st.set("inputs", &json!(inputs).to_string());
+        let mut m = Mixer::load(&st);
+        m.apply(C::Shown, &st);
+        m
+    };
+    let mut m = load(&["b"]);
+    // opened by its name before the first list: the engine refuses two alike, then hears which
+    m.apply(
+        C::OpenFailed {
+            label: Some(name.into()),
+            reason: "isn't plugged in".into(),
+        },
+        &st,
     );
+    let out = m.apply(C::Devices(vec![mic("a"), mic("b")]), &st);
+    assert_eq!(opened(&out).as_deref(), Some("b"));
+    assert_eq!(m.vm().devices.iter().find(|d| d.picked).unwrap().id, "b");
+    // the other one, though its name is the same
+    let strip = m.vm().strips[0].id;
+    let out = m.apply(C::StripDevice { strip, id: "a".into() }, &st);
+    assert_eq!(opened(&out).as_deref(), Some("a"));
+    // it goes: never the other, which was beside it
+    m.apply(C::Devices(vec![mic("b")]), &st);
+    assert!(m.vm().strips[0].pick_mic);
+    // nor one another strip is saved on, though nobody saw the two together
+    let mut m = load(&["a", "b"]);
+    m.apply(C::Devices(vec![mic("b")]), &st);
+    assert_eq!(
+        m.vm().strips.iter().map(|s| s.pick_mic).collect::<Vec<_>>(),
+        [true, false]
+    );
+    // alone, on a new id: it came back. An open by its name runs on when the list says its id
+    let mut m = load(&["gone"]);
+    assert_eq!(opened(&m.apply(C::Devices(vec![mic("c")]), &st)), None);
+    assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("c"));
+}
+
+/// #1386's review: a failure of an open that another one replaced says nothing of the new one.
+#[test]
+fn a_late_open_failure_leaves_the_newer_open_alone() {
+    let st = MemStorage::default();
+    st.set(
+        "inputs",
+        &json!([{ "id": "y1", "label": "Microphone (Yeti)" }]).to_string(),
+    );
+    let mut m = Mixer::load(&st);
+    let failed = |label: &str| C::OpenFailed {
+        label: Some(label.into()),
+        reason: format!("{label} isn't plugged in"),
+    };
+    m.apply(C::Shown, &st); // asks the Yeti
+    let speakers = pf_core::AudioDevice {
+        default_output: true,
+        ..device("spk", 0, 2, None)
+    };
+    let list = C::Devices(vec![speakers]);
+    let out = m.apply(list.clone(), &st);
+    assert!(out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.inputs == 0)));
+    m.apply(failed("Microphone (Yeti)"), &st);
+    let out = m.apply(list.clone(), &st);
+    assert!(!out.iter().any(|c| matches!(c, EngineChange::Open(_))), "{out:?}");
+    m.apply(failed(""), &st);
+    let out = m.apply(list, &st);
+    assert!(
+        out.iter().any(|c| matches!(c, EngineChange::Open(_))),
+        "its own: tried again"
+    );
+}
+
+/// #1386's review: the headphones friends play on go away during a take: they move at once, the inputs wait.
+#[test]
+fn friends_move_to_another_output_during_a_take() {
+    let st = MemStorage::default();
+    st.set(
+        "inputs",
+        &json!([{ "id": "y1", "label": "Microphone (Yeti)" }]).to_string(),
+    );
+    let yeti = pf_core::AudioDevice {
+        name: "Microphone (Yeti)".into(),
+        ..device("y1", 2, 0, None)
+    };
+    let speakers = pf_core::AudioDevice {
+        default_output: true,
+        ..device("spk", 0, 2, None)
+    };
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let phones = device("hp", 0, 2, None);
+    m.apply(C::Devices(vec![yeti.clone(), speakers.clone(), phones]), &st);
+    m.apply(C::OutputDevice(Some("hp".into())), &st);
+    m.sync();
+    m.apply(C::Taking(true), &st);
+    let out = m.apply(C::Devices(vec![yeti, speakers]), &st);
+    assert_eq!(out, [EngineChange::Output(Some(("spk".into(), 0)))]);
+    assert_eq!(m.apply(C::Taking(false), &st), []);
 }
 
 /// #1375's review: with every mic unplugged, friends stay on the output picked for them.

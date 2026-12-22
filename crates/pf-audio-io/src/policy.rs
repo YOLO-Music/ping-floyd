@@ -138,20 +138,26 @@ pub enum Pick<'a> {
 /// very input through Windows audio, else nothing: friends never get another mic than the one named.
 /// An empty label (nothing picked yet) or the system's default ([`is_default`]; pass the default's own name
 /// where it's known) takes an ASIO driver matching one of `others`, else the first; with no driver at all,
-/// another input's endpoint, else the first. `windows` is Windows audio's capture endpoints.
+/// another input's endpoint, else the first. `windows` is Windows audio's capture endpoints. `id` is the endpoint meant
+/// (empty: not known), so of two with the same name the right one opens; without it, two alike are neither.
 #[must_use]
 pub fn device_for<'a>(
     label: &str,
+    id: &str,
     asio: &'a [DeviceInfo],
     windows: &'a [DeviceInfo],
     others: &[&str],
 ) -> Option<Pick<'a>> {
     let own = |l: &str| {
         let name = named(l, windows.iter().map(|d| d.name.as_str()))?;
-        windows.iter().find(|d| d.name == name)
+        let mut like = windows.iter().filter(|d| d.name == name);
+        like.next().filter(|_| like.next().is_none())
     };
     if let Some(d) = brand_match(&[label], asio) {
         return Some(Pick::Asio(d));
+    }
+    if !id.is_empty() {
+        return windows.iter().find(|d| d.id.0 == id).map(Pick::WindowsAudio);
     }
     if let Some(d) = own(label) {
         return Some(Pick::WindowsAudio(d));
