@@ -119,15 +119,12 @@ impl Rig {
         assert!(self.control.ends.as_mut().unwrap().tx.push(m).is_ok());
     }
 
-    /// As the host's `set_strips` does before anything loads: the read-ahead already follows the new layout.
-    fn asks(&mut self, layout: &Layout) {
-        self.control.stems(layout.iter().map(|s| s.input));
-        self.control.remap(&layout.iter().map(|s| s.from).collect::<Vec<_>>());
-    }
-
-    /// The new graph goes out, as `build` sends it once the plug-ins have loaded.
+    /// The new graph goes out and the read-ahead follows it, as `build` does once the plug-ins have loaded. Until then
+    /// the host tells the player nothing.
     fn swaps(&mut self, layout: Layout) {
         let owners = crate::jam::owners(layout.iter().map(|s| (s.id, s.input)));
+        let inputs: Vec<_> = layout.iter().map(|s| s.input).collect();
+        let from: Vec<_> = layout.iter().map(|s| s.from).collect();
         let strips = layout.into_iter().map(|s| {
             let mix = Mix {
                 listen: true,
@@ -143,11 +140,8 @@ impl Rig {
         });
         let graph = Graph::try_new(strips.collect()).unwrap().tagged(owners);
         assert!(self.out.send(Command::Graph(Box::new(graph))).is_ok());
-    }
-
-    fn apply(&mut self, layout: Layout) {
-        self.asks(&layout);
-        self.swaps(layout);
+        self.control.stems(inputs);
+        self.control.remap(&from);
     }
 
     /// A plug-in's latency change: a new one in the strip's slot.
@@ -218,7 +212,7 @@ fn a_group_stays_in_time_through_its_rack_and_every_change_to_it_while_playing()
         (sources(2), Some((3, 3)), 1.0),
     ];
     let mut rig = Rig::new();
-    rig.apply(grouped(false));
+    rig.swaps(grouped(false));
     rig.send(Msg::Song(song(&tracks)));
     rig.send(Msg::Play(0.0, 0.0));
     rig.settles(all);
@@ -234,12 +228,12 @@ fn a_group_stays_in_time_through_its_rack_and_every_change_to_it_while_playing()
     // the first track leaves the group
     let mut left = grouped(true);
     left[0].input = Jam(0);
-    rig.apply(left);
+    rig.swaps(left);
     rig.settles(all);
     assert_eq!(rig.control.ahead[0], 64);
     // the group's rack goes while a member still names it: it is heard past it, in time
     let without = |n| source(0, n) + source(2, n);
-    rig.apply(vec![
+    rig.swaps(vec![
         spec(1, JamInto(0, 2), None, Some(0)),
         spec(3, Jam(3), None, Some(2)),
     ]);
@@ -249,7 +243,7 @@ fn a_group_stays_in_time_through_its_rack_and_every_change_to_it_while_playing()
     let mut tracks = tracks;
     tracks[1].1 = None;
     rig.send(Msg::Song(song(&tracks)));
-    rig.apply(vec![spec(1, Jam(0), None, Some(0)), spec(3, Jam(3), None, Some(1))]);
+    rig.swaps(vec![spec(1, Jam(0), None, Some(0)), spec(3, Jam(3), None, Some(1))]);
     rig.settles(without);
 }
 
@@ -260,7 +254,7 @@ fn a_groups_rack_changing_sounds_as_a_tracks_does() {
         .collect();
     let run = |layout: Layout, rack: usize, stem: usize| {
         let mut rig = Rig::new();
-        rig.apply(layout);
+        rig.swaps(layout);
         rig.send(Msg::Song(song(&[(sine.clone(), Some((stem, 1)), 1.0)])));
         rig.send(Msg::Play(0.0, 0.0));
         rig.run(40);
@@ -288,7 +282,7 @@ fn an_instrument_in_a_group_plays_on_the_note_and_leaves_none_down() {
     let mut rig = Rig::new();
     let synth = Seated::new(TestSynth::new(64), rig.control.seat(1));
     let synth = PluginInsert::new(synth, Arc::new(AtomicUsize::new(64)), Arc::new(()));
-    rig.apply(vec![
+    rig.swaps(vec![
         spec(1, JamInto(1, 2), Some(Box::new(synth)), None),
         spec(2, Bus(2), Some(delay(100)), None),
     ]);
@@ -335,12 +329,11 @@ fn an_instrument_in_a_group_plays_on_the_note_and_leaves_none_down() {
 /// `loud`, and `settled` at the end of each.
 fn changes(before: Layout, tracks: &[Part], after: impl Fn() -> Layout, loud: f32) -> Rig {
     let mut rig = Rig::new();
-    rig.apply(before);
+    rig.swaps(before);
     rig.send(Msg::Song(song(tracks)));
     rig.send(Msg::Play(0.0, 0.0));
     rig.run(40);
     let from = rig.heard.len();
-    rig.asks(&after());
     rig.run(40); // the plug-ins loading
     let was = rig.heard[from - 1];
     assert!(
@@ -400,4 +393,22 @@ fn a_member_is_read_ahead_by_both_racks_however_long() {
     control.chain(0, 6_000);
     control.chain(1, 6_000);
     assert_eq!(control.ahead[..2], [12_000, 6_000]);
+}
+
+/// A rack added above a track's rack moves it up a stem: it is read by its own read-ahead before, during and after.
+#[test]
+fn a_racked_track_stays_in_time_while_a_rack_above_it_loads() {
+    let mut rig = Rig::new();
+    rig.swaps(vec![spec(1, Jam(0), Some(delay(640)), None)]);
+    rig.send(Msg::Song(song(&[(sources(0), Some((0, 1)), 1.0)])));
+    rig.send(Msg::Play(0.0, 0.0));
+    rig.run(40);
+    let from = rig.heard.len() - 10 * BLOCK;
+    rig.run(40); // the plug-ins loading
+    rig.swaps(vec![spec(2, Jam(0), None, None), spec(1, Jam(1), None, Some(0))]);
+    rig.run(40);
+    let wrong = (from..rig.heard.len())
+        .filter(|&n| (rig.heard[n] - source(0, n)).abs() > 1e-5)
+        .count();
+    assert_eq!(wrong, 0, "frames out of time");
 }

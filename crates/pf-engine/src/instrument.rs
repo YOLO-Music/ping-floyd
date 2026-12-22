@@ -113,3 +113,50 @@ impl Run for TestSynth {
         Ok(())
     }
 }
+
+/// Test-only: [`TestSynth`] that plays nothing until its sounds are in, which takes a thread of its own a while; it
+/// never says so.
+pub(crate) struct TestLoads {
+    synth: TestSynth,
+    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl TestLoads {
+    pub(crate) fn new(ms: u32) -> Self {
+        let ready: std::sync::Arc<std::sync::atomic::AtomicBool> = std::sync::Arc::default();
+        let done = std::sync::Arc::clone(&ready);
+        std::thread::spawn(move || {
+            let mut sounds = Vec::new();
+            for _ in 0..ms / 50 {
+                sounds.push(std::hint::black_box(vec![1u8; 512 << 10]));
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            loop {
+                std::thread::park(); // they stay in memory
+            }
+        });
+        Self {
+            synth: TestSynth::new(0),
+            ready,
+        }
+    }
+}
+
+impl Plays for TestLoads {
+    fn note(&mut self, offset: usize, key: u8, velocity: u8) {
+        if self.ready.load(std::sync::atomic::Ordering::Relaxed) {
+            self.synth.note(offset, key, velocity);
+        }
+    }
+
+    fn all_off(&mut self) {
+        self.synth.all_off();
+    }
+}
+
+impl Run for TestLoads {
+    fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), Error> {
+        self.synth.run(input, output)
+    }
+}

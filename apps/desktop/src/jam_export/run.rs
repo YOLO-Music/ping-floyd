@@ -1,7 +1,7 @@
 //! An Export's work, off the UI thread: each job's files decoded once (from the jam cache), mixed, encoded and
 //! written, telling the popover how far it got. A track with inserts goes through them first, as you hear it
 //! (`pf_engine::Rack`: a process of its own per track, so a plug-in that crashes costs the Export, never the call).
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -70,6 +70,8 @@ pub enum Note {
     Done {
         saved: Vec<PathBuf>,
         clipped: bool,
+        /// What to say of instruments that never finished loading, or nothing.
+        late: String,
     },
     Failed(String),
     /// `cancel` was set. Stems already saved stay.
@@ -83,7 +85,7 @@ pub fn start(ask: Ask, dest: Dest, tx: mpsc::UnboundedSender<Note>) {
     std::thread::spawn(move || {
         let mut saved = Vec::new();
         let end = match work(&ask, &dest, &tx, &mut saved) {
-            Ok(Some(clipped)) => Note::Done { saved, clipped },
+            Ok(Some((clipped, late))) => Note::Done { saved, clipped, late },
             Ok(None) => Note::Canceled { saved: saved.len() },
             // stems already written stay: say so, or a retry leaves "(2)" copies beside them unexplained
             Err(e) if !saved.is_empty() => Note::Failed(format!(
@@ -102,6 +104,8 @@ pub fn start(ask: Ask, dest: Dest, tx: mpsc::UnboundedSender<Note>) {
 struct Scratch {
     dir: PathBuf,
     _lock: std::fs::File,
+    /// Tracks whose instrument never finished loading.
+    late: std::cell::RefCell<BTreeSet<String>>,
 }
 
 impl Scratch {
@@ -113,7 +117,11 @@ impl Scratch {
         let lock = std::fs::File::create(dir.with_extension("lock"))?;
         lock.lock()?;
         std::fs::create_dir_all(&dir)?;
-        Ok(Self { dir, _lock: lock })
+        Ok(Self {
+            dir,
+            _lock: lock,
+            late: std::cell::RefCell::default(),
+        })
     }
 }
 
@@ -143,13 +151,14 @@ pub(super) fn clear_scratch(jam: &Path) {
     }
 }
 
-/// The files, each pushed to `saved` once written; whether any clipped, `None` once canceled.
+/// The files, each pushed to `saved` once written; whether any clipped and which instruments were late, `None` once
+/// canceled.
 fn work(
     ask: &Ask,
     dest: &Dest,
     tx: &mpsc::UnboundedSender<Note>,
     saved: &mut Vec<PathBuf>,
-) -> anyhow::Result<Option<bool>> {
+) -> anyhow::Result<Option<(bool, String)>> {
     let scratch = Scratch::new(&ask.dir)?;
     let mut clipped = false;
     let n = ask.jobs.len();
@@ -181,7 +190,8 @@ fn work(
         clipped |= c;
         saved.push(write(dest, &job.name, ask.format.ext(), &bytes)?);
     }
-    Ok(Some(clipped))
+    let late: Vec<_> = scratch.late.take().into_iter().collect();
+    Ok(Some((clipped, late_text(&late))))
 }
 
 /// One job's sound, a track at a time into the sum, so a long song's tracks are never all in memory; `None` once
@@ -351,7 +361,15 @@ fn track(
         for n in &mut notes {
             n.start -= ask.from as f64;
         }
-        rack.render_notes(notes, ask.to - ask.from, tail, &scratch.dir, &ask.cancel)
+        let got = rack.render_notes(notes, ask.to - ask.from, tail, &scratch.dir, &ask.cancel);
+        got.map(|g| {
+            g.map(|(wet, late)| {
+                if late {
+                    scratch.late.borrow_mut().insert(name.to_owned());
+                }
+                wet
+            })
+        })
     } else {
         rack.render(out, tail, &scratch.dir, &ask.cancel)
     };
@@ -412,7 +430,7 @@ pub fn replace(file: &Path, ext: &str, write: impl FnOnce(&Path) -> std::io::Res
 }
 
 /// The status line once it's done (today's words).
-pub fn done_text(saved: &[PathBuf], clipped: bool) -> String {
+pub fn done_text(saved: &[PathBuf], clipped: bool, late: &str) -> String {
     let what = match saved {
         [one] => format!(
             "“{}”",
@@ -421,12 +439,23 @@ pub fn done_text(saved: &[PathBuf], clipped: bool) -> String {
         many => format!("{} stems", many.len()),
     };
     format!(
-        "{}Saved {what}.",
+        "{}{late}Saved {what}.",
         if clipped {
             "Export clipped: turn tracks down. "
         } else {
             ""
         }
+    )
+}
+
+/// What to say of `tracks`, whose instruments never finished loading; nothing for none.
+fn late_text(tracks: &[String]) -> String {
+    if tracks.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Still loading its sounds after a minute: {}. Listen for missing notes. ",
+        tracks.join(", ")
     )
 }
 
@@ -477,7 +506,7 @@ mod tests {
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut saved = Vec::new();
-        let clipped = work(&ask, &Dest::Folder(out.clone()), &tx, &mut saved)
+        let (clipped, _) = work(&ask, &Dest::Folder(out.clone()), &tx, &mut saved)
             .unwrap()
             .unwrap();
         assert!(clipped, "a gain of 2 on a full-scale sine clips");
@@ -492,10 +521,10 @@ mod tests {
             Note::Doing("Exporting stem 1 of 2: mixing…".into())
         );
         assert_eq!(
-            done_text(&saved, clipped),
-            "Export clipped: turn tracks down. Saved 2 stems."
+            done_text(&saved, clipped, &late_text(&["Drums".into()])),
+            "Export clipped: turn tracks down. Still loading its sounds after a minute: Drums. Listen for missing notes. Saved 2 stems."
         );
-        assert_eq!(done_text(&saved[..1], false), "Saved “Tune - A.wav”.");
+        assert_eq!(done_text(&saved[..1], false, ""), "Saved “Tune - A.wav”.");
 
         // canceled: nothing more is written
         ask.cancel.store(true, Relaxed);

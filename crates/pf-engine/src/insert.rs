@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 use pf_audio::{Insert, Planar, SampleRate};
 use pf_plugins::{Plugin, PluginState, Processor};
 
-use crate::instrument::{Seated, TestSynth};
+use crate::instrument::{Seated, TestLoads, TestSynth};
 use crate::jam::Seat;
 use crate::os::Mapping;
 
@@ -319,7 +319,7 @@ impl TestInstance {
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
             "slower-load" => std::thread::sleep(std::time::Duration::from_millis(2_500)),
             "abort" | "echo" | "latency" | "hiss" | "late" | "model" | "restless" | "growing" | "fickle" | "fails"
-            | "hang-audio" | "hang-editor" | "modal" | "synth" | "kit" => {}
+            | "hang-audio" | "hang-editor" | "modal" | "synth" | "kit" | "loads" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -340,7 +340,7 @@ impl TestInstance {
 
 impl Instance for TestInstance {
     fn plays(&mut self, seat: Seat) -> Result<(), String> {
-        if !matches!(self.class.as_str(), "synth" | "kit" | "abort") {
+        if !matches!(self.class.as_str(), "synth" | "kit" | "loads" | "abort") {
             return Err(pf_plugins::Error::Missing("note input").to_string());
         }
         self.seat = Some(seat);
@@ -352,6 +352,10 @@ impl Instance for TestInstance {
         if let ("synth" | "kit", Some(seat), false) = (self.class.as_str(), &self.seat, silent) {
             let synth = Seated::new(TestSynth::new(self.latency as usize), seat.clone());
             return Ok(insert(synth, self.latency, token, &Arc::default()));
+        }
+        if let ("loads", Some(seat)) = (self.class.as_str(), &self.seat) {
+            let synth = Seated::new(TestLoads::new(self.latency), seat.clone()); // its state: for how many ms
+            return Ok(insert(synth, 0, token, &Arc::default()));
         }
         Ok(match self.class.as_str() {
             "abort" => Box::new(TestAbort),

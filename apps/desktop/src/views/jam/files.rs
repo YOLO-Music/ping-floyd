@@ -102,7 +102,7 @@ impl JamView {
 
     /// The mixdown into song `id` as a new track, said only once the import has it.
     fn bounced(id: String, b: &Bounced, cx: &mut Context<Self>) {
-        let (path, clipped, song) = (b.path.clone(), b.clipped, id.clone());
+        let (path, clipped, late, song) = (b.path.clone(), b.clipped, b.late.clone(), id.clone());
         #[allow(clippy::cast_precision_loss)] // samples
         let start = b.start as f64;
         Self::off_thread_then(
@@ -124,7 +124,7 @@ impl JamView {
                             ""
                         };
                         format!(
-                            "{clip}Bounced to a new track, Mixdown. Mute the others to hear it alone, or delete the track to undo."
+                            "{clip}{late}Bounced to a new track, Mixdown. Mute the others to hear it alone, or delete the track to undo."
                         )
                     }
                     Err(e) => format!("The mixdown wasn't added: {e}"),
