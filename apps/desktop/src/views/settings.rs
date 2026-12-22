@@ -49,6 +49,7 @@ pub struct SettingsUi {
     emoji_name: Entity<TextInput>,
     /// The chosen picture (a PNG data URL) and its file's name.
     emoji_pic: Option<(String, String)>,
+    pub(super) sticker: super::stickers::Form,
     magic_word: Entity<TextInput>,
     magic_emoji: Entity<TextInput>,
     magic_style: usize,
@@ -80,6 +81,7 @@ impl SettingsUi {
             room_name: cx.new(|cx| TextInput::new("Room name", "up to 40 characters", cx)),
             emoji_name: cx.new(|cx| TextInput::new("Emoji name", "name (letters, numbers, _)", cx)),
             emoji_pic: None,
+            sticker: super::stickers::Form::new(cx),
             magic_word: cx.new(|cx| TextInput::new("Magic word", "e.g. purple monkey", cx)),
             magic_emoji: cx.new(|cx| TextInput::new("Emoji", "one to three, with spaces", cx)),
             magic_style: 0,
@@ -106,7 +108,10 @@ impl SettingsUi {
 pub(super) type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A click that runs `f` on the shell.
-fn click(this: &WeakEntity<Shell>, f: impl Fn(&mut Shell, &mut Context<Shell>) + Clone + 'static) -> Handler {
+pub(super) fn click(
+    this: &WeakEntity<Shell>,
+    f: impl Fn(&mut Shell, &mut Context<Shell>) + Clone + 'static,
+) -> Handler {
     let this = this.clone();
     Box::new(move |_, _, cx| {
         let f = f.clone();
@@ -114,7 +119,7 @@ fn click(this: &WeakEntity<Shell>, f: impl Fn(&mut Shell, &mut Context<Shell>) +
     })
 }
 
-fn card(title: &str) -> gpui::Div {
+pub(super) fn card(title: &str) -> gpui::Div {
     div()
         .flex()
         .flex_col()

@@ -18,7 +18,6 @@ import {
   nonceOf,
   limited,
   shown,
-  MESSAGE_MAX,
   JOIN_WAIT_MS,
   RESUMES,
   LOCKOUT,
@@ -55,6 +54,8 @@ import {
 } from '../shared/rules.ts';
 import { createRoom } from '../shared/room-core.ts'; // the room logic shared with desktop/host.ts (#504)
 import { searchGifs, previewTarget, fetchPreview, PREVIEW_PER_MINUTE, PREVIEW_CACHE_MS, GIF_PAGES_ROOM } from './previews.js'; // GIF search and link previews
+import { stickerMessage, stickerNames } from './stickers.js';
+import { STICKER_MESSAGE_MAX } from '../shared/stickers.ts';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const OFFLINE_MAX = 100; // signed-in accounts listed as Offline (#610; OFFLINE_MAX var: tests); one not seen for IDLE_MS is forgotten
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
@@ -79,8 +80,8 @@ const WRITES_FULL = 'Slow down: your connection has saved a lot in this room tod
 const today = (w, day) => (w?.day === day ? w.n : 0); // a socket's writes, if counted today
 // messages that may write, each one of the sender's budget; not a kick or ban (an admin can always remove someone, and
 // each needs a join, which counts), nor opening a song (a read)
-const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'jam', 'admin', 'read']);
-const FREE = new Set(['jam:open', 'admin:kick', 'admin:ban', 'admin:disconnect']);
+const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'sticker', 'jam', 'admin', 'read']);
+const FREE = new Set(['sticker:get', 'jam:open', 'admin:kick', 'admin:ban', 'admin:disconnect']);
 // Jam audio stored in all rooms together (the free plan's 5 GB of Durable Object storage is the whole account's, and
 // anyone can make rooms): the quota object keeps each room's total and the open tickets' bytes (JAM_ACCOUNT_MAX: tests)
 const ACCOUNT_MAX = 3.5 * 2 ** 30;
@@ -538,7 +539,7 @@ export class Room extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > MESSAGE_MAX) return ws.close(1009, 'too big');
+    if (typeof raw !== 'string' || raw.length > STICKER_MESSAGE_MAX) return ws.close(1009, 'too big');
     let msg: Untrusted;
     try {
       msg = JSON.parse(raw);
@@ -577,9 +578,13 @@ export class Room extends DurableObject {
       await driveMessage(this, ws, me, msg); // drive: status (anyone), link and unlink (admins)
     } else if (msg.t === 'gifs') {
       const q = plain(msg.q, 50).toLowerCase(),
-        pos = plain(msg.pos, 200); // never String(): {toString: 1} throws
+        pos = plain(msg.pos, 200), // never String(): {toString: 1} throws
+        stickers = msg.stickers === true; // the picker's Stickers tab (#623)
       // rationed per address: a stranger's many sockets share one ration
-      this.send(ws, { t: 'gifs', q, pos, ...(await this.core().searchOnce('gifs', me, `${q}\n${pos}`, LIMITS.gifs, () => searchGifs(this.env, q, pos))) });
+      const found = await this.core().searchOnce('gifs', me, `${q}\n${pos}\n${stickers}`, LIMITS.gifs, () => searchGifs(this.env, q, pos, stickers));
+      this.send(ws, { t: 'gifs', q, pos, ...(stickers && { stickers }), ...found });
+    } else if (msg.t === 'sticker') {
+      await stickerMessage(this, ws, me, msg);
     } else if (msg.t === 'preview') {
       const url = typeof msg.url === 'string' && msg.url.length <= 500 ? msg.url : '';
       const target = previewTarget(url); // cached per page, so every way of writing one link shares a fetch
@@ -890,6 +895,7 @@ export class Room extends DurableObject {
         iceServers,
         offline: this.offline(),
         links: true, // it makes invite links (#545): its apps copy one instead of the password
+        stickers: await stickerNames(this), // room stickers (#623): names only
         fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.ts sends none: peer to peer
         ...(key && { key })
       }
@@ -1426,7 +1432,7 @@ export class Room extends DurableObject {
             : 'Only people with access to this room can invite.'
       );
     const by = me.who ?? `admin:${me.id}`;
-    if (this.sql('SELECT COUNT(*) AS n FROM links WHERE by = ? AND until > ?', by, now + life - DAY)[0]?.n >= GRANTS) return no("Slow down: you've made a lot of invite links today.");
+    if (this.sql('SELECT COUNT(*) AS n FROM links WHERE by = ? AND until > ?', by, now + life - DAY)[0]?.n >= GRANTS) return no("You've made a lot of invite links today: try again tomorrow.");
     const full = this.spend(ws, me);
     if (full) return no(full);
     this.sql('DELETE FROM links WHERE until <= ?', now); // expired ones go here, never on a join

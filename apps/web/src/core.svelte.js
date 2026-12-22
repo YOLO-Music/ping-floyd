@@ -1,6 +1,6 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
 import { joined, forgotten } from './room-rules.js';
-import init, { App, roomUrl, roomsMax, roomsCut, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
+import init, { App, noticeIsError, roomUrl, roomsMax, roomsCut, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
 import { onTicket } from './record.svelte.js';
@@ -20,7 +20,8 @@ export const core = $state({
   account: { ready: false, signedIn: null, discordOn: false, private: false, discordWaiting: false, busy: false },
   // pf-core's NotifyVm and the switches, as pf-wasm's notify host sends it (title, switches, mutes, levels too)
   notifyVm: { level: 'mentions', muted: null, channels: {}, badge: { count: 0, dot: false }, titleCount: 0, title: '', switches: [], mutes: [], levels: [] },
-  notice: ''
+  notice: '',
+  noticeBad: false
 });
 
 // where we are: the room's address as typed, its socket URL, and the password that worked (saved once joined)
@@ -37,11 +38,18 @@ export function put(key, value) {
     if (!storageNoted) (storageNoted = true), notice("This browser won't keep your settings (its storage is full or off).");
   }
 }
-export function notice(text) {
+// news: the page's own line that nothing went wrong; anything else is read as desktop reads it (pf-core's tone)
+export function notice(text, news = false) {
+  let bad = !news;
+  try {
+    bad &&= noticeIsError(text);
+  } catch {} // before the core has loaded: it stays
   core.notice = text;
+  core.noticeBad = bad;
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => (core.notice = ''), 5000);
+  if (!bad) noticeTimer = setTimeout(() => (core.notice = ''), 5000);
 }
+export const dismissNotice = () => (clearTimeout(noticeTimer), (core.notice = ''));
 
 // The soundboard's player (#1003: the core decides who hears a sound; the player keeps 3 at once, each cut at 15 s, and
 // stops them on Leave and Deafen): friends' sounds follow the "Friends' sounds" switch, your own always play.
@@ -80,7 +88,7 @@ function onEvent({ t, c }) {
   else if (t === 'inviteLink') inviteAnswer(c);
   else if (t === 'inviteRefused') inviteAnswer(null, c);
   else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens
-  else if (t === 'moved') notice('Your voice moved to your other device.');
+  else if (t === 'moved') notice('Your voice moved to your other device.', true);
   else if (t === 'ring') ringed.call = c; // Ring.svelte shows it
   else if (t === 'driveSignIn') driveSignIn.url = typeof c === 'string' && c.startsWith('https://accounts.google.com/') ? c : '';
 }
@@ -130,7 +138,7 @@ function onAccount({ t, c }) {
     signin[t === 'error' ? 'error' : 'notListed'] = c;
   } else if (t === 'toast') {
     if (reloading) sessionStorage.notice = c;
-    else notice(c);
+    else notice(c, c.startsWith('Signed in '));
   } else if (t === 'settingsChanged') settingsCame();
   else if (t === 'listsChanged') readScenes(), (saved.rooms = stored()); // a sync brought or removed some
   else if (t === 'roomsCut') reloading ? (sessionStorage.notice = c) : notice(c);
@@ -176,7 +184,7 @@ export async function start() {
   if (back) history.replaceState(null, '', location.pathname + location.hash); // not left in the address bar or history
   if (back && flow) resume = flow;
   else delete sessionStorage.discordRejoin;
-  if (sessionStorage.notice) notice(sessionStorage.notice); // "Signed in with Discord as …" from before a reload
+  if (sessionStorage.notice) notice(sessionStorage.notice, sessionStorage.notice.startsWith('Signed in ')); // "Signed in with Discord as …" from before a reload
   delete sessionStorage.notice;
   // Back from Discord's page can restore this one from the back/forward cache: the button works again, nothing waits
   addEventListener('pageshow', (e) => {
@@ -260,7 +268,7 @@ async function checkMic() {
   try {
     const saved = localStorage.micId;
     if (app.micLost()) {
-      if (await setInputDevice(saved ?? '')) notice("Your microphone isn't plugged in: using the default one.");
+      if (await setInputDevice(saved ?? '')) notice("Your microphone isn't plugged in: using the default one.", true);
       return;
     }
     const using = app.micStream()?.getAudioTracks()[0]?.getSettings().deviceId;
@@ -592,7 +600,7 @@ export function toggleSaved(channel, m) {
   try {
     const snippet = m.text.replace(/\[file:[^\]]*\]\s*$/, '').trim().slice(0, 80);
     const on = app.savedToggle(JSON.stringify({ room: session.url, channel, id: m.id, ts: m.ts, name: m.name, snippet }));
-    notice(on ? 'Saved for later. Find it under ⋯.' : 'Removed from Saved.');
+    notice(on ? 'Saved for later. Find it under ⋯.' : 'Removed from Saved.', true);
   } catch (e) {
     notice(e?.message || String(e));
   }

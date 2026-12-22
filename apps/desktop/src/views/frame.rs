@@ -224,7 +224,6 @@ impl Shell {
             me_panel = me_panel.child(crate::widgets::notice::line("reconnecting", "Reconnecting…".into()).p_2());
         }
         if let Some(channel) = self.me_in_voice() {
-            let channel = self.voice_name(channel);
             let mixer_btn = icon_btn("mixer", "sliders-vertical", "Mixer", None)
                 .debug_selector(|| "mixer-button".into())
                 .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx)));
@@ -247,37 +246,7 @@ impl Shell {
                     .p_2()
                     .border_b_1()
                     .border_color(rgb(p.panel))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(icon("signal", 18., rgb(p.positive)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .id("voice-state")
-                                            .role(Role::Status)
-                                            .text_color(rgb(p.positive))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .truncate()
-                                            .child("Voice connected"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(gpui::rems(12. / 16.))
-                                            .text_color(rgb(p.muted))
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .child(channel),
-                                    ),
-                            ),
-                    )
+                    .child(self.render_voice_where(channel, cx))
                     .children(controls),
             );
         }

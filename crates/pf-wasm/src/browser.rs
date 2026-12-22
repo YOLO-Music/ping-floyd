@@ -742,6 +742,13 @@ pub fn file_line(name: &str, size: f64) -> String {
 }
 
 /// How a shared file plays in its card: "audio", "video" or "" (a plain file).
+/// Whether a notice is about something failing (desktop's rule): it stays until closed; news fades.
+#[wasm_bindgen(js_name = noticeIsError)]
+#[must_use]
+pub fn notice_is_error(text: &str) -> bool {
+    pf_core::notice::tone(text) == pf_core::notice::Tone::Error
+}
+
 #[wasm_bindgen(js_name = fileKind)]
 #[must_use]
 pub fn file_kind(name: &str) -> String {

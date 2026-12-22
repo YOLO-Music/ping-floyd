@@ -103,6 +103,8 @@ mod tests {
             "You are banned from this room.",
             "Ada removed you from the room.",
             "Only room admins can give access here.",
+            "Only room admins can invite here.",
+            "You've made a lot of invite links today: try again tomorrow.",
             "They have no access to remove.",
         ] {
             assert_eq!(tone(error), Tone::Error, "{error}");

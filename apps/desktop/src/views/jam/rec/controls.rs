@@ -61,31 +61,6 @@ pub(super) fn late_why(s: &StripVm) -> Option<String> {
 }
 
 impl JamView {
-    /// Count-in as Song settings shows it: none, one or two bars.
-    pub(in crate::views::jam) fn count_in_choice(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut row = div().flex().items_center().gap_1().child("Count-in");
-        for (n, label, tip) in [
-            (0, "Off", "No count-in"),
-            (1, "1 bar", "One bar counted in"),
-            (2, "2 bars", "Two bars counted in"),
-        ] {
-            row = row.child(
-                crate::widgets::lamp::lamp(
-                    ("jam-set-count", n as usize),
-                    tip.to_owned(),
-                    label,
-                    self.rec.count_in == n,
-                    REC,
-                )
-                .flex_none()
-                .h(gpui::rems(22. / 16.))
-                .px_2()
-                .on_click(cx.listener(move |s, _, _, cx| s.set_count_in(n, cx))),
-            );
-        }
-        row
-    }
-
     /// Opens the click menu on its recording Offset field.
     pub(in crate::views::jam) fn open_offset(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.bars.is_none() {

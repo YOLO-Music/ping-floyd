@@ -33,8 +33,10 @@ mod shortcuts;
 mod songs;
 mod space;
 mod start;
+mod stickers;
 mod toast;
 mod voice;
+mod voice_room;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod effects;
@@ -107,7 +109,9 @@ pub struct Wiring {
     /// The jam room.
     pub jam: watch::Receiver<JamVm>,
     /// One-off things (toasts).
-    pub events: mpsc::UnboundedReceiver<Event>,
+    pub events: mpsc::UnboundedReceiver<(Option<pf_core::RoomUrl>, Event)>,
+    /// The call's room while another is on screen.
+    pub apart: watch::Receiver<Option<pf_core::Apart>>,
     /// The calls' own state (who is talking); `None` when the audio engine didn't start.
     pub call: Option<crate::call::CallView>,
     /// Files in chat; `None` sends and fetches nothing.
@@ -264,6 +268,8 @@ pub struct Shell {
     people: Rc<PeopleVm>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
+    /// The call's room while another is on screen (#484).
+    voice_room: voice_room::VoiceRoom,
     player: player::Player,
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
@@ -396,6 +402,13 @@ pub struct Shell {
 
 impl Shell {
     fn set_room(&mut self, v: RoomVm, cx: &mut Context<Self>) {
+        if self.other_room(v.room.as_ref()) {
+            return;
+        }
+        self.apart_sync(cx);
+        if self.call_apart() && matches!(v.phase, Phase::Failed(_) | Phase::Removed(_)) {
+            return self.lost_view(&v, cx);
+        }
         self.files_room(&v);
         // what a bug report needs: each phase change and voice join or leave (#1069)
         if v.phase != self.room.phase {
@@ -467,6 +480,9 @@ impl Shell {
     }
 
     fn set_chat(&mut self, v: &ChatVm, cx: &mut Context<Self>) {
+        if self.other_room(v.room.as_ref()) {
+            return;
+        }
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
         let moved = self.follow_renames(v);
         let was = self.chat.channels.get(self.channel).map(|c| {
@@ -512,8 +528,8 @@ impl Shell {
                 std::thread::sleep(std::time::Duration::from_millis(80)); // the core's thread sends it
             }
             self.updater.restart_to_update();
-            // still here, so the installer didn't start: back into the call
-            if voice.is_some() {
+            // still here, so the installer didn't start: back into the call (not from another room: its connection went)
+            if voice.is_some() && !self.call_apart() {
                 self.send_command(pf_core::Command::SetVoice(voice));
             }
         } else {
@@ -522,18 +538,14 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        if self.other_room(v.room.as_ref()) {
+            return;
+        }
+        self.apart_sync(cx);
         self.keep_my_name(&v, cx);
-        self.voice_roster(&v);
-        let was = call_model::my_channel(&self.people);
-        if was.is_some() && was != call_model::my_channel(&v) {
-            let _ = self.mixer.commands.send(pf_core::MixerCommand::LeftChannel);
-        }
-        let company = call_model::my_company(&v);
-        if company != call_model::my_company(&self.people) {
-            let _ = self.mixer.commands.send(pf_core::MixerCommand::InChannel(company));
-        }
-        if in_voice(&self.people) && !in_voice(&v) {
-            self.left_voice();
+        if !self.call_apart() {
+            let was = self.people.clone();
+            self.voice_rosters(&was, &v);
         }
         self.people = Rc::new(v);
         self.inbox_flush(cx);
@@ -554,8 +566,6 @@ impl Shell {
                 self.announcer.say(&s);
                 self.got_notice(&s);
             }
-            Event::InviteLink(link) => self.invite_made(&self.current.clone().unwrap_or_default(), Ok(link), cx),
-            Event::InviteRefused(why) => self.invite_made(&self.current.clone().unwrap_or_default(), Err(why), cx),
             Event::DriveSignIn(url) => cx.open_url(&url),
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
             // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
@@ -600,7 +610,8 @@ impl Shell {
                     self.board_play(url, cx);
                 }
             }
-            Event::Moved => {}
+            // an invite: `room_event` has it, with its room
+            Event::Moved | Event::InviteLink(_) | Event::InviteRefused(_) => {}
             Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
                 let sounds = self.notify_ui.fx.play(&e);
@@ -636,16 +647,17 @@ impl Shell {
             cx.notify();
             return;
         }
-        // a join clears Mute, so a running riff ends here whatever asked for it
+        // a riff is for the room on screen, so a running one ends here whatever asked for the join
         self.riff_stop(cx);
         self.notice = None;
         self.info = None;
+        let mut req = join_request(&self.server, &self.saved, name, address, password, retry);
+        req.inv = self.invite_code(address);
+        let back = self.leaving_view(&req.url, cx);
         // from inside a room the app stays up with a "Connecting to …" pill (never the join card)
         let switching = self.entered;
         self.switching = switching.then(|| address.to_string());
         self.entered = switching;
-        let mut req = join_request(&self.server, &self.saved, name, address, password, retry);
-        req.inv = self.invite_code(address);
         self.joining = Some(Joining {
             address: address.to_string(),
             password: password.to_string(),
@@ -653,6 +665,9 @@ impl Shell {
         });
         self.current_url = Some(req.url.0.clone());
         self.send_command(Command::Join(Box::new(req)));
+        if back {
+            self.show_apart(address, cx);
+        }
         cx.notify();
     }
 
@@ -740,10 +755,13 @@ impl Shell {
             return; // open, or on its way (a double click)
         }
         let me = cx.weak_entity();
-        let ask = me.clone();
-        let ask = move |w: &mut gpui::Window, cx: &mut gpui::App| {
-            (ask.upgrade()?).update(cx, |s, cx| {
-                s.confirm_in_song().then(|| s.render_confirm(w, cx)).flatten()
+        let over = me.clone();
+        let over = move |w: &mut gpui::Window, cx: &mut gpui::App| {
+            over.upgrade().map_or_else(Vec::new, |s| {
+                s.update(cx, |s, cx| {
+                    let ask = s.confirm_in_song().then(|| s.render_confirm(w, cx)).flatten();
+                    ask.into_iter().chain(s.render_notice(cx)).collect()
+                })
             })
         };
         let closed = move |cx: &mut gpui::App| {
@@ -758,7 +776,7 @@ impl Shell {
             })
             .ok();
         };
-        let opening = jam::popout::open(jam, closed, ask, cx);
+        let opening = jam::popout::open(jam, closed, over, cx);
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
             this.update(cx, |s, cx| {

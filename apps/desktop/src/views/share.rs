@@ -314,7 +314,7 @@ impl Shell {
     }
 
     fn name_of(&self, id: &MemberId) -> String {
-        (self.people.members.iter())
+        (self.voice_people().members.iter())
             .find(|p| p.id == *id)
             .map_or_else(|| "Someone".into(), |p| p.name.clone())
     }
@@ -685,7 +685,7 @@ impl Shell {
 
     /// A friend's share sound: its own mute and volume (today's `shareVolume`/`shareMuted`); Deafen still wins.
     fn share_sound(&self, id: &MemberId, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let p = self.people.members.iter().find(|p| p.id == *id)?;
+        let p = self.voice_people().members.iter().find(|p| p.id == *id)?;
         let (name, ears) = (p.name.clone(), p.ears);
         let this = cx.weak_entity();
         let set = |ears: pf_core::Ears| {

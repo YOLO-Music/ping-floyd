@@ -320,7 +320,7 @@ No cycles. **`pf-core` never depends on audio-io, plugins, rtc or capture.** It 
 ### ADR-025: Threads, async and who owns state
 Four kinds of thread, and nothing else:
 1. **The UI thread** (GPUI's main thread, or the browser's). It renders view models and sends `Command`s. It never blocks or does I/O. Plug-in editor windows live here, because the OS requires it.
-2. **The core.** One `tokio` runtime, multi-threaded with 2 worker threads, owns sockets, HTTP, files, SQLite (through `spawn_blocking`) and timers. **State has one owner:** the `Store` task in `pf-core`. Every change goes through it as a message, and it publishes new view models. No `Mutex` around app state.
+2. **The core.** One `tokio` runtime, multi-threaded with 2 worker threads, owns sockets, HTTP, files, SQLite (through `spawn_blocking`) and timers. **State has one owner:** the `Store` task in `pf-core`. Every change goes through it as a message, and it publishes new view models. No `Mutex` around app state. There is one `Store` per connected room: `rooms.rs` holds the one on screen and, during a call elsewhere, the call's (#484), and decides which of them each command and view model belongs to; a member id means nothing outside its room.
 3. **Real-time audio threads,** owned by `pf-audio-io` and driven by the device callback (ADR-032 has the rules).
 4. **libwebrtc's own threads,** reached only through `pf-rtc`.
 

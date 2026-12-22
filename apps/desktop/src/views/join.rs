@@ -427,6 +427,7 @@ impl Shell {
     #[allow(clippy::too_many_lines)]
     pub(super) fn render_join(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
+        self.password_hint(cx);
         let p = pal();
         let typed = self.address.read(cx).text().trim().to_string();
         let waiting =

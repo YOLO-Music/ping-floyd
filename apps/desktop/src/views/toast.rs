@@ -1,4 +1,4 @@
-//! The one notice (#1452): over every view and dialog of the main window. News and waits fade after 5 s; an error stays
+//! The one notice (#1452): over every view and dialog of the main window, the mixer's and the song's own. News and waits fade after 5 s; an error stays
 //! until it's closed.
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ impl Shell {
         self.notice.take_if(|n| tone(n) != Tone::Error);
     }
 
-    pub(super) fn render_notice(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_notice(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(text) = self.notice.clone() else {
             self.fading = None;
             return None;
@@ -51,6 +51,7 @@ impl Shell {
         ));
         let card = div()
             .id("toast")
+            .debug_selector(|| "toast".into())
             .occlude()
             .max_w(gpui::rems(560. / 16.))
             .mx_4()
@@ -92,7 +93,7 @@ impl Shell {
 mod tests {
     use std::time::Duration;
 
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::harness::shell;
 
@@ -121,5 +122,24 @@ mod tests {
                 assert!(s.notice.is_some());
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_mixers_window_says_it_too(cx: &mut TestAppContext) {
+        let h = shell("toast-mixer", false, cx);
+        h.window.update(cx, |s, _, cx| s.toggle_mixer(cx)).unwrap();
+        cx.run_until_parked();
+        let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+        let mut v = VisualTestContext::from_window(mixer.into(), cx);
+        v.run_until_parked();
+        assert!(v.debug_bounds("toast").is_none());
+        h.window
+            .update(&mut v, |s, _, cx| {
+                s.notice = Some("That channel is gone.".into());
+                cx.notify();
+            })
+            .unwrap();
+        v.run_until_parked();
+        assert!(v.debug_bounds("toast").is_some(), "drawn there, without a nudge");
     }
 }

@@ -269,7 +269,7 @@ impl Room {
             .collect();
         let mut w = json!({"t": "welcome", "v": 2, "id": id, "channels": channels, "topics": topics_of(&channels, Some(&Value::Object(self.topics.clone()))),
             "voiceChannels": self.voice_channels, "history": history_obj(history), "mine": mine, "pics": pics, "profiles": profiles,
-            "board": self.board, "emoji": self.emoji, "jams": jam::jam_list(&self.jams)});
+            "board": self.board, "emoji": self.emoji, "stickers": self.sticker_names(), "jams": jam::jam_list(&self.jams)});
         if let Some(r) = resume {
             w["resume"] = r.into();
         }

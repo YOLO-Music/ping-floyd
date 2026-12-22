@@ -394,7 +394,6 @@
         <button class="icon" aria-label="Search" onclick={() => (searching = true)}><Icon name="search" /></button>
         <button class="icon" aria-label="More" onclick={() => (more = 'menu')}><Icon name="ellipsis" /></button>
       {/if}
-      {#if core.notice}<p class="toast" role="status">{core.notice}</p>{/if}
     </header>
 
     <main class="main">

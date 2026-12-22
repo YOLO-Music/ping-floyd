@@ -7,6 +7,8 @@ use pf_core::{Command, http_url};
 use super::Shell;
 use crate::rooms::{is_room, room_id};
 
+pub(super) const NEW_ROOM: &str = "a new room: pick one";
+
 impl Shell {
     /// Pasted invite text fills the room and its password; a one-time code is kept for the join to that room.
     pub(super) fn fill_invite(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -36,6 +38,17 @@ impl Shell {
     pub(super) fn invite_code(&self, address: &str) -> Option<String> {
         let i = self.invite.as_ref().filter(|i| i.room == room_id(address))?;
         i.code.clone()
+    }
+
+    /// The password box answers for itself while a pasted invite is for the room typed in.
+    pub(super) fn password_hint(&self, cx: &mut Context<Self>) {
+        let invited = self.invite_code(self.address.read(cx).text()).is_some();
+        let hint = if invited {
+            "not needed: you have an invite"
+        } else {
+            NEW_ROOM
+        };
+        self.password.update(cx, |t, _| t.set_placeholder(hint));
     }
 
     /// Copies an invite to `address`: the room is asked for a link that works once, where it makes them.
@@ -75,6 +88,12 @@ impl Shell {
         match link {
             Ok(link) => self.copied_invite(address, link, " It works once, for a week.", cx),
             Err(why) => {
+                let here = self.current.as_deref().is_some_and(|c| room_id(c) == room_id(address));
+                let why = if here {
+                    why
+                } else {
+                    format!("{}: {why}", self.saved.title(address))
+                };
                 self.announcer.say(&why);
                 self.notice = Some(why);
             }
@@ -102,6 +121,7 @@ mod tests {
     use pf_core::{Command, Event, Phase, RoomVm};
 
     use super::super::harness::{Harness, shell};
+    use super::NEW_ROOM;
 
     const LINK: &str = "https://h/#join=den&inv=Ab-_5678901234567890yZ";
 
@@ -131,6 +151,11 @@ mod tests {
                 assert_eq!(s.address.read(cx).text(), "den");
                 assert_eq!(s.password.read(cx).text(), "");
                 assert!(s.info.as_deref().unwrap().contains("Press Join"));
+                s.password_hint(cx);
+                assert_eq!(s.password.read(cx).placeholder(), "not needed: you have an invite");
+                s.address.update(cx, |t, cx| t.set_text("garage", cx));
+                s.password_hint(cx);
+                assert_eq!(s.password.read(cx).placeholder(), NEW_ROOM, "another room");
                 s.join("Cara", "garage", "pw", false, cx);
                 s.join("Cara", "Den", "", false, cx);
             })
@@ -178,7 +203,7 @@ mod tests {
         );
         (h.window)
             .update(cx, |s, _, cx| {
-                s.event(Event::InviteLink(LINK.into()), cx);
+                s.room_event(None, Event::InviteLink(LINK.into()), cx);
                 assert_eq!(
                     s.info.as_deref(),
                     Some("Invite link copied. It works once, for a week.")
@@ -188,7 +213,11 @@ mod tests {
         assert_eq!(clip(cx).as_deref(), Some(LINK));
         (h.window)
             .update(cx, |s, _, cx| {
-                s.event(Event::InviteRefused("Only room admins can invite here.".into()), cx);
+                s.room_event(
+                    None,
+                    Event::InviteRefused("Only room admins can invite here.".into()),
+                    cx,
+                );
                 assert_eq!(s.notice.as_deref(), Some("Only room admins can invite here."));
             })
             .unwrap();
