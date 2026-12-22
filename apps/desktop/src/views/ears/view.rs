@@ -13,11 +13,14 @@ use gpui::{
 use pf_proto::MemberId;
 
 use super::{CardVoiceVm, Ears, EarsVm, FLOOR_DB, FaderVm, GraphVm, JAM_TIP, with_db, with_mute_toggled};
+use crate::mixer::look;
 use crate::palette::pal;
 use crate::views::call_model::CallAction;
 use crate::views::call_view::{GREEN, OnAction, TILE};
 use crate::widgets::a11y::{FocusRule, focus_ring};
-use crate::widgets::{Slider, slider};
+use crate::widgets::button::{quiet, small};
+use crate::widgets::lamp::lamp;
+use crate::widgets::{Slider, level_slider};
 use pf_core::people::ink_on;
 
 /// A volume fader's range: −∞ to 0 dB in 0.5 dB steps (no boost, as today).
@@ -26,29 +29,6 @@ const VOLUME: Slider = Slider {
     max: 0.0,
     step: 0.5,
 };
-
-/// A small button; with `toggle` a lamp, lit red while on (one fixed name, its state as `Toggled`, as a11y.rs asks).
-fn lamp(
-    id: impl Into<ElementId>,
-    text: &'static str,
-    label: String,
-    toggle: Option<bool>,
-) -> gpui::Stateful<gpui::Div> {
-    let on = toggle == Some(true);
-    let mut el = div().id(id).role(Role::Button).aria_label(label);
-    if let Some(t) = toggle {
-        el = el.aria_toggled(t.into());
-    }
-    el.focusable()
-        .tab_stop(true)
-        .cursor_pointer()
-        .px_2()
-        .rounded_md()
-        .text_xs()
-        .bg(rgb(if on { pal().error } else { pal().row }))
-        .text_color(rgb(if on { pal().panel } else { pal().text }))
-        .child(text)
-}
 
 /// GPUI clicks a focused element on Enter and Space itself, so a click is all a lamp needs.
 fn pressed(el: gpui::Stateful<gpui::Div>, run: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
@@ -70,7 +50,7 @@ pub fn fader_row(
     let id = SharedString::from(format!("{key}-{:?}", f.track));
     let (track, name) = (f.track, name.to_string());
     let (a, b, n2) = (on.clone(), on.clone(), name.clone());
-    let fader = slider(
+    let fader = level_slider(
         id.clone(),
         &f.label,
         f64::from(f.db),
@@ -87,30 +67,32 @@ pub fn fader_row(
         },
         window,
         cx,
+        pal().accent,
     );
-    let mute = pressed(
-        lamp(
-            SharedString::from(format!("{id}-mute")),
-            if key == "card" { "Mute for me" } else { "Mute" },
-            // the name holds the words it shows (WCAG 2.5.3)
-            if key == "card" {
-                format!("Mute {n2} for me")
-            } else {
-                f.mute_label.clone()
-            },
-            Some(f.muted),
-        ),
-        move |w, cx| {
-            b(
-                CallAction::SetEars {
-                    name: n2.clone(),
-                    ears: with_mute_toggled(ears, track),
-                },
-                w,
-                cx,
-            );
+    let mute = lamp(
+        SharedString::from(format!("{id}-mute")),
+        // the name holds the words it shows (WCAG 2.5.3)
+        if key == "card" {
+            format!("Mute {n2} for me")
+        } else {
+            f.mute_label.clone()
         },
-    );
+        if key == "card" { "Mute for me" } else { "Mute" },
+        f.muted,
+        look::LED_AMBER,
+    )
+    .flex_none()
+    .px_2()
+    .on_click(move |_, w, cx| {
+        b(
+            CallAction::SetEars {
+                name: n2.clone(),
+                ears: with_mute_toggled(ears, track),
+            },
+            w,
+            cx,
+        );
+    });
     let level = level_db.map_or(0.0, |db| ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0));
     div()
         .flex()
@@ -247,7 +229,7 @@ fn ears_popover(
             )
             .child(
                 pressed(
-                    lamp("ears-profile", "Profile", format!("{}'s profile", vm.name), None),
+                    small(quiet("ears-profile", "Profile")).aria_label(format!("{}'s profile", vm.name)),
                     move |w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx),
                 )
                 .track_focus(first),
@@ -340,7 +322,7 @@ pub fn card_voice(
     if vm.ring {
         let (id, r) = (id.clone(), on.clone());
         row = row.child(pressed(
-            lamp("card-ring", "Ring", format!("Ring {name} into voice"), None),
+            small(quiet("card-ring", "Ring")).aria_label(format!("Ring {name} into voice")),
             move |w, cx| r(CallAction::Ring(id.clone()), w, cx),
         ));
     }
