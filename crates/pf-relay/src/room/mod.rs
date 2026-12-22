@@ -296,9 +296,7 @@ impl Room {
             .and_then(|v| v.as_u64())
             .and_then(|v| u32::try_from(v).ok());
         // the next message's number; past 2^53 (JSON's exact integers) it is junk
-        let next_msg = take(l, "!nextMsg")
-            .and_then(|v| v.as_i64())
-            .filter(|n| *n < 1 << 53);
+        let next_msg = take(l, "!nextMsg").and_then(|v| v.as_i64()).filter(|n| *n < 1 << 53);
         // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel
         l.retain(|k, v| !k.starts_with('!') && v.is_array());
         self.history = l
