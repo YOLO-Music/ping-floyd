@@ -436,10 +436,12 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         }
         // the racks panel was opened
         if self.api.st.get("racksPull").is_some() {
-            self.api.st.remove("racksPull");
             if let Ok(a) = self.settings(json!({})).await {
                 self.take(&a.settings);
             }
+            // answered or failed (offline): the mixer lets saving go again
+            self.api.st.remove("racksPull");
+            self.event(AccountEvent::ListsChanged);
         }
         if sync::scan(&self.api.st, &mut self.stamps, self.clock.now_ms()) {
             self.save_stamps();

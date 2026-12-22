@@ -263,7 +263,13 @@ impl MixerWindow {
                 .on_click(cx.listener(|m, _, _, cx| m.ask_racks(Some(S::LoadRacks), cx)))
         }));
         // the first save has nothing to replace, so it asks nothing
-        row.child(if saved.from.is_some() {
+        row.child(if saved.checking {
+            chip(
+                "save-racks",
+                "Checking your account…".into(),
+                "Checking your account…".into(),
+            )
+        } else if saved.from.is_some() {
             chip("save-racks", "Save these instead".into(), "Save these instead".into())
                 .on_click(cx.listener(|m, _, _, cx| m.ask_racks(Some(S::SaveRacks), cx)))
         } else {

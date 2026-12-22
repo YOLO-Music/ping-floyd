@@ -3636,6 +3636,13 @@ fn saved_is_said_only_once_the_account_says_so() {
         Some("1".into()),
         "the panel asks what the account holds"
     );
+    let checking = |m: &Mixer| m.vm().account_racks.unwrap().checking;
+    // until the account has answered, a save could replace racks not seen yet without asking
+    m.apply(C::Scene(S::SaveRacks), &st);
+    assert!(checking(&m) && st.get("racks").is_none(), "held");
+    st.remove("racksPull"); // answered, or failed: offline still saves
+    m.apply(C::Scene(S::Look), &st);
+    assert!(!checking(&m));
     m.apply(C::Scene(S::SaveRacks), &st);
     assert!(status(&m).starts_with("Saving your racks"), "{}", status(&m));
     st.set("racksSaving", "No connection.");

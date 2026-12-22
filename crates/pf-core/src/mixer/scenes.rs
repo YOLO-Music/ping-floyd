@@ -28,6 +28,8 @@ pub struct SavedVm {
 pub struct RacksVm {
     /// The kind of computer that saved them (`PC`, `Mac`); `None`: nothing saved yet.
     pub from: Option<String>,
+    /// The account is being asked what it holds: saving waits, or it could replace racks not seen yet without asking.
+    pub checking: bool,
 }
 
 /// The saved racks' plain-text cap, bytes: sealed, it fits the server's 132,000 characters (`server/accounts.ts`).
@@ -176,6 +178,7 @@ impl Mixer {
             .unwrap_or_default();
         self.account_racks = st.get("racksOffered").map(|_| RacksVm {
             from: saved.and_then(|v| v["from"].as_str().map(str::to_owned)),
+            checking: st.get("racksPull").is_some(),
         });
     }
 
@@ -326,7 +329,7 @@ impl Mixer {
 
     /// The mix (as a scene keeps it) with its strips' racks and the plug-ins' names, for another computer.
     fn save_racks(&mut self, st: &impl Storage) {
-        if st.get("racksOffered").is_none() {
+        if st.get("racksOffered").is_none() || st.get("racksPull").is_some() {
             return;
         }
         let inputs = scene_inputs(&self.inputs_json());

@@ -256,8 +256,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// The account changed Your rooms or the name: read them again (the rejoin today's reload does isn't needed: the room
-    /// you're in stays).
     /// The mixer reads its saved scenes, presets and account racks again: a sync may have changed them.
     fn reread_mixer(&self) {
         drop(
@@ -267,6 +265,8 @@ impl Shell {
         );
     }
 
+    /// The account changed Your rooms or the name: read them again (the rejoin today's reload does isn't needed: the room
+    /// you're in stays).
     fn reload_synced(&mut self, cx: &mut Context<Self>) {
         self.saved = Saved::load(&self.settings);
         self.reread_mixer();
