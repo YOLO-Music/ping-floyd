@@ -185,7 +185,7 @@ async function page(phone, { port, browser, ctx } = chromes[0]) {
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__oscn = 0; const O = OscillatorNode; window.OscillatorNode = class extends O { constructor(...a) { super(...a); __oscn++; } }; window.__refuse = 0; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (c) => (c?.video && __refuse > 0 && __refuse-- ? Promise.reject(new DOMException('Permission denied', 'NotAllowedError')) : gum(c)); window.__ctx = []; const AC = AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); __ctx.push(this); } }; window.__amber = false; new MutationObserver(() => { if (document.querySelector('.voice-bar.connecting')) __amber = true; }).observe(document, { subtree: true, attributes: true, childList: true });`
   });
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `const sp = RTCRtpSender.prototype.setParameters; RTCRtpSender.prototype.setParameters = async function (p) { if (this.__busy) throw new DOMException('a setParameters is pending', 'InvalidStateError'); this.__busy = true; try { const r = await sp.call(this, p); if (window.__slow) await new Promise((f) => setTimeout(f, __slow)); return r; } finally { this.__busy = false; } }; window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
   if (phone === 'tablet') {
     await send('Emulation.setDeviceMetricsOverride', { width: 834, height: 1112, deviceScaleFactor: 1, mobile: true });
     await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
@@ -1869,8 +1869,24 @@ try {
     await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.localDescription.sdp.split('\\r\\n').filter((l) => /fmtp|ptime/.test(l)).join(' | ')`)
   );
   check('web call: one call each (no glare)', (await a.evaluate(`return __pcs.length`)) === 1 && (await b.evaluate(`return __pcs.length`)) === 1);
+  // printed when the ring check fails: what the meter reads (the newest packet's level, polled), what the stats say
+  const HEARD = `return (async () => {
+    const o = { tiles: $$('.tile .avatar').map((x) => x.className), contexts: (globalThis.__ctx ?? []).map((c) => c.state), audio: $$('audio').map((x) => (x.paused ? 'paused' : 'playing') + ' ' + x.volume), receivers: [] };
+    for (const pc of __pcs.filter((p) => p.connectionState === 'connected')) for (const r of pc.getReceivers().filter((x) => x.track.kind === 'audio')) {
+      const seen = [];
+      for (let n = 0; n < 60; n++) {
+        const s = r.getSynchronizationSources()[0];
+        seen.push(s ? Math.round((s.audioLevel ?? -1) * 1000) / 1000 : null);
+        await new Promise((f) => setTimeout(f, 50));
+      }
+      const s = r.getSynchronizationSources()[0];
+      const stats = [...(await r.getStats()).values()].find((x) => x.type === 'inbound-rtp');
+      o.receivers.push({ track: r.track.readyState + (r.track.muted ? ' muted' : ''), over: seen.filter((x) => x > 0.02).length + '/' + seen.length, max: Math.max(...seen), levels: seen.slice(0, 30).join(' '), age: s && [Math.round(performance.now() - s.timestamp), Math.round(Date.now() - s.timestamp)], packets: stats?.packetsReceived, energy: stats?.totalAudioEnergy, seconds: stats?.totalSamplesDuration });
+    }
+    return JSON.stringify(o);
+  })()`;
   // the fake mic beeps, so the friend's ring lights (CallVm.speaking) and no tile still says Connecting…
-  check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000));
+  check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000), await b.evaluate(HEARD));
   check('a connected friend no longer says Connecting…', await b.evaluate(`return !$$('.tile').some((t) => t.textContent.includes('Connecting'))`));
   // the packet-loss hint (pf-core's rule on pf-wasm's getStats feed): a fake report says every friend's receiver lost 20%
   // of our audio; five polls (10 s) later the quiet chip suggests High, and one good poll clears it
@@ -2017,6 +2033,18 @@ try {
   await sleep(2000);
   const sent1 = await a.evaluate(received);
   check('Screen share: nothing is sent to a friend who has not pressed Watch', sent1 === sent0, `${sent0} then ${sent1} frames`);
+  // Watch, then Stop watching while the sharer is still setting the first: the second must not be lost (#1464: the
+  // browser refused it, nothing asked again, and the share kept coming)
+  await b.evaluate(`window.__slow = 500`);
+  await a.evaluate(`$('.stage-card .primary').click()`);
+  await sleep(150);
+  await a.evaluate(`$$('.stage-share button').find((x) => x.textContent === 'Stop watching').click()`);
+  await sleep(2500);
+  await b.evaluate(`window.__slow = 0`);
+  const stopped0 = await a.evaluate(received);
+  await sleep(1500);
+  const stopped1 = await a.evaluate(received);
+  check('Screen share: Stop watching lands even while the sharer is still busy with Watch', stopped1 === stopped0, `${stopped0} then ${stopped1} frames`);
   await a.tap('.stage-card .primary');
   check('Share fills the call area: the share (frames, contained, never cropped) above, the tiles a strip under it', await a.until(`const v = $('.stage-share video'); const g = $('.call .grid'); return !!v && v.videoWidth > 0 && getComputedStyle(v).objectFit === 'contain' && $('.call').classList.contains('sharing') && getComputedStyle(g).display === 'flex' && v.getBoundingClientRect().bottom <= g.getBoundingClientRect().top + 1`, 15000), await a.evaluate(WATCHER));
   // a moment of lost connection (a busy machine, a bad network) must not throw away what you watch

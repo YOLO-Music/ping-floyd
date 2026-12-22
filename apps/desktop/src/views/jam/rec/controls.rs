@@ -1,7 +1,7 @@
 //! Recording's controls: the bar's lamps, a track's input and R, the offset and count-in.
 use super::super::keymap::{self, Do};
 use super::super::model::Track;
-use super::super::{JamView, btn, u};
+use super::super::{JamView, btn, fx_chip, u};
 use super::arm::Arm;
 use super::{Phase, REC};
 use crate::palette::pal;
@@ -176,7 +176,9 @@ impl JamView {
                     REC,
                     26.,
                 )
-                .child(text)
+                .flex_shrink(1.)
+                .min_w(u(44.))
+                .child(div().min_w(u(0.)).truncate().child(text))
                 .on_click(cx.listener(move |s, _, _, cx| s.press_arm(&k, cx)))
                 .into_any_element(),
             );
@@ -267,14 +269,15 @@ impl JamView {
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let (_, v) = self.player.strip_vm(key).filter(|(_, s)| s.low_latency)?;
         let key = key.to_owned();
-        let title = format!("{}'s rack", v.name);
+        let title = format!("Effects on input {}", v.name);
+        let on = v.slots.iter().any(|s| s.name.is_some());
         Some(
-            btn(("jam-rack", i), "Rack", &format!("{title} on {track}"))
-                .text_size(u(11.))
-                .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+            fx_chip(("jam-rack", i), format!("{title}, armed on {track}"), "Input FX", on).on_click(cx.listener(
+                move |s, e: &gpui::ClickEvent, w, cx| {
                     let items = s.rack_items(&key, cx);
                     s.open_menu(title.clone(), e.position(), items, w, cx);
-                })),
+                },
+            )),
         )
     }
 

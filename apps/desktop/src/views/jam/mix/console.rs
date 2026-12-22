@@ -142,9 +142,10 @@ impl JamView {
         } else {
             let (key, label) = (key.clone(), format!("Add an insert to {name}"));
             rack = rack.child(
-                btn(("jam-ins-first", n), "+ FX", &label)
+                btn(("jam-ins-first", n), "", &label)
                     .flex_none()
                     .justify_center()
+                    .child(crate::widgets::icons::icon("plus", 12., rgb(pal().muted)))
                     .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
                         s.pick_plugin(&key, None, e.position(), w, cx);
                     })),
