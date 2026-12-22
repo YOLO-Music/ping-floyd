@@ -2,8 +2,8 @@
 //! the strip presets in a strip's settings.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _, rgb,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, rgb,
 };
 use pf_core::{MixerCommand as C, SavedVm, SceneCommand as S, StripVm};
 
@@ -40,7 +40,11 @@ impl MixerWindow {
             let this = cx.weak_entity();
             let field = cx.new(|cx| {
                 TextInput::new("Scene name", "Name it, or leave it Scene N", cx).on_submit(move |_, _, cx| {
-                    this.update(cx, MixerWindow::save_or_rename).ok();
+                    // after the field is done with Enter: saving reads it
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        this.update(cx, MixerWindow::save_or_rename).ok();
+                    });
                 })
             });
             self.scenes = Some(Scenes {
@@ -65,10 +69,11 @@ impl MixerWindow {
         cx.notify();
     }
 
-    fn rename_in_field(&mut self, preset: bool, saved: &SavedVm, cx: &mut Context<Self>) {
+    fn rename_in_field(&mut self, preset: bool, saved: &SavedVm, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sc) = self.scenes.as_mut() else { return };
         sc.renaming = Some((preset, saved.id.clone()));
         sc.field.update(cx, |f, cx| f.set_text(&saved.name, cx));
+        window.focus(&sc.field.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -114,7 +119,7 @@ impl MixerWindow {
                 format!("Rename {kind} {}", s.name),
                 "Rename".into(),
             )
-            .on_click(cx.listener(move |m, _, _, cx| m.rename_in_field(preset, &b, cx))),
+            .on_click(cx.listener(move |m, _, window, cx| m.rename_in_field(preset, &b, window, cx))),
         )
         .child(
             x_chip(

@@ -1,0 +1,410 @@
+//! `--smoke`'s input steps (a build with `--features smoke`, test copies only): tap, drag, scroll, type and press keys
+//! in our own windows through GPUI's event dispatch, wait for things, and save pictures. Nothing goes through the OS's
+//! input, so it can't touch the mouse or another app, and it needs no permission.
+//!
+//! A target is named by its accessible label, read from the window's accessibility tree (element ids aren't in it).
+//! `covered` sees only elements that are in that tree: one with no role over a target goes unnoticed.
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use accesskit::{Node, NodeId, TreeUpdate};
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, AsyncApp, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    ScrollSource, TouchPhase, Window, point, px,
+};
+use serde_json::Value;
+
+use super::Shell;
+
+/// How long a step waits for its target, unless it says (`for`, ms).
+const PATIENCE: u64 = 3000;
+
+/// What a step needs of its target.
+#[derive(Clone, Copy, PartialEq)]
+enum Need {
+    /// On screen, enabled and on top: it's about to get input.
+    Input,
+    /// There, whatever its state.
+    There,
+    Disabled,
+    Gone,
+}
+
+pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
+    let mods = modifiers(st["mods"].as_str().unwrap_or_default())?;
+    match st["do"].as_str().unwrap_or_default() {
+        "tap" => {
+            let (win, at) = find(st, Need::Input, cx).await?;
+            let button = match st["button"].as_str() {
+                Some("right") => MouseButton::Right,
+                _ => MouseButton::Left,
+            };
+            send(win, mouse_move(at, None, mods), cx)?;
+            for n in 1..=usize::try_from(st["count"].as_u64().unwrap_or(1)).unwrap_or(1) {
+                send(win, mouse_down(at, button, mods, n), cx)?;
+                send(win, mouse_up(at, button, mods, n), cx)?;
+            }
+        }
+        "drag" => drag(st, mods, cx).await?,
+        "scroll" => {
+            let (win, at) = find(st, Need::Input, cx).await?;
+            let by = pair(&st["by"]).ok_or("scroll needs `by`: [x, y]")?;
+            send(win, mouse_move(at, None, mods), cx)?;
+            let wheel = ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(by),
+                modifiers: mods,
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::default(),
+            };
+            send(win, PlatformInput::Scroll(wheel), cx)?;
+        }
+        "type" => {
+            let win = window(st, cx)?;
+            for c in st["text"].as_str().ok_or("type needs `text`")?.chars() {
+                let key = if c == ' ' { "space".into() } else { c.to_string() };
+                keystroke(
+                    win,
+                    Keystroke {
+                        modifiers: Modifiers::default(),
+                        key,
+                        key_char: Some(c.to_string()),
+                    },
+                    cx,
+                )?;
+            }
+        }
+        "key" => {
+            let win = window(st, cx)?;
+            let key = st["key"]
+                .as_str()
+                .ok_or("key needs `key`, like \"enter\" or \"cmd-z\"")?;
+            keystroke(
+                win,
+                Keystroke::parse_with_os(key, OperatingSystem::Mac).map_err(|e| e.to_string())?,
+                cx,
+            )?;
+        }
+        "wait" => {
+            let need = if st["gone"].as_bool() == Some(true) {
+                Need::Gone
+            } else if st["disabled"].as_bool() == Some(true) {
+                Need::Disabled
+            } else {
+                Need::There
+            };
+            // a window that closed is gone with all it held
+            if !(need == Need::Gone && window(st, cx).is_err()) {
+                find(st, need, cx).await?;
+            }
+        }
+        "shot" => shot(st, cx).await?,
+        other => return Err(format!("unknown step {other}")),
+    }
+    pause(cx, 100).await; // let what it set off land before the next step
+    Ok(())
+}
+
+async fn drag(st: &Value, mods: Modifiers, cx: &mut AsyncApp) -> Result<(), String> {
+    let (win, from) = find(st, Need::Input, cx).await?;
+    // to another target in the same window, or `by` so many pixels
+    let to = if st["to"].is_object() {
+        let mut to = st["to"].clone();
+        to["window"] = st["window"].clone();
+        find(&to, Need::There, cx).await?.1
+    } else {
+        from + pair(&st["by"]).ok_or("drag needs `to` or `by`")?
+    };
+    send(win, mouse_move(from, None, mods), cx)?;
+    send(win, mouse_down(from, MouseButton::Left, mods, 1), cx)?;
+    for k in 1..=8_u8 {
+        let t = f32::from(k) / 8.;
+        let at = from + point((to.x - from.x) * t, (to.y - from.y) * t);
+        send(win, mouse_move(at, Some(MouseButton::Left), mods), cx)?;
+        pause(cx, 30).await;
+    }
+    send(win, mouse_up(to, MouseButton::Left, mods, 1), cx)
+}
+
+async fn shot(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
+    let path = st["path"].as_str().ok_or("shot needs `path`")?;
+    let win = window(st, cx)?;
+    pause(cx, 100).await;
+    let image = cx
+        .update_window(win, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.render_to_image()
+        })
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("no picture: {e}"))?;
+    let size = image.size();
+    #[allow(clippy::cast_sign_loss)] // a picture's size
+    let (w, h) = (size.width.0 as u32, size.height.0 as u32);
+    let mut rgba = image::RgbaImage::from_raw(w, h, image.into_bytes()).ok_or("an odd picture")?;
+    rgba.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    rgba.save(path).map_err(|e| format!("{path}: {e}"))
+}
+
+async fn pause(cx: &AsyncApp, ms: u64) {
+    cx.background_executor().timer(Duration::from_millis(ms)).await;
+}
+
+/// The window a step means: `main` (the default), else the first whose title holds the word (`mixer`, `song`, a
+/// sharer's name).
+fn window(st: &Value, cx: &mut AsyncApp) -> Result<AnyWindowHandle, String> {
+    let want = st["window"].as_str().unwrap_or("main").to_lowercase();
+    let mut titles = Vec::new();
+    for h in cx.update(|cx: &mut App| cx.windows()) {
+        if want == "main" {
+            if h.downcast::<Shell>().is_some() {
+                return Ok(h);
+            }
+            continue;
+        }
+        let Ok(title) = cx.update_window(h, |_, w, _| w.window_title()) else {
+            continue;
+        };
+        if title.to_lowercase().contains(&want) {
+            return Ok(h);
+        }
+        titles.push(title);
+    }
+    Err(format!("no window \"{want}\" (there are: {})", titles.join(", ")))
+}
+
+/// Waits until the step's `label` (its `nth`, from 0, when several have it) meets `need`, and returns where to put
+/// the pointer: its middle, or `offset` [x, y] from its top left.
+async fn find(st: &Value, need: Need, cx: &mut AsyncApp) -> Result<(AnyWindowHandle, Point<Pixels>), String> {
+    let label = st["label"].as_str().ok_or("needs `label`")?;
+    let until = Instant::now() + Duration::from_millis(st["for"].as_u64().unwrap_or(PATIENCE));
+    loop {
+        let found = match window(st, cx) {
+            Ok(win) => cx
+                .update_window(win, |_, window, cx| look(st, label, need, window, cx))
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
+                .map(|at| (win, at)),
+            Err(e) => Err(e),
+        };
+        if found.is_ok() || Instant::now() >= until {
+            return found;
+        }
+        pause(cx, 100).await;
+    }
+}
+
+fn look(st: &Value, label: &str, need: Need, window: &mut Window, cx: &mut App) -> Result<Point<Pixels>, String> {
+    // the tree is built only for an assistive app: ask as one would, then draw (the first draw only turns it on)
+    #[cfg(target_os = "macos")]
+    pf_mac::activate_accessibility();
+    window.draw(cx).clear(cx);
+    window.draw(cx).clear(cx);
+    let tree = window
+        .last_a11y_tree_update()
+        .ok_or("no accessibility tree (input steps find their targets only on macOS so far)")?;
+    let (nodes, parents) = index(tree);
+    // as they're drawn (the tree's own list is in no useful order), so `nth` counts the way the eye does
+    let mut order = Vec::new();
+    if let Some(t) = &tree.tree {
+        walk(t.root, &nodes, &mut order);
+    }
+    let matching: Vec<NodeId> = (order.iter().copied())
+        .filter(|id| nodes[id].label() == Some(label))
+        .collect();
+    let nth = st["nth"].as_u64();
+    if need == Need::Gone {
+        return if matching.is_empty() {
+            Ok(Point::default())
+        } else {
+            Err(format!("\"{label}\" is still there"))
+        };
+    }
+    let id = match (matching.as_slice(), nth) {
+        ([], _) => {
+            let labels: Vec<&str> = order.iter().filter_map(|id| nodes[id].label()).collect();
+            return Err(format!("\"{label}\" not found. There are: {}", labels.join(" | ")));
+        }
+        ([id], None) => *id,
+        (all, Some(n)) => *all
+            .get(usize::try_from(n).unwrap_or(usize::MAX))
+            .ok_or_else(|| format!("only {} \"{label}\"", all.len()))?,
+        (all, None) => return Err(format!("{} elements are \"{label}\": add `nth`", all.len())),
+    };
+    // what a wait may also ask of it
+    if let Some(want) = st["value"].as_str() {
+        let is = (nodes[&id].value().map(str::to_owned)).or_else(|| nodes[&id].numeric_value().map(|n| n.to_string()));
+        if is.as_deref() != Some(want) {
+            return Err(format!("\"{label}\" reads {is:?}, not \"{want}\""));
+        }
+    }
+    if let Some(on) = st["on"].as_bool() {
+        let is = nodes[&id]
+            .toggled()
+            .map(|t| t == accesskit::Toggled::True)
+            .or(nodes[&id].is_selected());
+        if is != Some(on) {
+            return Err(format!("\"{label}\" is on: {is:?}, not {on}"));
+        }
+    }
+    let disabled = std::iter::successors(Some(id), |i| parents.get(i).copied()).any(|i| nodes[&i].is_disabled());
+    match need {
+        Need::Disabled if !disabled => return Err(format!("\"{label}\" is not disabled")),
+        Need::Input if disabled => return Err(format!("\"{label}\" is disabled")),
+        _ => {}
+    }
+    let scale = f64::from(window.scale_factor());
+    let b = nodes[&id].bounds().ok_or_else(|| format!("\"{label}\" has no place"))?;
+    #[allow(clippy::cast_possible_truncation)] // screen pixels
+    let logical = |v: f64| px((v / scale) as f32);
+    let origin = point(logical(b.x0), logical(b.y0));
+    let at = match pair(&st["offset"]) {
+        Some(o) => origin + o,
+        None => point(logical(f64::midpoint(b.x0, b.x1)), logical(f64::midpoint(b.y0, b.y1))),
+    };
+    if need == Need::Input {
+        let view = window.viewport_size();
+        if at.x < px(0.) || at.y < px(0.) || at.x >= view.width || at.y >= view.height {
+            return Err(format!(
+                "\"{label}\" is outside the window: scroll to it, or make the window bigger"
+            ));
+        }
+        let (x, y) = (f64::from(f32::from(at.x)) * scale, f64::from(f32::from(at.y)) * scale);
+        let top = tree.tree.as_ref().and_then(|t| on_top(t.root, x, y, &nodes));
+        let mine = |hit| std::iter::successors(Some(hit), |i| parents.get(i).copied()).any(|i| i == id);
+        // a point beside the target (an `offset` past it) has nothing to be covered
+        if let Some(hit) = top
+            && !mine(hit)
+            && b.contains(accesskit::Point::new(x, y))
+        {
+            let by = nodes[&hit].label().unwrap_or("something");
+            return Err(format!("\"{label}\" is covered by \"{by}\""));
+        }
+        if painted_over(window, b, x, y) {
+            return Err(format!("\"{label}\" is covered"));
+        }
+    }
+    Ok(at)
+}
+
+type Nodes<'a> = HashMap<NodeId, &'a Node>;
+
+fn index(tree: &TreeUpdate) -> (Nodes<'_>, HashMap<NodeId, NodeId>) {
+    let nodes = tree.nodes.iter().map(|(id, n)| (*id, n)).collect();
+    let parents = (tree.nodes.iter())
+        .flat_map(|(id, n)| n.children().iter().map(|c| (*c, *id)))
+        .collect();
+    (nodes, parents)
+}
+
+fn walk(id: NodeId, nodes: &Nodes<'_>, out: &mut Vec<NodeId>) {
+    if let Some(node) = nodes.get(&id) {
+        out.push(id);
+        node.children().iter().for_each(|c| walk(*c, nodes, out));
+    }
+}
+
+/// The deepest node at (x, y): what's drawn later is on top.
+fn on_top(id: NodeId, x: f64, y: f64, nodes: &Nodes<'_>) -> Option<NodeId> {
+    let node = nodes.get(&id)?;
+    (node.children().iter().rev())
+        .find_map(|c| on_top(*c, x, y, nodes))
+        .or_else(|| {
+            node.bounds()
+                .filter(|b| b.contains(accesskit::Point::new(x, y)))
+                .map(|_| id)
+        })
+}
+
+/// A face painted over the target after its own, reaching past it: an overlay with nothing in the tree there.
+/// shortcut: a target that paints no face of its own is only checked against the tree.
+fn painted_over(window: &Window, target: accesskit::Rect, x: f64, y: f64) -> bool {
+    let quads = window.painted_quads();
+    let edges = |q: &gpui::Quad| {
+        let (o, s) = (q.bounds.origin, q.bounds.size);
+        let (x0, y0) = (f64::from(o.x), f64::from(o.y));
+        accesskit::Rect::new(x0, y0, x0 + f64::from(s.width), y0 + f64::from(s.height))
+    };
+    let within = |r: accesskit::Rect| {
+        r.x0 >= target.x0 - 1. && r.y0 >= target.y0 - 1. && r.x1 <= target.x1 + 1. && r.y1 <= target.y1 + 1.
+    };
+    let own = quads.iter().filter(|q| {
+        let r = edges(q);
+        within(r) && r.width() >= target.width() - 2. && r.height() >= target.height() - 2.
+    });
+    let Some(own) = own.map(|q| q.order).max() else {
+        return false;
+    };
+    quads.iter().any(|q| {
+        let r = edges(q);
+        q.order > own && !q.background.is_transparent() && r.contains(accesskit::Point::new(x, y)) && !within(r)
+    })
+}
+
+fn pair(v: &Value) -> Option<Point<Pixels>> {
+    #[allow(clippy::cast_possible_truncation)] // pixels
+    let n = |i: usize| v.get(i).and_then(Value::as_f64).map(|n| px(n as f32));
+    Some(point(n(0)?, n(1)?))
+}
+
+/// `cmd-shift` and the like.
+fn modifiers(text: &str) -> Result<Modifiers, String> {
+    let mut m = Modifiers::default();
+    for word in text.split('-').filter(|w| !w.is_empty()) {
+        match word {
+            "cmd" => m.platform = true,
+            "ctrl" => m.control = true,
+            "alt" => m.alt = true,
+            "shift" => m.shift = true,
+            other => return Err(format!("unknown modifier {other}")),
+        }
+    }
+    Ok(m)
+}
+
+fn mouse_move(position: Point<Pixels>, pressed_button: Option<MouseButton>, modifiers: Modifiers) -> PlatformInput {
+    PlatformInput::MouseMove(MouseMoveEvent {
+        position,
+        pressed_button,
+        modifiers,
+    })
+}
+
+fn mouse_down(position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, count: usize) -> PlatformInput {
+    PlatformInput::MouseDown(MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count: count,
+        first_mouse: false,
+    })
+}
+
+fn mouse_up(position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, count: usize) -> PlatformInput {
+    PlatformInput::MouseUp(MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count: count,
+    })
+}
+
+/// One event into the window, then a draw, so the next one meets what it changed.
+fn send(win: AnyWindowHandle, event: PlatformInput, cx: &mut AsyncApp) -> Result<(), String> {
+    cx.update_window(win, |_, window, cx| {
+        window.dispatch_event(event, cx);
+        window.draw(cx).clear(cx);
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// A key down and up, as a press: the text goes into the focused field.
+fn keystroke(win: AnyWindowHandle, keystroke: Keystroke, cx: &mut AsyncApp) -> Result<(), String> {
+    cx.update_window(win, |_, window, cx| {
+        window.draw(cx).clear(cx);
+        window.dispatch_keystroke(keystroke.clone(), cx);
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        window.draw(cx).clear(cx);
+    })
+    .map_err(|e| e.to_string())
+}
