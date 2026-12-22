@@ -158,7 +158,7 @@ impl MixerWindow {
         let faders = ears_vm(&self.friends.people, &feed, &p.id, 0).map_or_else(Vec::new, |vm| vm.faders);
         let channels = if sends_instrument { 2. } else { 1. };
         let zoom = strip::zoom(window);
-        let width = zoom * if full { strip::WIDTH } else { strip::COMPACT_W };
+        let width = zoom * crate::widgets::strip::WIDTH;
         let height = self.fader_height(window);
         // the inputs' scale, so 0 dB is at the same height on both tabs; a friend's volume stops at 0 dB
         let travel = Travel {
@@ -273,13 +273,8 @@ impl MixerWindow {
             .role(Role::Group)
             .aria_label(format!("{}, only for you", p.name))
             .debug_selector(move || selector)
-            .flex_basis(px(width * channels))
-            .max_w(px(if full {
-                zoom * strip::WIDEST * channels
-            } else {
-                width * channels
-            }))
-            .flex_grow(channels)
+            // a friend with a voice and an instrument is two strips in one frame
+            .w(px(width * channels))
             .child(head)
             .child(div().flex_1())
             .child(titles)
@@ -382,7 +377,7 @@ impl MixerWindow {
                     deafened: !deafened,
                 });
             }));
-        super::pinned("you-hear", "You hear", compact, (look::LED_LISTEN, look::LED_LISTEN))
+        super::pinned("you-hear", "You hear", (look::LED_LISTEN, look::LED_LISTEN))
             .child(crate::widgets::scroll("you-hear-bar", picks))
             .child(super::pinned_foot(compact).child(instruments).child(deafen))
     }

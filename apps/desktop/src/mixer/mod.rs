@@ -113,7 +113,7 @@ impl Render for Ghost {
     /// A strip lifted off the lane: its name plate in its colour, a deep shadow.
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w(px(strip::WIDTH))
+            .w(px(crate::widgets::strip::WIDTH))
             .h(px(look::LAMP_H + 8.))
             .px_2()
             .flex()
@@ -238,6 +238,8 @@ pub(crate) fn to_main<A: gpui::Action + Clone>(raise: bool) -> impl Fn(&A, &mut 
 
 /// A fader this tall still has 0, −12, −24 and −∞ clear of each other on the longest scale (+18).
 const SHORTEST: f32 = 80.0;
+/// The longest: past it a tall window shows more slots.
+const TALLEST: f32 = 2.0 * fader::FADER_H;
 /// The key the window's last size and place are saved under.
 const PLACE: &str = "mixerWindow";
 /// The strips' rows need this much height with the faders at their shortest: a shorter window scrolls up and down.
@@ -1181,7 +1183,7 @@ impl Render for MixerWindow {
                 self.grows(),
                 compact,
                 crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
-                Some(self.render_output(compact, cx)),
+                Some(self.render_output(cx)),
                 self.render_master(
                     self.fader_height(window),
                     compact,
@@ -1412,6 +1414,11 @@ impl MixerWindow {
         matches!(self.open, Some(Open::Actions(_) | Open::Picker(_)))
     }
 
+    /// The top of the strips' scale: +6 dB, or +18 with a Low latency strip.
+    fn scale_top(&self) -> f64 {
+        self.vm.strips.first().map_or(6.0, |s| f64::from(s.fader_max_db))
+    }
+
     /// Every fader's height in this window, so strips with more rows don't get shorter faders than their neighbours.
     fn fader_height(&self, window: &Window) -> f32 {
         // with a slot's menu open the console grows past the window and scrolls instead
@@ -1420,12 +1427,23 @@ impl MixerWindow {
         }
         // the window less everything else a strip shows. Never so short that the scale loses a number that matters.
         let rest = self.fit(window).1;
-        (f32::from(window.viewport_size().height) - rest * strip::zoom(window)).clamp(SHORTEST, fader::FADER_H)
+        (f32::from(window.viewport_size().height) - rest * strip::zoom(window)).clamp(SHORTEST, TALLEST)
+    }
+
+    /// The empty slots each rack shows past its own, in a window taller than the longest fader takes.
+    fn spare_slots(&self, window: &Window) -> usize {
+        let (shown, rest) = self.fit(window);
+        let z = strip::zoom(window);
+        let spare = f32::from(window.viewport_size().height) - rest * z - TALLEST;
+        // the rack is the third row ([`strip::fit_rows`])
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // whole slots of a window's height
+        let slots = (spare / (strip::SLOT_H * z)).max(0.) as usize;
+        if shown < 3 { 0 } else { slots }
     }
 
     #[allow(clippy::too_many_lines)] // the bus strip's element tree
     /// Where friends, Hear and Solo play: beside To call, as a console's output strip.
-    fn render_output(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_output(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let this = cx.weak_entity();
         let list = output_list(
             &self.vm,
@@ -1439,7 +1457,7 @@ impl MixerWindow {
             .min_h(px(0.))
             .overflow_y_scroll()
             .child(list);
-        pinned("output", "Output", compact, (look::LED_LISTEN, look::LED_LISTEN))
+        pinned("output", "Output", (look::LED_LISTEN, look::LED_LISTEN))
             .child(crate::widgets::scroll("output-bar", scrolled))
     }
 
@@ -1455,7 +1473,9 @@ impl MixerWindow {
         let m = &self.vm.master;
         let now = Instant::now();
         let (peak, tone) = self.master.readout();
-        pinned("master", "To call", compact, (pal().accent, look::LED_LISTEN))
+        // the strips' scale with To call's own +6 as its top, so every 0 is level
+        let top = self.scale_top();
+        pinned("master", "To call", (pal().accent, look::LED_LISTEN))
             .child(
                 div()
                     .flex_1()
@@ -1508,14 +1528,14 @@ impl MixerWindow {
                     .debug_selector(|| "fader-master".into())
                     .gap(px(look::FADER_GAP))
                     .h(px(height))
-                    .child(fader::scale(6.0))
+                    .child(fader::scale(fader::Travel { top, limit: 6.0 }))
                     .child(look::meter(
                         "master-meter",
                         "To call level".into(),
                         self.master.now_db,
                         self.master.held_db,
                         self.master.clipping(now),
-                        6.0,
+                        top,
                         look::METER_W,
                         height,
                     ))
@@ -1564,13 +1584,13 @@ impl MixerWindow {
 }
 
 /// The strip pinned at the right ("To call", "You hear"): its frame, colour bar and title.
-fn pinned(id: &'static str, title: &'static str, compact: bool, bar: (u32, u32)) -> gpui::Stateful<gpui::Div> {
+fn pinned(id: &'static str, title: &'static str, bar: (u32, u32)) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .role(Role::Group)
         .aria_label(title)
         .debug_selector(move || title.into())
-        .w(gpui::rems(if compact { 100. } else { 132. } / 16.))
+        .w(gpui::rems(crate::widgets::strip::WIDTH / 16.))
         .flex_none()
         .m_2() // the lane's padding, so it lines up with the strips
         .flex()
@@ -1691,12 +1711,12 @@ mod tests {
     fn a_strip_shows_as_many_rows_as_fit_in_order() {
         let shown = |height: f32, slots| strip::fit_rows(height, height < 600.0, slots, 3).0;
         // mic, noise and gate, effects, pan, channels, Low latency, track, what it says
-        for (height, rows) in [(300., 0), (342., 1), (382., 2), (418., 3), (456., 4), (520., 5)] {
+        for (height, rows) in [(300., 0), (342., 1), (382., 2), (418., 3), (456., 4), (520., 6)] {
             assert_eq!(shown(height, 1), rows, "{height}");
         }
         // no jump to everything at 600: the fader keeps its height
-        assert_eq!(shown(600., 1), 4);
-        assert_eq!(shown(680., 1), 7);
+        assert_eq!(shown(600., 1), 5);
+        assert_eq!(shown(680., 1), 8);
         assert_eq!(shown(750., 1), 8);
         for height in [342_u16, 520, 600, 640, 680, 750] {
             let h = f32::from(height);

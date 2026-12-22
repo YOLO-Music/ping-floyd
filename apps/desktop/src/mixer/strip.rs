@@ -23,23 +23,20 @@ use crate::widgets::fader::{fader, scale};
 use crate::widgets::icon;
 use crate::widgets::notice::notice;
 use crate::widgets::slider_capped;
+use crate::widgets::strip::WIDTH;
 pub(super) use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
 use crate::widgets::switch::switch;
 use crate::widgets::{Slider, TextInput};
 
-/// A strip's width: every strip is this wide, so they line up.
-pub(super) const WIDTH: f32 = 116.0;
-/// How wide a strip grows when the lane has room.
-pub(super) const WIDEST: f32 = 140.0;
-/// A compact strip's width (the fader, its scale and the meter take 80 of it).
-pub(super) const COMPACT_W: f32 = 92.0;
-/// Below this window height strips go narrow and their foot short: the fader, meter, name, Mute and Hear, with
+/// Below this window height strips' feet go short: the fader, meter, name, Mute and Hear, with
 /// small lamps for Send and Solo.
 const COMPACT_BELOW: f32 = 600.0;
 /// What a strip shows besides its rows and fader, at 100%: title bar, toolbar, head, peak and foot.
 const AROUND: f32 = 256.0;
 /// The same for a compact strip.
 const AROUND_C: f32 = 214.0;
+/// One slot of a rack.
+pub(super) const SLOT_H: f32 = 28.0;
 /// The settings panel's width: Off, Standard and Strong side by side with room.
 const SETTINGS_W: f32 = 280.0;
 
@@ -50,7 +47,7 @@ pub(super) fn fit_rows(height: f32, compact: bool, slots: usize, channels: usize
     // the fader's height a row has to leave
     let (mut taken, fader) = if compact { (AROUND_C, 100.) } else { (AROUND, 130.) };
     #[allow(clippy::cast_precision_loss)] // a few
-    let (effects, chips) = (8. + 28. * slots as f32, 26. * channels.div_ceil(2) as f32);
+    let (effects, chips) = (8. + SLOT_H * slots as f32, 26. * channels.div_ceil(3) as f32);
     // four values go two by two
     let well = if compact { 40. } else { 76. };
     let shown = [28., well, effects, 38., chips, 30., 22., 22.]
@@ -83,11 +80,14 @@ struct Rows {
     settings: bool,
     /// The well holds every value (else Gate and Noise); in the settings: Auto isn't on the strip.
     all_values: bool,
+    /// Empty slots the rack shows past its own (a tall window).
+    spare: usize,
 }
 
 impl Rows {
     fn others(self) -> Self {
         Self {
+            spare: self.spare,
             mic: !self.mic,
             noise: !self.noise,
             effects: !self.effects,
@@ -178,6 +178,7 @@ impl MixerWindow {
             track: fit > 6,
             say: fit > 7,
             settings: false,
+            spare: self.spare_slots(window),
             all_values: full,
         };
 
@@ -211,7 +212,7 @@ impl MixerWindow {
                 t.update(cx, |m, cx| m.move_strip(id, to, cx)).ok();
                 cx.stop_propagation();
             });
-        let mut head = div().flex().items_center().gap(gpui::rems(3. / 16.));
+        let mut head = div().relative().flex().items_center().gap(gpui::rems(3. / 16.));
         // the grip stays on a compact strip: drag reorder needs no open settings
         if s.removable {
             head = head.child(grip);
@@ -241,6 +242,7 @@ impl MixerWindow {
             .map(focus_ring)
             .map(head_name)
             .child(s.name.clone())
+            .tooltip(crate::widgets::tooltip::tip(s.name.clone()))
             .when(open, |d| d.relative().child(mark(self.opener_at.clone(), false)))
             // the name drags the strip too (#697); a click still opens its settings
             .when(s.removable && !self.vm.taking, |d| {
@@ -254,7 +256,10 @@ impl MixerWindow {
         if s.removable && full && !self.vm.taking {
             head = head.child(
                 x_chip(("remove", id.0), format!("Remove input {n}"))
-                    // shows when the strip is pointed at, or it has the keyboard's focus
+                    // shows when the strip is pointed at, or it has the keyboard's focus; over the name's end, so it
+                    // takes no room from it (never clicked unseen: the pointer on it is on the strip)
+                    .absolute()
+                    .right(px(0.))
                     .opacity(0.)
                     .group_hover(gpui::SharedString::from(format!("strip-{}", id.0)), |s| s.opacity(1.))
                     .focus_visible(|s| s.opacity(1.).shadow(vec![look::ring()]))
@@ -262,13 +267,10 @@ impl MixerWindow {
             );
         }
 
+        let z = zoom(window);
         let mut col = frame(("strip", id.0), hex(&s.color))
             .role(Role::Group)
             .aria_label(format!("Input {n}: {}", s.name))
-            // spare room in the lane goes to the strips, so a device's name shows whole
-            .flex_basis(px(if full || slot_open { WIDTH } else { COMPACT_W } * zoom(window)))
-            .max_w(px(if full || slot_open { WIDEST } else { COMPACT_W } * zoom(window)))
-            .flex_grow(1.)
             .group(gpui::SharedString::from(format!("strip-{}", id.0)))
             // the others make room: a gap opens on the side the dragged strip will land
             .drag_over::<DragStrip>(move |st, d, _, _| {
@@ -277,7 +279,7 @@ impl MixerWindow {
                 } else if d.2 < i {
                     st.mr(px(32.))
                 } else {
-                    st.pl(px(32.)) // padding, not margin: the strip keeps the pointer under it
+                    st.pl(px(32.)).w(px(WIDTH * z + 32.)) // padding, not margin: the strip keeps the pointer under it
                 }
             })
             .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
@@ -780,7 +782,7 @@ impl MixerWindow {
                 .flex()
                 .flex_col()
                 .gap(gpui::rems(2. / 16.));
-            for slot in s.slots.iter().take(s.slots_shown) {
+            for slot in s.slots.iter().take(s.slots_shown + show.spare) {
                 let at = SlotAt {
                     strip: id,
                     slot: slot.index,

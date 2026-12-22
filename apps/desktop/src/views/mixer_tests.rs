@@ -298,6 +298,52 @@ fn every_strips_fader_and_foot_sit_at_the_same_height_whatever_it_says(cx: &mut 
 }
 
 #[gpui::test]
+fn every_strip_has_one_width_and_its_fader_at_the_same_place_in_it(cx: &mut TestAppContext) {
+    let h = shell("mixer-widths", false, cx);
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let add = C::AddInput {
+        id: String::new(),
+        label: String::new(),
+        low_latency: true,
+    };
+    m.apply(add, &st);
+    m.apply(C::AddDaw, &st); // it alone has the remove button and no track of its own to pick
+    let mut vm = m.vm();
+    vm.strips[1].name = "A very long name that would widen a strip which followed its content".into();
+    vm.strips[1].source = "Microphone (2- A Very Long Made-up Interface Name, Analogue 1 + 2)".into();
+    let (commands, _sent) = mpsc::unbounded_channel();
+    let (_vm, rx) = watch::channel(vm);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    for (w, height) in [(680., 520.), (940., 750.), (1400., 1000.)] {
+        v.simulate_resize(size(px(w), px(height)));
+        v.run_until_parked();
+        let mut b = |what: &'static str| v.debug_bounds(what).unwrap_or_else(|| panic!("no {what} at {w}"));
+        let first = (b("foot-0").size.width, b("fader-0").left() - b("foot-0").left());
+        for (foot, fader) in [("foot-1", "fader-1"), ("foot-2", "fader-2")] {
+            assert_eq!(
+                (b(foot).size.width, b(fader).left() - b(foot).left()),
+                first,
+                "{foot} at {w}"
+            );
+        }
+        let strip = px(crate::widgets::strip::WIDTH);
+        for whole in ["strip-song", "To call", "Output"] {
+            assert_eq!(b(whole).size.width, strip, "{whole} at {w}");
+        }
+    }
+}
+
+#[gpui::test]
 fn a_small_window_shows_the_rows_that_fit(cx: &mut TestAppContext) {
     let o = open("mixer-rows-fit", cx);
     let mixer = o.window(cx);
