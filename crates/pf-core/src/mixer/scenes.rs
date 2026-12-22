@@ -28,6 +28,8 @@ pub struct SavedVm {
 pub struct RacksVm {
     /// The kind of computer that saved them (`PC`, `Mac`); `None`: nothing saved yet.
     pub from: Option<String>,
+    /// The account is being asked what it holds: saving waits, or it could replace racks not seen yet without asking.
+    pub checking: bool,
 }
 
 /// The saved racks' plain-text cap, bytes: sealed, it fits the server's 132,000 characters (`server/accounts.ts`).
@@ -87,6 +89,8 @@ pub enum SceneCommand {
     DeletePreset(String),
     /// Keep this mix's racks on the account, in place of what it held (#1093).
     SaveRacks,
+    /// The panel was opened: [`Self::Look`], and ask the account what it holds now.
+    Open,
     /// Replace this mix with the racks the account holds.
     LoadRacks,
     /// Read what's saved again (the panel opening: a sync may have brought newer).
@@ -174,6 +178,7 @@ impl Mixer {
             .unwrap_or_default();
         self.account_racks = st.get("racksOffered").map(|_| RacksVm {
             from: saved.and_then(|v| v["from"].as_str().map(str::to_owned)),
+            checking: st.get("racksPull").is_some(),
         });
     }
 
@@ -231,6 +236,12 @@ impl Mixer {
                 self.reread(st);
                 return out;
             }
+            S::Open => {
+                if st.get("racksOffered").is_some() {
+                    st.set("racksPull", "1");
+                }
+                return self.scene_command(S::Look, st);
+            }
             S::Look => {
                 // past what an account holds, a sync keeps the rest aside: say so, or they'd seem gone
                 let more = scenes_from(st.get("scenes:more").as_deref()).len()
@@ -240,6 +251,7 @@ impl Mixer {
                         "{more} more saved scenes or presets are kept on this computer: delete some to bring them back"
                     ));
                 }
+                self.racks_saving_status(st);
             }
         }
         self.reread(st);
@@ -317,7 +329,7 @@ impl Mixer {
 
     /// The mix (as a scene keeps it) with its strips' racks and the plug-ins' names, for another computer.
     fn save_racks(&mut self, st: &impl Storage) {
-        if st.get("racksOffered").is_none() {
+        if st.get("racksOffered").is_none() || st.get("racksPull").is_some() {
             return;
         }
         let inputs = scene_inputs(&self.inputs_json());
@@ -346,14 +358,34 @@ impl Mixer {
             return;
         }
         st.set("racks", &value.to_string());
-        self.scene_status = Some(if left.is_empty() {
-            "Saved your racks to your account".into()
+        // saved only once the server has them: the account says so in `racksSaving`
+        st.set("racksSaving", "1");
+        let left = if left.is_empty() {
+            String::new()
         } else {
             format!(
-                "Saved your racks to your account. Too large to save, so these keep only their place: {}",
+                ". Too large to save, so these keep only their place: {}",
                 left.join(", ")
             )
-        });
+        };
+        self.scene_status = Some(format!("Saving your racks to your account…{left}"));
+        self.racks_saving = Some(left);
+    }
+
+    fn racks_saving_status(&mut self, st: &impl Storage) {
+        let Some(left) = self.racks_saving.clone() else { return };
+        let (text, over) = match st.get("racksSaving").as_deref() {
+            Some("1") => ("Saving your racks to your account…".to_owned(), false),
+            Some("saved") => ("Saved your racks to your account".into(), true),
+            Some("lost") => ("Not saved: another computer saved newer racks".into(), true),
+            Some("full") => ("Not saved: your account has no room for them".into(), true),
+            Some(why) => (format!("Your racks aren't saved yet. {why} Trying again."), false),
+            None => ("Your racks weren't saved: you're signed out".into(), true),
+        };
+        self.scene_status = Some(format!("{text}{left}"));
+        if over {
+            self.racks_saving = None;
+        }
     }
 
     /// The account's racks in place of this mix, as a scene loads.

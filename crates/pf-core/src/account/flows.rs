@@ -40,7 +40,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 self.password_sign_in("recover", body, &password, Mode::Existing).await;
             }
             // an answer nobody asked for
-            AccountCommand::AddRooms(_) | AccountCommand::RemoveSecrets(_) => {}
+            AccountCommand::AddRooms(_) | AccountCommand::RemoveSecrets(_) | AccountCommand::SignOutUnsaved(_) => {}
             AccountCommand::SignOut { everywhere } => self.sign_out(everywhere).await,
             AccountCommand::SignOutDevice(id) => self.sign_out_device(&id).await,
             AccountCommand::Devices => self.devices().await,
@@ -77,9 +77,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             },
             AccountCommand::Flush => {
                 if self.api.st.get("account").is_some() {
-                    sync::scan(&self.api.st, &mut self.stamps, self.clock.now_ms());
-                    self.save_stamps();
-                    self.push().await;
+                    self.send_waiting().await;
                 }
             }
         }
@@ -123,6 +121,76 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         }
     }
 
+    /// Sends everything that waits now (the racks take a write of their own), before something that would drop it.
+    async fn send_waiting(&mut self) {
+        sync::scan(&self.api.st, &mut self.stamps, self.clock.now_ms());
+        self.save_stamps();
+        for _ in 0..3 {
+            if self.push().await.is_none() {
+                break;
+            }
+        }
+    }
+
+    /// Whether a save of the racks is only here, so forgetting the session would lose it.
+    fn racks_unsaved(&self) -> bool {
+        self.api.st.get("racks").is_some()
+            && (self.stamps.get("racks").is_some_and(|s| s.up)
+                || (self.vm.signed_in.as_ref()).is_some_and(|s| s.full.iter().any(|k| k == "racks")))
+    }
+
+    /// Where the last save of the racks stands, for the mixer (`racksSaving`): "saved", "lost" (another computer's is
+    /// newer), "full", or why it hasn't gone up yet.
+    fn racks_said(&self, said: &str) {
+        if self.api.st.get("racksSaving").is_some_and(|was| was != said) {
+            self.api.st.set("racksSaving", said);
+            self.event(AccountEvent::ListsChanged);
+        }
+    }
+
+    pub(super) fn settle_racks(&self) {
+        let said = self.api.st.get("racksSaving");
+        if said.is_none_or(|s| matches!(s.as_str(), "saved" | "lost" | "full")) {
+            return;
+        }
+        let here = self.api.st.get("racks").map(|v| sync::sync_hash(&v));
+        if self.stamps.get("racks").is_none_or(|s| s.up || s.hash != here) {
+            return;
+        }
+        let no_room = (self.vm.signed_in.as_ref()).is_some_and(|s| s.full.iter().any(|k| k == "racks"));
+        self.racks_said(if no_room { "full" } else { "saved" });
+    }
+
+    /// Another computer's racks and lists, as they arrive mid-session. What changed here since stays (the newer wins);
+    /// the other settings wait for the next launch.
+    pub(super) fn take(&mut self, remote: &Doc) {
+        let st = self.api.st.clone();
+        if st.get("account").is_none() {
+            return;
+        }
+        let now = self.clock.now_ms();
+        sync::scan(&st, &mut self.stamps, now);
+        let mut changed = sync::unite(&st, &mut self.stamps, remote, now);
+        if let Some(e) = remote.get("racks")
+            && self.stamps.get("racks").is_none_or(|s| e.t.0 > s.t)
+            && let Some(key) = st.get("accountKey")
+            && let Some(v) = e.v.as_deref().and_then(|v| seal::open(&key, "racks", v))
+        {
+            st.set("racks", &v);
+            let stamp = sync::Stamp {
+                t: e.t.0,
+                hash: Some(sync::sync_hash(&v)),
+                up: false,
+            };
+            self.stamps.insert("racks".into(), stamp);
+            changed = true;
+        }
+        self.save_stamps();
+        if changed {
+            self.event(AccountEvent::ListsChanged);
+        }
+    }
+
     /// Sends what waits; the answer is the account's whole doc. A failure waits 30 s.
     pub(super) async fn push(&mut self) -> Option<Doc> {
         if self.api.st.get("account").is_none() || !self.stamps.values().any(|s| s.up) {
@@ -131,9 +199,9 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         // a list replaces the account's whole: what it holds now is united into ours first, so nothing unseen is lost
         let mut doc = None;
         if sync::LISTS.iter().any(|k| self.stamps.get(*k).is_some_and(|s| s.up)) {
-            let Ok(a) = self.settings(json!({})).await else {
-                self.wait = RETRY_TICKS;
-                return None;
+            let a = match self.settings(json!({})).await {
+                Ok(a) => a,
+                Err(e) => return self.not_sent(&e),
             };
             if sync::unite(&self.api.st, &mut self.stamps, &a.settings, self.clock.now_ms()) {
                 self.event(AccountEvent::ListsChanged);
@@ -149,33 +217,48 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         if set.len() > 1 {
             set.remove("racks");
         }
-        if let Ok(out) = self.settings(json!({ "set": set })).await {
-            let skipped = out.skipped.unwrap_or_default();
-            for (k, e) in &set {
-                // what the account now holds, to tell a later rename here from one elsewhere
-                if matches!(k.as_str(), "scenes" | "stripPresets")
-                    && !skipped.contains(k)
-                    && let Some(v) = &e.v
-                {
-                    self.api.st.set(&format!("{k}:base"), v);
+        match self.settings(json!({ "set": set })).await {
+            Ok(out) => {
+                let skipped = out.skipped.unwrap_or_default();
+                for (k, e) in &set {
+                    // what the account now holds, to tell a later rename here from one elsewhere
+                    if matches!(k.as_str(), "scenes" | "stripPresets")
+                        && !skipped.contains(k)
+                        && let Some(v) = &e.v
+                    {
+                        self.api.st.set(&format!("{k}:base"), v);
+                    }
+                    // sent (a skipped one too: never kept)
+                    if let Some(s) = self.stamps.get_mut(k)
+                        && s.t == e.t.0
+                    {
+                        s.up = false;
+                    }
                 }
-                // sent (a skipped one too: never kept)
-                if let Some(s) = self.stamps.get_mut(k)
-                    && s.t == e.t.0
-                {
-                    s.up = false;
+                if let Some(s) = &mut self.vm.signed_in {
+                    s.full.retain(|k| !set.contains_key(k));
+                    s.full.extend(skipped.into_iter().filter(|k| set.contains_key(k)));
                 }
+                self.save_stamps();
+                // the server keeps a newer one without a word: then ours was not saved
+                if let Some(sent) = set.get("racks")
+                    && out.settings.get("racks").is_none_or(|kept| kept.v != sent.v)
+                {
+                    let full = (self.vm.signed_in.as_ref()).is_some_and(|s| s.full.iter().any(|k| k == "racks"));
+                    self.racks_said(if full { "full" } else { "lost" });
+                }
+                Some(out.settings)
             }
-            if let Some(s) = &mut self.vm.signed_in {
-                s.full.retain(|k| !set.contains_key(k));
-                s.full.extend(skipped.into_iter().filter(|k| set.contains_key(k)));
-            }
-            self.save_stamps();
-            Some(out.settings)
-        } else {
-            self.wait = RETRY_TICKS;
-            None
+            Err(e) => self.not_sent(&e),
         }
+    }
+
+    fn not_sent(&mut self, e: &Fail) -> Option<Doc> {
+        self.wait = RETRY_TICKS;
+        if self.stamps.get("racks").is_some_and(|s| s.up) {
+            self.racks_said(&e.message());
+        }
+        None
     }
 
     /// The account's doc as it comes: secrets opened with this device's key (one it can't open is left out, so this
@@ -361,6 +444,11 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     /// next sign-in brings it back); what only this device has stays, so admin is never lost.
     async fn sign_out(&mut self, everywhere: bool) {
         let st = self.api.st.clone();
+        self.send_waiting().await;
+        // never blocked for good: asked, and a yes goes through
+        if self.racks_unsaved() && !self.ask(AccountEvent::AskSignOutUnsaved).await {
+            return;
+        }
         let key = st.get("accountKey");
         let doc = match &key {
             Some(_) => self
@@ -426,6 +514,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let was_keyless = st.get("accountKey").is_none();
         let Some(has_pass) = self.has_pass().await else { return };
         let first = !has_pass;
+        // the server stamps what's resealed as new, so a change still waiting would lose to the old value
+        self.send_waiting().await;
         let a = match self.settings(json!({})).await {
             Ok(a) => a,
             Err(e) => return self.error(&e),
@@ -449,12 +539,18 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 .map(|s| seal::sync_key(current, s))
         });
         let mut set = BTreeMap::new();
+        // what went in from here, not yet on the account: marked sent once the change is through
+        let mut mine = Vec::new();
         if let Some(key) = &key {
             for (k, e) in &a.settings {
                 let Some(v) = e.v.as_deref().filter(|_| seal::is_secret(k)) else {
                     continue;
                 };
-                let plain = if seal::is_envelope(k, v) {
+                let waiting = (self.stamps.get(k).filter(|s| s.up && s.t >= e.t.0)).and_then(|_| st.get(k));
+                let plain = if let Some(here) = waiting {
+                    mine.push((k.clone(), here.clone()));
+                    Some(here)
+                } else if seal::is_envelope(k, v) {
                     old.as_deref().and_then(|old| seal::open(old, k, v))
                 } else {
                     Some(v.to_owned())
@@ -484,6 +580,15 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         };
         st.set("accountKey", &key.unwrap_or_else(|| seal::sync_key(next, &out.ksalt)));
         st.set("accountKsalt", &out.ksalt);
+        for (k, v) in mine {
+            let stamp = sync::Stamp {
+                t: self.clock.now_ms(),
+                hash: Some(sync::sync_hash(&v)),
+                up: false,
+            };
+            self.stamps.insert(k, stamp);
+        }
+        self.save_stamps();
         self.event(AccountEvent::Toast(
             if first {
                 "Password set: sign in with it or with Discord. Your other devices are signed out."

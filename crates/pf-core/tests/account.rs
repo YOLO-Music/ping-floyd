@@ -7,6 +7,7 @@
     clippy::similar_names
 )] // test helpers
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1029,4 +1030,186 @@ async fn scenes_past_the_cap_are_kept_here_until_there_is_room() {
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert_eq!(held(&doc, "scenes").len(), 12);
     assert_eq!(here(&st, "scenes:more").len(), 1);
+}
+
+// Saved racks (and admin keys) still waiting to go up are never dropped by what happens next.
+
+/// `keeping`, but writes fail while `down`.
+fn keeping_while(doc: Value) -> (FakeHttp, Shared<Value>, Shared<Vec<Value>>, Arc<AtomicBool>) {
+    let down = Arc::new(AtomicBool::new(false));
+    let doc = Arc::new(Mutex::new(doc));
+    let sets = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (held, log, off) = (doc.clone(), sets.clone(), down.clone());
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        match w.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+            "settings" => {
+                let mut doc = held.lock().unwrap();
+                if let Some(set) = b.get("set").and_then(Value::as_object) {
+                    if off.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    log.lock().unwrap().push(b["set"].clone());
+                    for (k, e) in set {
+                        if doc[k]["t"].as_u64().is_none_or(|t| t < e["t"].as_u64().unwrap()) {
+                            doc[k] = e.clone();
+                        }
+                    }
+                }
+                ok(json!({"settings": *doc, "ksalt": SALT, "racks": true}))
+            }
+            "password" => {
+                log.lock().unwrap().push(b["set"].clone());
+                ok(json!({"ok": true, "ksalt": SALT}))
+            }
+            "logout" => ok(json!({"ok": true})),
+            "devices" => ok(json!({"devices": [], "pass": true, "discord": false})),
+            _ => None,
+        }
+    });
+    (http, doc, sets, down)
+}
+
+fn opened(doc: &Mutex<Value>, key: &str, k: &str) -> Option<String> {
+    testing::open(key, k, doc.lock().unwrap()[k]["v"].as_str()?)
+}
+
+/// Signed in and synced, then racks and an admin key saved a moment ago: not yet sent.
+async fn just_saved(
+    pw: &str,
+    doc: Value,
+) -> (
+    AccountCore,
+    MemStorage,
+    Shared<Value>,
+    Shared<Vec<Value>>,
+    Arc<AtomicBool>,
+) {
+    let (http, doc, sets, down) = keeping_while(doc);
+    let st = signed_in(pw);
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    while core.events.try_recv().is_ok() {}
+    st.set("racks", r#"{"from":"Mac","n":"new"}"#);
+    st.set("adminKey:jam", "made-up-admin");
+    (core, st, doc, sets, down)
+}
+
+#[tokio::test(start_paused = true)]
+async fn signing_out_sends_what_waits_first() {
+    let pw = "pw pw pw pw";
+    let (mut core, st, doc, _, _) = just_saved(pw, json!({})).await;
+    core.commands
+        .send(AccountCommand::SignOut { everywhere: false })
+        .unwrap();
+    loop {
+        match next_event(&mut core).await {
+            AccountEvent::AskRemoveSecrets { .. } => core.commands.send(AccountCommand::RemoveSecrets(false)).unwrap(),
+            AccountEvent::SignedOut => break,
+            e => assert!(!matches!(e, AccountEvent::AskSignOutUnsaved), "nothing is unsaved"),
+        }
+    }
+    assert_eq!(
+        opened(&doc, &key(pw), "racks"),
+        Some(r#"{"from":"Mac","n":"new"}"#.into())
+    );
+    assert_eq!(opened(&doc, &key(pw), "adminKey:jam"), Some("made-up-admin".into()));
+    assert_eq!(st.get("adminKey:jam"), Some("made-up-admin".into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn signing_out_offline_asks_before_the_racks_are_lost() {
+    let (mut core, st, _, _, down) = just_saved("pw pw pw pw", json!({})).await;
+    down.store(true, Ordering::SeqCst);
+    core.commands
+        .send(AccountCommand::SignOut { everywhere: false })
+        .unwrap();
+    assert_eq!(next_event(&mut core).await, AccountEvent::AskSignOutUnsaved);
+    core.commands.send(AccountCommand::SignOutUnsaved(false)).unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(st.get("account").is_some() && st.get("racks").is_some(), "stayed");
+    // asked for again: it goes through
+    core.commands
+        .send(AccountCommand::SignOut { everywhere: false })
+        .unwrap();
+    assert_eq!(next_event(&mut core).await, AccountEvent::AskSignOutUnsaved);
+    core.commands.send(AccountCommand::SignOutUnsaved(true)).unwrap();
+    until(&mut core.vm, |v| v.signed_in.is_none()).await;
+    assert_eq!(st.get("account"), None);
+    assert_eq!(
+        st.get("adminKey:jam"),
+        Some("made-up-admin".into()),
+        "admin is never lost"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_password_change_seals_what_still_waits_not_the_accounts_old_value() {
+    let pw = "old password";
+    let next = "new password!";
+    let k = key(pw);
+    let old = json!({
+        "racks": {"v": seal(&k, "racks", r#"{"from":"Mac","n":"old"}"#), "t": 5},
+        "adminKey:jam": {"v": seal(&k, "adminKey:jam", "old-admin"), "t": 5},
+    });
+    let (mut core, st, _, sets, down) = just_saved(pw, old).await;
+    st.set("racks", r#"{"from":"Mac","n":"new"}"#);
+    down.store(true, Ordering::SeqCst);
+    core.commands
+        .send(AccountCommand::ChangePassword {
+            current: pw.into(),
+            next: next.into(),
+        })
+        .unwrap();
+    assert!(matches!(next_event(&mut core).await, AccountEvent::Toast(_)));
+    let set = sets.lock().unwrap().last().unwrap().clone();
+    let sent = |name: &str| testing::open(&key(next), name, set[name]["v"].as_str().unwrap());
+    assert_eq!(sent("racks"), Some(r#"{"from":"Mac","n":"new"}"#.into()));
+    assert_eq!(sent("adminKey:jam"), Some("made-up-admin".into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_computers_racks_saved_this_session_arrive_and_are_not_lost_to_ours() {
+    let pw = "pw pw pw pw";
+    let k = key(pw);
+    let (http, doc, _, _) = keeping_while(json!({}));
+    let st = signed_in(pw);
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    let theirs = |n: &str, t: u64| json!({"v": seal(&k, "racks", n), "t": t});
+    // with the answer to anything this computer sends
+    doc.lock().unwrap()["racks"] = theirs(r#"{"from":"PC","n":1}"#, 50);
+    st.set("name", "Sam");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(st.get("racks"), Some(r#"{"from":"PC","n":1}"#.into()));
+    assert_eq!(next_event(&mut core).await, AccountEvent::ListsChanged);
+    // and when the panel is opened
+    doc.lock().unwrap()["racks"] = theirs(r#"{"from":"PC","n":2}"#, 60);
+    st.set("racksPull", "1");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(st.get("racks"), Some(r#"{"from":"PC","n":2}"#.into()));
+    // ours, saved since, is not overwritten, even on a clock behind theirs
+    doc.lock().unwrap()["racks"] = theirs(r#"{"from":"PC","n":3}"#, 70);
+    st.set("racks", r#"{"from":"Mac","n":4}"#);
+    st.set("racksPull", "1");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(st.get("racks"), Some(r#"{"from":"Mac","n":4}"#.into()));
+    assert_eq!(opened(&doc, &k, "racks"), Some(r#"{"from":"Mac","n":4}"#.into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn racks_count_as_saved_only_once_the_server_has_them() {
+    let (mut core, st, _, _, down) = just_saved("pw pw pw pw", json!({})).await;
+    down.store(true, Ordering::SeqCst);
+    st.set("racksSaving", "1");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let why = st.get("racksSaving").unwrap();
+    assert!(why != "1" && why != "saved", "the reason: {why}");
+    down.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(st.get("racksSaving"), Some("saved".into()));
+    while let Ok(e) = core.events.try_recv() {
+        assert_eq!(e, AccountEvent::ListsChanged);
+    }
 }

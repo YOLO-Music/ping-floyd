@@ -3623,6 +3623,40 @@ fn a_fresh_strip_on_a_mic_with_no_outputs_plays_friends_on_the_default_output() 
     );
 }
 
+#[test]
+fn saved_is_said_only_once_the_account_says_so() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    st.set("racksOffered", "1");
+    let mut m = Mixer::load(&st);
+    let status = |m: &Mixer| m.vm().scene_status.unwrap();
+    m.apply(C::Scene(S::Open), &st);
+    assert_eq!(
+        st.get("racksPull"),
+        Some("1".into()),
+        "the panel asks what the account holds"
+    );
+    let checking = |m: &Mixer| m.vm().account_racks.unwrap().checking;
+    // until the account has answered, a save could replace racks not seen yet without asking
+    m.apply(C::Scene(S::SaveRacks), &st);
+    assert!(checking(&m) && st.get("racks").is_none(), "held");
+    st.remove("racksPull"); // answered, or failed: offline still saves
+    m.apply(C::Scene(S::Look), &st);
+    assert!(!checking(&m));
+    m.apply(C::Scene(S::SaveRacks), &st);
+    assert!(status(&m).starts_with("Saving your racks"), "{}", status(&m));
+    st.set("racksSaving", "No connection.");
+    m.apply(C::Scene(S::Look), &st);
+    assert!(
+        status(&m).contains("aren't saved yet. No connection."),
+        "{}",
+        status(&m)
+    );
+    st.set("racksSaving", "saved");
+    m.apply(C::Scene(S::Look), &st);
+    assert_eq!(status(&m), "Saved your racks to your account");
+}
+
 /// #1396: a strip with no device named opens two inputs, so an interface's In 3 to In 8 were offered and silent.
 #[test]
 fn a_fresh_strip_picking_in_3_opens_its_device_with_every_input() {
