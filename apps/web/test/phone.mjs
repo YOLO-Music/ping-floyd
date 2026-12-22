@@ -925,6 +925,57 @@ async function roomLooks() {
   check('room look: clearing the name and picture brings the address back', await ph.until(`return !$('.top .room-pic') && !$('.title-room') && !JSON.parse(localStorage.roomLooks)['${room}']?.name`, 10000), await ph.evaluate(`return localStorage.roomLooks`));
   await ph.close();
 }
+// --- An admin renames channels and disconnects from voice (#667): what we keep under a name follows it ---
+async function channelAdmin() {
+  const room = `admin${Date.now().toString(36)}`;
+  const r = await page(false, chromes[2]);
+  await r.go(SITE);
+  await r.evaluate(`delete localStorage.theme; delete localStorage.rooms; delete localStorage.drafts`);
+  await r.go(SITE);
+  await r.until(`return !!$('.join-card')`, 15000);
+  await join(r, room, 'rio');
+  await r.until(`return !!$('.composer textarea')`, 15000);
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  await sam.next('welcome');
+  const menu = (sel, text) => r.evaluate(`$$('${sel}').find((b) => b.textContent.includes(${JSON.stringify(text)})).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
+  const field = (label) => `$('input.rename[aria-label="${label}"]')`;
+  const type = (label, value, key) => r.evaluate(`const i = ${field(label)}; i.value = ${JSON.stringify(value)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true }))`);
+  const channels = () => r.evaluate(`return $$('.sidebar .chan').map((b) => b.textContent.trim()).filter((t) => t.startsWith('#')).join()`);
+  await clickText(r, '.sidebar .chan', '# random');
+  await r.until(`return /random/.test($('.top .title').textContent)`);
+  await fill(r, '.composer textarea', 'half a thought');
+  await sleep(300);
+  await r.evaluate(`localStorage.setItem('mute:' + Object.keys(JSON.parse(localStorage.drafts))[0].split(' ')[0] + ':random', String(Date.now() + 3600e3))`);
+  await menu('.sidebar .chan', '# random');
+  await r.until(`return !!$('dialog .rows button')`);
+  await clickText(r, 'dialog .rows button', 'Rename channel');
+  check('rename: a field where the name was, focused', await r.until(`return document.activeElement === ${field('Channel name')} && !$('dialog')`), await r.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
+  await type('Channel name', 'other', 'Escape');
+  check('rename: Escape cancels', (await r.until(`return !$('input.rename')`)) && /# random/.test(await channels()), await channels());
+  await menu('.sidebar .chan', '# random');
+  await r.until(`return !!$('dialog .rows button')`);
+  await clickText(r, 'dialog .rows button', 'Rename channel');
+  await r.until(`return !!${field('Channel name')}`);
+  await type('Channel name', 'ideas', 'Enter');
+  check('rename: the open channel, its draft and its mute follow the new name', await r.until(`return $('.top .title').textContent.includes('ideas') && $('.composer textarea').value === 'half a thought' && Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':ideas')) && !Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':random')) && !!$('.sidebar .chan.here.muted')`, 10000), await r.evaluate(`return $('.top .title').textContent + ' | ' + $('.composer textarea').value + ' | ' + localStorage.drafts + ' | ' + Object.keys(localStorage).join()`));
+  // two quick renames by somebody else: the view still follows
+  await r.evaluate(`document.activeElement.blur()`);
+  await menu('.sidebar .chan', 'lounge');
+  await r.until(`return !!$('dialog .rows button')`);
+  await clickText(r, 'dialog .rows button', 'Rename channel');
+  await r.until(`return !!${field('Voice channel name')}`);
+  await type('Voice channel name', 'studio', 'Enter');
+  check('rename: a voice channel too', await r.until(`return $$('.sidebar .voice-chan').some((b) => b.textContent.trim() === 'studio')`, 10000), await r.evaluate(`return $('.sidebar').textContent`));
+  await sam.send({ t: 'voice', joined: true, channel: 'studio' });
+  await r.until(`return $$('.voice-person, .sidebar li').some((e) => /sam/.test(e.textContent))`, 10000);
+  await clickText(r, '.members button', 'sam');
+  check('disconnect: an admin has "Disconnect from voice" on someone in voice', await r.until(`return $$('dialog button').some((b) => b.textContent.trim() === 'Disconnect from voice')`), await r.evaluate(`return $('dialog')?.textContent`));
+  await clickText(r, 'dialog button', 'Disconnect from voice');
+  const moved = await sam.next('moved', 10000).catch(() => null);
+  check('disconnect: they are out of voice, told by whom', moved?.by === 'rio', JSON.stringify(moved));
+  await r.close();
+}
 // Accounts and Sign in with Discord: they need the room server up and nothing from the two main pages
 async function accountAndDiscord(room) {
   // --- The account on the web (accounts.md): username and password, the recovery code, Manage, sign out, sign in again.
@@ -1144,7 +1195,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 

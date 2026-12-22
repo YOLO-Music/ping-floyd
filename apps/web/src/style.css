@@ -215,6 +215,7 @@ input[type='range'] { accent-color: var(--accent); }
 .rows { display: grid; }
 .rows button { text-align: left; background: none; min-height: var(--tap); }
 .rows button:hover { background: var(--raised); }
+.rename { width: 100%; min-height: var(--tap); font-size: 16px; }
 .msg-reacts { display: flex; flex-wrap: wrap; justify-content: space-around; padding: 4px 0; }
 .react { background: var(--bg-3); border-radius: 50%; width: 48px; height: 48px; padding: 0; font-size: 22px; }
 .sheet-title { font-size: 16px; padding: 8px; }

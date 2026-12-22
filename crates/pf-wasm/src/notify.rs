@@ -34,6 +34,12 @@ struct Looking {
 #[derive(Deserialize)]
 #[serde(tag = "t", content = "c", rename_all = "camelCase")]
 enum Change {
+    /// A channel an admin renamed (#667): its bell, mute and alerts follow.
+    Rename {
+        url: String,
+        from: String,
+        to: String,
+    },
     Level {
         url: String,
         channel: String,
@@ -129,6 +135,10 @@ impl Host {
         {
             let n = self.n.borrow();
             match c {
+                Change::Rename { url, from, to } => {
+                    drop(n); // a rename needs the notifier to itself
+                    self.n.borrow_mut().rename(&url, &from, &to);
+                }
                 Change::Level { url, channel, level: l } => n.set_level(&url, &channel, level(&l)?),
                 Change::RoomLevel { url, level: l } => n.set_room_level(&url, level(&l)?),
                 Change::SongLevel { level: l } => n.set_song_level(level(&l)?),

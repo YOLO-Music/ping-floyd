@@ -2,13 +2,13 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick, untrack } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom, looks, titleOf, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
+  import { core, session, send, notifyChange, me, myVoice, join, saved, forgetRoom, looks, titleOf, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
   import { ui, joinVoice, channelName, voiceIcon } from './page.svelte.js';
   import EarsPop from './EarsPop.svelte';
   import PersonCard from './PersonCard.svelte';
   import { copyLink } from './clip.js';
   import Chat from './Chat.svelte';
-  import { draftOf } from './drafts.svelte.js';
+  import { draftOf, renameDraft } from './drafts.svelte.js';
   import Voice from './Voice.svelte';
   import { colorOf } from './tint.js';
   import { onColor } from './appearance.js';
@@ -92,6 +92,35 @@
   // its chat view keeps the call's controls in the sidebar; the call view docks them under the tiles
   const side = $derived(!ui.phone && !!here && !calling);
 
+  // an admin's rename (#667): the open channel, its draft and its bell follow it (the core says where it was)
+  let names = [];
+  $effect.pre(() => {
+    const now = channels.map((c) => c.name);
+    for (const { name, was } of channels) {
+      if (!was || !names.includes(was) || names.includes(name)) continue;
+      untrack(() => {
+        renameDraft(was, name);
+        notifyChange('rename', { url: session.url, from: was, to: name });
+        if (ui.view.kind === 'channel' && ui.view.name === was) ui.view = { kind: 'channel', name };
+      });
+    }
+    names = now;
+  });
+  // renaming in place (ADR-027): a field where the name was; Enter or tapping away saves, Escape cancels, empty keeps
+  let renaming = $state(null); // { voice, name }
+  let channelMenu = $state(null); // a text channel's menu (admins)
+  async function rename(voice, name) {
+    channelMenu = voiceMenu = null;
+    await tick(); // the menu hands focus back first
+    renaming = { voice, name };
+  }
+  function renamed(keep, e) {
+    if (!renaming) return;
+    const { voice, name } = renaming,
+      to = e.target.value.trim();
+    renaming = null;
+    if (keep && to && to !== name) send('admin', { do: voice ? 'renamevoice' : 'renamechannel', name, to });
+  }
   // a channel that's gone (or none picked yet): the first one
   let shownDm = null;
   $effect(() => {
@@ -265,6 +294,11 @@
       </div>
 {/snippet}
 
+{#snippet field(voice, name)}
+  <input class="rename" aria-label={voice ? 'Voice channel name' : 'Channel name'} value={name} maxlength="24" autocomplete="off" enterkeyhint="done" {@attach (i) => { i.focus(); i.select(); }} onblur={(e) => renamed(true, e)}
+    onkeydown={(e) => (e.key === 'Enter' ? renamed(true, e) : e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), renamed(false, e)))} />
+{/snippet}
+
 <div class="app" style:height>
   {#if ui.phone && ui.drawer}<div class="scrim drawer-scrim" onclick={closeDrawer} role="presentation"></div>{/if}
   <div class="drawer" class:open={ui.drawer} bind:this={drawer} inert={ui.phone && !ui.drawer} aria-label="Rooms and channels">
@@ -289,9 +323,9 @@
       <ul>
         {#each channels as c (c.name)}
           <li>
-            <button class="chan" class:here={!onCall && !inSong && ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} onclick={() => pickChannel(c.name)}>
+            {#if renaming && !renaming.voice && renaming.name === c.name}{@render field(false, c.name)}{:else}<button class="chan" class:here={!onCall && !inSong && ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} use:longpress={() => self?.admin && (channelMenu = c.name)} onclick={() => pickChannel(c.name)}>
               # {c.name}{#if draftOf(c.name)}<span class="draft-mark" title="You have an unsent draft here">✎</span>{/if}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
-            </button>
+            </button>{/if}
           </li>
         {/each}
       </ul>
@@ -311,7 +345,7 @@
       <ul>
         {#each core.room.voiceChannels as c (c)}
           <li>
-            <button class="chan voice-chan" class:here={onCall && here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>
+            {#if renaming?.voice && renaming.name === c}{@render field(true, c)}{:else}<button class="chan voice-chan" class:here={onCall && here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>{/if}
             <VoiceList channel={c} />
           </li>
         {/each}
@@ -455,6 +489,15 @@
         <button onclick={() => (joinVoice(voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>Join {voiceMenu}</button>
       {/if}
       <button onclick={() => copyLink(voiceMenu)}><Icon name="link" /> Copy link</button>
+      {#if self?.admin}<button onclick={() => rename(true, voiceMenu)}><Icon name="pencil" /> Rename channel</button>{/if}
+    </div>
+  </Sheet>
+{/if}
+
+{#if channelMenu}
+  <Sheet label={`# ${channelMenu}`} onclose={() => (channelMenu = null)}>
+    <div class="rows">
+      <button onclick={() => rename(false, channelMenu)}><Icon name="pencil" /> Rename channel</button>
     </div>
   </Sheet>
 {/if}
