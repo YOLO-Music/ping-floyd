@@ -22,7 +22,7 @@ use libwebrtc::video_stream::native::NativeVideoStream;
 use pf_proto::{MemberId, Signal, StreamKind, StreamLabel};
 use tokio_stream::StreamExt;
 
-use super::peer::Peer;
+use super::peer::{Own, Peer};
 use super::{Output, Task, TrackKind, source};
 use crate::Source;
 use crate::video::{Frame, Picture, Pixels, VideoKind, VideoSend};
@@ -52,9 +52,9 @@ pub(crate) struct Sending {
 /// A peer's video senders and what it receives of ours and theirs.
 #[derive(Default)]
 pub(crate) struct PeerVideo {
-    screen: Option<RtpSender>,
-    sound: Option<RtpSender>,
-    camera: Option<RtpSender>,
+    pub(super) screen: Option<RtpSender>,
+    pub(super) sound: Option<RtpSender>,
+    pub(super) camera: Option<RtpSender>,
     /// They watch our share (`{watch}`); `None`: not said yet (an older app never does), so they get it.
     watching: Option<bool>,
     /// Their video and share sound being received: the transceiver's mid, the audio kind (to free its place), the
@@ -349,7 +349,7 @@ impl Task {
         }
     }
 
-    fn add_sound(&mut self, id: &MemberId) {
+    pub(super) fn add_sound(&mut self, id: &MemberId) {
         let (Some((track, _)), Some(screen)) = (&self.media.sound, &self.media.screen) else {
             return;
         };
@@ -476,6 +476,27 @@ impl Task {
         });
         peer.video.receiving.push((mid.unwrap_or_default(), None, task));
         let _ = self.out.send(Output::Video { from: id, kind, frames });
+    }
+
+    /// Today's app stops the whole slot when its camera or share goes off (`stopSenders`), and ours in it with it: what
+    /// of ours sat in a slot they had accepted and have now stopped is sent again, in a new one (#1589). A slot they
+    /// never accepted isn't in `accepted`, so one they keep refusing isn't offered over and over.
+    pub(super) fn revive(&mut self, id: &MemberId, accepted: &[(Own, String)]) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        let gone: Vec<Own> = accepted
+            .iter()
+            .filter(|(_, track)| peer.slot(track).is_none())
+            .map(|(own, _)| *own)
+            .collect();
+        for own in gone {
+            tracing::info!("{} stopped the slot of our {own:?}: sending it again", id.0);
+            match own {
+                Own::Screen => self.add_video(id, VideoKind::Screen),
+                Own::Sound => self.add_sound(id),
+                Own::Camera => self.add_video(id, VideoKind::Camera),
+                Own::Instrument => self.add_instrument(id),
+            }
+        }
     }
 
     /// After a friend's description: their video or share sound that stopped (its transceiver stopped, or gone once

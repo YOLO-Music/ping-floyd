@@ -4,7 +4,7 @@ use pf_core::{Clock, Command, UpLoss};
 use pf_proto::{MemberId, SessionDescription, Signal, StreamKind};
 use pf_rtc::{ice_ufrag, munge_opus};
 
-use super::{Calls, Handler, In, Peer, RESEND_POLLS, WATCHDOG, warn};
+use super::{Calls, FOLLOW_UP, Handler, In, Peer, RESEND_POLLS, WATCHDOG, warn};
 use crate::browser::WebClock;
 use std::cell::Cell;
 use wasm_bindgen::JsCast;
@@ -58,9 +58,30 @@ impl Calls {
         config
     }
 
-    /// The room (or a friend) was away and everyone is back: signals sent meanwhile are lost, so offers still without
-    /// their answer go out again, with the candidates found since.
-    pub(super) fn resend(&self, id: &MemberId, peer: &Peer) {
+    /// Signals may have been lost, an offer of theirs among them: on a call that has connected they're told to take it
+    /// back (`rollback`), and ours follows (pf-rtc's `Task::resend`, #1589).
+    pub(super) fn resend(&mut self, id: &MemberId) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        if !peer.connected {
+            return self.send_again(id);
+        }
+        peer.follow_up = FOLLOW_UP;
+        self.send(id, described("rollback", String::new()));
+    }
+
+    /// Ours after a `rollback`: the one still without its answer, else a new one.
+    async fn follow_up(&mut self, id: &MemberId) {
+        let waiting = (self.peers.get(id)).map(|p| p.pc.signaling_state() == RtcSignalingState::HaveLocalOffer);
+        match waiting {
+            Some(true) => self.send_again(id),
+            Some(false) => self.offer(id, false).await,
+            None => {}
+        }
+    }
+
+    /// Our offer still without its answer, again, with the candidates found since.
+    fn send_again(&self, id: &MemberId) {
+        let Some(peer) = self.peers.get(id) else { return };
         if peer.pc.signaling_state() != RtcSignalingState::HaveLocalOffer {
             return;
         }
@@ -78,15 +99,27 @@ impl Calls {
     }
 
     /// An offer that got no answer for `RESEND_POLLS` may have gone into a friend's dead connection, which nobody hears
-    /// of when they resume in time. Before the first connect the watchdog rebuilds the call instead.
-    pub(super) fn resend_overdue(&mut self) {
-        for peer in self.peers.values_mut() {
-            let waits = peer.connected && peer.pc.signaling_state() == RtcSignalingState::HaveLocalOffer;
-            peer.waited = if waits { peer.waited + 1 } else { 0 };
-        }
-        for (id, peer) in &self.peers {
+    /// of when they resume in time; while the call is down, theirs may have gone into ours. Before the first connect the
+    /// watchdog rebuilds the call instead.
+    pub(super) async fn resend_overdue(&mut self) {
+        for id in self.peers.keys().cloned().collect::<Vec<_>>() {
+            let Some(peer) = self.peers.get_mut(&id) else { continue };
+            if peer.follow_up > 0 {
+                peer.follow_up -= 1;
+                if peer.follow_up == 0 {
+                    self.follow_up(&id).await;
+                }
+                continue;
+            }
+            let unanswered = peer.pc.signaling_state() == RtcSignalingState::HaveLocalOffer;
+            let down = peer.pc.connection_state() != RtcPeerConnectionState::Connected;
+            peer.waited = if peer.connected && (unanswered || down) {
+                peer.waited + 1
+            } else {
+                0
+            };
             if peer.waited > 0 && peer.waited.is_multiple_of(RESEND_POLLS) {
-                self.resend(id, peer);
+                self.resend(&id);
             }
         }
     }
@@ -157,6 +190,7 @@ impl Calls {
                 restart: false,
                 restarting: false,
                 waited: 0,
+                follow_up: 0,
                 resent: Cell::new(false),
                 doubtful: false,
                 cam_in: None,
@@ -276,6 +310,7 @@ impl Calls {
         }
         // the polite side's own offer is rolled back by the browser (implicit rollback)
         let pc = peer.pc.clone();
+        let accepted = peer.accepted();
         let remote = RtcSessionDescriptionInit::new(kind);
         remote.set_sdp(&munge_opus(&description.sdp));
         if let Err(e) = JsFuture::from(pc.set_remote_description(&remote)).await {
@@ -287,6 +322,7 @@ impl Calls {
                 Err(e) => warn(&format!("answer to {}", from.0), &e),
             }
         }
+        self.revive(&from, accepted);
         if let Some(peer) = self.peers.get(&from) {
             self.tune(peer);
         }

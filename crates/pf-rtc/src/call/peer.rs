@@ -32,6 +32,15 @@ pub(crate) enum Event {
     Refused(MemberId, u64),
 }
 
+/// What we send besides the voice.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Own {
+    Screen,
+    Sound,
+    Camera,
+    Instrument,
+}
+
 /// A track we send: its libwebrtc track and the stream id friends see (and a `label` names).
 #[derive(Clone)]
 pub(crate) struct Sent {
@@ -56,8 +65,12 @@ pub(crate) struct Peer {
     pub(crate) restart: bool,
     /// Our last offer was an ICE restart.
     restarting: bool,
-    /// Stats polls our offer has waited for its answer.
+    /// Stats polls our offer has waited for its answer, or the call has been down.
     waited: u32,
+    /// Stats polls until our offer follows a `rollback` (`Task::resend`); 0: none sent.
+    pub(crate) follow_up: u8,
+    /// An offer is wanted though nothing of ours is new (`Task::follow_up`).
+    pub(crate) anew: bool,
     pub(crate) voice: Option<RtpSender>,
     pub(crate) instrument: Option<RtpSender>,
     /// The tasks pumping its received tracks into the engine's rings.
@@ -110,6 +123,8 @@ impl Peer {
             restart: false,
             restarting: false,
             waited: 0,
+            follow_up: 0,
+            anew: false,
             voice: None,
             instrument: None,
             receiving: Vec::new(),
@@ -161,7 +176,7 @@ impl Peer {
             self.restart |= ice_restart;
             return Ok(None);
         }
-        if !ice_restart && !due {
+        if !std::mem::take(&mut self.anew) && !ice_restart && !due {
             return Ok(None);
         }
         (self.restarting, self.waited) = (ice_restart, 0);
@@ -188,6 +203,32 @@ impl Peer {
         mids.into_iter().map(str::to_owned).collect()
     }
 
+    /// The live transceiver that sends the track with this id.
+    pub(crate) fn slot(&self, track: &str) -> Option<RtpTransceiver> {
+        let live = |t: &RtpTransceiver| t.direction() != RtpTransceiverDirection::Stopped;
+        let ours = |t: &RtpTransceiver| t.sender().track().is_some_and(|s| s.id() == track);
+        self.pc.transceivers().into_iter().find(|t| live(t) && ours(t))
+    }
+
+    /// Which of our tracks, besides the voice, sit in a slot the friend's last description has: with their track ids.
+    pub(crate) fn accepted(&self) -> Vec<(Own, String)> {
+        let theirs = self.pc.current_remote_description().map(|d| d.to_string());
+        let theirs = theirs.unwrap_or_default();
+        [
+            (Own::Screen, &self.video.screen),
+            (Own::Sound, &self.video.sound),
+            (Own::Camera, &self.video.camera),
+            (Own::Instrument, &self.instrument),
+        ]
+        .into_iter()
+        .filter_map(|(own, sender)| Some((own, sender.as_ref()?.track()?.id())))
+        .filter(|(_, track)| {
+            let mid = self.slot(track).and_then(|t| t.mid());
+            mid.is_some_and(|m| theirs.lines().any(|l| l.strip_prefix("a=mid:") == Some(&m)))
+        })
+        .collect()
+    }
+
     /// Keeps what went out with our offer.
     pub(crate) fn sent(&mut self, signal: &Signal) {
         if self.pc.signaling_state() == SignalingState::HaveLocalOffer {
@@ -205,9 +246,11 @@ impl Peer {
     }
 
     /// Every [`RESEND_POLLS`] stats polls without an answer: our offer may have gone into a friend's dead connection,
-    /// which nobody hears of when they resume in time. Before the first connect the watchdog rebuilds the call instead.
+    /// which nobody hears of when they resume in time. The same while the call is down: their ICE restart's offer may
+    /// have gone into ours. Before the first connect the watchdog rebuilds the call instead.
     pub(crate) fn overdue(&mut self) -> bool {
-        let waits = self.connected && self.pc.signaling_state() == SignalingState::HaveLocalOffer;
+        let unanswered = self.pc.signaling_state() == SignalingState::HaveLocalOffer;
+        let waits = self.connected && (unanswered || !self.live);
         self.waited = if waits { self.waited + 1 } else { 0 };
         waits && self.waited.is_multiple_of(RESEND_POLLS)
     }
@@ -371,7 +414,7 @@ mod tests {
             (0..20).all(|_| !a.overdue()),
             "the watchdog's, before the first connect"
         );
-        a.connected = true;
+        (a.connected, a.live) = (true, true);
         assert_eq!((1..=10).filter(|_| a.overdue()).count(), 2);
         let answer = b.take(SdpType::Offer, &offer).await.unwrap().unwrap();
         let spare = b.take(SdpType::Offer, &offer).await.unwrap().unwrap();
@@ -386,6 +429,13 @@ mod tests {
         let answer = b.take(SdpType::Offer, &restart).await.unwrap().unwrap();
         a.take(SdpType::Answer, &answer).await.unwrap();
         assert_eq!(a.pc.signaling_state(), SignalingState::Stable);
+        assert_eq!((1..=10).filter(|_| a.overdue()).count(), 0, "a healthy call");
+        a.live = false;
+        assert_eq!(
+            (1..=10).filter(|_| a.overdue()).count(),
+            2,
+            "down, with nothing of ours waiting"
+        );
         a.close();
         b.close();
     }

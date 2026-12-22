@@ -6,9 +6,12 @@ use pf_proto::{MemberId, Signal, StreamKind, StreamLabel};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{HtmlAudioElement, MediaStream, MediaStreamTrack, RtcRtpReceiver, RtcTrackEvent};
+use web_sys::{
+    HtmlAudioElement, MediaStream, MediaStreamTrack, RtcPeerConnection, RtcRtpReceiver, RtcRtpSender,
+    RtcRtpTransceiver, RtcTrackEvent,
+};
 
-use super::{Calls, Kind, Out, Playing, SMOOTHEST_MS, set_sink, warn};
+use super::{Calls, Kind, Out, Peer, Playing, SMOOTHEST_MS, set_sink, warn};
 
 impl Calls {
     /// The track the calls send as our voice: the mic, or the mixer graph's output; none while Send is off without it.
@@ -30,6 +33,24 @@ impl Calls {
         for id in ids {
             self.attach_share(&id, share.as_ref());
             self.offer(&id, false).await;
+        }
+    }
+
+    /// Today's app and a desktop can stop a whole slot, ours in it with theirs: what of ours sat in a slot they had
+    /// accepted and have now stopped is sent again, in a new one (pf-rtc's `Task::revive`, #1589).
+    pub(super) fn revive(&mut self, id: &MemberId, (camera, share): (bool, bool)) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        let camera = camera && peer.cam_out.as_ref().is_some_and(|s| slot(&peer.pc, s).is_none());
+        let share = share && peer.share_out.iter().any(|s| slot(&peer.pc, s).is_none());
+        if camera {
+            peer.cam_out = None;
+            let cam = self.media.borrow().cam.clone();
+            self.attach_camera(id, cam.as_ref());
+        }
+        if share {
+            let stream = self.media.borrow().share.as_ref().map(|(s, _)| s.clone());
+            self.attach_share(id, None);
+            self.attach_share(id, stream.as_ref());
         }
     }
 
@@ -216,5 +237,31 @@ impl Calls {
         };
         // an unstable web-sys API: set as a property (a browser without it ignores it)
         let _ = js_sys::Reflect::set(receiver, &"jitterBufferTarget".into(), &ms);
+    }
+}
+
+/// The live transceiver that has `sender`: its mid.
+fn slot(pc: &RtcPeerConnection, sender: &RtcRtpSender) -> Option<Option<String>> {
+    (pc.get_transceivers().iter())
+        .map(|t| t.unchecked_into::<RtcRtpTransceiver>())
+        // read as a property: web-sys's enum has no `stopped`
+        .filter(|t| js_sys::Reflect::get(t, &"currentDirection".into()).is_ok_and(|d| d != "stopped"))
+        .find(|t| t.sender() == *sender)
+        .map(|t| t.mid())
+}
+
+impl Peer {
+    /// Whether our camera, and our share, sit in a slot the friend's last description has.
+    pub(super) fn accepted(&self) -> (bool, bool) {
+        let theirs = self
+            .pc
+            .current_remote_description()
+            .map(|d| d.sdp())
+            .unwrap_or_default();
+        let has = |sender: &RtcRtpSender| {
+            let mid = slot(&self.pc, sender).flatten();
+            mid.is_some_and(|m| theirs.lines().any(|l| l.strip_prefix("a=mid:") == Some(&m)))
+        };
+        (self.cam_out.as_ref().is_some_and(has), self.share_out.iter().any(has))
     }
 }

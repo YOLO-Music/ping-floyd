@@ -35,6 +35,9 @@ use crate::frame::CHANNELS;
 use crate::video::{Picture, VideoKind, VideoSend};
 use crate::{Error, Inbound, Sink, Source};
 
+/// Stats polls between a `rollback` and our offer after it (2 to 4 s): an offer of theirs still on its way arrives first,
+/// so ours carries what's in it. Made before, theirs no longer fits what we took ("The order of m-lines").
+const FOLLOW_UP: u8 = 2;
 /// A call that isn't connected this long after the starter made it is rebuilt from scratch.
 const WATCHDOG: Duration = Duration::from_secs(10);
 
@@ -405,7 +408,13 @@ impl Task {
                 _ = poll.tick() => {
                     for id in self.peers.keys().cloned().collect::<Vec<_>>() {
                         self.stats(&id).await;
-                        if self.peers.get_mut(&id).is_some_and(Peer::overdue) {
+                        let Some(peer) = self.peers.get_mut(&id) else { continue };
+                        if peer.follow_up > 0 {
+                            peer.follow_up -= 1;
+                            if peer.follow_up == 0 {
+                                self.follow_up(&id).await;
+                            }
+                        } else if peer.overdue() {
                             self.resend(&id);
                         }
                     }
@@ -446,7 +455,11 @@ impl Task {
                 }
             }
             Input::IceServers(servers) => self.rtc = rtc_config(&servers),
-            Input::Resend => self.peers.keys().for_each(|id| self.resend(id)),
+            Input::Resend => {
+                for id in self.peers.keys().cloned().collect::<Vec<_>>() {
+                    self.resend(&id);
+                }
+            }
             Input::Server(ServerMsg::Signal { from, data }) => self.signal(from, data).await,
             Input::Server(_) => {}
             Input::Mode(mode) => {
@@ -478,7 +491,33 @@ impl Task {
         }
     }
 
-    fn resend(&self, id: &MemberId) {
+    /// Signals may have been lost: the room (or a friend) was away, our offer has no answer, or the call is down.
+    ///
+    /// Theirs may be among them. Today's app never sends an offer again, and as the call's starter takes none of ours
+    /// while it waits for the answer. So on a call that has connected it's told to take its own back (`rollback`: one
+    /// with none refuses it, harmlessly, and this app ignores it), and an offer of ours follows: having answered that,
+    /// it makes its own again. Same call, nothing redialled (#1589).
+    fn resend(&mut self, id: &MemberId) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        if !peer.connected {
+            return self.send_again(id);
+        }
+        peer.follow_up = FOLLOW_UP;
+        self.send(id, described("rollback", String::new()));
+    }
+
+    /// Ours after a `rollback`: the one still without its answer, else a new one.
+    async fn follow_up(&mut self, id: &MemberId) {
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        if peer.unanswered().is_empty() {
+            peer.anew = true;
+            self.negotiate(id, false).await;
+        } else {
+            self.send_again(id);
+        }
+    }
+
+    fn send_again(&self, id: &MemberId) {
         let signals = self.peers.get(id).map_or(&[][..], Peer::unanswered);
         if signals.is_empty() {
             return;
@@ -504,19 +543,24 @@ impl Task {
             stream: create_random_uuid(),
         };
         let _ = self.instrument_tx.send((ring, source.clone()));
-        let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
-        for id in ids {
-            self.label(&id, &sent);
-            if let Some(peer) = self.peers.get_mut(&id) {
-                peer.instrument = peer
-                    .add_own(MediaStreamTrack::Audio(sent.track.clone()), &sent.stream)
-                    .map(|t| t.sender())
-                    .inspect_err(|e| tracing::warn!("instrument track: {e}"))
-                    .ok();
-            }
+        self.instrument = Some((sent, source));
+        for id in self.peers.keys().cloned().collect::<Vec<_>>() {
+            self.add_instrument(&id);
             self.negotiate(&id, false).await;
         }
-        self.instrument = Some((sent, source));
+    }
+
+    /// The instrument on a call, labelled first, in a slot of its own.
+    fn add_instrument(&mut self, id: &MemberId) {
+        let Some((sent, _)) = &self.instrument else { return };
+        let sent = sent.clone();
+        self.label(id, &sent);
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        peer.instrument = peer
+            .add_own(MediaStreamTrack::Audio(sent.track.clone()), &sent.stream)
+            .map(|t| t.sender())
+            .inspect_err(|e| tracing::warn!("instrument track: {e}"))
+            .ok();
     }
 
     /// Makes our end of a call: as its starter (the lower id), or for a friend's offer.
@@ -539,15 +583,6 @@ impl Task {
             .add(&self.voice)
             .inspect_err(|e| tracing::warn!("voice track: {e}"))
             .ok();
-        if let Some((sent, _)) = &self.instrument {
-            let sent = sent.clone();
-            self.label(id, &sent);
-            peer.instrument = peer
-                .add_own(MediaStreamTrack::Audio(sent.track.clone()), &sent.stream)
-                .map(|t| t.sender())
-                .inspect_err(|e| tracing::warn!("instrument track: {e}"))
-                .ok();
-        }
         if !polite {
             let (events, id, generation) = (self.events.clone(), id.clone(), self.generation);
             tokio::spawn(async move {
@@ -556,6 +591,7 @@ impl Task {
             });
         }
         self.peers.insert(id.clone(), peer);
+        self.add_instrument(id);
         self.video_to(id);
     }
 
@@ -640,6 +676,7 @@ impl Task {
             self.open(&from);
         }
         let Some(peer) = self.peers.get_mut(&from) else { return };
+        let accepted = peer.accepted();
         match peer.take(kind, &description.sdp).await {
             Ok(Some(answer)) => self.send(&from, described("answer", answer)),
             Ok(None) => {}
@@ -649,6 +686,7 @@ impl Task {
             }
         }
         self.ended(&from);
+        self.revive(&from, &accepted);
         if let Some(peer) = self.peers.get(&from) {
             self.tune(peer);
         }
