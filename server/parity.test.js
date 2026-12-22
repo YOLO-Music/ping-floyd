@@ -890,6 +890,22 @@ const cases = {
     assert.deepEqual((await until(b, 'jams', (m) => !m.jams.length)).jams, []);
     await roster(a, (m) => m.find((x) => x.id === b.id)?.voice === false); // its jam voice went with it
   },
+  "song news (#631): a song chat's messages since your mark, else since `since`; nothing without either or nothing newer": async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    const chat = `jam:${song.id}`;
+    a.send({ t: 'chat', channel: chat, text: '@bob listen' });
+    const said = (await until(a, 'chat', (m) => m.msg.text === '@bob listen')).msg;
+    const b = await member(s, 'bob');
+    b.send({ t: 'songNews', reads: {}, since: said.ts - 1 });
+    const news = await b.next('songNews');
+    assert.deepEqual([Object.keys(news.history), news.history[chat].at(-1).text, news.mine], [[chat], '@bob listen', []]);
+    const c = await member(s, 'carol');
+    c.send({ t: 'songNews', reads: {} }); // a new device: quiet
+    c.send({ t: 'songNews', reads: { [chat]: said.ts }, since: 1 }); // the mark wins over since: read
+    await nothing(c, 'songNews');
+  },
   "song notes (#708): a note and a reply reach everyone, each with their own mine; a stranger can't delete it (on the host everyone on loopback is an admin)": async (s, D) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');

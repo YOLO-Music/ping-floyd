@@ -107,8 +107,7 @@ async fn a_songs_messages_from_before_the_join_are_counted() {
         "history":{"general":[]},"pics":{},"profiles":{},"board":[],"emoji":[],"jams":[jam]});
     s.to_client.send(again.to_string()).unwrap();
     let asked = loop {
-        let sent: serde_json::Value =
-            serde_json::from_str(&s.from_client.recv().await.unwrap()).unwrap_or_default();
+        let sent: serde_json::Value = serde_json::from_str(&s.from_client.recv().await.unwrap()).unwrap_or_default();
         if sent["t"] == "songNews" {
             break sent;
         }
@@ -117,6 +116,11 @@ async fn a_songs_messages_from_before_the_join_are_counted() {
     s.to_client
         .send(json!({"t":"songNews","history":{"jam:s1":[msg(2, 2, "@alice listen")]},"mine":[]}).to_string())
         .unwrap();
-    let c = core.chat.wait_for(|c| c.songs.first().is_some_and(|s| s.unread == 1)).await.unwrap().clone();
+    let c = core
+        .chat
+        .wait_for(|c| c.songs.first().is_some_and(|s| s.unread == 1))
+        .await
+        .unwrap()
+        .clone();
     assert_eq!(c.songs[0].mentions, 1);
 }

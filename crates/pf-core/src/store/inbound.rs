@@ -339,7 +339,14 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.set_channels(&l.channels, &BTreeMap::new());
                 self.history(l.history, false);
             }
-            Welcome::Full(f) => self.full_welcome(*f, id),
+            Welcome::Full(f) => {
+                let songs = !f.jams.is_empty();
+                self.full_welcome(*f, id);
+                // before this welcome's guesses: a guess is not a time we last read anything
+                if songs {
+                    self.ask_song_news();
+                }
+            }
         }
         self.guess_reads();
         // what was pinned or deleted while we were away: ask for each list we hold again
@@ -433,9 +440,6 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             .extend(f.pics.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
         self.profiles
             .extend(f.profiles.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
-        if !f.jams.is_empty() {
-            self.ask_song_news();
-        }
         self.accounts = f.offline.is_some();
         self.offline = f
             .offline
