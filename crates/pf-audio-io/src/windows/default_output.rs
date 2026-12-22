@@ -15,7 +15,7 @@ mod client {
 
     use ::windows::Win32::Foundation::PROPERTYKEY;
     use ::windows::Win32::Media::Audio::{
-        DEVICE_STATE, EDataFlow, ERole, IMMNotificationClient, IMMNotificationClient_Impl, eConsole, eRender,
+        DEVICE_STATE, EDataFlow, ERole, IMMNotificationClient, IMMNotificationClient_Impl, eCapture, eConsole, eRender,
     };
     use ::windows::core::{PCWSTR, implement};
 
@@ -41,8 +41,8 @@ mod client {
         }
 
         fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> ::windows::core::Result<()> {
-            // Windows tells each role apart; the console role's output is the one `default_output` reads.
-            if flow == eRender && role == eConsole {
+            // Windows tells each role apart; the console role's are the ones `default_output` and `default_input` read.
+            if (flow == eRender || flow == eCapture) && role == eConsole {
                 // A panic must not unwind into Windows.
                 let _ = catch_unwind(AssertUnwindSafe(&self.0));
             }
@@ -67,8 +67,8 @@ unsafe impl Send for DefaultOutputWatch {}
 // SAFETY: as above; nothing reads them but `Drop`.
 unsafe impl Sync for DefaultOutputWatch {}
 
-/// Calls `on_change` whenever Windows' default output (the console role's) changes, or a device comes or goes. It runs on a Windows thread:
-/// keep it short (send a message), no locks the audio thread takes.
+/// Calls `on_change` whenever Windows' default output or input (the console role's) changes, or a device comes or goes.
+/// It runs on a Windows thread: keep it short (send a message), no locks the audio thread takes.
 ///
 /// # Errors
 /// COM refused the enumerator or the listener.
@@ -105,7 +105,7 @@ mod tests {
     use super::client::Notify;
 
     #[test]
-    fn the_console_outputs_change_and_a_device_plugged_in_or_out_call_back() {
+    fn the_console_defaults_changes_and_a_device_plugged_in_or_out_call_back() {
         let calls = Arc::new(AtomicU32::new(0));
         let seen = Arc::clone(&calls);
         let client: IMMNotificationClient = Notify(Box::new(move || {
@@ -124,7 +124,7 @@ mod tests {
                 .OnDefaultDeviceChanged(eCapture, eConsole, PCWSTR::null())
                 .unwrap();
         }
-        assert_eq!(calls.load(Relaxed), 1);
+        assert_eq!(calls.load(Relaxed), 2);
         // SAFETY: as above.
         unsafe {
             client
@@ -132,7 +132,7 @@ mod tests {
                 .unwrap();
             client.OnDeviceAdded(PCWSTR::null()).unwrap();
         }
-        assert_eq!(calls.load(Relaxed), 3);
+        assert_eq!(calls.load(Relaxed), 4);
     }
 
     #[test]
@@ -148,19 +148,22 @@ mod tests {
     }
 
     #[test]
-    fn the_default_output_is_a_listed_output() {
+    fn the_defaults_are_listed() {
         use crate::Backend;
-        let Some(id) = super::super::default_output().unwrap() else {
-            return; // no output endpoint on this machine
-        };
         let all = super::super::Wasapi {
             mode: super::super::WasapiMode::Shared,
         }
         .devices()
         .unwrap();
-        assert!(
-            all.iter().any(|d| d.id == id && d.outputs > 0),
-            "{id:?} not in {all:#?}"
-        );
+        // a machine may have neither
+        if let Some(id) = super::super::default_output().unwrap() {
+            assert!(
+                all.iter().any(|d| d.id == id && d.outputs > 0),
+                "{id:?} not in {all:#?}"
+            );
+        }
+        if let Some(id) = super::super::default_input().unwrap() {
+            assert!(all.iter().any(|d| d.id == id && d.inputs > 0), "{id:?} not in {all:#?}");
+        }
     }
 }

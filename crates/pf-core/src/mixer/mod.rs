@@ -315,6 +315,8 @@ pub enum MixerCommand {
     Taking(bool),
     /// The engine's devices, for the device picker.
     Devices(Vec<AudioDevice>),
+    /// The engine couldn't list them: the last good list holds.
+    DevicesFailed,
     /// Run the strips on this device (its id, as listed).
     Device(String),
     /// A strip's input on the device: one channel, or `None` for In 1 + 2.
@@ -734,6 +736,11 @@ pub struct Mixer {
     held: (bool, bool, bool),
     /// A jam take is under way, and a Shared switch came during it: the device reopens when it ends.
     taking: (bool, bool),
+    /// The devices listed during the take: they count once it ends, so no strip changes its mic mid-take.
+    held_list: Option<Vec<AudioDevice>>,
+    /// Devices whose names differ only by Windows' number, seen connected together: (a name, the other's id). Neither is
+    /// the other come back.
+    twins: std::collections::HashSet<(String, String)>,
     /// Frames per callback the device opens with. Saved under `buffer`.
     buffer: u32,
     /// The inputs (as listed) whose Windows device the user chose to run shared. Saved under `shared`.
@@ -831,6 +838,8 @@ impl Mixer {
             sent: Sent::default(),
             held: (false, false, false),
             taking: (false, false),
+            held_list: None,
+            twins: std::collections::HashSet::new(),
             buffer_note: None,
             idle: None,
             call_let_go: false,
@@ -1039,7 +1048,8 @@ impl Mixer {
             // today's `music` strip holds a pair from its channel (mixer.js), kept in `rest`
             input: match (s.input.channel, s.input.rest.get("music").and_then(Value::as_bool)) {
                 _ if self.aux_of(s).is_some() => EngineInput::Aux(self.aux_slot(s) as u16),
-                _ if self.missing(s) => EngineInput::Aux(AUX as u16), // unplugged: silence, never another mic
+                // unplugged, or not known yet: silence, never another mic
+                _ if self.missing(s) || self.not_found_yet(s) => EngineInput::Aux(AUX as u16),
                 (None, _) => EngineInput::Stereo(0),
                 (Some(c), Some(true)) => EngineInput::Stereo(c as u16),
                 (Some(c), _) => EngineInput::Mono(c as u16),
@@ -1324,7 +1334,6 @@ impl Mixer {
             | C::Closed
             | C::InCall(_)
             | C::Jam(_)
-            | C::Taking(_)
             | C::Measure
             | C::Retry
             | C::Sleep
@@ -1333,7 +1342,9 @@ impl Mixer {
             | C::TrackDelay(_)
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
-            C::Devices(_)
+            C::Taking(_)
+            | C::Devices(_)
+            | C::DevicesFailed
             | C::Device(_)
             | C::Channel { .. }
             | C::StripDevice { .. }
@@ -1558,13 +1569,6 @@ impl Mixer {
                 self.held.2 = on;
                 self.reopen().into_iter().collect()
             }
-            C::Taking(on) => {
-                self.taking.0 = on;
-                if on || !std::mem::take(&mut self.taking.1) {
-                    return vec![];
-                }
-                self.reopen().into_iter().collect()
-            }
             C::Measure => {
                 let (Some(_), Some((lead, _))) = (&self.device.running, self.wanted()) else {
                     return vec![];
@@ -1643,7 +1647,9 @@ impl Mixer {
         // its name as listed now, when it came back under another one ("2- Scarlett…")
         let saved = label(&self.strips[lead]);
         let label = match self.lead_device() {
-            Some(d) if !saved.contains(&d.name) => d.name.clone(),
+            Some(d) if device::follows_default(&self.strips[lead].input) || !device::names(&saved, &d.name) => {
+                d.name.clone()
+            }
             _ => saved,
         };
         let open = EngineOpen {

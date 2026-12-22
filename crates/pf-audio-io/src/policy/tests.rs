@@ -92,6 +92,26 @@ fn its_asio_driver_when_one_matches_else_the_same_device_through_windows_audio()
 }
 
 #[test]
+fn a_named_input_that_isnt_there_is_never_swapped_for_another() {
+    let (asio, mics) = (devices(&ASIO), devices(&MICS));
+    let gone = "Microphone (Jabra Evolve)";
+    let others = ["Microphone (Logitech BRIO)"];
+    assert_eq!(device_for(gone, &asio, &mics, &others), None);
+    assert_eq!(device_for(gone, &[], &mics, &others), None);
+    // a name that only starts like it is another device's
+    let short = devices(&["USB Audio"]);
+    assert_eq!(device_for("USB Audio CODEC (08bb:2902)", &[], &short, &[]), None);
+    // the system's default follows it, whatever it was called when it was saved
+    for label in ["default", "Default - Microphone (Jabra Evolve)"] {
+        assert_eq!(
+            picked(device_for(label, &[], &mics, &others)).0,
+            "Windows audio",
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn usb_only_breaks_a_tie() {
     let drivers = devices(&["Focusrite Thunderbolt ASIO", "Focusrite USB ASIO"]);
     let name = |l| asio_for(l, &drivers, &[]).map(|d| d.name.as_str());

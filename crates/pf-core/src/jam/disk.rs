@@ -217,9 +217,6 @@ mod web {
         Err(io::ErrorKind::Unsupported.into())
     }
     pub fn drop_sidecar(_: &Path, _: &str) {}
-    pub fn wav_frames(_: &Path) -> Option<u64> {
-        None
-    }
     pub fn take_frames(_: &Path) -> Option<u64> {
         None
     }

@@ -188,8 +188,10 @@ pub enum JamCmd {
         ok: bool,
     },
     /// A file onto the open song (a new track named `name`, or onto `track`), `length` samples at `start`: it goes up
-    /// through the outbox (offline too), and into the cache once it lands. The app has checked it's audio.
+    /// through the outbox (offline too), and into the cache once it lands. The app has checked it's audio. `song`: the
+    /// one it was for; not added if another is open by now.
     Import {
+        song: String,
         path: PathBuf,
         ext: String,
         name: String,
@@ -978,6 +980,7 @@ impl JamState {
             JamCmd::TakeDone { id, passes } => self.take_done(&id, passes, now),
             JamCmd::Uploaded { out, result } => self.uploaded(out, result, now, &mut fx),
             JamCmd::Import {
+                song,
                 path,
                 ext,
                 name,
@@ -985,7 +988,7 @@ impl JamState {
                 length,
                 track,
             } => {
-                self.import(&path, &ext, &name, start, length, track);
+                self.import(&song, &path, (&ext, &name), start, length, track);
             }
             JamCmd::Bounce { path, job, tail, end } => self.bounce(&path, &job, tail, end),
             JamCmd::FetchFailed { blob, why } => {
@@ -1572,6 +1575,7 @@ impl JamState {
             transfers: self.transfers(),
             sent: self.sent.clone(),
             status: self.status.clone(),
+            drive: self.drive_linked,
             moving: self.moving_vm(),
             voices: self.voices.clone(),
             me: self.name.clone(),

@@ -21,6 +21,8 @@ icons!(
     "locate-fixed",
     "magnet",
     "maximize-2",
+    "metronome",
+    "tracks",
     "redo-2",
     "refresh-cw",
     "repeat",

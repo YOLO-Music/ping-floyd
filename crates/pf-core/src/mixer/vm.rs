@@ -584,10 +584,10 @@ impl Mixer {
                 _ if self.aux_of(s).is_some() => {
                     Some("Four apps, cables or other devices already play: remove one to hear this one".into())
                 }
-                _ if self.missing(s) => Some(format!(
-                    "{} isn't plugged in: silent until it is, or pick another input",
-                    s.input.label.as_deref().unwrap_or_default()
-                )),
+                _ if self.missing(s) => Some(match s.input.label.as_deref().unwrap_or_default() {
+                    "" => "No mic is plugged in: silent until one is".into(),
+                    name => format!("{name} isn't plugged in: silent until it is, or pick another input"),
+                }),
                 _ => None,
             }
             .or_else(|| {

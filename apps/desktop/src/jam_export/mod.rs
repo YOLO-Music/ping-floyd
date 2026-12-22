@@ -4,7 +4,7 @@
 //! Every track goes through its inserts, as you hear it. The jam UI's transport opens it:
 //!
 //! ```ignore
-//! let pop = cx.new(|cx| ExportPopover::new(ExportFor { song, cycle, loop_on, solo, dir, heard, bounce }, cx));
+//! let pop = cx.new(|cx| ExportPopover::new(ExportFor { song, cycle, loop_on, dir, heard, bounce, room }, cx));
 //! cx.subscribe(&pop, |_, _, _: &DismissEvent, cx| { /* close it */ }).detach();
 //! ```
 //!
@@ -33,6 +33,9 @@ use run::{Ask, Dest, Note, done_text};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 
+/// Asks how many bytes a new track may have, or why there can't be one.
+type Room = Box<dyn Fn(&App) -> Result<f64, String>>;
+
 /// What the popover exports from.
 pub struct ExportFor {
     /// The open song (`SongVm::song`).
@@ -41,14 +44,14 @@ pub struct ExportFor {
     pub cycle: (f64, f64),
     /// Loop is on: Cycle is picked when it opens.
     pub loop_on: bool,
-    /// Your solo (track ids): the mixdown plays as you hear it.
-    pub solo: Vec<Value>,
     /// The jam folder (the file cache is under it).
     pub dir: PathBuf,
-    /// Your racks and Dry flips, asked for when an Export starts.
+    /// Your racks, Dry flips and solo, asked for when an Export starts.
     pub heard: Box<dyn Fn(&App) -> Heard>,
     /// The song takes a new track (not read-only): "Bounce to a new track" shows.
     pub bounce: bool,
+    /// The most bytes a new track's file may have now, or why the song takes none.
+    pub room: Room,
 }
 
 /// "Bounce to a new track" is done: the mixdown's file, to import at sample `start`.
@@ -94,6 +97,13 @@ pub struct ExportPopover {
     focus: FocusHandle,
     /// Not drawn yet: it takes focus on the first draw.
     opened: bool,
+}
+
+/// Gone (another song, the song or its window closed): the work ends, and with it its plug-ins' process.
+impl Drop for ExportPopover {
+    fn drop(&mut self) {
+        self.cancel.store(true, Relaxed);
+    }
 }
 
 impl EventEmitter<DismissEvent> for ExportPopover {}
@@ -147,6 +157,9 @@ impl ExportPopover {
         if self.busy() {
             return;
         }
+        if bounce && let Err(e) = (self.of.room)(cx) {
+            return self.say(Status::Failed(e), cx); // before the work, not after
+        }
         let (from, to) = self.range();
         let stems = self.stems && !bounce;
         let mut jobs = match jobs(&self.of.song, stems, from, to) {
@@ -162,7 +175,6 @@ impl ExportPopover {
             jobs,
             from,
             to,
-            solo: self.of.solo.clone(),
             heard: (self.of.heard)(cx),
             tail: !self.use_cycle,
             format: if bounce { Format::Flac } else { self.format },
@@ -205,16 +217,7 @@ impl ExportPopover {
                 let s = match n {
                     Note::Done { saved, clipped } if bounce => {
                         let path = saved.into_iter().next_back().unwrap_or_default();
-                        this.update(cx, |p, cx| {
-                            p.status = Status::Idle;
-                            cx.emit(Bounced {
-                                path,
-                                start: from,
-                                clipped,
-                            });
-                            cx.emit(DismissEvent);
-                        })
-                        .ok();
+                        this.update(cx, |p, cx| p.bounced(path, from, clipped, cx)).ok();
                         return;
                     }
                     Note::Canceled { saved: 0 } => Status::Idle,
@@ -331,6 +334,18 @@ impl ExportPopover {
         }
     }
 
+    /// The mixdown is made: to the song, if it still takes a file of that size.
+    fn bounced(&mut self, path: PathBuf, start: u64, clipped: bool, cx: &mut Context<Self>) {
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        if let Err(e) = (self.of.room)(cx).and_then(|most| fits(size, most)) {
+            let _ = std::fs::remove_file(&path);
+            return self.say(Status::Failed(e), cx);
+        }
+        self.status = Status::Idle;
+        cx.emit(Bounced { path, start, clipped });
+        cx.emit(DismissEvent);
+    }
+
     /// Escape or ×: not while exporting, whose result (where it went, whether it clipped) must be seen.
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         if !self.busy() {
@@ -373,6 +388,20 @@ impl ExportPopover {
                 }
             }))
     }
+}
+
+/// Whether a bounce of `size` bytes goes into the song, where a file may have `most`; else what to do instead.
+#[allow(clippy::cast_precision_loss)] // a file size
+fn fits(size: u64, most: f64) -> Result<(), String> {
+    let mb = |b: f64| b / 1_048_576.0;
+    if size as f64 <= most {
+        return Ok(());
+    }
+    Err(format!(
+        "The mixdown is {:.0} MB and the room has space for {:.0} MB: Export… saves it to a file instead.",
+        mb(size as f64).ceil(),
+        mb(most).floor()
+    ))
 }
 
 /// A dialog's answer: the pick, `None` if canceled, or why the dialog couldn't open (no portal on Linux).
@@ -498,6 +527,35 @@ impl Render for ExportPopover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bounce_too_big_for_the_room_says_so() {
+        assert_eq!(fits(1_048_576, 1_048_576.0), Ok(()));
+        assert_eq!(
+            fits(62 * 1_048_576, 50.0 * 1_048_576.0).unwrap_err(),
+            "The mixdown is 62 MB and the room has space for 50 MB: Export… saves it to a file instead."
+        );
+    }
+
+    #[gpui::test]
+    fn leaving_the_song_stops_its_export(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let of = ExportFor {
+            song: Arc::default(),
+            cycle: (1.0, 5.0),
+            loop_on: false,
+            dir: PathBuf::new(),
+            heard: Box::new(|_| Heard::default()),
+            bounce: true,
+            room: Box::new(|_| Ok(0.0)),
+        };
+        let pop = cx.new(|cx| ExportPopover::new(of, cx));
+        let cancel = pop.read_with(cx, |p, _| p.cancel.clone());
+        assert!(!cancel.load(Relaxed));
+        cx.update(|_| drop(pop));
+        cx.run_until_parked();
+        assert!(cancel.load(Relaxed));
+    }
 
     #[test]
     fn every_format_is_one_the_encoders_make() {

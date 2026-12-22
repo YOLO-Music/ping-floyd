@@ -10,8 +10,9 @@ use pf_core::jam::state::JamCmd;
 use pf_core::{ChannelVm, ChatVm, MessageVm};
 use pf_proto::{MsgId, Reply};
 
-use super::{JamView, LIT, btn, ibtn, u};
+use super::{JamView, btn, u};
 use crate::palette::pal;
+use crate::widgets::button::tool_btn;
 use crate::widgets::{MenuItem, TextInput};
 
 /// What fills the panel beside the tracks.
@@ -471,8 +472,14 @@ impl JamView {
                         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Song chat"))
                         .child(
                             div().flex().child(Self::bell_button(cx)).child(
-                                ibtn("jam-chat-x", "x", "Close the song chat", false, LIT)
-                                    .on_click(cx.listener(|s, _, window, cx| s.toggle_chat(window, cx))),
+                                tool_btn(
+                                    "jam-chat-x",
+                                    "x",
+                                    "Close the song chat",
+                                    false,
+                                    crate::palette::pal().accent,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| s.toggle_chat(window, cx))),
                             ),
                         ),
                 )
@@ -511,7 +518,7 @@ impl JamView {
             (u, 0) => format!("Song chat, {u} unread"),
             (u, m) => format!("Song chat, {u} unread, {m} mention you"),
         };
-        ibtn("jam-chat", "message-square", &tip, on, LIT)
+        tool_btn("jam-chat", "message-square", &tip, on, crate::palette::pal().accent)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .when(unread > 0 && !on, |d| {
                 d.child(
@@ -546,10 +553,8 @@ impl JamView {
         let who = self.vm.voices.get(&id).map(|v| v.join(", ")).filter(|w| !w.is_empty());
         let tip = who.map_or_else(|| label.clone(), |w| format!("{label}: {w}"));
         Some(
-            btn("jam-voice", label, &tip)
-                .flex_none()
-                .aria_toggled(if mine { Toggled::True } else { Toggled::False })
-                .when(mine, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
+            super::chip("jam-voice", tip, mine, pal().accent, 26.)
+                .child(label)
                 .on_click(cx.listener(move |s, _, _, cx| {
                     let to = if s.vm.voice.as_deref() == Some(id.as_str()) {
                         None
@@ -633,7 +638,14 @@ impl JamView {
 
     /// The bell for a panel's head.
     pub(super) fn bell_button(cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        ibtn("jam-bell", "bell", "Notifications for this song", false, LIT).on_click(cx.listener(|_, _, _, cx| {
+        tool_btn(
+            "jam-bell",
+            "bell",
+            "Notifications for this song",
+            false,
+            crate::palette::pal().accent,
+        )
+        .on_click(cx.listener(|_, _, _, cx| {
             cx.emit(SongBell);
         }))
     }

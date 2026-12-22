@@ -1,0 +1,112 @@
+//! The app's buttons: the main action, the quiet one, their small size, and the icon buttons.
+use gpui::{InteractiveElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled, div, rgb};
+
+use super::a11y::focus_ring;
+use super::icon;
+use super::lamp::lamp_look;
+use crate::mixer::look;
+use crate::palette::{RED, away_from, current as pal};
+
+/// A labelled button a screen reader can find and press.
+pub fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    focus_ring(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .focusable()
+            .tab_stop(true)
+            .px_3()
+            .py_1()
+            .rounded(gpui::rems(6. / 16.))
+            .text_color(rgb(pal().on_accent)),
+    )
+    .child(label)
+    .cursor_pointer()
+    .bg(rgb(pal().accent))
+    .hover(|s| s.bg(rgb(away_from(pal().accent, pal().on_accent, 0.12))))
+    .active(|s| s.bg(rgb(away_from(pal().accent, pal().on_accent, 0.22))))
+}
+
+/// A button that is not the main action.
+pub fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    let label = label.into();
+    focus_ring(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .focusable()
+            .tab_stop(true)
+            .px_3()
+            .py_1()
+            .rounded(gpui::rems(6. / 16.))
+            .text_color(rgb(pal().text)),
+    )
+    .child(label)
+    .cursor_pointer()
+    .bg(rgb(pal().row))
+    .hover(|s| s.bg(rgb(away_from(pal().row, pal().text, 0.1))))
+    .active(|s| s.bg(rgb(away_from(pal().row, pal().text, 0.2))))
+}
+
+/// The small size of `button` and `quiet`, for toolbar rows: `small(quiet(..))`.
+pub fn small<E: Styled>(e: E) -> E {
+    e.h(gpui::rems(22. / 16.))
+        .px_2()
+        .py_0()
+        .flex()
+        .items_center()
+        .text_size(gpui::rems(11. / 16.))
+}
+
+/// A toolbar's icon button: the lamp's face with an icon, lit in `lit` while `on`. `label` is its name.
+pub fn tool_btn(
+    id: impl Into<gpui::ElementId>,
+    name: &'static str,
+    label: &str,
+    on: bool,
+    lit: u32,
+) -> gpui::Stateful<gpui::Div> {
+    let ink = if on { look::lamp_text(lit) } else { pal().text };
+    let b = focus_ring(div().id(id))
+        .role(Role::Button)
+        .aria_label(gpui::SharedString::from(label.to_owned()))
+        .focusable()
+        .tab_stop(true);
+    lamp_look(b, on, lit)
+        .flex_none()
+        .w(gpui::rems(30. / 16.))
+        .h(gpui::rems(26. / 16.))
+        .child(icon(name, 16., rgb(ink)))
+}
+
+/// A small square icon button (a Lucide icon; its label is the name a screen reader reads). Pressed (Mute, Deafen) draws
+/// it red, as today's `.call-btn[aria-pressed]`.
+pub fn icon_btn(
+    id: &'static str,
+    name: &'static str,
+    label: &'static str,
+    pressed: Option<bool>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = pal();
+    let color = if pressed == Some(true) { RED } else { p.muted };
+    let mut b = focus_ring(div().id(id))
+        .role(Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .size(gpui::rems(32. / 16.))
+        .flex_none()
+        .rounded(gpui::rems(6. / 16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(rgb(p.row)))
+        .child(icon(name, 20., rgb(color)));
+    if let Some(on) = pressed {
+        b = b.aria_toggled(on.into());
+    }
+    b
+}
