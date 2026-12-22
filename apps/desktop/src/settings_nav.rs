@@ -64,7 +64,7 @@ impl Section {
             Self::App => "App",
             Self::Room => "Name and picture",
             Self::Channels => "Channels",
-            Self::Emoji => "Room emoji",
+            Self::Emoji => "Emoji and stickers",
             Self::Magic => "Magic words",
             Self::Storage => "Jam storage",
             Self::People => "Admins and bans",

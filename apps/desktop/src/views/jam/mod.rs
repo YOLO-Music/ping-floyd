@@ -39,7 +39,7 @@ mod labels;
 mod menus;
 mod paint;
 mod pointer;
-mod questions;
+pub mod questions;
 mod region_bar;
 mod render;
 mod song_list;
@@ -312,8 +312,7 @@ pub struct JamView {
     /// The ⚙ row, while open.
     bars: Option<lcd::Bars>,
     /// The song's or a track's name being typed, and its box.
-    naming: Option<track::Naming>,
-    name_input: Entity<crate::widgets::TextInput>,
+    naming: Option<(track::Naming, crate::widgets::rename::Rename)>,
     side: side::Side,
     /// A bar to go to once the song opened by a link has its document.
     go_bar: Option<u32>,
@@ -462,7 +461,6 @@ impl JamView {
             lcd: lcd::Lcd::new(cx),
             bars: None,
             naming: None,
-            name_input: track::name_input(cx),
             side: side::Side::None,
             go_bar: None,
             link_song: None,

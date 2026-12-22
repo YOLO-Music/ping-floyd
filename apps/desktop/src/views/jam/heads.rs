@@ -1,6 +1,7 @@
 //! The track headers at the timeline's left.
 use super::bar::chip;
 use super::dragging::drop_index;
+use super::groups::group_mark;
 use super::model::{RULER_H, Row, Song, mute_op, pan_op, pan_text, volume_db, volume_op};
 use super::status::phase;
 use super::{INK, JamView, color_of, model, u, un};
@@ -36,6 +37,21 @@ pub(super) fn slots(rows: &[Row], lifted: Option<(usize, f32, f32)>) -> Vec<f32>
     }
     out[f] = py - g;
     out
+}
+
+/// The number beside a volume fader in the track heads.
+pub(super) fn db_value(db: f64) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(u(32.))
+        .text_right()
+        .text_size(u(11.))
+        .text_color(rgb(pal().muted))
+        .child(if db <= -59.9 {
+            "−∞".to_owned()
+        } else {
+            format!("{db:+.1}").replace('-', "−")
+        })
 }
 
 impl JamView {
@@ -192,17 +208,7 @@ impl JamView {
                 )))
                 .when(ro, |d| d.opacity(0.5))
             };
-            let value = div()
-                .flex_none()
-                .w(u(32.))
-                .text_right()
-                .text_size(u(11.))
-                .text_color(rgb(pal().muted))
-                .child(if db <= -59.9 {
-                    "−∞".to_owned()
-                } else {
-                    format!("{db:+.1}").replace('-', "−")
-                });
+            let value = db_value(db);
             let ring = self.xfer.busy.contains(&i).then(|| {
                 div()
                     .id(("jam-busy", i))
@@ -370,6 +376,7 @@ impl JamView {
                     .border_b_1()
                     .border_color(rgb(pal().row))
                     .bg(rgb(if up { pal().row } else { pal().panel }))
+                    .children(s.group_at(i).map(|k| group_mark(s.groups[k].hex())))
                     // opaque: a tint would let the column under it through
                     .when(picked && !up, |d| {
                         d.bg(rgb(crate::mixer::look::mix(pal().panel, pal().accent, 0.16)))

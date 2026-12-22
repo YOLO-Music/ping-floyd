@@ -36,11 +36,11 @@ const WRONG_COST: u32 = 10;
 pub const WRITES_FULL: &str =
     "Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.";
 /// Messages that may write, each one of the sender's budget (worker.ts WRITES), bar FREE's `t:do`.
-const WRITES: [&str; 15] = [
-    "chat", "forward", "react", "edit", "delete", "pin", "vote", "avatar", "profile", "event", "board", "emoji", "jam",
-    "admin", "read",
+const WRITES: [&str; 16] = [
+    "chat", "forward", "react", "edit", "delete", "pin", "vote", "avatar", "profile", "event", "board", "emoji",
+    "sticker", "jam", "admin", "read",
 ];
-const FREE: [&str; 4] = ["jam:open", "admin:kick", "admin:ban", "admin:disconnect"];
+const FREE: [&str; 5] = ["sticker:get", "jam:open", "admin:kick", "admin:ban", "admin:disconnect"];
 
 /// The wire gate: every outgoing message is a `pf-proto` `ServerMsg`, so a message the proto doesn't know never leaves.
 fn wire(v: &Value) -> Option<String> {
@@ -139,6 +139,8 @@ pub struct Room {
     topics: chat::Obj,
     board: Vec<Value>,
     emoji: Vec<Value>,
+    /// Room stickers (#623): name and data: URL.
+    stickers: Vec<(String, String)>,
     /// The room's display name and picture (#621, #622); empty: unset.
     title: String,
     icon: String,
@@ -189,6 +191,7 @@ impl Room {
             topics: chat::Obj::new(),
             board: vec![],
             emoji: vec![],
+            stickers: vec![],
             title: String::new(),
             icon: String::new(),
             events: vec![],
@@ -243,6 +246,12 @@ impl Room {
             .unwrap_or_default()
             .iter()
             .filter_map(emoji_of)
+            .collect();
+        self.stickers = take(l, "!stickers")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(sticker_of)
             .collect();
         let msg = json!({"name": take(l, "!roomName"), "pic": take(l, "!roomPic")});
         self.title = room_name_change(&msg).unwrap_or_default();
@@ -306,6 +315,13 @@ impl Room {
         o.insert("!topics".into(), Value::Object(self.topics.clone()));
         o.insert("!board".into(), json!(self.board));
         o.insert("!emoji".into(), json!(self.emoji));
+        // shortcut: up to 10 MB of pictures serialised with every save; a table of their own if saving ever lags
+        let stickers: Vec<Value> = self
+            .stickers
+            .iter()
+            .map(|(name, pic)| json!({"name": name, "pic": pic}))
+            .collect();
+        o.insert("!stickers".into(), json!(stickers));
         o.insert("!jam".into(), json!(self.jams));
         o.insert("!roomName".into(), json!(self.title));
         o.insert("!roomPic".into(), json!(self.icon));
@@ -456,6 +472,7 @@ mod join;
 mod messages;
 mod moderation;
 mod sockets;
+mod stickers;
 use history::history_obj;
 use messages::out_of_voice;
 

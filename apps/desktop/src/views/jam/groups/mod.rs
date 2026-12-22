@@ -17,6 +17,7 @@ use super::track::{COLOR_NAMES, Naming};
 use super::{COLORS, JamView};
 use crate::widgets::MenuItem;
 
+pub(super) use head::group_mark;
 pub(super) use paint::paint_groups;
 
 /// A group header being dragged: `y` the pointer in the tracks, `grab` down the header.

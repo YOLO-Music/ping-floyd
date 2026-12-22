@@ -206,9 +206,18 @@ impl Render for JamView {
                 cx.notify();
             }))
             .child(
-                canvas(|_, _, _| (), move |b, (), window, _| paint(b, &p, window))
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    |_, _, _| (),
+                    move |b, (), window, cx| {
+                        // the bar is laid out by the width painted last: a new one needs one more frame
+                        if p.bounds.get().size.width != b.size.width {
+                            window.defer(cx, |w, _| w.refresh());
+                        }
+                        paint(b, &p, window);
+                    },
+                )
+                .absolute()
+                .size_full(),
             )
             .children(self.render_labels(&shown, &rows, cx))
             .children(self.render_pins(&shown, &rows, &p_tops, cx))
@@ -400,6 +409,9 @@ impl JamView {
                 if s.naming.take().is_some() {
                     window.focus(&s.focus, cx);
                     return cx.notify();
+                }
+                if s.compose_cancel(cx) {
+                    return;
                 }
                 // one thing a press: a drag, a mark, a question, Export, then the selection
                 if s.reorder.take().is_none()

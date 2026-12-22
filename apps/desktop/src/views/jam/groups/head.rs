@@ -5,6 +5,7 @@ use gpui::{
 };
 
 use super::super::bar::chip;
+use super::super::heads::db_value;
 use super::super::model::{RULER_H, Song, volume_db};
 use super::super::track::Naming;
 use super::super::{JamView, u};
@@ -90,9 +91,7 @@ impl JamView {
                 .child(mark)
                 .on_click(cx.listener(move |s, _, _, cx| s.toggle_fold(&id, cx)))
         };
-        let name = if self.naming == Some(Naming::Group(gid.clone())) {
-            self.name_box(cx)
-        } else {
+        let name = self.name_box(&Naming::Group(gid.clone())).unwrap_or_else(|| {
             let (id, now) = (gid.clone(), g.name.clone());
             div()
                 .id(SharedString::from(format!("jam-group-name-{key}")))
@@ -107,7 +106,7 @@ impl JamView {
                     }
                 }))
                 .into_any_element()
-        };
+        });
         let small = |d: gpui::Stateful<gpui::Div>| d.flex_none().w(u(22.)).h(u(20.));
         let muted = !members.is_empty() && members.iter().all(|t| t.mute);
         let solo = !g.tracks.is_empty() && g.tracks.iter().all(|t| self.solo.contains(&t.to_string()));
@@ -188,7 +187,13 @@ impl JamView {
             .h(u(22.))
             .child(fold)
             .child(div().flex_1().min_w(u(0.)).flex().child(name));
-        let controls = line().h(u(22.)).child(m).child(so).child(r).child(fader);
+        let controls = line()
+            .h(u(22.))
+            .child(m)
+            .child(so)
+            .child(r)
+            .child(fader)
+            .child(db_value(db));
         let body = div()
             .flex()
             .flex_col()
@@ -220,9 +225,15 @@ impl JamView {
                     s.group_menu(&id, e.position, w, cx);
                 }),
             )
+            .child(group_mark(g.hex()))
             .children(grip)
             .child(div().flex_none().w(u(5.)).h_full().bg(rgb(g.hex())))
             .child(body.flex_1().min_w(u(0.)).h_full())
             .into_any_element()
     }
+}
+
+/// The bar down the left edge of a group's header and of each member's, so where the group ends shows.
+pub(in crate::views::jam) fn group_mark(hex: u32) -> gpui::Div {
+    div().absolute().left_0().top_0().bottom_0().w(u(4.)).bg(rgb(hex))
 }

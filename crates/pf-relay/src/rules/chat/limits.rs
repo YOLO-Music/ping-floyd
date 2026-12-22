@@ -18,6 +18,7 @@ pub(super) const fn lim(n: usize, ms: u64, error: &'static str) -> Limit {
 pub const LIM_MESSAGE: Limit = lim(10, 2000, "Slow down: too many messages at once.");
 pub const LIM_RENAME: Limit = lim(1, 5000, "Wait a few seconds before changing your name again.");
 pub const LIM_CHANGE: Limit = lim(10, 2000, "Slow down: too many changes at once.");
+pub const LIM_STICKER_GET: Limit = lim(120, 60_000, ""); // sticker pictures out (#623); over it, dropped
 pub const LIM_EMOJI: Limit = lim(5, 10_000, "Slow down: too many emoji changes at once.");
 pub const LIM_STATE: Limit = lim(30, 10_000, "Slow down: too many changes at once.");
 pub const LIM_OPEN: Limit = lim(10, 60_000, "too many");

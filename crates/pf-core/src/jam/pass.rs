@@ -518,9 +518,13 @@ pub struct FileRef {
 /// A song's dry takes uploaded to the room (#476), each with its key. `files_of` leaves them out: they download only when
 /// someone asks for one (Mix: Dry).
 pub fn uploaded_dry(song: &Value) -> Vec<(String, FileRef)> {
-    let clips = super::rules::clips_of(song);
-    clips
-        .flat_map(|c| std::iter::once(c).chain(list(c, "lanes")))
+    super::rules::clips_of(song).flat_map(dry_files).collect()
+}
+
+/// The uploaded dry takes clip `c` names (its own and its lanes'), each with its key.
+pub fn dry_files(c: &Value) -> Vec<(String, FileRef)> {
+    std::iter::once(c)
+        .chain(list(c, "lanes"))
         .filter_map(|x| {
             let d = get(x, "dry")?;
             Some((
