@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use fancy_regex::Regex;
 
-use crate::helpers::jsre;
+use crate::jsre;
 
 /// A formatting kind: inline (wrapped in marks) or a line's (a mark at its start).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

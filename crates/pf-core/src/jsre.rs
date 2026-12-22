@@ -2,6 +2,9 @@
 //! JS line terminators, and `[\s\S]` is any character. Lookarounds work as in JS; flags `i` and `m` are honoured.
 //! shortcut: `(?i)` folds Unicode (ſ matches s, K matches k) where JS without the `u` flag doesn't; only chat text with those letters.
 
+// A port of today's TypeScript, kept close to it so the fixtures match bit for bit.
+#![allow(clippy::format_push_string)]
+
 use fancy_regex::Regex;
 
 const WS: &str = r"\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";

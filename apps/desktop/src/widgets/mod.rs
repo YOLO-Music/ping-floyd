@@ -9,6 +9,7 @@ pub mod fader;
 pub mod a11y;
 pub mod button;
 pub mod icons;
+pub mod keybind;
 pub mod lamp;
 mod list;
 mod menu;

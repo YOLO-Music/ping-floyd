@@ -101,7 +101,7 @@ const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin', 'v
 // pins(): how many messages of the channel are pinned (only asked when pinning). custom: the room emoji's names.
 // baby: babyTalk's { names, ee } for an edit while the room's /babytalk is on, else false
 function messageChange(m, msg, me, pins: () => number, custom: string[], baby: any = false) {
-  if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
+  if (!m || m.deleted || m.system || m.channel !== msg.channel) return { error: 'That message is gone.' }; // a system line is nobody's (#637)
   if (msg.t === 'react') {
     if (!reactionOk(msg.emoji) && !roomReaction(msg.emoji, custom)) return { error: 'Unknown reaction.' };
     // keyed by name: member ids change every join (names are free text, fine among friends)
@@ -229,7 +229,7 @@ const dmEntry = (msg, me, to) =>
 // sender serves it); a DM, never stored, carries the riff's text only. `to`: a channel name, or the DM's member.
 // { entry } or { error }.
 function forwardEntry(m, me, to, now = Date.now()) {
-  if (!m || m.deleted) return { error: 'That message is gone.' };
+  if (!m || m.deleted || m.system) return { error: 'That message is gone.' };
   if (/\[file:[\w-]+\]/.test(m.text)) return { error: "Files can't be forwarded." };
   const fwd = m.fwd ?? { name: m.name, channel: m.channel, ts: m.ts };
   if (typeof to !== 'string') {
@@ -635,6 +635,7 @@ const searchSpec = (msg) => {
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif)/i;
 const searchMatch = (s, e) =>
   !e.deleted &&
+  !e.system &&
   typeof e.text === 'string' &&
   (!s.q || e.text.toLowerCase().includes(s.q.toLowerCase())) &&
   (!s.from || e.name?.toLowerCase() === s.from.toLowerCase()) &&
@@ -678,6 +679,7 @@ export { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searc
 // The room's own storage (no Drive), the owner's defaults (pending their answer: change them here): FILE_MAX a file,
 // ROOM_MAX a room (the free plan has 5 GB of Durable Object storage for the whole account), MEMBER_MAX per name, per room.
 const JAM: Record<string, any> = {
+  VOICE_GAP_MS: 10 * 60000, // one "started jamming" line a song (#637); apps ration their alert the same (pf-proto)
   FILE_MAX: 50 * 2 ** 20,
   ROOM_MAX: 200 * 2 ** 20,
   MEMBER_MAX: 100 * 2 ** 20,
@@ -1573,7 +1575,8 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { 
     folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }), ...(up.dry && { dry: up.dry }) }, pieces);
   // a clip of its own instead (the folder went, is full, or the take missed it): the take cap, as its ticket was never counted against it
   if (!retake && up.into !== undefined && clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
-  if (retake) return { song: withNotes(song, { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) }) };
+  // take: room-core.ts jamDone says so in the song's chat
+  if (retake) return { take: true, song: withNotes(song, { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) }) };
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);
   const clip = {
@@ -1593,7 +1596,7 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { 
   };
   const t = { ...track, clips: [...track.clips, clip] };
   const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];
-  return { song: { ...song, next, changed: now, tracks } };
+  return { take: true, song: { ...song, next, changed: now, tracks } };
 }
 // A move's bytes are on the Drive as file (jamChange's move upload): { song } with every clip and lane that plays the
 // stored blob (a split's parts, a take folder's retake) swapped to the file (drive: true, places kept) and freed: [the stored blob]

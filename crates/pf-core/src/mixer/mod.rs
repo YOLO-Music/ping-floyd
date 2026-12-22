@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, watch};
 
-use crate::helpers::presets::{Json, input_of};
 use crate::platform::{MaybeSend, Storage};
+use crate::presets::{Json, input_of};
 use crate::vm::Revised;
 
 pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};

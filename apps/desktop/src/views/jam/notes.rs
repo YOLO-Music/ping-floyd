@@ -11,7 +11,7 @@ use pf_core::Command;
 use pf_core::jam::state::JamCmd;
 use serde_json::{Value, json};
 
-use super::keys::{Enter, PlayStop};
+use super::keymap::{self, Do};
 use super::members::u_px;
 use super::model::{Marker, Note, Row, Song};
 use super::side::Side;
@@ -560,8 +560,12 @@ impl JamView {
                     .px_2()
                     .pb_1()
                     .child(
-                        btn("jam-add-marker", "+ Marker (M)", "Add a marker at the playhead")
-                            .on_click(cx.listener(|s, _, _, cx| s.add_marker(cx))),
+                        btn(
+                            "jam-add-marker",
+                            super::keymap::tip(cx, "+ Marker", Do::Marker),
+                            "Add a marker at the playhead",
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.add_marker(cx))),
                     )
                     .child(
                         btn(
@@ -756,6 +760,16 @@ impl JamView {
                     .id(format!("jam-flag-n{i}"))
                     .debug_selector(move || format!("jam-flag-n{i}"))
                     .role(Role::Button)
+                    .focusable()
+                    .tab_stop(true)
+                    // Enter and Space (the mouse's press is below)
+                    .on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| {
+                        if e.is_keyboard() {
+                            s.side = Side::Notes;
+                            cx.notify();
+                        }
+                    }))
+                    .focus_visible(|d| d.shadow(vec![crate::mixer::look::ring()]))
                     .aria_label(SharedString::from(format!(
                         "Note by {} at bar {}",
                         n.by,
@@ -871,12 +885,6 @@ impl JamView {
             })
             .collect();
         let first = of[0];
-        // Enter and Space are the room's keys (start, play): on a focused pin they open it, as on a lane head
-        let key_open = {
-            let ids = ids.clone();
-            move |s: &mut Self, w: &mut Window, cx: &mut Context<Self>| s.pin_pressed(&ids, w.mouse_position(), w, cx)
-        };
-        let space_open = key_open.clone();
         focus_ring(div().id(format!("jam-pin-n{first}")))
             .debug_selector(move || format!("jam-pin-n{first}"))
             .role(Role::Button)
@@ -907,8 +915,6 @@ impl JamView {
                     cx.stop_propagation();
                 }),
             )
-            .on_action(cx.listener(move |s, _: &Enter, w, cx| key_open(s, w, cx)))
-            .on_action(cx.listener(move |s, _: &PlayStop, w, cx| space_open(s, w, cx)))
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 // a drag that moved is sent by the mouse-up after this
                 if s.note_drag.as_ref().is_some_and(|d| d.2) {
@@ -1024,8 +1030,11 @@ impl JamView {
                         ),
                         MenuItem::new("Zoom in", act(|s, _, cx| s.zoom(1.5, cx))),
                         MenuItem::new("Zoom out", act(|s, _, cx| s.zoom(1.0 / 1.5, cx))),
-                        MenuItem::new("Zoom to fit", act(|s, _, cx| s.fit(cx))).hint("Z"),
+                        MenuItem::new("Zoom to fit", act(|s, _, cx| s.fit(cx))).hint(keymap::hint(cx, Do::Fit)),
                     ]);
+                }
+                if compact {
+                    items.push(MenuItem::new("Keys…", act(JamView::toggle_keys)).hint(keymap::hint(cx, Do::KeyMap)));
                 }
                 if !wide {
                     let open = s

@@ -288,6 +288,10 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nonce: Option<String>,
     },
+    /// A new system line in a song's chat (#637): never a `chat`, so older apps ignore it.
+    System {
+        msg: ChatMessage,
+    },
     /// A stored message changed (reaction, edit, tombstone, pin, vote, a chat file's copy).
     Update {
         msg: ChatMessage,

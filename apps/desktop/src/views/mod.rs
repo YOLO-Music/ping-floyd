@@ -692,7 +692,11 @@ impl Shell {
             pane: Pane::Chat,
             started: w.started,
             bench_log: w.bench_log,
-            keys: crate::keys::Keys::load(&w.settings),
+            keys: {
+                let keys = crate::keys::Keys::load(&w.settings);
+                jam::keymap::load(&w.settings, &keys, cx);
+                keys
+            },
             hot: shortcuts::Hot::default(),
             ingame: ingame::IngameUi::default(),
             settings: w.settings.clone(),

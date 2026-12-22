@@ -5,7 +5,7 @@ import { LIMITS, limited, isTyping, ringOf, togetherOf, isJamVoice, plain, searc
 import { micOf, sameMic, statusOf, clipNotice, nameFrom, renameError } from './rules.ts'; // roster state
 import { CHANNELS, VOICE_CHANNELS, voiceOf, clickBack, dmEntry, forwardEntry, nonceOf, avatarOf, profileOf } from './rules.ts'; // voice, DMs, people
 import { isChat, chatEntry, shown, magicFx, babySeedOf, isMessageChange, messageChange, searchSpec, readsOf, newerReads, str } from './rules.ts'; // chat
-import { historyFor, jamShown, jamSongFor, jamList } from './rules.ts'; // the jam room
+import { historyFor, jamShown, jamSongFor, jamList, JAM } from './rules.ts'; // the jam room
 import { joinName, topicsOf } from './rules.ts'; // joins
 import { adminError, roomNameChange, roomPicChange, boardChange, emojiChange, eventChange, eventsFor, topicChange, channelChange, eeChange, magicOf, magicChange, openNotice, babySeed, babyNotice } from './rules.ts'; // stored room settings
 
@@ -121,6 +121,14 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     const { entry: e, done } = port.chat.add(entry);
     const out = { t: 'chat', msg: shown(e), ...(fx.length && { fx }) };
     for (const m of port.members()) port.send(m, m.id === from?.id ? { ...out, ...tag } : out);
+    return done;
+  }
+  // A jam event as a small line in the song's chat (#637). Its own frame (and jamChat's system), never a chat one: an
+  // app from before it ignores both, so it counts and notifies nothing there. from: the parser's; nobody owns the line
+  const LINES = { voice: 'started jamming', take: 'added a take', song: 'made this song' };
+  function jamLine(me: { id: number; name: string }, song: string, system: keyof typeof LINES) {
+    const { entry, done } = port.chat.add({ channel: `jam:${song}`, from: me.id, name: me.name, text: `${me.name} ${LINES[system]}`, ts: Date.now(), system });
+    all({ t: 'system', msg: shown(entry) });
     return done;
   }
   // a ration the member's exempt from when port.exempt says so (the host's own app); per address unless a key is given
@@ -262,7 +270,11 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
         port.send(moved, { t: 'moved' });
       }
       port.roster(voice ? moved?.id : me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
-      if (voice && !was) return port.voiced?.(me);
+      // said once per 10 minutes a song, read from its chat: a room server that slept still knows
+      const said = () => port.chat.last(voice as string).some((m) => m.system === 'voice' && Date.now() - m.ts < JAM.VOICE_GAP_MS);
+      const done = isJamVoice(voice) && voice !== was && !said() ? jamLine(me, (voice as string).slice(4), 'voice') : undefined;
+      if (voice && !was) return done ? Promise.all([done, port.voiced?.(me)]).then(() => {}) : port.voiced?.(me);
+      return done;
     },
     // each picture or profile change is a write and goes to everyone; a member's first profile is free
     avatar(me, msg) {
@@ -366,8 +378,10 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
         if (song && limit('open', me, LIMITS.open, me.id))
           port.send(me, { t: 'jamChat', channel: c, rationed: true }); // the app keeps what it has
         else if (song) {
-          const { history, mine } = historyFor({ [c]: port.chat.last(c) }, me);
-          port.send(me, { t: 'jamChat', channel: c, msgs: history[c], mine });
+          const last = port.chat.last(c),
+            system = last.filter((m) => m.system).map(shown);
+          const { history, mine } = historyFor({ [c]: last.filter((m) => !m.system) }, me);
+          port.send(me, { t: 'jamChat', channel: c, msgs: history[c], mine, ...(system.length && { system }) });
         }
         return port.send(me, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
       }
@@ -494,7 +508,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
   // A jam change stored, then everyone told: the song (each their own mine) or that it's gone, then the list. A deleted
   // song's jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list).
   // me: who made it (an upload's: its ticket's, who may have left since)
-  async function jamDone(change: any, me: { id: number }, created?: boolean, req?: number) {
+  async function jamDone(change: any, me: { id: number; name: string }, created?: boolean, req?: number) {
     const saved = port.jam.save(change);
     const { song, removed } = change;
     const out = { t: 'jamSong', song: { id: removed, deleted: true }, from: me.id, ...(created && { created }) },
@@ -507,7 +521,9 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     const gone = removed ? port.members().filter((m) => m.voice === `jam:${removed}`) : [];
     for (const m of gone) port.update(m, OUT as Partial<M>);
     if (gone.length) port.roster();
+    const said = song && (created || change.take) ? jamLine(me, song.id, created ? 'song' : 'take') : undefined;
     await saved;
+    await said;
   }
   // ---------- join. Each server decides who gets in (bans, lockouts, the password or an invite, its join ration) and
   // gives the id and the resume secret; the core does what both do alike.

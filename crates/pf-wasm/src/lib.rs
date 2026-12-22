@@ -122,6 +122,7 @@ mod tests {
             mentions_me: true,
             file: None,
             riff: None,
+            system: false,
         };
         let v = to_value(&m).unwrap();
         assert_eq!((v["id"].as_u64(), v["delivery"].as_str()), (Some(4), Some("failed")));
