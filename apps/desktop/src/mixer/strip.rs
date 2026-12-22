@@ -1112,10 +1112,11 @@ impl MixerWindow {
                 None => d.name.clone(),
             };
             // which strips are on it already: the way to tell two alike apart
-            let used: String = (self.vm.strips.iter())
+            let used = (self.vm.strips.iter())
                 .filter(|o| o.id != id && o.source_id.as_deref() == Some(d.id.as_str()))
                 .map(|o| format!(" · Input {}", o.number))
-                .collect();
+                .collect::<Vec<_>>()
+                .concat();
             let t = this.clone();
             let device = d.id.clone();
             p = p.child(
