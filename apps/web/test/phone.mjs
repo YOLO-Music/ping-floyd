@@ -2932,6 +2932,11 @@ try {
     if (leave) await rejoin(a);
     check(`late mic: ${what}, it is stopped`, await stopped(a));
   }
+  await micSheet();
+  await pickMic(1); // back to Default, which a later check expects
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await a.tap('.tab:nth-child(2)');
   await b.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`);
   await b.until(`return !!$('.voice-card.picked .join-voice')`);
   await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
