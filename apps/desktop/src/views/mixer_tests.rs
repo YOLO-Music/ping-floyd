@@ -718,3 +718,57 @@ fn enter_in_the_scene_name_saves_the_mix(cx: &mut TestAppContext) {
         .any(|c| matches!(c, C::Scene(pf_core::SceneCommand::Save { name, .. }) if name == "Gig"));
     assert!(saved);
 }
+
+#[gpui::test]
+fn a_strip_with_plug_ins_asks_before_it_goes_a_name_is_kept_as_typed_and_a_long_error_stays_in_the_window(
+    cx: &mut TestAppContext,
+) {
+    let h = shell("mixer-asks", false, cx);
+    cx.update(super::bind_keys);
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let add = C::AddInput {
+        id: String::new(),
+        label: String::new(),
+        low_latency: false,
+    };
+    m.apply(add, &st);
+    let mut vm = m.vm();
+    let strip = vm.strips[1].id;
+    vm.strips[1].slots[0].name = Some("Fuzz".into());
+    vm.output_problem = Some("the driver said no. ".repeat(10));
+    let (_tx, rx) = watch::channel(vm);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    v.simulate_resize(gpui::size(gpui::px(940.), gpui::px(600.)));
+    v.run_until_parked();
+    let said = v.debug_bounds("problem-line").expect("the error has a line of its own");
+    assert!(said.right() <= gpui::px(940.), "{said:?}");
+    let mut got = move || -> Vec<C> {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|c| matches!(c, C::Remove(_) | C::Name { .. }))
+            .collect()
+    };
+    // with a plug-in it's asked first, and Keep keeps it
+    click(&mut v, "Remove input 2");
+    assert_eq!(got(), []);
+    click(&mut v, "remove-no");
+    assert_eq!(got(), []);
+    click(&mut v, "Remove input 2");
+    click(&mut v, "remove-yes");
+    assert_eq!(got(), [C::Remove(strip)]);
+    // the name goes as it's typed, so a click elsewhere loses nothing
+    click(&mut v, "name-0");
+    v.simulate_input("x");
+    v.run_until_parked();
+    assert!(matches!(got().as_slice(), [C::Name { name, .. }] if name.ends_with('x')));
+}

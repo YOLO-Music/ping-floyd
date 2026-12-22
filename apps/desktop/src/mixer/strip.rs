@@ -262,7 +262,7 @@ impl MixerWindow {
                     .opacity(0.)
                     .group_hover(gpui::SharedString::from(format!("strip-{}", id.0)), |s| s.opacity(1.))
                     .focus_visible(|s| s.opacity(1.).shadow(vec![look::ring()]))
-                    .on_click(sends(this, C::Remove(id))),
+                    .on_click(asks_remove(this, id)),
             );
         }
 
@@ -1233,7 +1233,7 @@ impl MixerWindow {
         if compact(window) && s.removable && !self.vm.taking {
             p = p.child(
                 chip(("remove-in", id.0), format!("Remove input {n}"), "Remove input".into())
-                    .on_click(sends(this, C::Remove(id))),
+                    .on_click(asks_remove(this, id)),
             );
         }
         p
@@ -1815,6 +1815,25 @@ fn level_bar(db: f64) -> gpui::Div {
         .overflow_hidden()
         .bg(rgb(look::well_color()))
         .child(div().h_full().w(gpui::relative(w)).bg(rgb(color)))
+}
+
+/// A strip's × (and its "Remove input"): asks first when the strip has plug-ins.
+fn asks_remove(
+    this: &WeakEntity<MixerWindow>,
+    id: pf_core::StripId,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static {
+    let this = this.clone();
+    move |_, _, cx| {
+        this.update(cx, |m, cx| {
+            if m.plug_ins(id) == 0 {
+                m.send(C::Remove(id));
+            } else {
+                m.removing = Some(id);
+                cx.notify();
+            }
+        })
+        .ok();
+    }
 }
 
 /// A processing-well slot: an LED and a value (mixer.js `.set-slot`).

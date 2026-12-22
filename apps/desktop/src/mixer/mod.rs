@@ -157,6 +157,9 @@ pub struct MixerWindow {
     /// Add app's chooser, while open: the running apps (empty while looking), or why there are none.
     apps: Option<Result<Vec<String>, String>>,
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
+    /// The strip with plug-ins whose removal waits for a yes.
+    pub(crate) removing: Option<StripId>,
+    asked_focus: gpui::FocusHandle,
     /// Rescan is running.
     scanning: bool,
     /// Get free effects: what it's doing or how it ended, on the picker's button.
@@ -413,6 +416,8 @@ impl MixerWindow {
             adding: false,
             apps: None,
             name: None,
+            removing: None,
+            asked_focus: cx.focus_handle(),
             scanning: false,
             fx_status: None,
             fx_busy: false,
@@ -1123,7 +1128,10 @@ impl Render for MixerWindow {
                 if e.keystroke.key == "escape" && cx.stop_active_drag(window) {
                     return; // the strip goes back where it was
                 }
-                if e.keystroke.key == "escape" && (m.open.is_some() || m.adding || m.scenes.is_some()) {
+                if e.keystroke.key == "escape"
+                    && (m.open.is_some() || m.adding || m.scenes.is_some() || m.removing.is_some())
+                {
+                    m.removing = None;
                     m.open = None;
                     m.scenes = None;
                     m.adding = false;
@@ -1201,10 +1209,65 @@ impl Render for MixerWindow {
             }))
             .child(crate::widgets::title_bar::title_bar("Mixer", window))
             .child(mixer)
+            .relative()
+            .children(self.ask_removing(cx))
     }
 }
 
 impl MixerWindow {
+    /// How many plug-ins strip `id` holds.
+    pub(crate) fn plug_ins(&self, id: StripId) -> usize {
+        let strip = self.vm.strips.iter().find(|s| s.id == id);
+        strip.map_or(0, |s| s.slots.iter().filter(|s| s.name.is_some()).count())
+    }
+
+    /// "Remove input 2 and its 3 plug-ins?", while that waits for a yes.
+    fn ask_removing(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let id = self.removing?;
+        let n = self.vm.strips.iter().find(|s| s.id == id)?.number;
+        let count = self.plug_ins(id);
+        let them = if count == 1 {
+            "its plug-in".to_owned()
+        } else {
+            format!("its {count} plug-ins")
+        };
+        let answer = move |m: &mut Self, yes: bool, cx: &mut Context<Self>| {
+            m.removing = None;
+            if yes {
+                m.send(MixerCommand::Remove(id));
+            }
+            cx.notify();
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(format!("Input {n} goes, with {them} and their settings."))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        crate::widgets::button::quiet("remove-no", "Keep it")
+                            .debug_selector(|| "remove-no".into())
+                            .on_click(cx.listener(move |m, _, _, cx| answer(m, false, cx))),
+                    )
+                    .child(
+                        crate::widgets::button::button("remove-yes", "Remove input")
+                            .debug_selector(|| "remove-yes".into())
+                            .on_click(cx.listener(move |m, _, _, cx| answer(m, true, cx))),
+                    ),
+            )
+            .into_any_element();
+        let this = cx.weak_entity();
+        let close = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |m, cx| answer(m, false, cx)).ok();
+        };
+        let title = format!("Remove input {n}?").into();
+        Some(crate::widgets::modal::modal(title, body, &self.asked_focus, close))
+    }
+
     /// The header: Inputs and Friends, Scenes and Rescan; under them, what's wrong, each on a line of its own.
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
