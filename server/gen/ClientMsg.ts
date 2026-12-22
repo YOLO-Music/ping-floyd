@@ -8,6 +8,7 @@ import type { Dm } from "./Dm";
 import type { DriveReq } from "./DriveReq";
 import type { EmojiReq } from "./EmojiReq";
 import type { EventReq } from "./EventReq";
+import type { JamDragAt } from "./JamDragAt";
 import type { JamReq } from "./JamReq";
 import type { Join } from "./Join";
 import type { MemberId } from "./MemberId";
@@ -18,6 +19,7 @@ import type { Presence } from "./Presence";
 import type { Profile } from "./Profile";
 import type { Search } from "./Search";
 import type { Signal } from "./Signal";
+import type { SongId } from "./SongId";
 import type { Src } from "./Src";
 import type { StickerReq } from "./StickerReq";
 
@@ -28,4 +30,4 @@ export type ClientMsg = { "t": "join" } & Join | { "t": "chat" } & Chat | { "t":
 /**
  * KLIPY stickers, not GIFs (#623).
  */
-stickers?: boolean, } | { "t": "preview", url: string, } | { "t": "grant", who: string, } | { "t": "link" } | { "t": "drive" } & DriveReq | { "t": "admin" } & AdminReq | { "t": "jam" } & JamReq;
+stickers?: boolean, } | { "t": "preview", url: string, } | { "t": "grant", who: string, } | { "t": "link" } | { "t": "drive" } & DriveReq | { "t": "admin" } & AdminReq | { "t": "jam" } & JamReq | { "t": "jamDrag", song: SongId, at: Array<JamDragAt>, };

@@ -2,6 +2,7 @@
 use super::dragging::ghost_row;
 use super::groups::paint_groups;
 use super::model::{CYCLE_H, Clip, Geo, LANE_H, MARK_H, NAME_H, PUNCH_H, RULER_H, Row, Song, peak_span, ticks};
+use super::others::Other;
 use super::xfer::Ghost;
 use super::{CYCLE, HEAD, INK, alpha, color_of, u, un};
 use crate::mixer::look::{light, mix};
@@ -39,6 +40,8 @@ pub(super) struct Paint {
     pub(super) bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) loading: BTreeMap<String, Option<f32>>,
     pub(super) ghosts: Vec<Ghost>,
+    /// What friends are dragging (#697), drawn under the regions.
+    pub(super) others: Vec<Other>,
     /// 0..1 round the ring and the shimmer.
     pub(super) phase: f32,
 }
@@ -119,6 +122,23 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     }
     let mut band = |(x, y, w, h): (f32, f32, f32, f32), c| q(a.r(x, y, w, h), c);
     paint_groups(&p.song, &p.rows, &g, |y| RULER_H + y - p.y0, &mut band);
+    for o in &p.others {
+        let (Some(r), Some(y)) = (p.rows.get(o.row), p.tops.get(o.row)) else {
+            continue;
+        };
+        let top = RULER_H + y - p.y0;
+        let (l, rr) = (g.x(o.start).max(0.0) as f32, g.x(o.end).min(g.width) as f32);
+        // none for a folded group's track: it has no row
+        if rr > l && r.h > 0. && top + r.h > RULER_H && top < h {
+            let top = top.max(RULER_H);
+            let height = RULER_H + y - p.y0 + r.base - 2. - top;
+            st.set((REGION_R.min((rr - l) / 2.), 0.));
+            q(a.r(l, top + 1., rr - l, height), alpha(o.color, 0.1));
+            st.set((REGION_R.min((rr - l) / 2.), 1.5));
+            q(a.r(l, top + 1., rr - l, height), alpha(o.color, 0.6));
+            st.set((0., 0.));
+        }
+    }
     // the lifted track is painted last, over the rows it passes
     let order = (0..p.song.tracks.len())
         .filter(|k| Some(*k) != p.lifted)
