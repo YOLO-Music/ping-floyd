@@ -298,6 +298,52 @@ fn every_strips_fader_and_foot_sit_at_the_same_height_whatever_it_says(cx: &mut 
 }
 
 #[gpui::test]
+fn every_strip_has_one_width_and_its_fader_at_the_same_place_in_it(cx: &mut TestAppContext) {
+    let h = shell("mixer-widths", false, cx);
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let add = C::AddInput {
+        id: String::new(),
+        label: String::new(),
+        low_latency: true,
+    };
+    m.apply(add, &st);
+    m.apply(C::AddDaw, &st); // it alone has the remove button and no track of its own to pick
+    let mut vm = m.vm();
+    vm.strips[1].name = "A very long name that would widen a strip which followed its content".into();
+    vm.strips[1].source = "Microphone (2- A Very Long Made-up Interface Name, Analogue 1 + 2)".into();
+    let (commands, _sent) = mpsc::unbounded_channel();
+    let (_vm, rx) = watch::channel(vm);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    for (w, height) in [(680., 520.), (940., 750.), (1400., 1000.)] {
+        v.simulate_resize(size(px(w), px(height)));
+        v.run_until_parked();
+        let mut b = |what: &'static str| v.debug_bounds(what).unwrap_or_else(|| panic!("no {what} at {w}"));
+        let first = (b("foot-0").size.width, b("fader-0").left() - b("foot-0").left());
+        for (foot, fader) in [("foot-1", "fader-1"), ("foot-2", "fader-2")] {
+            assert_eq!(
+                (b(foot).size.width, b(fader).left() - b(foot).left()),
+                first,
+                "{foot} at {w}"
+            );
+        }
+        let strip = px(crate::widgets::strip::WIDTH);
+        for whole in ["strip-song", "To call"] {
+            assert_eq!(b(whole).size.width, strip, "{whole} at {w}");
+        }
+    }
+}
+
+#[gpui::test]
 fn a_small_window_shows_the_rows_that_fit(cx: &mut TestAppContext) {
     let o = open("mixer-rows-fit", cx);
     let mixer = o.window(cx);
@@ -520,7 +566,7 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     m.apply(C::Devices(vec![mic("b", "Studio Mic")]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
-    assert!(v.debug_bounds("source-state-0: Pick your mic").is_some());
+    assert!(v.debug_bounds("source-0-state: Pick your mic").is_some());
     click(&mut v, "source-0");
     assert!(v.debug_bounds("Studio Mic, unplugged").is_some());
     // its button closes it: the press isn't also taken as one outside, which would open it again
@@ -533,7 +579,7 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     m.apply(C::Devices(vec![mic("w", "Webcam")]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
-    assert!(v.debug_bounds("source-state-0: Unplugged").is_some());
+    assert!(v.debug_bounds("source-0-state: Unplugged").is_some());
 
     // only speakers are left: still said
     let mut speakers = mic("s", "Speakers");
@@ -541,7 +587,7 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     m.apply(C::Devices(vec![speakers]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
-    assert!(v.debug_bounds("source-state-0: Unplugged").is_some());
+    assert!(v.debug_bounds("source-0-state: Unplugged").is_some());
     m.apply(C::Devices(vec![mic("w", "Webcam")]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
@@ -551,7 +597,7 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     m.apply(C::Taking(true), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
-    assert!(v.debug_bounds("source-locked-0").is_some());
+    assert!(v.debug_bounds("source-0-locked").is_some());
     assert!(v.debug_bounds("Input 1: use Webcam").is_none());
     click(&mut v, "source-0");
     assert!(v.debug_bounds("Input 1: use Webcam").is_none());
@@ -593,8 +639,8 @@ fn a_focused_row_of_the_device_list_never_turns_into_another_device(cx: &mut Tes
     let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
     let mut v = VisualTestContext::from_window(mixer.into(), cx);
     click(&mut v, "source-0");
-    v.simulate_keystrokes("tab tab"); // on Two
-    m.apply(C::Devices(vec![mic("a", "One"), mic("c", "Three")]), &st);
+    v.simulate_keystrokes("down down"); // the picked one, then by name: on Three
+    m.apply(C::Devices(vec![mic("a", "One"), mic("b", "Two")]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();
     v.simulate_keystrokes("enter");
@@ -635,7 +681,7 @@ fn during_a_take_the_mixers_inputs_are_off(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
     let mut v = VisualTestContext::from_window(mixer.into(), cx);
-    assert!(v.debug_bounds("devices-locked").is_some());
+    assert!(v.debug_bounds("source-0-locked").is_some());
     assert!(
         v.debug_bounds("Remove input 2").is_none(),
         "no × while its track records"
@@ -671,4 +717,58 @@ fn enter_in_the_scene_name_saves_the_mix(cx: &mut TestAppContext) {
     let saved = std::iter::from_fn(|| sent.try_recv().ok())
         .any(|c| matches!(c, C::Scene(pf_core::SceneCommand::Save { name, .. }) if name == "Gig"));
     assert!(saved);
+}
+
+#[gpui::test]
+fn a_strip_with_plug_ins_asks_before_it_goes_a_name_is_kept_as_typed_and_a_long_error_stays_in_the_window(
+    cx: &mut TestAppContext,
+) {
+    let h = shell("mixer-asks", false, cx);
+    cx.update(super::bind_keys);
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let add = C::AddInput {
+        id: String::new(),
+        label: String::new(),
+        low_latency: false,
+    };
+    m.apply(add, &st);
+    let mut vm = m.vm();
+    let strip = vm.strips[1].id;
+    vm.strips[1].slots[0].name = Some("Fuzz".into());
+    vm.output_problem = Some("the driver said no. ".repeat(10));
+    let (_tx, rx) = watch::channel(vm);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    v.simulate_resize(gpui::size(gpui::px(940.), gpui::px(600.)));
+    v.run_until_parked();
+    let said = v.debug_bounds("problem-line").expect("the error has a line of its own");
+    assert!(said.right() <= gpui::px(940.), "{said:?}");
+    let mut got = move || -> Vec<C> {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|c| matches!(c, C::Remove(_) | C::Name { .. }))
+            .collect()
+    };
+    // with a plug-in it's asked first, and Keep keeps it
+    click(&mut v, "Remove input 2");
+    assert_eq!(got(), []);
+    click(&mut v, "remove-no");
+    assert_eq!(got(), []);
+    click(&mut v, "Remove input 2");
+    click(&mut v, "remove-yes");
+    assert_eq!(got(), [C::Remove(strip)]);
+    // the name goes as it's typed, so a click elsewhere loses nothing
+    click(&mut v, "name-0");
+    v.simulate_input("x");
+    v.run_until_parked();
+    assert!(matches!(got().as_slice(), [C::Name { name, .. }] if name.ends_with('x')));
 }

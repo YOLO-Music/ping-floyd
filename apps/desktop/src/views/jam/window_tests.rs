@@ -1617,4 +1617,55 @@ mod key_map {
         });
         assert!(found);
     }
+
+    /// A choice that can't be written is said, and the file is left as it is.
+    #[gpui::test]
+    fn a_key_that_cant_be_saved_is_said(cx: &mut TestAppContext) {
+        let (_h, mut v) = room("jam-keys-unsaved", cx);
+        let dir = std::env::temp_dir().join(format!("pf-jamkeys-ro-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("jamkeys.json")).unwrap(); // a folder where the file goes
+        v.update(|_, cx| {
+            keymap::load(&dir, &crate::keys::Keys::default(), cx);
+            let said = keymap::assign(cx, Do::Play, "P");
+            assert!(said.starts_with("Couldn't save"), "{said}");
+            assert_eq!(keymap::hint(cx, Do::Play), "P", "used until the app closes");
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A slider has nothing to press, so Space plays with Tab on it too.
+    #[gpui::test]
+    fn space_plays_with_tab_on_a_slider(cx: &mut TestAppContext) {
+        let (h, mut v) = room("jam-keys-slider", cx);
+        let on_slider = (1..60).any(|_| {
+            v.simulate_keystrokes("shift-tab");
+            draw(&mut v);
+            v.update(|w, _| w.context_stack().iter().any(|c| c.contains("Slider")))
+        });
+        assert!(on_slider);
+        hit(&mut v, "space");
+        assert!(jam(&h, &mut v, |j, _, _| j.transport.playing()));
+    }
+
+    /// The ruler's marker flags are a Tab stop, and Enter goes to the marker.
+    #[gpui::test]
+    fn a_marker_flag_jumps_by_keyboard(cx: &mut TestAppContext) {
+        let found = (1..60).any(|n| {
+            let (h, mut v) = room("jam-keys-marker", cx);
+            let mut vm = open(&lanes());
+            vm.open.as_mut().unwrap().song = Some(Arc::new(json!({ "id": "s1", "name": "Blue", "bpm": 120,
+                "tracks": lanes(), "markers": [{ "id": 7, "at": 8, "name": "Chorus" }] })));
+            h.window
+                .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+                .unwrap();
+            draw(&mut v);
+            for _ in 0..n {
+                v.simulate_keystrokes("shift-tab");
+                draw(&mut v);
+            }
+            hit(&mut v, "enter");
+            (jam(&h, &mut v, |j, _, _| j.now()) - 192_000.).abs() < 1.
+        });
+        assert!(found);
+    }
 }

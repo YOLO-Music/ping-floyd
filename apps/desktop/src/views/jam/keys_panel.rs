@@ -237,7 +237,8 @@ impl JamView {
                     ask = format!("{shown} is “{app}” in the app. In a song it would do “{words}” instead. Use it?");
                 }
                 if ask.is_empty() {
-                    keymap::assign(cx, d, &acc);
+                    let said = keymap::assign(cx, d, &acc);
+                    ui.note = said;
                 } else {
                     ui.ask = Some((Change::Set(d, acc), ask));
                 }
@@ -259,7 +260,7 @@ impl JamView {
         (ui.waiting, ui.ask) = (None, None);
         ui.note.clear();
         if others.is_empty() {
-            keymap::reset(cx, d);
+            ui.note = keymap::reset(cx, d);
         } else {
             let ask = format!(
                 "{} is now “{}”. Give it back to “{mine}”?",
@@ -391,11 +392,15 @@ impl JamView {
             .when(mac == MAC, |d| {
                 d.child(
                     small(quiet("jam-keys-reset-all", "Reset all")).on_click(cx.listener(|s, _, _, cx| {
+                        let said = keymap::reset_all(cx);
                         if let Some(ui) = &mut s.keys_ui {
                             (ui.waiting, ui.ask) = (None, None);
-                            ui.note = "Every key is back as it came.".into();
+                            ui.note = if said.is_empty() {
+                                "Every key is back as it came.".into()
+                            } else {
+                                said
+                            };
                         }
-                        keymap::reset_all(cx);
                         cx.notify();
                     })),
                 )
@@ -412,12 +417,12 @@ impl JamView {
                     let change = change.clone();
                     yes.update(cx, |s, cx| {
                         s.keys_refocus(window, cx);
-                        if let Some(ui) = &mut s.keys_ui {
-                            ui.ask = None;
-                        }
-                        match change {
+                        let said = match change {
                             Change::Set(d, acc) => keymap::assign(cx, d, &acc),
                             Change::Reset(d) => keymap::reset(cx, d),
+                        };
+                        if let Some(ui) = &mut s.keys_ui {
+                            (ui.ask, ui.note) = (None, said);
                         }
                         cx.notify();
                     })
@@ -489,7 +494,7 @@ impl JamView {
                         .flex_1()
                         .min_h(u(0.))
                         .w_full()
-                        .max_w(u(if beside { PICTURE + 500. } else { PICTURE + 40. }))
+                        .max_w(u(if beside { PICTURE + 500. } else { PICTURE }))
                         .gap(u(8.))
                         .child(head)
                         .children(ask)
@@ -612,13 +617,15 @@ impl JamView {
         });
         let board: Vec<gpui::Div> = board.collect();
         let board = focus_ring(div().id("jam-keyboard"))
+            .p(u(3.)) // the focus ring clear of the keys
+            .m(u(-3.))
             .role(Role::Group)
             .aria_label(SharedString::from(format!("Keyboard, arrows move over it. {info}")))
             .track_focus(&ui.focus)
             .flex()
             .flex_col()
             .flex_none()
-            .w(u(PICTURE))
+            .w(u(PICTURE + 6.))
             .rounded(u(6.))
             .children(board);
         let names: [(&str, &str, bool); 4] = if mac {

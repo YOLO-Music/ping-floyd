@@ -722,7 +722,18 @@ impl JamView {
             out.push(
                 div()
                     .id(format!("jam-flag-m{i}"))
+                    .debug_selector(move || format!("jam-flag-m{i}"))
                     .role(Role::Button)
+                    .focusable()
+                    .tab_stop(true)
+                    // Enter and Space (the mouse's press is below)
+                    .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
+                        if e.is_keyboard() {
+                            s.seek(at);
+                            cx.notify();
+                        }
+                    }))
+                    .focus_visible(|d| d.shadow(vec![crate::mixer::look::ring()]))
                     .aria_label(SharedString::from(format!("Marker {}, bar {}", m.name, bar_of(s, at))))
                     .absolute()
                     .left(u(x))
@@ -1009,6 +1020,19 @@ impl JamView {
                 let mut items = Vec::new();
                 if s.bar_width() < 760. {
                     items.push(MenuItem::new("Song settings…", act(JamView::toggle_bars)));
+                }
+                if s.bar_width() < super::FOLD_W {
+                    items.extend([
+                        MenuItem::new("Metronome", act(|s, _, cx| s.toggle_metronome(cx)))
+                            .hint(keymap::hint(cx, Do::Click))
+                            .checked(s.rec.click),
+                        MenuItem::new("Mix view", act(|s, _, cx| s.set_mix(!s.mix.on, cx)))
+                            .hint(keymap::hint(cx, Do::Mix))
+                            .checked(s.mix.on),
+                    ]);
+                }
+                if let Some((label, _, _)) = s.voice_choice().filter(|_| s.room_width() < super::FOLD_W) {
+                    items.push(MenuItem::new(label, act(|s, _, cx| s.toggle_jam_voice(cx))));
                 }
                 if compact {
                     items.extend([

@@ -6,10 +6,15 @@ use crate::mixer::look;
 use crate::mixer::meter::{Meter, Readout};
 use crate::palette::{AMBER, RED, current as pal};
 
+/// Every channel strip's width at 100%, whatever it holds, so their faders line up in even steps. The narrowest that
+/// takes "Instrument track" with DRY and In 1 + 2, In 1, In 2 on one line.
+pub const WIDTH: f32 = 132.0;
+
 /// A strip's body in its colour: the panel, its border and shadow, and the glowing colour bar.
 pub fn frame(id: impl Into<gpui::ElementId>, color: u32) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .w(gpui::rems(WIDTH / 16.))
         .flex_shrink_0()
         .flex()
         .flex_col()

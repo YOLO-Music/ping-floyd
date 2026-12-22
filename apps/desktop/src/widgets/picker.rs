@@ -1,0 +1,667 @@
+//! Pick one from a list (ADR-027): a button saying what's picked, and under it the choices in groups with headings, a
+//! group folded to one row, search past [`SEARCH_PAST`] rows, the picked row marked (with chips of its own), a row
+//! that says why it can't be picked. ↑ ↓ move, Enter picks, ← → change the picked row's chip, Escape or a click
+//! outside closes. It knows nothing about what is being picked: the owner [`Picker::set`]s it on every draw.
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use gpui::{
+    Anchor, App, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled, Window, anchored,
+    canvas, deferred, div, prelude::FluentBuilder as _, px, rgb,
+};
+
+use super::a11y::{FocusRule, disclosure, focus_ring};
+use super::lamp::lamp_look;
+use super::{TextInput, icon};
+use crate::mixer::look;
+use crate::palette::current as pal;
+
+/// More rows than this get a search box.
+pub const SEARCH_PAST: usize = 8;
+
+/// A choice of the picked row's own (a chip under it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chip {
+    /// For screen readers.
+    pub label: String,
+    /// What it says.
+    pub text: String,
+    /// The one in use.
+    pub on: bool,
+}
+
+/// One row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    /// What the owner gets back.
+    pub key: String,
+    /// What the row says.
+    pub name: String,
+    /// For screen readers.
+    pub label: String,
+    /// A second, quieter line.
+    pub note: String,
+    /// The one in use: marked, and listed even from a fold.
+    pub picked: bool,
+    /// Why it can't be picked.
+    pub disabled: Option<String>,
+    /// Shown under the picked row.
+    pub chips: Vec<Chip>,
+}
+
+/// Rows under one heading.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Section {
+    /// Over the rows; empty for none.
+    pub heading: String,
+    /// Shown as one row with its count until opened (never while the picked row is in it).
+    pub folded: bool,
+    /// The rows, in order.
+    pub rows: Vec<Choice>,
+}
+
+/// What the button says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Face {
+    /// The two lines: what, and a quieter word about it.
+    pub lines: (String, String),
+    /// For screen readers; the whole of what the lines cut is in `tip`.
+    pub label: String,
+    /// Its tooltip.
+    pub tip: String,
+    /// Test name.
+    pub selector: String,
+    /// Something to put right (`Unplugged`), and whether it asks for a pick (lit).
+    pub warn: Option<(String, bool)>,
+    /// Why nothing can be changed now.
+    pub locked: Option<String>,
+}
+
+/// The button and its list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Content {
+    /// The button.
+    pub face: Face,
+    /// The list's name, for screen readers.
+    pub title: String,
+    /// The list.
+    pub sections: Vec<Section>,
+    /// Said above the rows.
+    pub note: Option<String>,
+    /// Said when there are no rows.
+    pub empty: String,
+}
+
+/// What was picked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Picked {
+    /// A row, by its key.
+    Row(String),
+    /// The picked row's chip.
+    Chip(usize),
+}
+
+/// One line of the open list.
+#[derive(Debug, PartialEq)]
+enum Line<'a> {
+    Heading(&'a str),
+    /// A folded section: its heading and how many are in it.
+    Fold(&'a str, usize),
+    Row(&'a Choice),
+}
+
+impl Line<'_> {
+    /// Which line it is, whatever else is listed; `None` for one that can't be highlighted.
+    fn id(&self) -> Option<String> {
+        match self {
+            Line::Heading(_) => None,
+            Line::Fold(h, _) => Some(format!("fold {h}")),
+            Line::Row(r) => r.disabled.is_none().then(|| format!("row {}", r.key)),
+        }
+    }
+}
+
+/// The lines shown: a search matches a row's words or its heading and opens every fold.
+fn lines<'a>(sections: &'a [Section], query: &str, unfolded: &HashSet<String>) -> Vec<Line<'a>> {
+    let q = query.trim().to_lowercase();
+    let mut out = Vec::new();
+    for s in sections {
+        let under = s.heading.to_lowercase().contains(&q);
+        let rows: Vec<_> = (s.rows.iter())
+            .filter(|r| under || format!("{} {}", r.name, r.note).to_lowercase().contains(&q))
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        if s.folded && q.is_empty() && !unfolded.contains(&s.heading) && !rows.iter().any(|r| r.picked) {
+            out.push(Line::Fold(&s.heading, rows.len()));
+            continue;
+        }
+        if !s.heading.is_empty() {
+            out.push(Line::Heading(&s.heading));
+        }
+        out.extend(rows.into_iter().map(Line::Row));
+    }
+    out
+}
+
+type OnPick = Rc<dyn Fn(Picked, &mut Window, &mut App)>;
+
+/// The button and, while open, its list.
+pub struct Picker {
+    content: Content,
+    open: bool,
+    query: Entity<TextInput>,
+    /// The highlighted line, by [`Line::id`]: a list that changes under it never moves it onto another.
+    at: Option<String>,
+    unfolded: HashSet<String>,
+    /// Where the button is drawn.
+    button: Rc<Cell<Bounds<Pixels>>>,
+    focus: FocusRule,
+    scroll: ScrollHandle,
+    on_pick: OnPick,
+}
+
+impl Picker {
+    /// A closed picker; `on_pick` gets what the user picks.
+    pub fn new(on_pick: impl Fn(Picked, &mut Window, &mut App) + 'static, cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        let submit = this.clone();
+        let query = cx.new(|cx| {
+            TextInput::new("Search", "Search…", cx)
+                .on_change(move |_, _, cx| {
+                    this.update(cx, |p, cx| {
+                        p.at = None;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .on_submit(move |_, w, cx| {
+                    // after the field's own update: `enter` reads it
+                    let submit = submit.clone();
+                    w.defer(cx, move |w, cx| {
+                        submit.update(cx, |p, cx| p.enter(w, cx)).ok();
+                    });
+                })
+        });
+        Self {
+            content: Content::default(),
+            open: false,
+            query,
+            at: None,
+            unfolded: HashSet::new(),
+            button: Rc::default(),
+            focus: FocusRule::new(cx),
+            scroll: ScrollHandle::new(),
+            on_pick: Rc::new(on_pick),
+        }
+    }
+
+    /// What it shows from now on (no repaint: call it while drawing the owner).
+    pub fn set(&mut self, content: Content) {
+        self.open &= content.face.locked.is_none();
+        self.content = content;
+    }
+
+    fn searches(&self) -> bool {
+        self.content.sections.iter().map(|s| s.rows.len()).sum::<usize>() > SEARCH_PAST
+    }
+
+    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = !self.open && self.content.face.locked.is_none();
+        self.at = None;
+        self.unfolded.clear();
+        // focus moves on the next draw, when the list (and its search box) is there
+        if self.open {
+            self.query.update(cx, |t, cx| t.set_text("", cx));
+            self.focus.opening(window, cx);
+        } else {
+            self.focus.closing();
+        }
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.toggle(window, cx);
+        }
+    }
+
+    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text().to_owned();
+        let shown = lines(&self.content.sections, &query, &self.unfolded);
+        let stops: Vec<(usize, String)> = (shown.iter().enumerate())
+            .filter_map(|(i, l)| l.id().map(|id| (i, id)))
+            .collect();
+        let now = self.at.as_ref().and_then(|a| stops.iter().position(|s| &s.1 == a));
+        let last = stops.len().saturating_sub(1);
+        let next = match (now, down) {
+            (None, true) => 0,
+            (None, false) => last,
+            (Some(n), true) => (n + 1) % stops.len(),
+            (Some(n), false) => n.checked_sub(1).unwrap_or(last),
+        };
+        if let Some((i, id)) = stops.get(next) {
+            self.at = Some(id.clone());
+            self.scroll.scroll_to_item(*i);
+        }
+        cx.notify();
+    }
+
+    /// Enter: the highlighted line, else the first one a search left.
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text().to_owned();
+        let shown = lines(&self.content.sections, &query, &self.unfolded);
+        let line = match &self.at {
+            Some(at) => shown.iter().find(|l| l.id().as_ref() == Some(at)),
+            None => (!query.is_empty())
+                .then(|| shown.iter().find(|l| l.id().is_some()))
+                .flatten(),
+        };
+        match line {
+            Some(Line::Fold(heading, _)) => {
+                let heading = (*heading).to_owned();
+                self.unfolded.insert(heading);
+                cx.notify();
+            }
+            Some(Line::Row(r)) => {
+                let key = r.key.clone();
+                self.pick(key, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn pick(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(window, cx);
+        (self.on_pick)(Picked::Row(key), window, cx);
+    }
+
+    /// ← →: the picked row's next chip.
+    fn chip_step(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let row = (self.content.sections.iter()).flat_map(|s| &s.rows).find(|r| r.picked);
+        let Some(chips) = row.map(|r| &r.chips).filter(|c| !c.is_empty()) else {
+            return;
+        };
+        let on = chips.iter().position(|c| c.on).unwrap_or(0);
+        let next = if right {
+            (on + 1).min(chips.len() - 1)
+        } else {
+            on.saturating_sub(1)
+        };
+        if next != on {
+            (self.on_pick)(Picked::Chip(next), window, cx);
+        }
+    }
+
+    fn lit(&self, kind: &str, key: &str) -> bool {
+        self.at.as_deref().and_then(|a| a.strip_prefix(kind)) == Some(key)
+    }
+
+    fn face(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let f = &self.content.face;
+        let lit = f.warn.as_ref().is_some_and(|w| w.1);
+        let line = |text: &str| div().min_w(px(0.)).truncate().child(text.to_owned());
+        let (selector, state) = (f.selector.clone(), f.selector.clone());
+        let at = self.button.clone();
+        let button = look::well()
+            .id("picker-face")
+            .debug_selector(move || selector)
+            .role(Role::Button)
+            .aria_label(f.label.clone())
+            .focusable()
+            .tab_stop(true)
+            .map(focus_ring)
+            .px_2()
+            .min_h(px(36.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .overflow_hidden()
+            .text_size(gpui::rems(11. / 16.))
+            .when(lit, |d| {
+                d.bg(look::tint(look::LED_AMBER, 0.35))
+                    .border_1()
+                    .border_color(rgb(look::ink(look::LED_AMBER)))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(gpui::rems(2. / 16.))
+                    .when(f.locked.is_some(), |d| d.opacity(0.5))
+                    // on the words only: over the arrow it would cover it
+                    .child(
+                        div()
+                            .id("picker-words")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(line(&f.lines.0))
+                            .when(!f.lines.1.is_empty(), |d| {
+                                d.child(line(&f.lines.1).text_color(rgb(pal().muted)))
+                            })
+                            .tooltip(super::tooltip::tip(f.tip.clone())),
+                    )
+                    .child(icon("chevron-down", 10., rgb(pal().muted))),
+            )
+            .children(f.warn.clone().map(|(words, lit)| {
+                div()
+                    .debug_selector({
+                        let words = words.clone();
+                        move || format!("{state}-state: {words}")
+                    })
+                    .text_size(gpui::rems(10. / 16.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(if lit { pal().text } else { look::ink(look::LED_AMBER) }))
+                    .child(words)
+            }))
+            // inset: without it an absolute child starts where it would have flowed, not over its parent (#1442)
+            .child(
+                canvas(move |b, _, _| at.set(b), |_, (), _, _| {})
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+            );
+        if let Some(why) = f.locked.clone() {
+            let selector = format!("{}-locked", f.selector);
+            return div()
+                .flex()
+                .flex_col()
+                .child(button.aria_disabled(true))
+                .child(
+                    div()
+                        .debug_selector(move || selector)
+                        .text_size(gpui::rems(10. / 16.))
+                        .text_color(rgb(pal().muted))
+                        .child(why),
+                )
+                .into_any_element();
+        }
+        let open = self.open;
+        let entity = cx.entity();
+        disclosure(button, open, move |w, cx| entity.update(cx, |p, cx| p.toggle(w, cx))).into_any_element()
+    }
+
+    fn row(&self, i: usize, r: &Choice, cx: &mut Context<Self>) -> gpui::Div {
+        let (key, picked, label) = (r.key.clone(), r.picked, r.label.clone());
+        let named = label.clone();
+        let muted = |text: String| {
+            div()
+                .text_size(gpui::rems(10. / 16.))
+                .text_color(rgb(pal().muted))
+                .child(text)
+        };
+        let mut row = div()
+            .id(("choice", i))
+            .debug_selector(move || named)
+            .role(Role::RadioButton)
+            .aria_label(label)
+            .aria_toggled(picked.into())
+            .focusable()
+            .tab_stop(true)
+            .map(focus_ring)
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(px(4.))
+            .when(picked, |d| d.bg(look::tint(pal().accent, 0.3)))
+            .when(self.lit("row ", &r.key), |d| d.bg(rgb(pal().row)))
+            .child(
+                div()
+                    .w(gpui::rems(14. / 16.))
+                    .flex_none()
+                    .when(picked, |d| d.child(icon("check", 14., rgb(pal().text)))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(div().child(r.name.clone()))
+                    .when(!r.note.is_empty(), |d| d.child(muted(r.note.clone())))
+                    .children(r.disabled.clone().map(muted)),
+            );
+        row = if r.disabled.is_some() {
+            row.opacity(0.5).aria_disabled(true)
+        } else {
+            row.hover(|s| s.bg(rgb(pal().row)))
+                .on_click(cx.listener(move |p, _, w, cx| p.pick(key.clone(), w, cx)))
+        };
+        let chips = (r.chips.iter().enumerate().filter(|_| picked)).map(|(k, c)| {
+            let named = c.label.clone();
+            div()
+                .id(("choice-chip", k))
+                .debug_selector(move || named)
+                .role(Role::RadioButton)
+                .aria_label(c.label.clone())
+                .aria_toggled(c.on.into())
+                .focusable()
+                .tab_stop(true)
+                .map(|e| lamp_look(e, c.on, pal().accent))
+                .flex_none()
+                .px_2()
+                .h(gpui::rems(22. / 16.))
+                .child(c.text.clone())
+                .on_click(cx.listener(move |p, _, w, cx| (p.on_pick)(Picked::Chip(k), w, cx)))
+        });
+        let chips: Vec<_> = chips.collect();
+        div().child(row).when(!chips.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .pl(gpui::rems(30. / 16.))
+                    .py_1()
+                    .children(chips),
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_lines)] // the list's element tree, top to bottom
+    fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.query.read(cx).text().to_owned();
+        let c = self.content.clone();
+        let note = |text: String| {
+            div()
+                .px_2()
+                .text_size(gpui::rems(11. / 16.))
+                .text_color(rgb(pal().muted))
+                .child(text)
+        };
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        for (i, l) in lines(&c.sections, &query, &self.unfolded).into_iter().enumerate() {
+            rows.push(match l {
+                Line::Heading(h) => note(h.to_owned())
+                    .pt_1()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .into_any_element(),
+                Line::Row(r) => self.row(i, r, cx).into_any_element(),
+                Line::Fold(h, count) => {
+                    let (heading, label) = (h.to_owned(), format!("{h}: {count}"));
+                    let named = label.clone();
+                    div()
+                        .id(("fold", i))
+                        .debug_selector(move || named)
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .aria_expanded(false)
+                        .focusable()
+                        .tab_stop(true)
+                        .map(focus_ring)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.))
+                        .when(self.lit("fold ", h), |d| d.bg(rgb(pal().row)))
+                        .hover(|s| s.bg(rgb(pal().row)))
+                        .child(icon("chevron-right", 14., rgb(pal().muted)))
+                        .child(div().flex_1().child(h.to_owned()))
+                        .child(div().text_color(rgb(pal().muted)).child(count.to_string()))
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            p.unfolded.insert(heading.clone());
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                }
+            });
+        }
+        if rows.is_empty() {
+            let said = if query.is_empty() {
+                c.empty.clone()
+            } else {
+                "Nothing matches".into()
+            };
+            rows.push(note(said).into_any_element());
+        }
+        let list = div()
+            .id("picker-rows")
+            .flex()
+            .flex_col()
+            .min_h(px(0.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .accessibility_id(super::SCROLLS)
+            .track_scroll(&self.scroll)
+            .children(rows);
+        let searches = self.searches();
+        div()
+            .id("picker-list")
+            .role(Role::Dialog)
+            .aria_label(c.title.clone())
+            .key_context("Menu") // a view's own Escape, Enter and arrows stay out of it
+            .track_focus(&self.focus.first)
+            .occlude()
+            .w(gpui::rems(272. / 16.))
+            .max_h(window.viewport_size().height - px(16.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(look::line()))
+            .shadow(vec![look::shadow(4., 16., 0.35, false)])
+            .bg(rgb(pal().bg))
+            .text_color(rgb(pal().text))
+            .text_size(gpui::rems(12. / 16.))
+            .on_key_down(cx.listener(move |p, e: &gpui::KeyDownEvent, w, cx| {
+                match e.keystroke.key.as_str() {
+                    "down" => p.step(true, cx),
+                    "up" => p.step(false, cx),
+                    "escape" => p.close(w, cx),
+                    "left" if !searches => p.chip_step(false, w, cx),
+                    "right" if !searches => p.chip_step(true, w, cx),
+                    "enter" | "space" if !searches && p.at.is_some() => p.enter(w, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_down_out(cx.listener(|p, e: &gpui::MouseDownEvent, w, cx| {
+                if p.button.get().contains(&e.position) {
+                    cx.stop_propagation(); // else the button opens it again
+                }
+                p.close(w, cx);
+            }))
+            .when(searches, |d| d.child(self.query.clone()))
+            .children(c.note.clone().map(note))
+            .child(super::scroll_tracked("picker-bar", &self.scroll, list))
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let field = self.query.read(cx).focus_handle(cx);
+        let target = self.searches().then_some(&field);
+        self.focus.settle(window, cx, self.open, target);
+        let face = self.face(cx);
+        let list = self.open.then(|| {
+            let panel = self.panel(window, cx);
+            // from the button's foot, over whatever is under it, and in the window
+            div().h_0().child(deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(panel),
+            ))
+        });
+        div().flex().flex_col().child(face).children(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(heading: &str, folded: bool, names: &[&str]) -> Section {
+        Section {
+            heading: heading.into(),
+            folded,
+            rows: (names.iter())
+                .map(|n| Choice {
+                    key: (*n).into(),
+                    name: (*n).into(),
+                    ..Choice::default()
+                })
+                .collect(),
+        }
+    }
+
+    fn said(lines: &[Line]) -> Vec<String> {
+        (lines.iter())
+            .map(|l| match l {
+                Line::Heading(h) => format!("# {h}"),
+                Line::Fold(h, n) => format!("> {h} {n}"),
+                Line::Row(r) => r.name.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_fold_is_one_row_until_opened_searched_or_holding_the_picked_one() {
+        let mut sections = vec![
+            section("Desk", false, &["One", "Two"]),
+            section("Virtual", true, &["Cable"]),
+        ];
+        let none = HashSet::new();
+        assert_eq!(
+            said(&lines(&sections, "", &none)),
+            ["# Desk", "One", "Two", "> Virtual 1"]
+        );
+        assert_eq!(said(&lines(&sections, "cab", &none)), ["# Virtual", "Cable"]);
+        assert_eq!(said(&lines(&sections, "desk", &none)), ["# Desk", "One", "Two"]);
+        let open = HashSet::from(["Virtual".to_owned()]);
+        assert_eq!(said(&lines(&sections, "", &open))[3..], ["# Virtual", "Cable"]);
+        sections[1].rows[0].picked = true;
+        assert_eq!(said(&lines(&sections, "", &none))[3..], ["# Virtual", "Cable"]);
+    }
+
+    /// The search box's Enter picks the first hit (it once read the box while the box was still being updated).
+    #[gpui::test]
+    fn enter_in_the_search_box_picks_what_is_left(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::widgets::text_field::bind_keys);
+        let picked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let to = Rc::clone(&picked);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let on_pick = move |p, _: &mut Window, _: &mut App| to.borrow_mut().push(p);
+            Picker::new(on_pick, cx)
+        });
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "web"];
+        view.update_in(cx, |p, window, cx| {
+            p.set(Content {
+                sections: vec![section("Desk", false, &names)],
+                ..Content::default()
+            });
+            p.toggle(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("web");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*picked.borrow(), [Picked::Row("web".into())]);
+    }
+}

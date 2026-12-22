@@ -329,10 +329,10 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) -> Res<String> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(format!(
-            "{program} failed: {}",
-            String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("")
-        ))
+        // the last line that isn't a warning: a deprecation notice before it isn't the reason
+        let said = String::from_utf8_lossy(&out.stderr);
+        let why = (said.lines().rev()).find(|l| !l.trim().is_empty() && !l.contains("WARNING"));
+        Err(format!("{program} failed: {}", why.unwrap_or_default()))
     }
 }
 
@@ -778,18 +778,32 @@ mod tests {
             ],
         )
         .unwrap();
-        run(
-            "hdiutil",
-            &[
-                "create".as_ref(),
-                "-srcfolder".as_ref(),
-                &os(&disk),
-                "-format".as_ref(),
-                "UDZO".as_ref(),
-                &os(&dmg),
-            ],
-        )
-        .unwrap();
+        // hdiutil can fail on a busy Mac: three tries, each without the last one's half-made image
+        let create = || {
+            let _ = std::fs::remove_file(&dmg);
+            run(
+                "hdiutil",
+                &[
+                    "create".as_ref(),
+                    "-srcfolder".as_ref(),
+                    &os(&disk),
+                    "-format".as_ref(),
+                    "UDZO".as_ref(),
+                    &os(&dmg),
+                ],
+            )
+        };
+        let wait = || std::thread::sleep(std::time::Duration::from_secs(2));
+        create()
+            .or_else(|_| {
+                wait();
+                create()
+            })
+            .or_else(|_| {
+                wait();
+                create()
+            })
+            .unwrap();
         let body = std::fs::read(&dmg).unwrap();
         let server = Server::start(HashMap::from([("/Foo.dmg", body.clone())]), &[]);
         let out = install(&[item(&server, "/Foo.dmg", &body)], &f, &local_agent(), &mut |_| ());

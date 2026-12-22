@@ -281,3 +281,40 @@ fn every_refusal_in_the_fixtures_reads_as_one() {
     assert!(missing.is_empty(), "not in state.rs REFUSALS: {missing:#?}");
     assert!(!pf_core::jam::state::is_refusal("bob turned on the clip buffer."));
 }
+
+/// shared/rules.ts and pf-relay do the same (`server/parity.test.js`). Main's rules don't yet, so no fixture has it.
+#[test]
+fn a_note_on_a_region_follows_it_to_another_track() {
+    let me: Me = serde_json::from_value(serde_json::json!({ "id": 1, "name": "ann" })).unwrap();
+    let o: Opts = serde_json::from_value(serde_json::json!({ "now": 1000 })).unwrap();
+    let mut songs = vec![];
+    let change = |songs: &mut Vec<Value>, mut msg: Value| {
+        if let Some(s) = songs.first() {
+            msg["song"] = s["id"].clone();
+        }
+        let c = jam_change(songs, &msg, &me, &o);
+        *songs = vec![c["song"].clone()];
+    };
+    change(&mut songs, serde_json::json!({ "do": "new" }));
+    for _ in 0..2 {
+        let region = serde_json::json!({ "do": "midi", "start": 0, "length": 96000, "sound": { "kind": "keys" } });
+        change(&mut songs, region);
+    }
+    let [old, new] = [0, 1].map(|t| songs[0]["tracks"][t]["id"].clone());
+    let clip = songs[0]["tracks"][0]["clips"][0]["id"].clone();
+    change(
+        &mut songs,
+        serde_json::json!({ "do": "comment", "at": 100, "text": "here", "clip": clip, "track": old }),
+    );
+    change(
+        &mut songs,
+        serde_json::json!({ "do": "clip", "track": old, "clip": clip, "to": new }),
+    );
+    assert_eq!(songs[0]["comments"][0]["track"], new);
+    change(&mut songs, serde_json::json!({ "do": "deltrack", "track": old }));
+    let n = &songs[0]["comments"][0];
+    assert_eq!(
+        (&n["clip"], &n["track"], &n["at"]),
+        (&clip, &new, &serde_json::json!(100))
+    );
+}

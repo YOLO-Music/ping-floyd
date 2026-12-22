@@ -14,7 +14,7 @@ use pf_proto::Voice;
 use tokio::sync::{mpsc, watch};
 
 use super::meter::{Meter, SILENT_DB};
-use super::{MixerWindow, face, lamp, look, picked_chip, sends, strip, take_locked};
+use super::{MixerWindow, lamp, look, picked_chip, strip};
 use crate::call::FriendLevels;
 use crate::palette::pal;
 use crate::views::call_model::CallFeed;
@@ -139,7 +139,6 @@ impl MixerWindow {
             false,
             compact,
             crate::widgets::scroll("lane-bar", lane),
-            None, // "You hear" has the Output setting here
             self.you_hear(compact, cx),
         )
     }
@@ -158,7 +157,7 @@ impl MixerWindow {
         let faders = ears_vm(&self.friends.people, &feed, &p.id, 0).map_or_else(Vec::new, |vm| vm.faders);
         let channels = if sends_instrument { 2. } else { 1. };
         let zoom = strip::zoom(window);
-        let width = zoom * if full { strip::WIDTH } else { strip::COMPACT_W };
+        let width = zoom * crate::widgets::strip::WIDTH;
         let height = self.fader_height(window);
         // the inputs' scale, so 0 dB is at the same height on both tabs; a friend's volume stops at 0 dB
         let travel = Travel {
@@ -273,13 +272,8 @@ impl MixerWindow {
             .role(Role::Group)
             .aria_label(format!("{}, only for you", p.name))
             .debug_selector(move || selector)
-            .flex_basis(px(width * channels))
-            .max_w(px(if full {
-                zoom * strip::WIDEST * channels
-            } else {
-                width * channels
-            }))
-            .flex_grow(channels)
+            // a friend with a voice and an instrument is two strips in one frame
+            .w(px(width * channels))
             .child(head)
             .child(div().flex_1())
             .child(titles)
@@ -293,53 +287,15 @@ impl MixerWindow {
     fn you_hear(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let call = &self.friends.call;
         let (muted, deafened, off) = (call.muted, call.deafened, call.instruments_off);
-        let this = cx.weak_entity();
-        let group = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .role(Role::RadioGroup)
-                .aria_label(label)
-                .flex()
-                .flex_col()
-                .gap(gpui::rems(1. / 16.))
-        };
         let note = |text: &str, color: u32| {
             div()
                 .text_size(gpui::rems(11. / 16.))
                 .text_color(rgb(color))
                 .child(text.to_owned())
         };
-        let choice_text = |text: String| {
-            div()
-                .w_full()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(text)
-        };
-        let outputs = group("outputs", "Where you hear friends").children(self.vm.outputs.iter().map(|o| {
-            let first = o.channel.unwrap_or(0);
-            let pair = radio(
-                ("output", usize::from(first)),
-                format!("Hear friends on {}", o.text),
-                o.picked,
-            )
-            .child(choice_text(o.text.clone()));
-            // only another device's pair waits for the take (pf-core `changes_a_take`)
-            let elsewhere = self.vm.output_devices.iter().any(|d| d.picked && !d.id.is_empty());
-            take_locked(
-                pair,
-                self.vm.taking && elsewhere,
-                sends(&this, MixerCommand::Output(first)),
-            )
-        }));
-        let to = this.clone();
-        let devices = super::output_list(
-            &self.vm,
-            &(std::rc::Rc::new(move |c, cx: &mut gpui::App| {
-                to.update(cx, |m, _| m.send(c)).ok();
-            }) as super::SendTo),
-        );
+        let content = super::pick::output(&self.vm);
+        let picker = self.out_picker.clone();
+        picker.update(cx, |p, _| p.set(content));
         // today's Hear on row: with a mic heard back (a DAW strip's cable is its own sound), the song bleeds in from speakers
         let wear = self.vm.strips.iter().any(|s| s.listen && !s.cable);
         let picks = div()
@@ -351,8 +307,7 @@ impl MixerWindow {
             .flex_col()
             .gap_1()
             .child(note("Output", pal().muted))
-            .child(devices)
-            .child(outputs)
+            .child(picker)
             .when(wear, |d| {
                 d.child(
                     note(
@@ -382,7 +337,7 @@ impl MixerWindow {
                     deafened: !deafened,
                 });
             }));
-        super::pinned("you-hear", "You hear", compact, (look::LED_LISTEN, look::LED_LISTEN))
+        super::pinned("you-hear", "You hear", (look::LED_LISTEN, look::LED_LISTEN))
             .child(crate::widgets::scroll("you-hear-bar", picks))
             .child(super::pinned_foot(compact).child(instruments).child(deafen))
     }
@@ -436,23 +391,6 @@ impl MixerWindow {
 
 /// The key the shown view is remembered under.
 pub(crate) const VIEW: &str = "mixerView";
-
-/// One chip of a radio group, lit when picked.
-fn radio(id: impl Into<gpui::ElementId>, label: String, picked: bool) -> gpui::Stateful<gpui::Div> {
-    let radio = div()
-        .id(id)
-        .role(Role::RadioButton)
-        .aria_label(label)
-        .aria_toggled(if picked {
-            accesskit::Toggled::True
-        } else {
-            accesskit::Toggled::False
-        })
-        .focusable()
-        .tab_stop(true);
-    // a column of picks: each one the column's width
-    face(radio, picked).w_full()
-}
 
 #[cfg(test)]
 mod tests {
