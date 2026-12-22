@@ -658,7 +658,13 @@ impl MixerWindow {
         .on_click(sends(this, C::Send { strip: id, on: !s.send }));
         // a lone plain input's Mute is the call's
         let call = &self.friends.call;
-        let muted = if s.lone { call.muted || call.deafened } else { s.mute };
+        // out of voice its own Mute can be left on (muted before it became the only one): shown, and a press clears it
+        let own = s.mute && call.voice.is_none();
+        let muted = if s.lone {
+            call.muted || call.deafened || s.mute
+        } else {
+            s.mute
+        };
         let mute = lamp(
             ("mute", id.0),
             format!("Input {n} mute"),
@@ -667,7 +673,14 @@ impl MixerWindow {
             look::LED_AMBER,
         );
         let mute = if s.lone {
-            mute.on_click(cx.listener(|m, _, _, _| m.toggle_call_mute()))
+            mute.on_click(cx.listener(move |m, _, _, _| {
+                if own {
+                    m.send(C::Mute { strip: id, on: false });
+                }
+                if !own || m.friends.call.muted {
+                    m.toggle_call_mute();
+                }
+            }))
         } else {
             mute.on_click(sends(this, C::Mute { strip: id, on: !s.mute }))
         };
