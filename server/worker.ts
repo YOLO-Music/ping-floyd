@@ -61,7 +61,8 @@ const OFFLINE_MAX = 100; // signed-in accounts listed as Offline (#610; OFFLINE_
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
 const DAY = 864e5;
-const DONE_MS = 3600e3; // a landed upload's ticket answers a retry with its blob this long (#1078; the app retries within ~15 min)
+const DONE_KEEP = 1000; // landed uploads' tickets kept per room, however old, so a retry adds nothing (#1078, #1589)
+// shortcut: the newest DONE_KEEP; an older retry uploads again
 // The free plan's ~100k Durable Object rows written a day are the whole account's (#523): one address sends at most
 // ADDR_WRITES messages that write a UTC day in each room (spend: a join or resume is one, a wrong password WRONG_COST), and
 // makes at most ROOMS_MADE rooms in a room's lifetime (the quota object's made), so it costs at most ~5 x 1000 x ~3 rows a
@@ -1036,7 +1037,10 @@ export class Room extends DurableObject {
     const now = Date.now();
     const open = await this.ctx.storage.list({ prefix: 'jamUp:' });
     const done = await this.ctx.storage.list({ prefix: 'jamDone:' });
-    const spent = [...open, ...done].filter(([, t]) => now > t.until).map(([k]) => k);
+    // a ticket under way expires; a landed one only falls off the end (`at`: when it landed; older entries have none)
+    const landed = [...done].filter(([, t]) => t.blob).sort(([, a], [, b]) => (a.at ?? 0) - (b.at ?? 0));
+    const gone = [...[...open].filter(([, t]) => now > t.until), ...[...done].filter(([, t]) => !t.blob && now > t.until), ...landed.slice(0, -DONE_KEEP)];
+    const spent = gone.map(([k]) => k);
     if (spent.length) await this.ctx.storage.delete(spent.slice(0, 128)); // the most one delete takes
     if ([...open.values()].filter((t) => t.id === me.id && now <= t.until).length >= JAM.TICKETS) return { error: `You have ${JAM.TICKETS} uploads going: wait for one to finish.` };
     // a chat file's rows count in the daily write budget (#523): ~1 a MB, on top of this message's 1
@@ -1068,7 +1072,7 @@ export class Room extends DurableObject {
     if (!up?.drive) {
       // a retry of a confirmation whose answer was lost (#1078): the same file, answered again
       const done = await this.ctx.storage.get(`jamDone:${ticket}`);
-      if (done?.blob && done.blob === str(msg.file) && Date.now() <= done.until) return this.send(ws, { t: 'jamTicket', req, blob: done.blob });
+      if (done?.blob && done.blob === str(msg.file)) return this.send(ws, { t: 'jamTicket', req, blob: done.blob });
       return fail('That upload ticket was used, or is unknown.');
     }
     await this.ctx.storage.delete(key); // one use
@@ -1098,7 +1102,7 @@ export class Room extends DurableObject {
     const change: any = up.move ? jamMove(songs, up, file, { locks: jamLocksOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget(true));
     if (change.error) return refuse(change.error);
     await this.core().jamDone(change, this.ticketOwner(up));
-    await this.ctx.storage.put(`jamDone:${ticket}`, { blob: file, until: Date.now() + DONE_MS });
+    await this.ctx.storage.put(`jamDone:${ticket}`, { blob: file, at: Date.now() });
     this.send(ws, { t: 'jamTicket', req, blob: file });
   }
   // A stored blob's MD5 (hex, as Drive's md5Checksum), a 1 MB row at a time; null: no rows (gone)
@@ -1279,7 +1283,7 @@ export class Room extends DurableObject {
     if (!up) {
       // a retry of an upload whose answer was lost (#1078): its blob, never a second copy
       const done = await this.ctx.storage.get(`jamDone:${ticket}`);
-      if (!done || Date.now() > done.until) return no(403, 'That upload ticket was used, or is unknown.');
+      if (!done || (!done.blob && Date.now() > done.until)) return no(403, 'That upload ticket was used, or is unknown.');
       return done.blob ? Response.json({ blob: done.blob }, { headers: cors }) : no(409, 'That upload is still on its way.');
     }
     if (up.drive) return no(403, 'That upload goes to Google Drive.'); // a Drive ticket skips the room's caps
@@ -1344,7 +1348,7 @@ export class Room extends DurableObject {
       if (change.entry)
         await this.core().post(change.entry); // a riff or a chat file: its chat message
       else await this.core().jamDone(change, me);
-      await this.ctx.storage.put(`jamDone:${ticket}`, { blob: id, until: Date.now() + DONE_MS });
+      await this.ctx.storage.put(`jamDone:${ticket}`, { blob: id, at: Date.now() });
       return Response.json({ blob: id }, { headers: cors });
     } catch (e) {
       try {

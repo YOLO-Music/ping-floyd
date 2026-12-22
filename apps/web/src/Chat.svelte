@@ -24,6 +24,18 @@
 
   // an inbox conversation: it stays whichever room we're in, and `member` is set while they're in this one
   const dm = $derived(ui.view.kind === 'dm' && core.inbox.thread?.key === ui.view.with ? core.inbox.thread : null);
+  // where the conversation's history is kept, in the desktop's words; only an account's (`a:<id>`) is carried by yours
+  function keptOn(key) {
+    const a = core.account.signedIn;
+    if (!a || !key.startsWith('a:') || key.includes(' ')) return 'Kept on this device only. Rooms pass direct messages on and never store them.';
+    if (a.keyless) return "History isn't synced: type your password in the account dialog first. Kept on this device only.";
+    return {
+      not: "History isn't synced yet. Kept on this device only.",
+      synced: "Kept on your devices, encrypted on your account. Pictures aren't kept.",
+      busy: 'Your account takes no more direct messages for now (too many today, or its server is full). New ones are kept on this device and sync later.',
+      full: "Your account is full, so the oldest messages are only on this device. The rest are on your account, encrypted. Pictures aren't kept."
+    }[a.dms];
+  }
   const channel = $derived(ui.view.kind === 'channel' ? core.chat.channels.find((c) => c.name === ui.view.name) : null);
   const messages = $derived(dm?.messages ?? channel?.messages ?? []);
   const admin = $derived(!!me()?.admin);
@@ -425,7 +437,7 @@
 <section class="chat" aria-label={dm ? `Conversation with ${dm.name}` : `#${channel?.name ?? ''}`}>
   {#if channel?.topic}<p class="topic">{channel.topic}</p>{/if}
   <ol class="messages" bind:this={list}>
-    {#if dm}<li class="hint kept">Kept on this device only. Rooms pass direct messages on and never store them.</li>{/if}
+    {#if dm}<li class="hint kept">{keptOn(dm.key)}</li>{/if}
     {#each messages as m (m.key)}
       {@const sticker = stickerOf(m, core.chat.stickers)}
       {@const g = gifOf(m.text)}

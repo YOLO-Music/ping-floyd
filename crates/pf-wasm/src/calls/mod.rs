@@ -4,7 +4,7 @@
 //! Opus munge on both descriptions, a muted track sending nothing. Friends play on an `<audio>` each, or on the
 //! iPhone through Web Audio (web.md "iPhone speaker"), at the gains the core worked out.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -206,6 +206,10 @@ struct Peer {
     restarting: bool,
     /// Stats polls our offer has waited for its answer.
     waited: u32,
+    /// Our offer went again, so it may be answered twice.
+    resent: Cell<bool>,
+    /// The offer before this one did: the answer this one took may have been that one's second.
+    doubtful: bool,
     cam_in: Option<(MediaStream, RtcRtpTransceiver)>,
     /// Our share's senders (its picture and sound), and the friend's share we receive.
     share_out: Vec<RtcRtpSender>,
